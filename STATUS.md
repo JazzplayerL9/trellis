@@ -95,8 +95,14 @@
   - `e036380` one stacking order for paint + hit-test; click focus = click target.
   - `f207970` floating X11 move/resize requests update core geometry.
   - `f31870f`, `673a91a` docs/directives (README, ARCHITECTURE *(planned)* markers, ROADMAP, ATTRIBUTION, AGENTS Rule #9 + mandatory mutants, module map).
-- **Verification:** `./scripts/verify.sh` exit 0 at every commit from `4c8d5d4` on; 135 tests.
-- **Next Step:** merge the supervisor/shell/boot-guard/rhai fix branch, record mutants results, run review round 2.
+  - `a009cdc`..`d2f75c5` (worktree agent) supervisor: cancel-safe bounded frames, duplicate Hello rejected, peer-exe role verification (not a security boundary), pw-dump bounded + respawn, non-blocking sleep-lock loop + logind reconnect; shell: bounded frames, backoff, spec Exec codes; boot-guard: durable writes, per-path pstore errors, dash GRUB entries rejected, counted-stem collisions; rhai: scaffold injection fixed.
+  - `d80cebe` unverified `Cli` / no-`Hello` clients severed on blackout; `cd71455` + `019cf3c` no `unwrap`/`expect`/`panic!`/`unreachable!` in any test, `clippy::unreachable` lint.
+  - **Review round 2:** `115819f` only the confirmed locker may show a lock surface (fake-lock-screen password capture); `4ef2cd4` lock during pending reload cancels it; `d757ff1` second quick reload keeps unmapped work; `b1b8900` atomic privacy check+write, privacy-before-titles, `InhibitorLost`, stuck-suspend recovery, parent-dir swap check; `e3b7115` shpool only for foot/kitty/alacritty, kill session only if its terminal mapped, PID in session names, orphan sessions reattached at startup, clamp panic, focus after unplug.
+  - `15a1fac`, `f24ddec`, `c9c785f` (worktree agent) tests killing surviving mutants.
+- **Mutants** (`workspace.rs`, `privacy.rs`, `persistence.rs`, lib tests): before 142 caught / 66 missed / 31 unviable; after **216 caught / 1 missed / 31 unviable**. Remaining: `persistence.rs` `shpool_available -> true` (thin `$PATH` wrapper; the logic is covered via `shpool_available_in`; killing it would require mutating the process environment).
+- **Deliberately not changed:** after resume, the supervisor's logind ScreenLock blackout is lifted by the compositor's next state update. With no lock client the user is at an unlocked desktop; with a real locker the compositor keeps reporting the lock until unlock.
+- **Verification:** `./scripts/verify.sh` exit 0 at every commit from `4c8d5d4` on; 195 tests. Package `trellis-desktop-local 0.1.0.r65.ge3b7115` built.
+- **Next Step:** review round 3; live hardware test of reload persistence, popups, XWayland.
 
 ### 2026-11-29 — Session 14 (Branch `dev`: `XWayland` Bridge Completed, `Send`-Safe Server & X11 Reload Restore)
 - **Author:** Claude (Opus 5.5) + User (`zajones`), continuing Antigravity's unfinished Session 14 XWayland work.
