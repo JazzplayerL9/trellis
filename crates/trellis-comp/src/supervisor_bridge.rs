@@ -55,15 +55,16 @@ impl SupervisorBridge {
 
     /// Publishes `wm` and `privacy` only when either has changed since the last broadcast.
     pub fn publish_if_changed(&mut self, wm: &WmState, privacy: &PrivacyState) {
-        if self.last_wm.as_ref() != Some(wm)
-            && enqueue_nonblocking(&self.tx, BridgeMsg::Wm(wm.clone()))
-        {
-            self.last_wm = Some(wm.clone());
-        }
+        // Privacy first, so a blackout is never queued behind a window-title update.
         if self.last_privacy.as_ref() != Some(privacy)
             && enqueue_nonblocking(&self.tx, BridgeMsg::Privacy(privacy.clone()))
         {
             self.last_privacy = Some(privacy.clone());
+        }
+        if self.last_wm.as_ref() != Some(wm)
+            && enqueue_nonblocking(&self.tx, BridgeMsg::Wm(wm.clone()))
+        {
+            self.last_wm = Some(wm.clone());
         }
     }
 }
@@ -148,19 +149,20 @@ fn run_bridge_loop(socket_path: &PathBuf, rx: &mpsc::Receiver<BridgeMsg>) {
             }
         }
         // `send_request` (re)connects as needed, so after a reconnect both halves are
-        // re-pushed here even if they did not change.
-        if let Some(ref wm) = latest_wm {
-            send_request(
-                &mut stream,
-                socket_path,
-                &IpcRequest::PublishWmState(wm.clone()),
-            );
-        }
+        // re-pushed here even if they did not change. Privacy goes FIRST: if a blackout began
+        // in this batch, AI/MCP clients are severed before any window titles are published.
         if let Some(ref p) = latest_privacy {
             send_request(
                 &mut stream,
                 socket_path,
                 &IpcRequest::SetPrivacyState(p.clone()),
+            );
+        }
+        if let Some(ref wm) = latest_wm {
+            send_request(
+                &mut stream,
+                socket_path,
+                &IpcRequest::PublishWmState(wm.clone()),
             );
         }
     }

@@ -86,10 +86,43 @@ pub fn verify_private_dir(dir: &Path) -> io::Result<()> {
     } else {
         None
     };
-    reason.map_or(Ok(()), |why| {
-        Err(io::Error::new(
+    if let Some(why) = reason {
+        return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("refusing runtime directory {}: it {why}", dir.display()),
+        ));
+    }
+    verify_parent_cannot_swap(dir)
+}
+
+/// Refuses `dir` if someone else could rename it or swap in a symlink between our check and
+/// our use: its parent must be owned by root or by us; if ours, not writable by others; and if
+/// world-writable (like `/tmp`), it must be sticky so others cannot rename our entries.
+fn verify_parent_cannot_swap(dir: &Path) -> io::Result<()> {
+    const STICKY: u32 = 0o1000;
+    let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    let meta = std::fs::metadata(parent)?;
+    let me = current_euid()?;
+    let mode = meta.mode();
+    let why = if meta.uid() != 0 && meta.uid() != me {
+        Some("is owned by another user")
+    } else if meta.uid() == me && mode & 0o022 != 0 {
+        Some("is writable by group/other")
+    } else if mode & 0o002 != 0 && mode & STICKY == 0 {
+        Some("is world-writable without the sticky bit")
+    } else {
+        None
+    };
+    why.map_or(Ok(()), |why| {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing runtime directory {}: its parent {} {why}",
+                dir.display(),
+                parent.display()
+            ),
         ))
     })
 }
@@ -140,6 +173,23 @@ mod tests {
         std::fs::remove_file(&link)?;
         std::fs::remove_file(&file)?;
         std::fs::remove_dir_all(&real)
+    }
+
+    #[test]
+    fn directory_inside_a_swappable_parent_is_refused() -> io::Result<()> {
+        let parent = scratch("loose-parent");
+        let _ = std::fs::remove_dir_all(&parent);
+        let child = parent.join("trellis");
+        ensure_private_dir(&child)?;
+        // Our own parent, writable by others: someone could rename `child` and plant a symlink.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777))?;
+        assert!(
+            verify_private_dir(&child).is_err(),
+            "swappable parent must be refused"
+        );
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700))?;
+        assert!(verify_private_dir(&child).is_ok());
+        std::fs::remove_dir_all(&parent)
     }
 
     #[test]

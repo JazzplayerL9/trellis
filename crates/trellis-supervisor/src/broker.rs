@@ -156,6 +156,7 @@ impl SupervisorBroker {
                     }
                     SleepLockDirective::ReleaseScreenLockPrivacy => {
                         // Preserve an active UserHotkey blackout; only release ScreenLock trigger.
+                        // (Checked and applied under this same guard: no check-then-act race.)
                         if guard.privacy.trigger == Some(PrivacyTrigger::ScreenLock) {
                             let next = PrivacyState {
                                 active: false,
@@ -171,11 +172,13 @@ impl SupervisorBroker {
                     | SleepLockDirective::ReleaseSleepInhibitor => {}
                 }
             }
-            (directives, privacy_update)
+            let applied =
+                privacy_update.map(|next| (Self::apply_privacy_locked(&mut guard, &next), next));
+            (directives, applied)
         };
 
-        if let Some(next_privacy) = privacy_update {
-            self.set_privacy_authoritative(next_privacy).await;
+        if let Some((updated_ai, next_privacy)) = privacy_update {
+            self.broadcast_privacy(next_privacy, updated_ai);
         }
         directives
     }
@@ -340,10 +343,17 @@ impl SupervisorBroker {
                         message: "only the compositor may change Privacy Blackout state".to_owned(),
                     };
                 }
-                if let Err(resp) = self.reconcile_sleep_lock_with_privacy(&new_privacy).await {
-                    return resp;
-                }
-                self.set_privacy_authoritative(new_privacy).await;
+                // Phase check, sleep-lock transition and privacy write all happen under ONE write
+                // guard, so a PrepareForSleep landing in between can never be overwritten by a
+                // stale compositor update.
+                let updated_ai = {
+                    let mut guard = self.inner.write().await;
+                    if let Err(resp) = self.reconcile_sleep_lock_locked(&mut guard, &new_privacy) {
+                        return resp;
+                    }
+                    Self::apply_privacy_locked(&mut guard, &new_privacy)
+                };
+                self.broadcast_privacy(new_privacy, updated_ai);
                 IpcResponse::Ok
             }
             IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
@@ -363,15 +373,15 @@ impl SupervisorBroker {
     ///
     /// Clearing privacy while a suspend is in flight (`LockingForSleep` / `Suspended`) is
     /// refused so a stale compositor update cannot lift the blackout mid-suspend.
-    async fn reconcile_sleep_lock_with_privacy(
+    fn reconcile_sleep_lock_locked(
         &self,
+        guard: &mut BrokerInner,
         new_privacy: &PrivacyState,
     ) -> Result<(), IpcResponse> {
         if new_privacy.active {
             return Ok(());
         }
-        let mut guard = self.inner.write().await;
-        let result = match guard.sleep_lock.phase() {
+        match guard.sleep_lock.phase() {
             SleepLockPhase::Unlocked => Ok(()),
             SleepLockPhase::LockingForSleep | SleepLockPhase::Suspended => {
                 Err(IpcResponse::Error {
@@ -390,9 +400,7 @@ impl SupervisorBroker {
                     .send_replace(SleepLockStatus::of(&guard.sleep_lock));
                 Ok(())
             }
-        };
-        drop(guard);
-        result
+        }
     }
 
     async fn publish_audio_state(&self, role: ClientRole, audio: AudioState) -> IpcResponse {
@@ -427,21 +435,22 @@ impl SupervisorBroker {
         IpcResponse::Ok
     }
 
-    async fn set_privacy_authoritative(&self, new_privacy: PrivacyState) {
-        let active = new_privacy.active;
-        let updated_ai = {
-            let mut guard = self.inner.write().await;
-            guard.privacy = new_privacy.clone();
-            if active {
-                guard.ai.voice_state = VoiceState::BlackoutSevered;
-            } else if guard.ai.voice_state == VoiceState::BlackoutSevered {
-                guard.ai.voice_state = VoiceState::Off;
-            }
-            guard.ai.clone()
-        };
+    /// Writes `new_privacy` into the locked state and returns the resulting AI status. Callers
+    /// must hold the write guard across their own checks *and* this write (no check-then-act
+    /// race), then call [`Self::broadcast_privacy`] after dropping the guard.
+    fn apply_privacy_locked(guard: &mut BrokerInner, new_privacy: &PrivacyState) -> AiStatusState {
+        guard.privacy = new_privacy.clone();
+        if new_privacy.active {
+            guard.ai.voice_state = VoiceState::BlackoutSevered;
+        } else if guard.ai.voice_state == VoiceState::BlackoutSevered {
+            guard.ai.voice_state = VoiceState::Off;
+        }
+        guard.ai.clone()
+    }
 
+    fn broadcast_privacy(&self, new_privacy: PrivacyState, updated_ai: AiStatusState) {
         // Notify connection loops FIRST so AI/MCP sockets sever immediately.
-        let _ = self.privacy_active_tx.send(active);
+        let _ = self.privacy_active_tx.send(new_privacy.active);
         let _ = self.delta_tx.send(StateDelta::PrivacyUpdated(new_privacy));
         let _ = self.delta_tx.send(StateDelta::AiStatusUpdated(updated_ai));
     }

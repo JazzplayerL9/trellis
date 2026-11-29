@@ -148,6 +148,10 @@ pub enum SleepLockEvent {
     DelayTimeoutExpired,
     /// User successfully authenticated via PAM or `fprintd`.
     UnlockSucceeded,
+    /// The `logind` delay inhibitor FD was dropped (signal stream ended) or could not be
+    /// (re)acquired. The machine must stop believing it holds one, so the next interactive
+    /// transition requests a fresh inhibitor instead of suspending without the delay.
+    InhibitorLost,
 }
 
 /// Side-effect directive emitted by [`SleepLockMachine::handle_event`].
@@ -240,6 +244,10 @@ impl SleepLockMachine {
             SleepLockEvent::LockSurfaceCommitted => self.on_lock_surface_committed(),
             SleepLockEvent::DelayTimeoutExpired => self.on_delay_timeout(),
             SleepLockEvent::UnlockSucceeded => self.on_unlock_succeeded(),
+            SleepLockEvent::InhibitorLost => {
+                self.inhibitor_held = false;
+                Vec::new()
+            }
         }
     }
 
@@ -372,6 +380,24 @@ mod tests {
     use super::*;
 
     const NONE: &[SleepLockDirective] = &[];
+
+    #[test]
+    fn lost_inhibitor_is_forgotten_and_requested_again_on_unlock() {
+        let mut sm = SleepLockMachine::default();
+        let _ = sm.handle_event(SleepLockEvent::InhibitorAcquired);
+        assert!(sm.inhibitor_held());
+        assert_eq!(sm.handle_event(SleepLockEvent::InhibitorLost), Vec::new());
+        assert!(
+            !sm.inhibitor_held(),
+            "a dropped FD must not still count as held"
+        );
+        let _ = sm.handle_event(SleepLockEvent::ManualLockRequested);
+        let after_unlock = sm.handle_event(SleepLockEvent::UnlockSucceeded);
+        assert!(
+            after_unlock.contains(&SleepLockDirective::AcquireSleepInhibitor),
+            "unlock must request a fresh inhibitor: {after_unlock:?}"
+        );
+    }
 
     #[test]
     fn audio_and_power_clamping_and_mic_hot_indicator() {

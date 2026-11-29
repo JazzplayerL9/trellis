@@ -295,6 +295,23 @@ pub async fn run_logind_with_reconnect<C, Fut, S, I>(
             if inhibitor.release() {
                 debug!("released sleep delay inhibitor after logind signal stream ended");
             }
+            let _ = broker
+                .handle_sleep_lock_event(SleepLockEvent::InhibitorLost)
+                .await;
+            // logind (or the bus) restarted mid-suspend: the PrepareForSleep(false) that would
+            // end the suspend phase was missed. Treat the reconnect as the resume so the phase
+            // can't stay stuck (which would refuse every later privacy clear).
+            let phase = broker.subscribe_sleep_lock().borrow().phase;
+            if matches!(
+                phase,
+                SleepLockPhase::LockingForSleep | SleepLockPhase::Suspended
+            ) {
+                let _ = broker
+                    .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep {
+                        going_to_sleep: false,
+                    })
+                    .await;
+            }
             if started.elapsed() >= policy.stable_after {
                 delay = policy.initial;
             }
@@ -338,11 +355,12 @@ pub async fn drive_sleep_lock<S, I>(
     I: SleepInhibitor,
 {
     let mut status_rx = broker.subscribe_sleep_lock();
-    if inhibitor.acquire().await {
-        let _ = broker
-            .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
-            .await;
-    }
+    let initial = if inhibitor.acquire().await {
+        SleepLockEvent::InhibitorAcquired
+    } else {
+        SleepLockEvent::InhibitorLost
+    };
+    let _ = broker.handle_sleep_lock_event(initial).await;
     let mut deadline: Option<tokio::time::Instant> = None;
 
     loop {
@@ -705,6 +723,50 @@ mod tests {
         assert!(wait_until(|| released.load(Ordering::SeqCst) == 1).await);
         drop(tx);
         tokio::time::timeout(Duration::from_secs(2), task).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn logind_restart_mid_suspend_does_not_leave_the_phase_stuck()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let broker = SupervisorBroker::new(TrellisConfig::default());
+        let connects = Arc::new(AtomicUsize::new(0));
+        let connects_in = Arc::clone(&connects);
+        let b = broker.clone();
+        let task = tokio::spawn(async move {
+            run_logind_with_reconnect(
+                &b,
+                move || {
+                    let n = connects_in.fetch_add(1, Ordering::SeqCst);
+                    let stream: std::pin::Pin<Box<dyn Stream<Item = bool> + Send>> = if n == 0 {
+                        // PrepareForSleep(true), then logind dies before PrepareForSleep(false).
+                        Box::pin(futures_util::stream::iter([true]))
+                    } else {
+                        Box::pin(futures_util::stream::pending())
+                    };
+                    std::future::ready(Some((stream, FakeInhibitor::default())))
+                },
+                LogindReconnectPolicy {
+                    initial: Duration::from_millis(5),
+                    max: Duration::from_millis(20),
+                    stable_after: Duration::from_secs(60),
+                },
+                Duration::from_secs(600),
+            )
+            .await;
+        });
+        let reconnected = wait_until(|| connects.load(Ordering::SeqCst) >= 2).await;
+        let status = broker.sleep_lock_status();
+        task.abort();
+        assert!(reconnected, "must resubscribe after the stream ended");
+        assert!(
+            !matches!(
+                status.phase,
+                SleepLockPhase::LockingForSleep | SleepLockPhase::Suspended
+            ),
+            "a missed resume must not leave the machine mid-suspend: {:?}",
+            status.phase
+        );
         Ok(())
     }
 
