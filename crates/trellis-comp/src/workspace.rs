@@ -1882,4 +1882,536 @@ mod tests {
         assert_eq!(n2_back, 1);
         Ok(())
     }
+
+    const fn rect(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// `test_core()` plus a second output `DP-1` to the right of `eDP-1` (which stays focused).
+    fn two_output_core() -> Result<CompositorCore, ProtoError> {
+        let mut core = test_core()?;
+        core.connect_output("DP-1", rect(1920, 0, 2560, 1440));
+        Ok(core)
+    }
+
+    /// Maps `app_id` onto `output` by pointing the focused output at it first.
+    fn map_on(core: &mut CompositorCore, output: &str, app_id: &str) -> u64 {
+        core.focused_output = Some(output.to_owned());
+        core.map_window(spec(app_id))
+    }
+
+    /// Geometry the layout gives a lone tiled window inside `area` with `core`'s tiling config.
+    fn solo_tile(core: &CompositorCore, area: Rect) -> Option<Rect> {
+        solve_layout(
+            area,
+            1,
+            LayoutParams {
+                kind: LayoutKind::Tile,
+                nmaster: core.config().tiling.nmaster,
+                mfact: core.config().tiling.mfact,
+                inner_gap_px: core.config().tiling.inner_gap_px,
+                outer_gap_px: core.config().tiling.outer_gap_px,
+            },
+        )
+        .first()
+        .copied()
+    }
+
+    fn geometry_of(core: &CompositorCore, id: u64) -> Option<Rect> {
+        core.windows.get(&id).map(|w| w.geometry)
+    }
+
+    fn remembered(core: &CompositorCore, output: &str, bits: u16) -> Option<u64> {
+        core.outputs
+            .get(output)
+            .and_then(|o| o.last_focused_by_tag.get(&bits).copied())
+    }
+
+    fn float_rule(name: &str, app: Option<&str>, title: Option<&str>) -> WindowRuleConfig {
+        WindowRuleConfig {
+            name: name.to_owned(),
+            app_id_regex: app.map(str::to_owned),
+            title_regex: title.map(str::to_owned),
+            tag: None,
+            floating: Some(true),
+            sticky: None,
+            scratchpad: None,
+        }
+    }
+
+    #[test]
+    fn output_insets_is_zero_only_when_every_edge_is_zero() {
+        let zero = OutputInsets::default();
+        assert!(zero.is_zero());
+        for insets in [
+            OutputInsets { top: 1, ..zero },
+            OutputInsets { bottom: 1, ..zero },
+            OutputInsets { left: 1, ..zero },
+            OutputInsets { right: 1, ..zero },
+        ] {
+            assert!(!insets.is_zero(), "{insets:?} reserves space");
+        }
+    }
+
+    #[test]
+    fn apply_config_compiles_rules_applies_privacy_and_relayouts() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let a = core.map_window(spec("foot"));
+        let with_bar = geometry_of(&core, a);
+        assert_eq!(
+            with_bar,
+            solo_tile(&core, rect(0, 28, 1920, 1052)),
+            "default top bar"
+        );
+
+        let mut cfg = core.config().clone();
+        cfg.bar.enabled = false;
+        cfg.privacy.blackout_on_screen_lock = false;
+        core.apply_config(cfg.clone())?;
+        assert!(!core.config().bar.enabled);
+        assert_eq!(
+            geometry_of(&core, a),
+            solo_tile(&core, rect(0, 0, 1920, 1080)),
+            "relayout fills the bar-less output"
+        );
+        assert!(
+            !core.privacy_gate_mut().set_screen_locked(true).active,
+            "privacy policy from the new config is applied"
+        );
+        let _ = core.privacy_gate_mut().set_screen_locked(false);
+
+        let mut bad = cfg.clone();
+        bad.bar.enabled = true;
+        bad.rules.push(float_rule("broken", Some("("), None));
+        assert!(core.apply_config(bad.clone()).is_err());
+        assert!(
+            !core.config().bar.enabled,
+            "rejected config leaves state as-is"
+        );
+
+        // The `CompositorBackend` trait entry point forwards to the same logic.
+        assert!(
+            <CompositorCore as trellis_proto::CompositorBackend>::apply_config(&mut core, bad)
+                .is_err()
+        );
+        cfg.bar.enabled = true;
+        <CompositorCore as trellis_proto::CompositorBackend>::apply_config(&mut core, cfg)?;
+        assert!(core.config().bar.enabled);
+        assert_eq!(geometry_of(&core, a), with_bar);
+        Ok(())
+    }
+
+    #[test]
+    fn set_output_insets_relayouts_against_layer_shell_work_area() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let a = core.map_window(spec("foot"));
+        let before = geometry_of(&core, a);
+        let insets = OutputInsets {
+            top: 40,
+            bottom: 10,
+            left: 0,
+            right: 0,
+        };
+        core.set_output_insets("eDP-1", Some(insets));
+        assert_eq!(
+            core.outputs.get("eDP-1").and_then(|o| o.insets),
+            Some(insets)
+        );
+        let inset_tile = solo_tile(&core, rect(0, 40, 1920, 1030));
+        assert_eq!(geometry_of(&core, a), inset_tile);
+        assert_ne!(inset_tile, before);
+        core.set_output_insets("nope", Some(OutputInsets::default()));
+        assert_eq!(
+            geometry_of(&core, a),
+            inset_tile,
+            "unknown output is a no-op"
+        );
+        core.set_output_insets("eDP-1", None);
+        assert_eq!(geometry_of(&core, a), before, "back to the config bar area");
+        Ok(())
+    }
+
+    #[test]
+    fn work_area_for_honors_insets_then_bar_edge_then_full_output() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let geo = rect(100, 50, 1000, 800);
+        let insets = OutputInsets {
+            top: 30,
+            bottom: 20,
+            left: 10,
+            right: 40,
+        };
+        assert_eq!(
+            core.work_area_for(geo, Some(insets)),
+            rect(110, 80, 950, 750)
+        );
+        assert_eq!(core.work_area_for(geo, None), rect(100, 78, 1000, 772));
+        core.config.bar.edge = trellis_proto::config::BarEdge::Bottom;
+        assert_eq!(core.work_area_for(geo, None), rect(100, 50, 1000, 772));
+        core.config.bar.enabled = false;
+        assert_eq!(core.work_area_for(geo, None), geo);
+        Ok(())
+    }
+
+    #[test]
+    fn floating_windows_center_only_when_rules_ask_for_it() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let pip = core.map_window(NewWindowSpec {
+            kind: WindowKind::PictureInPicture,
+            ..spec("mpv")
+        });
+        assert_eq!(
+            geometry_of(&core, pip),
+            Some(rect(0, 28, 800, 600)),
+            "PiP floats at the work-area origin, uncentered"
+        );
+        let dialog = core.map_window(NewWindowSpec {
+            kind: WindowKind::DialogOrModal,
+            ..spec("polkit")
+        });
+        assert_eq!(
+            geometry_of(&core, dialog),
+            Some(center_rect(rect(0, 28, 1920, 1052), 800, 600))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unmapping_an_unfocused_window_never_moves_focus() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let a = core.map_window(spec("a"));
+        let b = core.map_window(spec("b"));
+        let c = core.map_window(spec("c"));
+        core.focused_window = None;
+        core.unmap_window(c);
+        assert_eq!(core.focused_window, None, "no focus is invented on unmap");
+        core.focus_window(Some(a));
+        core.unmap_window(b);
+        assert_eq!(core.focused_window, Some(a));
+        Ok(())
+    }
+
+    #[test]
+    fn unmap_forgets_only_the_closed_window_in_tag_focus_history() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let _a = core.map_window(spec("a"));
+        let b = core.map_window(spec("b"));
+        let tag2 = tag(2)?;
+        core.view_tags(tag2);
+        let c = core.map_window(spec("c"));
+        let d = core.map_window(spec("d"));
+        assert_eq!(remembered(&core, "eDP-1", 1), Some(b));
+        core.unmap_window(c);
+        assert_eq!(remembered(&core, "eDP-1", 1), Some(b), "tag 1 memory kept");
+        assert_eq!(core.focused_window, Some(d));
+        core.unmap_window(d);
+        assert_eq!(remembered(&core, "eDP-1", tag2.bits()), None);
+        core.view_tags(TagMask::TAG_ONE);
+        assert_eq!(core.focused_window, Some(b));
+        Ok(())
+    }
+
+    #[test]
+    fn unmapping_unfocused_swallower_restores_terminal_without_taking_focus()
+    -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let term = core.map_window(spec("foot"));
+        let viewer = core.map_window(NewWindowSpec {
+            parent_terminal_id: Some(term),
+            ..spec("zathura")
+        });
+        let other = core.map_window(spec("other"));
+        assert_eq!(core.focused_window, Some(other));
+        core.unmap_window(viewer);
+        assert_eq!(
+            core.windows.get(&term).map(|w| w.swallowed_by),
+            Some(None),
+            "terminal is unswallowed"
+        );
+        assert_eq!(core.focused_window, Some(other), "focus stays put");
+        Ok(())
+    }
+
+    #[test]
+    fn update_window_metadata_reports_changes_and_refloats_on_rule_match() -> Result<(), ProtoError>
+    {
+        let mut cfg = TrellisConfig::default();
+        cfg.rules.clear();
+        cfg.rules
+            .push(float_rule("floaty-app", Some("^floaty$"), None));
+        cfg.rules
+            .push(float_rule("float-title", None, Some("^float-me$")));
+        let mut core = CompositorCore::new(cfg)?;
+        core.connect_output("eDP-1", rect(0, 0, 1920, 1080));
+        let a = core.map_window(spec("foot"));
+        let tiled = geometry_of(&core, a);
+
+        assert_eq!(
+            core.update_window_metadata(999, Some("x".into()), None),
+            (false, false)
+        );
+        assert_eq!(
+            core.update_window_metadata(a, Some("foot".into()), Some("foot".into())),
+            (false, false),
+            "identical metadata is not a change"
+        );
+        assert_eq!(
+            core.update_window_metadata(a, Some("vim".into()), None),
+            (true, false)
+        );
+        assert_eq!(core.windows.get(&a).map(|w| w.title.as_str()), Some("vim"));
+        assert_eq!(
+            core.update_window_metadata(a, None, Some("bar".into())),
+            (true, false)
+        );
+        assert_eq!(core.windows.get(&a).map(|w| w.app_id.as_str()), Some("bar"));
+        // A title-only change never re-evaluates floating rules, even if one would match.
+        assert_eq!(
+            core.update_window_metadata(a, Some("float-me".into()), None),
+            (true, false)
+        );
+        assert_eq!(core.windows.get(&a).map(|w| w.floating), Some(false));
+        assert_eq!(geometry_of(&core, a), tiled);
+
+        let b = core.map_window(spec("b"));
+        assert_eq!(
+            core.update_window_metadata(b, None, Some("floaty".into())),
+            (true, true),
+            "app_id change matching a floating rule floats the window"
+        );
+        assert_eq!(core.windows.get(&b).map(|w| w.floating), Some(true));
+        assert_eq!(
+            geometry_of(&core, b),
+            Some(center_rect(rect(0, 28, 1920, 1052), 680, 440))
+        );
+        assert_eq!(
+            core.update_window_metadata(b, None, Some("still-floating".into())),
+            (true, false),
+            "already-floating windows are not re-placed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn restored_placement_records_tag_memory_but_only_focused_overwrites() -> Result<(), ProtoError>
+    {
+        let mut core = test_core()?;
+        let tag2 = tag(2)?;
+        let a = core.map_window_with_focus(spec("a"), false);
+        let b = core.map_window_with_focus(spec("b"), false);
+        core.apply_restored_window_placement(a, tag2, 0, false, false, false);
+        assert_eq!(
+            remembered(&core, "eDP-1", tag2.bits()),
+            Some(a),
+            "first claims it"
+        );
+        core.apply_restored_window_placement(b, tag2, 1, false, false, false);
+        assert_eq!(
+            remembered(&core, "eDP-1", tag2.bits()),
+            Some(a),
+            "unfocused keeps it"
+        );
+        core.apply_restored_window_placement(b, tag2, 1, false, true, false);
+        assert_eq!(
+            remembered(&core, "eDP-1", tag2.bits()),
+            Some(b),
+            "focused wins"
+        );
+        assert_eq!(core.focused_window, None, "hidden tag never takes focus");
+        Ok(())
+    }
+
+    #[test]
+    fn restored_placement_refocuses_when_current_focus_is_on_another_output()
+    -> Result<(), ProtoError> {
+        let mut core = two_output_core()?;
+        let f = map_on(&mut core, "DP-1", "f");
+        core.focused_output = Some("eDP-1".to_owned());
+        let r = core.map_window_with_focus(spec("r"), false);
+        assert_eq!(
+            core.windows.get(&r).map(|w| w.output.as_str()),
+            Some("eDP-1")
+        );
+        assert_eq!(core.focused_window, Some(f));
+        core.apply_restored_window_placement(r, TagMask::TAG_ONE, 0, false, false, true);
+        assert_eq!(core.focused_window, Some(r));
+        Ok(())
+    }
+
+    #[test]
+    fn restored_unfocused_window_does_not_steal_existing_focus() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let a = core.map_window(spec("a"));
+        let b = core.map_window_with_focus(spec("b"), false);
+        core.apply_restored_window_placement(b, TagMask::TAG_ONE, 0, false, false, false);
+        assert_eq!(core.focused_window, Some(a));
+        Ok(())
+    }
+
+    #[test]
+    fn toggle_view_tags_merges_views_and_keeps_visible_focus() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let tag2 = tag(2)?;
+        let _a = core.map_window(spec("a"));
+        let b = core.map_window(spec("b"));
+        core.view_tags(tag2);
+        let c = core.map_window(spec("c"));
+        core.view_tags(TagMask::TAG_ONE);
+        assert_eq!(core.focused_window, Some(b));
+
+        core.toggle_view_tags(tag2);
+        assert_eq!(core.primary_output_view().0, 0b11);
+        assert_eq!(core.focused_window, Some(b), "still-visible focus is kept");
+
+        core.toggle_view_tags(TagMask::TAG_ONE);
+        assert_eq!(core.primary_output_view().0, 0b10);
+        assert_eq!(core.focused_window, Some(c), "focus leaves the hidden tag");
+
+        core.toggle_view_tags(tag2);
+        assert_eq!(
+            core.primary_output_view().0,
+            0b10,
+            "view never becomes empty"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn send_focused_to_hidden_tag_moves_window_and_refocuses() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let tag2 = tag(2)?;
+        let a = core.map_window(spec("a"));
+        let b = core.map_window(spec("b"));
+        core.send_focused_to_tags(TagMask::from_raw(0));
+        assert_eq!(core.windows.get(&b).map(|w| w.tags), Some(TagMask::TAG_ONE));
+        core.send_focused_to_tags(tag2);
+        assert_eq!(core.windows.get(&b).map(|w| w.tags), Some(tag2));
+        assert_eq!(
+            core.focused_window,
+            Some(a),
+            "focus moves to a visible window"
+        );
+        assert_eq!(remembered(&core, "eDP-1", tag2.bits()), Some(b));
+        assert_eq!(
+            geometry_of(&core, a),
+            solo_tile(&core, rect(0, 28, 1920, 1052)),
+            "remaining window retiles alone"
+        );
+        core.view_tags(tag2);
+        assert_eq!(core.focused_window, Some(b));
+        Ok(())
+    }
+
+    #[test]
+    fn cycle_focus_steps_forward_and_ignores_other_outputs() -> Result<(), ProtoError> {
+        let mut core = two_output_core()?;
+        let a = map_on(&mut core, "eDP-1", "a");
+        let b = map_on(&mut core, "eDP-1", "b");
+        let _c = map_on(&mut core, "DP-1", "c");
+        core.focus_window(Some(a));
+        core.cycle_focus(true);
+        assert_eq!(
+            core.focused_window,
+            Some(b),
+            "forward steps to the next window"
+        );
+        core.cycle_focus(true);
+        assert_eq!(core.focused_window, Some(a), "wraps without visiting DP-1");
+        Ok(())
+    }
+
+    #[test]
+    fn primary_output_per_tag_layouts_includes_live_and_saved_workspaces() -> Result<(), ProtoError>
+    {
+        assert!(
+            CompositorCore::new(TrellisConfig::default())?
+                .primary_output_per_tag_layouts()
+                .is_empty()
+        );
+        let mut core = test_core()?;
+        core.set_layout(LayoutKind::Monocle);
+        core.view_tags(tag(2)?);
+        let map = core.primary_output_per_tag_layouts();
+        assert_eq!(map.keys().copied().collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(map.get(&1).map(|s| s.layout), Some(LayoutKind::Monocle));
+        assert_eq!(map.get(&2).map(|s| s.layout), Some(LayoutKind::Tile));
+        Ok(())
+    }
+
+    #[test]
+    fn restore_output_view_drops_zero_mask_entries_and_clamps_saved_layouts()
+    -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let saved = TagLayoutState {
+            layout: LayoutKind::Monocle,
+            mfact: 5.0,
+            nmaster: 0,
+        };
+        let per_tag = BTreeMap::from([(0, saved), (0b10, saved)]);
+        core.restore_output_view(TagMask::TAG_ONE, LayoutKind::Tile, 0.5, 2, &per_tag);
+        let map = core.primary_output_per_tag_layouts();
+        assert_eq!(map.keys().copied().collect::<Vec<_>>(), vec![1, 0b10]);
+        assert_eq!(
+            map.get(&0b10),
+            Some(&TagLayoutState {
+                layout: LayoutKind::Monocle,
+                mfact: 0.9,
+                nmaster: 1,
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn export_wm_state_scopes_occupancy_and_focus_per_output() -> Result<(), ProtoError> {
+        let mut core = two_output_core()?;
+        let a = map_on(&mut core, "eDP-1", "a");
+        let _b = map_on(&mut core, "eDP-1", "b");
+        core.send_focused_to_tags(tag(3)?);
+        let _c = map_on(&mut core, "DP-1", "c");
+        core.send_focused_to_tags(tag(4)?);
+        core.focus_window(Some(a));
+        let wm = core.export_wm_state();
+        let out = |name: &str| wm.outputs.iter().find(|o| o.name == name);
+        assert_eq!(out("eDP-1").map(|o| o.occupied_tags), Some(0b101));
+        assert_eq!(out("DP-1").map(|o| o.occupied_tags), Some(0b1000));
+        assert_eq!(
+            out("eDP-1").and_then(|o| o.focused_title.clone()),
+            Some("a".to_owned())
+        );
+        assert_eq!(out("DP-1").map(|o| o.focused_title.clone()), Some(None));
+        Ok(())
+    }
+
+    #[test]
+    fn first_visible_window_on_skips_other_outputs() -> Result<(), ProtoError> {
+        let mut core = two_output_core()?;
+        let external = map_on(&mut core, "DP-1", "dp");
+        let laptop = map_on(&mut core, "eDP-1", "edp");
+        assert_eq!(external, 1);
+        assert_eq!(core.first_visible_window_on("eDP-1"), Some(laptop));
+        assert_eq!(core.first_visible_window_on("DP-1"), Some(external));
+        assert_eq!(core.first_visible_window_on("nope"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn compositor_backend_trait_exports_live_state() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let a = core.map_window(spec("a"));
+        let _ = core.privacy_gate_mut().toggle_user_hotkey();
+        let wm = <CompositorCore as trellis_proto::CompositorBackend>::export_wm_state(&core);
+        assert_eq!(wm, core.export_wm_state());
+        assert_eq!(wm.focused_window_id, Some(a));
+        let privacy =
+            <CompositorCore as trellis_proto::CompositorBackend>::export_privacy_state(&core);
+        assert!(privacy.active);
+        assert_eq!(privacy, core.privacy_gate().state());
+        Ok(())
+    }
 }
