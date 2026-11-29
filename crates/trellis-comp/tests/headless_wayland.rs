@@ -369,6 +369,10 @@ fn isolated_runtime_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("trellis-wl-{label}-{}-{nanos}", std::process::id()))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "long linear E2E script; split in the unwrap-free rewrite"
+)]
 #[test]
 fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1167,6 +1171,10 @@ fn dmabuf_v4_feedback_subcompositor_and_viewporter_advertise_for_gpu_clients()
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "long linear E2E script; split in the unwrap-free rewrite"
+)]
 #[test]
 fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
 -> Result<(), Box<dyn std::error::Error>> {

@@ -246,8 +246,14 @@ impl CompositorCore {
         }
 
         if is_new {
+            let connected: std::collections::BTreeSet<String> =
+                self.outputs.keys().cloned().collect();
             for win in self.windows.values_mut() {
-                if win.origin_output == name && win.output != name {
+                let returning_home = win.origin_output == name && win.output != name;
+                // Windows stranded on an output that no longer exists (e.g. every monitor
+                // was unplugged, or mapped onto the "default" placeholder) adopt this one.
+                let orphaned = !connected.contains(&win.output);
+                if returning_home || orphaned {
                     win.output.clone_from(&name);
                 }
             }
@@ -347,6 +353,7 @@ impl CompositorCore {
             None
         };
 
+        let output_name_for_focus = output_name.clone();
         let win = ManagedWindow {
             id,
             app_id: spec.app_id,
@@ -370,8 +377,15 @@ impl CompositorCore {
         self.windows.insert(id, win);
         self.window_order.push(id);
         if auto_focus {
-            self.focus_window(Some(id));
+            if tags.intersects(selected_tags) {
+                self.focus_window(Some(id));
+            } else if let Some(out) = self.outputs.get_mut(&output_name_for_focus) {
+                // A rule sent it to a tag the user isn't viewing: don't hand it the keyboard
+                // now, but make it the remembered focus when that tag is viewed.
+                out.last_focused_by_tag.insert(tags.bits(), id);
+            }
         }
+        self.ensure_focus_visible();
         self.relayout_all();
         id
     }
@@ -399,6 +413,7 @@ impl CompositorCore {
             self.focus_window(next);
         }
 
+        self.ensure_focus_visible();
         self.relayout_all();
     }
 
@@ -552,7 +567,7 @@ impl CompositorCore {
                 });
             if !current_is_visible {
                 let next = self.preferred_visible_window_on(&out_name);
-                self.focused_window = next;
+                self.focus_window(next);
             }
         } else if visible_now && self.focused_window.is_none() {
             self.focus_window(Some(id));
@@ -727,16 +742,16 @@ impl CompositorCore {
         if visible.is_empty() {
             return;
         }
+        let last_idx = visible.len().saturating_sub(1);
         let current_idx = self
             .focused_window
-            .and_then(|fid| visible.iter().position(|&id| id == fid))
-            .unwrap_or(0);
-        let next_idx = if forward {
-            (current_idx + 1) % visible.len()
-        } else if current_idx == 0 {
-            visible.len() - 1
-        } else {
-            current_idx - 1
+            .and_then(|fid| visible.iter().position(|&id| id == fid));
+        // When focus is not among the visible windows (`None`), start at the matching end.
+        let next_idx = match (current_idx, forward) {
+            (Some(i), true) if i < last_idx => i.saturating_add(1),
+            (_, true) => 0,
+            (Some(i), false) if i > 0 => i.saturating_sub(1),
+            (_, false) => last_idx,
         };
         if let Some(&target_id) = visible.get(next_idx) {
             self.focus_window(Some(target_id));
@@ -842,6 +857,7 @@ impl CompositorCore {
         if let Some(id) = shown_id {
             self.focus_window(Some(id));
         }
+        self.ensure_focus_visible();
         self.relayout_all();
     }
 
@@ -896,6 +912,10 @@ impl CompositorCore {
         let Some(out_name) = self.focused_output.clone() else {
             return;
         };
+        if selected_tags.is_empty() {
+            // A corrupt/empty mask must not overwrite the current workspace's layout.
+            return;
+        }
         if let Some(out) = self.outputs.get_mut(&out_name) {
             out.per_tag_layout.clear();
             for (&mask, &state) in per_tag_layouts {
@@ -910,9 +930,7 @@ impl CompositorCore {
                     );
                 }
             }
-            if !selected_tags.is_empty() {
-                out.selected_tags = selected_tags;
-            }
+            out.selected_tags = selected_tags;
             out.layout = layout;
             out.mfact = mfact.clamp(0.1, 0.9);
             out.nmaster = nmaster.clamp(1, 16);
@@ -1037,6 +1055,29 @@ impl CompositorCore {
         })
     }
 
+    /// Invariant repair: keyboard focus must never rest on a window the user cannot see
+    /// (hidden tag, hidden scratchpad, swallowed terminal, or destroyed). If it does, move it
+    /// to the remembered/first visible window on the focused output. `None` stays `None`.
+    fn ensure_focus_visible(&mut self) {
+        let Some(fid) = self.focused_window else {
+            return;
+        };
+        let out_name = self
+            .windows
+            .get(&fid)
+            .map(|w| w.output.clone())
+            .or_else(|| self.focused_output.clone());
+        let Some(out_name) = out_name else {
+            self.focused_window = None;
+            return;
+        };
+        if self.is_window_visible_on(fid, &out_name) {
+            return;
+        }
+        let next = self.preferred_visible_window_on(&out_name);
+        self.focus_window(next);
+    }
+
     fn preferred_visible_window_on(&self, output_name: &str) -> Option<u64> {
         let out = self.outputs.get(output_name)?;
         if let Some(&remembered) = out.last_focused_by_tag.get(&out.selected_tags.bits())
@@ -1073,6 +1114,7 @@ impl CompositorCore {
                             && !w.floating
                             && !w.fullscreen
                             && w.swallowed_by.is_none()
+                            && !w.is_scratchpad_hidden()
                             && w.tags.intersects(out.selected_tags)
                     })
                 })
@@ -1142,6 +1184,214 @@ mod tests {
             },
         );
         Ok(core)
+    }
+
+    fn spec(app_id: &str) -> NewWindowSpec {
+        NewWindowSpec {
+            app_id: app_id.to_owned(),
+            title: app_id.to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        }
+    }
+
+    fn core_with_tag_rule() -> Result<CompositorCore, ProtoError> {
+        let mut core = test_core()?;
+        let mut cfg = core.config().clone();
+        cfg.rules.push(WindowRuleConfig {
+            name: "mail-to-tag-3".to_owned(),
+            app_id_regex: Some("^mail$".to_owned()),
+            title_regex: None,
+            tag: Some(3),
+            floating: None,
+            sticky: None,
+            scratchpad: None,
+        });
+        core = CompositorCore::new(cfg)?;
+        core.connect_output(
+            "eDP-1",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
+        Ok(core)
+    }
+
+    #[test]
+    fn window_ruled_onto_hidden_tag_does_not_steal_focus_but_is_remembered()
+    -> Result<(), ProtoError> {
+        let mut core = core_with_tag_rule()?;
+        let term = core.map_window(spec("foot"));
+        let mail = core.map_window(spec("mail"));
+        assert_eq!(
+            core.focused_window,
+            Some(term),
+            "hidden-tag window must not take focus"
+        );
+        assert!(
+            core.windows
+                .get(&mail)
+                .is_some_and(|w| w.tags.bits() == 0b100)
+        );
+        core.view_tags(TagMask::from_raw(0b100));
+        assert_eq!(
+            core.focused_window,
+            Some(mail),
+            "remembered focus when its tag is viewed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hiding_focused_scratchpad_moves_focus_to_a_visible_window() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let term = core.map_window(spec("foot"));
+        let pad = core.map_window(spec("btop2"));
+        assert_eq!(core.focused_window, Some(pad));
+        core.toggle_scratchpad("btop2");
+        assert!(
+            core.windows
+                .get(&pad)
+                .is_some_and(ManagedWindow::is_scratchpad_hidden)
+        );
+        assert_eq!(
+            core.focused_window,
+            Some(term),
+            "focus must leave the hidden scratchpad"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_non_floating_scratchpad_does_not_occupy_a_tile() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let a = core.map_window(spec("foot"));
+        let pad = core.map_window(spec("btop2"));
+        if let Some(w) = core.windows.get_mut(&pad) {
+            w.floating = false; // e.g. a later rule or restore unset floating
+        }
+        core.toggle_scratchpad("btop2");
+        let full = core.windows.get(&a).map(|w| w.geometry);
+        let solo = solve_layout(
+            core.work_area_for(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                None,
+            ),
+            1,
+            LayoutParams {
+                kind: LayoutKind::Tile,
+                nmaster: core.config().tiling.nmaster,
+                mfact: core.config().tiling.mfact,
+                inner_gap_px: core.config().tiling.inner_gap_px,
+                outer_gap_px: core.config().tiling.outer_gap_px,
+            },
+        );
+        assert_eq!(
+            full,
+            solo.first().copied(),
+            "lone visible window must fill the work area"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn focus_next_from_unlisted_focus_starts_at_first_window_and_prev_at_last()
+    -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let a = core.map_window(spec("a"));
+        let b = core.map_window(spec("b"));
+        let c = core.map_window(spec("c"));
+        core.focused_window = None;
+        core.cycle_focus(true);
+        assert_eq!(core.focused_window, Some(a));
+        core.focused_window = None;
+        core.cycle_focus(false);
+        assert_eq!(core.focused_window, Some(c));
+        core.focus_window(Some(c));
+        core.cycle_focus(true);
+        assert_eq!(core.focused_window, Some(a), "wraps forward");
+        core.cycle_focus(false);
+        assert_eq!(core.focused_window, Some(c), "wraps backward");
+        core.cycle_focus(false);
+        assert_eq!(core.focused_window, Some(b));
+        Ok(())
+    }
+
+    #[test]
+    fn restore_output_view_ignores_empty_mask_entirely() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let before = core.primary_output_view();
+        core.restore_output_view(
+            TagMask::from_raw(0),
+            LayoutKind::Monocle,
+            0.8,
+            3,
+            &BTreeMap::new(),
+        );
+        assert_eq!(core.primary_output_view(), before);
+        core.restore_output_view(
+            TagMask::from_raw(0b10),
+            LayoutKind::Monocle,
+            0.8,
+            3,
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            core.primary_output_view(),
+            (0b10, LayoutKind::Monocle, 0.8, 3)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn windows_stranded_without_outputs_adopt_the_next_connected_output() -> Result<(), ProtoError>
+    {
+        let mut core = test_core()?;
+        let a = core.map_window(spec("foot"));
+        core.disconnect_output("eDP-1");
+        let b = core.map_window(spec("late"));
+        core.connect_output(
+            "HDMI-A-1",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            },
+        );
+        for id in [a, b] {
+            assert_eq!(
+                core.windows.get(&id).map(|w| w.output.as_str()),
+                Some("HDMI-A-1"),
+                "window {id} must not stay on a disconnected output"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn restored_focus_fallback_records_focus_bookkeeping() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let a = core.map_window_with_focus(spec("a"), false);
+        core.apply_restored_window_placement(a, TagMask::TAG_ONE, 0, false, false, true);
+        assert_eq!(core.focused_window, Some(a));
+        assert_eq!(core.focused_output.as_deref(), Some("eDP-1"));
+        assert_eq!(
+            core.outputs
+                .get("eDP-1")
+                .and_then(|o| o.last_focused_by_tag.get(&1).copied()),
+            Some(a)
+        );
+        Ok(())
     }
 
     #[test]

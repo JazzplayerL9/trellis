@@ -45,7 +45,9 @@ use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig,
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
 use crate::gles_composite::composite_frame_gles;
 use crate::headless_render::render_desktop_snapshot;
-use crate::reload::{consume_reload_trigger, save_reload_checkpoint, take_reload_checkpoint};
+use crate::reload::{
+    consume_reload_trigger, save_reload_checkpoint_degrading, take_reload_checkpoint,
+};
 use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, default_user_config_path, format_local_clock_with};
 use crate::supervisor_bridge::SupervisorBridge;
@@ -206,6 +208,27 @@ struct DrmRuntime {
 }
 
 impl DrmRuntime {
+    /// Saves the reload checkpoint *before* committing to a reload. If it cannot be saved at
+    /// all, the reload is refused and the session keeps running: restarting without a
+    /// checkpoint would drop every window and any active Privacy Blackout.
+    fn request_reload(&mut self) {
+        let ckpt = self.server.build_reload_checkpoint();
+        match save_reload_checkpoint_degrading(&self.runtime_dir, &ckpt) {
+            Ok(path) => {
+                info!(
+                    path = %path.display(),
+                    terminals = ckpt.terminals.len(),
+                    apps = ckpt.apps.len(),
+                    "saved reload checkpoint; handing off to upgraded trellis-comp"
+                );
+                self.exit_reason = Some(SessionExit::Reload);
+            }
+            Err(err) => {
+                warn!(error = %err, "refusing live reload: checkpoint could not be saved");
+            }
+        }
+    }
+
     fn render_all_outputs(&mut self) {
         if !self.active || !self.dirty {
             return;
@@ -548,7 +571,7 @@ fn register_event_sources(
                         // trigger file could otherwise defeat the lock screen.
                         warn!("ignoring trellis-reload trigger while the session is locked");
                     } else {
-                        state.exit_reason = Some(SessionExit::Reload);
+                        state.request_reload();
                     }
                 }
                 TimeoutAction::ToDuration(Duration::from_secs(1))
@@ -612,9 +635,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                     ActionOutcome::ExitRequested => {
                         state.exit_reason = Some(SessionExit::Logout);
                     }
-                    ActionOutcome::ReloadRequested => {
-                        state.exit_reason = Some(SessionExit::Reload);
-                    }
+                    ActionOutcome::ReloadRequested => state.request_reload(),
                     _ => {}
                 }
                 state.dirty = true;
@@ -684,17 +705,7 @@ fn seed_drm_placeholders(server: &mut HeadlessWaylandServer, wayland_display: &s
 
 fn finalize_drm_exit(runtime: &DrmRuntime) -> SessionExit {
     let reason = runtime.exit_reason.unwrap_or(SessionExit::Logout);
-    if reason == SessionExit::Reload {
-        let ckpt = runtime.server.build_reload_checkpoint();
-        if let Err(err) = save_reload_checkpoint(&runtime.runtime_dir, &ckpt) {
-            warn!(error = %err, "failed saving reload checkpoint before live reload");
-        } else {
-            info!(
-                terminals = ckpt.terminals.len(),
-                "saved reload checkpoint; handing off to upgraded trellis-comp"
-            );
-        }
-    } else {
+    if reason == SessionExit::Logout {
         info!("Trellis Desktop bare-metal DRM session exited cleanly");
     }
     reason
@@ -733,10 +744,7 @@ fn initialize_wayland_for_drm(
 
     let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
     server.enable_dmabuf(main_device, &dmabuf_formats);
-    let mut xwayland = server.enable_xwayland(true);
-    if let Some(ref mut xwl) = xwayland {
-        let _ = server.wait_xwayland_ready(xwl, Duration::from_millis(600));
-    }
+    let xwayland = server.start_xwayland(true, Duration::from_millis(600));
 
     let _ = consume_reload_trigger(runtime_dir);
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {

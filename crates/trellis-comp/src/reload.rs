@@ -17,7 +17,8 @@
 //!   so a stale file from a previous login never mutates a fresh session.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt as _;
+use std::io::Read as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -173,6 +174,12 @@ pub fn consume_reload_trigger(runtime_dir: &Path) -> bool {
     if !path.exists() {
         return false;
     }
+    if let Some(parent) = path.parent()
+        && let Err(err) = trellis_proto::runtime_paths::verify_private_dir(parent)
+    {
+        warn!(error = %err, "ignoring reload trigger in a non-private directory");
+        return false;
+    }
     match std::fs::remove_file(&path) {
         Ok(()) => {
             info!(path = %path.display(), "consumed live trellis-reload trigger");
@@ -197,8 +204,7 @@ pub fn save_reload_checkpoint(
 ) -> std::io::Result<PathBuf> {
     let dest = checkpoint_path(runtime_dir);
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        trellis_proto::runtime_paths::ensure_private_dir(parent)?;
     }
 
     let bytes = serde_json::to_vec_pretty(checkpoint)
@@ -210,8 +216,16 @@ pub fn save_reload_checkpoint(
     }
 
     let tmp = dest.with_extension(format!("json.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    let _ = std::fs::remove_file(&tmp);
+    // `create_new` (O_EXCL) never follows a planted symlink; the file is born `0600`.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    std::io::Write::write_all(&mut file, &bytes)?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, &dest)?;
     Ok(dest)
 }
@@ -226,19 +240,23 @@ pub fn take_reload_checkpoint(runtime_dir: &Path) -> Option<ReloadCheckpoint> {
     if !path.exists() {
         return None;
     }
-
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.file_type().is_file()
-        || usize::try_from(meta.len()).unwrap_or(usize::MAX) > MAX_CHECKPOINT_BYTES
+    if let Some(parent) = path.parent()
+        && let Err(err) = trellis_proto::runtime_paths::verify_private_dir(parent)
     {
-        let _ = std::fs::remove_file(&path);
-        warn!(path = %path.display(), "discarded invalid or oversized reload checkpoint");
+        // A checkpoint carries argv we would execute: never trust one from a planted dir.
+        warn!(error = %err, "ignoring reload checkpoint in a non-private directory");
         return None;
     }
 
-    let raw = std::fs::read(&path).ok();
+    let raw = read_private_checkpoint(&path);
     let _ = std::fs::remove_file(&path);
-    let bytes = raw?;
+    let bytes = match raw {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            warn!(path = %path.display(), error = %err, "discarded unreadable reload checkpoint");
+            return None;
+        }
+    };
 
     let mut ckpt: ReloadCheckpoint = match serde_json::from_slice(&bytes) {
         Ok(c) => c,
@@ -267,6 +285,59 @@ pub fn take_reload_checkpoint(runtime_dir: &Path) -> Option<ReloadCheckpoint> {
     ckpt.terminals.truncate(MAX_SAVED_TERMINALS);
     ckpt.apps.truncate(MAX_SAVED_APPS);
     Some(ckpt)
+}
+
+/// Reads a checkpoint through a single file handle (no stat/open race): it must be a regular
+/// file owned by us, not a symlink, and at most [`MAX_CHECKPOINT_BYTES`].
+fn read_private_checkpoint(path: &Path) -> std::io::Result<Vec<u8>> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() || meta.uid() != trellis_proto::runtime_paths::current_euid()? {
+        return Err(std::io::Error::other(
+            "checkpoint is not a regular file owned by us",
+        ));
+    }
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(MAX_CHECKPOINT_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    file.take(limit).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CHECKPOINT_BYTES {
+        return Err(std::io::Error::other("checkpoint exceeds the 64 KiB limit"));
+    }
+    Ok(bytes)
+}
+
+/// Linux `O_NOFOLLOW` (`open(2)` fails with `ELOOP` if the final component is a symlink).
+const O_NOFOLLOW: i32 = 0o400_000;
+
+/// Saves `checkpoint`, dropping GUI apps and then terminals if it exceeds the size cap.
+///
+/// Tag/layout and **privacy** state are always kept, so a reload can never silently drop an
+/// active Privacy Blackout.
+///
+/// # Errors
+/// Returns the last I/O error if even the minimal checkpoint cannot be written; callers must
+/// then refuse the reload.
+pub fn save_reload_checkpoint_degrading(
+    runtime_dir: &Path,
+    checkpoint: &ReloadCheckpoint,
+) -> std::io::Result<PathBuf> {
+    match save_reload_checkpoint(runtime_dir, checkpoint) {
+        Ok(path) => return Ok(path),
+        Err(err) => warn!(error = %err, "full reload checkpoint failed; retrying without apps"),
+    }
+    let mut reduced = checkpoint.clone();
+    reduced.apps.clear();
+    match save_reload_checkpoint(runtime_dir, &reduced) {
+        Ok(path) => return Ok(path),
+        Err(err) => warn!(error = %err, "retrying reload checkpoint without terminals"),
+    }
+    reduced.terminals.clear();
+    save_reload_checkpoint(runtime_dir, &reduced)
 }
 
 /// Best-effort lookup of a GUI Wayland client's sanitized launch `argv` via `/proc/<pid>/cmdline`.
@@ -394,7 +465,7 @@ mod tests {
         let written = save_reload_checkpoint(&dir, &ckpt).ok();
         assert!(written.is_some());
         if let Some(p) = written {
-            let mode = std::fs::metadata(&p).map_or(0, |m| m.permissions().mode() & 0o777);
+            let mode = std::fs::metadata(&p).map_or(0, |m| m.mode() & 0o777);
             assert_eq!(mode, 0o600);
         }
 
@@ -403,6 +474,91 @@ mod tests {
         // Second read must return None because the file is consumed on reload.
         assert_eq!(take_reload_checkpoint(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn privacy_checkpoint(apps: Vec<SavedGuiApp>) -> ReloadCheckpoint {
+        ReloadCheckpoint::new(
+            0b1,
+            LayoutKind::Tile,
+            0.55,
+            1,
+            true,
+            true,
+            vec![SavedTerminal {
+                cwd: PathBuf::from("/tmp"),
+                tag_mask: 0b1,
+                focused: true,
+                slot_index: 0,
+            }],
+            apps,
+            BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn oversized_checkpoint_degrades_but_always_keeps_privacy_blackout() {
+        let dir = temp_runtime_dir("degrade");
+        let huge_apps: Vec<SavedGuiApp> = (0..16)
+            .map(|i| SavedGuiApp {
+                app_id: format!("app{i}"),
+                argv: vec!["x".repeat(5000)],
+                cwd: None,
+                slot_index: i,
+                tag_mask: 0b1,
+                floating: false,
+                focused: false,
+            })
+            .collect();
+        let ckpt = privacy_checkpoint(huge_apps);
+        assert!(
+            save_reload_checkpoint(&dir, &ckpt).is_err(),
+            "full checkpoint must exceed cap"
+        );
+        assert!(save_reload_checkpoint_degrading(&dir, &ckpt).is_ok());
+        let loaded = take_reload_checkpoint(&dir);
+        assert!(
+            loaded
+                .as_ref()
+                .is_some_and(|c| c.user_privacy_blackout && c.apps.is_empty())
+        );
+        assert_eq!(
+            loaded.map(|c| c.terminals.len()),
+            Some(1),
+            "terminals kept when they fit"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_in_non_private_dir_or_via_symlink_is_never_trusted() {
+        let dir = temp_runtime_dir("untrusted");
+        let ckpt = privacy_checkpoint(Vec::new());
+        assert!(save_reload_checkpoint(&dir, &ckpt).is_ok());
+        let trellis_dir = dir.join("trellis");
+        // Group/world-accessible directory: a planted checkpoint must be ignored.
+        let _ = std::fs::set_permissions(
+            &trellis_dir,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        );
+        assert_eq!(take_reload_checkpoint(&dir), None);
+
+        // Private dir, but the checkpoint is a symlink to a real checkpoint elsewhere.
+        let _ = std::fs::set_permissions(
+            &trellis_dir,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        );
+        let other = temp_runtime_dir("untrusted-src");
+        assert!(save_reload_checkpoint(&other, &ckpt).is_ok());
+        let path = checkpoint_path(&dir);
+        let _ = std::fs::remove_file(&path);
+        assert!(std::os::unix::fs::symlink(checkpoint_path(&other), &path).is_ok());
+        assert_eq!(
+            take_reload_checkpoint(&dir),
+            None,
+            "symlinked checkpoint must be refused"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     #[test]
@@ -437,9 +593,22 @@ mod tests {
         assert!(!consume_reload_trigger(&dir));
         let tpath = trigger_path(&dir);
         if let Some(parent) = tpath.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            // Mirrors `trellis-reload`, which creates the directory `0700`.
+            let _ = trellis_proto::runtime_paths::ensure_private_dir(parent);
+            let _ = std::fs::write(&tpath, b"reload\n");
+            let _ = std::fs::set_permissions(
+                parent,
+                std::os::unix::fs::PermissionsExt::from_mode(0o777),
+            );
+            assert!(
+                !consume_reload_trigger(&dir),
+                "trigger in a shared dir must be ignored"
+            );
+            let _ = std::fs::set_permissions(
+                parent,
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            );
         }
-        let _ = std::fs::write(&tpath, b"reload\n");
         assert!(consume_reload_trigger(&dir));
         assert!(!consume_reload_trigger(&dir));
         let _ = std::fs::remove_dir_all(&dir);

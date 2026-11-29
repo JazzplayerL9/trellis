@@ -152,6 +152,26 @@ fn rhai_sandbox_stops_infinite_loops_blocks_eval_and_enforces_privacy_blackout()
 }
 
 #[test]
+fn rhai_sandbox_cannot_import_script_files_from_disk() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("trellis-rhai-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let module = dir.join("planted.rhai");
+    // If imports worked, this module would happily render a valid UI node.
+    std::fs::write(&module, "fn node() { ui_separator() }")?;
+    let script = format!(
+        "import {:?} as m; m::node()",
+        module.with_extension("").display().to_string()
+    );
+    let result = RhaiHost::default().render_sprout(&script, &StateSnapshot::default());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        result.is_err(),
+        "sprouts must have no filesystem module access, got {result:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn ui_tree_validation_rejects_oversized_trees_bad_progress_and_non_finite_sparklines() {
     let too_many = UiNode::Column {
         children: vec![UiNode::Separator; MAX_UI_NODES],

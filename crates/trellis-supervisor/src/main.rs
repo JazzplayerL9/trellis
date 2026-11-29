@@ -48,7 +48,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cli = Cli::parse();
     let config_path = cli.config.unwrap_or_else(default_config_path);
-    let socket_path = cli.socket.unwrap_or_else(default_socket_path);
+    let socket_path = match cli.socket {
+        Some(path) => path,
+        None => default_socket_path()?,
+    };
 
     let initial_config = match load_or_create_default_config(&config_path) {
         Ok(cfg) => cfg,

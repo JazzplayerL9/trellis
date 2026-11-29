@@ -23,9 +23,12 @@ use crate::error::SupervisorError;
 /// socket binding fails.
 pub fn bind_socket(socket_path: &Path) -> Result<UnixListener, SupervisorError> {
     if let Some(parent) = socket_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| SupervisorError::Io {
-            path: parent.to_path_buf(),
-            source,
+        // Private 0700 directory owned by us; refuses planted/foreign dirs (e.g. under /tmp).
+        trellis_proto::runtime_paths::ensure_private_dir(parent).map_err(|source| {
+            SupervisorError::Io {
+                path: parent.to_path_buf(),
+                source,
+            }
         })?;
     }
     if socket_path.exists() {

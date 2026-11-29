@@ -21,10 +21,14 @@ fn unique_socket_path(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!(
-        "trellis-test-{label}-{}-{nanos}.sock",
-        std::process::id()
-    ))
+    // Each socket lives in its own directory: `bind_socket` (correctly) refuses to place a
+    // socket directly in the world-writable `/tmp`.
+    std::env::temp_dir()
+        .join(format!(
+            "trellis-test-{label}-{}-{nanos}",
+            std::process::id()
+        ))
+        .join("supervisor.sock")
 }
 
 async fn send_req(

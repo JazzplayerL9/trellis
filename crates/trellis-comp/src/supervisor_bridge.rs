@@ -4,16 +4,27 @@
 //! Runs on a dedicated thread backed by a bounded `mpsc::sync_channel` so `trellis-comp`'s
 //! DRM/Wayland frame loop can **never** stall even if `trellis-supervisor` is restarting
 //! during `trellis-reload --shell`.
+//!
+//! Two invariants keep the link healthy for the whole session:
+//! - **Replies are drained.** The supervisor answers every publish; a dedicated reader thread
+//!   per connection discards those replies so the socket buffer never fills (which would
+//!   otherwise block the supervisor and stall publishing after a few thousand updates).
+//! - **State is re-pushed on reconnect.** While disconnected the bridge retries every
+//!   [`RECONNECT_INTERVAL`] and, once connected, sends the latest snapshots even if nothing
+//!   changed, so a restarted supervisor/shell never shows stale (e.g. privacy) state.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::Duration;
 
 use tracing::{debug, info};
 use trellis_proto::ipc::encode_frame;
 use trellis_proto::{ClientRole, IpcRequest, PrivacyState, WmState};
+
+/// How often a disconnected bridge retries the supervisor socket.
+pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
 
 enum BridgeMsg {
     Wm(WmState),
@@ -65,6 +76,9 @@ fn enqueue_nonblocking(tx: &SyncSender<BridgeMsg>, msg: BridgeMsg) -> bool {
 }
 
 fn connect_and_handshake(socket_path: &PathBuf) -> Option<UnixStream> {
+    if let Some(parent) = socket_path.parent() {
+        trellis_proto::runtime_paths::verify_private_dir(parent).ok()?;
+    }
     let mut stream = UnixStream::connect(socket_path).ok()?;
     let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
     let hello = encode_frame(&IpcRequest::Hello {
@@ -74,6 +88,15 @@ fn connect_and_handshake(socket_path: &PathBuf) -> Option<UnixStream> {
     .ok()?;
     stream.write_all(hello.as_bytes()).ok()?;
     stream.flush().ok()?;
+    // Drain and discard every supervisor reply/event on this connection; exits on EOF/error.
+    if let Ok(mut reader) = stream.try_clone() {
+        let _ = std::thread::Builder::new()
+            .name("trellis-sup-drain".to_owned())
+            .spawn(move || {
+                let mut sink = [0_u8; 8192];
+                while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
+            });
+    }
     info!(socket = %socket_path.display(), "trellis-comp connected to trellis-supervisor IPC");
     Some(stream)
 }
@@ -98,10 +121,24 @@ fn run_bridge_loop(socket_path: &PathBuf, rx: &mpsc::Receiver<BridgeMsg>) {
     let mut latest_wm: Option<WmState> = None;
     let mut latest_privacy: Option<PrivacyState> = None;
 
-    while let Ok(msg) = rx.recv() {
-        match msg {
-            BridgeMsg::Wm(wm) => latest_wm = Some(wm),
-            BridgeMsg::Privacy(p) => latest_privacy = Some(p),
+    loop {
+        // While disconnected, wake periodically to retry even if no state changes arrive.
+        let timeout = if stream.is_some() {
+            Duration::from_secs(3600)
+        } else {
+            RECONNECT_INTERVAL
+        };
+        match rx.recv_timeout(timeout) {
+            Ok(msg) => match msg {
+                BridgeMsg::Wm(wm) => latest_wm = Some(wm),
+                BridgeMsg::Privacy(p) => latest_privacy = Some(p),
+            },
+            Err(RecvTimeoutError::Timeout) => {
+                if stream.is_some() || (latest_wm.is_none() && latest_privacy.is_none()) {
+                    continue;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
         }
         // Coalesce any queued updates so we always send only the freshest snapshot.
         while let Ok(more) = rx.try_recv() {
@@ -110,7 +147,8 @@ fn run_bridge_loop(socket_path: &PathBuf, rx: &mpsc::Receiver<BridgeMsg>) {
                 BridgeMsg::Privacy(p) => latest_privacy = Some(p),
             }
         }
-        let was_disconnected = stream.is_none();
+        // `send_request` (re)connects as needed, so after a reconnect both halves are
+        // re-pushed here even if they did not change.
         if let Some(ref wm) = latest_wm {
             send_request(
                 &mut stream,
@@ -124,16 +162,6 @@ fn run_bridge_loop(socket_path: &PathBuf, rx: &mpsc::Receiver<BridgeMsg>) {
                 socket_path,
                 &IpcRequest::SetPrivacyState(p.clone()),
             );
-        }
-        if was_disconnected && stream.is_some() {
-            // Re-sync both halves right after reconnecting.
-            if let Some(ref wm) = latest_wm {
-                send_request(
-                    &mut stream,
-                    socket_path,
-                    &IpcRequest::PublishWmState(wm.clone()),
-                );
-            }
         }
     }
 }

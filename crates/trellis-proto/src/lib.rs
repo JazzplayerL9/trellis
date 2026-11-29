@@ -25,6 +25,7 @@ pub mod contracts;
 pub mod error;
 pub mod ipc;
 pub mod power;
+pub mod runtime_paths;
 pub mod state;
 pub mod tool_lifecycle;
 

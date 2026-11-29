@@ -79,6 +79,12 @@ impl RhaiHost {
         engine.set_max_map_size(limits.max_map_size);
         // Explicitly disable dynamic `eval` so scripts cannot bypass AST validation.
         engine.disable_symbol("eval");
+        // Zero ambient authority: `Engine::new()` installs a `FileModuleResolver`, which would
+        // let `import "/any/path"` read and run arbitrary `.rhai` files from disk.
+        engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
+        // `print`/`debug` default to the host's stdout/stderr; sprouts get no output channel.
+        engine.on_print(|_| {});
+        engine.on_debug(|_, _, _| {});
 
         register_ui_helpers(&mut engine);
         Self { engine, limits }

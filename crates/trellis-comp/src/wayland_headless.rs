@@ -311,16 +311,7 @@ impl HeadlessWaylandState {
         let logical_width = (phys_width / scale).max(1);
         let logical_height = (phys_height / scale).max(1);
 
-        let mut core = CompositorCore::new(config)?;
-        core.connect_output(
-            DEFAULT_HEADLESS_OUTPUT,
-            Rect {
-                x: 0,
-                y: 0,
-                width: logical_width,
-                height: logical_height,
-            },
-        );
+        let core = new_headless_core(config, logical_width, logical_height)?;
 
         let compositor_state = CompositorState::new::<Self>(dh);
         let shm_state = ShmState::new::<Self>(dh, vec![]);
@@ -1067,6 +1058,30 @@ impl HeadlessWaylandState {
         self.composite_shm_internal(fb, false);
     }
 
+    /// Blits the newest `wl_shm` lock surface (the only content allowed while locked).
+    fn composite_lock_surface_shm(
+        &self,
+        fb: &mut crate::headless_render::Framebuffer,
+        out_scale: u32,
+    ) {
+        if let Some(lock_buf) = self
+            .lock_surfaces
+            .iter()
+            .rev()
+            .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id()))
+        {
+            let blit_scale = (out_scale / lock_buf.buffer_scale.max(1)).max(1);
+            fb.blit_rgba_scaled(
+                0,
+                0,
+                lock_buf.width,
+                lock_buf.height,
+                &lock_buf.rgba,
+                blit_scale,
+            );
+        }
+    }
+
     fn composite_shm_internal(
         &self,
         fb: &mut crate::headless_render::Framebuffer,
@@ -1076,22 +1091,7 @@ impl HeadlessWaylandState {
         let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
 
         if self.session_locked {
-            if let Some(lock_buf) = self
-                .lock_surfaces
-                .iter()
-                .rev()
-                .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id()))
-            {
-                let blit_scale = (out_scale / lock_buf.buffer_scale.max(1)).max(1);
-                fb.blit_rgba_scaled(
-                    0,
-                    0,
-                    lock_buf.width,
-                    lock_buf.height,
-                    &lock_buf.rgba,
-                    blit_scale,
-                );
-            }
+            self.composite_lock_surface_shm(fb, out_scale);
             return;
         }
 
@@ -2474,6 +2474,25 @@ delegate_layer_shell!(HeadlessWaylandState);
 delegate_session_lock!(HeadlessWaylandState);
 delegate_xwayland_shell!(HeadlessWaylandState);
 
+/// Builds the tiling core with its single logical output.
+fn new_headless_core(
+    config: TrellisConfig,
+    logical_width: u32,
+    logical_height: u32,
+) -> Result<CompositorCore, HeadlessError> {
+    let mut core = CompositorCore::new(config)?;
+    core.connect_output(
+        DEFAULT_HEADLESS_OUTPUT,
+        Rect {
+            x: 0,
+            y: 0,
+            width: logical_width,
+            height: logical_height,
+        },
+    );
+    Ok(core)
+}
+
 /// The `ext_session_lock_v1` lock we confirmed with `locked`.
 ///
 /// Smithay forwards `unlock_and_destroy` from *any* lock object (even ones we refused) to
@@ -2618,6 +2637,18 @@ impl HeadlessWaylandServer {
         runtime.dispatch(&mut self.state);
         self.display.flush_clients()?;
         Ok(())
+    }
+
+    /// Convenience for live backends: [`Self::enable_xwayland`] followed by
+    /// [`Self::wait_xwayland_ready`] for up to `timeout`.
+    pub fn start_xwayland(
+        &mut self,
+        export_display_to_systemd: bool,
+        timeout: Duration,
+    ) -> Option<XWaylandRuntime> {
+        let mut runtime = self.enable_xwayland(export_display_to_systemd)?;
+        let _ = self.wait_xwayland_ready(&mut runtime, timeout);
+        Some(runtime)
     }
 
     /// Pumps Wayland and `XWayland` briefly (up to `timeout`) until `XWayland` reports its

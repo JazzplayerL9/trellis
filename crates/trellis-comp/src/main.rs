@@ -79,17 +79,6 @@ struct Cli {
     render_preview: Option<PathBuf>,
 }
 
-fn default_socket_path() -> PathBuf {
-    if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR")
-        && !runtime.trim().is_empty()
-    {
-        return PathBuf::from(runtime)
-            .join("trellis")
-            .join("supervisor.sock");
-    }
-    PathBuf::from("/tmp/trellis-supervisor.sock")
-}
-
 fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let config = TrellisConfig::default();
     let mut core = CompositorCore::new(config.clone())?;
@@ -176,13 +165,21 @@ fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn resolve_runtime_dir(explicit: Option<PathBuf>, fallback: &str) -> PathBuf {
-    explicit.unwrap_or_else(|| {
-        std::env::var("XDG_RUNTIME_DIR")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map_or_else(|| PathBuf::from(fallback), PathBuf::from)
-    })
+/// Resolves the runtime directory: `--runtime-dir` if given, else `$XDG_RUNTIME_DIR` (or the
+/// private `/tmp/trellis-<uid>` fallback), optionally joined with `subdir`. Non-explicit
+/// directories are created `0700` and verified to be private to this user.
+fn resolve_runtime_dir(
+    explicit: Option<PathBuf>,
+    subdir: Option<&str>,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if let Some(dir) = explicit {
+        return Ok(dir);
+    }
+    let base = trellis_proto::runtime_paths::runtime_base_dir()?;
+    trellis_proto::runtime_paths::ensure_private_dir(&base)?;
+    let dir = subdir.map_or_else(|| base.clone(), |s| base.join(s));
+    trellis_proto::runtime_paths::ensure_private_dir(&dir)?;
+    Ok(dir)
 }
 
 async fn publish_default_demo_state(socket_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -251,7 +248,7 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if cli.drm {
         #[cfg(feature = "drm-libseat")]
         {
-            let runtime_dir = resolve_runtime_dir(cli.runtime_dir, "/tmp/trellis-drm");
+            let runtime_dir = resolve_runtime_dir(cli.runtime_dir, None)?;
             let user_cfg = load_config_or_default(default_user_config_path().as_deref());
             let exit = trellis_comp::wayland_drm::run_drm_session(
                 &runtime_dir,
@@ -275,7 +272,7 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if cli.nested {
         #[cfg(feature = "nested")]
         {
-            let runtime_dir = resolve_runtime_dir(cli.runtime_dir, "/tmp/trellis-nested");
+            let runtime_dir = resolve_runtime_dir(cli.runtime_dir, Some("trellis-nested"))?;
             let user_cfg = load_config_or_default(default_user_config_path().as_deref());
             let mod_key = match cli.nested_mod {
                 NestedModArg::Alt => trellis_comp::wayland_nested::NestedModKey::Alt,
@@ -296,9 +293,7 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
 
     if cli.headless {
-        let runtime_dir = cli
-            .runtime_dir
-            .unwrap_or_else(|| PathBuf::from("/tmp/trellis-headless"));
+        let runtime_dir = resolve_runtime_dir(cli.runtime_dir, Some("trellis-headless"))?;
         let user_cfg = load_config_or_default(default_user_config_path().as_deref());
         let mut server = HeadlessWaylandServer::bind_in_dir(
             &runtime_dir,
@@ -315,7 +310,10 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let socket_path = cli.socket.unwrap_or_else(default_socket_path);
+    let socket_path = match cli.socket {
+        Some(path) => path,
+        None => trellis_proto::runtime_paths::default_supervisor_socket_path()?,
+    };
     publish_default_demo_state(&socket_path).await?;
     Ok(ExitCode::SUCCESS)
 }

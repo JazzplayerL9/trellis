@@ -39,10 +39,16 @@ case "${1:-}" in
         exit 1
         ;;
     "")
-        RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/trellis-drm}"
+        # Must match trellis-proto::runtime_paths (private per-user fallback, never shared /tmp).
+        RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/trellis-$(id -u)}"
         TRELLIS_DIR="${RUNTIME_DIR}/trellis"
+        umask 077
         mkdir -p "${TRELLIS_DIR}"
-        chmod 700 "${TRELLIS_DIR}" 2>/dev/null || true
+        if [ -L "${TRELLIS_DIR}" ] || [ ! -O "${TRELLIS_DIR}" ]; then
+            printf 'error: %s is not a private directory owned by you; refusing\n' "${TRELLIS_DIR}" >&2
+            exit 1
+        fi
+        chmod 700 "${TRELLIS_DIR}"
         TRIGGER="${TRELLIS_DIR}/reload.trigger"
         umask 077
         printf 'reload\n' > "${TRIGGER}.tmp.$$"

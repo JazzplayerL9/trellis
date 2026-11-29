@@ -41,17 +41,6 @@ struct Cli {
     width: f32,
 }
 
-fn default_socket_path() -> PathBuf {
-    if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR")
-        && !runtime.trim().is_empty()
-    {
-        return PathBuf::from(runtime)
-            .join("trellis")
-            .join("supervisor.sock");
-    }
-    PathBuf::from("/tmp/trellis-supervisor.sock")
-}
-
 struct ShellApp {
     shared: Arc<Mutex<LiveShellState>>,
     last_theme: Option<ResolvedTheme>,
@@ -109,7 +98,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let socket_path = cli.socket.unwrap_or_else(default_socket_path);
+    let socket_path = match cli.socket {
+        Some(path) => path,
+        None => trellis_proto::runtime_paths::default_supervisor_socket_path()?,
+    };
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
 
     if cli.layer_shell {

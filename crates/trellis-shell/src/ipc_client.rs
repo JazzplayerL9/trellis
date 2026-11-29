@@ -85,6 +85,10 @@ async fn run_connection<F: Fn() + Send + Sync>(
     shared: &Arc<Mutex<LiveShellState>>,
     notify: &Arc<F>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Never talk to a socket in a directory another user could have planted (e.g. /tmp).
+    if let Some(parent) = socket_path.parent() {
+        trellis_proto::runtime_paths::verify_private_dir(parent)?;
+    }
     let stream = UnixStream::connect(socket_path).await?;
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);

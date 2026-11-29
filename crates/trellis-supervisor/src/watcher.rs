@@ -36,17 +36,13 @@ pub fn default_config_path() -> PathBuf {
     PathBuf::from("trellis-config.toml")
 }
 
-/// Resolves the default Unix socket path (`$XDG_RUNTIME_DIR/trellis/supervisor.sock`).
-#[must_use]
-pub fn default_socket_path() -> PathBuf {
-    if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR")
-        && !runtime.trim().is_empty()
-    {
-        return PathBuf::from(runtime)
-            .join("trellis")
-            .join("supervisor.sock");
-    }
-    PathBuf::from("/tmp/trellis-supervisor.sock")
+/// Resolves the default Unix socket path (`$XDG_RUNTIME_DIR/trellis/supervisor.sock`, or the
+/// private `/tmp/trellis-<uid>/trellis/supervisor.sock` fallback).
+///
+/// # Errors
+/// Returns an I/O error if the runtime base directory cannot be determined.
+pub fn default_socket_path() -> std::io::Result<PathBuf> {
+    trellis_proto::runtime_paths::default_supervisor_socket_path()
 }
 
 /// Loads and validates `config_path` if it exists; otherwise writes a clean default TOML

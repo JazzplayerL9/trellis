@@ -113,10 +113,7 @@ pub fn run_nested_winit(
         .map(|node| node.dev_id());
     let dmabuf_formats: Vec<_> = backend.renderer().dmabuf_formats().into_iter().collect();
     server.enable_dmabuf(main_device, &dmabuf_formats);
-    let mut xwayland = server.enable_xwayland(false);
-    if let Some(ref mut xwl) = xwayland {
-        let _ = server.wait_xwayland_ready(xwl, Duration::from_millis(600));
-    }
+    let mut xwayland = server.start_xwayland(false, Duration::from_millis(600));
 
     // Seed two starter placeholders until real Wayland clients (`foot`, etc.) connect.
     let mod_label = mod_key.label();
