@@ -285,13 +285,17 @@ pub struct GrubOneShotPlan {
 ///
 /// Guarantees:
 /// - Both `lkg_entry` and `candidate_entry` are non-empty, trimmed, and free of control chars.
+/// - Neither entry starts with `-`, so it can never be parsed as an option by
+///   `grub-reboot` / `grub-set-default`. (Those scripts do not understand a `--`
+///   end-of-options marker — they reject it as an unrecognized option — so rejecting
+///   leading dashes is the only safe defence.)
 /// - `lkg_entry != candidate_entry` (prevents testing an entry against itself).
 /// - All commands are represented as explicit `Vec<String>` argv vectors (no shell quoting bugs).
 ///
 /// # Errors
 ///
 /// Returns [`BootGuardError::InvalidGrubPlan`] if either entry is empty, contains
-/// control characters, or collides with the other.
+/// control characters, starts with `-`, or collides with the other.
 pub fn plan_grub_one_shot(lkg_entry: &str, candidate_entry: &str) -> Result<GrubOneShotPlan> {
     let lkg = validate_grub_entry(lkg_entry, "lkg_entry")?;
     let candidate = validate_grub_entry(candidate_entry, "candidate_entry")?;
@@ -323,6 +327,11 @@ fn validate_grub_entry(entry: &str, label: &str) -> Result<String> {
     if trimmed.chars().any(char::is_control) {
         return Err(BootGuardError::InvalidGrubPlan(format!(
             "{label} cannot contain control characters"
+        )));
+    }
+    if trimmed.starts_with('-') {
+        return Err(BootGuardError::InvalidGrubPlan(format!(
+            "{label} cannot start with '-' (it would be parsed as a grub-reboot option)"
         )));
     }
     Ok(trimmed.to_owned())

@@ -269,20 +269,32 @@ impl BootGuardBackend for FsSystemdBootBackend {
         if target_path.exists() {
             return Err(BootGuardError::EntryAlreadyExists { path: target_path });
         }
+        // Counted variants of the same stem (`stem+1-1.conf`, `stem+0-2.conf`, ...) are the
+        // same logical entry: compare normalized stems across every existing entry.
+        let new_stem = parse_boot_entry_name(&staged_name)?.stem;
+        let existing = match self.list_entries() {
+            Ok(names) => names,
+            Err(BootGuardError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Vec::new()
+            }
+            Err(err) => return Err(err),
+        };
+        for name in existing {
+            if parse_boot_entry_name(&name).is_ok_and(|parsed| parsed.stem == new_stem) {
+                return Err(BootGuardError::EntryAlreadyExists {
+                    path: self.entries_dir.join(name),
+                });
+            }
+        }
 
         fs::create_dir_all(&self.entries_dir).map_err(|source| BootGuardError::Io {
             path: self.entries_dir.clone(),
             source,
         })?;
         let tmp_path = self.entries_dir.join(format!(".{staged_name}.tmp"));
-        fs::write(&tmp_path, contents).map_err(|source| BootGuardError::Io {
-            path: tmp_path.clone(),
-            source,
-        })?;
-        fs::rename(&tmp_path, &target_path).map_err(|source| BootGuardError::Io {
-            path: target_path,
-            source,
-        })?;
+        crate::durable::write_atomic(&target_path, &tmp_path, contents.as_bytes())?;
         Ok(staged_name)
     }
 
@@ -301,9 +313,10 @@ impl BootGuardBackend for FsSystemdBootBackend {
             return Err(BootGuardError::EntryAlreadyExists { path: target_path });
         }
         fs::rename(&source_path, &target_path).map_err(|source| BootGuardError::Io {
-            path: target_path,
+            path: target_path.clone(),
             source,
         })?;
+        crate::durable::sync_parent_dir(&target_path)?;
         Ok(blessed_name)
     }
 }

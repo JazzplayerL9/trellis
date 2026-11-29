@@ -239,6 +239,26 @@ fn grub_one_shot_plan_validates_entries_and_generates_shell_free_argv() -> TestR
         plan_grub_one_shot("same", "  same  "),
         Err(BootGuardError::InvalidGrubPlan(_))
     ));
+    // Entries that grub-reboot / grub-set-default would parse as options are rejected.
+    for (lkg, cand) in [
+        ("--help", "cand"),
+        ("lkg", "-V"),
+        ("lkg", "  --boot-directory=/tmp/evil"),
+    ] {
+        assert!(
+            matches!(
+                plan_grub_one_shot(lkg, cand),
+                Err(BootGuardError::InvalidGrubPlan(ref msg)) if msg.contains("cannot start with '-'")
+            ),
+            "{lkg:?} / {cand:?} must be rejected"
+        );
+    }
+    // A dash inside the title is fine.
+    let dashed = plan_grub_one_shot("Arch Linux - LKG", "Arch-Linux-6.13")?;
+    assert_eq!(
+        dashed.bless_command,
+        vec!["grub-set-default", "Arch-Linux-6.13"]
+    );
     Ok(())
 }
 
@@ -662,5 +682,47 @@ fn cli_assess_subcommand_reports_fallback_with_pstore_forensics_as_json() -> Tes
             ..
         } if tx_id == "tx-cli-1" && forensics.artifacts.len() == 1
     ));
+    Ok(())
+}
+
+#[test]
+fn staging_refuses_stems_already_present_as_counted_entries() -> TestResult {
+    let esp = TempDir::new("esp-counted")?;
+    let entries_dir = esp.path.join("loader/entries");
+    fs::create_dir_all(&entries_dir)?;
+    fs::write(entries_dir.join("trellis-a+1-1.conf"), "title A attempt\n")?;
+    fs::write(
+        entries_dir.join("trellis-b+0-2.conf"),
+        "title B exhausted\n",
+    )?;
+    let backend = FsSystemdBootBackend::new(entries_dir.clone());
+
+    for (base, existing) in [
+        ("trellis-a.conf", "trellis-a+1-1.conf"),
+        ("trellis-b.conf", "trellis-b+0-2.conf"),
+    ] {
+        match backend.stage_candidate(base, "title Overwrite\n", 2) {
+            Err(BootGuardError::EntryAlreadyExists { path }) => {
+                assert_eq!(path, entries_dir.join(existing));
+            }
+            other => return Err(format!("{base}: expected collision, got {other:?}").into()),
+        }
+    }
+    // Nothing was written for the rejected stems.
+    assert_eq!(
+        backend.list_entries()?,
+        vec!["trellis-a+1-1.conf", "trellis-b+0-2.conf"]
+    );
+
+    // A distinct stem still stages, and a missing entries dir is created on demand.
+    assert_eq!(
+        backend.stage_candidate("trellis-c.conf", "title C\n", 3)?,
+        "trellis-c+3.conf"
+    );
+    let fresh = FsSystemdBootBackend::new(esp.path.join("fresh/loader/entries"));
+    assert_eq!(
+        fresh.stage_candidate("trellis-d.conf", "title D\n", 1)?,
+        "trellis-d+1.conf"
+    );
     Ok(())
 }

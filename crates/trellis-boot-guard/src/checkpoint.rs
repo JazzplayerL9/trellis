@@ -181,16 +181,9 @@ pub fn save_checkpoint_with_limit(
         })?;
     }
 
+    // fsync temp file, rename, fsync directory: survives power loss mid-update.
     let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, &bytes).map_err(|source| BootGuardError::Io {
-        path: tmp_path.clone(),
-        source,
-    })?;
-    fs::rename(&tmp_path, path).map_err(|source| BootGuardError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    Ok(())
+    crate::durable::write_atomic(path, &tmp_path, &bytes)
 }
 
 /// Loads and validates a [`RebootCheckpoint`] from `path` with a strict memory cap.
