@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use serde::{Deserialize, Serialize};
 use trellis_proto::{
     LayoutKind, OutputState, ProtoError, Rect, TrellisConfig, WindowSummary, WmState,
 };
@@ -53,6 +54,18 @@ impl OutputInsets {
     }
 }
 
+/// Per-workspace tiling state (`layout`, `mfact`, `nmaster`) remembered independently for
+/// each tag view (`1..=9`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TagLayoutState {
+    /// Active layout algorithm on this workspace (`Tile`, `Monocle`, or `Floating`).
+    pub layout: LayoutKind,
+    /// Master-stack split ratio (`0.1..=0.9`) on this workspace.
+    pub mfact: f32,
+    /// Number of windows in the master area (`1..=16`) on this workspace.
+    pub nmaster: u8,
+}
+
 #[derive(Debug, Clone)]
 struct ManagedOutput {
     name: String,
@@ -67,6 +80,32 @@ struct ManagedOutput {
     /// Remembers the last focused window ID per tag-mask bitset so switching workspaces
     /// restores the previously active window automatically.
     last_focused_by_tag: BTreeMap<u16, u64>,
+    /// Remembers `(layout, mfact, nmaster)` independently per tag-mask bitset.
+    per_tag_layout: BTreeMap<u16, TagLayoutState>,
+}
+
+impl ManagedOutput {
+    fn save_current_tag_layout(&mut self) {
+        self.per_tag_layout.insert(
+            self.selected_tags.bits(),
+            TagLayoutState {
+                layout: self.layout,
+                mfact: self.mfact,
+                nmaster: self.nmaster,
+            },
+        );
+    }
+
+    fn load_tag_layout(&mut self, tags: TagMask, default_mfact: f32, default_nmaster: u8) {
+        let saved = self.per_tag_layout.get(&tags.bits()).copied().unwrap_or(TagLayoutState {
+            layout: LayoutKind::Tile,
+            mfact: default_mfact,
+            nmaster: default_nmaster,
+        });
+        self.layout = saved.layout;
+        self.mfact = saved.mfact.clamp(0.1, 0.9);
+        self.nmaster = saved.nmaster.clamp(1, 16);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -195,6 +234,7 @@ impl CompositorCore {
                 nmaster: self.config.tiling.nmaster,
                 mfact: self.config.tiling.mfact,
                 last_focused_by_tag: BTreeMap::new(),
+                per_tag_layout: BTreeMap::new(),
             });
 
         if self.focused_output.is_none() {
@@ -530,7 +570,7 @@ impl CompositorCore {
     }
 
     /// Switches the focused output to view `tags` (ignoring empty masks), saving the current
-    /// workspace's focused window and restoring the last focused window on `tags`.
+    /// workspace's focused window and tiling parameters and restoring those of `tags`.
     pub fn view_tags(&mut self, tags: TagMask) {
         if tags.is_empty() {
             return;
@@ -538,6 +578,8 @@ impl CompositorCore {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        let default_mfact = self.config.tiling.mfact;
+        let default_nmaster = self.config.tiling.nmaster;
         if let Some(fid) = self.focused_window
             && self.is_window_visible_on(fid, out_name)
             && let Some(out) = self.outputs.get_mut(out_name)
@@ -546,7 +588,9 @@ impl CompositorCore {
                 .insert(out.selected_tags.bits(), fid);
         }
         if let Some(out) = self.outputs.get_mut(out_name) {
+            out.save_current_tag_layout();
             out.selected_tags = tags;
+            out.load_tag_layout(tags, default_mfact, default_nmaster);
         }
         self.focused_window = self.preferred_visible_window_on(out_name);
         if let Some(fid) = self.focused_window
@@ -562,6 +606,8 @@ impl CompositorCore {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        let default_mfact = self.config.tiling.mfact;
+        let default_nmaster = self.config.tiling.nmaster;
         if let Some(fid) = self.focused_window
             && self.is_window_visible_on(fid, out_name)
             && let Some(out) = self.outputs.get_mut(out_name)
@@ -570,7 +616,10 @@ impl CompositorCore {
                 .insert(out.selected_tags.bits(), fid);
         }
         if let Some(out) = self.outputs.get_mut(out_name) {
-            out.selected_tags = out.selected_tags.toggle_non_empty(tags);
+            out.save_current_tag_layout();
+            let next_tags = out.selected_tags.toggle_non_empty(tags);
+            out.selected_tags = next_tags;
+            out.load_tag_layout(next_tags, default_mfact, default_nmaster);
         }
         let keep_current = self
             .focused_window
@@ -581,18 +630,19 @@ impl CompositorCore {
         self.relayout_all();
     }
 
-    /// Changes the active layout on the focused output.
+    /// Changes the active layout on the focused output's current workspace.
     pub fn set_layout(&mut self, layout: LayoutKind) {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
         if let Some(out) = self.outputs.get_mut(out_name) {
             out.layout = layout;
+            out.save_current_tag_layout();
         }
         self.relayout_all();
     }
 
-    /// Adjusts `mfact` on the focused output by `delta`, clamped safely to `0.1..=0.9`.
+    /// Adjusts `mfact` on the focused output's current workspace by `delta`, clamped to `0.1..=0.9`.
     pub fn adjust_mfact(&mut self, delta: f32) {
         if !delta.is_finite() {
             return;
@@ -602,11 +652,12 @@ impl CompositorCore {
         };
         if let Some(out) = self.outputs.get_mut(out_name) {
             out.mfact = (out.mfact + delta).clamp(0.1, 0.9);
+            out.save_current_tag_layout();
         }
         self.relayout_all();
     }
 
-    /// Adjusts `nmaster` on the focused output by `delta`, clamped safely to `1..=16`.
+    /// Adjusts `nmaster` on the focused output's current workspace by `delta`, clamped to `1..=16`.
     pub fn inc_nmaster(&mut self, delta: i8) {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
@@ -614,6 +665,7 @@ impl CompositorCore {
         if let Some(out) = self.outputs.get_mut(out_name) {
             let next = i16::from(out.nmaster).saturating_add(i16::from(delta));
             out.nmaster = u8::try_from(next.clamp(1, 16)).unwrap_or(1);
+            out.save_current_tag_layout();
         }
         self.relayout_all();
     }
@@ -805,25 +857,63 @@ impl CompositorCore {
         )
     }
 
-    /// Restores the primary/focused output's tag selection, layout, `mfact`, and `nmaster`
-    /// after an in-session compositor reload.
+    /// Returns a copy of the primary output's saved per-workspace `(layout, mfact, nmaster)` map.
+    #[must_use]
+    pub fn primary_output_per_tag_layouts(&self) -> BTreeMap<u16, TagLayoutState> {
+        let out = self
+            .focused_output
+            .as_ref()
+            .and_then(|name| self.outputs.get(name))
+            .or_else(|| self.outputs.values().next());
+        let Some(o) = out else {
+            return BTreeMap::new();
+        };
+        let mut map = o.per_tag_layout.clone();
+        map.insert(
+            o.selected_tags.bits(),
+            TagLayoutState {
+                layout: o.layout,
+                mfact: o.mfact,
+                nmaster: o.nmaster,
+            },
+        );
+        map
+    }
+
+    /// Restores the primary/focused output's tag selection, layout, `mfact`, `nmaster`, and
+    /// per-workspace layout map after an in-session compositor reload.
     pub fn restore_output_view(
         &mut self,
         selected_tags: TagMask,
         layout: LayoutKind,
         mfact: f32,
         nmaster: u8,
+        per_tag_layouts: &BTreeMap<u16, TagLayoutState>,
     ) {
         let Some(out_name) = self.focused_output.clone() else {
             return;
         };
         if let Some(out) = self.outputs.get_mut(&out_name) {
+            out.per_tag_layout.clear();
+            for (&mask, &state) in per_tag_layouts {
+                if mask != 0 {
+                    out.per_tag_layout.insert(
+                        mask,
+                        TagLayoutState {
+                            layout: state.layout,
+                            mfact: state.mfact.clamp(0.1, 0.9),
+                            nmaster: state.nmaster.clamp(1, 16),
+                        },
+                    );
+                }
+            }
             if !selected_tags.is_empty() {
                 out.selected_tags = selected_tags;
             }
             out.layout = layout;
             out.mfact = mfact.clamp(0.1, 0.9);
             out.nmaster = nmaster.clamp(1, 16);
+            out.save_current_tag_layout();
         }
         self.relayout_all();
     }
@@ -1303,6 +1393,47 @@ mod tests {
             wm.windows.iter().find(|w| w.id == bg).map(|w| w.tag_mask),
             Some(tag2.bits())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn per_workspace_layout_mfact_and_nmaster_are_independent() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let Some(tag2) = TagMask::from_tag(2) else {
+            unreachable!();
+        };
+
+        // Adjust workspace 1 split width and layout.
+        core.adjust_mfact(0.15); // 0.55 -> 0.70
+        core.inc_nmaster(1); // 1 -> 2
+        core.set_layout(LayoutKind::Monocle);
+        let (_, l1, m1, n1) = core.primary_output_view();
+        assert_eq!(l1, LayoutKind::Monocle);
+        assert!((m1 - 0.70).abs() < 0.001);
+        assert_eq!(n1, 2);
+
+        // Switching to workspace 2 must start with clean defaults (Tile, 0.55, 1)!
+        core.view_tags(tag2);
+        let (_, l2, m2, n2) = core.primary_output_view();
+        assert_eq!(l2, LayoutKind::Tile);
+        assert!((m2 - 0.55).abs() < 0.001);
+        assert_eq!(n2, 1);
+
+        // Adjust workspace 2 independently.
+        core.adjust_mfact(-0.15); // 0.55 -> 0.40
+        // Switching back to workspace 1 must restore its custom (Monocle, 0.70, 2).
+        core.view_tags(TagMask::TAG_ONE);
+        let (_, l1_back, m1_back, n1_back) = core.primary_output_view();
+        assert_eq!(l1_back, LayoutKind::Monocle);
+        assert!((m1_back - 0.70).abs() < 0.001);
+        assert_eq!(n1_back, 2);
+
+        // Switching back to workspace 2 must keep its 0.40 split!
+        core.view_tags(tag2);
+        let (_, l2_back, m2_back, n2_back) = core.primary_output_view();
+        assert_eq!(l2_back, LayoutKind::Tile);
+        assert!((m2_back - 0.40).abs() < 0.001);
+        assert_eq!(n2_back, 1);
         Ok(())
     }
 }

@@ -16,6 +16,7 @@
 //! - Checkpoints older than [`MAX_CHECKPOINT_AGE_SECS`] (30 seconds) are ignored and deleted
 //!   so a stale file from a previous login never mutates a fresh session.
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,6 +24,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use trellis_proto::LayoutKind;
+
+use crate::workspace::TagLayoutState;
 
 /// Dedicated exit code telling `trellis-session` to restart `trellis-supervisor`/`trellis-shell`
 /// and immediately relaunch the upgraded `trellis-comp` binary without logging out.
@@ -73,6 +76,9 @@ pub struct ReloadCheckpoint {
     pub clipboard_masked: bool,
     /// Open terminal working directories to restore immediately on the reloaded compositor.
     pub terminals: Vec<SavedTerminal>,
+    /// Per-workspace `(layout, mfact, nmaster)` settings keyed by tag bitmask.
+    #[serde(default)]
+    pub per_tag_layouts: BTreeMap<u16, TagLayoutState>,
 }
 
 impl ReloadCheckpoint {
@@ -87,6 +93,7 @@ impl ReloadCheckpoint {
         user_privacy_blackout: bool,
         clipboard_masked: bool,
         mut terminals: Vec<SavedTerminal>,
+        per_tag_layouts: BTreeMap<u16, TagLayoutState>,
     ) -> Self {
         terminals.truncate(MAX_SAVED_TERMINALS);
         Self {
@@ -99,6 +106,7 @@ impl ReloadCheckpoint {
             user_privacy_blackout,
             clipboard_masked,
             terminals,
+            per_tag_layouts,
         }
     }
 }
@@ -270,6 +278,7 @@ mod tests {
                 tag_mask: 0b0000_0010,
                 focused: true,
             }],
+            BTreeMap::new(),
         );
         let written = save_reload_checkpoint(&dir, &ckpt).ok();
         assert!(written.is_some());
@@ -289,7 +298,16 @@ mod tests {
     #[test]
     fn stale_or_corrupt_reload_checkpoint_is_discarded_safely() {
         let dir = temp_runtime_dir("stale");
-        let mut stale = ReloadCheckpoint::new(1, LayoutKind::Tile, 0.55, 1, false, false, vec![]);
+        let mut stale = ReloadCheckpoint::new(
+            1,
+            LayoutKind::Tile,
+            0.55,
+            1,
+            false,
+            false,
+            vec![],
+            BTreeMap::new(),
+        );
         stale.created_unix_secs = stale.created_unix_secs.saturating_sub(120);
         assert!(save_reload_checkpoint(&dir, &stale).is_ok());
         assert_eq!(take_reload_checkpoint(&dir), None);

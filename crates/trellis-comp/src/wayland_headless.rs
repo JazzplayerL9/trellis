@@ -2095,6 +2095,7 @@ impl HeadlessWaylandServer {
             }
         }
 
+        let per_tag_layouts = self.state.core.primary_output_per_tag_layouts();
         ReloadCheckpoint::new(
             selected_tags,
             layout,
@@ -2103,6 +2104,7 @@ impl HeadlessWaylandServer {
             user_blackout,
             privacy.clipboard_masked,
             terminals,
+            per_tag_layouts,
         )
     }
 
@@ -2126,6 +2128,7 @@ impl HeadlessWaylandServer {
             ckpt.layout,
             ckpt.mfact,
             ckpt.nmaster,
+            &ckpt.per_tag_layouts,
         );
         self.state.surface_dirty = true;
         self.state.pending_restores.clear();
