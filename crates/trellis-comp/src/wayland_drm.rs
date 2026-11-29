@@ -940,6 +940,15 @@ pub fn run_drm_session(
         event_loop
             .dispatch(Some(Duration::from_millis(16)), &mut runtime)
             .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+        // A lock confirmed after the reload was requested (e.g. lock-before-sleep in the same
+        // dispatch) wins: a reload would restart the compositor unlocked.
+        if runtime.exit_reason == Some(SessionExit::Reload)
+            && runtime.server.state().is_session_locked()
+        {
+            warn!("session locked while a reload was pending; cancelling the reload");
+            runtime.exit_reason = None;
+            let _ = take_reload_checkpoint(&runtime.runtime_dir);
+        }
     }
 
     Ok(finalize_drm_exit(&mut runtime))
