@@ -151,8 +151,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 DEFAULT_MAX_BYTES_PER_ARTIFACT,
                 DEFAULT_MAX_TOTAL_BYTES,
                 DEFAULT_MAX_ARTIFACTS,
-            )
-            .map_err(|err| err.to_string())?;
+            );
             let observed = ObservedBootState {
                 bootloader: detect_bootloader_in_root(&boot_root),
                 current_boot_entry: current_entry,

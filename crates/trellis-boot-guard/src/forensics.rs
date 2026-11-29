@@ -14,8 +14,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{BootGuardError, Result};
-
 /// Default byte cap per individual `pstore` artifact (64 KiB).
 pub const DEFAULT_MAX_BYTES_PER_ARTIFACT: usize = 64 * 1024;
 /// Default aggregate byte cap across all collected artifacts (256 KiB).
@@ -38,6 +36,15 @@ pub struct ForensicArtifact {
     pub excerpt: String,
 }
 
+/// A path that could not be read during collection (recorded instead of aborting).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForensicReadError {
+    /// Directory or file that failed.
+    pub path: PathBuf,
+    /// Human-readable I/O error (e.g. `Permission denied (os error 13)`).
+    pub error: String,
+}
+
 /// Aggregated forensic report produced after scanning `pstore` directories.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForensicReport {
@@ -47,6 +54,10 @@ pub struct ForensicReport {
     pub scanned_dirs: Vec<PathBuf>,
     /// Count of regular files skipped because artifact or byte budgets were reached.
     pub skipped_files: usize,
+    /// Per-path I/O failures (unreadable entries, files vanishing between listing and
+    /// opening). One bad entry never discards the rest of the evidence.
+    #[serde(default)]
+    pub errors: Vec<ForensicReadError>,
 }
 
 impl ForensicReport {
@@ -54,6 +65,13 @@ impl ForensicReport {
     #[must_use]
     pub const fn has_artifacts(&self) -> bool {
         !self.artifacts.is_empty()
+    }
+
+    fn record_error(&mut self, path: &Path, err: &std::io::Error) {
+        self.errors.push(ForensicReadError {
+            path: path.to_path_buf(),
+            error: err.to_string(),
+        });
     }
 }
 
@@ -64,16 +82,16 @@ impl ForensicReport {
 /// - Never follows symlinks (`symlink_metadata`).
 /// - Stops reading once `max_artifacts` or `max_total_bytes` is exhausted, recording the
 ///   number of skipped regular files in [`ForensicReport::skipped_files`].
-///
-/// # Errors
-///
-/// Returns [`BootGuardError::Io`] if an existing directory or regular file cannot be read.
+/// - Never fails as a whole: any directory or file that cannot be read (e.g. `EACCES`, or a
+///   file removed between listing and opening) is recorded in [`ForensicReport::errors`]
+///   and collection continues, so one bad entry cannot abort a boot assessment.
+#[must_use]
 pub fn collect_pstore_artifacts(
     dirs: &[&Path],
     max_bytes_per_file: usize,
     max_total_bytes: usize,
     max_artifacts: usize,
-) -> Result<ForensicReport> {
+) -> ForensicReport {
     let mut report = ForensicReport::default();
     let mut candidate_files: Vec<PathBuf> = Vec::new();
 
@@ -81,18 +99,16 @@ pub fn collect_pstore_artifacts(
         let meta = match fs::symlink_metadata(dir) {
             Ok(m) => m,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(source) => {
-                return Err(BootGuardError::Io {
-                    path: (*dir).to_path_buf(),
-                    source,
-                });
+            Err(err) => {
+                report.record_error(dir, &err);
+                continue;
             }
         };
         if !meta.file_type().is_dir() {
             continue;
         }
         report.scanned_dirs.push((*dir).to_path_buf());
-        gather_files_shallow(dir, 1, &mut candidate_files)?;
+        gather_files_shallow(dir, 1, &mut candidate_files, &mut report);
     }
 
     candidate_files.sort();
@@ -104,26 +120,25 @@ pub fn collect_pstore_artifacts(
             continue;
         }
 
-        let meta = fs::symlink_metadata(&path).map_err(|source| BootGuardError::Io {
-            path: path.clone(),
-            source,
-        })?;
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                report.record_error(&path, &err);
+                continue;
+            }
+        };
         if !meta.file_type().is_file() {
             continue;
         }
 
         let budget = max_bytes_per_file.min(remaining_total);
-        let file = File::open(&path).map_err(|source| BootGuardError::Io {
-            path: path.clone(),
-            source,
-        })?;
         let mut buf = Vec::new();
-        file.take(budget as u64)
-            .read_to_end(&mut buf)
-            .map_err(|source| BootGuardError::Io {
-                path: path.clone(),
-                source,
-            })?;
+        let read =
+            File::open(&path).and_then(|file| file.take(budget as u64).read_to_end(&mut buf));
+        if let Err(err) = read {
+            report.record_error(&path, &err);
+            continue;
+        }
 
         let original_bytes = meta.len();
         let truncated = (buf.len() as u64) < original_bytes;
@@ -142,25 +157,39 @@ pub fn collect_pstore_artifacts(
         });
     }
 
-    Ok(report)
+    report
 }
 
-fn gather_files_shallow(dir: &Path, depth_remaining: usize, out: &mut Vec<PathBuf>) -> Result<()> {
-    let entries = fs::read_dir(dir).map_err(|source| BootGuardError::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
+fn gather_files_shallow(
+    dir: &Path,
+    depth_remaining: usize,
+    out: &mut Vec<PathBuf>,
+    report: &mut ForensicReport,
+) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            report.record_error(dir, &err);
+            return;
+        }
+    };
 
     for entry in entries {
-        let entry = entry.map_err(|source| BootGuardError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                report.record_error(dir, &err);
+                continue;
+            }
+        };
         let path = entry.path();
-        let meta = fs::symlink_metadata(&path).map_err(|source| BootGuardError::Io {
-            path: path.clone(),
-            source,
-        })?;
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                report.record_error(&path, &err);
+                continue;
+            }
+        };
         let ft = meta.file_type();
         if ft.is_symlink() {
             continue;
@@ -168,8 +197,7 @@ fn gather_files_shallow(dir: &Path, depth_remaining: usize, out: &mut Vec<PathBu
         if ft.is_file() {
             out.push(path);
         } else if ft.is_dir() && depth_remaining > 0 {
-            gather_files_shallow(&path, depth_remaining - 1, out)?;
+            gather_files_shallow(&path, depth_remaining - 1, out, report);
         }
     }
-    Ok(())
 }

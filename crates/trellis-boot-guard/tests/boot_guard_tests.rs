@@ -374,7 +374,7 @@ fn pstore_forensics_collects_shallow_dirs_enforces_budgets_and_skips_symlinks() 
         16, // per-file cap
         24, // total cap across files
         8,
-    )?;
+    );
 
     assert!(report.has_artifacts());
     assert_eq!(report.scanned_dirs.len(), 2);
@@ -397,7 +397,7 @@ fn pstore_forensics_collects_shallow_dirs_enforces_budgets_and_skips_symlinks() 
 
     // Artifact count cap causes remaining files to be counted as skipped.
     let capped =
-        collect_pstore_artifacts(&[sys_pstore.as_path(), var_pstore.as_path()], 64, 1024, 1)?;
+        collect_pstore_artifacts(&[sys_pstore.as_path(), var_pstore.as_path()], 64, 1024, 1);
     assert_eq!(capped.artifacts.len(), 1);
     assert_eq!(capped.skipped_files, 1);
     assert!(!ForensicReport::default().has_artifacts());
@@ -408,17 +408,60 @@ fn pstore_forensics_collects_shallow_dirs_enforces_budgets_and_skips_symlinks() 
     let exact_dir = root.path.join("exact_pstore");
     fs::create_dir_all(&exact_dir)?;
     fs::write(exact_dir.join("dmesg-0"), "12345")?;
-    let exact_report = collect_pstore_artifacts(&[exact_dir.as_path()], 5, 5, 4)?;
+    let exact_report = collect_pstore_artifacts(&[exact_dir.as_path()], 5, 5, 4);
     let exact_art = exact_report.artifacts.first().ok_or("missing exact_art")?;
     assert!(!exact_art.truncated);
     assert_eq!(exact_art.excerpt, "12345");
 
-    // Non-NotFound I/O error (path beneath a regular file -> ENOTDIR) must propagate.
+    // Non-NotFound I/O error (path beneath a regular file -> ENOTDIR) is recorded per path
+    // and does NOT discard evidence from the other directories.
     let bad_dir = secret.join("not_a_dir");
-    assert!(matches!(
-        collect_pstore_artifacts(&[bad_dir.as_path()], 64, 64, 4),
-        Err(BootGuardError::Io { .. })
-    ));
+    let mixed = collect_pstore_artifacts(&[bad_dir.as_path(), exact_dir.as_path()], 64, 64, 4);
+    assert_eq!(mixed.errors.len(), 1);
+    assert_eq!(mixed.errors.first().map(|e| e.path.clone()), Some(bad_dir));
+    assert_eq!(mixed.scanned_dirs, vec![exact_dir]);
+    assert_eq!(
+        mixed.artifacts.first().map(|a| a.excerpt.as_str()),
+        Some("12345")
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_pstore_entry_is_recorded_and_collection_continues() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = TempDir::new("pstore-eacces")?;
+    let dir = root.path.join("pstore");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("a-readable"), "panic A")?;
+    let locked = dir.join("b-locked");
+    fs::write(&locked, "secret")?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    fs::write(dir.join("c-readable"), "panic C")?;
+
+    // Root (CAP_DAC_OVERRIDE) can read mode-000 files; only assert EACCES handling when the
+    // kernel actually denies us.
+    let denied = fs::File::open(&locked).is_err();
+    let report = collect_pstore_artifacts(&[dir.as_path()], 64, 1024, 8);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600))?;
+
+    let excerpts: Vec<&str> = report
+        .artifacts
+        .iter()
+        .map(|a| a.excerpt.as_str())
+        .collect();
+    if denied {
+        assert_eq!(excerpts, vec!["panic A", "panic C"]);
+        assert_eq!(report.errors.len(), 1);
+        let err = report.errors.first().ok_or("missing error")?;
+        assert_eq!(err.path, locked);
+        assert!(err.error.contains("ermission denied"), "{}", err.error);
+    } else {
+        assert_eq!(excerpts, vec!["panic A", "secret", "panic C"]);
+        assert_eq!(report.errors, Vec::new());
+    }
     Ok(())
 }
 
