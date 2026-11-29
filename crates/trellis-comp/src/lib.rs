@@ -6,26 +6,37 @@
 //! shell UI rendering.
 //!
 //! ## Architecture of This Crate
+//! **Pure window-management core** (no Wayland, heavily unit- and mutation-tested):
 //! - [`tags`]: 9-bitmask per-monitor tag arithmetic (`1..=9`, multi-tag views, never-empty
 //!   selected-tag invariant).
 //! - [`layout`]: Pure, overflow-safe `dwl` geometry solver (master-stack with `nmaster` /
 //!   `mfact`, monocle, floating, inner/outer gaps, and dialog centering).
 //! - [`rules`]: Compiled regex TOML window rules + automatic dialog/modal/PiP floating.
-//! - [`privacy`]: Compositor-authoritative [`privacy::PrivacyGate`] tracking independent
-//!   user-hotkey and screen-lock triggers, post-blackout clipboard masking, and per-protocol
-//!   client gating.
-//! - [`workspace`]: Complete multi-output [`workspace::CompositorCore`] state machine
-//!   supporting smart dock/undock origin recall, named scratchpads, terminal window
-//!   swallowing, urgency indicators, and [`trellis_proto::WmState`] export.
-//! - [`wayland_headless`]: Smithay Wayland frontend shared by every backend (`--headless`
-//!   tests, `--nested` `winit`, bare-metal `--drm`), plus the `XWayland` bridge
-//!   ([`XWaylandRuntime`]) that maps legacy X11 apps into the same tiling core.
+//! - [`privacy`]: Compositor-authoritative [`privacy::PrivacyGate`]: independent user-hotkey
+//!   and (latched) screen-lock triggers, post-blackout clipboard masking, and a per-protocol
+//!   policy for gated protocols (none of which are exposed yet).
+//! - [`workspace`]: Multi-output [`workspace::CompositorCore`] state machine: per-tag focus
+//!   memory and layouts, dock/undock recall, scratchpads, swallowing, urgency, restore
+//!   placement, and [`trellis_proto::WmState`] export.
+//! - [`actions`]: Hardcoded keybind table and [`CompositorAction`] dispatch.
+//!
+//! **Wayland frontend and backends:**
+//! - [`wayland_headless`]: Smithay frontend shared by every backend (`--headless` tests,
+//!   `--nested`, `--drm`): protocols, focus/input, popups, session lock, reload checkpoints.
+//! - `xwayland_bridge` (exported as [`XWaylandRuntime`]): rootless `Xwayland` + `X11Wm`.
+//! - `wayland_drm` (`--drm`), `wayland_nested` (`--nested`), `gles_composite` (GPU passes),
+//!   and [`headless_render`] (CPU frames, bar, previews).
+//! - `session_wrapper` (`--session`): holds the Wayland socket across reloads.
+//!
+//! **Session plumbing:** [`reload`] (checkpoint file format and safety), [`persistence`]
+//! (shpool terminals, relaunch rules), [`runtime_config`] (live `trellis.toml` polling),
+//! [`supervisor_bridge`] (non-blocking state publishing to `trellis-supervisor`).
 //!
 //! ## Current Status
-//! The pure-Rust `dwl` core, rules engine, swallowing/scratchpads, smart dock/undock, and
-//! `PrivacyGate` are implemented and heavily tested (including `cargo mutants`). The Smithay
-//! frontend runs live on bare metal (`--drm`) and nested (`--nested`), with `XWayland` support
-//! verified by isolated headless tests. See `STATUS.md` for what is verified on hardware.
+//! The core is implemented and heavily tested (including `cargo mutants`). The Smithay
+//! frontend runs live on bare metal (`--drm`) and nested (`--nested`); `XWayland`, popups,
+//! the session lock and in-session reloads are covered by isolated headless tests. See
+//! `STATUS.md` for what has been verified on real hardware.
 //!
 pub mod actions;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
