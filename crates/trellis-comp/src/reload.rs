@@ -37,6 +37,15 @@ const MAX_CHECKPOINT_BYTES: usize = 64 * 1024;
 /// Maximum number of saved terminal workspaces restored automatically on reload.
 const MAX_SAVED_TERMINALS: usize = 16;
 
+/// Maximum number of saved GUI applications restored automatically on reload.
+const MAX_SAVED_APPS: usize = 16;
+
+/// Maximum raw `/proc/<pid>/cmdline` bytes inspected when checkpointing a GUI app.
+const MAX_CMDLINE_BYTES: usize = 4096;
+
+/// Maximum argv tokens captured for a single GUI application.
+const MAX_CMDLINE_ARGS: usize = 64;
+
 /// Maximum age of a reload checkpoint before it is treated as stale and discarded (seconds).
 pub const MAX_CHECKPOINT_AGE_SECS: u64 = 30;
 
@@ -51,6 +60,32 @@ pub struct SavedTerminal {
     /// Tag bitmask where the terminal lived (9-bitmask, `1..=9`).
     pub tag_mask: u16,
     /// Whether this terminal was the actively focused window right before reload.
+    #[serde(default)]
+    pub focused: bool,
+    /// Global tiling slot index shared across saved terminals and GUI apps.
+    #[serde(default)]
+    pub slot_index: usize,
+}
+
+/// Saved GUI application window restored automatically after an in-session reload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedGuiApp {
+    /// Wayland `app_id` used to match the relaunched window back to its saved slot/tag.
+    pub app_id: String,
+    /// Sanitized executable + arguments captured from `/proc/<pid>/cmdline`.
+    pub argv: Vec<String>,
+    /// Optional working directory captured from `/proc/<pid>/cwd`.
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    /// Global tiling slot index shared across saved terminals and GUI apps.
+    #[serde(default)]
+    pub slot_index: usize,
+    /// Tag bitmask where the window lived (9-bitmask, `1..=9`).
+    pub tag_mask: u16,
+    /// Whether the window was floating before reload.
+    #[serde(default)]
+    pub floating: bool,
+    /// Whether this window held active focus before reload.
     #[serde(default)]
     pub focused: bool,
 }
@@ -76,6 +111,9 @@ pub struct ReloadCheckpoint {
     pub clipboard_masked: bool,
     /// Open terminal working directories to restore immediately on the reloaded compositor.
     pub terminals: Vec<SavedTerminal>,
+    /// Open GUI applications to restore in their exact pre-reload workspaces and slots.
+    #[serde(default)]
+    pub apps: Vec<SavedGuiApp>,
     /// Per-workspace `(layout, mfact, nmaster)` settings keyed by tag bitmask.
     #[serde(default)]
     pub per_tag_layouts: BTreeMap<u16, TagLayoutState>,
@@ -93,9 +131,11 @@ impl ReloadCheckpoint {
         user_privacy_blackout: bool,
         clipboard_masked: bool,
         mut terminals: Vec<SavedTerminal>,
+        mut apps: Vec<SavedGuiApp>,
         per_tag_layouts: BTreeMap<u16, TagLayoutState>,
     ) -> Self {
         terminals.truncate(MAX_SAVED_TERMINALS);
+        apps.truncate(MAX_SAVED_APPS);
         Self {
             version: CHECKPOINT_VERSION,
             created_unix_secs: unix_now_secs(),
@@ -106,6 +146,7 @@ impl ReloadCheckpoint {
             user_privacy_blackout,
             clipboard_masked,
             terminals,
+            apps,
             per_tag_layouts,
         }
     }
@@ -219,7 +260,62 @@ pub fn take_reload_checkpoint(runtime_dir: &Path) -> Option<ReloadCheckpoint> {
     ckpt.mfact = ckpt.mfact.clamp(0.1, 0.9);
     ckpt.nmaster = ckpt.nmaster.clamp(1, 16);
     ckpt.terminals.truncate(MAX_SAVED_TERMINALS);
+    ckpt.apps.truncate(MAX_SAVED_APPS);
     Some(ckpt)
+}
+
+/// Best-effort lookup of a GUI Wayland client's sanitized launch `argv` via `/proc/<pid>/cmdline`.
+///
+/// Enforces strict byte and argument limits and ensures Chromium/Brave binaries carry
+/// `--ozone-platform=wayland` when relaunched.
+#[must_use]
+pub fn resolve_client_cmdline(pid: i32) -> Option<Vec<String>> {
+    if pid <= 0 {
+        return None;
+    }
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    parse_proc_cmdline(&raw)
+}
+
+/// Parses NUL-delimited `/proc/<pid>/cmdline` bytes into a sanitized launch `argv`.
+#[must_use]
+pub fn parse_proc_cmdline(raw: &[u8]) -> Option<Vec<String>> {
+    if raw.is_empty() || raw.len() > MAX_CMDLINE_BYTES {
+        return None;
+    }
+    let mut argv: Vec<String> = raw
+        .split(|&b| b == 0)
+        .filter(|tok| !tok.is_empty())
+        .take(MAX_CMDLINE_ARGS)
+        .filter_map(|tok| std::str::from_utf8(tok).ok().map(ToOwned::to_owned))
+        .collect();
+    if argv.is_empty() {
+        return None;
+    }
+    let bin_base = argv
+        .first()
+        .and_then(|b| Path::new(b).file_name().and_then(|s| s.to_str()))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        bin_base.as_str(),
+        "brave" | "brave-browser" | "chromium" | "google-chrome" | "google-chrome-stable"
+    ) && !argv.iter().any(|a| a.contains("ozone-platform"))
+    {
+        argv.push("--ozone-platform=wayland".to_owned());
+    }
+    Some(argv)
+}
+
+/// Best-effort lookup of a client process's direct working directory via `/proc/<pid>/cwd`.
+#[must_use]
+pub fn resolve_direct_cwd(pid: i32) -> Option<PathBuf> {
+    if pid <= 0 {
+        return None;
+    }
+    std::fs::read_link(format!("/proc/{pid}/cwd"))
+        .ok()
+        .filter(|p| p.is_dir())
 }
 
 /// Best-effort lookup of a Wayland terminal client's active working directory via `/proc`.
@@ -277,6 +373,16 @@ mod tests {
                 cwd: PathBuf::from("/tmp"),
                 tag_mask: 0b0000_0010,
                 focused: true,
+                slot_index: 1,
+            }],
+            vec![SavedGuiApp {
+                app_id: "firefox".to_owned(),
+                argv: vec!["/usr/lib/firefox/firefox".to_owned()],
+                cwd: Some(PathBuf::from("/tmp")),
+                slot_index: 0,
+                tag_mask: 0b0000_0001,
+                floating: false,
+                focused: false,
             }],
             BTreeMap::new(),
         );
@@ -306,6 +412,7 @@ mod tests {
             false,
             false,
             vec![],
+            vec![],
             BTreeMap::new(),
         );
         stale.created_unix_secs = stale.created_unix_secs.saturating_sub(120);
@@ -332,5 +439,26 @@ mod tests {
         assert!(consume_reload_trigger(&dir));
         assert!(!consume_reload_trigger(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_proc_cmdline_sanitizes_and_adds_wayland_ozone_for_chromium() {
+        let ff = parse_proc_cmdline(b"/usr/lib/firefox/firefox\0--new-window\0");
+        assert_eq!(
+            ff,
+            Some(vec![
+                "/usr/lib/firefox/firefox".to_owned(),
+                "--new-window".to_owned()
+            ])
+        );
+        let brave = parse_proc_cmdline(b"/usr/bin/brave\0");
+        assert_eq!(
+            brave,
+            Some(vec![
+                "/usr/bin/brave".to_owned(),
+                "--ozone-platform=wayland".to_owned()
+            ])
+        );
+        assert_eq!(parse_proc_cmdline(b""), None);
     }
 }

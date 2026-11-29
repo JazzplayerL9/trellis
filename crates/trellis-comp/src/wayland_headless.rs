@@ -73,7 +73,10 @@ use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
 use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, resolve_keybind};
 use crate::headless_render::hit_test_bar_tag;
-use crate::reload::{ReloadCheckpoint, SavedTerminal, resolve_client_cwd};
+use crate::reload::{
+    ReloadCheckpoint, SavedGuiApp, SavedTerminal, resolve_client_cmdline, resolve_client_cwd,
+    resolve_direct_cwd,
+};
 use crate::rules::WindowKind;
 use crate::tags::TagMask;
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
@@ -204,14 +207,23 @@ pub struct FloatingShmPlacement<'a> {
 struct TrackedToplevel {
     window_id: u64,
     surface: ToplevelSurface,
+    restored: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct PendingRestore {
     slot_index: usize,
     tag_mask: u16,
+    floating: bool,
     focused: bool,
     has_focused_peer: bool,
+}
+
+#[derive(Debug, Clone)]
+struct PendingAppRestore {
+    app_id_lower: String,
+    restore: PendingRestore,
+    expires_at: Instant,
 }
 
 /// Smithay compositor state bridging real Wayland protocol handlers onto [`CompositorCore`].
@@ -266,8 +278,11 @@ pub struct HeadlessWaylandState {
     dmabuf_buffers: HashMap<ObjectId, CommittedDmabuf>,
     /// Superseded `dmabuf` `WlBuffer`s released right after the next GLES frame finishes.
     retired_dmabuf_buffers: Vec<WlBuffer>,
-    /// Reload-restored terminal PIDs mapped to their saved tiling slot, tags, and focus flag.
+    /// Reload-restored client PIDs mapped to their saved tiling slot, tags, and focus flag.
     pending_restores: HashMap<i32, PendingRestore>,
+    /// Reload-restored GUI apps matched by `app_id` (handles apps like Firefox/Brave that fork
+    /// through wrapper scripts and connect under a child PID).
+    pending_app_restores: Vec<PendingAppRestore>,
 }
 
 impl HeadlessWaylandState {
@@ -373,6 +388,7 @@ impl HeadlessWaylandState {
             dmabuf_buffers: HashMap::new(),
             retired_dmabuf_buffers: Vec::new(),
             pending_restores: HashMap::new(),
+            pending_app_restores: Vec::new(),
         })
     }
 
@@ -1554,17 +1570,54 @@ impl HeadlessWaylandState {
         }
     }
 
+    fn take_pending_app_restore(&mut self, app_id: &str) -> Option<PendingRestore> {
+        let now = Instant::now();
+        self.pending_app_restores.retain(|p| p.expires_at > now);
+        let needle = app_id.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        let pos = self
+            .pending_app_restores
+            .iter()
+            .position(|p| p.app_id_lower == needle)?;
+        Some(self.pending_app_restores.remove(pos).restore)
+    }
+
     fn sync_toplevel_metadata(&mut self, surface: &ToplevelSurface) {
         let surf_id = surface.wl_surface().id();
-        let Some(window_id) = self.toplevels.get(&surf_id).map(|t| t.window_id) else {
+        let Some((window_id, already_restored)) =
+            self.toplevels.get(&surf_id).map(|t| (t.window_id, t.restored))
+        else {
             return;
         };
         let (title, app_id) = read_toplevel_metadata(surface);
-        let (changed, relayout) = self.core.update_window_metadata(window_id, title, app_id);
+        let (changed, mut relayout) = self
+            .core
+            .update_window_metadata(window_id, title, app_id.clone());
+        if !already_restored
+            && let Some(ref aid) = app_id
+            && let Some(restore) = self.take_pending_app_restore(aid)
+        {
+            if let Some(tracked) = self.toplevels.get_mut(&surf_id) {
+                tracked.restored = true;
+            }
+            self.core.apply_restored_window_placement(
+                window_id,
+                TagMask::from_raw(restore.tag_mask),
+                restore.slot_index,
+                restore.floating,
+                restore.focused,
+                restore.has_focused_peer,
+            );
+            self.sync_keyboard_focus();
+            self.sync_pointer_focus();
+            relayout = true;
+        }
         if relayout {
             self.push_all_toplevel_configures();
         }
-        if changed {
+        if changed || relayout {
             self.surface_dirty = true;
         }
     }
@@ -1644,12 +1697,18 @@ impl XdgShellHandler for HeadlessWaylandState {
         let surf_id = surface.wl_surface().id();
         self.output.enter(surface.wl_surface());
         let (title, app_id) = read_toplevel_metadata(&surface);
-        let pending_restore = self
+        let pending_by_pid = self
             .display_handle
             .get_client(surf_id.clone())
             .ok()
             .and_then(|client| client.get_credentials(&self.display_handle).ok())
             .and_then(|creds| self.pending_restores.remove(&creds.pid));
+        let pending_restore = pending_by_pid.or_else(|| {
+            app_id
+                .as_deref()
+                .and_then(|aid| self.take_pending_app_restore(aid))
+        });
+        let restored_now = pending_restore.is_some();
 
         let window_id = self.core.map_window_with_focus(
             NewWindowSpec {
@@ -1659,16 +1718,23 @@ impl XdgShellHandler for HeadlessWaylandState {
                 kind: WindowKind::Normal,
                 parent_terminal_id: None,
             },
-            pending_restore.is_none(),
+            !restored_now,
         );
-        self.toplevels
-            .insert(surf_id, TrackedToplevel { window_id, surface });
+        self.toplevels.insert(
+            surf_id,
+            TrackedToplevel {
+                window_id,
+                surface,
+                restored: restored_now,
+            },
+        );
 
         if let Some(restore) = pending_restore {
             self.core.apply_restored_window_placement(
                 window_id,
                 TagMask::from_raw(restore.tag_mask),
                 restore.slot_index,
+                restore.floating,
                 restore.focused,
                 restore.has_focused_peer,
             );
@@ -2060,9 +2126,10 @@ impl HeadlessWaylandServer {
             && privacy.trigger == Some(trellis_proto::PrivacyTrigger::UserHotkey);
 
         let mut terminals = Vec::new();
+        let mut apps = Vec::new();
         // Iterate `wm.windows` in deterministic tiling order (never `HashMap` `toplevels.values()`!)
-        // so reloaded terminals keep their exact master/stack positions, tags, and focus.
-        for summary in &wm.windows {
+        // so reloaded terminals and GUI apps keep their exact master/stack positions, tags, and focus.
+        for (slot_index, summary) in wm.windows.iter().enumerate() {
             let Some(tracked) = self
                 .state
                 .toplevels
@@ -2072,25 +2139,42 @@ impl HeadlessWaylandServer {
                 continue;
             };
             let app_lower = summary.app_id.to_ascii_lowercase();
-            let is_terminal = app_lower.is_empty()
-                || matches!(
-                    app_lower.as_str(),
-                    "foot" | "footclient" | "kitty" | "alacritty" | "wezterm" | "org.kde.konsole"
-                );
-            if !is_terminal {
+            if matches!(app_lower.as_str(), "trellis-launcher" | "trellis-shell") {
                 continue;
             }
-            if let Ok(client) = self
+            let Ok(client) = self
                 .state
                 .display_handle
                 .get_client(tracked.surface.wl_surface().id())
-                && let Ok(creds) = client.get_credentials(&self.state.display_handle)
-                && let Some(cwd) = resolve_client_cwd(creds.pid)
-            {
-                terminals.push(SavedTerminal {
-                    cwd,
+            else {
+                continue;
+            };
+            let Ok(creds) = client.get_credentials(&self.state.display_handle) else {
+                continue;
+            };
+            let focused = wm.focused_window_id == Some(summary.id);
+            let is_terminal = matches!(
+                app_lower.as_str(),
+                "foot" | "footclient" | "kitty" | "alacritty" | "wezterm" | "org.kde.konsole"
+            );
+            if is_terminal {
+                if let Some(cwd) = resolve_client_cwd(creds.pid) {
+                    terminals.push(SavedTerminal {
+                        cwd,
+                        tag_mask: summary.tag_mask,
+                        focused,
+                        slot_index,
+                    });
+                }
+            } else if let Some(argv) = resolve_client_cmdline(creds.pid) {
+                apps.push(SavedGuiApp {
+                    app_id: summary.app_id.clone(),
+                    argv,
+                    cwd: resolve_direct_cwd(creds.pid),
+                    slot_index,
                     tag_mask: summary.tag_mask,
-                    focused: wm.focused_window_id == Some(summary.id),
+                    floating: summary.floating,
+                    focused,
                 });
             }
         }
@@ -2104,13 +2188,14 @@ impl HeadlessWaylandServer {
             user_blackout,
             privacy.clipboard_masked,
             terminals,
+            apps,
             per_tag_layouts,
         )
     }
 
     /// Applies a [`ReloadCheckpoint`] captured moments before an in-session compositor reload:
     /// restores tag/layout state, re-engages Privacy Blackout fail-closed if it was active,
-    /// and re-launches saved terminal working directories in their exact saved slots and tags.
+    /// and re-launches saved terminals and GUI apps in their exact pre-reload slots and tags.
     pub fn apply_reload_checkpoint(&mut self, ckpt: &ReloadCheckpoint) {
         let gate = self.state.core.privacy_gate_mut();
         if ckpt.user_privacy_blackout {
@@ -2132,26 +2217,100 @@ impl HeadlessWaylandServer {
         );
         self.state.surface_dirty = true;
         self.state.pending_restores.clear();
-        let has_focused_peer = ckpt.terminals.iter().any(|t| t.focused);
+        self.state.pending_app_restores.clear();
+        let has_focused_peer =
+            ckpt.terminals.iter().any(|t| t.focused) || ckpt.apps.iter().any(|a| a.focused);
 
-        if ckpt.terminals.is_empty() {
+        if ckpt.terminals.is_empty() && ckpt.apps.is_empty() {
             let _ = self.spawn_terminal_in_dir(None);
-        } else {
-            for (slot_index, saved) in ckpt.terminals.iter().enumerate() {
-                let dir = saved.cwd.is_dir().then_some(saved.cwd.as_path());
-                if let Some(pid) = self.spawn_terminal_in_dir(dir)
-                    && let Ok(pid_i32) = i32::try_from(pid)
-                {
-                    self.state.pending_restores.insert(
-                        pid_i32,
-                        PendingRestore {
-                            slot_index,
-                            tag_mask: saved.tag_mask,
-                            focused: saved.focused,
-                            has_focused_peer,
-                        },
-                    );
-                }
+            return;
+        }
+
+        for saved in &ckpt.terminals {
+            let dir = saved.cwd.is_dir().then_some(saved.cwd.as_path());
+            if let Some(pid) = self.spawn_terminal_in_dir(dir)
+                && let Ok(pid_i32) = i32::try_from(pid)
+            {
+                self.state.pending_restores.insert(
+                    pid_i32,
+                    PendingRestore {
+                        slot_index: saved.slot_index,
+                        tag_mask: saved.tag_mask,
+                        floating: false,
+                        focused: saved.focused,
+                        has_focused_peer,
+                    },
+                );
+            }
+        }
+
+        let mut spawned_single_instance: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let app_expires = Instant::now() + Duration::from_secs(20);
+        for saved in &ckpt.apps {
+            let restore = PendingRestore {
+                slot_index: saved.slot_index,
+                tag_mask: saved.tag_mask,
+                floating: saved.floating,
+                focused: saved.focused,
+                has_focused_peer,
+            };
+            let app_key = saved.app_id.trim().to_ascii_lowercase();
+            let is_single_instance = matches!(
+                app_key.as_str(),
+                "firefox" | "firefox-esr" | "brave-browser" | "chromium" | "google-chrome"
+            );
+            let should_spawn = !is_single_instance || spawned_single_instance.insert(app_key.clone());
+            if should_spawn
+                && let Some(pid) = self.spawn_gui_app(saved)
+                && let Ok(pid_i32) = i32::try_from(pid)
+            {
+                self.state.pending_restores.insert(pid_i32, restore);
+            }
+            if !app_key.is_empty() {
+                self.state.pending_app_restores.push(PendingAppRestore {
+                    app_id_lower: app_key,
+                    restore,
+                    expires_at: app_expires,
+                });
+            }
+        }
+    }
+
+    fn spawn_gui_app(&mut self, saved: &SavedGuiApp) -> Option<u32> {
+        let bin = saved.argv.first()?;
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let mut cmd = Command::new(bin);
+        cmd.args(saved.argv.iter().skip(1))
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+            .env("MOZ_ENABLE_WAYLAND", "1")
+            .env("QT_QPA_PLATFORM", "wayland;xcb")
+            .env("GDK_BACKEND", "wayland,x11")
+            .env("SDL_VIDEODRIVER", "wayland")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(ref dir) = saved.cwd
+            && dir.is_dir()
+        {
+            cmd.current_dir(dir);
+        }
+        match cmd.spawn() {
+            Ok(child) => {
+                let pid = child.id();
+                info!(app_id = %saved.app_id, bin = %bin, pid, "re-launched saved GUI app on reload");
+                self.spawned_children.push(child);
+                Some(pid)
+            }
+            Err(err) => {
+                warn!(app_id = %saved.app_id, bin = %bin, error = %err, "failed re-launching saved GUI app on reload");
+                None
             }
         }
     }

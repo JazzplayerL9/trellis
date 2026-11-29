@@ -488,13 +488,15 @@ impl CompositorCore {
         }
     }
 
-    /// Places a reload-restored window onto its saved `tags` and deterministic `slot_index`
-    /// without letting late-arriving terminals shuffle tiling order or steal focus.
+    /// Places a reload-restored window onto its saved `tags`, `floating` mode, and deterministic
+    /// `slot_index` without letting late-arriving apps shuffle tiling order or steal focus.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_restored_window_placement(
         &mut self,
         id: u64,
         tags: TagMask,
         slot_index: usize,
+        floating: bool,
         was_focused: bool,
         has_focused_restore: bool,
     ) {
@@ -502,6 +504,7 @@ impl CompositorCore {
             if !tags.is_empty() {
                 win.tags = tags;
             }
+            win.floating = floating;
             win.restore_slot = Some(slot_index);
             win.output.clone()
         }) else {
@@ -1353,7 +1356,7 @@ mod tests {
             },
             false,
         );
-        core.apply_restored_window_placement(right, TagMask::TAG_ONE, 1, true, true);
+        core.apply_restored_window_placement(right, TagMask::TAG_ONE, 1, false, true, true);
 
         let left = core.map_window_with_focus(
             NewWindowSpec {
@@ -1365,7 +1368,7 @@ mod tests {
             },
             false,
         );
-        core.apply_restored_window_placement(left, TagMask::TAG_ONE, 0, false, true);
+        core.apply_restored_window_placement(left, TagMask::TAG_ONE, 0, false, false, true);
 
         let bg = core.map_window_with_focus(
             NewWindowSpec {
@@ -1377,7 +1380,7 @@ mod tests {
             },
             false,
         );
-        core.apply_restored_window_placement(bg, tag2, 2, false, true);
+        core.apply_restored_window_placement(bg, tag2, 2, false, false, true);
 
         let wm = core.export_wm_state();
         let ids: Vec<u64> = wm.windows.iter().map(|w| w.id).collect();
