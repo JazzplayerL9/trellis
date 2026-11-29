@@ -1384,6 +1384,16 @@ fn gui_relaunch_waits_for_the_pre_reload_instance_to_exit() -> Result<(), Box<dy
         1,
         "must wait while the old instance lives"
     );
+    // A second reload right now must not lose the app that has no window yet.
+    let again = server.build_reload_checkpoint();
+    assert!(
+        again
+            .apps
+            .iter()
+            .any(|a| a.app_id == "trellis-relaunch-probe" && a.pid == Some(old_pid)),
+        "pending relaunch must be carried into the next checkpoint: {:?}",
+        again.apps
+    );
 
     old_instance.wait()?;
     let deadline = Instant::now() + Duration::from_secs(5);

@@ -2802,6 +2802,9 @@ pub struct HeadlessWaylandServer {
     terminal_sessions: HashMap<u32, String>,
     /// GUI relaunches waiting for their pre-reload instance to exit.
     deferred_launches: Vec<DeferredLaunch>,
+    /// Relaunched GUI apps by new PID, kept until the process exits so a reload that happens
+    /// before their window appears still checkpoints them.
+    relaunched_apps: HashMap<u32, SavedGuiApp>,
     /// `false` when the socket was inherited from `trellis-comp --session`, whose file must
     /// outlive this compositor instance.
     owns_socket_file: bool,
@@ -2921,6 +2924,7 @@ impl HeadlessWaylandServer {
             terminal_persistence: false,
             terminal_sessions: HashMap::new(),
             deferred_launches: Vec::new(),
+            relaunched_apps: HashMap::new(),
             owns_socket_file: false,
         })
     }
@@ -3156,10 +3160,14 @@ impl HeadlessWaylandServer {
                 continue;
             };
             let focused = wm.focused_window_id == Some(summary.id);
-            let is_terminal = matches!(
-                app_lower.as_str(),
-                "foot" | "footclient" | "kitty" | "alacritty" | "wezterm" | "org.kde.konsole"
-            );
+            // A Trellis shpool session identifies a terminal regardless of its app_id.
+            let owns_session =
+                u32::try_from(pid).is_ok_and(|p| self.terminal_sessions.contains_key(&p));
+            let is_terminal = owns_session
+                || matches!(
+                    app_lower.as_str(),
+                    "foot" | "footclient" | "kitty" | "alacritty" | "wezterm" | "org.kde.konsole"
+                );
             if is_terminal {
                 let session = u32::try_from(pid)
                     .ok()
@@ -3188,6 +3196,7 @@ impl HeadlessWaylandServer {
             }
         }
 
+        self.append_unmapped_restores(&mut terminals, &mut apps);
         let per_tag_layouts = self.state.core.primary_output_per_tag_layouts();
         ReloadCheckpoint::new(
             selected_tags,
@@ -3200,6 +3209,47 @@ impl HeadlessWaylandServer {
             apps,
             per_tag_layouts,
         )
+    }
+
+    /// Adds work that has no window yet, so a quick second reload never loses it:
+    /// shpool terminals still starting, GUI relaunches still waiting for their old instance,
+    /// and relaunched apps whose window has not appeared yet.
+    fn append_unmapped_restores(
+        &self,
+        terminals: &mut Vec<SavedTerminal>,
+        apps: &mut Vec<SavedGuiApp>,
+    ) {
+        let mapped = self.live_toplevel_client_pids();
+        let is_unmapped = |pid: u32| i32::try_from(pid).is_ok_and(|p| !mapped.contains(&p));
+        let mut next_slot = terminals.len().saturating_add(apps.len());
+        for (&pid, session) in &self.terminal_sessions {
+            if !is_unmapped(pid) {
+                continue;
+            }
+            let restore = i32::try_from(pid)
+                .ok()
+                .and_then(|p| self.state.pending_restores.get(&p).copied());
+            terminals.push(SavedTerminal {
+                cwd: PathBuf::from("/"),
+                tag_mask: restore.map_or(1, |r| r.tag_mask),
+                focused: restore.is_some_and(|r| r.focused),
+                slot_index: restore.map_or(next_slot, |r| r.slot_index),
+                session: Some(session.clone()),
+            });
+            next_slot = next_slot.saturating_add(1);
+        }
+        for launch in self.deferred_launches.iter().filter(|d| d.spawn) {
+            let mut saved = launch.saved.clone();
+            saved.pid = launch.old_pid;
+            apps.push(saved);
+        }
+        for (&pid, saved) in &self.relaunched_apps {
+            if is_unmapped(pid) && i32::try_from(pid).is_ok_and(crate::persistence::process_alive) {
+                let mut saved = saved.clone();
+                saved.pid = i32::try_from(pid).ok();
+                apps.push(saved);
+            }
+        }
     }
 
     /// Resolves the owning process ID of a managed window for reload checkpointing.
@@ -3401,25 +3451,34 @@ impl HeadlessWaylandServer {
         }
         let now = Instant::now();
         let reconnected = self.live_toplevel_client_pids();
-        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_launches)
-            .into_iter()
+        let mut waiting = Vec::new();
+        for launch in std::mem::take(&mut self.deferred_launches) {
+            let old_alive = launch
+                .old_pid
+                .is_some_and(crate::persistence::process_alive);
             // The old instance reconnected on its own (e.g. Qt6 with QT_WAYLAND_RECONNECT=1
             // via the session wrapper's persistent socket): it survived, so never duplicate it.
-            .filter(|d| !d.old_pid.is_some_and(|pid| reconnected.contains(&pid)))
-            .partition(|d| {
-                now >= d.deadline || !d.old_pid.is_some_and(crate::persistence::process_alive)
-            });
-        self.deferred_launches = waiting;
-        for launch in ready {
-            if !launch.spawn {
+            let survived = launch.old_pid.is_some_and(|pid| reconnected.contains(&pid));
+            if !survived && old_alive && now < launch.deadline {
+                waiting.push(launch);
                 continue;
             }
-            if let Some(pid) = self.spawn_gui_app(&launch.saved)
-                && let Ok(pid_i32) = i32::try_from(pid)
-            {
-                self.state.pending_restores.insert(pid_i32, launch.restore);
+            // Resolved either way: the old PID's restore slot must not linger, or a reused PID
+            // could later be dropped into it.
+            if !survived && let Some(old) = launch.old_pid {
+                let _ = self.state.pending_restores.remove(&old);
+            }
+            if survived || !launch.spawn {
+                continue;
+            }
+            if let Some(pid) = self.spawn_gui_app(&launch.saved) {
+                if let Ok(pid_i32) = i32::try_from(pid) {
+                    self.state.pending_restores.insert(pid_i32, launch.restore);
+                }
+                self.relaunched_apps.insert(pid, launch.saved);
             }
         }
+        self.deferred_launches = waiting;
     }
 
     fn spawn_gui_app(&mut self, saved: &SavedGuiApp) -> Option<u32> {
@@ -3683,6 +3742,7 @@ impl HeadlessWaylandServer {
         // A terminal that exited (window closed, shell exited) ends its shpool session, just
         // like closing a normal terminal. A reload never gets here: the compositor exits first.
         for pid in exited {
+            let _ = self.relaunched_apps.remove(&pid);
             if let Some(session) = self.terminal_sessions.remove(&pid) {
                 self.kill_terminal_session(&session);
             }
