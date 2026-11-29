@@ -2800,6 +2800,9 @@ pub struct HeadlessWaylandServer {
     /// Terminal process ID -> its `shpool` session, so closing the window ends the session and
     /// a reload can reattach it.
     terminal_sessions: HashMap<u32, String>,
+    /// Session terminals that have mapped a window. Only these end their session when they
+    /// exit; a terminal that never came up (e.g. a failed reattach) leaves the shell alive.
+    terminal_mapped: std::collections::HashSet<u32>,
     /// GUI relaunches waiting for their pre-reload instance to exit.
     deferred_launches: Vec<DeferredLaunch>,
     /// Relaunched GUI apps by new PID, kept until the process exits so a reload that happens
@@ -2923,6 +2926,7 @@ impl HeadlessWaylandServer {
             xwayland_spawned: false,
             terminal_persistence: false,
             terminal_sessions: HashMap::new(),
+            terminal_mapped: std::collections::HashSet::new(),
             deferred_launches: Vec::new(),
             relaunched_apps: HashMap::new(),
             owns_socket_file: false,
@@ -3395,10 +3399,33 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Ends every `shpool` session this compositor manages (used on logout so shells don't
-    /// keep running invisibly after the session ends).
+    /// Reattaches live Trellis `shpool` sessions that no terminal is showing: sessions left
+    /// over from a compositor crash, or dropped from an oversized checkpoint. Instead of
+    /// running invisibly forever (or being killed), they come back as terminals.
+    pub fn adopt_orphan_terminal_sessions(&mut self) {
+        if !self.terminal_persistence {
+            return;
+        }
+        let tracked: std::collections::HashSet<String> =
+            self.terminal_sessions.values().cloned().collect();
+        for name in crate::persistence::list_trellis_sessions() {
+            if !tracked.contains(&name) {
+                info!(session = %name, "reattaching orphaned shpool session");
+                let _ = self.spawn_terminal_session(None, Some(&name));
+            }
+        }
+    }
+
+    /// Ends every Trellis `shpool` session (tracked or orphaned); used on logout so shells
+    /// don't keep running invisibly after the session ends.
     pub fn end_all_terminal_sessions(&mut self) {
-        let sessions: Vec<String> = self.terminal_sessions.drain().map(|(_, s)| s).collect();
+        let mut sessions: Vec<String> = self.terminal_sessions.drain().map(|(_, s)| s).collect();
+        self.terminal_mapped.clear();
+        for orphan in crate::persistence::list_trellis_sessions() {
+            if !sessions.contains(&orphan) {
+                sessions.push(orphan);
+            }
+        }
         for session in sessions {
             let _ = Command::new("shpool")
                 .args(["kill", session.as_str()])
@@ -3591,7 +3618,7 @@ impl HeadlessWaylandServer {
         cwd: Option<&Path>,
         session: Option<&str>,
     ) -> Option<u32> {
-        let session_name = self
+        let wanted_session = self
             .terminal_persistence
             .then(|| session.map_or_else(crate::persistence::new_session_name, str::to_owned));
         let runtime_dir = self
@@ -3608,6 +3635,9 @@ impl HeadlessWaylandServer {
             candidates.push(bin.to_owned());
         }
         for bin in candidates {
+            let session_name = wanted_session
+                .clone()
+                .filter(|_| crate::persistence::terminal_supports_sessions(&bin));
             let mut cmd = Command::new(&bin);
             if let Some(ref name) = session_name {
                 cmd.args(crate::persistence::terminal_args_for_session(&bin, name));
@@ -3741,9 +3771,21 @@ impl HeadlessWaylandServer {
         });
         // A terminal that exited (window closed, shell exited) ends its shpool session, just
         // like closing a normal terminal. A reload never gets here: the compositor exits first.
+        if !self.terminal_sessions.is_empty() {
+            for pid in self.live_toplevel_client_pids() {
+                if let Ok(pid) = u32::try_from(pid)
+                    && self.terminal_sessions.contains_key(&pid)
+                {
+                    self.terminal_mapped.insert(pid);
+                }
+            }
+        }
         for pid in exited {
             let _ = self.relaunched_apps.remove(&pid);
-            if let Some(session) = self.terminal_sessions.remove(&pid) {
+            let was_mapped = self.terminal_mapped.remove(&pid);
+            if let Some(session) = self.terminal_sessions.remove(&pid)
+                && was_mapped
+            {
                 self.kill_terminal_session(&session);
             }
         }

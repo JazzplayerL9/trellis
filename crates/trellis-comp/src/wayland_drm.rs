@@ -821,6 +821,8 @@ fn initialize_wayland_for_drm(
     } else {
         seed_drm_placeholders(&mut server, wayland_display);
     }
+    // Shells that outlived a crash (or were dropped from the checkpoint) come back too.
+    server.adopt_orphan_terminal_sessions();
     Ok((server, xwayland))
 }
 

@@ -290,6 +290,8 @@ impl CompositorCore {
                 }
             }
         }
+        // The focused window may now sit on a tag the fallback output isn't showing.
+        self.ensure_focus_visible();
         self.relayout_all();
     }
 
@@ -604,14 +606,14 @@ impl CompositorCore {
                 .saturating_add(i32::try_from(out.height).unwrap_or(i32::MAX));
             let w = i32::try_from(width).unwrap_or(i32::MAX);
             let h = i32::try_from(height).unwrap_or(i32::MAX);
-            x = x.clamp(
-                out.x.saturating_sub(w).saturating_add(VISIBLE),
-                out_right.saturating_sub(VISIBLE).max(out.x),
-            );
-            y = y.clamp(
-                out.y.saturating_sub(h).saturating_add(VISIBLE),
-                out_bottom.saturating_sub(VISIBLE).max(out.y),
-            );
+            // Not `clamp`: it panics when min > max, which happens for tiny outputs/windows
+            // (e.g. a nested window resized below 64 px). Prefer the lower bound then.
+            let x_lo = out.x.saturating_sub(w).saturating_add(VISIBLE);
+            let x_hi = out_right.saturating_sub(VISIBLE).max(out.x);
+            x = x.min(x_hi).max(x_lo);
+            let y_lo = out.y.saturating_sub(h).saturating_add(VISIBLE);
+            let y_hi = out_bottom.saturating_sub(VISIBLE).max(out.y);
+            y = y.min(y_hi).max(y_lo);
         }
         win.geometry = Rect {
             x,
@@ -982,6 +984,7 @@ impl CompositorCore {
             out.nmaster = nmaster.clamp(1, 16);
             out.save_current_tag_layout();
         }
+        self.ensure_focus_visible();
         self.relayout_all();
     }
 
@@ -1445,6 +1448,62 @@ mod tests {
                 .and_then(|o| o.last_focused_by_tag.get(&1).copied()),
             Some(a)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn floating_geometry_on_a_tiny_output_never_panics() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        core.connect_output(
+            "eDP-1",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 20,
+                height: 20,
+            },
+        );
+        let pad = core.map_window(spec("btop2"));
+        // Output + window smaller than 2 * 32 px made the old `clamp(min > max)` panic.
+        let got = core.set_floating_geometry(
+            pad,
+            Rect {
+                x: 500,
+                y: -500,
+                width: 10,
+                height: 10,
+            },
+        );
+        assert_eq!(got.map(|r| (r.width, r.height)), Some((10, 10)));
+        Ok(())
+    }
+
+    #[test]
+    fn unplugging_an_output_never_leaves_focus_on_a_hidden_window() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        core.connect_output(
+            "DP-1",
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
+        let laptop_win = core.map_window(spec("foot"));
+        // Focus DP-1 on tag 2, map a window there, then view tag 2 only on DP-1.
+        core.focused_output = Some("DP-1".to_owned());
+        core.view_tags(tag(2)?);
+        let monitor_win = core.map_window(spec("mpv"));
+        assert_eq!(core.focused_window, Some(monitor_win));
+        // DP-1 goes away: its window moves to eDP-1, which is showing tag 1 only.
+        core.disconnect_output("DP-1");
+        assert_ne!(
+            core.focused_window,
+            Some(monitor_win),
+            "focus must not stay on a hidden window"
+        );
+        assert_eq!(core.focused_window, Some(laptop_win));
         Ok(())
     }
 

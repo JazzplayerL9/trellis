@@ -46,9 +46,11 @@ pub fn shpool_available() -> bool {
     find_in_path("shpool").is_some()
 }
 
-/// Generates a fresh, unique shpool session name (`trellis-<unix secs>-<n>`).
+/// Generates a fresh, unique shpool session name (`trellis-<unix secs>-<pid>-<n>`).
 ///
-/// The timestamp keeps names unique across compositor restarts (the counter resets).
+/// The counter restarts in every compositor process and the clock can step backwards, so the
+/// compositor's PID is included too: two compositor instances never produce the same name
+/// (a collision would make `attach -f` steal a live session from its terminal).
 #[must_use]
 pub fn new_session_name() -> String {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -56,7 +58,59 @@ pub fn new_session_name() -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{SESSION_PREFIX}{secs}-{n}")
+    format!("{SESSION_PREFIX}{secs}-{}-{n}", std::process::id())
+}
+
+/// `true` for terminals that run as one process per window and accept a command after
+/// `-e`/`--`, so a shpool session can be tied to the terminal's PID.
+///
+/// Single-instance terminals (gnome-terminal, xfce4-terminal, konsole, `wezterm start`
+/// connecting to a running GUI) hand the window to another process and exit at once, which
+/// would end the brand-new session immediately; gnome-terminal's `-e` also takes one string.
+/// Those get a plain terminal instead.
+#[must_use]
+pub fn terminal_supports_sessions(terminal_bin: &str) -> bool {
+    let name = Path::new(terminal_bin)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(terminal_bin);
+    matches!(name, "foot" | "kitty" | "alacritty")
+}
+
+/// Trellis-owned session names from `shpool list --json` output (ignores the user's own
+/// sessions and anything malformed).
+#[must_use]
+pub fn parse_trellis_sessions(list_json: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(list_json) else {
+        return Vec::new();
+    };
+    value
+        .get("sessions")
+        .and_then(serde_json::Value::as_array)
+        .map(|sessions| {
+            sessions
+                .iter()
+                .filter_map(|s| s.get("name").and_then(serde_json::Value::as_str))
+                .filter(|name| is_trellis_session_name(name))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Lists live Trellis shpool sessions (empty if shpool is missing or fails).
+#[must_use]
+pub fn list_trellis_sessions() -> Vec<String> {
+    std::process::Command::new("shpool")
+        .args(["list", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|json| parse_trellis_sessions(&json))
+        .unwrap_or_default()
 }
 
 /// `true` for names Trellis itself generated, so we never touch the user's own sessions.
@@ -150,6 +204,30 @@ pub fn process_alive(pid: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_list_parsing_keeps_only_trellis_sessions() {
+        let json = r#"{"sessions":[{"name":"trellis-1-2-3"},{"name":"work"},{"nope":1},{"name":"trellis-x"}]}"#;
+        assert_eq!(
+            parse_trellis_sessions(json),
+            vec!["trellis-1-2-3".to_owned()]
+        );
+        assert_eq!(parse_trellis_sessions("not json"), Vec::<String>::new());
+        assert_eq!(
+            parse_trellis_sessions(r#"{"sessions":[]}"#),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn only_one_process_per_window_terminals_get_sessions() {
+        assert!(terminal_supports_sessions("foot"));
+        assert!(terminal_supports_sessions("/usr/bin/kitty"));
+        assert!(terminal_supports_sessions("alacritty"));
+        assert!(!terminal_supports_sessions("gnome-terminal"));
+        assert!(!terminal_supports_sessions("wezterm"));
+        assert!(!terminal_supports_sessions("konsole"));
+    }
 
     #[test]
     fn session_names_are_unique_and_recognized_but_foreign_names_are_not() {
