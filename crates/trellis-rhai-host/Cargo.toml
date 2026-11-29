@@ -1,0 +1,21 @@
+[package]
+name = "trellis-rhai-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Sandboxed Rhai ephemeral sprout runtime and SQLite Quiet Tool Archive (Cold Storage, Compost, and Graduation) for Trellis Desktop."
+
+[lints]
+workspace = true
+
+[dependencies]
+trellis-proto.workspace = true
+rhai.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true

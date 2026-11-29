@@ -6,6 +6,7 @@ members = [
     "crates/trellis-comp",
     "crates/trellis-shell",
     "crates/trellis-boot-guard",
+    "crates/trellis-rhai-host",
 ]
 
 [workspace.package]
@@ -66,3 +67,7 @@ wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 png = "0.18.1"
+
+# Phase 3 Living Shell: sandboxed Rhai scripting & SQLite Tool Archive
+rhai = { version = "1.27.0", default-features = false, features = ["std", "sync", "serde"] }
+rusqlite = "0.34.0"

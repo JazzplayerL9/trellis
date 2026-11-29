@@ -62,8 +62,8 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 ---
 
 ## Phase 3 — Living Shell, Bidirectional MCP, Undo Ledger & Reboot Continuity
-- [ ] `trellis-rhai-host`: sandboxed Rhai → `egui` + `egui_plot` + State Graph widgets & ephemeral sprouts (`btop2`) with op-count caps & panic isolation
-- [ ] Quiet Tool Archive (`~/.local/share/trellis/archive/` + local SQLite index tracking description, recall/adaptation counts, pruning, and Privacy Blackout exclusion) so weeks-old ephemeral tools can be recalled, adapted to new roles, or suggested for graduation into standalone Git projects
+- [x] `trellis-rhai-host`: sandboxed `rhai 1.27` → bounded declarative `UiNode` AST + read-only `StateSnapshot` projection with op-count caps, disabled `eval`, panic isolation, and Privacy Blackout cutoff
+- [x] Quiet Tool Archive (`trellis-rhai-host::archive`: SQLite store supporting Ephemeral sprouts, summon/adapt graduation hints, Cold Storage freeing active slugs, Forget/Compost deleting code while retaining `ConceptCard`s, Privacy Blackout search refusal, and standalone Rust + `egui` project scaffolding e.g. *Rusty Window*)
 - [ ] `trellis-mcp`: `mcp.toml` + keyring secrets + outbound MCP Client (`stdio`/Streamable HTTP) + inbound policy-gated Desktop MCP Server + `mcp.<server>.*` State Graph feeds
 - [ ] Git Auto-Commit + SQLite Action Ledger (`InverseAction`) + 3-tier Grant Pills + 15s dead-man's-switch watchdog + thin Tier-2 Flatpak/distro bridge + Reboot Continuation Checkpoints (`pending_reboot.json`)
 - [ ] `trellis-ai`: cloud providers + local `ollama`/`llama.cpp` fallback + local Markdown/SQLite memory + hotkey slide-out `egui` console

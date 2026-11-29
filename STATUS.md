@@ -5,10 +5,10 @@
 ---
 
 ## Current Phase
-**Phase 2 — Daily-Driver Plumbing, Privacy Blackout & Boot-Level Safety** *(Phase 1 merged to `main` at `9d1dc04`; Phase 2 Foundations active on `dev`)*
+**Phase 2 + Phase 3 Foundations** *(Bare-metal `--drm` backend + `trellis-rhai-host` & SQLite Quiet Tool Archive landed on `dev`)*
 
 ## Active Work in Progress
-- None — clean handoff checkpoint reached on `dev`! All 5 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`) compile with zero Clippy warnings (`-D warnings`), pass **79/79 tests**, generate clean rustdoc, and include live `zbus` (`logind`/`UPower`/`power-profiles-daemon`), `PipeWire` audio streaming, `ext-session-lock-v1`, interactive `trellis-comp --nested` (`winit` + `GlesRenderer`), `systemd/trellis-session`, and sibling Arch Linux `PKGBUILD`s.
+- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **85/85 tests**, and generate clean rustdoc.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -71,6 +71,19 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-29 — Session 7 (Branch `dev`: Bare-Metal `--drm` + `libseat` Backend, `--nested-mod alt`, and Phase 3 `trellis-rhai-host` + SQLite Quiet Tool Archive)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Fixed `--nested` EGL Y-inversion (`Transform::Flipped180`) and added `--nested-mod <alt|super>` (defaulting to `alt` + focus-loss modifier reset) verified live by user on KDE Plasma.
+  - Added bare-metal DRM/KMS + GBM + EGL + `GlesRenderer` + `libseat 0.9.3` + `libinput` + `udev` backend (`crates/trellis-comp/src/wayland_drm.rs`, `--drm`) with `Ctrl+Alt+F1..F12` VT switching, `PauseSession`/`ActivateSession`, and `Super+Shift+E` clean logout wired into `systemd/trellis-session`.
+  - Created Phase 3 crate `crates/trellis-rhai-host` (`sandbox.rs`, `ui_tree.rs`, `archive.rs`, `error.rs`, `tests/rhai_host_tests.rs`): hard-sandboxed `rhai 1.27` sprout engine (op-count caps, disabled `eval`, panic isolation, Privacy Blackout refusal, bounded `UiNode` AST) + SQLite `ToolArchiveStore` (Cold Storage slug-freeing, Forget/Compost `ConceptCard` retention, and standalone Rust + `egui` project graduation e.g. *Rusty Window*).
+  - Updated sibling Arch `PKGBUILD`s (`../TrellisDesktop-pkgbuilds/trellis-desktop-local` and `trellis-desktop-git`) with `sqlite` runtime dependency and bare-metal session documentation.
+- **Verification Results:**
+  - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS (0 warnings across all 6 crates)**
+  - `cargo test --workspace --offline`: **PASS (85/85 tests across all 6 crates)**
+  - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline`: **PASS (0 warnings)**
+- **Recommended Next Step:** Wire `wl_keyboard`/`wl_pointer` focus forwarding + `zwp_linux_dmabuf_v1` + a `Super+Return` / `Super+R` launcher in `trellis-comp`/`trellis-shell` so interactive apps (terminals, browsers, Antigravity) can run inside a live Trellis Desktop session, and render live Audio/Power pills + Rhai `UiNode` slide-out drawers in `trellis-shell`.
 
 ### 2026-11-29 — Session 6 (Branch `dev`: Live `zbus` + `PipeWire` Bridges, `ext-session-lock-v1`, Nested `winit` Compositor & Arch `PKGBUILD`s)
 - **Author:** AI Assistant + User (`zajones`)
