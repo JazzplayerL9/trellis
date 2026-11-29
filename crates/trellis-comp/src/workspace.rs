@@ -30,10 +30,35 @@ pub struct NewWindowSpec {
     pub parent_terminal_id: Option<u64>,
 }
 
+/// Reserved screen-edge exclusive zones (in logical pixels) reported by `wlr-layer-shell-v1`
+/// surfaces such as status bars and docks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutputInsets {
+    /// Reserved pixels at the top edge.
+    pub top: u32,
+    /// Reserved pixels at the bottom edge.
+    pub bottom: u32,
+    /// Reserved pixels at the left edge.
+    pub left: u32,
+    /// Reserved pixels at the right edge.
+    pub right: u32,
+}
+
+impl OutputInsets {
+    /// Returns `true` when no edge has an active exclusive zone.
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.top == 0 && self.bottom == 0 && self.left == 0 && self.right == 0
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ManagedOutput {
     name: String,
     geometry: Rect,
+    /// Dynamic `wlr-layer-shell` exclusive zones (takes precedence over `config.bar.height_px`
+    /// once a real layer-shell client claims space).
+    insets: Option<OutputInsets>,
     selected_tags: TagMask,
     layout: LayoutKind,
     nmaster: u8,
@@ -152,6 +177,7 @@ impl CompositorCore {
             .or_insert_with(|| ManagedOutput {
                 name: name.clone(),
                 geometry,
+                insets: None,
                 selected_tags: TagMask::TAG_ONE,
                 layout: LayoutKind::Tile,
                 nmaster: self.config.tiling.nmaster,
@@ -171,6 +197,15 @@ impl CompositorCore {
         }
 
         self.relayout_all();
+    }
+
+    /// Updates protocol-reported `wlr-layer-shell-v1` exclusive zone insets for `output_name`
+    /// and immediately relayouts tiled windows to respect the new usable work area.
+    pub fn set_output_insets(&mut self, output_name: &str, insets: Option<OutputInsets>) {
+        if let Some(out) = self.outputs.get_mut(output_name) {
+            out.insets = insets;
+            self.relayout_all();
+        }
     }
 
     /// Disconnects an output monitor, evacuating all of its windows cleanly to another
@@ -218,7 +253,7 @@ impl CompositorCore {
                     },
                 )
             },
-            |o| (o.selected_tags, self.work_area_for(o.geometry)),
+            |o| (o.selected_tags, self.work_area_for(o.geometry, o.insets)),
         );
 
         let decision = self
@@ -456,7 +491,27 @@ impl CompositorCore {
         }
     }
 
-    fn work_area_for(&self, output_geo: Rect) -> Rect {
+    fn work_area_for(&self, output_geo: Rect, insets: Option<OutputInsets>) -> Rect {
+        if let Some(ins) = insets {
+            let x = output_geo
+                .x
+                .saturating_add(i32::try_from(ins.left.min(output_geo.width)).unwrap_or(0));
+            let y = output_geo
+                .y
+                .saturating_add(i32::try_from(ins.top.min(output_geo.height)).unwrap_or(0));
+            let width = output_geo
+                .width
+                .saturating_sub(ins.left.saturating_add(ins.right));
+            let height = output_geo
+                .height
+                .saturating_sub(ins.top.saturating_add(ins.bottom));
+            return Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+        }
         if !self.config.bar.enabled {
             return output_geo;
         }
@@ -494,7 +549,7 @@ impl CompositorCore {
     fn relayout_all(&mut self) {
         let output_snapshots: Vec<ManagedOutput> = self.outputs.values().cloned().collect();
         for out in output_snapshots {
-            let work_area = self.work_area_for(out.geometry);
+            let work_area = self.work_area_for(out.geometry, out.insets);
             let tiled_ids: Vec<u64> = self
                 .window_order
                 .iter()

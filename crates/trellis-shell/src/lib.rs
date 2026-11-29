@@ -16,6 +16,8 @@
 
 pub mod bar;
 pub mod ipc_client;
+pub mod layer_shell;
 pub mod theme;
 
+pub use layer_shell::{LayerShellClient, LayerShellError};
 pub use theme::ResolvedTheme;

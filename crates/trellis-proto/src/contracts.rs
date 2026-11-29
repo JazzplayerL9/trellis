@@ -105,6 +105,7 @@ mod tests {
             minor: 1,
             patch: 2,
         };
+        assert_eq!(srv_0_1.to_string(), "0.1.2");
         assert!(srv_0_1.accepts_client(ProtocolVersion {
             major: 0,
             minor: 1,

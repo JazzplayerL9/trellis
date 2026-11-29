@@ -34,9 +34,10 @@
   - **Deterministic headless PNG preview renderer (`headless_render.rs`)** + authentic Phase 1 screenshots embedded in [`README.md`](./README.md) (`docs/screenshots/trellis-phase1-tiling.png` and `trellis-phase1-privacy.png`)
   - 21 unit tests + 1 real Wayland E2E test passing; **`cargo mutants` on `privacy.rs` + `tags.rs`: 49 caught, 0 missed**; **Miri: 34/34 passed across `trellis-comp` + `trellis-proto`**
 - [x] **`trellis-shell`** (`crates/trellis-shell`):
-  - Event-driven `egui 0.37` + `eframe` (`wgpu 30`) status bar displaying 1–9 tags (selected/occupied/urgent), `dwl` layout symbol, focused window title, Privacy Blackout badge, AI Status & Quota pill, health warning badge, and clock
+  - Event-driven `egui 0.37` + `eframe` (`wgpu 30`) status bar preview + **native Wayland `wlr-layer-shell-v1` + `wl_shm` client (`layer_shell.rs`, `--layer-shell`)** via `smithay-client-toolkit 0.19`
   - Live `ResolvedTheme` conversion with corrupted-hex fallback + reconnecting supervisor IPC client
-  - 5 unit tests passing
+  - **Full 3-daemon isolated E2E test (`tests/full_stack_e2e.rs`)** proving `trellis-supervisor` hot-reload → Unix IPC → `trellis-shell --layer-shell` `wl_shm` repaint → `trellis-comp` dynamic exclusive-zone tiling + exact SHM pixel capture!
+  - 5 unit tests + 1 full 3-daemon E2E test passing
 - [x] `systemd/` login manager session templates (`trellis.desktop`, `trellis-session.target`, `trellis-supervisor.service`, `trellis-shell.service`)
 
 ## Next Up (Ordered TODO)
@@ -55,6 +56,20 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-28 — Session 3 (Branch `dev`: Native `wlr-layer-shell-v1` Bar, Dynamic Exclusive Zones, Real `wl_shm` Capture & Full 3-Daemon E2E)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Added `OutputInsets` + `CompositorCore::set_output_insets` and upgraded `wayland_headless.rs` to compute real `wlr-layer-shell-v1` exclusive zones on `commit()` (fixing initial-configure timing per the Wayland spec) and capture real client `wl_shm` `Argb8888`/`Xrgb8888` pixel buffers safely via volatile reads.
+  - Added native `wlr-layer-shell-v1` + `wl_shm` client backend (`crates/trellis-shell/src/layer_shell.rs` + `--layer-shell` CLI flag) using `smithay-client-toolkit 0.19`.
+  - Added full 3-daemon isolated E2E test (`crates/trellis-shell/tests/full_stack_e2e.rs`) proving live TOML hot-reload in `trellis-supervisor` repaints `trellis-shell`'s `wl_shm` bar buffer and updates pixels observed inside `trellis-comp`, while dynamically sizing tiled windows around a 36px exclusive zone.
+  - Ran `cargo mutants` on `trellis-proto/src/contracts.rs` and added Display assertion to reach 7/7 caught (0 missed).
+- **Verification Results:**
+  - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS (0 warnings)**
+  - `cargo test --workspace --offline`: **PASS (47/47 tests — including Wayland E2E & full 3-daemon E2E)**
+  - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline`: **PASS (0 warnings)**
+  - `cargo mutants -p trellis-proto -f crates/trellis-proto/src/contracts.rs -- --offline`: **PASS (7 caught, 0 missed)**
+- **Recommended Next Step:** Wire `trellis-comp --nested` (`winit` interactive dev window) + `virtual-keyboard-v1` / `virtual-pointer-v1` simulation in `--headless`, and continue `cargo mutants` sweeps on `layout.rs` / `rules.rs` / `config.rs`.
 
 ### 2026-11-28 — Session 2 (Branch `dev`: Compositor Research, Smithay 0.7.0 Headless Server, E2E Wayland Test & Preview Screenshots)
 - **Author:** AI Assistant + User (`zajones`)

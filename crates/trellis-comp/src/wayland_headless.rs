@@ -21,32 +21,36 @@ use smithay::reexports::wayland_server::backend::{ClientData, ClientId, Disconne
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
+use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
 use smithay::utils::{Point, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
-    CompositorClientState, CompositorHandler, CompositorState,
+    BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+    SurfaceAttributes, with_states,
 };
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::shell::wlr_layer::{
-    Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState,
+    Anchor, ExclusiveZone, Layer, LayerSurface, LayerSurfaceCachedState, WlrLayerShellHandler,
+    WlrLayerShellState,
 };
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
-use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::{
     delegate_compositor, delegate_layer_shell, delegate_output, delegate_seat, delegate_shm,
     delegate_xdg_decoration, delegate_xdg_shell,
 };
 use thiserror::Error;
 use tracing::{debug, info};
+use trellis_proto::config::RgbaColor;
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
 use crate::rules::WindowKind;
-use crate::workspace::{CompositorCore, NewWindowSpec};
+use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 
 /// Default virtual output name matching Hyprland's headless convention.
 pub const DEFAULT_HEADLESS_OUTPUT: &str = "HEADLESS-0";
@@ -78,6 +82,38 @@ impl ClientData for TrellisClientData {
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
 }
 
+/// RGBA8 pixel snapshot captured from a committed client `wl_shm` buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedShmBuffer {
+    /// Width of the committed buffer in pixels.
+    pub width: u32,
+    /// Height of the committed buffer in pixels.
+    pub height: u32,
+    /// Tightly packed RGBA8 pixel bytes (`width * height * 4`).
+    pub rgba: Vec<u8>,
+}
+
+impl CapturedShmBuffer {
+    /// Samples the pixel at `(x, y)` if inside buffer bounds.
+    #[must_use]
+    pub fn get_pixel(&self, x: u32, y: u32) -> Option<RgbaColor> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let idx = usize::try_from(y)
+            .ok()?
+            .saturating_mul(usize::try_from(self.width).ok()?)
+            .saturating_add(usize::try_from(x).ok()?)
+            .saturating_mul(4);
+        Some(RgbaColor {
+            r: *self.rgba.get(idx)?,
+            g: *self.rgba.get(idx + 1)?,
+            b: *self.rgba.get(idx + 2)?,
+            a: *self.rgba.get(idx + 3)?,
+        })
+    }
+}
+
 struct TrackedToplevel {
     window_id: u64,
     surface: ToplevelSurface,
@@ -100,8 +136,10 @@ pub struct HeadlessWaylandState {
     output_size: (u32, u32),
     /// Maps Wayland surface object protocol IDs to tracked toplevels.
     toplevels: HashMap<u32, TrackedToplevel>,
-    /// Tracks active `wlr-layer-shell` surfaces for verification.
+    /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
     layer_surfaces: Vec<LayerSurface>,
+    /// Most recently committed `wl_shm` pixel snapshots keyed by Wayland surface protocol ID.
+    shm_buffers: HashMap<u32, CapturedShmBuffer>,
 }
 
 impl HeadlessWaylandState {
@@ -171,6 +209,7 @@ impl HeadlessWaylandState {
             output_size: (output_width, output_height),
             toplevels: HashMap::new(),
             layer_surfaces: Vec::new(),
+            shm_buffers: HashMap::new(),
         })
     }
 
@@ -195,6 +234,106 @@ impl HeadlessWaylandState {
     pub const fn layer_surface_count(&self) -> usize {
         self.layer_surfaces.len()
     }
+
+    /// Returns the latest committed `wl_shm` pixel snapshot from any mapped `wlr-layer-shell`
+    /// surface (for example `trellis-shell --layer-shell`), if one has committed a buffer.
+    #[must_use]
+    pub fn latest_layer_shm_buffer(&self) -> Option<&CapturedShmBuffer> {
+        self.layer_surfaces
+            .iter()
+            .rev()
+            .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id().protocol_id()))
+    }
+
+    fn recompute_layer_insets(&mut self) {
+        if self.layer_surfaces.is_empty() {
+            self.core.set_output_insets(DEFAULT_HEADLESS_OUTPUT, None);
+            self.push_all_toplevel_configures();
+            return;
+        }
+
+        let mut insets = OutputInsets::default();
+        for ls in &self.layer_surfaces {
+            let (anchor, zone) = with_states(ls.wl_surface(), |states| {
+                let mut guard = states.cached_state.get::<LayerSurfaceCachedState>();
+                let current = guard.current();
+                let res = (current.anchor, current.exclusive_zone);
+                drop(guard);
+                res
+            });
+            if let ExclusiveZone::Exclusive(px) = zone {
+                if anchor.contains(Anchor::TOP) && !anchor.contains(Anchor::BOTTOM) {
+                    insets.top = insets.top.saturating_add(px);
+                } else if anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::TOP) {
+                    insets.bottom = insets.bottom.saturating_add(px);
+                } else if anchor.contains(Anchor::LEFT) && !anchor.contains(Anchor::RIGHT) {
+                    insets.left = insets.left.saturating_add(px);
+                } else if anchor.contains(Anchor::RIGHT) && !anchor.contains(Anchor::LEFT) {
+                    insets.right = insets.right.saturating_add(px);
+                }
+            }
+        }
+
+        self.core
+            .set_output_insets(DEFAULT_HEADLESS_OUTPUT, Some(insets));
+        self.push_all_toplevel_configures();
+    }
+}
+
+fn capture_shm_buffer(buffer: &WlBuffer) -> Option<CapturedShmBuffer> {
+    with_buffer_contents(buffer, |ptr, pool_len, data| {
+        let width = usize::try_from(data.width).ok()?;
+        let height = usize::try_from(data.height).ok()?;
+        let stride = usize::try_from(data.stride).ok()?;
+        let offset = usize::try_from(data.offset).ok()?;
+
+        if width == 0 || height == 0 || stride < width.saturating_mul(4) {
+            return None;
+        }
+        let required_end = offset
+            .checked_add(stride.checked_mul(height.saturating_sub(1))?)?
+            .checked_add(width.checked_mul(4)?)?;
+        if required_end > pool_len {
+            return None;
+        }
+
+        let opaque_xrgb = match data.format {
+            wl_shm::Format::Xrgb8888 => true,
+            wl_shm::Format::Argb8888 => false,
+            _ => return None,
+        };
+
+        let mut rgba = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
+        for row in 0..height {
+            let row_start = offset + row * stride;
+            for col in 0..width {
+                let px_off = row_start + col * 4;
+                // SAFETY: `required_end <= pool_len` was checked above, and we use volatile
+                // byte reads so concurrent client SHM mutations cannot create UB from `&[u8]`.
+                let (b, g, r, a) = unsafe {
+                    (
+                        std::ptr::read_volatile(ptr.add(px_off)),
+                        std::ptr::read_volatile(ptr.add(px_off + 1)),
+                        std::ptr::read_volatile(ptr.add(px_off + 2)),
+                        if opaque_xrgb {
+                            255
+                        } else {
+                            std::ptr::read_volatile(ptr.add(px_off + 3))
+                        },
+                    )
+                };
+                rgba.extend_from_slice(&[r, g, b, a]);
+            }
+        }
+
+        Some(CapturedShmBuffer {
+            width: u32::try_from(width).ok()?,
+            height: u32::try_from(height).ok()?,
+            rgba,
+        })
+    })
+    .ok()
+    .flatten()
 }
 
 impl BufferHandler for HeadlessWaylandState {
@@ -221,7 +360,53 @@ impl CompositorHandler for HeadlessWaylandState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        debug!(surface_id = surface.id().protocol_id(), "wl_surface commit");
+        let proto_id = surface.id().protocol_id();
+        debug!(surface_id = proto_id, "wl_surface commit");
+
+        let attached_buffer = with_states(surface, |states| {
+            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+            attrs.current().buffer.take()
+        });
+
+        match attached_buffer {
+            Some(BufferAssignment::NewBuffer(buf)) => {
+                if let Some(captured) = capture_shm_buffer(&buf) {
+                    self.shm_buffers.insert(proto_id, captured);
+                }
+                buf.release();
+            }
+            Some(BufferAssignment::Removed) => {
+                let _ = self.shm_buffers.remove(&proto_id);
+            }
+            None => {}
+        }
+
+        // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
+        if let Some(ls) = self
+            .layer_surfaces
+            .iter()
+            .find(|ls| ls.wl_surface().id().protocol_id() == proto_id)
+            .cloned()
+        {
+            let requested_h = with_states(ls.wl_surface(), |states| {
+                let mut guard = states.cached_state.get::<LayerSurfaceCachedState>();
+                let h = guard.current().size.h;
+                drop(guard);
+                h
+            });
+            let bar_h = if requested_h > 0 { requested_h } else { 28 };
+            let out_w = i32::try_from(self.output_size.0).unwrap_or(1920);
+            let target_size = Size::from((out_w, bar_h));
+            let needs_configure = ls.with_pending_state(|s| {
+                let changed = s.size != Some(target_size);
+                s.size = Some(target_size);
+                changed
+            });
+            if needs_configure {
+                ls.send_configure();
+            }
+            self.recompute_layer_insets();
+        }
     }
 }
 
@@ -305,18 +490,17 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
         _layer: Layer,
         namespace: String,
     ) {
-        let bar_h = i32::from(self.core.export_wm_state().outputs.first().map_or(28_u16, |_| 28));
-        let out_w = i32::try_from(self.output_size.0).unwrap_or(1920);
-        debug!(%namespace, out_w, bar_h, "configuring wlr-layer-shell surface");
-        surface.with_pending_state(|state| {
-            state.size = Some(Size::from((out_w, bar_h)));
-        });
-        surface.send_configure();
+        // Per the wlr-layer-shell-v1 specification, wait for the client's initial `commit()`
+        // (after `set_anchor`, `set_size`, and `set_exclusive_zone`) before sending configure.
+        debug!(%namespace, "registered wlr-layer-shell surface (awaiting initial commit)");
         self.layer_surfaces.push(surface);
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
+        let proto_id = surface.wl_surface().id().protocol_id();
+        let _ = self.shm_buffers.remove(&proto_id);
         self.layer_surfaces.retain(|s| s != &surface);
+        self.recompute_layer_insets();
     }
 }
 

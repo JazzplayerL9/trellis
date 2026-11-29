@@ -35,5 +35,7 @@ pub mod workspace;
 pub use privacy::{GatedProtocol, PrivacyGate};
 pub use rules::WindowKind;
 pub use tags::TagMask;
-pub use wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
-pub use workspace::{CompositorCore, NewWindowSpec};
+pub use wayland_headless::{
+    CapturedShmBuffer, HeadlessError, HeadlessWaylandServer, HeadlessWaylandState,
+};
+pub use workspace::{CompositorCore, NewWindowSpec, OutputInsets};

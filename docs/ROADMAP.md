@@ -38,7 +38,7 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] Event-driven `egui 0.37` + `eframe` (`wgpu 30`) status bar UI (tags 1–9 with focused/occupied/urgent styling, `dwl` layout symbol, active window title, Privacy Blackout badge, AI Status & Quota pill, health alert badge, clock, live TOML theme sync)
 - [x] Live reconnecting supervisor IPC client with offline fallback indicator
 - [x] `/usr/share/wayland-sessions/trellis.desktop` + `systemd --user` (`trellis-session.target`) templates
-- [ ] Wayland `wlr-layer-shell-v1` (`smithay-client-toolkit`) surface integration + isolated headless visual/AccessKit self-test harness (`egui_kittest` + `wlr-screencopy`)
+- [x] Wayland `wlr-layer-shell-v1` (`smithay-client-toolkit`) surface integration + full 3-daemon isolated headless E2E test (`trellis-supervisor` + `trellis-comp` + `trellis-shell` live SHM pixel verification)
 
 ---
 

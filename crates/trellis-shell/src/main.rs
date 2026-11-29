@@ -9,6 +9,7 @@ use clap::Parser;
 use egui::{Context, ViewportBuilder};
 use trellis_shell::bar::render_status_bar;
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
+use trellis_shell::layer_shell::LayerShellClient;
 use trellis_shell::theme::ResolvedTheme;
 
 /// Command-line flags for `trellis-shell`.
@@ -22,7 +23,15 @@ struct Cli {
     #[arg(long)]
     socket: Option<PathBuf>,
 
-    /// Initial bar width in logical pixels (Phase 1 preview window; layer-shell replaces this in Phase 1.4b).
+    /// Run as a native Wayland `wlr-layer-shell-v1` bar instead of a standalone preview window.
+    #[arg(long)]
+    layer_shell: bool,
+
+    /// Explicit Wayland socket path for `--layer-shell` (defaults to `WAYLAND_DISPLAY`).
+    #[arg(long)]
+    wayland_socket: Option<PathBuf>,
+
+    /// Initial bar width in logical pixels (preview window mode).
     #[arg(long, default_value_t = 1280.0)]
     width: f32,
 }
@@ -76,6 +85,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket_path = cli.socket.unwrap_or_else(default_socket_path);
 
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
+
+    if cli.layer_shell {
+        let dirty = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let dirty_cb = Arc::clone(&dirty);
+        spawn_ipc_thread(socket_path, Arc::clone(&shared), move || {
+            dirty_cb.store(true, std::sync::atomic::Ordering::Release);
+        });
+        let mut client = LayerShellClient::connect(cli.wayland_socket.as_deref(), shared)?;
+        client.roundtrip()?;
+        while !client.is_closed() {
+            if dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                client.redraw_and_flush()?;
+            }
+            client.roundtrip()?;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        return Ok(());
+    }
+
     let initial_height = f32::from(trellis_proto::TrellisConfig::default().bar.height_px);
 
     let native_options = eframe::NativeOptions {

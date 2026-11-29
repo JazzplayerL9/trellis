@@ -3126,10 +3126,15 @@ dependencies = [
  "clap",
  "eframe",
  "egui",
+ "smithay-client-toolkit",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "trellis-comp",
  "trellis-proto",
+ "trellis-supervisor",
+ "wayland-client",
 ]
 
 [[package]]
