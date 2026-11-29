@@ -341,33 +341,68 @@ impl CompositorCore {
     }
 
     /// Updates a mapped window's `title` and/or `app_id` (e.g., from Wayland
-    /// `xdg_toplevel::set_title` / `set_app_id`), returning `true` if either field changed.
+    /// `xdg_toplevel::set_title` / `set_app_id`), re-evaluating floating rules when `app_id`
+    /// changes. Returns `(metadata_changed, relayout_triggered)`.
     pub fn update_window_metadata(
         &mut self,
         id: u64,
         title: Option<String>,
         app_id: Option<String>,
-    ) -> bool {
-        let Some(win) = self.windows.get_mut(&id) else {
-            return false;
+    ) -> (bool, bool) {
+        let Some((title_changed, app_id_changed, output_name, cur_app_id, cur_title, was_floating)) =
+            self.windows.get_mut(&id).map(|win| {
+                let tc = if let Some(new_title) = title
+                    && win.title != new_title
+                {
+                    win.title = new_title;
+                    true
+                } else {
+                    false
+                };
+                let ac = if let Some(new_app_id) = app_id
+                    && win.app_id != new_app_id
+                {
+                    win.app_id = new_app_id;
+                    true
+                } else {
+                    false
+                };
+                (
+                    tc,
+                    ac,
+                    win.output.clone(),
+                    win.app_id.clone(),
+                    win.title.clone(),
+                    win.floating,
+                )
+            })
+        else {
+            return (false, false);
         };
-        let title_changed = if let Some(new_title) = title
-            && win.title != new_title
-        {
-            win.title = new_title;
-            true
-        } else {
-            false
-        };
-        let app_id_changed = if let Some(new_app_id) = app_id
-            && win.app_id != new_app_id
-        {
-            win.app_id = new_app_id;
-            true
-        } else {
-            false
-        };
-        title_changed || app_id_changed
+
+        let mut needs_relayout = false;
+        if app_id_changed && !was_floating {
+            let outcome = self
+                .rules
+                .evaluate(&cur_app_id, &cur_title, WindowKind::Normal);
+            if outcome.floating {
+                let work = self
+                    .outputs
+                    .get(&output_name)
+                    .map(|o| self.work_area_for(o.geometry, o.insets));
+                if let Some(win) = self.windows.get_mut(&id) {
+                    win.floating = true;
+                    if let Some(area) = work {
+                        win.geometry = center_rect(area, 680, 440);
+                    }
+                    needs_relayout = true;
+                }
+            }
+        }
+        if needs_relayout {
+            self.relayout_all();
+        }
+        (title_changed || app_id_changed, needs_relayout)
     }
 
     /// Sets active focus to `window_id` (clearing its urgency flag if present).
@@ -581,6 +616,7 @@ impl CompositorCore {
                 .focused_window
                 .map_or(ActionOutcome::NoOp, ActionOutcome::CloseWindowRequested),
             CompositorAction::SpawnTerminal => ActionOutcome::SpawnTerminalRequested,
+            CompositorAction::SpawnLauncher => ActionOutcome::SpawnLauncherRequested,
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired

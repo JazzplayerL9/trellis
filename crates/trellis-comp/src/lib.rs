@@ -33,6 +33,7 @@ pub mod privacy;
 pub mod reload;
 pub mod rules;
 pub mod runtime_config;
+pub mod supervisor_bridge;
 pub mod tags;
 #[cfg(feature = "drm-libseat")]
 pub mod wayland_drm;

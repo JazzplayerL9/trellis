@@ -160,6 +160,15 @@ impl Default for TrellisConfig {
                     sticky: Some(true),
                     scratchpad: None,
                 },
+                WindowRuleConfig {
+                    name: "trellis-launcher".to_owned(),
+                    app_id_regex: Some("^trellis-launcher$".to_owned()),
+                    title_regex: None,
+                    tag: None,
+                    floating: Some(true),
+                    sticky: None,
+                    scratchpad: None,
+                },
             ],
             autostart: Vec::new(),
         }

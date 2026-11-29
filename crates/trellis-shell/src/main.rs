@@ -9,6 +9,7 @@ use clap::Parser;
 use egui::{Context, ViewportBuilder};
 use trellis_shell::bar::render_status_bar;
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
+use trellis_shell::launcher::run_terminal_launcher;
 use trellis_shell::layer_shell::LayerShellClient;
 use trellis_shell::theme::ResolvedTheme;
 
@@ -26,6 +27,10 @@ struct Cli {
     /// Run as a native Wayland `wlr-layer-shell-v1` bar instead of a standalone preview window.
     #[arg(long)]
     layer_shell: bool,
+
+    /// Run the interactive `.desktop` application launcher (triggered by `Super+R`).
+    #[arg(long)]
+    launcher: bool,
 
     /// Explicit Wayland socket path for `--layer-shell` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
@@ -79,11 +84,35 @@ impl eframe::App for ShellApp {
     }
 }
 
+fn connect_layer_shell_with_retry(
+    wayland_socket: Option<&std::path::Path>,
+    shared: &Arc<Mutex<LiveShellState>>,
+) -> Result<LayerShellClient, trellis_shell::LayerShellError> {
+    let mut last_err = None;
+    for _ in 0..50 {
+        match LayerShellClient::connect(wayland_socket, Arc::clone(shared)) {
+            Ok(client) => return Ok(client),
+            Err(err) => {
+                last_err = Some(err);
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        trellis_shell::LayerShellError::Connect("timed out waiting for Wayland display".to_owned())
+    }))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
-    let socket_path = cli.socket.unwrap_or_else(default_socket_path);
 
+    if cli.launcher {
+        run_terminal_launcher()?;
+        return Ok(());
+    }
+
+    let socket_path = cli.socket.unwrap_or_else(default_socket_path);
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
 
     if cli.layer_shell {
@@ -92,9 +121,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spawn_ipc_thread(socket_path, Arc::clone(&shared), move || {
             dirty_cb.store(true, std::sync::atomic::Ordering::Release);
         });
-        let mut client = LayerShellClient::connect(cli.wayland_socket.as_deref(), shared)?;
+        let mut client =
+            connect_layer_shell_with_retry(cli.wayland_socket.as_deref(), &shared)?;
         client.roundtrip()?;
+        let mut last_clock = String::new();
         while !client.is_closed() {
+            let clock_fmt = shared.lock().map_or_else(
+                |_| "%H:%M".to_owned(),
+                |g| g.snapshot.config.bar.clock_format.clone(),
+            );
+            let now_clock = Local::now().format(&clock_fmt).to_string();
+            if now_clock != last_clock {
+                last_clock = now_clock;
+                dirty.store(true, std::sync::atomic::Ordering::Release);
+            }
             if dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
                 client.redraw_and_flush()?;
             }

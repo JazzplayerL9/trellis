@@ -10,22 +10,28 @@ use trellis_proto::TrellisConfig;
 use crate::broker::SupervisorBroker;
 use crate::error::SupervisorError;
 
-/// Resolves the default configuration file path (`$XDG_CONFIG_HOME/trellis/config.toml` or
-/// `$HOME/.config/trellis/config.toml`).
+/// Resolves the default configuration file path inside `$XDG_CONFIG_HOME/trellis` (or
+/// `$HOME/.config/trellis`), preferring `trellis.toml` if the user created it and otherwise
+/// using `config.toml`.
 #[must_use]
 pub fn default_config_path() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+    let dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
     {
-        return PathBuf::from(xdg).join("trellis").join("config.toml");
-    }
-    if let Ok(home) = std::env::var("HOME")
+        Some(PathBuf::from(xdg).join("trellis"))
+    } else if let Ok(home) = std::env::var("HOME")
         && !home.trim().is_empty()
     {
-        return PathBuf::from(home)
-            .join(".config")
-            .join("trellis")
-            .join("config.toml");
+        Some(PathBuf::from(home).join(".config").join("trellis"))
+    } else {
+        None
+    };
+    if let Some(cfg_dir) = dir {
+        let trellis_toml = cfg_dir.join("trellis.toml");
+        if trellis_toml.exists() {
+            return trellis_toml;
+        }
+        return cfg_dir.join("config.toml");
     }
     PathBuf::from("trellis-config.toml")
 }

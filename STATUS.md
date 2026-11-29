@@ -8,7 +8,7 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **98/98 tests**, and generate clean rustdoc.
+- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **100/100 tests**, and generate clean rustdoc.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -57,8 +57,8 @@
   - `systemd/trellis-session` + `/usr/bin/...` unit updates + sibling Arch packaging folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` (`trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s)
 
 ## Next Up (Ordered TODO)
-1. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Wire live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into `systemd/trellis-session` + `trellis-shell --layer-shell`.
-2. **XWayland support in `trellis-comp`:** Add `smithay` XWayland bridge so legacy X11 GUI apps (like VLC 3.0's Qt5 interface) run seamlessly alongside native Wayland clients.
+1. **XWayland support in `trellis-comp`:** Add `smithay` XWayland bridge so legacy X11 GUI apps (like VLC 3.0's Qt5 interface) run seamlessly alongside native Wayland clients.
+2. **Rhai `UiNode` slide-out drawer & interactive bar widgets in `trellis-shell`:** Surface `trellis-rhai-host` ephemeral sprouts and clickable audio/power controls in the live shell.
 3. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
 4. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
 
@@ -71,6 +71,16 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-29 — Session 12 (Branch `dev`: Full Live `trellis-shell --layer-shell` Telemetry Bar, `SupervisorBridge`, `Super+R` App Launcher & Floating-Over-GPU Compositing)
+- **Author:** AI Assistant + User (`zajones`) — *developed live from inside bare-metal Trellis Desktop!*
+- **What Changed:**
+  - Upgraded `crates/trellis-shell/src/layer_shell.rs` + added `crates/trellis-shell/src/pixel_font.rs`: replaced the Phase-1 empty-square bar with a crisp numbered `1..=9` tag bar (pixel-aligned with `trellis-comp::headless_render::hit_test_bar_tag`), layout symbol, width-truncated focused window title, live **PipeWire audio/hot-mic** pill (`VOL %` / `MUTE` / `MIC`), live **UPower battery & power-profile** pill (`BAT`/`CHG`/`FULL` + `PERF`/`SAVE`), **AI status** pill, **Privacy Blackout** badge, and live ticking wall-clock honoring `bar.clock_format` & `bar.font_size_pt` (plus 7.5s startup retry loop in `trellis-shell/src/main.rs` so it never races `trellis-comp` on boot or hot-reload).
+  - Created `crates/trellis-comp/src/supervisor_bridge.rs` (`SupervisorBridge`): non-blocking bounded-channel background thread connecting to `$XDG_RUNTIME_DIR/trellis/supervisor.sock` as `ClientRole::Compositor`, coalescing and streaming live `PublishWmState` + `SetPrivacyState` updates from `trellis-comp --drm` to `trellis-supervisor` and `trellis-shell`.
+  - Added **`Super+R`** interactive `.desktop` application launcher (`crates/trellis-shell/src/launcher.rs`, `trellis-shell --launcher`, `CompositorAction::SpawnLauncher` launching centered floating `foot -a trellis-launcher` with automatic `--ozone-platform=wayland` for Chromium/Brave, default `^trellis-launcher$` auto-float rule, and live `app_id` rule re-evaluation in `CompositorCore::update_window_metadata`).
+  - Improved z-order & multi-pass GLES compositing (`wayland_headless.rs`, `gles_composite.rs`): floating windows always hit-test and render above tiled windows—including floating `wl_shm` overlays (`Super+R` launcher) rendered on top of GPU `dmabuf` windows (Firefox/Brave)—and `bar_buf` honors `BarEdge::Bottom`.
+  - Unified config file discovery across `trellis-comp` and `trellis-supervisor` (preferring `~/.config/trellis/trellis.toml` when present, falling back to `~/.config/trellis/config.toml`).
+  - **Verification:** `cargo clippy --workspace --all-targets --offline -- -D warnings` (0 warnings), `cargo test --workspace --offline` (**100/100 passing**), `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` (0 warnings).
 
 ### 2026-11-29 — Session 11 (Branch `dev`: Live Environment Hot-Reload — `trellis-reload`, `Super+Ctrl+R`, Atomic Reload Checkpoint & Crash-Safe `trellis-session` Loop)
 - **Author:** AI Assistant + User (`zajones`)

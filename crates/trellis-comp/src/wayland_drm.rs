@@ -48,6 +48,7 @@ use crate::rules::WindowKind;
 use crate::runtime_config::{
     ConfigFilePoller, default_user_config_path, format_local_clock_with,
 };
+use crate::supervisor_bridge::SupervisorBridge;
 use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 use crate::workspace::NewWindowSpec;
 
@@ -188,6 +189,7 @@ struct DrmRuntime {
     renderer: GlesRenderer,
     libinput: Libinput,
     server: HeadlessWaylandServer,
+    supervisor: SupervisorBridge,
     runtime_dir: PathBuf,
     config: TrellisConfig,
     config_poller: ConfigFilePoller,
@@ -205,9 +207,11 @@ impl DrmRuntime {
             return;
         }
         let privacy = self.server.state().core.privacy_gate().state();
+        let wm = self.server.wm_state();
+        self.supervisor.publish_if_changed(&wm, &privacy);
         let snapshot = StateSnapshot {
             config: self.config.clone(),
-            wm: self.server.wm_state(),
+            wm,
             privacy: privacy.clone(),
             ai: AiStatusState {
                 provider_mode: AiProviderMode::Local,
@@ -790,6 +794,7 @@ pub fn run_drm_session(
         renderer,
         libinput,
         server,
+        supervisor: SupervisorBridge::spawn(runtime_dir.join("trellis").join("supervisor.sock")),
         runtime_dir: runtime_dir.to_path_buf(),
         config: config.clone(),
         config_poller: ConfigFilePoller::new(default_user_config_path()),

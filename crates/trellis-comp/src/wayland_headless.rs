@@ -68,7 +68,7 @@ use smithay::{
 };
 use thiserror::Error;
 use tracing::{debug, info, warn};
-use trellis_proto::config::RgbaColor;
+use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
 use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, resolve_keybind};
@@ -181,6 +181,24 @@ pub struct WindowBorderOverlay {
     pub thickness: u32,
     /// Border color (`border_focused`, `border_unfocused`, or `urgent`).
     pub color: RgbaColor,
+}
+
+/// Positioned floating `wl_shm` surface rendered above GPU `dmabuf` windows (for example the
+/// centered `Super+R` `trellis-launcher` overlay on top of Firefox/Brave).
+#[derive(Debug, Clone)]
+pub struct FloatingShmPlacement<'a> {
+    /// Committed client `wl_shm` pixel snapshot.
+    pub buffer: &'a CapturedShmBuffer,
+    /// Destination physical X coordinate on the output.
+    pub phys_x: i32,
+    /// Destination physical Y coordinate on the output.
+    pub phys_y: i32,
+    /// Destination physical width in output pixels.
+    pub phys_w: u32,
+    /// Destination physical height in output pixels.
+    pub phys_h: u32,
+    /// Owning window's physical clip bounds.
+    pub clip_rect: Rectangle<i32, Physical>,
 }
 
 struct TrackedToplevel {
@@ -581,16 +599,18 @@ impl HeadlessWaylandState {
         let (px, py) = self.pointer_pos;
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
-        for summary in &wm.windows {
-            if (summary.tag_mask & active_tags) == 0 {
-                continue;
-            }
-            let x0 = f64::from(summary.geometry.x);
-            let y0 = f64::from(summary.geometry.y);
-            let x1 = x0 + f64::from(summary.geometry.width);
-            let y1 = y0 + f64::from(summary.geometry.height);
-            if px >= x0 && px < x1 && py >= y0 && py < y1 {
-                return Some(summary.id);
+        for want_floating in [true, false] {
+            for summary in &wm.windows {
+                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                    continue;
+                }
+                let x0 = f64::from(summary.geometry.x);
+                let y0 = f64::from(summary.geometry.y);
+                let x1 = x0 + f64::from(summary.geometry.width);
+                let y1 = y0 + f64::from(summary.geometry.height);
+                if px >= x0 && px < x1 && py >= y0 && py < y1 {
+                    return Some(summary.id);
+                }
             }
         }
         None
@@ -626,27 +646,29 @@ impl HeadlessWaylandState {
             .first()
             .map_or(1_u16, |o| o.selected_tags);
 
-        for tracked in self.toplevels.values() {
-            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
-                continue;
-            };
-            if (summary.tag_mask & active_tags) == 0 {
-                continue;
-            }
-            let x0 = f64::from(summary.geometry.x);
-            let y0 = f64::from(summary.geometry.y);
-            let x1 = x0 + f64::from(summary.geometry.width);
-            let y1 = y0 + f64::from(summary.geometry.height);
-            if px >= x0 && px < x1 && py >= y0 && py < y1 {
-                let geo_off = xdg_geometry_offset(&tracked.surface);
-                return Some((
-                    Some(tracked.window_id),
-                    tracked.surface.wl_surface().clone(),
-                    Point::from((
-                        x0 - f64::from(geo_off.x),
-                        y0 - f64::from(geo_off.y),
-                    )),
-                ));
+        for want_floating in [true, false] {
+            for tracked in self.toplevels.values() {
+                let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
+                    continue;
+                };
+                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                    continue;
+                }
+                let x0 = f64::from(summary.geometry.x);
+                let y0 = f64::from(summary.geometry.y);
+                let x1 = x0 + f64::from(summary.geometry.width);
+                let y1 = y0 + f64::from(summary.geometry.height);
+                if px >= x0 && px < x1 && py >= y0 && py < y1 {
+                    let geo_off = xdg_geometry_offset(&tracked.surface);
+                    return Some((
+                        Some(tracked.window_id),
+                        tracked.surface.wl_surface().clone(),
+                        Point::from((
+                            x0 - f64::from(geo_off.x),
+                            y0 - f64::from(geo_off.y),
+                        )),
+                    ));
+                }
             }
         }
         None
@@ -876,74 +898,84 @@ impl HeadlessWaylandState {
         let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
         let (focused_col, unfocused_col, urgent_col) = self.border_colors();
 
-        for tracked in self.toplevels.values() {
-            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
-                continue;
-            };
-            if (summary.tag_mask & active_tags) == 0 {
-                continue;
-            }
-            let win_x = summary.geometry.x;
-            let win_y = summary.geometry.y;
-            let geo_off = xdg_geometry_offset(&tracked.surface);
-            let surf_origin = Point::<i32, Logical>::from((
-                win_x.saturating_sub(geo_off.x),
-                win_y.saturating_sub(geo_off.y),
-            ));
-            let mut drew_any_shm = false;
-            with_surface_tree_upward(
-                tracked.surface.wl_surface(),
-                surf_origin,
-                |_surf, states, parent_loc| {
-                    let sub_loc = states
-                        .cached_state
-                        .get::<SubsurfaceCachedState>()
-                        .current()
-                        .location;
-                    TraversalAction::DoChildren(*parent_loc + sub_loc)
-                },
-                |surf, _states, loc| {
-                    if let Some(buf) = self.shm_buffers.get(&surf.id()) {
-                        let phys_x = loc.x.saturating_mul(out_scale_i32);
-                        let phys_y = loc.y.saturating_mul(out_scale_i32);
-                        let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
-                        fb.blit_rgba_scaled(
-                            phys_x,
-                            phys_y,
-                            buf.width,
-                            buf.height,
-                            &buf.rgba,
-                            blit_scale,
-                        );
-                        drew_any_shm = true;
-                    }
-                },
-                |_surf, _states, _loc| true,
-            );
-            if drew_any_shm {
-                let b_col = if summary.urgent {
-                    urgent_col
-                } else if wm.focused_window_id == Some(summary.id) {
-                    focused_col
-                } else {
-                    unfocused_col
+        for want_floating in [false, true] {
+            for tracked in self.toplevels.values() {
+                let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
+                    continue;
                 };
-                fb.stroke_rect(
-                    Rect {
-                        x: win_x.saturating_mul(out_scale_i32),
-                        y: win_y.saturating_mul(out_scale_i32),
-                        width: summary.geometry.width.saturating_mul(out_scale),
-                        height: summary.geometry.height.saturating_mul(out_scale),
+                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                    continue;
+                }
+                let win_x = summary.geometry.x;
+                let win_y = summary.geometry.y;
+                let geo_off = xdg_geometry_offset(&tracked.surface);
+                let surf_origin = Point::<i32, Logical>::from((
+                    win_x.saturating_sub(geo_off.x),
+                    win_y.saturating_sub(geo_off.y),
+                ));
+                let mut drew_any_shm = false;
+                with_surface_tree_upward(
+                    tracked.surface.wl_surface(),
+                    surf_origin,
+                    |_surf, states, parent_loc| {
+                        let sub_loc = states
+                            .cached_state
+                            .get::<SubsurfaceCachedState>()
+                            .current()
+                            .location;
+                        TraversalAction::DoChildren(*parent_loc + sub_loc)
                     },
-                    border_px,
-                    b_col,
+                    |surf, _states, loc| {
+                        if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+                            let phys_x = loc.x.saturating_mul(out_scale_i32);
+                            let phys_y = loc.y.saturating_mul(out_scale_i32);
+                            let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+                            fb.blit_rgba_scaled(
+                                phys_x,
+                                phys_y,
+                                buf.width,
+                                buf.height,
+                                &buf.rgba,
+                                blit_scale,
+                            );
+                            drew_any_shm = true;
+                        }
+                    },
+                    |_surf, _states, _loc| true,
                 );
+                if drew_any_shm {
+                    let b_col = if summary.urgent {
+                        urgent_col
+                    } else if wm.focused_window_id == Some(summary.id) {
+                        focused_col
+                    } else {
+                        unfocused_col
+                    };
+                    fb.stroke_rect(
+                        Rect {
+                            x: win_x.saturating_mul(out_scale_i32),
+                            y: win_y.saturating_mul(out_scale_i32),
+                            width: summary.geometry.width.saturating_mul(out_scale),
+                            height: summary.geometry.height.saturating_mul(out_scale),
+                        },
+                        border_px,
+                        b_col,
+                    );
+                }
             }
         }
 
         if let Some(bar_buf) = self.latest_layer_shm_buffer() {
             let blit_scale = (out_scale / bar_buf.buffer_scale.max(1)).max(1);
-            fb.blit_rgba_scaled(0, 0, bar_buf.width, bar_buf.height, &bar_buf.rgba, blit_scale);
+            let bar_y = match self.core.config().bar.edge {
+                BarEdge::Top => 0,
+                BarEdge::Bottom => i32::try_from(
+                    fb.height()
+                        .saturating_sub(bar_buf.height.saturating_mul(blit_scale)),
+                )
+                .unwrap_or(0),
+            };
+            fb.blit_rgba_scaled(0, bar_y, bar_buf.width, bar_buf.height, &bar_buf.rgba, blit_scale);
         }
 
         if draw_cursor {
@@ -974,11 +1006,110 @@ impl HeadlessWaylandState {
         let mut placements = Vec::new();
         let mut borders = Vec::new();
 
+        for want_floating in [false, true] {
+            for tracked in self.toplevels.values() {
+                let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
+                    continue;
+                };
+                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                    continue;
+                }
+                let win_x = summary.geometry.x;
+                let win_y = summary.geometry.y;
+                let geo_off = xdg_geometry_offset(&tracked.surface);
+                let surf_origin = Point::<i32, Logical>::from((
+                    win_x.saturating_sub(geo_off.x),
+                    win_y.saturating_sub(geo_off.y),
+                ));
+                let win_clip = Rectangle::new(
+                    Point::from((
+                        win_x.saturating_mul(out_scale_i32),
+                        win_y.saturating_mul(out_scale_i32),
+                    )),
+                    Size::from((
+                        i32::try_from(summary.geometry.width.saturating_mul(out_scale)).unwrap_or(1),
+                        i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
+                    )),
+                );
+                let mut has_dmabuf = false;
+
+                with_surface_tree_upward(
+                    tracked.surface.wl_surface(),
+                    surf_origin,
+                    |_surf, states, parent_loc| {
+                        let sub_loc = states
+                            .cached_state
+                            .get::<SubsurfaceCachedState>()
+                            .current()
+                            .location;
+                        TraversalAction::DoChildren(*parent_loc + sub_loc)
+                    },
+                    |surf, states, loc| {
+                        if let Some(committed) = self.dmabuf_buffers.get(&surf.id()) {
+                            let viewport = *states.cached_state.get::<ViewportCachedState>().current();
+                            placements.push(build_dmabuf_placement(
+                                committed,
+                                viewport,
+                                *loc,
+                                out_scale,
+                                win_clip,
+                            ));
+                            has_dmabuf = true;
+                        }
+                    },
+                    |_surf, _states, _loc| true,
+                );
+
+                if has_dmabuf {
+                    let b_col = if summary.urgent {
+                        urgent_col
+                    } else if wm.focused_window_id == Some(summary.id) {
+                        focused_col
+                    } else {
+                        unfocused_col
+                    };
+                    borders.push(WindowBorderOverlay {
+                        rect: Rect {
+                            x: win_x.saturating_mul(out_scale_i32),
+                            y: win_y.saturating_mul(out_scale_i32),
+                            width: summary.geometry.width.saturating_mul(out_scale),
+                            height: summary.geometry.height.saturating_mul(out_scale),
+                        },
+                        thickness: border_px,
+                        color: b_col,
+                    });
+                }
+            }
+        }
+
+        (placements, borders)
+    }
+
+    /// Collects visible floating `wl_shm` surfaces (for example the centered `Super+R`
+    /// `trellis-launcher` window) so multi-pass GLES compositing draws them above GPU `dmabuf`
+    /// windows.
+    #[must_use]
+    pub fn collect_floating_shm_overlays(
+        &self,
+    ) -> (Vec<FloatingShmPlacement<'_>>, Vec<WindowBorderOverlay>) {
+        if self.session_locked {
+            return (Vec::new(), Vec::new());
+        }
+        let out_scale = self.output_scale.max(1);
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        let wm = self.core.export_wm_state();
+        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
+        let (focused_col, unfocused_col, urgent_col) = self.border_colors();
+
+        let mut placements = Vec::new();
+        let mut borders = Vec::new();
+
         for tracked in self.toplevels.values() {
             let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
                 continue;
             };
-            if (summary.tag_mask & active_tags) == 0 {
+            if !summary.floating || (summary.tag_mask & active_tags) == 0 {
                 continue;
             }
             let win_x = summary.geometry.x;
@@ -998,8 +1129,7 @@ impl HeadlessWaylandState {
                     i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
                 )),
             );
-            let mut has_dmabuf = false;
-
+            let mut drew_any = false;
             with_surface_tree_upward(
                 tracked.surface.wl_surface(),
                 surf_origin,
@@ -1011,23 +1141,23 @@ impl HeadlessWaylandState {
                         .location;
                     TraversalAction::DoChildren(*parent_loc + sub_loc)
                 },
-                |surf, states, loc| {
-                    if let Some(committed) = self.dmabuf_buffers.get(&surf.id()) {
-                        let viewport = *states.cached_state.get::<ViewportCachedState>().current();
-                        placements.push(build_dmabuf_placement(
-                            committed,
-                            viewport,
-                            *loc,
-                            out_scale,
-                            win_clip,
-                        ));
-                        has_dmabuf = true;
+                |surf, _states, loc| {
+                    if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+                        let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+                        placements.push(FloatingShmPlacement {
+                            buffer: buf,
+                            phys_x: loc.x.saturating_mul(out_scale_i32),
+                            phys_y: loc.y.saturating_mul(out_scale_i32),
+                            phys_w: buf.width.saturating_mul(blit_scale),
+                            phys_h: buf.height.saturating_mul(blit_scale),
+                            clip_rect: win_clip,
+                        });
+                        drew_any = true;
                     }
                 },
                 |_surf, _states, _loc| true,
             );
-
-            if has_dmabuf {
+            if drew_any {
                 let b_col = if summary.urgent {
                     urgent_col
                 } else if wm.focused_window_id == Some(summary.id) {
@@ -1047,7 +1177,6 @@ impl HeadlessWaylandState {
                 });
             }
         }
-
         (placements, borders)
     }
 
@@ -1413,7 +1542,11 @@ impl HeadlessWaylandState {
             return;
         };
         let (title, app_id) = read_toplevel_metadata(surface);
-        if self.core.update_window_metadata(window_id, title, app_id) {
+        let (changed, relayout) = self.core.update_window_metadata(window_id, title, app_id);
+        if relayout {
+            self.push_all_toplevel_configures();
+        }
+        if changed {
             self.surface_dirty = true;
         }
     }
@@ -1862,6 +1995,9 @@ impl HeadlessWaylandServer {
             ActionOutcome::SpawnTerminalRequested => {
                 self.spawn_terminal();
             }
+            ActionOutcome::SpawnLauncherRequested => {
+                self.spawn_launcher();
+            }
             ActionOutcome::PrivacyChanged(_)
             | ActionOutcome::ShellSignal(_)
             | ActionOutcome::ExitRequested
@@ -1958,6 +2094,44 @@ impl HeadlessWaylandServer {
     /// detached and wired directly into this compositor's `WAYLAND_DISPLAY` socket.
     pub fn spawn_terminal(&self) {
         self.spawn_terminal_in_dir(None);
+    }
+
+    /// Spawns the interactive `.desktop` application launcher (`Super+R`) inside a centered
+    /// floating terminal (`foot -a trellis-launcher -e trellis-shell --launcher`).
+    pub fn spawn_launcher(&self) {
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let mut cmd = Command::new("foot");
+        cmd.args([
+            "-a",
+            "trellis-launcher",
+            "-T",
+            "Trellis Launcher",
+            "-e",
+            "trellis-shell",
+            "--launcher",
+        ])
+        .env("WAYLAND_DISPLAY", &self.socket_name)
+        .env("XDG_RUNTIME_DIR", runtime_dir)
+        .env("XDG_SESSION_TYPE", "wayland")
+        .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+        .env("MOZ_ENABLE_WAYLAND", "1")
+        .env("QT_QPA_PLATFORM", "wayland;xcb")
+        .env("GDK_BACKEND", "wayland,x11")
+        .env("SDL_VIDEODRIVER", "wayland")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        match cmd.spawn() {
+            Ok(child) => {
+                info!(pid = child.id(), "spawned Super+R Trellis application launcher");
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to launch Super+R application launcher (is `foot` installed?)");
+            }
+        }
     }
 
     /// Spawns a Wayland terminal optionally starting inside working directory `cwd`.

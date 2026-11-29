@@ -17,7 +17,9 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::Rect;
 
 use crate::headless_render::Framebuffer;
-use crate::wayland_headless::{DmabufSurfacePlacement, HeadlessWaylandState, WindowBorderOverlay};
+use crate::wayland_headless::{
+    DmabufSurfacePlacement, FloatingShmPlacement, HeadlessWaylandState, WindowBorderOverlay,
+};
 
 /// Converts an `RgbaColor` (`0..=255`) into Smithay's normalized `Color32F` (`0.0..=1.0`).
 fn to_color32f(c: RgbaColor) -> Color32F {
@@ -131,6 +133,9 @@ pub fn composite_frame_gles(
         })
         .collect();
 
+    let (floating_shm, floating_borders) = state.collect_floating_shm_overlays();
+    let imported_floating = import_floating_shm_overlays(renderer, floating_shm);
+
     let (cursor_fb, cursor_x, cursor_y) = state.render_cursor_sprite();
     let cur_w = i32::try_from(cursor_fb.width()).unwrap_or(16);
     let cur_h = i32::try_from(cursor_fb.height()).unwrap_or(16);
@@ -163,10 +168,16 @@ pub fn composite_frame_gles(
     // Pass 2: Zero-copy GPU `zwp_linux_dmabuf_v1` client surfaces & subsurfaces.
     render_dmabuf_pass(&mut frame, &imported, full_rect)?;
 
-    // Pass 3: Crisp GPU window borders, Privacy Blackout frame, and software cursor on top.
+    // Pass 2.5: GPU window focus borders + floating SHM overlays (e.g. `Super+R` launcher) on top.
+    for b in &borders {
+        draw_solid_border(&mut frame, b.rect, b.thickness, b.color, full_rect)?;
+    }
+    render_floating_shm_pass(&mut frame, &imported_floating, full_rect)?;
+
+    // Pass 3: Floating SHM borders, Privacy Blackout frame, and software cursor on top.
     render_gpu_overlays(
         &mut frame,
-        &borders,
+        &floating_borders,
         privacy_active,
         privacy_border,
         &cursor_tex,
@@ -177,6 +188,69 @@ pub fn composite_frame_gles(
     frame
         .finish()
         .map_err(|err| format!("frame finish failed: {err}"))
+}
+
+fn import_floating_shm_overlays<'a>(
+    renderer: &mut GlesRenderer,
+    floating_shm: Vec<FloatingShmPlacement<'a>>,
+) -> Vec<(FloatingShmPlacement<'a>, GlesTexture)> {
+    floating_shm
+        .into_iter()
+        .filter_map(|p| {
+            let w = i32::try_from(p.buffer.width).unwrap_or(1).max(1);
+            let h = i32::try_from(p.buffer.height).unwrap_or(1).max(1);
+            match renderer.import_memory(&p.buffer.rgba, Fourcc::Abgr8888, Size::from((w, h)), false)
+            {
+                Ok(tex) => Some((p, tex)),
+                Err(err) => {
+                    warn!(error = %err, "failed importing floating shm overlay into GLES");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+fn render_floating_shm_pass(
+    frame: &mut GlesFrame<'_, '_>,
+    imported: &[(FloatingShmPlacement<'_>, GlesTexture)],
+    full_rect: Rectangle<i32, Physical>,
+) -> Result<(), String> {
+    for (placement, tex) in imported {
+        let tex_size = tex.size();
+        let src = Rectangle::from_size(Size::from((f64::from(tex_size.w), f64::from(tex_size.h))));
+        let dst = Rectangle::new(
+            Point::from((placement.phys_x, placement.phys_y)),
+            Size::from((
+                i32::try_from(placement.phys_w).unwrap_or(1),
+                i32::try_from(placement.phys_h).unwrap_or(1),
+            )),
+        );
+        let Some(allowed_bounds) = placement.clip_rect.intersection(full_rect) else {
+            continue;
+        };
+        if let Some(visible) = dst.intersection(allowed_bounds) {
+            let local_damage = Rectangle::new(
+                Point::from((
+                    visible.loc.x.saturating_sub(dst.loc.x),
+                    visible.loc.y.saturating_sub(dst.loc.y),
+                )),
+                visible.size,
+            );
+            Frame::render_texture_from_to(
+                frame,
+                tex,
+                src,
+                dst,
+                &[local_damage],
+                &[],
+                Transform::Normal,
+                1.0,
+            )
+            .map_err(|err| format!("render floating shm texture failed: {err}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn render_dmabuf_pass(

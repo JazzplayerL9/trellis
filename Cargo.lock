@@ -3565,9 +3565,12 @@ dependencies = [
 name = "trellis-comp"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
  "png",
  "regex",
+ "serde",
+ "serde_json",
  "smithay",
  "thiserror 2.0.21",
  "tokio",

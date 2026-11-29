@@ -10,6 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use chrono::Local;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
@@ -25,13 +26,15 @@ use smithay_client_toolkit::{
     registry_handlers,
 };
 use thiserror::Error;
-use trellis_proto::config::BarEdge;
+use trellis_proto::config::{BarEdge, BarModule};
+use trellis_proto::{AiProviderMode, BatteryStatus, PowerProfile, StateSnapshot, VoiceState};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_output, wl_shm, wl_surface};
 use wayland_client::{Connection, EventQueue, QueueHandle};
 
 use crate::bar::{TagVisual, tag_visual_state};
 use crate::ipc_client::LiveShellState;
+use crate::pixel_font::{GLYPH_H, GLYPH_W, draw_text_bgra, text_pixel_width, text_scale_from_pt};
 use crate::theme::ResolvedTheme;
 
 /// Errors produced when connecting or dispatching the `wlr-layer-shell-v1` surface client.
@@ -95,7 +98,7 @@ impl LayerBarState {
         let snapshot = self
             .shared
             .lock()
-            .map_or_else(|_| trellis_proto::StateSnapshot::default(), |g| g.snapshot.clone());
+            .map_or_else(|_| StateSnapshot::default(), |g| g.snapshot.clone());
         let theme = ResolvedTheme::from_config(&snapshot.config.theme);
 
         // Fill background (Wayland Argb8888 little-endian byte order: [B, G, R, A]).
@@ -108,42 +111,7 @@ impl LayerBarState {
             *a = bg.a();
         }
 
-        // Paint 1..=9 tag indicators along the left edge.
-        let default_out = trellis_proto::OutputState::default();
-        let active_out = snapshot
-            .wm
-            .focused_output
-            .as_deref()
-            .and_then(|n| snapshot.wm.outputs.iter().find(|o| o.name == n))
-            .or_else(|| snapshot.wm.outputs.first())
-            .unwrap_or(&default_out);
-
-        for tag in 1..=9_u8 {
-            let color = match tag_visual_state(active_out, tag) {
-                TagVisual::Selected => theme.accent,
-                TagVisual::Urgent => theme.urgent,
-                TagVisual::Occupied => theme.foreground,
-                TagVisual::Empty => theme.muted,
-            };
-            let x0 = u32::from(tag.saturating_sub(1)).saturating_mul(24).saturating_add(8);
-            paint_rect_bgra(canvas, self.width, self.height, x0, 4, 18, self.height.saturating_sub(8), color);
-        }
-
-        // Paint Privacy Blackout indicator pill on the right edge when active.
-        if snapshot.privacy.active {
-            let pill_w = 140_u32.min(self.width);
-            let x0 = self.width.saturating_sub(pill_w.saturating_add(8));
-            paint_rect_bgra(
-                canvas,
-                self.width,
-                self.height,
-                x0,
-                3,
-                pill_w,
-                self.height.saturating_sub(6),
-                theme.privacy_indicator,
-            );
-        }
+        render_layer_bar_contents(canvas, self.width, self.height, &snapshot, &theme);
 
         self.layer
             .wl_surface()
@@ -153,6 +121,270 @@ impl LayerBarState {
             self.frames_committed = self.frames_committed.saturating_add(1);
         }
     }
+}
+
+fn render_layer_bar_contents(
+    canvas: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    snapshot: &StateSnapshot,
+    theme: &ResolvedTheme,
+) {
+    let text_scale = text_scale_from_pt(snapshot.config.bar.font_size_pt);
+    let glyph_h = GLYPH_H.saturating_mul(text_scale);
+    let text_y = fb_h.saturating_sub(glyph_h) / 2;
+
+    let default_out = trellis_proto::OutputState::default();
+    let active_out = snapshot
+        .wm
+        .focused_output
+        .as_deref()
+        .and_then(|n| snapshot.wm.outputs.iter().find(|o| o.name == n))
+        .or_else(|| snapshot.wm.outputs.first())
+        .unwrap_or(&default_out);
+
+    let left_end_x = if snapshot.config.bar.has_module(BarModule::Tags) {
+        paint_tags_and_layout(canvas, fb_w, fb_h, active_out, theme, text_y, text_scale)
+    } else {
+        12
+    };
+
+    let right_start_x =
+        paint_right_telemetry(canvas, fb_w, fb_h, snapshot, theme, text_y, text_scale);
+
+    if snapshot.config.bar.has_module(BarModule::WindowTitle) {
+        let title = active_out
+            .focused_title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or("TRELLIS DESKTOP");
+        let avail_px = right_start_x
+            .saturating_sub(left_end_x)
+            .saturating_sub(16);
+        let char_adv = (GLYPH_W + 1).saturating_mul(text_scale).max(1);
+        let max_chars = usize::try_from(avail_px / char_adv).unwrap_or(0);
+        if max_chars > 0 {
+            let truncated: String = title.chars().take(max_chars).collect();
+            draw_text_bgra(
+                canvas,
+                fb_w,
+                fb_h,
+                left_end_x,
+                text_y,
+                &truncated,
+                text_scale,
+                theme.foreground,
+            );
+        }
+    }
+}
+
+fn paint_tags_and_layout(
+    canvas: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    active_out: &trellis_proto::OutputState,
+    theme: &ResolvedTheme,
+    text_y: u32,
+    text_scale: u32,
+) -> u32 {
+    // Matches `trellis-comp::headless_render::hit_test_bar_tag` pixel-for-pixel:
+    // tag pill starts at `12 + (tag-1)*26 - 3` with width 22 and pitch 26!
+    const TAG_START_X: u32 = 12;
+    const TAG_PILL_PAD_X: u32 = 3;
+    const TAG_PILL_WIDTH: u32 = 22;
+    const TAG_PITCH: u32 = 26;
+
+    let mut cursor_x = TAG_START_X;
+    let glyph_w = GLYPH_W.saturating_mul(text_scale);
+    let digit_offset = TAG_PILL_WIDTH.saturating_sub(glyph_w) / 2;
+
+    for tag in 1..=9_u8 {
+        let visual = tag_visual_state(active_out, tag);
+        let pill_x = cursor_x.saturating_sub(TAG_PILL_PAD_X);
+        let digit_x = pill_x.saturating_add(digit_offset);
+        let label = tag.to_string();
+        match visual {
+            TagVisual::Selected | TagVisual::Urgent => {
+                let pill_col = if visual == TagVisual::Urgent {
+                    theme.urgent
+                } else {
+                    theme.accent
+                };
+                paint_rect_bgra(
+                    canvas,
+                    fb_w,
+                    fb_h,
+                    pill_x,
+                    3,
+                    TAG_PILL_WIDTH,
+                    fb_h.saturating_sub(6),
+                    pill_col,
+                );
+                draw_text_bgra(canvas, fb_w, fb_h, digit_x, text_y, &label, text_scale, theme.background);
+            }
+            TagVisual::Occupied => {
+                draw_text_bgra(canvas, fb_w, fb_h, digit_x, text_y, &label, text_scale, theme.foreground);
+            }
+            TagVisual::Empty => {
+                draw_text_bgra(canvas, fb_w, fb_h, digit_x, text_y, &label, text_scale, theme.muted);
+            }
+        }
+        cursor_x = cursor_x.saturating_add(TAG_PITCH);
+    }
+
+    cursor_x = cursor_x.saturating_add(10);
+    let sym = active_out.layout.symbol();
+    draw_text_bgra(canvas, fb_w, fb_h, cursor_x, text_y, sym, text_scale, theme.muted);
+    cursor_x.saturating_add(text_pixel_width(sym, text_scale).saturating_add(18))
+}
+
+fn paint_right_telemetry(
+    canvas: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    snapshot: &StateSnapshot,
+    theme: &ResolvedTheme,
+    text_y: u32,
+    text_scale: u32,
+) -> u32 {
+    let mut right_x = fb_w.saturating_sub(14);
+
+    if snapshot.config.bar.has_module(BarModule::Clock) {
+        let fmt = if snapshot.config.bar.clock_format.trim().is_empty() {
+            "%a %b %d  %H:%M"
+        } else {
+            &snapshot.config.bar.clock_format
+        };
+        let clock = Local::now().format(fmt).to_string().to_ascii_uppercase();
+        let w = text_pixel_width(&clock, text_scale);
+        right_x = right_x.saturating_sub(w);
+        draw_text_bgra(canvas, fb_w, fb_h, right_x, text_y, &clock, text_scale, theme.foreground);
+        right_x = right_x.saturating_sub(18);
+    }
+
+    // Live UPower battery & power-profile pill.
+    if let Some((bat_label, bat_col)) = format_power_pill(snapshot, theme) {
+        let w = text_pixel_width(&bat_label, text_scale);
+        right_x = right_x.saturating_sub(w);
+        draw_text_bgra(canvas, fb_w, fb_h, right_x, text_y, &bat_label, text_scale, bat_col);
+        right_x = right_x.saturating_sub(16);
+    }
+
+    // Live PipeWire audio & hot-mic pill.
+    if let Some((audio_label, audio_col)) = format_audio_pill(snapshot, theme) {
+        let w = text_pixel_width(&audio_label, text_scale);
+        right_x = right_x.saturating_sub(w);
+        draw_text_bgra(canvas, fb_w, fb_h, right_x, text_y, &audio_label, text_scale, audio_col);
+        right_x = right_x.saturating_sub(16);
+    }
+
+    if snapshot.config.bar.has_module(BarModule::AiStatus) {
+        let ai_label = format_ai_pill(snapshot);
+        let w = text_pixel_width(&ai_label, text_scale);
+        right_x = right_x.saturating_sub(w);
+        let col = if snapshot.privacy.active {
+            theme.privacy_indicator
+        } else {
+            theme.accent
+        };
+        draw_text_bgra(canvas, fb_w, fb_h, right_x, text_y, &ai_label, text_scale, col);
+        right_x = right_x.saturating_sub(16);
+    }
+
+    if snapshot.privacy.active {
+        let badge = "PRIVACY BLACKOUT";
+        let w = text_pixel_width(badge, text_scale);
+        let pill_w = w.saturating_add(14);
+        right_x = right_x.saturating_sub(pill_w);
+        paint_rect_bgra(
+            canvas,
+            fb_w,
+            fb_h,
+            right_x,
+            3,
+            pill_w,
+            fb_h.saturating_sub(6),
+            theme.privacy_indicator,
+        );
+        draw_text_bgra(
+            canvas,
+            fb_w,
+            fb_h,
+            right_x.saturating_add(7),
+            text_y,
+            badge,
+            text_scale,
+            theme.background,
+        );
+        right_x = right_x.saturating_sub(14);
+    }
+
+    right_x
+}
+
+fn format_power_pill(
+    snapshot: &StateSnapshot,
+    theme: &ResolvedTheme,
+) -> Option<(String, egui::Color32)> {
+    let p = &snapshot.power;
+    let pct = p.battery_pct?;
+    let status_prefix = match p.battery_status {
+        BatteryStatus::Charging => "CHG",
+        BatteryStatus::Full => "FULL",
+        BatteryStatus::Discharging | BatteryStatus::NotCharging | BatteryStatus::Unknown => "BAT",
+    };
+    let prof = match p.profile {
+        PowerProfile::Performance => " PERF",
+        PowerProfile::PowerSaver => " SAVE",
+        PowerProfile::Balanced => "",
+    };
+    let col = if p.battery_status == BatteryStatus::Discharging && pct <= 20 {
+        theme.urgent
+    } else if p.battery_status == BatteryStatus::Charging || p.battery_status == BatteryStatus::Full {
+        theme.accent
+    } else {
+        theme.foreground
+    };
+    Some((format!("{status_prefix} {pct}%{prof}"), col))
+}
+
+fn format_audio_pill(
+    snapshot: &StateSnapshot,
+    theme: &ResolvedTheme,
+) -> Option<(String, egui::Color32)> {
+    let a = &snapshot.audio;
+    if a.default_sink_name.is_none()
+        && a.sink_volume_pct == 0
+        && !a.sink_muted
+        && a.active_capture_streams == 0
+    {
+        return None;
+    }
+    let vol = if a.sink_muted {
+        "MUTE".to_owned()
+    } else {
+        format!("VOL {}%", a.sink_volume_pct)
+    };
+    if a.is_mic_hot() {
+        Some((format!("{vol} MIC"), theme.urgent))
+    } else if a.sink_muted {
+        Some((vol, theme.muted))
+    } else {
+        Some((vol, theme.foreground))
+    }
+}
+
+fn format_ai_pill(snapshot: &StateSnapshot) -> String {
+    if snapshot.privacy.active || snapshot.ai.voice_state == VoiceState::BlackoutSevered {
+        return "AI:OFF".to_owned();
+    }
+    let p = match snapshot.ai.provider_mode {
+        AiProviderMode::Local => "LOCAL",
+        AiProviderMode::Cloud => "CLOUD",
+        AiProviderMode::Offline => "OFF",
+    };
+    format!("AI:{p}")
 }
 
 #[allow(clippy::too_many_arguments)]

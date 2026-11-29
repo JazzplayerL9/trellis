@@ -1,0 +1,371 @@
+//! Fast `.desktop` application scanner and interactive terminal launcher (`Super+R` →
+//! `trellis-shell --launcher`).
+//!
+//! Scans standard `XDG_DATA_DIRS` (`/usr/share/applications`) and user
+//! (`~/.local/share/applications`) desktop entries, filters hidden/non-display entries,
+//! strips freedesktop `%f/%F/%u/%U/%i/%c/%k` field codes, and spawns the chosen app
+//! detached with native Wayland environment variables.
+
+use std::collections::BTreeMap;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Parsed freedesktop `.desktop` application entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopApp {
+    /// Human-readable application name (`Name=`).
+    pub name: String,
+    /// Optional short subtitle (`GenericName=` or `Comment=`).
+    pub description: String,
+    /// Sanitized command-line tokens (`Exec=`, with `%u`/`%f`/etc. field codes stripped).
+    pub argv: Vec<String>,
+    /// Whether the application expects a terminal (`Terminal=true`).
+    pub terminal: bool,
+}
+
+/// Scans standard application directories and returns sorted, deduplicated [`DesktopApp`]s.
+#[must_use]
+pub fn discover_desktop_apps() -> Vec<DesktopApp> {
+    let mut dirs = vec![PathBuf::from("/usr/share/applications")];
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(home).join(".local/share/applications"));
+    }
+    discover_desktop_apps_in(&dirs)
+}
+
+/// Scans `dirs` for `.desktop` files, deduplicating by case-insensitive display name.
+#[must_use]
+pub fn discover_desktop_apps_in(dirs: &[PathBuf]) -> Vec<DesktopApp> {
+    let mut by_name: BTreeMap<String, DesktopApp> = BTreeMap::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read_to_string(&path)
+                && let Some(app) = parse_desktop_entry(&raw)
+            {
+                let key = app.name.to_ascii_lowercase();
+                by_name.insert(key, app);
+            }
+        }
+    }
+    by_name.into_values().collect()
+}
+
+/// Parses a single `.desktop` file's `[Desktop Entry]` section into a [`DesktopApp`].
+#[must_use]
+pub fn parse_desktop_entry(contents: &str) -> Option<DesktopApp> {
+    let mut in_main = false;
+    let mut entry_type: Option<&str> = None;
+    let mut name: Option<String> = None;
+    let mut generic: Option<String> = None;
+    let mut exec_raw: Option<String> = None;
+    let mut no_display = false;
+    let mut hidden = false;
+    let mut terminal = false;
+
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_main = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_main {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "Type" => entry_type = Some(val),
+            "Name" if name.is_none() => name = Some(val.to_owned()),
+            "GenericName" if generic.is_none() => generic = Some(val.to_owned()),
+            "Exec" => exec_raw = Some(val.to_owned()),
+            "NoDisplay" => no_display = val.eq_ignore_ascii_case("true"),
+            "Hidden" => hidden = val.eq_ignore_ascii_case("true"),
+            "Terminal" => terminal = val.eq_ignore_ascii_case("true"),
+            _ => {}
+        }
+    }
+
+    if entry_type != Some("Application") || no_display || hidden {
+        return None;
+    }
+    let name = name.filter(|n| !n.trim().is_empty())?;
+    let argv = sanitize_exec_tokens(&exec_raw?);
+    if argv.is_empty() {
+        return None;
+    }
+    Some(DesktopApp {
+        name,
+        description: generic.unwrap_or_default(),
+        argv,
+        terminal,
+    })
+}
+
+/// Splits a freedesktop `Exec=` line into tokens, stripping `%f/%F/%u/%U/%i/%c/%k` codes.
+#[must_use]
+pub fn sanitize_exec_tokens(exec: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in exec.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            c if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    push_filtered_token(&mut out, std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        push_filtered_token(&mut out, cur);
+    }
+    out
+}
+
+fn push_filtered_token(out: &mut Vec<String>, token: String) {
+    if matches!(
+        token.as_str(),
+        "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%i" | "%c" | "%k" | "%v" | "%m"
+    ) {
+        return;
+    }
+    if !token.is_empty() {
+        out.push(token);
+    }
+}
+
+/// Filters `apps` by case-insensitive substring/subsequence query (prioritizing prefix matches).
+#[must_use]
+pub fn filter_apps<'a>(apps: &'a [DesktopApp], query: &str) -> Vec<&'a DesktopApp> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return apps.iter().collect();
+    }
+    let mut scored: Vec<(u8, &'a DesktopApp)> = apps
+        .iter()
+        .filter_map(|app| {
+            let name_l = app.name.to_ascii_lowercase();
+            let desc_l = app.description.to_ascii_lowercase();
+            let bin_l = app
+                .argv
+                .first()
+                .map_or("", |b| Path::new(b).file_name().and_then(|s| s.to_str()).unwrap_or(b))
+                .to_ascii_lowercase();
+            if name_l.starts_with(&q) || bin_l.starts_with(&q) {
+                Some((0, app))
+            } else if name_l.contains(&q) || bin_l.contains(&q) {
+                Some((1, app))
+            } else if desc_l.contains(&q) {
+                Some((2, app))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    scored.into_iter().map(|(_, app)| app).collect()
+}
+
+/// Spawns `app` detached with native Wayland environment variables (adding
+/// `--ozone-platform=wayland` automatically for Chromium/Brave binaries if omitted).
+///
+/// # Errors
+/// Returns an I/O error if spawning the chosen executable fails.
+pub fn spawn_desktop_app(app: &DesktopApp) -> io::Result<()> {
+    let Some(bin) = app.argv.first() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty argv"));
+    };
+    let mut args: Vec<String> = app.argv.iter().skip(1).cloned().collect();
+    let bin_base = Path::new(bin)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(bin)
+        .to_ascii_lowercase();
+    if matches!(
+        bin_base.as_str(),
+        "brave" | "brave-browser" | "chromium" | "google-chrome" | "google-chrome-stable"
+    ) && !args.iter().any(|a| a.contains("ozone-platform"))
+    {
+        args.push("--ozone-platform=wayland".to_owned());
+    }
+
+    let mut cmd = if app.terminal {
+        let mut c = Command::new("foot");
+        c.arg("-e").arg(bin).args(&args);
+        c
+    } else {
+        let mut c = Command::new(bin);
+        c.args(&args);
+        c
+    };
+    cmd.env("XDG_SESSION_TYPE", "wayland")
+        .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+        .env("MOZ_ENABLE_WAYLAND", "1")
+        .env("QT_QPA_PLATFORM", "wayland;xcb")
+        .env("GDK_BACKEND", "wayland,x11")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
+/// Runs the interactive terminal application launcher (`trellis-shell --launcher`).
+///
+/// # Errors
+/// Returns an I/O error if reading from stdin or writing to stdout fails.
+pub fn run_terminal_launcher() -> io::Result<()> {
+    let apps = discover_desktop_apps();
+    let mut stdout = io::stdout();
+    let stdin = io::stdin();
+
+    writeln!(stdout, "Trellis Launcher ({} apps) — type a name or number, Enter to launch, empty to cancel:", apps.len())?;
+    for (idx, app) in apps.iter().take(18).enumerate() {
+        if app.description.is_empty() {
+            writeln!(stdout, "  {:>2}. {}", idx + 1, app.name)?;
+        } else {
+            writeln!(stdout, "  {:>2}. {} — {}", idx + 1, app.name, app.description)?;
+        }
+    }
+
+    loop {
+        write!(stdout, "\nlaunch> ")?;
+        stdout.flush()?;
+        let mut line = String::new();
+        if stdin.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let query = line.trim();
+        if query.is_empty() {
+            return Ok(());
+        }
+        if let Ok(num) = query.parse::<usize>()
+            && num >= 1
+            && let Some(app) = apps.get(num - 1)
+        {
+            spawn_desktop_app(app)?;
+            return Ok(());
+        }
+        let matches = filter_apps(&apps, query);
+        if let Some(first) = matches.first() {
+            if matches.len() == 1 || first.name.eq_ignore_ascii_case(query) {
+                spawn_desktop_app(first)?;
+                return Ok(());
+            }
+            for (idx, app) in matches.iter().take(12).enumerate() {
+                writeln!(stdout, "  {:>2}. {} ({})", idx + 1, app.name, app.argv.first().map_or("", String::as_str))?;
+            }
+            write!(stdout, "Enter to launch '{}' or refine query> ", first.name)?;
+            stdout.flush()?;
+            let mut confirm = String::new();
+            if stdin.read_line(&mut confirm)? == 0 {
+                return Ok(());
+            }
+            let c = confirm.trim();
+            if c.is_empty() {
+                spawn_desktop_app(first)?;
+                return Ok(());
+            }
+            if let Ok(num) = c.parse::<usize>()
+                && num >= 1
+                && let Some(chosen) = matches.get(num - 1)
+            {
+                spawn_desktop_app(chosen)?;
+                return Ok(());
+            }
+            // Fall through to launch literal command if no desktop entry matched.
+        } else {
+            let tokens = sanitize_exec_tokens(query);
+            if !tokens.is_empty() {
+                let adhoc = DesktopApp {
+                    name: query.to_owned(),
+                    description: String::new(),
+                    argv: tokens,
+                    terminal: false,
+                };
+                if spawn_desktop_app(&adhoc).is_ok() {
+                    return Ok(());
+                }
+            }
+            writeln!(stdout, "No app matching '{query}'.")?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_desktop_entry_strips_field_codes_and_skips_hidden() {
+        let ff = "[Desktop Entry]\nType=Application\nName=Firefox\nGenericName=Web Browser\nExec=/usr/lib/firefox/firefox %u\n";
+        let parsed = parse_desktop_entry(ff);
+        assert!(parsed.is_some());
+        if let Some(app) = parsed {
+            assert_eq!(app.name, "Firefox");
+            assert_eq!(app.argv, vec!["/usr/lib/firefox/firefox"]);
+            assert!(!app.terminal);
+        }
+
+        let hidden = "[Desktop Entry]\nType=Application\nName=Helper\nExec=/bin/true\nNoDisplay=true\n";
+        assert!(parse_desktop_entry(hidden).is_none());
+    }
+
+    #[test]
+    fn filter_apps_ranks_prefix_matches_before_substring_matches() {
+        let apps = vec![
+            DesktopApp {
+                name: "My Firefox Clone".to_owned(),
+                description: "Browser".to_owned(),
+                argv: vec!["clone".to_owned()],
+                terminal: false,
+            },
+            DesktopApp {
+                name: "Firefox".to_owned(),
+                description: "Web Browser".to_owned(),
+                argv: vec!["firefox".to_owned()],
+                terminal: false,
+            },
+        ];
+        let hits = filter_apps(&apps, "fire");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits.first().map(|a| a.name.as_str()), Some("Firefox"));
+    }
+}

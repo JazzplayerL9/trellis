@@ -8,19 +8,31 @@ use chrono::Local;
 use tracing::{info, warn};
 use trellis_proto::TrellisConfig;
 
-/// Resolves the user's declarative Trellis configuration path:
-/// `$XDG_CONFIG_HOME/trellis/trellis.toml` if set, otherwise `$HOME/.config/trellis/trellis.toml`.
+/// Resolves the user's declarative Trellis configuration path.
+///
+/// Looks inside `$XDG_CONFIG_HOME/trellis` (or `$HOME/.config/trellis`), preferring
+/// `trellis.toml` when present and falling back to `config.toml` if present.
 #[must_use]
 pub fn default_user_config_path() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+    let dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
     {
-        return Some(PathBuf::from(xdg).join("trellis").join("trellis.toml"));
+        PathBuf::from(xdg).join("trellis")
+    } else {
+        std::env::var("HOME")
+            .ok()
+            .filter(|h| !h.trim().is_empty())
+            .map(|home| PathBuf::from(home).join(".config").join("trellis"))?
+    };
+    let primary = dir.join("trellis.toml");
+    if primary.exists() {
+        return Some(primary);
     }
-    std::env::var("HOME")
-        .ok()
-        .filter(|h| !h.trim().is_empty())
-        .map(|home| PathBuf::from(home).join(".config").join("trellis").join("trellis.toml"))
+    let supervisor_default = dir.join("config.toml");
+    if supervisor_default.exists() {
+        return Some(supervisor_default);
+    }
+    Some(primary)
 }
 
 /// Loads and validates `trellis.toml` from `path`, falling back gracefully to

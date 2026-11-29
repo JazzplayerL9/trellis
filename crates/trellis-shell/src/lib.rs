@@ -16,7 +16,9 @@
 
 pub mod bar;
 pub mod ipc_client;
+pub mod launcher;
 pub mod layer_shell;
+pub mod pixel_font;
 pub mod theme;
 
 pub use layer_shell::{LayerShellClient, LayerShellError};
