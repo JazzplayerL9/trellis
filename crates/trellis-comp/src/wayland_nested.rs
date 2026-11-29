@@ -48,10 +48,29 @@ pub enum NestedError {
     Render(String),
 }
 
+/// Which host modifier key drives compositor bindings inside `--nested` dev mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NestedModKey {
+    /// Use `Alt` inside the nested window (default: avoids conflicting with host WM `Super`).
+    #[default]
+    Alt,
+    /// Use `Super` directly inside the nested window.
+    Super,
+}
+
+impl NestedModKey {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Alt => "ALT",
+            Self::Super => "SUPER",
+        }
+    }
+}
+
 /// Launches an interactive nested `winit` Trellis compositor window bound to
 /// `runtime_dir/wayland_display`.
 ///
-/// Press `Super+Shift+E` or close the host window to exit cleanly.
+/// Press `<MOD>+Shift+E` or close the host window to exit cleanly.
 ///
 /// # Errors
 ///
@@ -61,6 +80,7 @@ pub fn run_nested_winit(
     runtime_dir: &Path,
     wayland_display: &str,
     config: &TrellisConfig,
+    mod_key: NestedModKey,
 ) -> Result<(), NestedError> {
     let attrs = WindowAttributes::default()
         .with_title("Trellis Desktop — Nested Dev Compositor")
@@ -90,9 +110,10 @@ pub fn run_nested_winit(
         kind: WindowKind::Normal,
         parent_terminal_id: None,
     });
+    let mod_label = mod_key.label();
     let _ = server.state_mut().core.map_window(NewWindowSpec {
         app_id: "trellis-hints".to_owned(),
-        title: "SUPER+M/T/F  SUPER+SHIFT+P PRIVACY  SUPER+SHIFT+E EXIT".to_owned(),
+        title: format!("{mod_label}+M/T/F  {mod_label}+SHIFT+P PRIVACY  {mod_label}+SHIFT+E EXIT"),
         initial_size: (640, 480),
         kind: WindowKind::Normal,
         parent_terminal_id: None,
@@ -101,7 +122,8 @@ pub fn run_nested_winit(
     info!(
         socket = %server.socket_path().display(),
         wayland_display,
-        "started nested Trellis Desktop window (Super+Shift+E or close window to exit)"
+        nested_mod = mod_label,
+        "started nested Trellis Desktop window ({mod_label}+Shift+E or close window to exit)"
     );
 
     let mut keys = EvdevKeyTracker::default();
@@ -124,19 +146,26 @@ pub fn run_nested_winit(
             WinitEvent::Redraw => {
                 dirty = true;
             }
+            WinitEvent::Focus(false) => {
+                keys.reset();
+            }
             WinitEvent::Input(InputEvent::Keyboard { event }) => {
                 let evdev = event.key_code().raw().saturating_sub(8);
                 let pressed = event.state() == KeyState::Pressed;
-                if let Some((mods, sym)) = keys.handle_evdev(evdev, pressed)
-                    && let Ok(Some(outcome)) = server.simulate_key(mods, sym)
-                {
-                    if outcome == ActionOutcome::ExitRequested {
-                        should_exit = true;
+                if let Some((raw_mods, sym)) = keys.handle_evdev(evdev, pressed) {
+                    let effective_mods = match mod_key {
+                        NestedModKey::Alt => raw_mods.map_alt_to_super(),
+                        NestedModKey::Super => raw_mods,
+                    };
+                    if let Ok(Some(outcome)) = server.simulate_key(effective_mods, sym) {
+                        if outcome == ActionOutcome::ExitRequested {
+                            should_exit = true;
+                        }
+                        dirty = true;
                     }
-                    dirty = true;
                 }
             }
-            WinitEvent::Focus(_) | WinitEvent::Input(_) => {}
+            WinitEvent::Focus(true) | WinitEvent::Input(_) => {}
         });
 
         if should_exit {

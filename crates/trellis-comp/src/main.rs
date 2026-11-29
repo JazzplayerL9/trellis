@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tracing::{info, warn};
@@ -25,6 +25,15 @@ use trellis_proto::{
     AiProviderMode, AiStatusState, ClientRole, IpcRequest, PrivacyState, PrivacyTrigger, Rect,
     StateSnapshot, TrellisConfig, VoiceState, ipc::encode_frame,
 };
+
+/// Modifier key used inside `--nested` dev mode.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum NestedModArg {
+    /// Use `Alt` so bindings do not collide with the host desktop's `Super` shortcuts.
+    Alt,
+    /// Use `Super` directly.
+    Super,
+}
 
 /// Command-line flags for `trellis-comp`.
 #[derive(Debug, Parser)]
@@ -44,6 +53,10 @@ struct Cli {
     /// Run an interactive nested `winit` compositor window on the current desktop.
     #[arg(long)]
     nested: bool,
+
+    /// Modifier key for `--nested` mode (defaults to `alt` to avoid fighting host `Super`).
+    #[arg(long, value_enum, default_value_t = NestedModArg::Alt)]
+    nested_mod: NestedModArg,
 
     /// Isolated directory where `--headless` or `--nested` binds its Wayland socket.
     #[arg(long)]
@@ -173,10 +186,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .filter(|v| !v.trim().is_empty())
                     .map_or_else(|| PathBuf::from("/tmp/trellis-nested"), PathBuf::from)
             });
+            let mod_key = match cli.nested_mod {
+                NestedModArg::Alt => trellis_comp::wayland_nested::NestedModKey::Alt,
+                NestedModArg::Super => trellis_comp::wayland_nested::NestedModKey::Super,
+            };
             trellis_comp::wayland_nested::run_nested_winit(
                 &runtime_dir,
                 &cli.wayland_display,
                 &TrellisConfig::default(),
+                mod_key,
             )?;
             return Ok(());
         }

@@ -79,6 +79,18 @@ impl KeyModifiers {
     pub const fn alt(self) -> bool {
         (self.0 & Self::ALT_BIT) != 0
     }
+
+    /// Maps `Alt` onto the compositor's `Super` modifier bit (clearing `Alt` while preserving
+    /// `Shift` and `Ctrl`). Used by `--nested` dev mode so shortcuts do not fight a host WM's
+    /// `Super` bindings.
+    #[must_use]
+    pub const fn map_alt_to_super(self) -> Self {
+        let mut out = Self(self.0 & (Self::SHIFT_BIT | Self::CTRL_BIT));
+        if self.alt() {
+            out = out.with_super();
+        }
+        out
+    }
 }
 
 /// Platform-independent key identifier used by both backend input handlers and headless
@@ -255,6 +267,11 @@ impl EvdevKeyTracker {
         }
     }
 
+    /// Clears all tracked modifier bits (call on host window focus loss to avoid stuck keys).
+    pub const fn reset(&mut self) {
+        self.held_bits = 0;
+    }
+
     /// Updates held modifier state for `evdev_code`, returning `Some((mods, symbol))` when
     /// a non-modifier key is pressed (`pressed == true`).
     pub const fn handle_evdev(
@@ -407,5 +424,15 @@ mod tests {
         );
         // Unknown evdev code returns None cleanly.
         assert_eq!(tracker.handle_evdev(999, true), None);
+
+        // Alt->Super remapping for nested dev sessions + focus-loss reset.
+        tracker.reset();
+        assert_eq!(tracker.modifiers(), KeyModifiers::NONE);
+        assert_eq!(tracker.handle_evdev(56, true), None); // LeftAlt
+        assert_eq!(tracker.handle_evdev(42, true), None); // LeftShift
+        assert_eq!(
+            tracker.modifiers().map_alt_to_super(),
+            KeyModifiers::SUPER_SHIFT
+        );
     }
 }
