@@ -7,7 +7,7 @@ use trellis_proto::{
     AiStatusState, AudioState, BatteryStatus, CURRENT_PROTOCOL_VERSION, ClientRole, HealthEvent,
     HealthRingBuffer, HealthSeverity, IpcRequest, IpcResponse, PowerProfile, PowerState,
     PrivacyState, PrivacyTrigger, ProtoError, SleepLockDirective, SleepLockEvent, SleepLockMachine,
-    StateDelta, StateSnapshot, TrellisConfig, VoiceState, WmState,
+    SleepLockPhase, StateDelta, StateSnapshot, TrellisConfig, VoiceState, WmState,
 };
 
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
@@ -25,12 +25,34 @@ struct BrokerInner {
     health: HealthRingBuffer,
 }
 
+/// Observable summary of the [`SleepLockMachine`], published after every transition.
+///
+/// Lets the `logind` bridge can react to transitions driven by other callers (e.g. a lock-surface
+/// commit) without blocking its signal loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SleepLockStatus {
+    /// Current machine phase.
+    pub phase: SleepLockPhase,
+    /// Whether the machine believes a `logind` delay inhibitor is held.
+    pub inhibitor_held: bool,
+}
+
+impl SleepLockStatus {
+    const fn of(machine: &SleepLockMachine) -> Self {
+        Self {
+            phase: machine.phase(),
+            inhibitor_held: machine.inhibitor_held(),
+        }
+    }
+}
+
 /// Thread-safe State Graph and capability broker shared across IPC connections and watchers.
 #[derive(Debug, Clone)]
 pub struct SupervisorBroker {
     inner: Arc<RwLock<BrokerInner>>,
     delta_tx: broadcast::Sender<StateDelta>,
     privacy_active_tx: watch::Sender<bool>,
+    sleep_lock_tx: watch::Sender<SleepLockStatus>,
 }
 
 impl SupervisorBroker {
@@ -39,6 +61,7 @@ impl SupervisorBroker {
     pub fn new(initial_config: TrellisConfig) -> Self {
         let (delta_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (privacy_active_tx, _) = watch::channel(false);
+        let (sleep_lock_tx, _) = watch::channel(SleepLockStatus::of(&SleepLockMachine::new()));
         let mut health = HealthRingBuffer::default();
         let _ = health.push(
             "supervisor",
@@ -64,7 +87,20 @@ impl SupervisorBroker {
             inner: Arc::new(RwLock::new(inner)),
             delta_tx,
             privacy_active_tx,
+            sleep_lock_tx,
         }
+    }
+
+    /// Subscribes to [`SleepLockStatus`] changes (phase and inhibitor bookkeeping).
+    #[must_use]
+    pub fn subscribe_sleep_lock(&self) -> watch::Receiver<SleepLockStatus> {
+        self.sleep_lock_tx.subscribe()
+    }
+
+    /// Returns the current [`SleepLockStatus`].
+    #[must_use]
+    pub fn sleep_lock_status(&self) -> SleepLockStatus {
+        *self.sleep_lock_tx.borrow()
     }
 
     /// Subscribes to asynchronous [`StateDelta`] broadcasts.
@@ -104,6 +140,8 @@ impl SupervisorBroker {
         let (directives, privacy_update) = {
             let mut guard = self.inner.write().await;
             let directives = guard.sleep_lock.handle_event(event);
+            self.sleep_lock_tx
+                .send_replace(SleepLockStatus::of(&guard.sleep_lock));
             let mut privacy_update = None;
 
             for &directive in &directives {
@@ -302,12 +340,59 @@ impl SupervisorBroker {
                         message: "only the compositor may change Privacy Blackout state".to_owned(),
                     };
                 }
+                if let Err(resp) = self.reconcile_sleep_lock_with_privacy(&new_privacy).await {
+                    return resp;
+                }
                 self.set_privacy_authoritative(new_privacy).await;
                 IpcResponse::Ok
             }
             IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
             IpcRequest::PublishPowerState(power) => self.publish_power_state(role, power).await,
         }
+    }
+
+    /// Keeps the [`SleepLockMachine`] consistent with a compositor privacy update.
+    ///
+    /// Nothing in production sends [`SleepLockEvent::UnlockSucceeded`] yet (there is no
+    /// PAM/`fprintd` unlock path), so after a suspend/resume the machine stays `Locked` and
+    /// the `ScreenLock` blackout stays engaged (fail-closed). The only way out is an explicit
+    /// `SetPrivacyState { active: false }` from the (role-verified) compositor, e.g. the user
+    /// toggling the privacy hotkey. When that happens while `Locked`, the machine is unlocked
+    /// too; otherwise it would stay `Locked` with privacy off, and the next
+    /// `PrepareForSleep(true)` would *not* re-engage Privacy Blackout.
+    ///
+    /// Clearing privacy while a suspend is in flight (`LockingForSleep` / `Suspended`) is
+    /// refused so a stale compositor update cannot lift the blackout mid-suspend.
+    async fn reconcile_sleep_lock_with_privacy(
+        &self,
+        new_privacy: &PrivacyState,
+    ) -> Result<(), IpcResponse> {
+        if new_privacy.active {
+            return Ok(());
+        }
+        let mut guard = self.inner.write().await;
+        let result = match guard.sleep_lock.phase() {
+            SleepLockPhase::Unlocked => Ok(()),
+            SleepLockPhase::LockingForSleep | SleepLockPhase::Suspended => {
+                Err(IpcResponse::Error {
+                    code: "sleep_lock_in_progress".to_owned(),
+                    message: "cannot clear Privacy Blackout while the session is suspending"
+                        .to_owned(),
+                })
+            }
+            SleepLockPhase::Locked => {
+                // Inhibitor directives are reconciled by the logind bridge via the
+                // SleepLockStatus watch; privacy is applied by the caller.
+                let _ = guard
+                    .sleep_lock
+                    .handle_event(SleepLockEvent::UnlockSucceeded);
+                self.sleep_lock_tx
+                    .send_replace(SleepLockStatus::of(&guard.sleep_lock));
+                Ok(())
+            }
+        };
+        drop(guard);
+        result
     }
 
     async fn publish_audio_state(&self, role: ClientRole, audio: AudioState) -> IpcResponse {

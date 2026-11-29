@@ -696,3 +696,74 @@ async fn second_hello_is_rejected_and_role_stays_fixed() -> Result<(), Box<dyn s
     let _ = std::fs::remove_file(&sock);
     Ok(())
 }
+
+#[tokio::test]
+async fn compositor_privacy_clear_unsticks_screen_lock_and_rearms_next_suspend()
+-> Result<(), Box<dyn std::error::Error>> {
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let off = PrivacyState {
+        active: false,
+        trigger: None,
+        clipboard_masked: true,
+    };
+    let _ = broker
+        .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
+        .await;
+    let _ = broker
+        .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep {
+            going_to_sleep: true,
+        })
+        .await;
+
+    // Mid-suspend, a (stale) compositor clear is refused: blackout stays.
+    assert!(matches!(
+        broker.handle_request(ClientRole::Compositor, IpcRequest::SetPrivacyState(off.clone())).await,
+        IpcResponse::Error { code, .. } if code == "sleep_lock_in_progress"
+    ));
+    assert!(broker.is_privacy_active().await);
+
+    // No lock commit ever arrives (trellis-comp does not send one yet): fail closed.
+    let _ = broker
+        .handle_sleep_lock_event(SleepLockEvent::DelayTimeoutExpired)
+        .await;
+    let _ = broker
+        .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep {
+            going_to_sleep: false,
+        })
+        .await;
+    assert!(broker.is_privacy_active().await);
+    assert_eq!(
+        broker.sleep_lock_status().phase,
+        trellis_proto::SleepLockPhase::Locked
+    );
+
+    // Non-compositor roles cannot clear it.
+    assert!(matches!(
+        broker.handle_request(ClientRole::Shell, IpcRequest::SetPrivacyState(off.clone())).await,
+        IpcResponse::Error { code, .. } if code == "permission_denied"
+    ));
+    assert!(broker.is_privacy_active().await);
+
+    // The compositor's explicit clear lifts the blackout AND unlocks the machine...
+    assert_eq!(
+        broker
+            .handle_request(ClientRole::Compositor, IpcRequest::SetPrivacyState(off))
+            .await,
+        IpcResponse::Ok
+    );
+    assert!(!broker.is_privacy_active().await);
+    assert_eq!(
+        broker.sleep_lock_status().phase,
+        trellis_proto::SleepLockPhase::Unlocked
+    );
+
+    // ...so the NEXT suspend re-engages Privacy Blackout instead of silently skipping it.
+    let next = broker
+        .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep {
+            going_to_sleep: true,
+        })
+        .await;
+    assert!(next.contains(&SleepLockDirective::EngageScreenLockPrivacy));
+    assert!(broker.is_privacy_active().await);
+    Ok(())
+}

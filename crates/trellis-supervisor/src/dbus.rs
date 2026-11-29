@@ -5,7 +5,9 @@
 //! - **`org.freedesktop.login1.Manager`:** Holds a persistent `Inhibit("sleep", ..., "delay")`
 //!   file descriptor and subscribes to `PrepareForSleep(bool)` to drive
 //!   [`trellis_proto::SleepLockMachine`] through [`SupervisorBroker::handle_sleep_lock_event`],
-//!   enforcing immediate Privacy Blackout severance and zero-flash lock sequencing.
+//!   enforcing immediate Privacy Blackout severance and zero-flash lock sequencing. The
+//!   signal loop never blocks on the lock-commit timeout ([`drive_sleep_lock`]) and
+//!   re-subscribes with backoff if the signal stream ends ([`run_logind_with_reconnect`]).
 //! - **`org.freedesktop.UPower`:** Streams battery charge, charging status, AC power, and
 //!   laptop lid state into the reactive State Graph (`power.*`).
 //! - **`org.freedesktop.UPower.PowerProfiles` / `net.hadess.PowerProfiles`:** Streams the
@@ -18,15 +20,15 @@
 
 use std::time::Duration;
 
-use futures_util::StreamExt as _;
+use futures_util::{Stream, StreamExt as _};
 use tracing::{debug, info, warn};
 use trellis_proto::{
-    BatteryStatus, HealthSeverity, PowerProfile, SleepLockDirective, SleepLockEvent,
+    BatteryStatus, HealthSeverity, PowerProfile, SleepLockDirective, SleepLockEvent, SleepLockPhase,
 };
 use zbus::zvariant::OwnedFd;
 use zbus::{Connection, proxy};
 
-use crate::broker::SupervisorBroker;
+use crate::broker::{SleepLockStatus, SupervisorBroker};
 
 /// Fail-closed delay safety timeout (4 seconds, below systemd's 5-second `InhibitDelayMaxSec`).
 ///
@@ -187,69 +189,242 @@ async fn acquire_delay_inhibitor(proxy: &Login1ManagerProxy<'_>) -> Option<Owned
     }
 }
 
-async fn run_logind_sleep_lock_loop(conn: Connection, broker: SupervisorBroker) {
-    let Ok(proxy) = Login1ManagerProxy::new(&conn).await else {
-        warn!("could not construct org.freedesktop.login1.Manager proxy");
-        return;
-    };
+/// Holder of the `systemd-logind` sleep `delay` inhibitor, abstracted so the sleep-lock
+/// signal loop can be tested without a system bus.
+pub trait SleepInhibitor {
+    /// Tries to acquire the delay inhibitor; returns `true` if one is now held.
+    fn acquire(&mut self) -> impl std::future::Future<Output = bool> + Send;
+    /// Releases the inhibitor (closing the FD) if held; returns `true` if one was released.
+    fn release(&mut self) -> bool;
+    /// Returns `true` if an inhibitor is currently held.
+    fn is_held(&self) -> bool;
+}
 
-    let mut inhibitor_fd: Option<OwnedFd> = acquire_delay_inhibitor(&proxy).await;
-    if inhibitor_fd.is_some() {
-        let _ = broker
-            .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
-            .await;
+/// Production [`SleepInhibitor`] backed by `org.freedesktop.login1.Manager.Inhibit`.
+struct LogindInhibitor {
+    proxy: Login1ManagerProxy<'static>,
+    fd: Option<OwnedFd>,
+}
+
+impl SleepInhibitor for LogindInhibitor {
+    async fn acquire(&mut self) -> bool {
+        if self.fd.is_none() {
+            self.fd = acquire_delay_inhibitor(&self.proxy).await;
+        }
+        self.fd.is_some()
     }
 
-    let Ok(mut stream) = proxy.receive_prepare_for_sleep().await else {
-        warn!("failed subscribing to org.freedesktop.login1.Manager::PrepareForSleep");
-        return;
-    };
+    fn release(&mut self) -> bool {
+        self.fd.take().is_some()
+    }
 
-    while let Some(signal) = stream.next().await {
-        let Ok(args) = signal.args() else {
-            continue;
-        };
-        let going_to_sleep = args.start;
-        debug!(going_to_sleep, "received systemd-logind PrepareForSleep");
+    fn is_held(&self) -> bool {
+        self.fd.is_some()
+    }
+}
 
-        let directives = broker
-            .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep { going_to_sleep })
-            .await;
-        apply_inhibitor_directives(&proxy, &broker, &directives, &mut inhibitor_fd).await;
+/// Capped exponential reconnect policy for the `logind` signal subscription.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogindReconnectPolicy {
+    /// First reconnect delay.
+    pub initial: Duration,
+    /// Maximum reconnect delay.
+    pub max: Duration,
+    /// A subscription that lived at least this long resets the delay to `initial`.
+    pub stable_after: Duration,
+}
 
-        if going_to_sleep && inhibitor_fd.is_some() {
-            // Wait up to SLEEP_LOCK_DELAY_TIMEOUT for a locker commit; if none arrives,
-            // fail closed (stay blacked-out/locked) and release the inhibitor FD cleanly.
-            tokio::time::sleep(SLEEP_LOCK_DELAY_TIMEOUT).await;
-            let timeout_dirs = broker
-                .handle_sleep_lock_event(SleepLockEvent::DelayTimeoutExpired)
-                .await;
-            apply_inhibitor_directives(&proxy, &broker, &timeout_dirs, &mut inhibitor_fd).await;
+impl Default for LogindReconnectPolicy {
+    fn default() -> Self {
+        Self {
+            initial: Duration::from_secs(1),
+            max: Duration::from_secs(60),
+            stable_after: Duration::from_secs(60),
         }
     }
 }
 
-async fn apply_inhibitor_directives(
-    proxy: &Login1ManagerProxy<'_>,
+async fn run_logind_sleep_lock_loop(conn: Connection, broker: SupervisorBroker) {
+    let mut first = Some(conn);
+    run_logind_with_reconnect(
+        &broker,
+        move || {
+            let reuse = first.take();
+            async move {
+                let conn = match reuse {
+                    Some(conn) => conn,
+                    None => Connection::system().await.ok()?,
+                };
+                let proxy = Login1ManagerProxy::new(&conn).await.ok()?;
+                let signals = proxy.receive_prepare_for_sleep().await.ok()?;
+                let starts = signals
+                    .filter_map(|signal| async move { signal.args().ok().map(|args| args.start) });
+                Some((
+                    Box::pin(starts) as std::pin::Pin<Box<dyn Stream<Item = bool> + Send>>,
+                    LogindInhibitor { proxy, fd: None },
+                ))
+            }
+        },
+        LogindReconnectPolicy::default(),
+        SLEEP_LOCK_DELAY_TIMEOUT,
+    )
+    .await;
+}
+
+/// Runs [`drive_sleep_lock`] over subscriptions produced by `connect`, forever.
+///
+/// Re-subscribes with capped exponential backoff whenever the signal stream ends or `connect` fails, so a
+/// `logind` / D-Bus restart does not silently leave suspend unprotected.
+pub async fn run_logind_with_reconnect<C, Fut, S, I>(
+    broker: &SupervisorBroker,
+    mut connect: C,
+    policy: LogindReconnectPolicy,
+    delay_timeout: Duration,
+) where
+    C: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<(S, I)>>,
+    S: Stream<Item = bool> + Unpin,
+    I: SleepInhibitor,
+{
+    let mut delay = policy.initial;
+    loop {
+        let started = tokio::time::Instant::now();
+        if let Some((signals, mut inhibitor)) = connect().await {
+            drive_sleep_lock(broker, signals, &mut inhibitor, delay_timeout).await;
+            // The subscription is gone: the FD is useless without PrepareForSleep events.
+            if inhibitor.release() {
+                debug!("released sleep delay inhibitor after logind signal stream ended");
+            }
+            if started.elapsed() >= policy.stable_after {
+                delay = policy.initial;
+            }
+            warn!(?delay, "logind PrepareForSleep stream ended; reconnecting");
+            let _ = broker
+                .record_health(
+                    "dbus",
+                    HealthSeverity::Warning,
+                    format!(
+                        "logind PrepareForSleep subscription lost; reconnecting in {} ms",
+                        delay.as_millis()
+                    ),
+                )
+                .await;
+        } else {
+            warn!(
+                ?delay,
+                "could not subscribe to logind PrepareForSleep; retrying"
+            );
+        }
+        tokio::time::sleep(delay).await;
+        delay = delay.saturating_mul(2).min(policy.max);
+    }
+}
+
+/// Drives the sleep-lock state machine from `PrepareForSleep` booleans until `signals` ends.
+///
+/// Never blocks the signal loop: after `PrepareForSleep(true)` it races the next signal,
+/// a lock-surface commit (observed through [`SupervisorBroker::subscribe_sleep_lock`]),
+/// and the `delay_timeout` deadline in one `tokio::select!`. If the deadline fires while
+/// still `LockingForSleep`, it fails closed (blackout stays engaged) and releases the
+/// inhibitor so suspend is not stalled. Note: `trellis-comp` does not yet send
+/// `LockSurfaceCommitted`, so in practice the timeout path is what releases the inhibitor.
+pub async fn drive_sleep_lock<S, I>(
+    broker: &SupervisorBroker,
+    mut signals: S,
+    inhibitor: &mut I,
+    delay_timeout: Duration,
+) where
+    S: Stream<Item = bool> + Unpin,
+    I: SleepInhibitor,
+{
+    let mut status_rx = broker.subscribe_sleep_lock();
+    if inhibitor.acquire().await {
+        let _ = broker
+            .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
+            .await;
+    }
+    let mut deadline: Option<tokio::time::Instant> = None;
+
+    loop {
+        tokio::select! {
+            signal = signals.next() => {
+                let Some(going_to_sleep) = signal else { break };
+                debug!(going_to_sleep, "received systemd-logind PrepareForSleep");
+                let directives = broker
+                    .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep { going_to_sleep })
+                    .await;
+                apply_inhibitor_directives(broker, &directives, inhibitor).await;
+                deadline = (going_to_sleep
+                    && inhibitor.is_held()
+                    && broker.sleep_lock_status().phase == SleepLockPhase::LockingForSleep)
+                    .then(|| tokio::time::Instant::now() + delay_timeout);
+            }
+            changed = status_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let status = *status_rx.borrow_and_update();
+                if status.phase != SleepLockPhase::LockingForSleep {
+                    deadline = None;
+                }
+                reconcile_inhibitor(broker, status, inhibitor).await;
+            }
+            () = sleep_until_opt(deadline) => {
+                deadline = None;
+                let timeout_dirs = broker
+                    .handle_sleep_lock_event(SleepLockEvent::DelayTimeoutExpired)
+                    .await;
+                apply_inhibitor_directives(broker, &timeout_dirs, inhibitor).await;
+            }
+        }
+    }
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Aligns the real inhibitor with the machine after transitions driven by other callers
+/// (lock-surface commit, compositor-initiated unlock).
+async fn reconcile_inhibitor<I: SleepInhibitor>(
+    broker: &SupervisorBroker,
+    status: SleepLockStatus,
+    inhibitor: &mut I,
+) {
+    if !status.inhibitor_held && inhibitor.release() {
+        debug!("released sleep delay inhibitor after external sleep-lock transition");
+    }
+    let interactive = matches!(
+        status.phase,
+        SleepLockPhase::Unlocked | SleepLockPhase::Locked
+    );
+    if interactive && !status.inhibitor_held && !inhibitor.is_held() && inhibitor.acquire().await {
+        let _ = broker
+            .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
+            .await;
+    }
+}
+
+async fn apply_inhibitor_directives<I: SleepInhibitor>(
     broker: &SupervisorBroker,
     directives: &[SleepLockDirective],
-    inhibitor_fd: &mut Option<OwnedFd>,
+    inhibitor: &mut I,
 ) {
     for &directive in directives {
         match directive {
             SleepLockDirective::ReleaseSleepInhibitor => {
-                if inhibitor_fd.take().is_some() {
+                if inhibitor.release() {
                     debug!("released systemd-logind sleep delay inhibitor FD");
                 }
             }
             SleepLockDirective::AcquireSleepInhibitor => {
-                if inhibitor_fd.is_none() {
-                    *inhibitor_fd = acquire_delay_inhibitor(proxy).await;
-                    if inhibitor_fd.is_some() {
-                        let _ = broker
-                            .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
-                            .await;
-                    }
+                if !inhibitor.is_held() && inhibitor.acquire().await {
+                    let _ = broker
+                        .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
+                        .await;
                 }
             }
             SleepLockDirective::EngageScreenLockPrivacy
@@ -373,6 +548,222 @@ async fn run_power_profiles_loop(conn: Connection, broker: SupervisorBroker) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::sync::mpsc;
+    use trellis_proto::TrellisConfig;
+
+    /// In-memory inhibitor: counts acquisitions/releases instead of calling logind.
+    #[derive(Default)]
+    struct FakeInhibitor {
+        held: bool,
+        acquired: Arc<AtomicUsize>,
+        released: Arc<AtomicUsize>,
+    }
+
+    impl SleepInhibitor for FakeInhibitor {
+        fn acquire(&mut self) -> impl std::future::Future<Output = bool> + Send {
+            if !self.held {
+                self.held = true;
+                self.acquired.fetch_add(1, Ordering::SeqCst);
+            }
+            std::future::ready(true)
+        }
+
+        fn release(&mut self) -> bool {
+            let was = self.held;
+            if was {
+                self.held = false;
+                self.released.fetch_add(1, Ordering::SeqCst);
+            }
+            was
+        }
+
+        fn is_held(&self) -> bool {
+            self.held
+        }
+    }
+
+    fn channel_stream(rx: mpsc::UnboundedReceiver<bool>) -> impl Stream<Item = bool> + Unpin {
+        Box::pin(futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|v| (v, rx))
+        }))
+    }
+
+    async fn wait_until<F: Fn() -> bool>(cond: F) -> bool {
+        for _ in 0..200 {
+            if cond() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn sleep_timeout_does_not_block_the_signal_loop() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let broker = SupervisorBroker::new(TrellisConfig::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        let released = Arc::new(AtomicUsize::new(0));
+        let mut inhibitor = FakeInhibitor {
+            released: Arc::clone(&released),
+            ..FakeInhibitor::default()
+        };
+        let loop_broker = broker.clone();
+        let task = tokio::spawn(async move {
+            // A very long commit timeout: the old implementation slept through it.
+            drive_sleep_lock(
+                &loop_broker,
+                channel_stream(rx),
+                &mut inhibitor,
+                Duration::from_secs(600),
+            )
+            .await;
+        });
+
+        assert!(wait_until(|| broker.sleep_lock_status().inhibitor_held).await);
+        tx.send(true)?;
+        assert!(
+            wait_until(|| broker.sleep_lock_status().phase == SleepLockPhase::LockingForSleep)
+                .await
+        );
+        // Resume arrives while the 600 s commit window is still open: it must be processed now.
+        tx.send(false)?;
+        assert!(
+            wait_until(|| broker.sleep_lock_status().phase == SleepLockPhase::Locked).await,
+            "resume signal must not wait for the lock-commit timeout"
+        );
+        assert!(
+            broker.is_privacy_active().await,
+            "blackout stays engaged after resume"
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 0);
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(2), task).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_lock_commit_fails_closed_and_external_commit_releases_early()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // (1) No commit: the deadline fires, inhibitor released, blackout kept.
+        let broker = SupervisorBroker::new(TrellisConfig::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        let released = Arc::new(AtomicUsize::new(0));
+        let mut inhibitor = FakeInhibitor {
+            released: Arc::clone(&released),
+            ..FakeInhibitor::default()
+        };
+        let b = broker.clone();
+        let task = tokio::spawn(async move {
+            drive_sleep_lock(
+                &b,
+                channel_stream(rx),
+                &mut inhibitor,
+                Duration::from_millis(20),
+            )
+            .await;
+        });
+        assert!(wait_until(|| broker.sleep_lock_status().inhibitor_held).await);
+        tx.send(true)?;
+        assert!(wait_until(|| released.load(Ordering::SeqCst) == 1).await);
+        assert_eq!(broker.sleep_lock_status().phase, SleepLockPhase::Suspended);
+        assert!(broker.is_privacy_active().await);
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(2), task).await??;
+
+        // (2) A lock-surface commit from another caller releases the FD without waiting.
+        let broker = SupervisorBroker::new(TrellisConfig::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        let released = Arc::new(AtomicUsize::new(0));
+        let mut inhibitor = FakeInhibitor {
+            released: Arc::clone(&released),
+            ..FakeInhibitor::default()
+        };
+        let b = broker.clone();
+        let task = tokio::spawn(async move {
+            drive_sleep_lock(
+                &b,
+                channel_stream(rx),
+                &mut inhibitor,
+                Duration::from_secs(600),
+            )
+            .await;
+        });
+        assert!(wait_until(|| broker.sleep_lock_status().inhibitor_held).await);
+        tx.send(true)?;
+        assert!(
+            wait_until(|| broker.sleep_lock_status().phase == SleepLockPhase::LockingForSleep)
+                .await
+        );
+        let _ = broker
+            .handle_sleep_lock_event(SleepLockEvent::LockSurfaceCommitted)
+            .await;
+        assert!(wait_until(|| released.load(Ordering::SeqCst) == 1).await);
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(2), task).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ended_signal_stream_is_resubscribed_with_backoff()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let broker = SupervisorBroker::new(TrellisConfig::default());
+        let connects = Arc::new(AtomicUsize::new(0));
+        let released = Arc::new(AtomicUsize::new(0));
+        let (keep_tx, keep_rx) = mpsc::unbounded_channel::<bool>();
+        let mut keep_rx = Some(keep_rx);
+        let connects_in = Arc::clone(&connects);
+        let released_in = Arc::clone(&released);
+        let b = broker.clone();
+        let task = tokio::spawn(async move {
+            run_logind_with_reconnect(
+                &b,
+                move || {
+                    let n = connects_in.fetch_add(1, Ordering::SeqCst);
+                    let inhibitor = FakeInhibitor {
+                        released: Arc::clone(&released_in),
+                        ..FakeInhibitor::default()
+                    };
+                    let stream: std::pin::Pin<Box<dyn Stream<Item = bool> + Send>> = match n {
+                        // First subscription: logind restarts, stream ends immediately.
+                        0 => Box::pin(futures_util::stream::empty()),
+                        // Second attempt: bus unavailable.
+                        1 => return std::future::ready(None),
+                        // Third: healthy long-lived subscription.
+                        _ => match keep_rx.take() {
+                            Some(rx) => Box::pin(channel_stream(rx)),
+                            None => Box::pin(futures_util::stream::pending()),
+                        },
+                    };
+                    std::future::ready(Some((stream, inhibitor)))
+                },
+                LogindReconnectPolicy {
+                    initial: Duration::from_millis(5),
+                    max: Duration::from_millis(20),
+                    stable_after: Duration::from_secs(60),
+                },
+                Duration::from_secs(4),
+            )
+            .await;
+        });
+
+        assert!(wait_until(|| connects.load(Ordering::SeqCst) >= 3).await);
+        // The FD from the dead subscription was dropped, not leaked.
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        // The healthy subscription drives the machine.
+        keep_tx.send(true)?;
+        assert!(
+            wait_until(|| broker.sleep_lock_status().phase == SleepLockPhase::LockingForSleep)
+                .await
+        );
+        assert_eq!(connects.load(Ordering::SeqCst), 3);
+        task.abort();
+        Ok(())
+    }
 
     #[test]
     fn upower_state_mapping_covers_all_freedesktop_variants() {
