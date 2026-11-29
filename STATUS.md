@@ -8,7 +8,7 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- **Review round 2** (Session 15): round-1 findings fixed; supervisor/shell/boot-guard/rhai fixes in progress on a worktree branch.
+- None in progress. Six review rounds converged (Session 15); all fixes on `dev` and pushed.
 - **Needs live verification on hardware** (headless tests pass): VLC/XWayland, popups in Firefox/GTK, the `--session` wrapper + `trellis-reload` (shpool reattach, Qt6 reconnect, Firefox relaunch), lock screen behavior.
 
 ## Completed
@@ -101,8 +101,15 @@
   - `15a1fac`, `f24ddec`, `c9c785f` (worktree agent) tests killing surviving mutants.
 - **Mutants** (`workspace.rs`, `privacy.rs`, `persistence.rs`, lib tests): before 142 caught / 66 missed / 31 unviable; after **216 caught / 1 missed / 31 unviable**. Remaining: `persistence.rs` `shpool_available -> true` (thin `$PATH` wrapper; the logic is covered via `shpool_available_in`; killing it would require mutating the process environment).
 - **Deliberately not changed:** after resume, the supervisor's logind ScreenLock blackout is lifted by the compositor's next state update. With no lock client the user is at an unlocked desktop; with a real locker the compositor keeps reporting the lock until unlock.
-- **Verification:** `./scripts/verify.sh` exit 0 at every commit from `4c8d5d4` on; 195 tests. Package `trellis-desktop-local 0.1.0.r65.ge3b7115` built.
-- **Next Step:** review round 3; live hardware test of reload persistence, popups, XWayland.
+- **Verification:** `./scripts/verify.sh` exit 0 at every commit from `4c8d5d4` on; 199 tests.
+- **Review rounds 3–6** (each by fresh reviewers; critical/important counts per round: R1 many, R2 1 critical, R3 0/4, R4 0/1, R5 0/1 (a regression from R4's fix), **R6 0/0 — converged**):
+  - `f722f3f` privacy written+broadcast under one guard, GetSnapshot gated under the same guard, 5s send timeout, StrictModes-style ancestor walk for runtime dirs.
+  - `c378c68` no duplicate relaunches (X11 `_NET_WM_PID` counted as mapped), one shpool session per terminal process, reattach only via session-capable terminals, wait for pending kills before reload, exited PIDs drop restore slots, bridge holds window state behind an unqueued privacy change.
+  - `fa9aa1e` supervisor blackout **epoch** (a blackout that started and ended while a connection was stalled still severs it; Lagged severs blocked roles), shell subscribes before snapshot, spawns frozen after a reload checkpoint, closing terminals not resurrected, per-tick publish retry, bounded logout kills.
+  - `e04c447` cancelled reload unfreezes spawning (R5 regression), bounded `shpool list`, closing terminals' sessions ended before reload.
+  - latest commit: logout removes a same-dispatch checkpoint, Hello re-baselines the epoch, `shpool list` drains via `output()` on a helper thread, no kills after a committed reload.
+- **Known remaining minors (accepted):** a lagging trusted subscriber (shell) is not re-sent a snapshot (self-heals on the next change of that category); duplicate health-event line possible in the shell around connect; `export_wm_state` cloned every 16 ms tick; a lagging blocked client gets `PrivacyBlackoutDisconnect` even without a blackout (fail-closed, reconnects).
+- **Next Step:** live hardware test of reload persistence (shpool reattach, Qt6 reconnect, Firefox relaunch), popups, XWayland/VLC; then consider merging `dev` → `main` (Rule #8: needs mutants + Miri on pure crates first).
 
 ### 2026-11-29 — Session 14 (Branch `dev`: `XWayland` Bridge Completed, `Send`-Safe Server & X11 Reload Restore)
 - **Author:** Claude (Opus 5.5) + User (`zajones`), continuing Antigravity's unfinished Session 14 XWayland work.
