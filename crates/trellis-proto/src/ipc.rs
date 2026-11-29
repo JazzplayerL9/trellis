@@ -19,9 +19,10 @@ pub const MAX_IPC_FRAME_BYTES: usize = 1_048_576;
 /// Security role declared when a client connects to `trellis-supervisor`.
 ///
 /// The supervisor uses `ClientRole` to enforce capability boundaries—most importantly,
-/// only [`ClientRole::Compositor`] is permitted to mutate [`PrivacyState`], and
-/// [`ClientRole::AiAgent`] / [`ClientRole::ExternalMcp`] subscriptions are severed when
-/// Privacy Blackout Mode engages.
+/// only [`ClientRole::Compositor`] is permitted to mutate [`PrivacyState`], and every
+/// unverified role ([`ClientRole::AiAgent`], [`ClientRole::ExternalMcp`], and
+/// [`ClientRole::Cli`], the default before `Hello`) is severed when Privacy Blackout Mode
+/// engages (see [`ClientRole::blocked_in_privacy_mode`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientRole {

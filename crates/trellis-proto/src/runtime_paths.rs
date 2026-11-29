@@ -95,36 +95,52 @@ pub fn verify_private_dir(dir: &Path) -> io::Result<()> {
     verify_parent_cannot_swap(dir)
 }
 
-/// Refuses `dir` if someone else could rename it or swap in a symlink between our check and
-/// our use: its parent must be owned by root or by us; if ours, not writable by others; and if
-/// world-writable (like `/tmp`), it must be sticky so others cannot rename our entries.
+/// Refuses `dir` if anyone else could rename it, or any directory above it, and swap in
+/// something of theirs between our check and our use (ssh `StrictModes`-style walk).
+///
+/// Every ancestor must be owned by root or by us, and must not be writable by group/other
+/// unless it is sticky (like `/tmp`, where others cannot rename our entries). A symlinked
+/// ancestor is only accepted if root owns the link itself (e.g. `/var/run -> /run`), and its
+/// target must pass the same rules.
 fn verify_parent_cannot_swap(dir: &Path) -> io::Result<()> {
-    const STICKY: u32 = 0o1000;
-    let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return Ok(());
-    };
-    let meta = std::fs::metadata(parent)?;
     let me = current_euid()?;
-    let mode = meta.mode();
-    let why = if meta.uid() != 0 && meta.uid() != me {
+    for ancestor in dir.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        let link_meta = std::fs::symlink_metadata(ancestor)?;
+        if link_meta.file_type().is_symlink() && link_meta.uid() != 0 {
+            return Err(refuse(dir, ancestor, "is a symlink not owned by root"));
+        }
+        let meta = std::fs::metadata(ancestor)?;
+        if let Some(why) = unsafe_ancestor_reason(meta.uid(), meta.mode(), me) {
+            return Err(refuse(dir, ancestor, why));
+        }
+    }
+    Ok(())
+}
+
+/// Why a directory with owner `uid` and `mode` could let someone else swap our entries.
+const fn unsafe_ancestor_reason(uid: u32, mode: u32, me: u32) -> Option<&'static str> {
+    const STICKY: u32 = 0o1000;
+    if uid != 0 && uid != me {
         Some("is owned by another user")
-    } else if meta.uid() == me && mode & 0o022 != 0 {
-        Some("is writable by group/other")
-    } else if mode & 0o002 != 0 && mode & STICKY == 0 {
-        Some("is world-writable without the sticky bit")
+    } else if mode & 0o022 != 0 && mode & STICKY == 0 {
+        Some("is writable by group/other without the sticky bit")
     } else {
         None
-    };
-    why.map_or(Ok(()), |why| {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "refusing runtime directory {}: its parent {} {why}",
-                dir.display(),
-                parent.display()
-            ),
-        ))
-    })
+    }
+}
+
+fn refuse(dir: &Path, ancestor: &Path, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "refusing runtime directory {}: {} {why}",
+            dir.display(),
+            ancestor.display()
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -190,6 +206,49 @@ mod tests {
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700))?;
         assert!(verify_private_dir(&child).is_ok());
         std::fs::remove_dir_all(&parent)
+    }
+
+    #[test]
+    fn directory_reached_through_a_user_owned_symlink_is_refused() -> io::Result<()> {
+        let real = scratch("real-base");
+        let link = scratch("link-base");
+        let _ = std::fs::remove_dir_all(&real);
+        let _ = std::fs::remove_file(&link);
+        ensure_private_dir(&real.join("trellis"))?;
+        std::os::unix::fs::symlink(&real, &link)?;
+        // Another user could swap such a link in sticky /tmp between check and bind/connect.
+        assert!(verify_private_dir(&link.join("trellis")).is_err());
+        assert!(verify_private_dir(&real.join("trellis")).is_ok());
+        std::fs::remove_file(&link)?;
+        std::fs::remove_dir_all(&real)
+    }
+
+    #[test]
+    fn ancestor_rules_cover_group_writable_and_foreign_owners() {
+        let me = 1000;
+        assert_eq!(
+            unsafe_ancestor_reason(0, 0o755, me),
+            None,
+            "root 0755 like /run/user"
+        );
+        assert_eq!(unsafe_ancestor_reason(0, 0o1777, me), None, "sticky /tmp");
+        assert_eq!(
+            unsafe_ancestor_reason(me, 0o700, me),
+            None,
+            "own private dir"
+        );
+        assert!(
+            unsafe_ancestor_reason(0, 0o775, me).is_some(),
+            "root:group 0775"
+        );
+        assert!(
+            unsafe_ancestor_reason(me, 0o777, me).is_some(),
+            "own world-writable"
+        );
+        assert!(
+            unsafe_ancestor_reason(4242, 0o700, me).is_some(),
+            "someone else's"
+        );
     }
 
     #[test]

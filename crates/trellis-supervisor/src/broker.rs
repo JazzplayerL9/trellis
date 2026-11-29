@@ -123,6 +123,10 @@ impl SupervisorBroker {
     /// Captures a complete, consistent [`StateSnapshot`].
     pub async fn snapshot(&self) -> StateSnapshot {
         let guard = self.inner.read().await;
+        Self::snapshot_from(&guard)
+    }
+
+    fn snapshot_from(guard: &BrokerInner) -> StateSnapshot {
         StateSnapshot {
             config: guard.config.clone(),
             wm: guard.wm.clone(),
@@ -137,7 +141,7 @@ impl SupervisorBroker {
     /// Advances the zero-flash `systemd-logind` sleep-lock state machine and enforces
     /// immediate Privacy Blackout severance whenever screen-lock privacy engages.
     pub async fn handle_sleep_lock_event(&self, event: SleepLockEvent) -> Vec<SleepLockDirective> {
-        let (directives, privacy_update) = {
+        {
             let mut guard = self.inner.write().await;
             let directives = guard.sleep_lock.handle_event(event);
             self.sleep_lock_tx
@@ -172,15 +176,12 @@ impl SupervisorBroker {
                     | SleepLockDirective::ReleaseSleepInhibitor => {}
                 }
             }
-            let applied =
-                privacy_update.map(|next| (Self::apply_privacy_locked(&mut guard, &next), next));
-            (directives, applied)
-        };
-
-        if let Some((updated_ai, next_privacy)) = privacy_update {
-            self.broadcast_privacy(next_privacy, updated_ai);
+            if let Some(next) = privacy_update {
+                self.apply_and_broadcast_privacy_locked(&mut guard, next);
+            }
+            drop(guard);
+            directives
         }
-        directives
     }
 
     /// Updates `UPower`-sourced battery/AC/lid fields while preserving the active power profile.
@@ -295,7 +296,20 @@ impl SupervisorBroker {
             }
             IpcRequest::Subscribe => IpcResponse::Ok,
             IpcRequest::Ping => IpcResponse::Pong,
-            IpcRequest::GetSnapshot => IpcResponse::Snapshot(Box::new(self.snapshot().await)),
+            IpcRequest::GetSnapshot => {
+                // Re-check privacy under the same read guard as the snapshot: a blackout that
+                // engages after the entry check must not leak state to a blocked role.
+                let guard = self.inner.read().await;
+                if role.blocked_in_privacy_mode() && guard.privacy.active {
+                    return IpcResponse::Error {
+                        code: "privacy_blackout".to_owned(),
+                        message: "request blocked: Privacy Blackout Mode is active".to_owned(),
+                    };
+                }
+                let snapshot = Self::snapshot_from(&guard);
+                drop(guard);
+                IpcResponse::Snapshot(Box::new(snapshot))
+            }
             IpcRequest::GetConfigSchema => {
                 match serde_json::to_string(&TrellisConfig::json_schema()) {
                     Ok(schema) => IpcResponse::ConfigSchema(schema),
@@ -346,14 +360,12 @@ impl SupervisorBroker {
                 // Phase check, sleep-lock transition and privacy write all happen under ONE write
                 // guard, so a PrepareForSleep landing in between can never be overwritten by a
                 // stale compositor update.
-                let updated_ai = {
-                    let mut guard = self.inner.write().await;
-                    if let Err(resp) = self.reconcile_sleep_lock_locked(&mut guard, &new_privacy) {
-                        return resp;
-                    }
-                    Self::apply_privacy_locked(&mut guard, &new_privacy)
-                };
-                self.broadcast_privacy(new_privacy, updated_ai);
+                let mut guard = self.inner.write().await;
+                if let Err(resp) = self.reconcile_sleep_lock_locked(&mut guard, &new_privacy) {
+                    return resp;
+                }
+                self.apply_and_broadcast_privacy_locked(&mut guard, new_privacy);
+                drop(guard);
                 IpcResponse::Ok
             }
             IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
@@ -435,23 +447,26 @@ impl SupervisorBroker {
         IpcResponse::Ok
     }
 
-    /// Writes `new_privacy` into the locked state and returns the resulting AI status. Callers
-    /// must hold the write guard across their own checks *and* this write (no check-then-act
-    /// race), then call [`Self::broadcast_privacy`] after dropping the guard.
-    fn apply_privacy_locked(guard: &mut BrokerInner, new_privacy: &PrivacyState) -> AiStatusState {
+    /// Writes `new_privacy` and broadcasts it **while the caller still holds the write
+    /// guard**, so state, the `privacy_active` watch and the delta stream can never disagree:
+    /// two concurrent writers apply *and* broadcast in the same order. Both sends are
+    /// synchronous and non-blocking, so holding the guard across them cannot deadlock.
+    fn apply_and_broadcast_privacy_locked(
+        &self,
+        guard: &mut BrokerInner,
+        new_privacy: PrivacyState,
+    ) {
         guard.privacy = new_privacy.clone();
         if new_privacy.active {
             guard.ai.voice_state = VoiceState::BlackoutSevered;
         } else if guard.ai.voice_state == VoiceState::BlackoutSevered {
             guard.ai.voice_state = VoiceState::Off;
         }
-        guard.ai.clone()
-    }
-
-    fn broadcast_privacy(&self, new_privacy: PrivacyState, updated_ai: AiStatusState) {
         // Notify connection loops FIRST so AI/MCP sockets sever immediately.
         let _ = self.privacy_active_tx.send(new_privacy.active);
         let _ = self.delta_tx.send(StateDelta::PrivacyUpdated(new_privacy));
-        let _ = self.delta_tx.send(StateDelta::AiStatusUpdated(updated_ai));
+        let _ = self
+            .delta_tx
+            .send(StateDelta::AiStatusUpdated(guard.ai.clone()));
     }
 }

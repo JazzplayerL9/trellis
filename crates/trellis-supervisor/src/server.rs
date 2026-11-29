@@ -192,9 +192,20 @@ async fn send_event<W: AsyncWriteExt + Unpin>(
     let Ok(encoded) = encode_frame(event) else {
         return Err(());
     };
-    writer.write_all(encoded.as_bytes()).await.map_err(|_| ())?;
-    writer.flush().await.map_err(|_| ())
+    // A client that stops reading must not pin this task (and its fd) forever: give up after
+    // SEND_TIMEOUT and let the caller drop the connection.
+    let write = async {
+        writer.write_all(encoded.as_bytes()).await?;
+        writer.flush().await
+    };
+    match tokio::time::timeout(SEND_TIMEOUT, write).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) | Err(_) => Err(()),
+    }
 }
+
+/// Longest a single event write may block on a slow/stalled client before it is dropped.
+pub const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 struct ClientSession {
     role: ClientRole,
