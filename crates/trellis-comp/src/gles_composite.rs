@@ -186,6 +186,9 @@ fn render_dmabuf_pass(
 ) -> Result<(), String> {
     for (placement, tex) in imported {
         let tex_size = tex.size();
+        let src = placement.src_rect.unwrap_or_else(|| {
+            Rectangle::from_size(Size::from((f64::from(tex_size.w), f64::from(tex_size.h))))
+        });
         let dst = Rectangle::new(
             Point::from((placement.phys_x, placement.phys_y)),
             Size::from((
@@ -193,12 +196,21 @@ fn render_dmabuf_pass(
                 i32::try_from(placement.phys_h).unwrap_or(1),
             )),
         );
-        if dst.intersection(full_rect).is_some() {
-            let local_damage = Rectangle::from_size(dst.size);
+        let Some(allowed_bounds) = placement.clip_rect.intersection(full_rect) else {
+            continue;
+        };
+        if let Some(visible) = dst.intersection(allowed_bounds) {
+            let local_damage = Rectangle::new(
+                Point::from((
+                    visible.loc.x.saturating_sub(dst.loc.x),
+                    visible.loc.y.saturating_sub(dst.loc.y),
+                )),
+                visible.size,
+            );
             Frame::render_texture_from_to(
                 frame,
                 tex,
-                Rectangle::from_size(Size::from((f64::from(tex_size.w), f64::from(tex_size.h)))),
+                src,
                 dst,
                 &[local_damage],
                 &[],

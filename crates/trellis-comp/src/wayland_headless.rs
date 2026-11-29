@@ -31,7 +31,7 @@ use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
-use smithay::utils::{Logical, Point, Serial, Size, Transform};
+use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
@@ -58,7 +58,7 @@ use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
-use smithay::wayland::viewporter::ViewporterState;
+use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
 use smithay::{
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_layer_shell,
     delegate_output, delegate_seat, delegate_session_lock, delegate_shm, delegate_viewporter,
@@ -155,6 +155,8 @@ pub struct CommittedDmabuf {
 pub struct DmabufSurfacePlacement {
     /// Underlying Linux DMA-BUF handle.
     pub dmabuf: Dmabuf,
+    /// Optional `wp_viewporter` source crop rectangle in buffer pixel coordinates.
+    pub src_rect: Option<Rectangle<f64, BufferCoord>>,
     /// Destination physical X coordinate on the output.
     pub phys_x: i32,
     /// Destination physical Y coordinate on the output.
@@ -163,6 +165,8 @@ pub struct DmabufSurfacePlacement {
     pub phys_w: u32,
     /// Destination physical height in output pixels.
     pub phys_h: u32,
+    /// Owning window's physical clip bounds so oversized surfaces never spill outside their tile.
+    pub clip_rect: Rectangle<i32, Physical>,
 }
 
 /// Physical rectangle and RGBA color for a window focus border drawn on top of GPU surfaces.
@@ -505,7 +509,9 @@ impl HeadlessWaylandState {
                 return;
             }
 
-            if let Some(win_id) = self.window_id_under_pointer() {
+            if let Some(win_id) = self.window_id_under_pointer()
+                && self.core.export_wm_state().focused_window_id != Some(win_id)
+            {
                 self.core.focus_window(Some(win_id));
                 self.sync_keyboard_focus();
                 self.push_all_toplevel_configures();
@@ -930,6 +936,16 @@ impl HeadlessWaylandState {
             }
             let win_x = summary.geometry.x;
             let win_y = summary.geometry.y;
+            let win_clip = Rectangle::new(
+                Point::from((
+                    win_x.saturating_mul(out_scale_i32),
+                    win_y.saturating_mul(out_scale_i32),
+                )),
+                Size::from((
+                    i32::try_from(summary.geometry.width.saturating_mul(out_scale)).unwrap_or(1),
+                    i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
+                )),
+            );
             let mut has_dmabuf = false;
 
             with_surface_tree_upward(
@@ -943,29 +959,16 @@ impl HeadlessWaylandState {
                         .location;
                     TraversalAction::DoChildren(*parent_loc + sub_loc)
                 },
-                |surf, _states, loc| {
+                |surf, states, loc| {
                     if let Some(committed) = self.dmabuf_buffers.get(&surf.id()) {
-                        let buf_size = committed.dmabuf.size();
-                        let buf_w = u32::try_from(buf_size.w).unwrap_or(1).max(1);
-                        let buf_h = u32::try_from(buf_size.h).unwrap_or(1).max(1);
-                        let b_scale = committed.buffer_scale.max(1);
-                        let phys_w = buf_w
-                            .saturating_mul(out_scale)
-                            .checked_div(b_scale)
-                            .unwrap_or(buf_w)
-                            .max(1);
-                        let phys_h = buf_h
-                            .saturating_mul(out_scale)
-                            .checked_div(b_scale)
-                            .unwrap_or(buf_h)
-                            .max(1);
-                        placements.push(DmabufSurfacePlacement {
-                            dmabuf: committed.dmabuf.clone(),
-                            phys_x: loc.x.saturating_mul(out_scale_i32),
-                            phys_y: loc.y.saturating_mul(out_scale_i32),
-                            phys_w,
-                            phys_h,
-                        });
+                        let viewport = *states.cached_state.get::<ViewportCachedState>().current();
+                        placements.push(build_dmabuf_placement(
+                            committed,
+                            viewport,
+                            *loc,
+                            out_scale,
+                            win_clip,
+                        ));
                         has_dmabuf = true;
                     }
                 },
@@ -1067,6 +1070,71 @@ impl HeadlessWaylandState {
         self.core
             .set_output_insets(DEFAULT_HEADLESS_OUTPUT, Some(insets));
         self.push_all_toplevel_configures();
+    }
+}
+
+fn build_dmabuf_placement(
+    committed: &CommittedDmabuf,
+    viewport: ViewportCachedState,
+    loc: Point<i32, Logical>,
+    out_scale: u32,
+    clip_rect: Rectangle<i32, Physical>,
+) -> DmabufSurfacePlacement {
+    let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+    let buf_size = committed.dmabuf.size();
+    let buf_w = u32::try_from(buf_size.w).unwrap_or(1).max(1);
+    let buf_h = u32::try_from(buf_size.h).unwrap_or(1).max(1);
+    let b_scale = committed.buffer_scale.max(1);
+
+    let (phys_w, phys_h) = if let Some(vp_size) = viewport.size()
+        && vp_size.w > 0
+        && vp_size.h > 0
+    {
+        (
+            u32::try_from(vp_size.w)
+                .unwrap_or(1)
+                .saturating_mul(out_scale)
+                .max(1),
+            u32::try_from(vp_size.h)
+                .unwrap_or(1)
+                .saturating_mul(out_scale)
+                .max(1),
+        )
+    } else {
+        (
+            buf_w
+                .saturating_mul(out_scale)
+                .checked_div(b_scale)
+                .unwrap_or(buf_w)
+                .max(1),
+            buf_h
+                .saturating_mul(out_scale)
+                .checked_div(b_scale)
+                .unwrap_or(buf_h)
+                .max(1),
+        )
+    };
+
+    let b_scale_f = f64::from(b_scale);
+    let src_rect = viewport.src.and_then(|src| {
+        if src.size.w > 0.0 && src.size.h > 0.0 {
+            Some(Rectangle::new(
+                Point::from((src.loc.x * b_scale_f, src.loc.y * b_scale_f)),
+                Size::from((src.size.w * b_scale_f, src.size.h * b_scale_f)),
+            ))
+        } else {
+            None
+        }
+    });
+
+    DmabufSurfacePlacement {
+        dmabuf: committed.dmabuf.clone(),
+        src_rect,
+        phys_x: loc.x.saturating_mul(out_scale_i32),
+        phys_y: loc.y.saturating_mul(out_scale_i32),
+        phys_w,
+        phys_h,
+        clip_rect,
     }
 }
 
@@ -1356,7 +1424,10 @@ impl XdgShellHandler for HeadlessWaylandState {
         self.surface_dirty = true;
     }
 
-    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+        });
         let _ = surface.send_configure();
     }
 
@@ -1365,10 +1436,14 @@ impl XdgShellHandler for HeadlessWaylandState {
     fn reposition_request(
         &mut self,
         surface: PopupSurface,
-        _positioner: PositionerState,
+        positioner: PositionerState,
         token: u32,
     ) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+        });
         surface.send_repositioned(token);
+        let _ = surface.send_configure();
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

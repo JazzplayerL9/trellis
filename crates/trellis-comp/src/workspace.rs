@@ -432,11 +432,23 @@ impl CompositorCore {
         if tags.is_empty() {
             return;
         }
-        if let Some(id) = self.focused_window
+        let moved_output = if let Some(id) = self.focused_window
             && let Some(win) = self.windows.get_mut(&id)
         {
             win.tags = tags;
+            Some(win.output.clone())
+        } else {
+            None
+        };
+        if let Some(out_name) = moved_output {
             self.relayout_all();
+            if self
+                .outputs
+                .get(&out_name)
+                .is_some_and(|o| !tags.intersects(o.selected_tags))
+            {
+                self.focused_window = self.first_visible_window_on(&out_name);
+            }
         }
     }
 
