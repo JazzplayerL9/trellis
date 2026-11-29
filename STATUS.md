@@ -17,10 +17,10 @@
 - [x] Workspace `Cargo.toml` configured for **Rust 2024 Edition** (`rust-version = "1.95"`) with harsh workspace Clippy lints and latest compatible crate versions
 - [x] **`trellis-proto`** (`crates/trellis-proto`):
   - Declarative `TrellisConfig` (`theme`, `bar` with reorderable `BarModule`s, `tiling`, `input`, `privacy`, regex `rules`, `autostart`), strict semantic validation, and `schemars` JSON Schema generation
-  - Versioned swappable contracts (`contracts.rs`: `CURRENT_PROTOCOL_VERSION = 0.1.0`, `ProtocolVersion::accepts_client`, `ConfigStore`, `CompositorBackend`)
+  - Versioned swappable contracts (`contracts.rs`: `CURRENT_PROTOCOL_VERSION = 0.1.0`, `ProtocolVersion::accepts_client`, `ConfigStore`, `CompositorBackend`) and organic Living Tool Lifecycle contract (`tool_lifecycle.rs`: `Ephemeral`, `Pinned`, `ColdStorage`, `CompostedConcept` with `ConceptCard`, `GraduatedProject`, `ToolSurfaceMode::SlideOut`, unambiguous active slugs)
   - Reactive State Graph (`StateSnapshot`, `StateDelta`, `WmState`, `PrivacyState`, `AiStatusState`, bounded `HealthRingBuffer`)
   - Bounded newline-delimited JSON IPC (`MAX_IPC_FRAME_BYTES = 1 MiB`)
-  - 15 adversarial unit tests passing
+  - 18 adversarial unit tests passing (including 7/7 `cargo mutants` caught on `contracts.rs`)
 - [x] **`trellis-supervisor`** (`crates/trellis-supervisor`):
   - `SupervisorBroker` with in-memory TOML validation before swap, previous-config retention on error, and structured health event emission
   - Async Unix socket server with bounded streaming line reader (OOM defense), SemVer `Hello` handshake enforcement (`incompatible_protocol`), role-based Privacy Blackout gate, and instant AI/MCP socket severance on blackout

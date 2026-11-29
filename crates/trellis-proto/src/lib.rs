@@ -25,6 +25,7 @@ pub mod contracts;
 pub mod error;
 pub mod ipc;
 pub mod state;
+pub mod tool_lifecycle;
 
 pub use config::TrellisConfig;
 pub use contracts::{
@@ -37,3 +38,4 @@ pub use state::{
     OutputState, PrivacyState, PrivacyTrigger, Rect, StateDelta, StateSnapshot, VoiceState,
     WindowSummary, WmState,
 };
+pub use tool_lifecycle::{ConceptCard, ToolRecord, ToolRegistry, ToolStage, ToolSurfaceMode};

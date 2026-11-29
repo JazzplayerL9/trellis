@@ -25,7 +25,9 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 >
 > **Trellis:** *"Rusty Window it is!"*
 
-*(That organic lifecycle—**ephemeral sprout → quiet archive → adapt on demand → graduate into a real standalone Rust + `egui` Git repository**—is our north star for Phases 3–4.)*
+*(And just as easily: **"Status monitor slide-out please"** → **"Put that in cold storage so it doesn't confuse a new one"** moves the runnable app to a reference database and frees the name; **"Forget that app"** removes the app completely while keeping a tiny distilled concept card of what worked for a future rebuild.)*
+
+*(That organic lifecycle—**ephemeral sprout → slide-out / cold storage / composted concept → adapt on demand → graduate into a real standalone Rust + `egui` Git repository**—is our north star for Phases 3–4, already modeled as a versioned contract in `trellis-proto::tool_lifecycle`.)*
 
 ---
 
