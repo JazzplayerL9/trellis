@@ -611,7 +611,17 @@ fn configure_input_device(
                 device.config_scroll_set_natural_scroll_enabled(input_cfg.touchpad_natural_scroll);
         }
     }
-    let _ = device.config_click_set_method(ClickMethod::Clickfinger);
+    // Never force a click method: forcing clickfinger turned a bottom-right-corner press (the
+    // libinput/GNOME/KDE default "button areas" on most clickpads) into a LEFT click, so
+    // apps never saw right-clicks (e.g. no Firefox context menus).
+    let method = match input_cfg.touchpad_click_method {
+        trellis_proto::config::TouchpadClickMethod::Default => device.config_click_default_method(),
+        trellis_proto::config::TouchpadClickMethod::ButtonAreas => Some(ClickMethod::ButtonAreas),
+        trellis_proto::config::TouchpadClickMethod::Clickfinger => Some(ClickMethod::Clickfinger),
+    };
+    if let Some(method) = method {
+        let _ = device.config_click_set_method(method);
+    }
 }
 
 fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut DrmRuntime) {

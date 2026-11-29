@@ -241,7 +241,11 @@ async fn publish_default_demo_state(socket_path: &Path) -> Result<(), Box<dyn st
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt::init();
+    // Default to `info` (the session log is the only place compositor diagnostics end up);
+    // `RUST_LOG` still overrides, e.g. `RUST_LOG=trellis_comp=debug`.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
     match run_cli().await {
         Ok(code) => code,
         Err(err) => {

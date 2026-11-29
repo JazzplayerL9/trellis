@@ -1601,13 +1601,13 @@ impl HeadlessWaylandState {
         let clip = self.output_clip_physical();
         for (surf, loc) in self.popup_surface_tree_locs() {
             if let Some(buf) = self.shm_buffers.get(&surf.id()) {
-                let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+                let (phys_w, phys_h) = shm_physical_size(&surf, buf, out_scale);
                 placements.push(FloatingShmPlacement {
                     buffer: buf,
                     phys_x: loc.x.saturating_mul(out_scale_i32),
                     phys_y: loc.y.saturating_mul(out_scale_i32),
-                    phys_w: buf.width.saturating_mul(blit_scale),
-                    phys_h: buf.height.saturating_mul(blit_scale),
+                    phys_w,
+                    phys_h,
                     clip_rect: clip,
                 });
             }
@@ -1781,13 +1781,13 @@ impl HeadlessWaylandState {
                 |surf, states, parent_loc| {
                     let loc = *parent_loc + subsurface_loc(states);
                     if let Some(buf) = self.shm_buffers.get(&surf.id()) {
-                        let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+                        let (phys_w, phys_h) = shm_physical_size(surf, buf, out_scale);
                         placements.push(FloatingShmPlacement {
                             buffer: buf,
                             phys_x: loc.x.saturating_mul(out_scale_i32),
                             phys_y: loc.y.saturating_mul(out_scale_i32),
-                            phys_w: buf.width.saturating_mul(blit_scale),
-                            phys_h: buf.height.saturating_mul(blit_scale),
+                            phys_w,
+                            phys_h,
                             clip_rect: win_clip,
                         });
                         drew_any = true;
@@ -2070,6 +2070,35 @@ fn build_dmabuf_placement(
         phys_h,
         clip_rect,
     }
+}
+
+/// On-screen physical size of a `wl_shm` surface: its `wp_viewport` destination if set (e.g.
+/// Firefox menu content: a 2x buffer at scale 1 with a logical destination), otherwise
+/// buffer size x (output scale / buffer scale). The GPU overlay pass scales to this size.
+fn shm_physical_size(surf: &WlSurface, buf: &CapturedShmBuffer, out_scale: u32) -> (u32, u32) {
+    let viewport = with_states(surf, |states| {
+        *states.cached_state.get::<ViewportCachedState>().current()
+    });
+    if let Some(dst) = viewport.size()
+        && dst.w > 0
+        && dst.h > 0
+    {
+        return (
+            u32::try_from(dst.w)
+                .unwrap_or(1)
+                .saturating_mul(out_scale)
+                .max(1),
+            u32::try_from(dst.h)
+                .unwrap_or(1)
+                .saturating_mul(out_scale)
+                .max(1),
+        );
+    }
+    let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+    (
+        buf.width.saturating_mul(blit_scale),
+        buf.height.saturating_mul(blit_scale),
+    )
 }
 
 fn fire_surface_tree_frame_callbacks(root: &WlSurface, time_ms: u32) {

@@ -547,6 +547,20 @@ impl TilingConfig {
     }
 }
 
+/// How a clickpad decides which button a physical press is (libinput click method).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchpadClickMethod {
+    /// The device's own libinput default (button areas on most non-Apple clickpads), which is
+    /// also what GNOME/KDE use unless configured otherwise.
+    #[default]
+    Default,
+    /// Bottom-right corner press = right click, bottom-middle = middle click.
+    ButtonAreas,
+    /// Number of fingers decides: two fingers pressed = right click, three = middle click.
+    Clickfinger,
+}
+
 /// Declarative keyboard, pointer, and touchpad gesture settings.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -562,6 +576,8 @@ pub struct InputConfig {
     pub touchpad_tap_to_click: bool,
     /// Enable natural (reverse) scrolling on touchpads.
     pub touchpad_natural_scroll: bool,
+    /// Clickpad click method (`"default"`, `"button_areas"`, or `"clickfinger"`).
+    pub touchpad_click_method: TouchpadClickMethod,
     /// Enable 3-finger horizontal touchpad swipe for tag navigation.
     pub three_finger_tag_swipe: bool,
     /// Automatically focus windows when the pointer enters them (sloppy focus-follows-mouse).
@@ -576,6 +592,7 @@ impl Default for InputConfig {
             repeat_delay_ms: 400,
             touchpad_tap_to_click: true,
             touchpad_natural_scroll: true,
+            touchpad_click_method: TouchpadClickMethod::Default,
             three_finger_tag_swipe: true,
             focus_follows_mouse: true,
         }
@@ -803,6 +820,32 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn touchpad_click_method_defaults_to_device_and_parses_overrides() -> Result<(), toml::de::Error>
+    {
+        assert_eq!(
+            InputConfig::default().touchpad_click_method,
+            TouchpadClickMethod::Default
+        );
+        let cfg: TrellisConfig =
+            toml::from_str("[input]\ntouchpad_click_method = \"clickfinger\"\n")?;
+        assert_eq!(
+            cfg.input.touchpad_click_method,
+            TouchpadClickMethod::Clickfinger
+        );
+        let cfg: TrellisConfig =
+            toml::from_str("[input]\ntouchpad_click_method = \"button_areas\"\n")?;
+        assert_eq!(
+            cfg.input.touchpad_click_method,
+            TouchpadClickMethod::ButtonAreas
+        );
+        assert!(
+            toml::from_str::<TrellisConfig>("[input]\ntouchpad_click_method = \"bogus\"\n")
+                .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn invalid_clock_format_is_rejected_and_never_panics_when_formatted()
     -> Result<(), chrono::ParseError> {
