@@ -123,28 +123,28 @@ mod tests {
     }
 
     #[test]
-    fn toggle_non_empty_never_leaves_zero_visible_tags() {
+    fn toggle_non_empty_never_leaves_zero_visible_tags() -> Result<(), &'static str> {
         let t1 = TagMask::TAG_ONE;
         // Toggling the only active tag must keep it active.
         assert_eq!(t1.toggle_non_empty(t1), t1);
 
-        let Some(t3) = TagMask::from_tag(3) else {
-            unreachable!();
-        };
+        let t3 = TagMask::from_tag(3).ok_or("tag 3")?;
         let both = t1.toggle_non_empty(t3);
         assert!(both.contains_tag(1));
         assert!(both.contains_tag(3));
         assert_eq!(both.toggle_non_empty(t1), t3);
+        Ok(())
     }
 
     #[test]
-    fn empty_intersects_and_union_satisfy_set_algebra() {
+    fn empty_intersects_and_union_satisfy_set_algebra() -> Result<(), &'static str> {
         assert!(TagMask::EMPTY.is_empty());
         assert!(!TagMask::TAG_ONE.is_empty());
 
-        let (Some(t1), Some(t2)) = (TagMask::from_tag(1), TagMask::from_tag(2)) else {
-            unreachable!();
-        };
+        let (t1, t2) = (
+            TagMask::from_tag(1).ok_or("tag 1")?,
+            TagMask::from_tag(2).ok_or("tag 2")?,
+        );
         assert!(!t1.intersects(t2));
         assert!(!t1.intersects(TagMask::EMPTY));
         assert!(t1.intersects(t1));
@@ -154,5 +154,6 @@ mod tests {
         assert!(combined.intersects(t2));
         assert_eq!(combined.bits(), 0b11);
         assert_eq!(t1.union(t1), t1);
+        Ok(())
     }
 }

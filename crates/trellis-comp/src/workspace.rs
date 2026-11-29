@@ -1232,6 +1232,14 @@ mod tests {
         Ok(core)
     }
 
+    /// `TagMask` for tag `n`, as a test error instead of a panic if `n` is out of range.
+    fn tag(n: u8) -> Result<TagMask, ProtoError> {
+        TagMask::from_tag(n).ok_or_else(|| ProtoError::Validation {
+            field: "test".to_owned(),
+            reason: format!("tag {n} out of range"),
+        })
+    }
+
     fn spec(app_id: &str) -> NewWindowSpec {
         NewWindowSpec {
             app_id: app_id.to_owned(),
@@ -1608,9 +1616,7 @@ mod tests {
         assert_eq!(core.export_wm_state().windows, Vec::new());
 
         // Switch to tag 4 and toggle on -> appears on tag 4!
-        let Some(tag4) = TagMask::from_tag(4) else {
-            unreachable!();
-        };
+        let tag4 = tag(4)?;
         core.view_tags(tag4);
         core.toggle_scratchpad("btop2");
         let snap = core.export_wm_state();
@@ -1630,9 +1636,7 @@ mod tests {
             kind: WindowKind::Normal,
             parent_terminal_id: None,
         });
-        let Some(tag3) = TagMask::from_tag(3) else {
-            unreachable!();
-        };
+        let tag3 = tag(3)?;
         core.view_tags(tag3);
         let w2 = core.map_window(NewWindowSpec {
             app_id: "chat".to_owned(),
@@ -1681,9 +1685,7 @@ mod tests {
         assert_eq!(core.export_wm_state().focused_window_id, Some(w2));
 
         // Switch to tag 2, open w3 & w4, and select w3.
-        let Some(tag2) = TagMask::from_tag(2) else {
-            unreachable!();
-        };
+        let tag2 = tag(2)?;
         core.view_tags(tag2);
         let w3 = core.map_window(NewWindowSpec {
             app_id: "foot".to_owned(),
@@ -1718,9 +1720,7 @@ mod tests {
     fn reload_restore_preserves_window_order_tags_and_focus_despite_spawn_race()
     -> Result<(), ProtoError> {
         let mut core = test_core()?;
-        let Some(tag2) = TagMask::from_tag(2) else {
-            unreachable!();
-        };
+        let tag2 = tag(2)?;
 
         // Simulate slot 1 (right/stack, focused=true) connecting BEFORE slot 0 (left/master, focused=false)
         // and slot 2 (on tag 2) connecting last.
@@ -1788,9 +1788,7 @@ mod tests {
     #[test]
     fn per_workspace_layout_mfact_and_nmaster_are_independent() -> Result<(), ProtoError> {
         let mut core = test_core()?;
-        let Some(tag2) = TagMask::from_tag(2) else {
-            unreachable!();
-        };
+        let tag2 = tag(2)?;
 
         // Adjust workspace 1 split width and layout.
         core.adjust_mfact(0.15); // 0.55 -> 0.70

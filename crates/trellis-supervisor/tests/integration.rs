@@ -1,7 +1,5 @@
 //! End-to-end async Unix-socket integration tests for `trellis-supervisor`.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

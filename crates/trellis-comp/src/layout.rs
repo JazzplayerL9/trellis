@@ -175,7 +175,8 @@ mod tests {
     }
 
     #[test]
-    fn master_stack_splits_width_and_stack_height_precisely_without_overlap() {
+    fn master_stack_splits_width_and_stack_height_precisely_without_overlap()
+    -> Result<(), &'static str> {
         let rects = solve_layout(
             Rect {
                 x: 0,
@@ -193,9 +194,11 @@ mod tests {
             },
         );
         assert_eq!(rects.len(), 3);
-        let (Some(m), Some(s1), Some(s2)) = (rects.first(), rects.get(1), rects.get(2)) else {
-            unreachable!();
-        };
+        let (m, s1, s2) = (
+            rects.first().ok_or("master rect")?,
+            rects.get(1).ok_or("stack rect 1")?,
+            rects.get(2).ok_or("stack rect 2")?,
+        );
         assert_eq!(
             *m,
             Rect {
@@ -223,6 +226,7 @@ mod tests {
                 height: 295
             }
         );
+        Ok(())
     }
 
     #[test]

@@ -11,8 +11,6 @@
 //!    `trellis-shell`, which repaints its `wl_shm` buffer, and `trellis-comp` observes the
 //!    exact updated RGB theme color in the newly committed Wayland buffer!
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,15 +37,20 @@ fn isolated_dir(label: &str) -> PathBuf {
 
 fn snapshot_comp(
     comp_shared: &Arc<Mutex<HeadlessWaylandServer>>,
-) -> (
-    trellis_proto::WmState,
-    Option<trellis_comp::CapturedShmBuffer>,
-) {
-    let guard = comp_shared.lock().unwrap();
+) -> Result<
+    (
+        trellis_proto::WmState,
+        Option<trellis_comp::CapturedShmBuffer>,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let guard = comp_shared
+        .lock()
+        .map_err(|_| "compositor mutex poisoned")?;
     let wm = guard.wm_state();
     let shm = guard.state().latest_layer_shm_buffer().cloned();
     drop(guard);
-    (wm, shm)
+    Ok((wm, shm))
 }
 
 /// The shell IPC client runs inside this test binary, not a real `trellis-shell`, so let
@@ -67,6 +70,7 @@ async fn wait_for<F: Fn() -> bool>(cond: F) -> bool {
     false
 }
 
+#[expect(clippy::too_many_lines, reason = "long linear 3-daemon E2E script")]
 #[tokio::test]
 async fn supervisor_hot_reload_repaints_live_layer_shell_shm_buffer_in_headless_compositor()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -130,13 +134,17 @@ async fn supervisor_hot_reload_repaints_live_layer_shell_shm_buffer_in_headless_
     assert!(layer_client.frames_committed() >= 1);
 
     tokio::time::sleep(Duration::from_millis(30)).await;
-    let (wm, shm_opt) = snapshot_comp(&comp_shared);
-    let win = wm.windows.iter().find(|w| w.id == win_id).unwrap();
+    let (wm, shm_opt) = snapshot_comp(&comp_shared)?;
+    let win = wm
+        .windows
+        .iter()
+        .find(|w| w.id == win_id)
+        .ok_or("tiled window missing from WmState")?;
     // 720px height - 36px exclusive zone - 12px outer gaps = 672px!
     assert_eq!(win.geometry.y, 42);
     assert_eq!(win.geometry.height, 672);
 
-    let shm = shm_opt.expect("compositor must capture trellis-shell wl_shm bar buffer");
+    let shm = shm_opt.ok_or("compositor must capture trellis-shell wl_shm bar buffer")?;
     assert_eq!((shm.width, shm.height), (1280, 36));
     assert_eq!(
         shm.get_pixel(600, 18),
@@ -166,8 +174,8 @@ async fn supervisor_hot_reload_repaints_live_layer_shell_shm_buffer_in_headless_
     layer_client.roundtrip()?;
     tokio::time::sleep(Duration::from_millis(30)).await;
 
-    let (_, reloaded_opt) = snapshot_comp(&comp_shared);
-    let reloaded_shm = reloaded_opt.expect("compositor must capture updated wl_shm bar buffer");
+    let (_, reloaded_opt) = snapshot_comp(&comp_shared)?;
+    let reloaded_shm = reloaded_opt.ok_or("compositor must capture updated wl_shm bar buffer")?;
     assert_eq!(
         reloaded_shm.get_pixel(600, 18),
         Some(RgbaColor {
