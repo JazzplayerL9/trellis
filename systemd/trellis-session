@@ -15,6 +15,7 @@ set -eu
 export XDG_CURRENT_DESKTOP="trellis"
 export XDG_SESSION_DESKTOP="trellis"
 export XDG_SESSION_TYPE="wayland"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-trellis-0}"
 export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
 
@@ -38,6 +39,7 @@ trap cleanup EXIT INT TERM HUP
 
 if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
     systemctl --user import-environment \
+        WAYLAND_DISPLAY \
         XDG_CURRENT_DESKTOP \
         XDG_SESSION_DESKTOP \
         XDG_SESSION_TYPE \
@@ -47,6 +49,7 @@ fi
 
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     dbus-update-activation-environment --systemd \
+        WAYLAND_DISPLAY \
         XDG_CURRENT_DESKTOP \
         XDG_SESSION_DESKTOP \
         XDG_SESSION_TYPE \
@@ -58,6 +61,10 @@ if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
     systemctl --user start --no-block trellis-session.target || true
 fi
 
-# Run the compositor in the foreground; when it exits (e.g. Super+Shift+E),
-# the EXIT trap tears down trellis-session.target and returns cleanly to the DM.
-trellis-comp "$@"
+# Run the bare-metal DRM/KMS compositor in the foreground (unless custom args are passed).
+# When it exits (e.g. Super+Shift+E), the EXIT trap tears down trellis-session.target cleanly.
+if [ "$#" -eq 0 ]; then
+    trellis-comp --drm --wayland-display "$WAYLAND_DISPLAY"
+else
+    trellis-comp "$@"
+fi

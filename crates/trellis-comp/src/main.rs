@@ -54,6 +54,10 @@ struct Cli {
     #[arg(long)]
     nested: bool,
 
+    /// Run bare-metal on physical monitors via DRM/KMS + `libseat` + `libinput`.
+    #[arg(long)]
+    drm: bool,
+
     /// Modifier key for `--nested` mode (defaults to `alt` to avoid fighting host `Super`).
     #[arg(long, value_enum, default_value_t = NestedModArg::Alt)]
     nested_mod: NestedModArg,
@@ -168,6 +172,58 @@ fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn resolve_runtime_dir(explicit: Option<PathBuf>, fallback: &str) -> PathBuf {
+    explicit.unwrap_or_else(|| {
+        std::env::var("XDG_RUNTIME_DIR")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map_or_else(|| PathBuf::from(fallback), PathBuf::from)
+    })
+}
+
+async fn publish_default_demo_state(socket_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut core = CompositorCore::new(TrellisConfig::default())?;
+    core.connect_output(
+        "eDP-1",
+        Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        },
+    );
+    let _ = core.map_window(NewWindowSpec {
+        app_id: "trellis-welcome".to_owned(),
+        title: "Trellis Phase 2 Core Ready".to_owned(),
+        initial_size: (960, 600),
+        kind: WindowKind::Normal,
+        parent_terminal_id: None,
+    });
+
+    match UnixStream::connect(socket_path).await {
+        Ok(mut stream) => {
+            let hello = encode_frame(&IpcRequest::Hello {
+                role: ClientRole::Compositor,
+                protocol_version: trellis_proto::CURRENT_PROTOCOL_VERSION,
+            })?;
+            stream.write_all(hello.as_bytes()).await?;
+            let publish = encode_frame(&IpcRequest::PublishWmState(core.export_wm_state()))?;
+            stream.write_all(publish.as_bytes()).await?;
+            stream.flush().await?;
+            info!("published initial WmState to trellis-supervisor");
+        }
+        Err(err) => {
+            warn!(
+                socket = %socket_path.display(),
+                error = %err,
+                "trellis-supervisor not reachable; exiting cleanly"
+            );
+        }
+    }
+
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
@@ -177,15 +233,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return render_previews(&out_dir);
     }
 
+    if cli.drm {
+        #[cfg(feature = "drm-libseat")]
+        {
+            let runtime_dir = resolve_runtime_dir(cli.runtime_dir, "/tmp/trellis-drm");
+            trellis_comp::wayland_drm::run_drm_session(
+                &runtime_dir,
+                &cli.wayland_display,
+                &TrellisConfig::default(),
+            )?;
+            return Ok(());
+        }
+        #[cfg(not(feature = "drm-libseat"))]
+        {
+            return Err("trellis-comp was compiled without the `drm-libseat` feature".into());
+        }
+    }
+
     if cli.nested {
         #[cfg(feature = "nested")]
         {
-            let runtime_dir = cli.runtime_dir.unwrap_or_else(|| {
-                std::env::var("XDG_RUNTIME_DIR")
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-                    .map_or_else(|| PathBuf::from("/tmp/trellis-nested"), PathBuf::from)
-            });
+            let runtime_dir = resolve_runtime_dir(cli.runtime_dir, "/tmp/trellis-nested");
             let mod_key = match cli.nested_mod {
                 NestedModArg::Alt => trellis_comp::wayland_nested::NestedModKey::Alt,
                 NestedModArg::Super => trellis_comp::wayland_nested::NestedModKey::Super,
@@ -224,44 +292,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let socket_path = cli.socket.unwrap_or_else(default_socket_path);
-    let mut core = CompositorCore::new(TrellisConfig::default())?;
-    core.connect_output(
-        "eDP-1",
-        Rect {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        },
-    );
-    let _ = core.map_window(NewWindowSpec {
-        app_id: "trellis-welcome".to_owned(),
-        title: "Trellis Phase 1 Core Ready".to_owned(),
-        initial_size: (960, 600),
-        kind: WindowKind::Normal,
-        parent_terminal_id: None,
-    });
-
-    match UnixStream::connect(&socket_path).await {
-        Ok(mut stream) => {
-            let hello = encode_frame(&IpcRequest::Hello {
-                role: ClientRole::Compositor,
-                protocol_version: trellis_proto::CURRENT_PROTOCOL_VERSION,
-            })?;
-            stream.write_all(hello.as_bytes()).await?;
-            let publish = encode_frame(&IpcRequest::PublishWmState(core.export_wm_state()))?;
-            stream.write_all(publish.as_bytes()).await?;
-            stream.flush().await?;
-            info!("published initial WmState to trellis-supervisor");
-        }
-        Err(err) => {
-            warn!(
-                socket = %socket_path.display(),
-                error = %err,
-                "trellis-supervisor not reachable; exiting cleanly"
-            );
-        }
-    }
-
-    Ok(())
+    publish_default_demo_state(&socket_path).await
 }

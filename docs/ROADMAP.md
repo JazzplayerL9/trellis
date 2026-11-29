@@ -34,7 +34,8 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] Research-First survey of GNOME/KDE/Hyprland/XFCE/Niri/COSMIC/`dwl` compositor patterns (`docs/RESEARCH_COMPOSITOR.md`)
 - [x] Smithay Wayland backend `--headless` isolated sandbox self-test mode (virtual output `HEADLESS-0`, dynamic `wlr-layer-shell-v1` exclusive zones, `wl_shm` buffer capture, `ext-session-lock-v1`, simulated keybind/action dispatcher)
 - [x] Smithay `--nested` (`winit` + `GlesRenderer` interactive dev window with live `evdev` keybind dispatch and `wl_shm` client compositing)
-- [ ] Feature-gated `--drm` (DRM/KMS + `libseat` 0.9.3), on-demand XWayland, and `smithay-egui` last-resort overlay
+- [x] Smithay `--drm` bare-metal backend (DRM/KMS + GBM + EGL + `GlesRenderer` + `libseat` + `libinput` + `udev` + `Ctrl+Alt+F1..F12` VT switching + `Super+Shift+E` clean logout wired into `systemd/trellis-session`)
+- [ ] On-demand XWayland and `smithay-egui` last-resort overlay
 
 ### 1.4 Immediate-Mode `egui` Status Bar & Session Entry (`trellis-shell` + `systemd/`)
 - [x] Event-driven `egui 0.37` + `eframe` (`wgpu 30`) status bar UI (tags 1–9 with focused/occupied/urgent styling, `dwl` layout symbol, active window title, Privacy Blackout badge, AI Status & Quota pill, health alert badge, clock, live TOML theme sync)

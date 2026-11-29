@@ -12,8 +12,16 @@ authors.workspace = true
 workspace = true
 
 [features]
-default = ["nested"]
+default = ["nested", "drm-libseat"]
 nested = ["smithay/backend_winit", "smithay/renderer_gl"]
+drm-libseat = [
+    "smithay/backend_drm",
+    "smithay/backend_gbm",
+    "smithay/backend_libinput",
+    "smithay/backend_session_libseat",
+    "smithay/backend_udev",
+    "smithay/renderer_gl",
+]
 
 [dependencies]
 clap.workspace = true

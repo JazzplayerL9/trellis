@@ -30,6 +30,8 @@ pub mod layout;
 pub mod privacy;
 pub mod rules;
 pub mod tags;
+#[cfg(feature = "drm-libseat")]
+pub mod wayland_drm;
 pub mod wayland_headless;
 #[cfg(feature = "nested")]
 pub mod wayland_nested;

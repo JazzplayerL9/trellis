@@ -1,0 +1,612 @@
+//! Bare-metal DRM/KMS + `libseat` + `libinput` + `udev` Wayland compositor backend
+//! (`trellis-comp --drm`).
+//!
+//! Designed for real TTY and display-manager (`SDDM`, `GDM`, `greetd`, `Ly`) logins:
+//! - Acquires the hardware seat via `libseat` (works with both `systemd-logind` and `seatd`).
+//! - Discovers the primary GPU via `udev`, sets up `DrmDevice` + `GbmDevice` + `EGLDisplay` +
+//!   `GlesRenderer` + `GbmBufferedSurface` on connected physical outputs.
+//! - Handles `Ctrl+Alt+F1..F12` VT switching (`Session::change_vt`) and `PauseSession` /
+//!   `ActivateSession` lifecycle events cleanly so you can never get trapped on a TTY.
+//! - Dispatches live `libinput` keyboard chords through [`crate::actions::EvdevKeyTracker`]
+//!   (`Super+Shift+E` cleanly exits `0` back to the login manager; `Super+Shift+P` toggles
+//!   Privacy Blackout; `Super+M/T/F`, `Super+H/L`, `Super+1..9` drive `dwl` tiling).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface};
+use smithay::backend::egl::{EGLContext, EGLDisplay};
+use smithay::backend::input::{InputEvent, KeyState, KeyboardKeyEvent as _};
+use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::{Bind as _, Frame, ImportMem as _, Renderer as _};
+use smithay::backend::session::libseat::LibSeatSession;
+use smithay::backend::session::{Event as SessionEvent, Session as _};
+use smithay::backend::udev;
+use smithay::reexports::calloop::EventLoop;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::drm::control::{Device as _, ModeTypeFlags, connector, crtc};
+use smithay::reexports::input::Libinput;
+use smithay::reexports::rustix::fs::OFlags;
+use smithay::utils::{DeviceFd, Physical, Rectangle, Size, Transform};
+use thiserror::Error;
+use tracing::{info, warn};
+use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
+
+use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
+use crate::headless_render::render_desktop_snapshot;
+use crate::rules::WindowKind;
+use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer};
+use crate::workspace::NewWindowSpec;
+
+/// Color formats tried in priority order when creating a DRM/GBM scanout surface.
+const SUPPORTED_SCANOUT_FORMATS: &[Fourcc] = &[
+    Fourcc::Argb8888,
+    Fourcc::Xrgb8888,
+    Fourcc::Abgr8888,
+    Fourcc::Xbgr8888,
+];
+
+/// Errors produced when initializing or running the bare-metal DRM/KMS backend.
+#[derive(Debug, Error)]
+pub enum DrmBackendError {
+    /// Failed to open a `libseat` session (e.g., not running on a VT or seat daemon missing).
+    #[error("failed to initialize libseat session: {0}")]
+    Seat(String),
+
+    /// No usable DRM GPU device node was found.
+    #[error("no primary DRM GPU found: {0}")]
+    NoGpu(String),
+
+    /// Failed to initialize DRM, GBM, EGL, or OpenGL ES rendering.
+    #[error("DRM/GBM/EGL initialization error: {0}")]
+    Graphics(String),
+
+    /// Failed to initialize `libinput` keyboard/pointer input.
+    #[error("libinput initialization error: {0}")]
+    Input(String),
+
+    /// No connected display with an available CRTC and display mode was found.
+    #[error("no active connected DRM displays found")]
+    NoDisplays,
+
+    /// Wayland server initialization or dispatch failure.
+    #[error(transparent)]
+    Wayland(#[from] HeadlessError),
+
+    /// Event loop initialization or dispatch failure.
+    #[error("event loop error: {0}")]
+    EventLoop(String),
+}
+
+/// Checks whether `(mods, evdev_code)` is a bare-metal `Ctrl+Alt+F1..F12` VT-switch chord.
+///
+/// Returns `Some(1..=12)` when both `Ctrl` and `Alt` are held without `Super` or `Shift`,
+/// and `evdev_code` matches Linux `KEY_F1..=KEY_F10` (`59..=68`) or `KEY_F11..=KEY_F12`
+/// (`87..=88`).
+#[must_use]
+pub const fn parse_vt_switch_chord(mods: KeyModifiers, evdev_code: u32) -> Option<i32> {
+    if !mods.ctrl() || !mods.alt() || mods.super_key() || mods.shift() {
+        return None;
+    }
+    match evdev_code {
+        59 => Some(1),
+        60 => Some(2),
+        61 => Some(3),
+        62 => Some(4),
+        63 => Some(5),
+        64 => Some(6),
+        65 => Some(7),
+        66 => Some(8),
+        67 => Some(9),
+        68 => Some(10),
+        87 => Some(11),
+        88 => Some(12),
+        _ => None,
+    }
+}
+
+/// Selects the best display mode index from `(width, height, vrefresh_mhz, is_preferred)` tuples.
+///
+/// Prefers modes explicitly flagged `PREFERRED` by EDID; breaks ties by highest pixel area
+/// and then highest refresh rate.
+#[must_use]
+pub fn select_preferred_mode_index(modes: &[(u32, u32, u32, bool)]) -> Option<usize> {
+    modes
+        .iter()
+        .enumerate()
+        .max_by_key(|&(_, &(w, h, hz, preferred))| {
+            let area = u64::from(w).saturating_mul(u64::from(h));
+            (preferred, area, hz)
+        })
+        .map(|(idx, _)| idx)
+}
+
+struct ActiveDrmOutput {
+    name: String,
+    width: u32,
+    height: u32,
+    surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
+    flip_pending: bool,
+}
+
+struct DrmRuntime {
+    session: LibSeatSession,
+    drm: DrmDevice,
+    renderer: GlesRenderer,
+    libinput: Libinput,
+    server: HeadlessWaylandServer,
+    config: TrellisConfig,
+    outputs: HashMap<crtc::Handle, ActiveDrmOutput>,
+    keys: EvdevKeyTracker,
+    active: bool,
+    dirty: bool,
+    should_exit: bool,
+}
+
+impl DrmRuntime {
+    fn render_all_outputs(&mut self) {
+        if !self.active || !self.dirty {
+            return;
+        }
+        let privacy = self.server.state().core.privacy_gate().state();
+        let snapshot = StateSnapshot {
+            config: self.config.clone(),
+            wm: self.server.wm_state(),
+            privacy: privacy.clone(),
+            ai: AiStatusState {
+                provider_mode: AiProviderMode::Local,
+                model_label: "drm".to_owned(),
+                voice_state: if privacy.active {
+                    VoiceState::BlackoutSevered
+                } else {
+                    VoiceState::Off
+                },
+                quota_remaining_pct: None,
+            },
+            ..StateSnapshot::default()
+        };
+
+        let mut base_fb = render_desktop_snapshot(&snapshot, "TRELLIS DRM");
+        self.server.state().composite_shm_overlays(&mut base_fb);
+
+        let fb_w = i32::try_from(base_fb.width()).unwrap_or(1);
+        let fb_h = i32::try_from(base_fb.height()).unwrap_or(1);
+        let mut any_still_waiting = false;
+
+        for out in self.outputs.values_mut() {
+            if out.flip_pending {
+                any_still_waiting = true;
+                continue;
+            }
+            if let Err(err) = render_one_output(&mut self.renderer, out, &base_fb, fb_w, fb_h) {
+                warn!(output = %out.name, error = %err, "DRM output frame render failed");
+            }
+        }
+
+        self.dirty = any_still_waiting;
+    }
+}
+
+fn render_one_output(
+    renderer: &mut GlesRenderer,
+    out: &mut ActiveDrmOutput,
+    fb: &crate::headless_render::Framebuffer,
+    fb_w: i32,
+    fb_h: i32,
+) -> Result<(), String> {
+    let (mut dmabuf, _age) = out
+        .surface
+        .next_buffer()
+        .map_err(|err| format!("next_buffer failed: {err}"))?;
+
+    let out_w = i32::try_from(out.width).unwrap_or(1920);
+    let out_h = i32::try_from(out.height).unwrap_or(1080);
+    let phys_size: Size<i32, Physical> = Size::from((out_w, out_h));
+    let full_rect: Rectangle<i32, Physical> = Rectangle::from_size(phys_size);
+
+    let sync = {
+        let mut target = renderer
+            .bind(&mut dmabuf)
+            .map_err(|err| format!("bind dmabuf failed: {err}"))?;
+        let tex = renderer
+            .import_memory(
+                fb.as_rgba(),
+                Fourcc::Abgr8888,
+                Size::from((fb_w, fb_h)),
+                false,
+            )
+            .map_err(|err| format!("import_memory failed: {err}"))?;
+        let mut frame = renderer
+            .render(&mut target, phys_size, Transform::Normal)
+            .map_err(|err| format!("render begin failed: {err}"))?;
+        Frame::render_texture_from_to(
+            &mut frame,
+            &tex,
+            Rectangle::from_size(Size::from((f64::from(fb_w), f64::from(fb_h)))),
+            full_rect,
+            &[full_rect],
+            &[full_rect],
+            Transform::Normal,
+            1.0,
+        )
+        .map_err(|err| format!("render_texture_from_to failed: {err}"))?;
+        frame
+            .finish()
+            .map_err(|err| format!("frame finish failed: {err}"))?
+    };
+
+    out.surface
+        .queue_buffer(Some(sync), None, ())
+        .map_err(|err| format!("queue_buffer failed: {err}"))?;
+    out.flip_pending = true;
+    Ok(())
+}
+
+fn resolve_primary_gpu(seat: &str) -> Result<PathBuf, DrmBackendError> {
+    if let Ok(Some(path)) = udev::primary_gpu(seat) {
+        return Ok(path);
+    }
+    let fallback = PathBuf::from("/dev/dri/card0");
+    if fallback.exists() {
+        return Ok(fallback);
+    }
+    Err(DrmBackendError::NoGpu(format!(
+        "udev returned no primary GPU for seat '{seat}' and /dev/dri/card0 does not exist"
+    )))
+}
+
+fn initialize_outputs(
+    drm: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    egl_context: &EGLContext,
+) -> Result<HashMap<crtc::Handle, ActiveDrmOutput>, DrmBackendError> {
+    let res = drm
+        .resource_handles()
+        .map_err(|err| DrmBackendError::Graphics(format!("DRM resource_handles failed: {err}")))?;
+
+    let mut used_crtcs: HashSet<crtc::Handle> = HashSet::new();
+    let mut outputs: HashMap<crtc::Handle, ActiveDrmOutput> = HashMap::new();
+    let dmabuf_formats: Vec<_> = egl_context.dmabuf_render_formats().iter().copied().collect();
+
+    for &conn_handle in res.connectors() {
+        let Ok(conn) = drm.get_connector(conn_handle, true) else {
+            continue;
+        };
+        if conn.state() != connector::State::Connected {
+            continue;
+        }
+        let modes = conn.modes();
+        let mode_specs: Vec<(u32, u32, u32, bool)> = modes
+            .iter()
+            .map(|m| {
+                let (w, h) = m.size();
+                (
+                    u32::from(w),
+                    u32::from(h),
+                    m.vrefresh(),
+                    m.mode_type().contains(ModeTypeFlags::PREFERRED),
+                )
+            })
+            .collect();
+        let Some(mode_idx) = select_preferred_mode_index(&mode_specs) else {
+            continue;
+        };
+        let Some(&chosen_mode) = modes.get(mode_idx) else {
+            continue;
+        };
+
+        let chosen_crtc = conn.encoders().iter().find_map(|&enc_handle| {
+            let enc = drm.get_encoder(enc_handle).ok()?;
+            res.filter_crtcs(enc.possible_crtcs())
+                .into_iter()
+                .find(|c| !used_crtcs.contains(c))
+        });
+        let Some(crtc_handle) = chosen_crtc else {
+            continue;
+        };
+
+        let drm_surface = match drm.create_surface(crtc_handle, chosen_mode, &[conn_handle]) {
+            Ok(s) => s,
+            Err(err) => {
+                warn!(?conn_handle, error = %err, "failed creating DRM surface");
+                continue;
+            }
+        };
+
+        let allocator = GbmAllocator::new(
+            gbm.clone(),
+            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+        );
+        let gbm_surface = match GbmBufferedSurface::new(
+            drm_surface,
+            allocator,
+            SUPPORTED_SCANOUT_FORMATS,
+            dmabuf_formats.iter().copied(),
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                warn!(?conn_handle, error = %err, "failed creating GBM buffered surface");
+                continue;
+            }
+        };
+
+        let (mw, mh) = chosen_mode.size();
+        let name = format!("{:?}-{}", conn.interface(), conn.interface_id());
+        info!(
+            output = %name,
+            width = mw,
+            height = mh,
+            refresh = chosen_mode.vrefresh(),
+            "initialized physical DRM output"
+        );
+        let _ = used_crtcs.insert(crtc_handle);
+        let _ = outputs.insert(
+            crtc_handle,
+            ActiveDrmOutput {
+                name,
+                width: u32::from(mw),
+                height: u32::from(mh),
+                surface: gbm_surface,
+                flip_pending: false,
+            },
+        );
+    }
+
+    if outputs.is_empty() {
+        return Err(DrmBackendError::NoDisplays);
+    }
+    Ok(outputs)
+}
+
+fn register_event_sources(
+    handle: &smithay::reexports::calloop::LoopHandle<'_, DrmRuntime>,
+    session_notifier: smithay::backend::session::libseat::LibSeatSessionNotifier,
+    drm_notifier: smithay::backend::drm::DrmDeviceNotifier,
+    libinput_backend: LibinputInputBackend,
+) -> Result<(), DrmBackendError> {
+    handle
+        .insert_source(session_notifier, |event, (), state| match event {
+            SessionEvent::PauseSession => {
+                info!("libseat paused session; suspending input and DRM");
+                state.active = false;
+                state.keys.reset();
+                state.libinput.suspend();
+                state.drm.pause();
+            }
+            SessionEvent::ActivateSession => {
+                info!("libseat activated session; resuming input and DRM");
+                let _ = state.libinput.resume();
+                if let Err(err) = state.drm.activate(false) {
+                    warn!(error = %err, "DRM resume failed");
+                }
+                for out in state.outputs.values_mut() {
+                    out.flip_pending = false;
+                }
+                state.active = true;
+                state.dirty = true;
+            }
+        })
+        .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+
+    handle
+        .insert_source(drm_notifier, |event, _meta, state| match event {
+            DrmEvent::VBlank(crtc_handle) => {
+                if let Some(out) = state.outputs.get_mut(&crtc_handle) {
+                    let _ = out.surface.frame_submitted();
+                    out.flip_pending = false;
+                }
+                if state.dirty {
+                    state.render_all_outputs();
+                }
+            }
+            DrmEvent::Error(err) => {
+                warn!(error = %err, "DRM device event error");
+            }
+        })
+        .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+
+    handle
+        .insert_source(libinput_backend, |event, (), state| {
+            if let InputEvent::Keyboard { event } = event {
+                let evdev = event.key_code().raw().saturating_sub(8);
+                let pressed = event.state() == KeyState::Pressed;
+                let mods_before = state.keys.modifiers();
+
+                if pressed
+                    && let Some(vt) = parse_vt_switch_chord(mods_before, evdev)
+                {
+                    info!(vt, "switching virtual terminal via Ctrl+Alt+Fn");
+                    if let Err(err) = state.session.change_vt(vt) {
+                        warn!(vt, error = %err, "VT switch failed");
+                    }
+                    return;
+                }
+
+                if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
+                    && let Ok(Some(outcome)) = state.server.simulate_key(mods, sym)
+                {
+                    if outcome == ActionOutcome::ExitRequested {
+                        state.should_exit = true;
+                    }
+                    state.dirty = true;
+                }
+            }
+        })
+        .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+
+    handle
+        .insert_source(
+            Timer::from_duration(Duration::from_millis(16)),
+            |_, (), state| {
+                if let Err(err) = state.server.pump_once() {
+                    warn!(error = %err, "Wayland client pump error");
+                }
+                state.render_all_outputs();
+                TimeoutAction::ToDuration(Duration::from_millis(16))
+            },
+        )
+        .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+
+    Ok(())
+}
+
+/// Runs the bare-metal DRM/KMS + `libseat` + `libinput` Wayland compositor until clean exit
+/// (`Super+Shift+E`).
+///
+/// # Errors
+///
+/// Returns [`DrmBackendError`] if seat acquisition, GPU/DRM initialization, `libinput` setup,
+/// or event-loop dispatch fails.
+pub fn run_drm_session(
+    runtime_dir: &Path,
+    wayland_display: &str,
+    config: &TrellisConfig,
+) -> Result<(), DrmBackendError> {
+    let (mut session, session_notifier) =
+        LibSeatSession::new().map_err(|err| DrmBackendError::Seat(err.to_string()))?;
+    let seat_name = session.seat();
+    let gpu_path = resolve_primary_gpu(&seat_name)?;
+
+    let raw_fd = session
+        .open(
+            &gpu_path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+        )
+        .map_err(|err| DrmBackendError::Graphics(format!("session.open GPU failed: {err}")))?;
+    let drm_fd = DrmDeviceFd::new(DeviceFd::from(raw_fd));
+
+    let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), false)
+        .map_err(|err| DrmBackendError::Graphics(format!("DrmDevice::new failed: {err}")))?;
+    let gbm = GbmDevice::new(drm_fd)
+        .map_err(|err| DrmBackendError::Graphics(format!("GbmDevice::new failed: {err}")))?;
+
+    // SAFETY: `gbm` is a valid, open GBM DRM device handle created from an active seat FD.
+    let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
+        .map_err(|err| DrmBackendError::Graphics(format!("EGLDisplay::new failed: {err}")))?;
+    let egl_context = EGLContext::new(&egl_display)
+        .map_err(|err| DrmBackendError::Graphics(format!("EGLContext::new failed: {err}")))?;
+
+    let outputs = initialize_outputs(&mut drm, &gbm, &egl_context)?;
+
+    // SAFETY: `egl_context` is freshly constructed and exclusively owned by this GlesRenderer.
+    let renderer = unsafe { GlesRenderer::new(egl_context) }
+        .map_err(|err| DrmBackendError::Graphics(format!("GlesRenderer::new failed: {err}")))?;
+
+    let (primary_w, primary_h) = outputs
+        .values()
+        .next()
+        .map_or((1920, 1080), |o| (o.width, o.height));
+
+    let mut server = HeadlessWaylandServer::bind_in_dir(
+        runtime_dir,
+        wayland_display,
+        config.clone(),
+        primary_w,
+        primary_h,
+    )?;
+
+    let _ = server.state_mut().core.map_window(NewWindowSpec {
+        app_id: "trellis-drm".to_owned(),
+        title: format!("TRELLIS DESKTOP DRM  WAYLAND_DISPLAY={wayland_display}"),
+        initial_size: (primary_w / 2, primary_h / 2),
+        kind: WindowKind::Normal,
+        parent_terminal_id: None,
+    });
+    let _ = server.state_mut().core.map_window(NewWindowSpec {
+        app_id: "trellis-hints".to_owned(),
+        title: "SUPER+M/T/F  SUPER+SHIFT+P PRIVACY  SUPER+SHIFT+E LOGOUT  CTRL+ALT+F1..12 VT"
+            .to_owned(),
+        initial_size: (primary_w / 2, primary_h / 2),
+        kind: WindowKind::Normal,
+        parent_terminal_id: None,
+    });
+
+    let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+    libinput
+        .udev_assign_seat(&seat_name)
+        .map_err(|()| DrmBackendError::Input(format!("failed assigning seat '{seat_name}'")))?;
+    let libinput_backend = LibinputInputBackend::new(libinput.clone());
+
+    let mut event_loop: EventLoop<'_, DrmRuntime> =
+        EventLoop::try_new().map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+    register_event_sources(
+        &event_loop.handle(),
+        session_notifier,
+        drm_notifier,
+        libinput_backend,
+    )?;
+
+    let mut runtime = DrmRuntime {
+        session,
+        drm,
+        renderer,
+        libinput,
+        server,
+        config: config.clone(),
+        outputs,
+        keys: EvdevKeyTracker::default(),
+        active: true,
+        dirty: true,
+        should_exit: false,
+    };
+
+    runtime.render_all_outputs();
+    info!(
+        seat = %seat_name,
+        gpu = %gpu_path.display(),
+        wayland_display,
+        "Trellis Desktop bare-metal DRM session running (Super+Shift+E to log out)"
+    );
+
+    while !runtime.should_exit {
+        event_loop
+            .dispatch(Some(Duration::from_millis(16)), &mut runtime)
+            .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+    }
+
+    info!("Trellis Desktop bare-metal DRM session exited cleanly");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vt_switch_chord_requires_exact_ctrl_alt_f1_to_f12() {
+        let ctrl_alt = KeyModifiers::NONE.with_ctrl().with_alt();
+        assert_eq!(parse_vt_switch_chord(ctrl_alt, 59), Some(1));
+        assert_eq!(parse_vt_switch_chord(ctrl_alt, 68), Some(10));
+        assert_eq!(parse_vt_switch_chord(ctrl_alt, 87), Some(11));
+        assert_eq!(parse_vt_switch_chord(ctrl_alt, 88), Some(12));
+
+        // Wrong modifiers or non-Fn keys must NOT trigger VT switch.
+        assert_eq!(parse_vt_switch_chord(ctrl_alt.with_shift(), 59), None);
+        assert_eq!(parse_vt_switch_chord(ctrl_alt.with_super(), 59), None);
+        assert_eq!(parse_vt_switch_chord(KeyModifiers::SUPER, 59), None);
+        assert_eq!(parse_vt_switch_chord(ctrl_alt, 18), None);
+    }
+
+    #[test]
+    fn preferred_mode_selector_prioritizes_edid_preferred_then_resolution_and_refresh() {
+        assert_eq!(select_preferred_mode_index(&[]), None);
+
+        let modes = [
+            (3840, 2160, 30, false),
+            (2560, 1440, 144, true),
+            (1920, 1080, 60, false),
+        ];
+        assert_eq!(select_preferred_mode_index(&modes), Some(1));
+
+        let no_preferred = [
+            (1920, 1080, 60, false),
+            (1920, 1080, 144, false),
+            (2560, 1440, 60, false),
+        ];
+        assert_eq!(select_preferred_mode_index(&no_preferred), Some(2));
+    }
+}
