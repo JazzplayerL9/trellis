@@ -11,6 +11,7 @@
 //!   `trellis-supervisor`.
 
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
@@ -230,12 +231,23 @@ async fn publish_default_demo_state(socket_path: &Path) -> Result<(), Box<dyn st
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> ExitCode {
     tracing_subscriber::fmt::init();
+    match run_cli().await {
+        Ok(code) => code,
+        Err(err) => {
+            warn!(error = %err, "trellis-comp exited with error");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     if let Some(out_dir) = cli.render_preview {
-        return render_previews(&out_dir);
+        render_previews(&out_dir)?;
+        return Ok(ExitCode::SUCCESS);
     }
 
     if cli.drm {
@@ -243,13 +255,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             let runtime_dir = resolve_runtime_dir(cli.runtime_dir, "/tmp/trellis-drm");
             let user_cfg = load_config_or_default(default_user_config_path().as_deref());
-            trellis_comp::wayland_drm::run_drm_session(
+            let exit = trellis_comp::wayland_drm::run_drm_session(
                 &runtime_dir,
                 &cli.wayland_display,
                 &user_cfg,
                 cli.scale,
             )?;
-            return Ok(());
+            return Ok(match exit {
+                trellis_comp::wayland_drm::SessionExit::Logout => ExitCode::SUCCESS,
+                trellis_comp::wayland_drm::SessionExit::Reload => {
+                    ExitCode::from(trellis_comp::reload::EXIT_CODE_RELOAD)
+                }
+            });
         }
         #[cfg(not(feature = "drm-libseat"))]
         {
@@ -272,7 +289,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &user_cfg,
                 mod_key,
             )?;
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         #[cfg(not(feature = "nested"))]
         {
@@ -297,9 +314,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "running headless Smithay Wayland server (Ctrl-C to stop)"
         );
         server.run_until(Duration::from_millis(16), |_| false)?;
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     let socket_path = cli.socket.unwrap_or_else(default_socket_path);
-    publish_default_demo_state(&socket_path).await
+    publish_default_demo_state(&socket_path).await?;
+    Ok(ExitCode::SUCCESS)
 }

@@ -43,10 +43,21 @@ use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig,
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
 use crate::gles_composite::composite_frame_gles;
 use crate::headless_render::render_desktop_snapshot;
+use crate::reload::{consume_reload_trigger, save_reload_checkpoint, take_reload_checkpoint};
 use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, default_user_config_path, format_local_clock};
 use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 use crate::workspace::NewWindowSpec;
+
+/// Reason the bare-metal DRM session loop terminated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionExit {
+    /// Clean user logout (`Super+Shift+E`) — exit `0` back to the display manager.
+    Logout,
+    /// In-session live reload (`Super+Ctrl+R` or `trellis-reload`) — exit `42` so
+    /// `trellis-session` immediately relaunches upgraded Trellis binaries.
+    Reload,
+}
 
 /// Color formats tried in priority order when creating a DRM/GBM scanout surface.
 const SUPPORTED_SCANOUT_FORMATS: &[Fourcc] = &[
@@ -175,6 +186,7 @@ struct DrmRuntime {
     renderer: GlesRenderer,
     libinput: Libinput,
     server: HeadlessWaylandServer,
+    runtime_dir: PathBuf,
     config: TrellisConfig,
     config_poller: ConfigFilePoller,
     last_clock_text: String,
@@ -182,7 +194,7 @@ struct DrmRuntime {
     keys: EvdevKeyTracker,
     active: bool,
     dirty: bool,
-    should_exit: bool,
+    exit_reason: Option<SessionExit>,
 }
 
 impl DrmRuntime {
@@ -503,6 +515,9 @@ fn register_event_sources(
                         state.dirty = true;
                     }
                 }
+                if consume_reload_trigger(&state.runtime_dir) {
+                    state.exit_reason = Some(SessionExit::Reload);
+                }
                 TimeoutAction::ToDuration(Duration::from_secs(1))
             },
         )
@@ -546,8 +561,14 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
                 && let Ok(Some(outcome)) = state.server.simulate_key(mods, sym)
             {
-                if outcome == ActionOutcome::ExitRequested {
-                    state.should_exit = true;
+                match outcome {
+                    ActionOutcome::ExitRequested => {
+                        state.exit_reason = Some(SessionExit::Logout);
+                    }
+                    ActionOutcome::ReloadRequested => {
+                        state.exit_reason = Some(SessionExit::Reload);
+                    }
+                    _ => {}
                 }
                 state.dirty = true;
                 return;
@@ -614,8 +635,75 @@ fn seed_drm_placeholders(server: &mut HeadlessWaylandServer, wayland_display: &s
     ]);
 }
 
+fn finalize_drm_exit(runtime: &DrmRuntime) -> SessionExit {
+    let reason = runtime.exit_reason.unwrap_or(SessionExit::Logout);
+    if reason == SessionExit::Reload {
+        let ckpt = runtime.server.build_reload_checkpoint();
+        if let Err(err) = save_reload_checkpoint(&runtime.runtime_dir, &ckpt) {
+            warn!(error = %err, "failed saving reload checkpoint before live reload");
+        } else {
+            info!(
+                terminals = ckpt.terminals.len(),
+                "saved reload checkpoint; handing off to upgraded trellis-comp"
+            );
+        }
+    } else {
+        info!("Trellis Desktop bare-metal DRM session exited cleanly");
+    }
+    reason
+}
+
+fn initialize_wayland_for_drm(
+    runtime_dir: &Path,
+    wayland_display: &str,
+    config: &TrellisConfig,
+    main_device: Option<u64>,
+    renderer: &GlesRenderer,
+    outputs: &HashMap<crtc::Handle, ActiveDrmOutput>,
+    scale_override: Option<u32>,
+) -> Result<HeadlessWaylandServer, DrmBackendError> {
+    let (primary_w, primary_h, mm_w, mm_h) = outputs
+        .values()
+        .next()
+        .map_or((1920, 1080, 0, 0), |o| {
+            (o.width, o.height, o.mm_width, o.mm_height)
+        });
+    let output_scale = scale_override.map_or_else(
+        || compute_auto_output_scale(primary_w, primary_h, mm_w, mm_h),
+        |s| s.clamp(1, 4),
+    );
+    info!(primary_w, primary_h, mm_w, mm_h, output_scale, "selected DRM HiDPI output scale");
+
+    let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
+        runtime_dir,
+        wayland_display,
+        config.clone(),
+        primary_w,
+        primary_h,
+        output_scale,
+    )?;
+
+    let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
+    server.enable_dmabuf(main_device, &dmabuf_formats);
+
+    let _ = consume_reload_trigger(runtime_dir);
+    if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {
+        info!(
+            terminals = ckpt.terminals.len(),
+            selected_tags = ckpt.selected_tags,
+            privacy_blackout = ckpt.user_privacy_blackout,
+            "restoring Trellis Desktop session after live hot-reload"
+        );
+        server.apply_reload_checkpoint(&ckpt);
+    } else {
+        seed_drm_placeholders(&mut server, wayland_display);
+    }
+    Ok(server)
+}
+
 /// Runs the bare-metal DRM/KMS + `libseat` + `libinput` Wayland compositor until clean exit
-/// (`Super+Shift+E`).
+/// (`Super+Shift+E` → [`SessionExit::Logout`]) or live reload (`Super+Ctrl+R` / `trellis-reload`
+/// → [`SessionExit::Reload`]).
 ///
 /// # Errors
 ///
@@ -626,7 +714,7 @@ pub fn run_drm_session(
     wayland_display: &str,
     config: &TrellisConfig,
     scale_override: Option<u32>,
-) -> Result<(), DrmBackendError> {
+) -> Result<SessionExit, DrmBackendError> {
     let (mut session, session_notifier) =
         LibSeatSession::new().map_err(|err| DrmBackendError::Seat(err.to_string()))?;
     let seat_name = session.seat();
@@ -659,29 +747,6 @@ pub fn run_drm_session(
     let renderer = unsafe { GlesRenderer::new(egl_context) }
         .map_err(|err| DrmBackendError::Graphics(format!("GlesRenderer::new failed: {err}")))?;
 
-    let (primary_w, primary_h, mm_w, mm_h) = outputs
-        .values()
-        .next()
-        .map_or((1920, 1080, 0, 0), |o| {
-            (o.width, o.height, o.mm_width, o.mm_height)
-        });
-    let output_scale = scale_override.map_or_else(
-        || compute_auto_output_scale(primary_w, primary_h, mm_w, mm_h),
-        |s| s.clamp(1, 4),
-    );
-    info!(primary_w, primary_h, mm_w, mm_h, output_scale, "selected DRM HiDPI output scale");
-
-    let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
-        runtime_dir,
-        wayland_display,
-        config.clone(),
-        primary_w,
-        primary_h,
-        output_scale,
-    )?;
-
-    // Advertise `zwp_linux_dmabuf_v1` (v4 default feedback using the GPU's render node) so
-    // hardware-accelerated Wayland apps (browsers, Electron, Vulkan/OpenGL) run zero-copy!
     let main_device = DrmNode::from_path(&gpu_path)
         .ok()
         .and_then(|node| {
@@ -691,10 +756,16 @@ pub fn run_drm_session(
         })
         .map(|node| node.dev_id())
         .or_else(|| drm.device_fd().dev_id().ok());
-    let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
-    server.enable_dmabuf(main_device, &dmabuf_formats);
 
-    seed_drm_placeholders(&mut server, wayland_display);
+    let server = initialize_wayland_for_drm(
+        runtime_dir,
+        wayland_display,
+        config,
+        main_device,
+        &renderer,
+        &outputs,
+        scale_override,
+    )?;
 
     let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
     libinput
@@ -717,6 +788,7 @@ pub fn run_drm_session(
         renderer,
         libinput,
         server,
+        runtime_dir: runtime_dir.to_path_buf(),
         config: config.clone(),
         config_poller: ConfigFilePoller::new(default_user_config_path()),
         last_clock_text: format_local_clock(),
@@ -724,7 +796,7 @@ pub fn run_drm_session(
         keys: EvdevKeyTracker::default(),
         active: true,
         dirty: true,
-        should_exit: false,
+        exit_reason: None,
     };
 
     runtime.render_all_outputs();
@@ -732,17 +804,16 @@ pub fn run_drm_session(
         seat = %seat_name,
         gpu = %gpu_path.display(),
         wayland_display,
-        "Trellis Desktop bare-metal DRM session running (Super+Shift+E to log out)"
+        "Trellis Desktop bare-metal DRM session running (Super+Shift+E logout, Super+Ctrl+R reload)"
     );
 
-    while !runtime.should_exit {
+    while runtime.exit_reason.is_none() {
         event_loop
             .dispatch(Some(Duration::from_millis(16)), &mut runtime)
             .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
     }
 
-    info!("Trellis Desktop bare-metal DRM session exited cleanly");
-    Ok(())
+    Ok(finalize_drm_exit(&runtime))
 }
 
 #[cfg(test)]

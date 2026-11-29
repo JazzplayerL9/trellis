@@ -1,0 +1,57 @@
+#!/bin/sh
+# Live environment reload helper for Trellis Desktop.
+#
+# Usage:
+#   trellis-reload          Save session checkpoint and hot-reload trellis-comp + supervisor + shell
+#                           in-session (no display-manager re-login required).
+#   trellis-reload --shell  Zero-disruption restart of trellis-supervisor + trellis-shell only
+#                           (keeps all open Wayland windows running untouched).
+
+set -eu
+
+usage() {
+    cat <<'EOF'
+Usage: trellis-reload [--shell | --help]
+
+  (default)  Live-reload Trellis Desktop in-session after installing an updated
+             package: saves active workspace tags, layout, Privacy Blackout state,
+             and terminal working directories, then relaunches the upgraded
+             trellis-comp, trellis-supervisor, and trellis-shell without logging out.
+  --shell    Zero-disruption reload of trellis-supervisor and trellis-shell only
+             (all open Wayland apps stay running untouched).
+  --help     Show this help message.
+EOF
+}
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    --shell)
+        if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+            systemctl --user daemon-reload || true
+            systemctl --user restart trellis-supervisor.service trellis-shell.service
+            printf 'Reloaded trellis-supervisor and trellis-shell (all open windows preserved).\n'
+            exit 0
+        fi
+        printf 'error: systemd --user is not available in this session\n' >&2
+        exit 1
+        ;;
+    "")
+        RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/trellis-drm}"
+        TRELLIS_DIR="${RUNTIME_DIR}/trellis"
+        mkdir -p "${TRELLIS_DIR}"
+        chmod 700 "${TRELLIS_DIR}" 2>/dev/null || true
+        TRIGGER="${TRELLIS_DIR}/reload.trigger"
+        umask 077
+        printf 'reload\n' > "${TRIGGER}.tmp.$$"
+        mv -f "${TRIGGER}.tmp.$$" "${TRIGGER}"
+        printf 'Triggered live Trellis Desktop reload (relaunching upgraded binaries in-session)...\n'
+        ;;
+    *)
+        printf 'error: unknown option: %s\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

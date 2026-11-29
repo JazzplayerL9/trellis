@@ -64,10 +64,30 @@ if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
     systemctl --user start --no-block trellis-session.target || true
 fi
 
-# Run the bare-metal DRM/KMS compositor in the foreground (unless custom args are passed).
-# When it exits (e.g. Super+Shift+E), the EXIT trap tears down trellis-session.target cleanly.
-if [ "$#" -eq 0 ]; then
-    trellis-comp --drm --wayland-display "$WAYLAND_DISPLAY"
-else
-    trellis-comp "$@"
-fi
+# Run the bare-metal DRM/KMS compositor in a safe reload loop:
+# - Exit 0 (Super+Shift+E): clean logout back to display manager.
+# - Exit 42 (Super+Ctrl+R / trellis-reload): restart user daemons and immediately relaunch
+#   the newly installed `trellis-comp` binary in-session (preserving reload checkpoint).
+# - Any other non-zero exit code: stop immediately (fail-safe; never infinite-loop).
+while :; do
+    set +e
+    if [ "$#" -eq 0 ]; then
+        trellis-comp --drm --wayland-display "$WAYLAND_DISPLAY"
+    else
+        trellis-comp "$@"
+    fi
+    RC=$?
+    set -e
+
+    if [ "$RC" -eq 42 ]; then
+        if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
+            systemctl --user daemon-reload >/dev/null 2>&1 || true
+            systemctl --user restart --no-block \
+                trellis-supervisor.service \
+                trellis-shell.service >/dev/null 2>&1 || true
+        fi
+        continue
+    fi
+
+    exit "$RC"
+done

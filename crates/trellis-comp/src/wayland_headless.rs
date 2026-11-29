@@ -73,6 +73,7 @@ use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
 use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, resolve_keybind};
 use crate::headless_render::hit_test_bar_tag;
+use crate::reload::{ReloadCheckpoint, SavedTerminal, resolve_client_cwd};
 use crate::rules::WindowKind;
 use crate::tags::TagMask;
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
@@ -1839,15 +1840,103 @@ impl HeadlessWaylandServer {
             ActionOutcome::PrivacyChanged(_)
             | ActionOutcome::ShellSignal(_)
             | ActionOutcome::ExitRequested
+            | ActionOutcome::ReloadRequested
             | ActionOutcome::NoOp => {}
         }
         self.display.flush_clients()?;
         Ok(Some(outcome))
     }
 
+    /// Captures a bounded [`ReloadCheckpoint`] of the active output view, fail-closed privacy
+    /// state, and open terminal working directories prior to an in-session binary reload.
+    #[must_use]
+    pub fn build_reload_checkpoint(&self) -> ReloadCheckpoint {
+        let wm = self.state.core.export_wm_state();
+        let (selected_tags, layout, mfact, nmaster) = self.state.core.primary_output_view();
+        let privacy = self.state.core.privacy_gate().state();
+        let user_blackout = privacy.active
+            && privacy.trigger == Some(trellis_proto::PrivacyTrigger::UserHotkey);
+
+        let mut terminals = Vec::new();
+        for tracked in self.state.toplevels.values() {
+            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
+                continue;
+            };
+            let app_lower = summary.app_id.to_ascii_lowercase();
+            let is_terminal = app_lower.is_empty()
+                || matches!(
+                    app_lower.as_str(),
+                    "foot" | "footclient" | "kitty" | "alacritty" | "wezterm" | "org.kde.konsole"
+                );
+            if !is_terminal {
+                continue;
+            }
+            if let Ok(client) = self
+                .state
+                .display_handle
+                .get_client(tracked.surface.wl_surface().id())
+                && let Ok(creds) = client.get_credentials(&self.state.display_handle)
+                && let Some(cwd) = resolve_client_cwd(creds.pid)
+            {
+                terminals.push(SavedTerminal {
+                    cwd,
+                    tag_mask: summary.tag_mask,
+                });
+            }
+        }
+
+        ReloadCheckpoint::new(
+            selected_tags,
+            layout,
+            mfact,
+            nmaster,
+            user_blackout,
+            privacy.clipboard_masked,
+            terminals,
+        )
+    }
+
+    /// Applies a [`ReloadCheckpoint`] captured moments before an in-session compositor reload:
+    /// restores tag/layout state, re-engages Privacy Blackout fail-closed if it was active,
+    /// and re-launches saved terminal working directories.
+    pub fn apply_reload_checkpoint(&mut self, ckpt: &ReloadCheckpoint) {
+        let gate = self.state.core.privacy_gate_mut();
+        if ckpt.user_privacy_blackout {
+            if !gate.is_active() {
+                let _ = gate.toggle_user_hotkey();
+            }
+        } else if ckpt.clipboard_masked && !gate.state().clipboard_masked {
+            // Preserve post-blackout clipboard mask across reload by toggling cleanly.
+            let _ = gate.toggle_user_hotkey();
+            let _ = gate.toggle_user_hotkey();
+        }
+
+        self.state.core.restore_output_view(
+            TagMask::from_raw(ckpt.selected_tags),
+            ckpt.layout,
+            ckpt.mfact,
+            ckpt.nmaster,
+        );
+        self.state.surface_dirty = true;
+
+        if ckpt.terminals.is_empty() {
+            self.spawn_terminal_in_dir(None);
+        } else {
+            for saved in &ckpt.terminals {
+                let dir = saved.cwd.is_dir().then_some(saved.cwd.as_path());
+                self.spawn_terminal_in_dir(dir);
+            }
+        }
+    }
+
     /// Spawns a Wayland terminal (`$TERMINAL`, `foot`, `kitty`, `alacritty`, or `konsole`)
     /// detached and wired directly into this compositor's `WAYLAND_DISPLAY` socket.
     pub fn spawn_terminal(&self) {
+        self.spawn_terminal_in_dir(None);
+    }
+
+    /// Spawns a Wayland terminal optionally starting inside working directory `cwd`.
+    pub fn spawn_terminal_in_dir(&self, cwd: Option<&Path>) {
         let runtime_dir = self
             .socket_path
             .parent()
@@ -1862,8 +1951,8 @@ impl HeadlessWaylandServer {
             candidates.push(bin.to_owned());
         }
         for bin in candidates {
-            match Command::new(&bin)
-                .env("WAYLAND_DISPLAY", &self.socket_name)
+            let mut cmd = Command::new(&bin);
+            cmd.env("WAYLAND_DISPLAY", &self.socket_name)
                 .env("XDG_RUNTIME_DIR", runtime_dir)
                 .env("XDG_SESSION_TYPE", "wayland")
                 .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
@@ -1873,9 +1962,11 @@ impl HeadlessWaylandServer {
                 .env("SDL_VIDEODRIVER", "wayland")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
+                .stderr(Stdio::null());
+            if let Some(dir) = cwd {
+                cmd.current_dir(dir);
+            }
+            match cmd.spawn() {
                 Ok(child) => {
                     info!(terminal = %bin, pid = child.id(), wayland_display = %self.socket_name, "spawned Wayland terminal");
                     return;

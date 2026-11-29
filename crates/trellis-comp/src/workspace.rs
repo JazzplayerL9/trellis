@@ -538,6 +538,7 @@ impl CompositorCore {
                 ActionOutcome::ShellSignal("modify_or_graft_focused")
             }
             CompositorAction::ExitSession => ActionOutcome::ExitRequested,
+            CompositorAction::ReloadSession => ActionOutcome::ReloadRequested,
             CompositorAction::ViewTag(tag) => {
                 TagMask::from_tag(tag).map_or(ActionOutcome::NoOp, |mask| {
                     self.view_tags(mask);
@@ -619,6 +620,44 @@ impl CompositorCore {
         }
         if let Some(id) = shown_id {
             self.focus_window(Some(id));
+        }
+        self.relayout_all();
+    }
+
+    /// Returns the primary/focused output's `(selected_tags, layout, mfact, nmaster)` for
+    /// in-session reload checkpointing.
+    #[must_use]
+    pub fn primary_output_view(&self) -> (u16, LayoutKind, f32, u8) {
+        let out = self
+            .focused_output
+            .as_ref()
+            .and_then(|name| self.outputs.get(name))
+            .or_else(|| self.outputs.values().next());
+        out.map_or(
+            (TagMask::TAG_ONE.bits(), LayoutKind::Tile, 0.55_f32, 1_u8),
+            |o| (o.selected_tags.bits(), o.layout, o.mfact, o.nmaster),
+        )
+    }
+
+    /// Restores the primary/focused output's tag selection, layout, `mfact`, and `nmaster`
+    /// after an in-session compositor reload.
+    pub fn restore_output_view(
+        &mut self,
+        selected_tags: TagMask,
+        layout: LayoutKind,
+        mfact: f32,
+        nmaster: u8,
+    ) {
+        let Some(out_name) = self.focused_output.clone() else {
+            return;
+        };
+        if let Some(out) = self.outputs.get_mut(&out_name) {
+            if !selected_tags.is_empty() {
+                out.selected_tags = selected_tags;
+            }
+            out.layout = layout;
+            out.mfact = mfact.clamp(0.1, 0.9);
+            out.nmaster = nmaster.clamp(1, 16);
         }
         self.relayout_all();
     }

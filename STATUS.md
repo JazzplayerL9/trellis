@@ -8,7 +8,7 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **95/95 tests**, and generate clean rustdoc.
+- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **98/98 tests**, and generate clean rustdoc.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -57,11 +57,10 @@
   - `systemd/trellis-session` + `/usr/bin/...` unit updates + sibling Arch packaging folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` (`trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s)
 
 ## Next Up (Ordered TODO)
-1. **Live environment hot-reload for package updates:** Research & implement hot-reloading after installing a new Trellis build (`trellis-shell` / `trellis-supervisor` live restart with state handoff, and compositor restart/re-exec or Wayland session-restore protocol / `exec()` FD handoff so updates can be applied smoothly without tearing down the user's whole desktop session).
-2. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Wire live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into `systemd/trellis-session` + `trellis-shell --layer-shell`.
-3. **XWayland support in `trellis-comp`:** Add `smithay` XWayland bridge so legacy X11 GUI apps (like VLC 3.0's Qt5 interface) run seamlessly alongside native Wayland clients.
-4. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
-5. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
+1. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Wire live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into `systemd/trellis-session` + `trellis-shell --layer-shell`.
+2. **XWayland support in `trellis-comp`:** Add `smithay` XWayland bridge so legacy X11 GUI apps (like VLC 3.0's Qt5 interface) run seamlessly alongside native Wayland clients.
+3. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
+4. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
 
 ## Known Blockers / Environment Notes
 - **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` with `miri` + `rust-src` installed and sysroot cached (`~/.cache/miri`), Arch Linux.
@@ -72,6 +71,15 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-29 — Session 11 (Branch `dev`: Live Environment Hot-Reload — `trellis-reload`, `Super+Ctrl+R`, Atomic Reload Checkpoint & Crash-Safe `trellis-session` Loop)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Created `crates/trellis-comp/src/reload.rs`: atomic `0600` `ReloadCheckpoint` (`selected_tags`, `layout`, `mfact`, `nmaster`, fail-closed `user_privacy_blackout` & `clipboard_masked`, and terminal working directories via `/proc/<pid>/task/<pid>/children` + `/proc/<pid>/cwd`), 30-second staleness expiry, 64 KiB cap, and atomic `reload.trigger` consumption.
+  - Added `CompositorAction::ReloadSession` (`Super+Ctrl+R`), `ActionOutcome::ReloadRequested`, `SessionExit::{Logout, Reload}`, and dedicated `EXIT_CODE_RELOAD = 42` in `trellis-comp`.
+  - Updated `systemd/trellis-session` to catch exit code `42`, restart `trellis-supervisor.service` & `trellis-shell.service`, and immediately relaunch the upgraded `/usr/bin/trellis-comp` in-session without dropping back to SDDM/GDM (while exiting safely on `0` or any crash code).
+  - Created `/usr/bin/trellis-reload` (`systemd/trellis-reload`, installed by both Arch `PKGBUILD`s): `trellis-reload` for full live in-session binary reload and `trellis-reload --shell` for zero-disruption supervisor/shell restart.
+  - Added 3 unit tests for reload checkpoint roundtrip, staleness/corruption rejection, and one-shot trigger consumption (**98/98 passing**, 0 Clippy warnings, 0 rustdoc warnings).
 
 ### 2026-11-29 — Session 10 (Branch `dev`: Daily-Driver Ergonomics — Sloppy Focus-Follows-Mouse, Cross-App Clipboard, Live Bar Clock, Real Window Titles & Live `trellis.toml` Hot-Reload)
 - **Author:** AI Assistant + User (`zajones`)

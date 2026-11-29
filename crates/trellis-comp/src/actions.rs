@@ -125,6 +125,8 @@ pub enum CompositorAction {
     ModifyOrGraftFocusedApp,
     /// Cleanly exit the Trellis compositor and return to the display manager (`Super+Shift+E`).
     ExitSession,
+    /// Save session checkpoint and live-reload upgraded Trellis binaries (`Super+Ctrl+R`).
+    ReloadSession,
 
     // --- Classic `dwl` Window Manager Controls ---
     /// View a single 1-based tag (`1..=9`).
@@ -166,6 +168,8 @@ pub enum ActionOutcome {
     ShellSignal(&'static str),
     /// User requested a clean compositor/session logout (`Super+Shift+E`).
     ExitRequested,
+    /// User requested an in-session live reload of upgraded Trellis binaries (`Super+Ctrl+R`).
+    ReloadRequested,
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
@@ -195,6 +199,9 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         }
         (false, true, KeySymbol::Letter('e' | 'E')) => {
             return Some(CompositorAction::ExitSession);
+        }
+        (true, false, KeySymbol::Letter('r' | 'R')) => {
+            return Some(CompositorAction::ReloadSession);
         }
         _ => {}
     }
