@@ -55,6 +55,7 @@ use smithay::wayland::shell::wlr_layer::{
     Anchor, ExclusiveZone, Layer, LayerSurface, LayerSurfaceCachedState, WlrLayerShellHandler,
     WlrLayerShellState,
 };
+use smithay::desktop::{PopupKind, PopupManager};
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
@@ -278,6 +279,8 @@ pub struct HeadlessWaylandState {
     pub(crate) x11_windows: HashMap<u32, TrackedX11Window>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
     layer_surfaces: Vec<LayerSurface>,
+    /// Tracks `xdg_popup` trees (menus, dropdowns, tooltips) and their positions.
+    popups: PopupManager,
     /// Active `ext-session-lock-v1` lock surfaces while the session is locked.
     lock_surfaces: Vec<LockSurface>,
     /// Whether an `ext-session-lock-v1` lock is currently active (fail-closed until unlock).
@@ -394,6 +397,7 @@ impl HeadlessWaylandState {
             toplevels: HashMap::new(),
             x11_windows: HashMap::new(),
             layer_surfaces: Vec::new(),
+            popups: PopupManager::default(),
             lock_surfaces: Vec::new(),
             session_locked: false,
             confirmed_lock: None,
@@ -617,6 +621,112 @@ impl HeadlessWaylandState {
         );
         pointer.frame(self);
     }
+    /// Open `xdg_popup` surfaces of windows visible on the active tags, bottom-to-top, with
+    /// the logical position of each popup's *surface* origin.
+    ///
+    /// Same placement rule as Smithay's desktop renderer: window position + popup offset
+    /// (relative to the parent's window geometry) - the popup's own geometry origin.
+    fn visible_popups(&self) -> Vec<(WlSurface, Point<i32, Logical>)> {
+        if self.session_locked || self.toplevels.is_empty() {
+            return Vec::new();
+        }
+        let wm = self.core.export_wm_state();
+        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let mut out = Vec::new();
+        for want_floating in [false, true] {
+            for summary in &wm.windows {
+                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                    continue;
+                }
+                let Some(tracked) = self.toplevels.values().find(|t| t.window_id == summary.id)
+                else {
+                    continue;
+                };
+                let win_loc = Point::<i32, Logical>::from((summary.geometry.x, summary.geometry.y));
+                for (popup, offset) in
+                    PopupManager::popups_for_surface(tracked.surface.wl_surface())
+                {
+                    let origin = win_loc + offset - popup.geometry().loc;
+                    out.push((popup.wl_surface().clone(), origin));
+                }
+            }
+        }
+        out
+    }
+
+    /// Topmost popup under the pointer (by its window geometry) and its surface origin.
+    fn popup_under_pointer(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let (px, py) = self.pointer_pos;
+        self.visible_popups()
+            .into_iter()
+            .rev()
+            .find_map(|(surface, origin)| {
+                let popup = self.popups.find_popup(&surface)?;
+                let geo = popup.geometry();
+                let x0 = f64::from(origin.x.saturating_add(geo.loc.x));
+                let y0 = f64::from(origin.y.saturating_add(geo.loc.y));
+                let inside = px >= x0
+                    && py >= y0
+                    && px < x0 + f64::from(geo.size.w.max(0))
+                    && py < y0 + f64::from(geo.size.h.max(0));
+                inside.then(|| {
+                    (
+                        surface,
+                        Point::from((f64::from(origin.x), f64::from(origin.y))),
+                    )
+                })
+            })
+    }
+
+    /// Sends `popup_done` to every open popup (e.g. on a click outside all menus).
+    fn dismiss_all_popups(&mut self) {
+        let mut any = false;
+        for tracked in self.toplevels.values() {
+            let root = tracked.surface.wl_surface();
+            let popups: Vec<PopupKind> = PopupManager::popups_for_surface(root)
+                .map(|(p, _)| p)
+                .collect();
+            for popup in popups {
+                let _ = PopupManager::dismiss_popup(root, &popup);
+                any = true;
+            }
+        }
+        if any {
+            self.surface_dirty = true;
+        }
+    }
+
+    /// Every surface (popups and their subsurfaces) of all visible popups, bottom-to-top,
+    /// with logical locations, for the renderers.
+    fn popup_surface_tree_locs(&self) -> Vec<(WlSurface, Point<i32, Logical>)> {
+        let mut out = Vec::new();
+        for (root, origin) in self.visible_popups() {
+            with_surface_tree_upward(
+                &root,
+                origin,
+                |_surf, states, parent_loc| {
+                    TraversalAction::DoChildren(*parent_loc + subsurface_loc(states))
+                },
+                |surf, states, parent_loc| {
+                    out.push((surf.clone(), *parent_loc + subsurface_loc(states)));
+                },
+                |_surf, _states, _loc| true,
+            );
+        }
+        out
+    }
+
+    /// Full-output physical clip rectangle (popups may extend outside their parent window).
+    fn output_clip_physical(&self) -> Rectangle<i32, Physical> {
+        let scale = self.output_scale.max(1);
+        Rectangle::new(
+            Point::from((0, 0)),
+            Size::from((
+                i32::try_from(self.output_size.0.saturating_mul(scale)).unwrap_or(i32::MAX),
+                i32::try_from(self.output_size.1.saturating_mul(scale)).unwrap_or(i32::MAX),
+            )),
+        )
+    }
 
     /// Refreshes `wl_pointer` enter/leave focus at the current pointer position without
     /// moving the cursor (ensures newly mapped windows receive clicks immediately).
@@ -644,6 +754,10 @@ impl HeadlessWaylandState {
     /// the clicked window on press) and forwards `wl_pointer::button` to the Wayland surface
     /// under the cursor.
     pub fn handle_pointer_button(&mut self, button_code: u32, state: ButtonState) {
+        if state == ButtonState::Pressed && self.popup_under_pointer().is_none() {
+            // A press outside every open menu closes them (xdg_popup.popup_done).
+            self.dismiss_all_popups();
+        }
         if state == ButtonState::Pressed && !self.session_locked {
             let bar_cfg = &self.core.config().bar;
             if bar_cfg.enabled
@@ -693,7 +807,8 @@ impl HeadlessWaylandState {
 
     /// Finds any visible window (real Wayland client OR starter placeholder) at `pointer_pos`.
     fn window_id_under_pointer(&self) -> Option<u64> {
-        if self.session_locked {
+        if self.session_locked || self.popup_under_pointer().is_some() {
+            // Clicking a menu item must not focus whatever window lies beneath the menu.
             return None;
         }
         let (px, py) = self.pointer_pos;
@@ -740,6 +855,9 @@ impl HeadlessWaylandState {
         }
 
         let (px, py) = self.pointer_pos;
+        if let Some((popup, origin)) = self.popup_under_pointer() {
+            return Some((None, popup, origin));
+        }
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
 
@@ -822,6 +940,9 @@ impl HeadlessWaylandState {
         }
         for ls in &self.layer_surfaces {
             fire_surface_tree_frame_callbacks(ls.wl_surface(), time_ms);
+        }
+        for (popup, _) in self.visible_popups() {
+            fire_surface_tree_frame_callbacks(&popup, time_ms);
         }
         for lock in &self.lock_surfaces {
             fire_surface_tree_frame_callbacks(lock.wl_surface(), time_ms);
@@ -981,6 +1102,15 @@ impl HeadlessWaylandState {
     pub fn has_active_dmabuf_surfaces(&self) -> bool {
         if self.dmabuf_buffers.is_empty() {
             return false;
+        }
+        if !self.session_locked
+            && self.popup_surface_tree_locs().iter().any(|(surf, _)| {
+                self.dmabuf_buffers
+                    .get(&surf.id())
+                    .is_some_and(|b| b.buffer.is_alive())
+            })
+        {
+            return true;
         }
         if self.session_locked {
             // While locked ONLY the lock client's surface may reach the screen.
@@ -1174,10 +1304,36 @@ impl HeadlessWaylandState {
             (focused_col, unfocused_col, urgent_col),
         );
         self.blit_layer_bar(fb, out_scale);
+        self.composite_popups_shm(fb, out_scale);
 
         if draw_cursor {
             let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
             fb.draw_cursor(cursor_x, cursor_y, cursor_scale);
+        }
+    }
+
+    /// Draws `wl_shm` popup surfaces (menus) on top of everything, clipped only to the output.
+    fn composite_popups_shm(&self, fb: &mut crate::headless_render::Framebuffer, out_scale: u32) {
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        let clip = Rect {
+            x: 0,
+            y: 0,
+            width: self.output_size.0.saturating_mul(out_scale),
+            height: self.output_size.1.saturating_mul(out_scale),
+        };
+        for (surf, loc) in self.popup_surface_tree_locs() {
+            if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+                let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+                fb.blit_rgba_scaled_clipped(
+                    loc.x.saturating_mul(out_scale_i32),
+                    loc.y.saturating_mul(out_scale_i32),
+                    buf.width,
+                    buf.height,
+                    &buf.rgba,
+                    blit_scale,
+                    clip,
+                );
+            }
         }
     }
 
@@ -1411,7 +1567,46 @@ impl HeadlessWaylandState {
             &mut placements,
             &mut borders,
         );
+        self.collect_popup_dmabufs(out_scale, &mut placements);
         (placements, borders)
+    }
+
+    /// Appends `wl_shm` popup surfaces (menus) so they draw above GPU windows too.
+    fn collect_popup_shm_overlays<'a>(
+        &'a self,
+        out_scale: u32,
+        placements: &mut Vec<FloatingShmPlacement<'a>>,
+    ) {
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        let clip = self.output_clip_physical();
+        for (surf, loc) in self.popup_surface_tree_locs() {
+            if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+                let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+                placements.push(FloatingShmPlacement {
+                    buffer: buf,
+                    phys_x: loc.x.saturating_mul(out_scale_i32),
+                    phys_y: loc.y.saturating_mul(out_scale_i32),
+                    phys_w: buf.width.saturating_mul(blit_scale),
+                    phys_h: buf.height.saturating_mul(blit_scale),
+                    clip_rect: clip,
+                });
+            }
+        }
+    }
+
+    /// Appends GPU `dmabuf` popup surfaces (menus) on top, clipped only to the output.
+    fn collect_popup_dmabufs(&self, out_scale: u32, placements: &mut Vec<DmabufSurfacePlacement>) {
+        let clip = self.output_clip_physical();
+        for (surf, loc) in self.popup_surface_tree_locs() {
+            if let Some(committed) = self.dmabuf_buffers.get(&surf.id()) {
+                let viewport = with_states(&surf, |states| {
+                    *states.cached_state.get::<ViewportCachedState>().current()
+                });
+                placements.push(build_dmabuf_placement(
+                    committed, viewport, loc, out_scale, clip,
+                ));
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1612,6 +1807,7 @@ impl HeadlessWaylandState {
             &mut placements,
             &mut borders,
         );
+        self.collect_popup_shm_overlays(out_scale, &mut placements);
         (placements, borders)
     }
 
@@ -2165,6 +2361,19 @@ impl CompositorHandler for HeadlessWaylandState {
         &mut self.compositor_state
     }
 
+    fn destroyed(&mut self, surface: &WlSurface) {
+        // Every surface kind (popups, cursors, subsurfaces, lock surfaces...) drops its
+        // captured pixels / held GPU buffer here, so nothing accumulates over a session.
+        let id = surface.id();
+        let _ = self.shm_buffers.remove(&id);
+        if let Some(committed) = self.dmabuf_buffers.remove(&id)
+            && committed.buffer.is_alive()
+        {
+            committed.buffer.release();
+        }
+        self.surface_dirty = true;
+    }
+
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         if let Some(d) = client.get_data::<TrellisClientData>() {
             return &d.compositor_state;
@@ -2179,6 +2388,7 @@ impl CompositorHandler for HeadlessWaylandState {
         let surf_id = surface.id();
         debug!(surface_id = %surf_id, "wl_surface commit");
         self.ingest_surface_tree_buffers(surface);
+        self.popups.commit(surface);
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self
@@ -2286,7 +2496,17 @@ impl XdgShellHandler for HeadlessWaylandState {
         self.sync_toplevel_metadata(&surface);
     }
 
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.purge_surface_tree_buffers(surface.wl_surface());
+        self.popups.cleanup();
+        self.sync_pointer_focus();
+        self.surface_dirty = true;
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        if let Err(err) = self.popups.track_popup(PopupKind::Xdg(surface.clone())) {
+            warn!(error = ?err, "failed tracking xdg_popup");
+        }
         surface.with_pending_state(|state| {
             state.geometry = positioner.get_geometry();
         });
