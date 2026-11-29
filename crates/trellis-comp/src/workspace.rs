@@ -64,6 +64,9 @@ struct ManagedOutput {
     layout: LayoutKind,
     nmaster: u8,
     mfact: f32,
+    /// Remembers the last focused window ID per tag-mask bitset so switching workspaces
+    /// restores the previously active window automatically.
+    last_focused_by_tag: BTreeMap<u16, u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +93,8 @@ struct ManagedWindow {
     swallowed_by: Option<u64>,
     /// If `Some(term_id)`, this GUI window is currently swallowing `term_id`.
     swallows_terminal: Option<u64>,
+    /// Optional deterministic slot index assigned during an in-session reload restore.
+    restore_slot: Option<usize>,
 }
 
 impl ManagedWindow {
@@ -189,6 +194,7 @@ impl CompositorCore {
                 layout: LayoutKind::Tile,
                 nmaster: self.config.tiling.nmaster,
                 mfact: self.config.tiling.mfact,
+                last_focused_by_tag: BTreeMap::new(),
             });
 
         if self.focused_output.is_none() {
@@ -239,6 +245,12 @@ impl CompositorCore {
     /// Maps a new window onto the focused output, applying window rules, smart auto-float,
     /// and optional terminal swallowing, and returns its stable window ID.
     pub fn map_window(&mut self, spec: NewWindowSpec) -> u64 {
+        self.map_window_with_focus(spec, true)
+    }
+
+    /// Maps a new window like [`Self::map_window`], optionally skipping automatic focus
+    /// acquisition (used during reload restoration so unfocused terminals do not steal focus).
+    pub fn map_window_with_focus(&mut self, spec: NewWindowSpec, auto_focus: bool) -> u64 {
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.saturating_add(1);
 
@@ -309,11 +321,14 @@ impl CompositorCore {
                 .map(|name| ScratchpadSlot { name, visible: true }),
             swallowed_by: None,
             swallows_terminal,
+            restore_slot: None,
         };
 
         self.windows.insert(id, win);
         self.window_order.push(id);
-        self.focus_window(Some(id));
+        if auto_focus {
+            self.focus_window(Some(id));
+        }
         self.relayout_all();
         id
     }
@@ -325,16 +340,20 @@ impl CompositorCore {
             return;
         };
         self.window_order.retain(|&w| w != id);
+        for out in self.outputs.values_mut() {
+            out.last_focused_by_tag.retain(|_, &mut v| v != id);
+        }
 
         if let Some(term_id) = removed.swallows_terminal
             && let Some(term) = self.windows.get_mut(&term_id)
         {
             term.swallowed_by = None;
             if self.focused_window == Some(id) {
-                self.focused_window = Some(term_id);
+                self.focus_window(Some(term_id));
             }
         } else if self.focused_window == Some(id) {
-            self.focused_window = self.first_visible_window_on(&removed.output);
+            let next = self.preferred_visible_window_on(&removed.output);
+            self.focus_window(next);
         }
 
         self.relayout_all();
@@ -405,17 +424,98 @@ impl CompositorCore {
         (title_changed || app_id_changed, needs_relayout)
     }
 
-    /// Sets active focus to `window_id` (clearing its urgency flag if present).
+    /// Sets active focus to `window_id` (clearing its urgency flag and recording it in the
+    /// output's per-tag focus history).
     pub fn focus_window(&mut self, window_id: Option<u64>) {
         if let Some(id) = window_id
-            && let Some(win) = self.windows.get_mut(&id)
+            && let Some((out_name, win_tags)) = self.windows.get_mut(&id).map(|win| {
+                win.urgent = false;
+                (win.output.clone(), win.tags)
+            })
         {
-            win.urgent = false;
-            self.focused_output = Some(win.output.clone());
+            self.focused_output = Some(out_name.clone());
             self.focused_window = Some(id);
+            if let Some(out) = self.outputs.get_mut(&out_name) {
+                if win_tags.intersects(out.selected_tags) {
+                    out.last_focused_by_tag.insert(out.selected_tags.bits(), id);
+                }
+                if win_tags.bits().is_power_of_two() {
+                    out.last_focused_by_tag.insert(win_tags.bits(), id);
+                }
+            }
         } else if window_id.is_none() {
             self.focused_window = None;
         }
+    }
+
+    /// Places a reload-restored window onto its saved `tags` and deterministic `slot_index`
+    /// without letting late-arriving terminals shuffle tiling order or steal focus.
+    pub fn apply_restored_window_placement(
+        &mut self,
+        id: u64,
+        tags: TagMask,
+        slot_index: usize,
+        was_focused: bool,
+        has_focused_restore: bool,
+    ) {
+        let Some(out_name) = self.windows.get_mut(&id).map(|win| {
+            if !tags.is_empty() {
+                win.tags = tags;
+            }
+            win.restore_slot = Some(slot_index);
+            win.output.clone()
+        }) else {
+            return;
+        };
+
+        // Keep restored windows ordered strictly by their pre-reload slot index while preserving
+        // insertion order for any non-restored windows.
+        self.window_order.sort_by_key(|wid| {
+            self.windows
+                .get(wid)
+                .and_then(|w| w.restore_slot)
+                .map_or((1_u8, 0_usize), |slot| (0_u8, slot))
+        });
+
+        let target_tags = self
+            .windows
+            .get(&id)
+            .map_or(TagMask::TAG_ONE, |w| w.tags);
+        let visible_now = self
+            .outputs
+            .get(&out_name)
+            .is_some_and(|o| target_tags.intersects(o.selected_tags));
+
+        if let Some(out) = self.outputs.get_mut(&out_name)
+            && (was_focused || !out.last_focused_by_tag.contains_key(&target_tags.bits()))
+        {
+            out.last_focused_by_tag.insert(target_tags.bits(), id);
+        }
+
+        if was_focused && visible_now {
+            self.focus_window(Some(id));
+        } else if has_focused_restore {
+            // If another already-mapped restored window was the focused one, keep focus on it;
+            // otherwise focus the first visible window once available.
+            let current_is_visible = self
+                .focused_window
+                .and_then(|fid| self.windows.get(&fid))
+                .is_some_and(|w| {
+                    w.output == out_name
+                        && self
+                            .outputs
+                            .get(&out_name)
+                            .is_some_and(|o| w.tags.intersects(o.selected_tags))
+                });
+            if !current_is_visible {
+                let next = self.preferred_visible_window_on(&out_name);
+                self.focused_window = next;
+            }
+        } else if visible_now && self.focused_window.is_none() {
+            self.focus_window(Some(id));
+        }
+
+        self.relayout_all();
     }
 
     /// Marks a window as requesting attention (sets urgency without stealing focus if it is
@@ -429,7 +529,8 @@ impl CompositorCore {
         }
     }
 
-    /// Switches the focused output to view `tags` (ignoring empty masks).
+    /// Switches the focused output to view `tags` (ignoring empty masks), saving the current
+    /// workspace's focused window and restoring the last focused window on `tags`.
     pub fn view_tags(&mut self, tags: TagMask) {
         if tags.is_empty() {
             return;
@@ -437,10 +538,22 @@ impl CompositorCore {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        if let Some(fid) = self.focused_window
+            && self.is_window_visible_on(fid, out_name)
+            && let Some(out) = self.outputs.get_mut(out_name)
+        {
+            out.last_focused_by_tag
+                .insert(out.selected_tags.bits(), fid);
+        }
         if let Some(out) = self.outputs.get_mut(out_name) {
             out.selected_tags = tags;
         }
-        self.focused_window = self.first_visible_window_on(out_name);
+        self.focused_window = self.preferred_visible_window_on(out_name);
+        if let Some(fid) = self.focused_window
+            && let Some(win) = self.windows.get_mut(&fid)
+        {
+            win.urgent = false;
+        }
         self.relayout_all();
     }
 
@@ -449,8 +562,21 @@ impl CompositorCore {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        if let Some(fid) = self.focused_window
+            && self.is_window_visible_on(fid, out_name)
+            && let Some(out) = self.outputs.get_mut(out_name)
+        {
+            out.last_focused_by_tag
+                .insert(out.selected_tags.bits(), fid);
+        }
         if let Some(out) = self.outputs.get_mut(out_name) {
             out.selected_tags = out.selected_tags.toggle_non_empty(tags);
+        }
+        let keep_current = self
+            .focused_window
+            .is_some_and(|fid| self.is_window_visible_on(fid, out_name));
+        if !keep_current {
+            self.focused_window = self.preferred_visible_window_on(out_name);
         }
         self.relayout_all();
     }
@@ -497,22 +623,26 @@ impl CompositorCore {
         if tags.is_empty() {
             return;
         }
-        let moved_output = if let Some(id) = self.focused_window
+        let moved = if let Some(id) = self.focused_window
             && let Some(win) = self.windows.get_mut(&id)
         {
             win.tags = tags;
-            Some(win.output.clone())
+            Some((id, win.output.clone()))
         } else {
             None
         };
-        if let Some(out_name) = moved_output {
+        if let Some((moved_id, out_name)) = moved {
+            if let Some(out) = self.outputs.get_mut(&out_name) {
+                out.last_focused_by_tag.insert(tags.bits(), moved_id);
+            }
             self.relayout_all();
             if self
                 .outputs
                 .get(&out_name)
                 .is_some_and(|o| !tags.intersects(o.selected_tags))
             {
-                self.focused_window = self.first_visible_window_on(&out_name);
+                let next = self.preferred_visible_window_on(&out_name);
+                self.focus_window(next);
             }
         }
     }
@@ -802,6 +932,28 @@ impl CompositorCore {
         }
     }
 
+    fn is_window_visible_on(&self, id: u64, output_name: &str) -> bool {
+        let Some(selected) = self.outputs.get(output_name).map(|o| o.selected_tags) else {
+            return false;
+        };
+        self.windows.get(&id).is_some_and(|w| {
+            w.output == output_name
+                && w.swallowed_by.is_none()
+                && !w.is_scratchpad_hidden()
+                && w.tags.intersects(selected)
+        })
+    }
+
+    fn preferred_visible_window_on(&self, output_name: &str) -> Option<u64> {
+        let out = self.outputs.get(output_name)?;
+        if let Some(&remembered) = out.last_focused_by_tag.get(&out.selected_tags.bits())
+            && self.is_window_visible_on(remembered, output_name)
+        {
+            return Some(remembered);
+        }
+        self.first_visible_window_on(output_name)
+    }
+
     fn first_visible_window_on(&self, output_name: &str) -> Option<u64> {
         let selected = self.outputs.get(output_name)?.selected_tags;
         self.window_order.iter().copied().find(|id| {
@@ -1033,6 +1185,124 @@ mod tests {
         core.focus_window(Some(w1));
         let snap2 = core.export_wm_state();
         assert_eq!(snap2.outputs.first().map(|o| o.urgent_tags), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn view_tags_remembers_last_focused_window_per_workspace() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let w1 = core.map_window(NewWindowSpec {
+            app_id: "foot".to_owned(),
+            title: "Left".to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        let w2 = core.map_window(NewWindowSpec {
+            app_id: "firefox".to_owned(),
+            title: "Right".to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        // Explicitly select w2 on tag 1 (second window, not first).
+        core.focus_window(Some(w2));
+        assert_eq!(core.export_wm_state().focused_window_id, Some(w2));
+
+        // Switch to tag 2, open w3 & w4, and select w3.
+        let Some(tag2) = TagMask::from_tag(2) else {
+            unreachable!();
+        };
+        core.view_tags(tag2);
+        let w3 = core.map_window(NewWindowSpec {
+            app_id: "foot".to_owned(),
+            title: "Tag2-A".to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        let _w4 = core.map_window(NewWindowSpec {
+            app_id: "foot".to_owned(),
+            title: "Tag2-B".to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        core.focus_window(Some(w3));
+
+        // Switching back to tag 1 must restore w2 (not jump to w1!).
+        core.view_tags(TagMask::TAG_ONE);
+        assert_eq!(core.export_wm_state().focused_window_id, Some(w2));
+        // Switching back to tag 2 must restore w3!
+        core.view_tags(tag2);
+        assert_eq!(core.export_wm_state().focused_window_id, Some(w3));
+        // Closing w2 on tag 1 falls back cleanly to w1.
+        core.view_tags(TagMask::TAG_ONE);
+        core.unmap_window(w2);
+        assert_eq!(core.export_wm_state().focused_window_id, Some(w1));
+        Ok(())
+    }
+
+    #[test]
+    fn reload_restore_preserves_window_order_tags_and_focus_despite_spawn_race()
+    -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let Some(tag2) = TagMask::from_tag(2) else {
+            unreachable!();
+        };
+
+        // Simulate slot 1 (right/stack, focused=true) connecting BEFORE slot 0 (left/master, focused=false)
+        // and slot 2 (on tag 2) connecting last.
+        let right = core.map_window_with_focus(
+            NewWindowSpec {
+                app_id: "foot".to_owned(),
+                title: "Right".to_owned(),
+                initial_size: (800, 600),
+                kind: WindowKind::Normal,
+                parent_terminal_id: None,
+            },
+            false,
+        );
+        core.apply_restored_window_placement(right, TagMask::TAG_ONE, 1, true, true);
+
+        let left = core.map_window_with_focus(
+            NewWindowSpec {
+                app_id: "foot".to_owned(),
+                title: "Left".to_owned(),
+                initial_size: (800, 600),
+                kind: WindowKind::Normal,
+                parent_terminal_id: None,
+            },
+            false,
+        );
+        core.apply_restored_window_placement(left, TagMask::TAG_ONE, 0, false, true);
+
+        let bg = core.map_window_with_focus(
+            NewWindowSpec {
+                app_id: "foot".to_owned(),
+                title: "Tag2".to_owned(),
+                initial_size: (800, 600),
+                kind: WindowKind::Normal,
+                parent_terminal_id: None,
+            },
+            false,
+        );
+        core.apply_restored_window_placement(bg, tag2, 2, false, true);
+
+        let wm = core.export_wm_state();
+        let ids: Vec<u64> = wm.windows.iter().map(|w| w.id).collect();
+        assert_eq!(ids, vec![left, right, bg]);
+        // Slot 0 (`left`) must sit to the left of slot 1 (`right`) despite mapping second!
+        let left_x = wm.windows.iter().find(|w| w.id == left).map(|w| w.geometry.x);
+        let right_x = wm.windows.iter().find(|w| w.id == right).map(|w| w.geometry.x);
+        assert!(left_x < right_x);
+        // Active focus must remain on `right` (which was focused before reload)!
+        assert_eq!(wm.focused_window_id, Some(right));
+        // `bg` must live on tag 2, not tag 1.
+        assert_eq!(
+            wm.windows.iter().find(|w| w.id == bg).map(|w| w.tag_mask),
+            Some(tag2.bits())
+        );
         Ok(())
     }
 }

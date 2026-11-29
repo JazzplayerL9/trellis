@@ -60,6 +60,27 @@ pub fn hit_test_bar_tag(
     None
 }
 
+/// Porter-Duff `source-over` compositing for Wayland premultiplied RGBA8 pixels.
+#[inline]
+fn blend_premul_over(dst: &mut [u8; 4], src: [u8; 4]) {
+    let a = src[3];
+    if a == 0 {
+        return;
+    }
+    if a == 255 {
+        *dst = src;
+        return;
+    }
+    let inv_a = u16::from(255_u8.saturating_sub(a));
+    for (d, s) in dst.iter_mut().take(3).zip(src.into_iter().take(3)) {
+        let blended = u16::from(s)
+            .saturating_add((u16::from(*d).saturating_mul(inv_a) + 127) / 255)
+            .min(255);
+        *d = u8::try_from(blended).unwrap_or(255);
+    }
+    dst[3] = 255;
+}
+
 /// In-memory RGBA8 framebuffer rendered directly from a Trellis [`StateSnapshot`].
 #[derive(Debug, Clone)]
 pub struct Framebuffer {
@@ -164,15 +185,48 @@ impl Framebuffer {
     /// Blits an RGBA8 source image onto this framebuffer at `(dst_x, dst_y)`, clipping safely
     /// to framebuffer bounds.
     pub fn blit_rgba(&mut self, dst_x: i32, dst_y: i32, src_w: u32, src_h: u32, src_rgba: &[u8]) {
+        self.blit_rgba_clipped(
+            dst_x,
+            dst_y,
+            src_w,
+            src_h,
+            src_rgba,
+            Rect {
+                x: 0,
+                y: 0,
+                width: self.width,
+                height: self.height,
+            },
+        );
+    }
+
+    /// Blits a premultiplied RGBA8 source image onto this framebuffer at `(dst_x, dst_y)`,
+    /// strictly clipped to `clip` (intersected with framebuffer bounds) and alpha-blended.
+    pub fn blit_rgba_clipped(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        src_w: u32,
+        src_h: u32,
+        src_rgba: &[u8],
+        clip: Rect,
+    ) {
         let fb_w = i64::from(self.width);
         let fb_h = i64::from(self.height);
+        let min_col = i64::from(clip.x).max(0);
+        let min_row = i64::from(clip.y).max(0);
+        let max_col = (i64::from(clip.x) + i64::from(clip.width)).min(fb_w);
+        let max_row = (i64::from(clip.y) + i64::from(clip.height)).min(fb_h);
+        if min_col >= max_col || min_row >= max_row {
+            return;
+        }
+
         let src_w_i64 = i64::from(src_w);
         let origin_x = i64::from(dst_x);
         let origin_y = i64::from(dst_y);
 
-        // Compute horizontal intersection once for all rows.
-        let clip_x0 = origin_x.max(0);
-        let clip_x1 = (origin_x + src_w_i64).min(fb_w);
+        let clip_x0 = origin_x.max(min_col);
+        let clip_x1 = (origin_x + src_w_i64).min(max_col);
         if clip_x0 >= clip_x1 {
             return;
         }
@@ -195,7 +249,7 @@ impl Framebuffer {
 
         for src_row in 0..src_h {
             let target_row = origin_y + i64::from(src_row);
-            if target_row < 0 || target_row >= fb_h {
+            if target_row < min_row || target_row >= max_row {
                 continue;
             }
             let (Ok(dst_row), Ok(src_row_u)) =
@@ -218,9 +272,7 @@ impl Framebuffer {
             let (src_pxs, _) = src_slice.as_chunks::<4>();
             let (dst_pxs, _) = dst_slice.as_chunks_mut::<4>();
             for (spx, dpx) in src_pxs.iter().zip(dst_pxs.iter_mut()) {
-                if spx[3] != 0 {
-                    *dpx = *spx;
-                }
+                blend_premul_over(dpx, *spx);
             }
         }
     }
@@ -236,22 +288,59 @@ impl Framebuffer {
         src_rgba: &[u8],
         scale: u32,
     ) {
+        self.blit_rgba_scaled_clipped(
+            dst_x,
+            dst_y,
+            src_w,
+            src_h,
+            src_rgba,
+            scale,
+            Rect {
+                x: 0,
+                y: 0,
+                width: self.width,
+                height: self.height,
+            },
+        );
+    }
+
+    /// Blits a premultiplied RGBA8 source image onto this framebuffer with integer scaling
+    /// `scale`, strictly clipped to `clip` and alpha-blended so CSD drop shadows never spill
+    /// into neighboring tiled windows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_rgba_scaled_clipped(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        src_w: u32,
+        src_h: u32,
+        src_rgba: &[u8],
+        scale: u32,
+        clip: Rect,
+    ) {
         let factor = scale.max(1);
         if factor == 1 {
-            self.blit_rgba(dst_x, dst_y, src_w, src_h, src_rgba);
+            self.blit_rgba_clipped(dst_x, dst_y, src_w, src_h, src_rgba, clip);
             return;
         }
         let factor_i64 = i64::from(factor);
         let fb_w = i64::from(self.width);
         let fb_h = i64::from(self.height);
+        let min_col = i64::from(clip.x).max(0);
+        let min_row = i64::from(clip.y).max(0);
+        let max_col = (i64::from(clip.x) + i64::from(clip.width)).min(fb_w);
+        let max_row = (i64::from(clip.y) + i64::from(clip.height)).min(fb_h);
+        if min_col >= max_col || min_row >= max_row {
+            return;
+        }
         for src_row in 0..src_h {
             let base_y = i64::from(dst_y) + i64::from(src_row) * factor_i64;
-            if base_y + factor_i64 <= 0 || base_y >= fb_h {
+            if base_y + factor_i64 <= min_row || base_y >= max_row {
                 continue;
             }
             for src_col in 0..src_w {
                 let base_x = i64::from(dst_x) + i64::from(src_col) * factor_i64;
-                if base_x + factor_i64 <= 0 || base_x >= fb_w {
+                if base_x + factor_i64 <= min_col || base_x >= max_col {
                     continue;
                 }
                 let src_idx = usize::try_from(src_row)
@@ -265,19 +354,26 @@ impl Framebuffer {
                 if alpha == 0 {
                     continue;
                 }
-                let color = RgbaColor {
-                    r: red,
-                    g: green,
-                    b: blue,
-                    a: alpha,
-                };
-                for sub_y in 0..factor_i64 {
-                    let Ok(py) = u32::try_from(base_y + sub_y) else {
+                let y0 = base_y.max(min_row);
+                let y1 = (base_y + factor_i64).min(max_row);
+                let x0 = base_x.max(min_col);
+                let x1 = (base_x + factor_i64).min(max_col);
+                for py in y0..y1 {
+                    let Ok(uy) = usize::try_from(py) else {
                         continue;
                     };
-                    for sub_x in 0..factor_i64 {
-                        if let Ok(px) = u32::try_from(base_x + sub_x) {
-                            self.set_pixel(px, py, color);
+                    for px in x0..x1 {
+                        let Ok(ux) = usize::try_from(px) else {
+                            continue;
+                        };
+                        let idx = uy
+                            .saturating_mul(usize::try_from(self.width).unwrap_or(0))
+                            .saturating_add(ux)
+                            .saturating_mul(4);
+                        if let Some(dpx) = self.pixels.get_mut(idx..idx + 4)
+                            && let Ok(arr) = <&mut [u8; 4]>::try_from(dpx)
+                        {
+                            blend_premul_over(arr, [red, green, blue, alpha]);
                         }
                     }
                 }
@@ -1081,5 +1177,44 @@ mod tests {
         // Bottom bar edge works too.
         assert_eq!(hit_test_bar_tag(15.0, 985.0, BarEdge::Bottom, 28, 1000), Some(1));
         assert_eq!(hit_test_bar_tag(15.0, 14.0, BarEdge::Bottom, 28, 1000), None);
+    }
+
+    #[test]
+    fn blit_rgba_scaled_clipped_prevents_csd_shadow_spill_into_neighbor_tile() {
+        let neighbor_bg = RgbaColor {
+            r: 40,
+            g: 180,
+            b: 90,
+            a: 255,
+        };
+        let mut fb = Framebuffer::new(10, 4, neighbor_bg);
+        // 6x1 premultiplied source with solid red pixels inside tile + faint shadow extending right.
+        let src: Vec<u8> = vec![
+            200, 10, 10, 255, // x=0
+            200, 10, 10, 255, // x=1
+            200, 10, 10, 255, // x=2
+            200, 10, 10, 255, // x=3
+            0, 0, 0, 64, // x=4: CSD shadow spilling past tile clip
+            0, 0, 0, 32, // x=5: CSD shadow spilling past tile clip
+        ];
+        let tile_clip = Rect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        };
+        fb.blit_rgba_scaled_clipped(0, 0, 6, 1, &src, 1, tile_clip);
+        assert_eq!(
+            fb.get_pixel(3, 0),
+            Some(RgbaColor {
+                r: 200,
+                g: 10,
+                b: 10,
+                a: 255,
+            })
+        );
+        // Neighbor pixels at x=4, x=5 must remain untouched!
+        assert_eq!(fb.get_pixel(4, 0), Some(neighbor_bg));
+        assert_eq!(fb.get_pixel(5, 0), Some(neighbor_bg));
     }
 }

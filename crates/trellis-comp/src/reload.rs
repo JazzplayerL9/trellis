@@ -47,6 +47,9 @@ pub struct SavedTerminal {
     pub cwd: PathBuf,
     /// Tag bitmask where the terminal lived (9-bitmask, `1..=9`).
     pub tag_mask: u16,
+    /// Whether this terminal was the actively focused window right before reload.
+    #[serde(default)]
+    pub focused: bool,
 }
 
 /// Bounded session state preserved across a live `trellis-comp` binary upgrade reload.
@@ -265,6 +268,7 @@ mod tests {
             vec![SavedTerminal {
                 cwd: PathBuf::from("/tmp"),
                 tag_mask: 0b0000_0010,
+                focused: true,
             }],
         );
         let written = save_reload_checkpoint(&dir, &ckpt).ok();

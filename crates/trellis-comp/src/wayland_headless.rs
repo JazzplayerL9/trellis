@@ -206,6 +206,14 @@ struct TrackedToplevel {
     surface: ToplevelSurface,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PendingRestore {
+    slot_index: usize,
+    tag_mask: u16,
+    focused: bool,
+    has_focused_peer: bool,
+}
+
 /// Smithay compositor state bridging real Wayland protocol handlers onto [`CompositorCore`].
 pub struct HeadlessWaylandState {
     /// Pure-Rust `dwl` tiling core.
@@ -258,6 +266,8 @@ pub struct HeadlessWaylandState {
     dmabuf_buffers: HashMap<ObjectId, CommittedDmabuf>,
     /// Superseded `dmabuf` `WlBuffer`s released right after the next GLES frame finishes.
     retired_dmabuf_buffers: Vec<WlBuffer>,
+    /// Reload-restored terminal PIDs mapped to their saved tiling slot, tags, and focus flag.
+    pending_restores: HashMap<i32, PendingRestore>,
 }
 
 impl HeadlessWaylandState {
@@ -362,6 +372,7 @@ impl HeadlessWaylandState {
             shm_buffers: HashMap::new(),
             dmabuf_buffers: HashMap::new(),
             retired_dmabuf_buffers: Vec::new(),
+            pending_restores: HashMap::new(),
         })
     }
 
@@ -913,6 +924,12 @@ impl HeadlessWaylandState {
                     win_x.saturating_sub(geo_off.x),
                     win_y.saturating_sub(geo_off.y),
                 ));
+                let win_clip = Rect {
+                    x: win_x.saturating_mul(out_scale_i32),
+                    y: win_y.saturating_mul(out_scale_i32),
+                    width: summary.geometry.width.saturating_mul(out_scale),
+                    height: summary.geometry.height.saturating_mul(out_scale),
+                };
                 let mut drew_any_shm = false;
                 with_surface_tree_upward(
                     tracked.surface.wl_surface(),
@@ -926,13 +943,14 @@ impl HeadlessWaylandState {
                             let phys_x = loc.x.saturating_mul(out_scale_i32);
                             let phys_y = loc.y.saturating_mul(out_scale_i32);
                             let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
-                            fb.blit_rgba_scaled(
+                            fb.blit_rgba_scaled_clipped(
                                 phys_x,
                                 phys_y,
                                 buf.width,
                                 buf.height,
                                 &buf.rgba,
                                 blit_scale,
+                                win_clip,
                             );
                             drew_any_shm = true;
                         }
@@ -961,6 +979,15 @@ impl HeadlessWaylandState {
             }
         }
 
+        self.blit_layer_bar(fb, out_scale);
+
+        if draw_cursor {
+            let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
+            fb.draw_cursor(cursor_x, cursor_y, cursor_scale);
+        }
+    }
+
+    fn blit_layer_bar(&self, fb: &mut crate::headless_render::Framebuffer, out_scale: u32) {
         if let Some(bar_buf) = self.latest_layer_shm_buffer() {
             let blit_scale = (out_scale / bar_buf.buffer_scale.max(1)).max(1);
             let bar_y = match self.core.config().bar.edge {
@@ -972,11 +999,6 @@ impl HeadlessWaylandState {
                 .unwrap_or(0),
             };
             fb.blit_rgba_scaled(0, bar_y, bar_buf.width, bar_buf.height, &bar_buf.rgba, blit_scale);
-        }
-
-        if draw_cursor {
-            let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
-            fb.draw_cursor(cursor_x, cursor_y, cursor_scale);
         }
     }
 
@@ -1622,16 +1644,37 @@ impl XdgShellHandler for HeadlessWaylandState {
         let surf_id = surface.wl_surface().id();
         self.output.enter(surface.wl_surface());
         let (title, app_id) = read_toplevel_metadata(&surface);
-        let window_id = self.core.map_window(NewWindowSpec {
-            app_id: app_id.unwrap_or_default(),
-            title: title.unwrap_or_default(),
-            initial_size: (640, 480),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        });
+        let pending_restore = self
+            .display_handle
+            .get_client(surf_id.clone())
+            .ok()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .and_then(|creds| self.pending_restores.remove(&creds.pid));
+
+        let window_id = self.core.map_window_with_focus(
+            NewWindowSpec {
+                app_id: app_id.unwrap_or_default(),
+                title: title.unwrap_or_default(),
+                initial_size: (640, 480),
+                kind: WindowKind::Normal,
+                parent_terminal_id: None,
+            },
+            pending_restore.is_none(),
+        );
         self.toplevels
             .insert(surf_id, TrackedToplevel { window_id, surface });
-        self.core.focus_window(Some(window_id));
+
+        if let Some(restore) = pending_restore {
+            self.core.apply_restored_window_placement(
+                window_id,
+                TagMask::from_raw(restore.tag_mask),
+                restore.slot_index,
+                restore.focused,
+                restore.has_focused_peer,
+            );
+        } else {
+            self.core.focus_window(Some(window_id));
+        }
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
         self.push_all_toplevel_configures();
@@ -2017,8 +2060,15 @@ impl HeadlessWaylandServer {
             && privacy.trigger == Some(trellis_proto::PrivacyTrigger::UserHotkey);
 
         let mut terminals = Vec::new();
-        for tracked in self.state.toplevels.values() {
-            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
+        // Iterate `wm.windows` in deterministic tiling order (never `HashMap` `toplevels.values()`!)
+        // so reloaded terminals keep their exact master/stack positions, tags, and focus.
+        for summary in &wm.windows {
+            let Some(tracked) = self
+                .state
+                .toplevels
+                .values()
+                .find(|t| t.window_id == summary.id)
+            else {
                 continue;
             };
             let app_lower = summary.app_id.to_ascii_lowercase();
@@ -2040,6 +2090,7 @@ impl HeadlessWaylandServer {
                 terminals.push(SavedTerminal {
                     cwd,
                     tag_mask: summary.tag_mask,
+                    focused: wm.focused_window_id == Some(summary.id),
                 });
             }
         }
@@ -2057,7 +2108,7 @@ impl HeadlessWaylandServer {
 
     /// Applies a [`ReloadCheckpoint`] captured moments before an in-session compositor reload:
     /// restores tag/layout state, re-engages Privacy Blackout fail-closed if it was active,
-    /// and re-launches saved terminal working directories.
+    /// and re-launches saved terminal working directories in their exact saved slots and tags.
     pub fn apply_reload_checkpoint(&mut self, ckpt: &ReloadCheckpoint) {
         let gate = self.state.core.privacy_gate_mut();
         if ckpt.user_privacy_blackout {
@@ -2077,13 +2128,27 @@ impl HeadlessWaylandServer {
             ckpt.nmaster,
         );
         self.state.surface_dirty = true;
+        self.state.pending_restores.clear();
+        let has_focused_peer = ckpt.terminals.iter().any(|t| t.focused);
 
         if ckpt.terminals.is_empty() {
-            self.spawn_terminal_in_dir(None);
+            let _ = self.spawn_terminal_in_dir(None);
         } else {
-            for saved in &ckpt.terminals {
+            for (slot_index, saved) in ckpt.terminals.iter().enumerate() {
                 let dir = saved.cwd.is_dir().then_some(saved.cwd.as_path());
-                self.spawn_terminal_in_dir(dir);
+                if let Some(pid) = self.spawn_terminal_in_dir(dir)
+                    && let Ok(pid_i32) = i32::try_from(pid)
+                {
+                    self.state.pending_restores.insert(
+                        pid_i32,
+                        PendingRestore {
+                            slot_index,
+                            tag_mask: saved.tag_mask,
+                            focused: saved.focused,
+                            has_focused_peer,
+                        },
+                    );
+                }
             }
         }
     }
@@ -2091,7 +2156,7 @@ impl HeadlessWaylandServer {
     /// Spawns a Wayland terminal (`$TERMINAL`, `foot`, `kitty`, `alacritty`, or `konsole`)
     /// detached and wired directly into this compositor's `WAYLAND_DISPLAY` socket.
     pub fn spawn_terminal(&mut self) {
-        self.spawn_terminal_in_dir(None);
+        let _ = self.spawn_terminal_in_dir(None);
     }
 
     /// Spawns the interactive `.desktop` application launcher (`Super+R`) inside a centered
@@ -2135,8 +2200,9 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Spawns a Wayland terminal optionally starting inside working directory `cwd`.
-    pub fn spawn_terminal_in_dir(&mut self, cwd: Option<&Path>) {
+    /// Spawns a Wayland terminal optionally starting inside working directory `cwd`,
+    /// returning its child PID if spawned.
+    pub fn spawn_terminal_in_dir(&mut self, cwd: Option<&Path>) -> Option<u32> {
         let runtime_dir = self
             .socket_path
             .parent()
@@ -2168,9 +2234,10 @@ impl HeadlessWaylandServer {
             }
             match cmd.spawn() {
                 Ok(child) => {
-                    info!(terminal = %bin, pid = child.id(), wayland_display = %self.socket_name, "spawned Wayland terminal");
+                    let pid = child.id();
+                    info!(terminal = %bin, pid, wayland_display = %self.socket_name, "spawned Wayland terminal");
                     self.spawned_children.push(child);
-                    return;
+                    return Some(pid);
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => {
@@ -2179,6 +2246,7 @@ impl HeadlessWaylandServer {
             }
         }
         warn!("no Wayland terminal emulator found (install `foot` or set $TERMINAL)");
+        None
     }
 
     /// Forwards an XKB keycode (`evdev + 8`) to the currently focused Wayland client and flushes.
