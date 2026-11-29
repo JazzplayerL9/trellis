@@ -215,6 +215,9 @@ impl DrmRuntime {
     fn request_reload(&mut self) {
         // A terminal closed just now must be really gone before the next compositor looks for
         // orphaned sessions to reattach.
+        // Terminals that already closed their window but whose process hasn't exited yet are
+        // not checkpointed; end their sessions now so the next compositor can't adopt them.
+        self.server.end_sessions_of_closing_terminals();
         self.server
             .finish_pending_session_kills(Duration::from_secs(2));
         let ckpt = self.server.build_reload_checkpoint();
@@ -961,6 +964,8 @@ pub fn run_drm_session(
             warn!("session locked while a reload was pending; cancelling the reload");
             runtime.exit_reason = None;
             let _ = take_reload_checkpoint(&runtime.runtime_dir);
+            // The session keeps running: terminals, the launcher and relaunches must work again.
+            runtime.server.unfreeze_spawns();
         }
     }
 

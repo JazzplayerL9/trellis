@@ -115,16 +115,39 @@ pub fn parse_trellis_sessions(list_json: &str) -> Vec<String> {
 /// Lists live Trellis shpool sessions (empty if shpool is missing or fails).
 #[must_use]
 pub fn list_trellis_sessions() -> Vec<String> {
-    std::process::Command::new("shpool")
+    use std::io::Read as _;
+    // Bounded: a hung shpool daemon must never block compositor startup or logout.
+    const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+    let Ok(mut child) = std::process::Command::new("shpool")
         .args(["list", "--json"])
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|json| parse_trellis_sessions(&json))
-        .unwrap_or_default()
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let deadline = std::time::Instant::now() + LIST_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let mut json = String::new();
+    if status.is_some_and(|s| s.success())
+        && let Some(mut out) = child.stdout.take()
+    {
+        let _ = out.read_to_string(&mut json);
+    }
+    parse_trellis_sessions(&json)
 }
 
 /// `true` for names Trellis itself generated, so we never touch the user's own sessions.

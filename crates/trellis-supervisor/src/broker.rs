@@ -468,7 +468,6 @@ impl SupervisorBroker {
         }
         // Notify connection loops FIRST so AI/MCP sockets sever immediately.
         if new_privacy.active {
-            // `send_replace` stores the value even when nobody is subscribed yet.
             // `send_modify` updates in place under one lock (borrowing the value while calling
             // `send_replace` would self-deadlock) and stores it even with no subscribers.
             self.privacy_active_tx

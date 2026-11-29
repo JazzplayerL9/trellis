@@ -1410,3 +1410,62 @@ fn gui_relaunch_waits_for_the_pre_reload_instance_to_exit() -> Result<(), Box<dy
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }
+
+#[test]
+fn cancelled_reload_unfreezes_spawning() -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Instant;
+    use trellis_comp::reload::{ReloadCheckpoint, SavedGuiApp};
+
+    let runtime_dir = isolated_runtime_dir("unfreeze");
+    let mut server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-unfreeze-0",
+        TrellisConfig::default(),
+        1280,
+        800,
+    )?;
+    let ckpt = ReloadCheckpoint::new(
+        0b1,
+        trellis_proto::LayoutKind::Tile,
+        0.55,
+        1,
+        false,
+        false,
+        Vec::new(),
+        vec![SavedGuiApp {
+            app_id: "trellis-unfreeze-probe".to_owned(),
+            argv: vec!["true".to_owned()],
+            cwd: None,
+            slot_index: 0,
+            tag_mask: 0b1,
+            floating: false,
+            focused: false,
+            pid: None, // no old instance: ready immediately
+        }],
+        std::collections::BTreeMap::new(),
+    );
+    server.apply_reload_checkpoint(&ckpt);
+    // A reload was committed: nothing may spawn.
+    server.freeze_spawns();
+    server.pump_once()?;
+    assert_eq!(
+        server.pending_relaunch_count(),
+        1,
+        "frozen: relaunch must wait"
+    );
+    // The reload got cancelled (session locked): spawning must work again.
+    server.unfreeze_spawns();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.pending_relaunch_count() > 0 && Instant::now() < deadline {
+        server.pump_once()?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        server.pending_relaunch_count(),
+        0,
+        "unfrozen: relaunch must run"
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}

@@ -3493,6 +3493,36 @@ impl HeadlessWaylandServer {
         self.spawns_frozen = true;
     }
 
+    /// Re-enables spawning after a reload was cancelled (e.g. the session locked first).
+    pub const fn unfreeze_spawns(&mut self) {
+        self.spawns_frozen = false;
+    }
+
+    /// `true` while spawning is frozen for a committed reload.
+    #[must_use]
+    pub const fn spawns_frozen(&self) -> bool {
+        self.spawns_frozen
+    }
+
+    /// Ends the shpool sessions of terminals that mapped a window earlier but have none now:
+    /// they are closing (their process just hasn't exited yet), so a reload must not carry
+    /// them over or leave them for orphan adoption.
+    pub fn end_sessions_of_closing_terminals(&mut self) {
+        let mapped = self.live_toplevel_client_pids();
+        let closing: Vec<u32> = self
+            .terminal_mapped
+            .iter()
+            .copied()
+            .filter(|pid| i32::try_from(*pid).is_ok_and(|p| !mapped.contains(&p)))
+            .collect();
+        for pid in closing {
+            let _ = self.terminal_mapped.remove(&pid);
+            if let Some(session) = self.terminal_sessions.remove(&pid) {
+                self.kill_terminal_session(&session);
+            }
+        }
+    }
+
     /// Waits (up to `timeout`) for in-flight `shpool kill`s. Called before a reload so a
     /// terminal the user just closed is really gone and the next compositor doesn't reattach
     /// its session as an orphan.
@@ -3508,8 +3538,12 @@ impl HeadlessWaylandServer {
         }
         warn!(
             pending = self.session_kills.len(),
-            "shpool kill still running at reload"
+            "shpool kill still running after the deadline; terminating it"
         );
+        for mut child in std::mem::take(&mut self.session_kills) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     /// Process IDs of clients that currently have a mapped toplevel.
