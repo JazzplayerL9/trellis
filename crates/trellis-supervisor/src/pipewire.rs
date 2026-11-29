@@ -11,16 +11,19 @@
 //! - [`PwDumpJsonFramer`] extracts complete top-level JSON arrays from a streaming
 //!   `pw-dump --monitor` byte stream with a hard byte ceiling ([`MAX_PW_DUMP_FRAME_BYTES`])
 //!   so a runaway or corrupt stream can never exhaust memory.
-//! - [`spawn_pipewire_bridge`] streams live updates into [`SupervisorBroker`] and
-//!   degrades gracefully when `PipeWire` is absent (e.g., headless CI).
+//! - [`spawn_pipewire_bridge`] streams live updates into [`SupervisorBroker`], reads the
+//!   child's output in bounded chunks ([`MAX_PW_DUMP_CHUNK_BYTES`]), respawns `pw-dump`
+//!   with capped exponential backoff when it exits (e.g. `PipeWire` restarts), and
+//!   degrades gracefully when `pw-dump` is not installed (e.g., headless CI).
 
 use std::collections::HashMap;
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt as _, BufReader};
-use tokio::process::Command;
-use tracing::{debug, info};
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
+use tokio::process::{Child, Command};
+use tracing::{debug, info, warn};
 use trellis_proto::{AudioState, ClientRole, HealthSeverity, IpcRequest, MAX_AUDIO_VOLUME_PCT};
 
 use crate::broker::SupervisorBroker;
@@ -372,22 +375,121 @@ impl PwDumpGraphTracker {
     }
 }
 
+/// Maximum bytes read from `pw-dump` in one chunk before handing them to the framer.
+///
+/// Bounds the line buffer independently of the framer's [`MAX_PW_DUMP_FRAME_BYTES`]
+/// ceiling: a stream that never emits `\n` is consumed in fixed-size chunks instead of
+/// growing a single `String` without limit.
+pub const MAX_PW_DUMP_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Capped exponential restart policy for the `pw-dump --monitor` child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PwDumpRestartPolicy {
+    /// First restart delay after `pw-dump` exits.
+    pub initial: Duration,
+    /// Maximum restart delay.
+    pub max: Duration,
+    /// A session that ran at least this long resets the delay to `initial`.
+    pub stable_after: Duration,
+}
+
+impl Default for PwDumpRestartPolicy {
+    fn default() -> Self {
+        Self {
+            initial: Duration::from_secs(1),
+            max: Duration::from_secs(60),
+            stable_after: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A running `pw-dump --monitor` output stream (and the child that must stay alive).
+pub struct PwDumpSource {
+    /// JSON output of `pw-dump --monitor`.
+    pub stdout: Box<dyn AsyncRead + Send + Unpin>,
+    /// Child process kept alive (and killed on drop) for the lifetime of the stream.
+    pub child: Option<Child>,
+}
+
+impl std::fmt::Debug for PwDumpSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PwDumpSource")
+            .field("child", &self.child)
+            .finish_non_exhaustive()
+    }
+}
+
+fn spawn_pw_dump() -> std::io::Result<PwDumpSource> {
+    let mut child = Command::new("pw-dump")
+        .arg("--monitor")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("pw-dump stdout was not captured"))?;
+    Ok(PwDumpSource {
+        stdout: Box::new(stdout),
+        child: Some(child),
+    })
+}
+
 /// Spawns a background task streaming live `PipeWire` audio state via `pw-dump --monitor`
 /// into `broker` under [`ClientRole::SystemDaemon`].
 ///
-/// Degrades gracefully if `pw-dump` or the `PipeWire` daemon is unavailable.
+/// Degrades gracefully if `pw-dump` is not installed, and respawns it with capped
+/// exponential backoff whenever it exits (e.g. when the `PipeWire` daemon restarts).
 #[must_use]
 pub fn spawn_pipewire_bridge(broker: SupervisorBroker) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut child = match Command::new("pw-dump")
-            .arg("--monitor")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(err) => {
+    tokio::spawn(run_pipewire_bridge(
+        broker,
+        spawn_pw_dump,
+        PwDumpRestartPolicy::default(),
+    ))
+}
+
+/// Supervises `pw-dump` sessions produced by `open`, restarting with `policy` backoff.
+///
+/// Returns only if `open` fails with [`std::io::ErrorKind::NotFound`] (no `pw-dump`
+/// binary); every other failure or stream end triggers a delayed restart. `open` is
+/// injectable so tests can feed in-memory streams instead of spawning `pw-dump`.
+pub async fn run_pipewire_bridge<F>(
+    broker: SupervisorBroker,
+    mut open: F,
+    policy: PwDumpRestartPolicy,
+) where
+    F: FnMut() -> std::io::Result<PwDumpSource>,
+{
+    let mut delay = policy.initial;
+    let mut last_published: Option<AudioState> = None;
+    loop {
+        let started = Instant::now();
+        match open() {
+            Ok(source) => {
+                info!("started live PipeWire pw-dump --monitor audio bridge");
+                stream_pw_dump(
+                    source.stdout,
+                    &broker,
+                    &mut last_published,
+                    MAX_PW_DUMP_CHUNK_BYTES,
+                )
+                .await;
+                drop(source.child);
+                if started.elapsed() >= policy.stable_after {
+                    delay = policy.initial;
+                }
+                warn!(?delay, "pw-dump exited; restarting PipeWire bridge");
+                let _ = broker
+                    .record_health(
+                        "pipewire",
+                        HealthSeverity::Warning,
+                        format!("pw-dump exited; restarting in {} ms", delay.as_millis()),
+                    )
+                    .await;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 info!(error = %err, "pw-dump unavailable; running without live PipeWire bridge");
                 let _ = broker
                     .record_health(
@@ -398,43 +500,74 @@ pub fn spawn_pipewire_bridge(broker: SupervisorBroker) -> tokio::task::JoinHandl
                     .await;
                 return;
             }
-        };
-
-        let Some(stdout) = child.stdout.take() else {
-            return;
-        };
-
-        info!("started live PipeWire pw-dump --monitor audio bridge");
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        let mut framer = PwDumpJsonFramer::new(MAX_PW_DUMP_FRAME_BYTES);
-        let mut tracker = PwDumpGraphTracker::default();
-        let mut last_published: Option<AudioState> = None;
-
-        loop {
-            line.clear();
-            match reader.read_line(&mut line).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    for frame in framer.push_line(&line) {
-                        match tracker.apply_frame(&frame) {
-                            Ok(state) if last_published.as_ref() != Some(&state) => {
-                                debug!(?state, "publishing updated PipeWire AudioState");
-                                let _ = broker
-                                    .handle_request(
-                                        ClientRole::SystemDaemon,
-                                        IpcRequest::PublishAudioState(state.clone()),
-                                    )
-                                    .await;
-                                last_published = Some(state);
-                            }
-                            Ok(_) | Err(_) => {}
-                        }
-                    }
-                }
+            Err(err) => {
+                warn!(error = %err, ?delay, "failed to start pw-dump; retrying");
             }
         }
-    })
+        tokio::time::sleep(delay).await;
+        delay = delay.saturating_mul(2).min(policy.max);
+    }
+}
+
+/// Streams one `pw-dump` session into `broker` until EOF or a read error.
+///
+/// Input is consumed in chunks of at most `chunk_max` bytes (split at `\n` when one occurs
+/// sooner), so memory stays bounded even if the stream never emits a newline. Multi-byte
+/// UTF-8 sequences split across chunk boundaries are carried over intact.
+pub async fn stream_pw_dump<R: AsyncRead + Unpin>(
+    stdout: R,
+    broker: &SupervisorBroker,
+    last_published: &mut Option<AudioState>,
+    chunk_max: usize,
+) {
+    let mut reader = BufReader::new(stdout);
+    let mut chunk = Vec::new();
+    let mut carry = Vec::new();
+    let mut framer = PwDumpJsonFramer::new(MAX_PW_DUMP_FRAME_BYTES);
+    let mut tracker = PwDumpGraphTracker::default();
+    let limit = u64::try_from(chunk_max.max(1)).unwrap_or(u64::MAX);
+
+    loop {
+        chunk.clear();
+        match (&mut reader)
+            .take(limit)
+            .read_until(b'\n', &mut chunk)
+            .await
+        {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let text = decode_utf8_chunk(&mut carry, &chunk);
+        for frame in framer.push_line(&text) {
+            match tracker.apply_frame(&frame) {
+                Ok(state) if last_published.as_ref() != Some(&state) => {
+                    debug!(?state, "publishing updated PipeWire AudioState");
+                    let _ = broker
+                        .handle_request(
+                            ClientRole::SystemDaemon,
+                            IpcRequest::PublishAudioState(state.clone()),
+                        )
+                        .await;
+                    *last_published = Some(state);
+                }
+                Ok(_) | Err(_) => {}
+            }
+        }
+    }
+}
+
+/// Decodes `chunk` (prefixed by any incomplete UTF-8 tail left in `carry`) and stores a
+/// new incomplete trailing sequence (at most 3 bytes) back into `carry`.
+fn decode_utf8_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
+    carry.extend_from_slice(chunk);
+    let complete_len = match std::str::from_utf8(carry) {
+        Err(err) if err.error_len().is_none() => err.valid_up_to(),
+        Ok(_) | Err(_) => carry.len(),
+    };
+    let tail = carry.split_off(complete_len);
+    let text = String::from_utf8_lossy(carry).into_owned();
+    *carry = tail;
+    text
 }
 
 #[cfg(test)]
@@ -563,6 +696,111 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(small.push_line("[1,2]\n"), vec!["[1,2]".to_owned()]);
+    }
+
+    fn source_from(bytes: Vec<u8>) -> PwDumpSource {
+        PwDumpSource {
+            stdout: Box::new(std::io::Cursor::new(bytes)),
+            child: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_respawns_pw_dump_after_exit_with_backoff()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let broker = SupervisorBroker::new(trellis_proto::TrellisConfig::default());
+        let second = SAMPLE_PW_DUMP.replace("\"alsa_output.hdmi\" }", "\"alsa_output.analog\" }");
+        let first_state = parse_pw_dump_snapshot(SAMPLE_PW_DUMP)?;
+        let second_state = parse_pw_dump_snapshot(&second)?;
+        assert_ne!(first_state, second_state);
+
+        let sessions = [SAMPLE_PW_DUMP.to_owned(), second];
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_in = std::sync::Arc::clone(&calls);
+        let policy = PwDumpRestartPolicy {
+            initial: Duration::from_millis(5),
+            max: Duration::from_millis(20),
+            stable_after: Duration::from_secs(60),
+        };
+        let task = tokio::spawn(run_pipewire_bridge(
+            broker.clone(),
+            move || {
+                let n = calls_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                sessions.get(n).map_or_else(
+                    // Later attempts fail transiently (PipeWire still down): keep retrying.
+                    || Err(std::io::Error::other("connection refused")),
+                    |s| Ok(source_from(format!("{s}\n").into_bytes())),
+                )
+            },
+            policy,
+        ));
+
+        let mut saw_second = false;
+        for _ in 0..200 {
+            if broker.snapshot().await.audio == second_state {
+                saw_second = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            saw_second,
+            "bridge must respawn pw-dump and publish the new graph"
+        );
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        // Retries continued after the second session ended (not a one-shot bridge).
+        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 3);
+        assert!(!task.is_finished());
+        task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bridge_gives_up_only_when_pw_dump_is_not_installed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let broker = SupervisorBroker::new(trellis_proto::TrellisConfig::default());
+        let mut calls = 0_u32;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            run_pipewire_bridge(
+                broker,
+                || {
+                    calls += 1;
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                },
+                PwDumpRestartPolicy::default(),
+            ),
+        )
+        .await?;
+        assert_eq!(calls, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stream_reads_newline_free_input_in_bounded_chunks_and_keeps_utf8_intact()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let broker = SupervisorBroker::new(trellis_proto::TrellisConfig::default());
+        // Whole frame on ONE line with multi-byte characters; 7-byte chunks split them.
+        let frame = SAMPLE_PW_DUMP
+            .replace('\n', " ")
+            .replace("HDMI Monitor Audio", "HDMI Moniteur é Audio ✓");
+        let expected = parse_pw_dump_snapshot(&frame)?;
+        let mut last = None;
+        stream_pw_dump(frame.as_bytes(), &broker, &mut last, 7).await;
+        assert_eq!(last.as_ref(), Some(&expected));
+        assert_eq!(
+            expected.default_sink_name.as_deref(),
+            Some("HDMI Moniteur é Audio ✓")
+        );
+
+        let mut carry = Vec::new();
+        let check = "é✓".as_bytes();
+        let (a, b) = check.split_at(1);
+        assert_eq!(decode_utf8_chunk(&mut carry, a), "");
+        assert_eq!(carry.len(), 1);
+        assert_eq!(decode_utf8_chunk(&mut carry, b), "é✓");
+        assert_eq!(carry, Vec::<u8>::new());
+        Ok(())
     }
 
     #[test]
