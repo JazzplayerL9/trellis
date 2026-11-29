@@ -5,6 +5,9 @@
 > [!NOTE]
 > **Project Posture:** Trellis is an ambitious, long-term exploration in personal computing. Rather than promising everything at once, this blueprint lays out the north-star ideas we hope to prove out alongside grounded, incremental phases where each milestone is independently useful on GNU/Linux.
 
+> [!IMPORTANT]
+> **This document describes the *target* design, mostly in the present tense.** Items marked *(planned)* are not built yet, and anything not marked should still be checked against [`STATUS.md`](../STATUS.md), the source of truth for what is implemented and tested today.
+
 ---
 
 ## 1. Vision & Design Principles
@@ -78,23 +81,23 @@ flowchart TB
 ### 3.1 `trellis-comp` — Rust `dwl`-Style Wayland Compositor & Window Behavior
 A deliberately minimal tiling compositor built on **Smithay**, modeled on `dwl` and intentionally skipping animation/blur complexity to stay small and debuggable.
 
-* **Layouts & Tiling:** Master-stack (`nmaster`, `mfact`), monocle, and floating layouts. On-demand XWayland (spawned lazily when an X11 client connects).
+* **Layouts & Tiling:** Master-stack (`nmaster`, `mfact`), monocle, and floating layouts, with independent per-workspace layout/`mfact`/`nmaster`. Rootless XWayland (Smithay `X11Wm`) is started with the `--drm`/`--nested` backends; lazy start on first X11 client is *(planned)*.
 * **Decorations, Borders & Gaps:** `dwl`-style **Server-Side Decorations (SSD)** via `xdg-decoration-unstable-v1` (no titlebars, clean 1–2px borders) + optional TOML gaps and live theme borders.
-* **Focus & Pointer Behavior:** Configurable **focus-follows-mouse (default)** or click-to-focus; configurable **pointer warping** on keyboard focus changes; `Super + LMB` drag move and `Super + RMB` drag resize for floating windows.
-* **Multi-Monitor Tags & Laptop Hotplug:** Independent per-monitor tag bitmasks (`1–9` per output, multi-tag viewing like `1+3`), fractional HiDPI scaling, and **dock/undock migration** (moves windows cleanly to the primary output preserving tags on disconnect, and recalls origin output IDs on replug).
+* **Focus & Pointer Behavior:** **Focus-follows-mouse** (sloppy focus) with per-tag focus memory. Click-to-focus option, pointer warping, and `Super + LMB/RMB` drag move/resize are *(planned)*.
+* **Multi-Monitor Tags & Laptop Hotplug:** Independent per-monitor tag bitmasks (`1–9` per output, multi-tag viewing like `1+3`) and **dock/undock migration** logic in `CompositorCore` (tested). The `--drm` backend currently enumerates outputs once at startup with integer HiDPI scaling; live DRM hotplug and fractional scaling are *(planned)*.
 * **Window Rules & Daily-Driver Behaviors:**
   * Hot-reloadable TOML window rules (`app_id`/`title` regex → tag, float, fullscreen, sticky/pin; editable manually or via AI).
   * Auto-float & center for dialogs, modals, Polkit prompts, and Picture-in-Picture windows.
   * **Named Scratchpads** (hotkey-toggled persistent floating windows across tags, e.g., dropdown terminal or `btop2`).
   * **Terminal Window Swallowing** (GUI app launched from a terminal temporarily takes its tile until closed).
   * **Urgency / Attention Hints** on status bar tags without stealing focus.
-* **Input & Touchpad Gestures:** Declarative TOML `libinput`/`xkbcommon` config (layouts, repeat rate, tap-to-click, natural scroll, **3-finger swipe gestures**).
+* **Input & Touchpad Gestures:** Declarative TOML `libinput`/`xkbcommon` config (repeat rate, tap-to-click, natural scroll; all live-reloadable). Keyboard layouts and **3-finger swipe gestures** are *(planned)*.
 * **Headless Virtual Output:** Off-screen virtual output intended for `trellis-craft` to launch and `screencopy`-verify newly crafted apps without disturbing active workspaces.
-* **Wayland Protocols:** `xdg-shell`, `xdg-decoration-unstable-v1`, `wlr-layer-shell-v1`, `ext-session-lock-v1`, `ext-idle-notify-v1`, `wlr-output-management-v1`, `wlr-gamma-control-unstable-v1`, `wlr-screencopy-v1` / `ext-image-copy-capture-v1`, `ext-data-control-v1`, `wlr-foreign-toplevel-management-v1`, `virtual-keyboard-v1` / `virtual-pointer-v1`.
+* **Wayland Protocols:** Implemented: `xdg-shell` (toplevels + popups), `xdg-decoration-unstable-v1`, `wlr-layer-shell-v1`, `ext-session-lock-v1`, `zwp_linux_dmabuf_v1` v4, `wp_viewporter`, `wl_data_device`, `xwayland-shell-v1`. *(Planned)*: `ext-idle-notify-v1`, `wlr-output-management-v1`, `wlr-gamma-control-unstable-v1`, `wlr-screencopy-v1` / `ext-image-copy-capture-v1`, `ext-data-control-v1`, `wlr-foreign-toplevel-management-v1`, `virtual-keyboard-v1` / `virtual-pointer-v1`.
 * **Privacy Gate, Last-Resort UI & Hardcoded Escape Hatches:**
   * Compositor-owned `privacy_mode` toggled **only** by hardcoded keybind (or automatically on `ext-session-lock-v1`), not writable via AI IPC.
-  * Compositor-rendered border/glyph drawn in Smithay's final scanout pass; per-client protocol gating for capture/clipboard/toplevel/virtual-input.
-  * Minimal in-compositor **`smithay-egui` emergency overlay** as a last-resort unlock/rollback prompt if `trellis-safe-shell` cannot spawn.
+  * Compositor-rendered border drawn in the final scanout pass. Per-client protocol gating for capture/clipboard/toplevel/virtual-input exists as a tested policy (`PrivacyGate::allows_protocol`), but none of those protocols are exposed yet, so there is currently nothing for it to gate; it must be wired in as each protocol lands.
+  * Minimal in-compositor **`smithay-egui` emergency overlay** as a last-resort unlock/rollback prompt if `trellis-safe-shell` cannot spawn *(planned)*.
   * Hardcoded fallback hotkeys: AI Text Console, Voice Listen / Workshop toggle, Privacy Blackout toggle, Contextual "Modify / Graft Focused App" chord, and Safe-Mode / Rollback chord.
 
 ---
@@ -184,8 +187,8 @@ Every crafted or grafted Rust + `egui` app built on `trellis-app-sdk` is designe
 ### 3.7 Privacy Blackout Mode (Compositor & Broker Enforced)
 Triggered via hardcoded compositor hotkey or automatically upon screen lock (`ext-session-lock-v1`):
 1. **Compositor Visual Indicator:** Renders an explicit border/glyph directly in Smithay's final scanout pass.
-2. **Capability Severance:** Broker closes IPC sockets to `trellis-ai`, `trellis-voice`, `trellis-craft`, and inbound MCP Server clients; compositor refuses `screencopy`, `data-control`, `foreign-toplevel`, and `virtual-input`; broker revokes AT-SPI/AccessKit reading; PipeWire tears down `trellis-voice`'s microphone and monitor links (even when auto-listen is enabled).
-3. **Process Freeze:** Supervisor places `trellis-ai`, `trellis-voice`, `trellis-craft`, and AI-scoped `stdio` MCP cgroup v2 slices into `FROZEN` state to halt CPU, network, and background polling activity.
+2. **Capability Severance:** Broker closes IPC sockets to AI/MCP-role clients *(implemented; note that supervisor roles are only verified by peer executable, which same-UID processes can still defeat)*. Compositor refusal of `screencopy`, `data-control`, `foreign-toplevel`, and `virtual-input`, AT-SPI/AccessKit revocation, and PipeWire link teardown are *(planned)* (the compositor does not expose those protocols yet).
+3. **Process Freeze** *(planned)*: Supervisor places `trellis-ai`, `trellis-voice`, `trellis-craft`, and AI-scoped `stdio` MCP cgroup v2 slices into `FROZEN` state to halt CPU, network, and background polling activity.
 4. **Anti-Leakage Hygiene:** Activity telemetry is dropped (not queued) during blackout; blackout durations/timestamps are omitted from AI context; no catch-up diffs replay on resume; AI clipboard reads stay masked until the **first new copy event after** exiting blackout; crashes during blackout fall back strictly locally to `trellis-safe-shell`.
 
 ---

@@ -6,13 +6,12 @@ This file exists so **any human developer or any AI model** can drop into `Trell
 
 ## 1. Mandatory Startup Checklist (Read First!)
 Before modifying any code:
-1. Read [`STATUS.md`](./STATUS.md) from top to bottom — specifically **Active Work in Progress**, **Next Up (Ordered TODO)**, **Known Blockers / Environment Notes**, and the latest **Session Handoff Log** entry.
-2. Read [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) for the subsystem you are touching so you respect crate boundaries (especially compositor vs. shell separation and Privacy Blackout boundaries).
-3. Run the verification baseline to confirm a clean starting point:
+1. Read [`STATUS.md`](./STATUS.md) **down to the end of the newest Session Handoff Log entry**: **Active Work in Progress**, **Next Up (Ordered TODO)**, **Known Blockers / Environment Notes**, and the latest entry. Older entries live in [`docs/SESSION_LOG_ARCHIVE.md`](./docs/SESSION_LOG_ARCHIVE.md); read them only when relevant.
+2. Check `git log --oneline -15` against the log: any commit newer than the latest log entry is unlogged work from an interrupted session. Log it before starting new work.
+3. Read [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) for the subsystem you are touching so you respect crate boundaries (especially compositor vs. shell separation and Privacy Blackout boundaries). It describes the *target* design; STATUS.md says what exists.
+4. Run the verification gate to confirm a clean starting point:
    ```bash
-   cargo clippy --workspace --all-targets -- -D warnings
-   cargo test --workspace
-   cargo doc --workspace --no-deps
+   ./scripts/verify.sh     # fmt --check, clippy -D warnings (all targets+features), tests, rustdoc -D warnings
    ```
 
 ---
@@ -25,7 +24,7 @@ Before modifying any code:
 - `missing_docs = "warn"` is enabled workspace-wide and treated as an error in CI/Clippy checks.
 
 ### Rule #2: If There's a Way to Break It, Someone's Gonna Break It
-- **No panics in production code:** Workspace lints warn/deny `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `indexing_slicing`, `dbg_macro`, `print_stdout`, `print_stderr`, `pedantic`, and `nursery`.
+- **No panics, anywhere:** Workspace lints warn on `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `indexing_slicing`, `dbg_macro`, `print_stdout`, `print_stderr`, `pedantic`, and `nursery`, and `./scripts/verify.sh` turns every warning into an error. **This applies to tests too:** test functions return `Result` and use `?` / `ok_or(..)?`; do not add `#[allow(clippy::unwrap_used)]`. The only tolerated `unreachable!` is one forced by an external trait signature with no fallible return (currently Smithay's `XwmHandler::xwm_state`), with its invariant documented at the call site.
 - **Prefer total, fallible APIs:** Use typed `thiserror` errors, `.get(...)`, saturating/checked arithmetic, bounded buffers, and explicit schema validation before state mutation.
 - **Test adversarially:** Write unit and integration tests for malformed inputs, boundary values (`0`, `u32::MAX`, empty strings, duplicate IDs, zero-size rectangles, disconnect-while-focused, invalid regex, corrupted TOML, oversized IPC frames, Privacy Mode bypass attempts).
 - **Mutation-testing mindset (`cargo mutants`):** Tests must assert *exact behavior and invariants* (not just `is_ok()`), so flipping a `<` to `<=`, deleting a guard clause, or swapping a bitmask causes a test failure.
@@ -39,35 +38,38 @@ Before modifying any code:
 - Keep all docs **cautiously optimistic and factually grounded**. Clearly distinguish what is implemented and verified today vs. planned in later phases. Never overclaim security or resilience guarantees that are not yet tested.
 
 ### Rule #5: Research First (Learn From GNOME, KDE, Hyprland, XFCE, Niri, COSMIC & `dwl`)
-- Before implementing any new desktop subsystem from scratch (compositor protocols, layer-shell, idle/lock/logind suspend, SNI tray, PipeWire mixer, Polkit, XDG portals, bootloader A/B), **research how mature Linux desktops solved the edge cases first**—specifically surveying **GNOME (Mutter/Shell)**, **KDE (KWin/Plasma)**, **Hyprland**, **XFCE**, **Niri**, **COSMIC**, and **`dwl`**.
+- Before implementing any new desktop subsystem from scratch (compositor protocols, layer-shell, popups, XWayland, idle/lock/logind suspend, focus policy, input handling, session save/restore and reload, SNI tray, PipeWire mixer, Polkit, XDG portals, bootloader A/B), **research how mature Linux desktops solved the edge cases first**—specifically surveying **GNOME (Mutter/Shell)**, **KDE (KWin/Plasma)**, **Hyprland**, **XFCE**, **Niri**, **COSMIC**, and **`dwl`**.
 - Record the borrowed insights, trade-offs, and upstream attribution in the crate's `//!` docs and [`ATTRIBUTION.md`](./ATTRIBUTION.md) (respecting our **MIT** license compatibility policy: never copy GPL/AGPL code into this MIT repository without explicit maintainer review).
+- **Definition of done for a new subsystem:** an `ATTRIBUTION.md` row and a module-level `//!` research note. A subsystem without them is not finished.
 
 ### Rule #6: Versioned, Swappable Module Interfaces
 - Every crate boundary and IPC wire contract MUST expose a well-defined, semantically versioned interface (`trellis_proto::contracts::CURRENT_PROTOCOL_VERSION` and trait contracts like `CompositorBackend` / `ConfigStore`).
 - Never silently accept incompatible protocol versions; negotiate versions explicitly in `Hello` handshakes and return structured `incompatible_protocol` errors so modules can be swapped, mocked, or upgraded independently.
 
 ### Rule #7: Self-Test in an Isolated Headless Sandbox (Never Touch the User's Live Desktop)
-- Always run desktop tests inside an isolated temporary `XDG_RUNTIME_DIR`, temporary `config.toml`, and dedicated headless Wayland display (`trellis-comp --headless` once Smithay backend lands in Phase 1.3b) so neither automated tests nor AI agents can disrupt the user's real Wayland session.
-- Prefer automated interaction testing via virtual input (`virtual-keyboard-v1` / `virtual-pointer-v1`), `wlr-screencopy` PNG visual verification, and `AccessKit` / `egui_kittest` semantic UI assertions.
+- Always run desktop tests inside an isolated temporary runtime directory, temporary config, and a dedicated `HeadlessWaylandServer` (see `crates/trellis-comp/tests/`) so neither automated tests nor AI agents can disrupt the user's real session.
+- Tests must never touch host-global state: no `systemctl --user set-environment`, no host `shpool` sessions, no real D-Bus system bus / PipeWire / bootloader files. Features with host side effects take an explicit opt-in that only live backends enable (e.g. `enable_xwayland(export_display_to_systemd)`, `set_terminal_persistence`).
+- Prefer real-client end-to-end tests: a `wayland-client` driving the headless server, pixel checks on the composited frame (`composite_shm_overlays`), and simulated input via `HeadlessWaylandServer::{simulate_key, handle_pointer_*}`. When a test passes on the first run, break the code under test once to confirm it can fail.
 
 ### Rule #8: Branching Strategy (`dev` → `main`)
 - All day-to-day development happens on the **`dev`** branch (or short-lived feature branches merged into `dev`).
 - **Never commit work-in-progress directly to `main`.** Only merge `dev` into `main` when a milestone is complete and passes the full verification suite (`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo mutants`, and Miri on pure-Rust crates).
 
+### Rule #9: Commit and Log As You Go
+- Gate every commit on the verify script's **own** exit code: `./scripts/verify.sh && git commit ...` (not on a `grep` of its output, which hides failures).
+- After every commit, append one line under the current session's STATUS.md log entry (`<hash> <what changed>`). Never finish two features without a log line: sessions end abruptly (token limits), and unlogged work is effectively lost to the next agent.
+- Never push or merge to `main` without the user's go-ahead.
+
 ---
 
 ## 3. Mandatory Handoff Protocol (Before Stopping or Switching Models!)
 Whenever you finish a milestone, hit a stopping point, or approach context/token limits:
-1. Run:
-   ```bash
-   cargo clippy --workspace --all-targets -- -D warnings
-   cargo test --workspace
-   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-   ```
-   *(If `cargo mutants` is installed and you touched pure logic crates like `trellis-proto` or `trellis-comp`, run `cargo mutants -p <crate>` and record any surviving mutants in `STATUS.md`.)*
-2. Update [`STATUS.md`](./STATUS.md):
+1. Run `./scripts/verify.sh` (must exit 0).
+   For every pure-logic file you changed in `trellis-proto` or `trellis-comp` (`workspace.rs`, `layout.rs`, `tags.rs`, `rules.rs`, `privacy.rs`, `reload.rs`, `persistence.rs`, ...), run `cargo mutants -f <file> -- --offline` and record caught/missed in STATUS.md, or write `mutants NOT RUN: <reason>`. "Not installed" is not a reason: `cargo install cargo-mutants`.
+2. Doc-drift check: did this change make the README status table, ROADMAP checkboxes, ARCHITECTURE "implemented vs. *(planned)*" markers, or crate `//!` module maps wrong? Fix them in the same session.
+3. Update [`STATUS.md`](./STATUS.md):
    - Move finished tasks to **Completed**.
    - Update **Active Work in Progress** with exact file paths, partial states, or failing tests (if stopping mid-task).
    - Keep **Next Up (Ordered TODO)** sharply actionable.
    - Append a concise entry to **Session Handoff Log** (date, agent/model or author, what changed, verification output, and exact next recommended step).
-3. Commit clean, atomic checkpoints to Git when appropriate so `git log` mirrors `STATUS.md`.
+4. Commit clean, atomic checkpoints to Git so `git log` mirrors `STATUS.md`. Move Session Log entries older than the newest five into `docs/SESSION_LOG_ARCHIVE.md` to keep STATUS.md cheap to read.

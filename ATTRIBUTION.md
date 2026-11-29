@@ -38,3 +38,16 @@ status, and credit here (and inside each individual Living App's `ATTRIBUTION.md
 | **Linux `pstore` / `ramoops` & `systemd-pstore`** | GPL-2.0-only / LGPL-2.1-or-later *(kernel ABI/filesystem interface only)* | Bounded post-crash forensic extraction from `/sys/fs/pstore` and `/var/lib/pstore` following an unexpected fallback to LKG. |
 | **GNOME (`gnome-shell`/`gsd-power`), KDE (`PowerDevil`/`kscreenlocker`), COSMIC (`cosmic-comp`/`cosmic-idle`), Hyprland (`hypridle`/`hyprlock`)** | GPL / LGPL / BSD-3-Clause *(public D-Bus & Wayland protocol patterns only; zero code copied)* | Zero-flash suspend-and-lock handshake combining `systemd-logind` `Inhibit("sleep", ..., "delay")`, `PrepareForSleep(bool)`, and `ext-session-lock-v1` modeled in `trellis-proto::power::SleepLockMachine`. |
 | **PipeWire** (`pipewire.org`) & **FreeDesktop `UPower` / `power-profiles-daemon`** | MIT / GPL-2.0+ *(public protocols & D-Bus specs)* | Reactive `AudioState` (sink/source volume, mute, capture-stream awareness for Privacy Blackout) and `PowerState` (battery, charging, lid, power profiles) State Graph contracts. |
+
+---
+
+## Architectural Inspirations & References (Live Session: XWayland, Popups, Reload Persistence)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Smithay `xwayland` / `X11Wm` + `anvil` reference compositor** (`github.com/Smithay/smithay`) | MIT | Rootless `Xwayland` spawning, `X11Wm` window management, and the `XwmHandler` callback structure in `crates/trellis-comp/src/xwayland_bridge.rs` follow Smithay's documented API and `anvil` example. |
+| **Smithay `desktop::PopupManager`** | MIT | `xdg_popup` tracking and the popup placement rule (window position + popup offset − popup geometry origin) used when rendering and hit-testing menus. |
+| **KDE `kwin_wayland_wrapper`** (`invent.kde.org/plasma/kwin`, MR 483) and **`wl-restart`** (`github.com/ferdi265/wl-restart`) | GPL-2.0-or-later / GPL-3.0-or-later *(idea and documented behavior only; zero code copied)* | Holding the Wayland listening socket in a parent process and passing it to each compositor instance (`--wayland-fd`) so reconnect-capable clients survive a compositor restart: independent MIT implementation in `crates/trellis-comp/src/session_wrapper.rs`. |
+| **Qt Wayland compositor-restart support** (`QT_WAYLAND_RECONNECT`, Qt ≥ 6.6; D. Edmundson's write-up) | LGPL-3.0 / GPL *(environment-variable interface only)* | Qt6 apps reconnect to the new compositor after `trellis-reload`; Trellis exports the variable and skips relaunching apps whose old process reconnected. |
+| **`shpool`** (`github.com/shell-pool/shpool`) | Apache-2.0 *(used as an external program via its CLI; no code included)* | Terminal sessions that outlive the compositor: Trellis terminals run `shpool attach`, and reloads reattach them (`crates/trellis-comp/src/persistence.rs`). |
+| **niri / Hyprland / sway** live config reload | GPL-3.0-or-later / BSD-3-Clause / MIT *(behavioral reference only)* | Apply configuration in-process instead of restarting; `trellis-reload` restarts the compositor only when its binary was upgraded. |
