@@ -19,10 +19,10 @@ use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
-use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel};
+use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
@@ -63,7 +63,9 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
 use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, resolve_keybind};
+use crate::headless_render::hit_test_bar_tag;
 use crate::rules::WindowKind;
+use crate::tags::TagMask;
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 
 /// Default virtual output name matching Hyprland's headless convention.
@@ -99,10 +101,12 @@ impl ClientData for TrellisClientData {
 /// RGBA8 pixel snapshot captured from a committed client `wl_shm` buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedShmBuffer {
-    /// Width of the committed buffer in pixels.
+    /// Width of the committed buffer in physical buffer pixels.
     pub width: u32,
-    /// Height of the committed buffer in pixels.
+    /// Height of the committed buffer in physical buffer pixels.
     pub height: u32,
+    /// `wl_surface.set_buffer_scale` reported by the client (`1` by default, `2` for `HiDPI` Retina).
+    pub buffer_scale: u32,
     /// Tightly packed RGBA8 pixel bytes (`width * height * 4`).
     pub rgba: Vec<u8>,
 }
@@ -151,7 +155,10 @@ pub struct HeadlessWaylandState {
     session_lock_state: SessionLockManagerState,
     /// Virtual `HEADLESS-0` output handle kept alive for clients.
     output: Output,
+    /// Logical output dimensions `(width, height)` (`physical / output_scale`).
     output_size: (u32, u32),
+    /// Integer `HiDPI` output scale (`1` for standard displays, `2` for 3000×2000/4K `HiDPI`).
+    output_scale: u32,
     /// Current logical pointer coordinates `(x, y)` clamped to the output bounds.
     pointer_pos: (f64, f64),
     /// Monotonic Wayland event serial counter.
@@ -162,8 +169,8 @@ pub struct HeadlessWaylandState {
     surface_dirty: bool,
     /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
     placeholder_ids: Vec<u64>,
-    /// Maps Wayland surface object protocol IDs to tracked toplevels.
-    toplevels: HashMap<u32, TrackedToplevel>,
+    /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
+    toplevels: HashMap<ObjectId, TrackedToplevel>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
     layer_surfaces: Vec<LayerSurface>,
     /// Active `ext-session-lock-v1` lock surfaces while the session is locked.
@@ -172,25 +179,30 @@ pub struct HeadlessWaylandState {
     session_locked: bool,
     /// Whether at least one lock surface has committed a frame during the active lock.
     lock_surface_committed: bool,
-    /// Most recently committed `wl_shm` pixel snapshots keyed by Wayland surface protocol ID.
-    shm_buffers: HashMap<u32, CapturedShmBuffer>,
+    /// Most recently committed `wl_shm` pixel snapshots keyed by unique surface [`ObjectId`].
+    shm_buffers: HashMap<ObjectId, CapturedShmBuffer>,
 }
 
 impl HeadlessWaylandState {
     fn new(
         dh: &DisplayHandle,
         config: TrellisConfig,
-        output_width: u32,
-        output_height: u32,
+        phys_width: u32,
+        phys_height: u32,
+        output_scale: u32,
     ) -> Result<Self, HeadlessError> {
+        let scale = output_scale.clamp(1, 4);
+        let logical_width = (phys_width / scale).max(1);
+        let logical_height = (phys_height / scale).max(1);
+
         let mut core = CompositorCore::new(config)?;
         core.connect_output(
             DEFAULT_HEADLESS_OUTPUT,
             Rect {
                 x: 0,
                 y: 0,
-                width: output_width,
-                height: output_height,
+                width: logical_width,
+                height: logical_height,
             },
         );
 
@@ -220,8 +232,8 @@ impl HeadlessWaylandState {
         );
         let mode = OutputMode {
             size: (
-                i32::try_from(output_width).unwrap_or(1920),
-                i32::try_from(output_height).unwrap_or(1080),
+                i32::try_from(phys_width).unwrap_or(1920),
+                i32::try_from(phys_height).unwrap_or(1080),
             )
                 .into(),
             refresh: 60_000,
@@ -229,7 +241,7 @@ impl HeadlessWaylandState {
         output.change_current_state(
             Some(mode),
             Some(Transform::Normal),
-            None,
+            Some(OutputScale::Integer(i32::try_from(scale).unwrap_or(1))),
             Some(Point::from((0, 0))),
         );
         output.set_preferred(mode);
@@ -250,8 +262,9 @@ impl HeadlessWaylandState {
             layer_shell_state,
             session_lock_state,
             output,
-            output_size: (output_width, output_height),
-            pointer_pos: (f64::from(output_width) * 0.5, f64::from(output_height) * 0.5),
+            output_size: (logical_width, logical_height),
+            output_scale: scale,
+            pointer_pos: (f64::from(logical_width) * 0.5, f64::from(logical_height) * 0.5),
             next_serial: 1,
             start_time: Instant::now(),
             surface_dirty: true,
@@ -387,17 +400,60 @@ impl HeadlessWaylandState {
         pointer.frame(self);
     }
 
-    /// Handles a mouse button press/release (focusing the clicked window on press) and
-    /// forwards `wl_pointer::button` to the Wayland surface under the cursor.
+    /// Refreshes `wl_pointer` enter/leave focus at the current pointer position without
+    /// moving the cursor (ensures newly mapped windows receive clicks immediately).
+    pub fn sync_pointer_focus(&mut self) {
+        let (cx, cy) = self.pointer_pos;
+        let focus = self.surface_under_pointer().map(|(_, surf, origin)| (surf, origin));
+        let serial = self.alloc_serial();
+        let time = self.elapsed_ms();
+        let pointer = self.pointer.clone();
+        pointer.motion(
+            self,
+            focus,
+            &MotionEvent {
+                location: Point::from((cx, cy)),
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// Handles a mouse button press/release (switching status-bar workspace tags or focusing
+    /// the clicked window on press) and forwards `wl_pointer::button` to the Wayland surface
+    /// under the cursor.
     pub fn handle_pointer_button(&mut self, button_code: u32, state: ButtonState) {
-        if state == ButtonState::Pressed
-            && let Some(win_id) = self.window_id_under_pointer()
-        {
-            self.core.focus_window(Some(win_id));
-            self.sync_keyboard_focus();
-            self.push_all_toplevel_configures();
-            self.surface_dirty = true;
+        if state == ButtonState::Pressed && !self.session_locked {
+            let bar_cfg = &self.core.config().bar;
+            if bar_cfg.enabled
+                && bar_cfg.has_module(trellis_proto::config::BarModule::Tags)
+                && let Some(tag) = hit_test_bar_tag(
+                    self.pointer_pos.0,
+                    self.pointer_pos.1,
+                    bar_cfg.edge,
+                    u32::from(bar_cfg.height_px),
+                    self.output_size.1,
+                )
+                && let Some(mask) = TagMask::from_tag(tag)
+            {
+                self.core.view_tags(mask);
+                self.sync_keyboard_focus();
+                self.sync_pointer_focus();
+                self.push_all_toplevel_configures();
+                self.surface_dirty = true;
+                return;
+            }
+
+            if let Some(win_id) = self.window_id_under_pointer() {
+                self.core.focus_window(Some(win_id));
+                self.sync_keyboard_focus();
+                self.push_all_toplevel_configures();
+                self.surface_dirty = true;
+            }
         }
+
+        self.sync_pointer_focus();
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let pointer = self.pointer.clone();
@@ -569,16 +625,22 @@ impl HeadlessWaylandState {
         self.layer_surfaces
             .iter()
             .rev()
-            .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id().protocol_id()))
+            .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id()))
     }
 
-    /// Returns the current virtual output size `(width, height)`.
+    /// Returns the current logical virtual output size `(width, height)`.
     #[must_use]
     pub const fn output_size(&self) -> (u32, u32) {
         self.output_size
     }
 
-    /// Resizes the virtual output geometry and pushes updated tiled configures to all clients.
+    /// Returns the active integer `HiDPI` output scale (`1`, `2`, `3`, or `4`).
+    #[must_use]
+    pub const fn output_scale(&self) -> u32 {
+        self.output_scale
+    }
+
+    /// Resizes the logical virtual output geometry and pushes updated tiled configures to all clients.
     pub fn resize_output(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 || self.output_size == (width, height) {
             return;
@@ -596,53 +658,112 @@ impl HeadlessWaylandState {
         self.recompute_layer_insets();
     }
 
+    fn border_colors(&self) -> (RgbaColor, RgbaColor, RgbaColor) {
+        let theme = &self.core.config().theme;
+        let focused =
+            RgbaColor::parse_hex("border_focused", &theme.border_focused).unwrap_or(RgbaColor {
+                r: 0x6b,
+                g: 0xa3,
+                b: 0x68,
+                a: 255,
+            });
+        let unfocused = RgbaColor::parse_hex("border_unfocused", &theme.border_unfocused)
+            .unwrap_or(RgbaColor {
+                r: 0x35,
+                g: 0x3d,
+                b: 0x37,
+                a: 255,
+            });
+        let urgent = RgbaColor::parse_hex("urgent", &theme.urgent).unwrap_or(RgbaColor {
+            r: 0xd9,
+            g: 0x77,
+            b: 0x57,
+            a: 255,
+        });
+        (focused, unfocused, urgent)
+    }
+
     /// Blits committed `wl_shm` buffers from mapped toplevels and `wlr-layer-shell` surfaces
-    /// onto `fb` (used by `--nested` so live Wayland apps & `trellis-shell` appear visually).
+    /// onto `fb` (expected at physical resolution `output_size * output_scale`), preserving
+    /// native 1:1 Retina crispness for `HiDPI` clients (`buffer_scale == output_scale`) and
+    /// integer-upscaling legacy `buffer_scale == 1` clients cleanly.
     pub fn composite_shm_overlays(&self, fb: &mut crate::headless_render::Framebuffer) {
+        let out_scale = self.output_scale.max(1);
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+
         if self.session_locked {
             // Fail-closed: never composite normal toplevel buffers while session is locked!
             if let Some(lock_buf) = self
                 .lock_surfaces
                 .iter()
                 .rev()
-                .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id().protocol_id()))
+                .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id()))
             {
-                fb.blit_rgba(0, 0, lock_buf.width, lock_buf.height, &lock_buf.rgba);
+                let blit_scale = (out_scale / lock_buf.buffer_scale.max(1)).max(1);
+                fb.blit_rgba_scaled(
+                    0,
+                    0,
+                    lock_buf.width,
+                    lock_buf.height,
+                    &lock_buf.rgba,
+                    blit_scale,
+                );
             }
             return;
         }
 
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
-        for (proto_id, tracked) in &self.toplevels {
-            let Some(buf) = self.shm_buffers.get(proto_id) else {
+        let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
+        let (focused_col, unfocused_col, urgent_col) = self.border_colors();
+
+        for (surf_id, tracked) in &self.toplevels {
+            let Some(buf) = self.shm_buffers.get(surf_id) else {
                 continue;
             };
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id)
                 && (summary.tag_mask & active_tags) != 0
             {
-                fb.blit_rgba(
-                    summary.geometry.x,
-                    summary.geometry.y,
-                    buf.width,
-                    buf.height,
-                    &buf.rgba,
+                let phys_x = summary.geometry.x.saturating_mul(out_scale_i32);
+                let phys_y = summary.geometry.y.saturating_mul(out_scale_i32);
+                let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+                fb.blit_rgba_scaled(phys_x, phys_y, buf.width, buf.height, &buf.rgba, blit_scale);
+                let b_col = if summary.urgent {
+                    urgent_col
+                } else if wm.focused_window_id == Some(summary.id) {
+                    focused_col
+                } else {
+                    unfocused_col
+                };
+                fb.stroke_rect(
+                    Rect {
+                        x: phys_x,
+                        y: phys_y,
+                        width: summary.geometry.width.saturating_mul(out_scale),
+                        height: summary.geometry.height.saturating_mul(out_scale),
+                    },
+                    border_px,
+                    b_col,
                 );
             }
         }
 
         if let Some(bar_buf) = self.latest_layer_shm_buffer() {
-            fb.blit_rgba(0, 0, bar_buf.width, bar_buf.height, &bar_buf.rgba);
+            let blit_scale = (out_scale / bar_buf.buffer_scale.max(1)).max(1);
+            fb.blit_rgba_scaled(0, 0, bar_buf.width, bar_buf.height, &bar_buf.rgba, blit_scale);
         }
 
-        // Draw crisp software pointer arrow on top of all surfaces (2x on 1080p, 3x on 1440p+).
-        let cursor_scale = if self.output_size.1 >= 1440 { 3 } else { 2 };
-        let cursor_x = format!("{:.0}", self.pointer_pos.0.floor())
-            .parse::<i32>()
-            .unwrap_or(0);
-        let cursor_y = format!("{:.0}", self.pointer_pos.1.floor())
-            .parse::<i32>()
-            .unwrap_or(0);
+        let cursor_scale = if out_scale >= 2 {
+            out_scale.saturating_add(1)
+        } else if self.output_size.1 >= 1440 {
+            3
+        } else {
+            2
+        };
+        let scaled_ptr_x = (self.pointer_pos.0 * f64::from(out_scale)).floor();
+        let scaled_ptr_y = (self.pointer_pos.1 * f64::from(out_scale)).floor();
+        let cursor_x = format!("{scaled_ptr_x:.0}").parse::<i32>().unwrap_or(0);
+        let cursor_y = format!("{scaled_ptr_y:.0}").parse::<i32>().unwrap_or(0);
         fb.draw_cursor(cursor_x, cursor_y, cursor_scale);
     }
 
@@ -691,7 +812,7 @@ fn fire_surface_frame_callbacks(surface: &WlSurface, time_ms: u32) {
     }
 }
 
-fn capture_shm_buffer(buffer: &WlBuffer) -> Option<CapturedShmBuffer> {
+fn capture_shm_buffer(buffer: &WlBuffer, buffer_scale: u32) -> Option<CapturedShmBuffer> {
     with_buffer_contents(buffer, |ptr, pool_len, data| {
         let width = usize::try_from(data.width).ok()?;
         let height = usize::try_from(data.height).ok()?;
@@ -740,6 +861,7 @@ fn capture_shm_buffer(buffer: &WlBuffer) -> Option<CapturedShmBuffer> {
         Some(CapturedShmBuffer {
             width: u32::try_from(width).ok()?,
             height: u32::try_from(height).ok()?,
+            buffer_scale: buffer_scale.max(1),
             rgba,
         })
     })
@@ -771,24 +893,31 @@ impl CompositorHandler for HeadlessWaylandState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        let proto_id = surface.id().protocol_id();
-        debug!(surface_id = proto_id, "wl_surface commit");
+        let surf_id = surface.id();
+        debug!(surface_id = %surf_id, "wl_surface commit");
 
-        let attached_buffer = with_states(surface, |states| {
+        let (attached_buffer, buffer_scale) = with_states(surface, |states| {
             let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-            attrs.current().buffer.take()
+            let current = attrs.current();
+            let scale = u32::try_from(current.buffer_scale)
+                .ok()
+                .filter(|&s| s >= 1)
+                .unwrap_or(1);
+            let buf = current.buffer.take();
+            drop(attrs);
+            (buf, scale)
         });
 
         match attached_buffer {
             Some(BufferAssignment::NewBuffer(buf)) => {
-                if let Some(captured) = capture_shm_buffer(&buf) {
-                    self.shm_buffers.insert(proto_id, captured);
+                if let Some(captured) = capture_shm_buffer(&buf, buffer_scale) {
+                    self.shm_buffers.insert(surf_id.clone(), captured);
                     self.surface_dirty = true;
                 }
                 buf.release();
             }
             Some(BufferAssignment::Removed) => {
-                let _ = self.shm_buffers.remove(&proto_id);
+                let _ = self.shm_buffers.remove(&surf_id);
                 self.surface_dirty = true;
             }
             None => {}
@@ -798,7 +927,7 @@ impl CompositorHandler for HeadlessWaylandState {
         if let Some(ls) = self
             .layer_surfaces
             .iter()
-            .find(|ls| ls.wl_surface().id().protocol_id() == proto_id)
+            .find(|ls| ls.wl_surface().id() == surf_id)
             .cloned()
         {
             let requested_h = with_states(ls.wl_surface(), |states| {
@@ -825,7 +954,7 @@ impl CompositorHandler for HeadlessWaylandState {
             && self
                 .lock_surfaces
                 .iter()
-                .any(|ls| ls.wl_surface().id().protocol_id() == proto_id)
+                .any(|ls| ls.wl_surface().id() == surf_id)
         {
             self.lock_surface_committed = true;
         }
@@ -839,7 +968,7 @@ impl XdgShellHandler for HeadlessWaylandState {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         self.clear_placeholders_if_present();
-        let proto_id = surface.wl_surface().id().protocol_id();
+        let surf_id = surface.wl_surface().id();
         self.output.enter(surface.wl_surface());
         let window_id = self.core.map_window(NewWindowSpec {
             app_id: String::new(),
@@ -849,9 +978,10 @@ impl XdgShellHandler for HeadlessWaylandState {
             parent_terminal_id: None,
         });
         self.toplevels
-            .insert(proto_id, TrackedToplevel { window_id, surface });
+            .insert(surf_id, TrackedToplevel { window_id, surface });
         self.core.focus_window(Some(window_id));
         self.sync_keyboard_focus();
+        self.sync_pointer_focus();
         self.push_all_toplevel_configures();
         self.surface_dirty = true;
     }
@@ -872,11 +1002,12 @@ impl XdgShellHandler for HeadlessWaylandState {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        let proto_id = surface.wl_surface().id().protocol_id();
-        let _ = self.shm_buffers.remove(&proto_id);
-        if let Some(removed) = self.toplevels.remove(&proto_id) {
+        let surf_id = surface.wl_surface().id();
+        let _ = self.shm_buffers.remove(&surf_id);
+        if let Some(removed) = self.toplevels.remove(&surf_id) {
             self.core.unmap_window(removed.window_id);
             self.sync_keyboard_focus();
+            self.sync_pointer_focus();
             self.push_all_toplevel_configures();
             self.surface_dirty = true;
         }
@@ -922,13 +1053,14 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
     ) {
         // Per the wlr-layer-shell-v1 specification, wait for the client's initial `commit()`
         // (after `set_anchor`, `set_size`, and `set_exclusive_zone`) before sending configure.
+        self.output.enter(surface.wl_surface());
         debug!(%namespace, "registered wlr-layer-shell surface (awaiting initial commit)");
         self.layer_surfaces.push(surface);
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        let proto_id = surface.wl_surface().id().protocol_id();
-        let _ = self.shm_buffers.remove(&proto_id);
+        let surf_id = surface.wl_surface().id();
+        let _ = self.shm_buffers.remove(&surf_id);
         self.layer_surfaces.retain(|s| s != &surface);
         self.recompute_layer_insets();
     }
@@ -993,6 +1125,7 @@ impl SessionLockHandler for HeadlessWaylandState {
     }
 
     fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
+        self.output.enter(surface.wl_surface());
         surface.with_pending_state(|state| {
             state.size = Some(Size::from((self.output_size.0, self.output_size.1)));
         });
@@ -1024,7 +1157,8 @@ pub struct HeadlessWaylandServer {
 }
 
 impl HeadlessWaylandServer {
-    /// Starts a new isolated Wayland display server listening at `runtime_dir/socket_name`.
+    /// Starts a new isolated Wayland display server listening at `runtime_dir/socket_name`
+    /// with integer output scale `1`.
     ///
     /// # Errors
     /// Returns [`HeadlessError::Io`] if socket setup fails or [`HeadlessError::Proto`] if
@@ -1035,6 +1169,24 @@ impl HeadlessWaylandServer {
         config: TrellisConfig,
         output_width: u32,
         output_height: u32,
+    ) -> Result<Self, HeadlessError> {
+        Self::bind_in_dir_scaled(runtime_dir, socket_name, config, output_width, output_height, 1)
+    }
+
+    /// Starts a new isolated Wayland display server listening at `runtime_dir/socket_name`
+    /// with physical pixel dimensions `(phys_width, phys_height)` and integer `HiDPI`
+    /// `output_scale` (`1..=4`).
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if socket setup fails or [`HeadlessError::Proto`] if
+    /// `config` contains invalid rules.
+    pub fn bind_in_dir_scaled(
+        runtime_dir: &Path,
+        socket_name: &str,
+        config: TrellisConfig,
+        phys_width: u32,
+        phys_height: u32,
+        output_scale: u32,
     ) -> Result<Self, HeadlessError> {
         std::fs::create_dir_all(runtime_dir)?;
         let socket_path = runtime_dir.join(socket_name);
@@ -1048,12 +1200,16 @@ impl HeadlessWaylandServer {
         let display: Display<HeadlessWaylandState> =
             Display::new().map_err(|err| HeadlessError::WaylandInit(err.to_string()))?;
         let dh = display.handle();
-        let state = HeadlessWaylandState::new(&dh, config, output_width, output_height)?;
+        let state = HeadlessWaylandState::new(&dh, config, phys_width, phys_height, output_scale)?;
+        let (logical_w, logical_h) = state.output_size();
 
         info!(
             socket = %socket_path.display(),
-            output_width,
-            output_height,
+            phys_width,
+            phys_height,
+            logical_w,
+            logical_h,
+            output_scale = state.output_scale(),
             "started isolated headless Smithay Wayland server"
         );
 
@@ -1114,6 +1270,7 @@ impl HeadlessWaylandServer {
         match outcome {
             ActionOutcome::RelayoutRequired => {
                 self.state.sync_keyboard_focus();
+                self.state.sync_pointer_focus();
                 self.state.push_all_toplevel_configures();
                 self.state.surface_dirty = true;
             }

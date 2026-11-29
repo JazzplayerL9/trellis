@@ -796,3 +796,123 @@ fn real_wayland_client_receives_keyboard_pointer_and_frame_callbacks()
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }
+
+#[test]
+fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click_switches_tags()
+-> Result<(), Box<dyn std::error::Error>> {
+    use smithay::backend::input::ButtonState;
+
+    let runtime_dir = isolated_runtime_dir("multi-client-hidpi");
+    // Simulate a 3000x2000 14" HiDPI screen at scale 2 (1500x1000 logical).
+    let server = HeadlessWaylandServer::bind_in_dir_scaled(
+        &runtime_dir,
+        "wayland-trellis-hidpi-0",
+        TrellisConfig::default(),
+        3000,
+        2000,
+        2,
+    )?;
+    assert_eq!(server.state().output_scale(), 2);
+    assert_eq!(server.state().output_size(), (1500, 1000));
+
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let srv_bg = Arc::clone(&shared_srv);
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    // Connect Client A (simulates first `foot` instance).
+    let conn_a = Connection::from_socket(UnixStream::connect(&socket_path)?)?;
+    let mut queue_a = conn_a.new_event_queue();
+    let qh_a = queue_a.handle();
+    let mut state_a = TestClientState::default();
+    let _reg_a = conn_a.display().get_registry(&qh_a, ());
+    queue_a.roundtrip(&mut state_a)?;
+
+    let comp_a = state_a.compositor.clone().expect("client A wl_compositor");
+    let wm_a = state_a.wm_base.clone().expect("client A xdg_wm_base");
+    let surf_a = comp_a.create_surface(&qh_a, ());
+    let xdg_a = wm_a.get_xdg_surface(&surf_a, &qh_a, 1);
+    let top_a = xdg_a.get_toplevel(&qh_a, 1);
+    surf_a.commit();
+    queue_a.roundtrip(&mut state_a)?;
+
+    let first_size_a = latest_size(&state_a, 1).expect("client A received initial configure");
+    assert_eq!(first_size_a, (1488, 960));
+
+    // Connect Client B (simulates pressing Super+Enter a second time for a second `foot`).
+    // Both clients independently allocate identical Wayland `protocol_id()` numbers!
+    let conn_b = Connection::from_socket(UnixStream::connect(&socket_path)?)?;
+    let mut queue_b = conn_b.new_event_queue();
+    let qh_b = queue_b.handle();
+    let mut state_b = TestClientState::default();
+    let _reg_b = conn_b.display().get_registry(&qh_b, ());
+    queue_b.roundtrip(&mut state_b)?;
+
+    let comp_b = state_b.compositor.clone().expect("client B wl_compositor");
+    let wm_b = state_b.wm_base.clone().expect("client B xdg_wm_base");
+    let surf_b = comp_b.create_surface(&qh_b, ());
+    let xdg_b = wm_b.get_xdg_surface(&surf_b, &qh_b, 1);
+    let top_b = xdg_b.get_toplevel(&qh_b, 1);
+    surf_b.commit();
+    queue_b.roundtrip(&mut state_b)?;
+    queue_a.roundtrip(&mut state_a)?;
+
+    // BOTH Client A and Client B must remain tracked and receive tiled master/stack widths!
+    let tiled_a = latest_size(&state_a, 1).expect("client A received tiled resize configure");
+    let tiled_b = latest_size(&state_b, 1).expect("client B received tiled configure");
+    assert!(
+        tiled_a.0 < first_size_a.0,
+        "client A must shrink from {first_size_a:?} into master half, got {tiled_a:?}"
+    );
+    assert!(
+        tiled_b.0 < first_size_a.0,
+        "client B must occupy stack half, got {tiled_b:?}"
+    );
+    assert_eq!(tiled_a.1, 960);
+    assert_eq!(tiled_b.1, 960);
+
+    // Click workspace tag pill `2` in the top status bar -> switches active tag to Tag 2!
+    {
+        let mut srv = shared_srv.lock().unwrap();
+        srv.handle_pointer_absolute(42.0, 14.0)?;
+        srv.handle_pointer_button(0x110, ButtonState::Pressed)?;
+        let selected = srv.wm_state().outputs.first().map(|o| o.selected_tags);
+        assert_eq!(selected, Some(1_u16 << 1), "clicking tag 2 pill must switch to tag 2");
+
+        // Click tag pill `1` -> switches back to Tag 1!
+        srv.handle_pointer_absolute(15.0, 14.0)?;
+        srv.handle_pointer_button(0x110, ButtonState::Pressed)?;
+        let selected_back = srv.wm_state().outputs.first().map(|o| o.selected_tags);
+        assert_eq!(selected_back, Some(1_u16), "clicking tag 1 pill must switch back to tag 1");
+        drop(srv);
+    }
+
+    top_b.destroy();
+    xdg_b.destroy();
+    surf_b.destroy();
+    queue_b.roundtrip(&mut state_b)?;
+    queue_a.roundtrip(&mut state_a)?;
+
+    // After closing Client B, Client A must cleanly expand back to full screen!
+    assert_eq!(latest_size(&state_a, 1), Some(first_size_a));
+
+    top_a.destroy();
+    xdg_a.destroy();
+    surf_a.destroy();
+    queue_a.roundtrip(&mut state_a)?;
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}

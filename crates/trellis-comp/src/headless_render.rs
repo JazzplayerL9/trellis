@@ -11,11 +11,54 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-use trellis_proto::config::{BarModule, RgbaColor};
+use trellis_proto::config::{BarEdge, BarModule, RgbaColor};
 use trellis_proto::{AiProviderMode, OutputState, Rect, StateSnapshot, VoiceState};
 
 /// Simple 5×7 uppercase/ASCII pixel font glyph width for deterministic headless UI previews.
 const GLYPH_W: u32 = 5;
+
+/// Horizontal starting offset (logical px) for tag pill 1 in the built-in status bar.
+const BAR_TAG_START_X: i32 = 12;
+/// Left padding offset from `cursor_x` for each tag pill rectangle.
+const BAR_TAG_PILL_PAD_X: i32 = 3;
+/// Width (logical px) of each clickable tag pill (`1..=9`).
+const BAR_TAG_PILL_WIDTH: u32 = 22;
+/// Horizontal pitch (logical px) between consecutive tag pills.
+const BAR_TAG_PITCH: i32 = 26;
+
+/// Hit-tests logical pointer coordinates `(x, y)` against the built-in status bar's `1..=9`
+/// tag pills, returning the clicked tag number (`1..=9`) if hit.
+#[must_use]
+pub fn hit_test_bar_tag(
+    x: f64,
+    y: f64,
+    bar_edge: BarEdge,
+    bar_h: u32,
+    output_h: u32,
+) -> Option<u8> {
+    if bar_h == 0 || !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    let bar_y = match bar_edge {
+        BarEdge::Top => 0_u32,
+        BarEdge::Bottom => output_h.saturating_sub(bar_h),
+    };
+    let y0 = f64::from(bar_y);
+    let y1 = y0 + f64::from(bar_h);
+    if y < y0 || y >= y1 {
+        return None;
+    }
+
+    for tag in 1..=9_u8 {
+        let cursor_x = BAR_TAG_START_X.saturating_add(i32::from(tag - 1).saturating_mul(BAR_TAG_PITCH));
+        let pill_x0 = f64::from(cursor_x.saturating_sub(BAR_TAG_PILL_PAD_X));
+        let pill_x1 = pill_x0 + f64::from(BAR_TAG_PILL_WIDTH);
+        if x >= pill_x0 && x < pill_x1 {
+            return Some(tag);
+        }
+    }
+    None
+}
 
 /// In-memory RGBA8 framebuffer rendered directly from a Trellis [`StateSnapshot`].
 #[derive(Debug, Clone)]
@@ -78,39 +121,166 @@ impl Framebuffer {
         })
     }
 
+    /// Returns an integer-upscaled copy of this framebuffer (`scale = 2` doubles width and
+    /// height with crisp nearest-neighbor pixels for `HiDPI` displays).
+    #[must_use]
+    pub fn upscale_integer(&self, scale: u32) -> Self {
+        let s = scale.max(1);
+        if s == 1 {
+            return self.clone();
+        }
+        let out_w = self.width.saturating_mul(s);
+        let out_h = self.height.saturating_mul(s);
+        let s_usize = usize::try_from(s).unwrap_or(1);
+        let src_row_bytes = usize::try_from(self.width).unwrap_or(0).saturating_mul(4);
+        let dst_row_bytes = usize::try_from(out_w).unwrap_or(0).saturating_mul(4);
+        let mut pixels = Vec::with_capacity(
+            dst_row_bytes.saturating_mul(usize::try_from(out_h).unwrap_or(0)),
+        );
+        let mut scaled_row = Vec::with_capacity(dst_row_bytes);
+
+        if src_row_bytes > 0 {
+            for src_row in self.pixels.chunks_exact(src_row_bytes) {
+                scaled_row.clear();
+                let (src_pixels, _) = src_row.as_chunks::<4>();
+                for px in src_pixels {
+                    for _ in 0..s_usize {
+                        scaled_row.extend_from_slice(px);
+                    }
+                }
+                for _ in 0..s_usize {
+                    pixels.extend_from_slice(&scaled_row);
+                }
+            }
+        }
+
+        Self {
+            width: out_w,
+            height: out_h,
+            pixels,
+        }
+    }
+
     /// Blits an RGBA8 source image onto this framebuffer at `(dst_x, dst_y)`, clipping safely
     /// to framebuffer bounds.
     pub fn blit_rgba(&mut self, dst_x: i32, dst_y: i32, src_w: u32, src_h: u32, src_rgba: &[u8]) {
         let fb_w = i64::from(self.width);
         let fb_h = i64::from(self.height);
+        let src_w_i64 = i64::from(src_w);
+        let origin_x = i64::from(dst_x);
+        let origin_y = i64::from(dst_y);
+
+        // Compute horizontal intersection once for all rows.
+        let clip_x0 = origin_x.max(0);
+        let clip_x1 = (origin_x + src_w_i64).min(fb_w);
+        if clip_x0 >= clip_x1 {
+            return;
+        }
+        let Ok(src_col_start) = usize::try_from(clip_x0 - origin_x) else {
+            return;
+        };
+        let Ok(dst_col_start) = usize::try_from(clip_x0) else {
+            return;
+        };
+        let Ok(copy_cols) = usize::try_from(clip_x1 - clip_x0) else {
+            return;
+        };
+        let Ok(src_stride) = usize::try_from(src_w).map(|w| w.saturating_mul(4)) else {
+            return;
+        };
+        let Ok(dst_stride) = usize::try_from(self.width).map(|w| w.saturating_mul(4)) else {
+            return;
+        };
+        let copy_bytes = copy_cols.saturating_mul(4);
+
         for src_row in 0..src_h {
-            let target_row = i64::from(dst_y) + i64::from(src_row);
+            let target_row = origin_y + i64::from(src_row);
             if target_row < 0 || target_row >= fb_h {
                 continue;
             }
-            let Ok(dst_row) = u32::try_from(target_row) else {
+            let (Ok(dst_row), Ok(src_row_u)) =
+                (usize::try_from(target_row), usize::try_from(src_row))
+            else {
                 continue;
             };
+            let src_off = src_row_u
+                .saturating_mul(src_stride)
+                .saturating_add(src_col_start.saturating_mul(4));
+            let dst_off = dst_row
+                .saturating_mul(dst_stride)
+                .saturating_add(dst_col_start.saturating_mul(4));
+            let (Some(src_slice), Some(dst_slice)) = (
+                src_rgba.get(src_off..src_off.saturating_add(copy_bytes)),
+                self.pixels.get_mut(dst_off..dst_off.saturating_add(copy_bytes)),
+            ) else {
+                continue;
+            };
+            let (src_pxs, _) = src_slice.as_chunks::<4>();
+            let (dst_pxs, _) = dst_slice.as_chunks_mut::<4>();
+            for (spx, dpx) in src_pxs.iter().zip(dst_pxs.iter_mut()) {
+                if spx[3] != 0 {
+                    *dpx = *spx;
+                }
+            }
+        }
+    }
+
+    /// Blits an RGBA8 source image onto this framebuffer at `(dst_x, dst_y)` with integer
+    /// pixel scaling `scale` (`1` = native 1:1 Retina blit; `2` = crisp 2× nearest-neighbor).
+    pub fn blit_rgba_scaled(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        src_w: u32,
+        src_h: u32,
+        src_rgba: &[u8],
+        scale: u32,
+    ) {
+        let factor = scale.max(1);
+        if factor == 1 {
+            self.blit_rgba(dst_x, dst_y, src_w, src_h, src_rgba);
+            return;
+        }
+        let factor_i64 = i64::from(factor);
+        let fb_w = i64::from(self.width);
+        let fb_h = i64::from(self.height);
+        for src_row in 0..src_h {
+            let base_y = i64::from(dst_y) + i64::from(src_row) * factor_i64;
+            if base_y + factor_i64 <= 0 || base_y >= fb_h {
+                continue;
+            }
             for src_col in 0..src_w {
-                let target_col = i64::from(dst_x) + i64::from(src_col);
-                if target_col < 0 || target_col >= fb_w {
+                let base_x = i64::from(dst_x) + i64::from(src_col) * factor_i64;
+                if base_x + factor_i64 <= 0 || base_x >= fb_w {
                     continue;
                 }
-                let Ok(dst_col) = u32::try_from(target_col) else {
-                    continue;
-                };
                 let src_idx = usize::try_from(src_row)
                     .unwrap_or(0)
                     .saturating_mul(usize::try_from(src_w).unwrap_or(0))
                     .saturating_add(usize::try_from(src_col).unwrap_or(0))
                     .saturating_mul(4);
-                let Some(&[r, g, b, a]) = src_rgba.get(src_idx..src_idx + 4) else {
+                let Some(&[red, green, blue, alpha]) = src_rgba.get(src_idx..src_idx + 4) else {
                     continue;
                 };
-                if a == 0 {
+                if alpha == 0 {
                     continue;
                 }
-                self.set_pixel(dst_col, dst_row, RgbaColor { r, g, b, a });
+                let color = RgbaColor {
+                    r: red,
+                    g: green,
+                    b: blue,
+                    a: alpha,
+                };
+                for sub_y in 0..factor_i64 {
+                    let Ok(py) = u32::try_from(base_y + sub_y) else {
+                        continue;
+                    };
+                    for sub_x in 0..factor_i64 {
+                        if let Ok(px) = u32::try_from(base_x + sub_x) {
+                            self.set_pixel(px, py, color);
+                        }
+                    }
+                }
             }
         }
     }
@@ -483,7 +653,7 @@ fn render_bar(
         pal.bg,
     );
     let text_y = bar_y.saturating_add(i32::try_from(bar_h.saturating_sub(14) / 2).unwrap_or(6));
-    let mut cursor_x: i32 = 12;
+    let mut cursor_x: i32 = BAR_TAG_START_X;
 
     if snapshot.config.bar.has_module(BarModule::Tags) {
         for tag in 1..=9_u8 {
@@ -496,9 +666,9 @@ fn render_bar(
                 let pill_col = if is_urg { pal.urgent } else { pal.accent };
                 fb.fill_rect(
                     Rect {
-                        x: cursor_x - 3,
+                        x: cursor_x.saturating_sub(BAR_TAG_PILL_PAD_X),
                         y: bar_y + 3,
-                        width: 22,
+                        width: BAR_TAG_PILL_WIDTH,
                         height: bar_h.saturating_sub(6),
                     },
                     pill_col,
@@ -508,7 +678,7 @@ fn render_bar(
                 let col = if is_occ { pal.fg } else { pal.muted };
                 fb.draw_text(cursor_x + 3, text_y, &tag.to_string(), 2, col);
             }
-            cursor_x = cursor_x.saturating_add(26);
+            cursor_x = cursor_x.saturating_add(BAR_TAG_PITCH);
         }
         cursor_x = cursor_x.saturating_add(10);
         fb.draw_text(cursor_x, text_y, output.layout.symbol(), 2, pal.muted);
@@ -780,5 +950,82 @@ mod tests {
         });
         let with_hidden = render_desktop_snapshot(&snap, "22:00");
         assert_eq!(baseline.as_rgba(), with_hidden.as_rgba());
+    }
+
+    #[test]
+    fn upscale_integer_doubles_pixels_crisply_for_hidpi() {
+        let mut fb = Framebuffer::new(
+            2,
+            2,
+            RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        );
+        let accent = RgbaColor {
+            r: 0x6b,
+            g: 0xa3,
+            b: 0x68,
+            a: 255,
+        };
+        fb.set_pixel(1, 0, accent);
+
+        let up = fb.upscale_integer(2);
+        assert_eq!((up.width(), up.height()), (4, 4));
+        assert_eq!(up.get_pixel(2, 0), Some(accent));
+        assert_eq!(up.get_pixel(3, 0), Some(accent));
+        assert_eq!(up.get_pixel(2, 1), Some(accent));
+        assert_eq!(up.get_pixel(3, 1), Some(accent));
+        assert_ne!(up.get_pixel(0, 0), Some(accent));
+    }
+
+    #[test]
+    fn blit_rgba_scaled_replicates_legacy_scale1_client_pixels() {
+        let mut fb = Framebuffer::new(
+            6,
+            6,
+            RgbaColor {
+                r: 10,
+                g: 10,
+                b: 10,
+                a: 255,
+            },
+        );
+        let src = [200_u8, 100, 50, 255, 0, 0, 0, 0];
+        fb.blit_rgba_scaled(1, 1, 2, 1, &src, 2);
+        let expected = RgbaColor {
+            r: 200,
+            g: 100,
+            b: 50,
+            a: 255,
+        };
+        assert_eq!(fb.get_pixel(1, 1), Some(expected));
+        assert_eq!(fb.get_pixel(2, 2), Some(expected));
+        // Transparent pixel at src col 1 must not overwrite background.
+        assert_eq!(
+            fb.get_pixel(3, 1),
+            Some(RgbaColor {
+                r: 10,
+                g: 10,
+                b: 10,
+                a: 255,
+            })
+        );
+    }
+
+    #[test]
+    fn bar_tag_hit_test_matches_rendered_tag_pills() {
+        // Tag 1 pill spans x = 9..31, Tag 2 spans x = 35..57, Tag 9 spans x = 217..239.
+        assert_eq!(hit_test_bar_tag(15.0, 14.0, BarEdge::Top, 28, 1000), Some(1));
+        assert_eq!(hit_test_bar_tag(42.0, 14.0, BarEdge::Top, 28, 1000), Some(2));
+        assert_eq!(hit_test_bar_tag(225.0, 14.0, BarEdge::Top, 28, 1000), Some(9));
+        // Below bar or in gap between pills must return None.
+        assert_eq!(hit_test_bar_tag(15.0, 40.0, BarEdge::Top, 28, 1000), None);
+        assert_eq!(hit_test_bar_tag(33.0, 14.0, BarEdge::Top, 28, 1000), None);
+        // Bottom bar edge works too.
+        assert_eq!(hit_test_bar_tag(15.0, 985.0, BarEdge::Bottom, 28, 1000), Some(1));
+        assert_eq!(hit_test_bar_tag(15.0, 14.0, BarEdge::Bottom, 28, 1000), None);
     }
 }

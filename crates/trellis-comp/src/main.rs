@@ -62,6 +62,10 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = NestedModArg::Alt)]
     nested_mod: NestedModArg,
 
+    /// Optional integer `HiDPI` output scale override for `--drm` (`1`..=`4`; auto-detected by default).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=4))]
+    scale: Option<u32>,
+
     /// Isolated directory where `--headless` or `--nested` binds its Wayland socket.
     #[arg(long)]
     runtime_dir: Option<PathBuf>,
@@ -241,6 +245,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &runtime_dir,
                 &cli.wayland_display,
                 &TrellisConfig::default(),
+                cli.scale,
             )?;
             return Ok(());
         }

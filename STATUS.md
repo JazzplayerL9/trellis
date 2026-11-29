@@ -5,10 +5,10 @@
 ---
 
 ## Current Phase
-**Phase 2 + Phase 3 Foundations** *(Bare-metal `--drm` backend + `trellis-rhai-host` & SQLite Quiet Tool Archive landed on `dev`)*
+**Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **86/86 tests**, and generate clean rustdoc.
+- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **91/91 tests**, and generate clean rustdoc.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -57,10 +57,10 @@
   - `systemd/trellis-session` + `/usr/bin/...` unit updates + sibling Arch packaging folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` (`trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s)
 
 ## Next Up (Ordered TODO)
-1. **Bare-metal `--drm` compositor backend (`libseat 0.9.3` is now installed!):** Wire `smithay` DRM/KMS + `libseat` + `libinput` + `udev` into `trellis-comp --drm` so logging into **Trellis Desktop** from SDDM/GDM/greetd/Ly brings up real physical monitors and exits cleanly on `Super+Shift+E`.
-2. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
-3. **Remaining `zbus` integrations & shell bar telemetry pills:** Display live `AudioState` / `PowerState` in `trellis-shell` and add NetworkManager / BlueZ / backlight / `wlr-gamma-control`.
-4. **Phase 3 kickoff:** Sandboxed `trellis-rhai-host` ephemeral sprouts, Quiet Tool Archive + Cold Storage/Compost SQLite store, and bidirectional `trellis-mcp`.
+1. **`zwp_linux_dmabuf_v1` in `trellis-comp`:** Enable GPU-accelerated Wayland clients (browsers, Electron, Antigravity GUI, Vulkan/OpenGL apps) to render alongside `wl_shm` clients like `foot`.
+2. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Connect live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into the Wayland shell.
+3. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
+4. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
 
 ## Known Blockers / Environment Notes
 - **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` with `miri` + `rust-src` installed and sysroot cached (`~/.cache/miri`), Arch Linux.
@@ -71,6 +71,14 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-29 — Session 8 (Branch `dev`: Live Self-Hosting Fixes — Multi-Client `ObjectId`, Auto-`HiDPI` Retina Blitting, Clickable Workspace Bar & Trackpad Tap-to-Click)
+- **Author:** AI Assistant + User (`zajones`) — *developed live from inside bare-metal Trellis Desktop!*
+- **What Changed:**
+  - Fixed multi-client surface tracking collision in `crates/trellis-comp/src/wayland_headless.rs` by keying `toplevels` and `shm_buffers` on globally unique Wayland `ObjectId` instead of per-client `protocol_id()` (fixes pressing `Super+Enter` a second time overwriting the first `foot` window).
+  - Added auto-`HiDPI` scale detection (`compute_auto_output_scale` in `wayland_drm.rs` — picks `scale = 2` for 3000×2000 14" screens, plus `--scale <1..=4>` override), `wl_output.scale(scale)` negotiation, `Framebuffer::upscale_integer`, `Framebuffer::blit_rgba_scaled` (native 1:1 Retina SHM blitting when `buffer_scale == output_scale`), and visible focused/unfocused border strokes around real Wayland clients.
+  - Wired clickable status-bar workspace tag pills (`hit_test_bar_tag` in `headless_render.rs` + `handle_pointer_button`), automatic `sync_pointer_focus()` on map/unmap/tag-switch/click, and `libinput` `DeviceAdded` tap-to-click / tap-drag / DWT / `ClickMethod::Clickfinger`.
+  - Added 5 new unit & real multi-client Wayland E2E tests (**91/91 passing** across all 6 crates, 0 Clippy warnings, 0 rustdoc warnings).
 
 ### 2026-11-29 — Session 7 (Branch `dev`: Bare-Metal `--drm` + `libseat` Backend, `--nested-mod alt`, and Phase 3 `trellis-rhai-host` + SQLite Quiet Tool Archive)
 - **Author:** AI Assistant + User (`zajones`)

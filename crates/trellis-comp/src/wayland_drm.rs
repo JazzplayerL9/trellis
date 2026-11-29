@@ -32,7 +32,7 @@ use smithay::backend::udev;
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::drm::control::{Device as _, ModeTypeFlags, connector, crtc};
-use smithay::reexports::input::Libinput;
+use smithay::reexports::input::{ClickMethod, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{DeviceFd, Physical, Rectangle, Size, Transform};
 use thiserror::Error;
@@ -128,10 +128,40 @@ pub fn select_preferred_mode_index(modes: &[(u32, u32, u32, bool)]) -> Option<us
         .map(|(idx, _)| idx)
 }
 
+/// Computes an ergonomic integer `HiDPI` scale factor (`1`, `2`, or `3`) from a display's
+/// physical pixel resolution `(phys_w, phys_h)` and EDID physical dimensions `(mm_w, mm_h)`.
+///
+/// For example, a 3000×2000 14" laptop panel (~257 DPI) selects scale `2` (logical 1500×1000
+/// with native 1:1 Retina SHM rendering for scale-aware clients like `foot`). When EDID
+/// omits physical dimensions (`0 × 0`), falls back to resolution heuristics (`>= 2800px` wide
+/// or `>= 1800px` tall → `2`).
+#[must_use]
+pub fn compute_auto_output_scale(phys_w: u32, phys_h: u32, mm_w: u32, mm_h: u32) -> u32 {
+    if mm_w > 0 && mm_h > 0 {
+        let dpi_x = f64::from(phys_w) * 25.4 / f64::from(mm_w);
+        let dpi_y = f64::from(phys_h) * 25.4 / f64::from(mm_h);
+        let dpi = dpi_x.max(dpi_y);
+        if dpi >= 290.0 {
+            return 3;
+        }
+        if dpi >= 150.0 {
+            return 2;
+        }
+        return 1;
+    }
+    if phys_w >= 2800 || phys_h >= 1800 {
+        2
+    } else {
+        1
+    }
+}
+
 struct ActiveDrmOutput {
     name: String,
     width: u32,
     height: u32,
+    mm_width: u32,
+    mm_height: u32,
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
     flip_pending: bool,
 }
@@ -173,7 +203,9 @@ impl DrmRuntime {
             ..StateSnapshot::default()
         };
 
-        let mut base_fb = render_desktop_snapshot(&snapshot, "TRELLIS DRM");
+        let logical_fb = render_desktop_snapshot(&snapshot, "TRELLIS DRM");
+        let output_scale = self.server.state().output_scale();
+        let mut base_fb = logical_fb.upscale_integer(output_scale);
         self.server.state().composite_shm_overlays(&mut base_fb);
 
         let fb_w = i32::try_from(base_fb.width()).unwrap_or(1);
@@ -339,11 +371,14 @@ fn initialize_outputs(
         };
 
         let (mw, mh) = chosen_mode.size();
+        let (mm_width, mm_height) = conn.size().unwrap_or((0, 0));
         let name = format!("{:?}-{}", conn.interface(), conn.interface_id());
         info!(
             output = %name,
             width = mw,
             height = mh,
+            mm_width,
+            mm_height,
             refresh = chosen_mode.vrefresh(),
             "initialized physical DRM output"
         );
@@ -354,6 +389,8 @@ fn initialize_outputs(
                 name,
                 width: u32::from(mw),
                 height: u32::from(mh),
+                mm_width,
+                mm_height,
                 surface: gbm_surface,
                 flip_pending: false,
             },
@@ -440,6 +477,19 @@ fn register_event_sources(
 
 fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut DrmRuntime) {
     match event {
+        InputEvent::DeviceAdded { mut device } => {
+            if device.config_tap_finger_count() > 0 {
+                let _ = device.config_tap_set_enabled(true);
+                let _ = device.config_tap_set_drag_enabled(true);
+                let _ = device.config_dwt_set_enabled(true);
+            }
+            let _ = device.config_click_set_method(ClickMethod::Clickfinger);
+            info!(
+                device = device.name(),
+                tap_fingers = device.config_tap_finger_count(),
+                "configured libinput input device"
+            );
+        }
         InputEvent::Keyboard { event } => {
             let xkb_keycode = event.key_code().raw();
             let evdev = xkb_keycode.saturating_sub(8);
@@ -507,6 +557,27 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
     }
 }
 
+fn seed_drm_placeholders(server: &mut HeadlessWaylandServer, wayland_display: &str) {
+    let (logical_w, logical_h) = server.state().output_size();
+    server.state_mut().seed_starter_placeholders(vec![
+        NewWindowSpec {
+            app_id: "trellis-drm".to_owned(),
+            title: format!("TRELLIS DESKTOP DRM  WAYLAND_DISPLAY={wayland_display}"),
+            initial_size: (logical_w / 2, logical_h / 2),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        },
+        NewWindowSpec {
+            app_id: "trellis-hints".to_owned(),
+            title: "SUPER+ENTER FOOT  SUPER+M/T/F  SUPER+SHIFT+P PRIVACY  SUPER+SHIFT+E LOGOUT"
+                .to_owned(),
+            initial_size: (logical_w / 2, logical_h / 2),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        },
+    ]);
+}
+
 /// Runs the bare-metal DRM/KMS + `libseat` + `libinput` Wayland compositor until clean exit
 /// (`Super+Shift+E`).
 ///
@@ -518,6 +589,7 @@ pub fn run_drm_session(
     runtime_dir: &Path,
     wayland_display: &str,
     config: &TrellisConfig,
+    scale_override: Option<u32>,
 ) -> Result<(), DrmBackendError> {
     let (mut session, session_notifier) =
         LibSeatSession::new().map_err(|err| DrmBackendError::Seat(err.to_string()))?;
@@ -549,36 +621,27 @@ pub fn run_drm_session(
     let renderer = unsafe { GlesRenderer::new(egl_context) }
         .map_err(|err| DrmBackendError::Graphics(format!("GlesRenderer::new failed: {err}")))?;
 
-    let (primary_w, primary_h) = outputs
+    let (primary_w, primary_h, mm_w, mm_h) = outputs
         .values()
         .next()
-        .map_or((1920, 1080), |o| (o.width, o.height));
+        .map_or((1920, 1080, 0, 0), |o| {
+            (o.width, o.height, o.mm_width, o.mm_height)
+        });
+    let output_scale = scale_override.map_or_else(
+        || compute_auto_output_scale(primary_w, primary_h, mm_w, mm_h),
+        |s| s.clamp(1, 4),
+    );
+    info!(primary_w, primary_h, mm_w, mm_h, output_scale, "selected DRM HiDPI output scale");
 
-    let mut server = HeadlessWaylandServer::bind_in_dir(
+    let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
         runtime_dir,
         wayland_display,
         config.clone(),
         primary_w,
         primary_h,
+        output_scale,
     )?;
-
-    server.state_mut().seed_starter_placeholders(vec![
-        NewWindowSpec {
-            app_id: "trellis-drm".to_owned(),
-            title: format!("TRELLIS DESKTOP DRM  WAYLAND_DISPLAY={wayland_display}"),
-            initial_size: (primary_w / 2, primary_h / 2),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-        NewWindowSpec {
-            app_id: "trellis-hints".to_owned(),
-            title: "SUPER+ENTER FOOT  SUPER+M/T/F  SUPER+SHIFT+P PRIVACY  SUPER+SHIFT+E LOGOUT"
-                .to_owned(),
-            initial_size: (primary_w / 2, primary_h / 2),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-    ]);
+    seed_drm_placeholders(&mut server, wayland_display);
 
     let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
     libinput
@@ -663,5 +726,19 @@ mod tests {
             (2560, 1440, 60, false),
         ];
         assert_eq!(select_preferred_mode_index(&no_preferred), Some(2));
+    }
+
+    #[test]
+    fn auto_output_scale_picks_hidpi_for_3000x2000_laptop_and_1x_for_1080p() {
+        // 14" 3:2 3000x2000 panel (~296mm x 197mm, ~257 DPI) -> 2x HiDPI
+        assert_eq!(compute_auto_output_scale(3000, 2000, 296, 197), 2);
+        // Same 3000x2000 panel if EDID omits physical mm -> still 2x
+        assert_eq!(compute_auto_output_scale(3000, 2000, 0, 0), 2);
+        // Standard 24" 1080p desktop monitor (~531mm x 299mm, ~92 DPI) -> 1x
+        assert_eq!(compute_auto_output_scale(1920, 1080, 531, 299), 1);
+        // Standard 1080p without EDID mm -> 1x
+        assert_eq!(compute_auto_output_scale(1920, 1080, 0, 0), 1);
+        // Ultra-dense 13" 4K panel (~294mm x 165mm, ~331 DPI) -> 3x
+        assert_eq!(compute_auto_output_scale(3840, 2160, 294, 165), 3);
     }
 }

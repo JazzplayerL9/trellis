@@ -137,6 +137,12 @@ impl CompositorCore {
         })
     }
 
+    /// Returns a reference to the active [`TrellisConfig`].
+    #[must_use]
+    pub const fn config(&self) -> &TrellisConfig {
+        &self.config
+    }
+
     /// Returns a reference to the authoritative [`PrivacyGate`].
     #[must_use]
     pub const fn privacy_gate(&self) -> &PrivacyGate {
