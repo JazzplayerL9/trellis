@@ -145,6 +145,8 @@ pub enum CompositorAction {
     SetLayout(LayoutKind),
     /// Request graceful close (`xdg_toplevel::close`) on the currently focused window.
     CloseFocused,
+    /// Launch the user's Wayland terminal emulator (`Super+Return`).
+    SpawnTerminal,
     /// Toggle a named scratchpad slot.
     ToggleScratchpad(String),
 }
@@ -158,6 +160,8 @@ pub enum ActionOutcome {
     PrivacyChanged(PrivacyState),
     /// Request the Wayland frontend to send `xdg_toplevel::close` to window `id`.
     CloseWindowRequested(u64),
+    /// Request the Wayland frontend to spawn the configured terminal (`foot` / `$TERMINAL`).
+    SpawnTerminalRequested,
     /// Forward an immutable shell/supervisor escape hatch signal (safe mode, AI console, etc.).
     ShellSignal(&'static str),
     /// User requested a clean compositor/session logout (`Super+Shift+E`).
@@ -216,6 +220,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
             Some(CompositorAction::SetLayout(LayoutKind::Floating))
         }
         (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
+        (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
         (false, true, KeySymbol::Return) => {
             Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))
         }

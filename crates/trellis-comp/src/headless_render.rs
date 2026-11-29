@@ -115,6 +115,64 @@ impl Framebuffer {
         }
     }
 
+    /// Draws a crisp, high-contrast pointer cursor arrow anchored at hotspot `(x, y)`.
+    pub fn draw_cursor(&mut self, x: i32, y: i32) {
+        // 12x16 arrow bitmap: '#' = dark outline, 'W' = crisp white fill, '.' = transparent.
+        const CURSOR: [&str; 16] = [
+            "#...........",
+            "##..........",
+            "#W#.........",
+            "#WW#........",
+            "#WWW#.......",
+            "#WWWW#......",
+            "#WWWWW#.....",
+            "#WWWWWW#....",
+            "#WWWWWWW#...",
+            "#WWWWWWWW#..",
+            "#WWWWW#####.",
+            "#WW#WW#.....",
+            "#W#.#WW#....",
+            "##..#WW#....",
+            "#....#WW#...",
+            "......##....",
+        ];
+        let outline = RgbaColor {
+            r: 15,
+            g: 18,
+            b: 22,
+            a: 255,
+        };
+        let fill = RgbaColor {
+            r: 245,
+            g: 248,
+            b: 252,
+            a: 255,
+        };
+        for (row_idx, row) in CURSOR.iter().enumerate() {
+            let Ok(row_i32) = i32::try_from(row_idx) else {
+                continue;
+            };
+            let py = y.saturating_add(row_i32);
+            let Ok(py_u) = u32::try_from(py) else {
+                continue;
+            };
+            for (col_idx, ch) in row.bytes().enumerate() {
+                let color = match ch {
+                    b'#' => outline,
+                    b'W' => fill,
+                    _ => continue,
+                };
+                let Ok(col_i32) = i32::try_from(col_idx) else {
+                    continue;
+                };
+                let px = x.saturating_add(col_i32);
+                if let Ok(px_u) = u32::try_from(px) {
+                    self.set_pixel(px_u, py_u, color);
+                }
+            }
+        }
+    }
+
     /// Writes a single pixel with bounds checking.
     pub fn set_pixel(&mut self, x: u32, y: u32, color: RgbaColor) {
         if x >= self.width || y >= self.height {

@@ -19,7 +19,10 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface};
 use smithay::backend::egl::{EGLContext, EGLDisplay};
-use smithay::backend::input::{InputEvent, KeyState, KeyboardKeyEvent as _};
+use smithay::backend::input::{
+    AbsolutePositionEvent as _, Axis, InputEvent, KeyState, KeyboardKeyEvent as _,
+    PointerAxisEvent as _, PointerButtonEvent as _, PointerMotionEvent as _,
+};
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::{Bind as _, Frame, ImportMem as _, Renderer as _};
@@ -187,6 +190,7 @@ impl DrmRuntime {
             }
         }
 
+        let _ = self.server.send_frame_callbacks();
         self.dirty = any_still_waiting;
     }
 }
@@ -411,30 +415,7 @@ fn register_event_sources(
 
     handle
         .insert_source(libinput_backend, |event, (), state| {
-            if let InputEvent::Keyboard { event } = event {
-                let evdev = event.key_code().raw().saturating_sub(8);
-                let pressed = event.state() == KeyState::Pressed;
-                let mods_before = state.keys.modifiers();
-
-                if pressed
-                    && let Some(vt) = parse_vt_switch_chord(mods_before, evdev)
-                {
-                    info!(vt, "switching virtual terminal via Ctrl+Alt+Fn");
-                    if let Err(err) = state.session.change_vt(vt) {
-                        warn!(vt, error = %err, "VT switch failed");
-                    }
-                    return;
-                }
-
-                if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
-                    && let Ok(Some(outcome)) = state.server.simulate_key(mods, sym)
-                {
-                    if outcome == ActionOutcome::ExitRequested {
-                        state.should_exit = true;
-                    }
-                    state.dirty = true;
-                }
-            }
+            handle_libinput_event(event, state);
         })
         .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
 
@@ -445,6 +426,9 @@ fn register_event_sources(
                 if let Err(err) = state.server.pump_once() {
                     warn!(error = %err, "Wayland client pump error");
                 }
+                if state.server.state_mut().take_surface_dirty() {
+                    state.dirty = true;
+                }
                 state.render_all_outputs();
                 TimeoutAction::ToDuration(Duration::from_millis(16))
             },
@@ -452,6 +436,75 @@ fn register_event_sources(
         .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
 
     Ok(())
+}
+
+fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut DrmRuntime) {
+    match event {
+        InputEvent::Keyboard { event } => {
+            let xkb_keycode = event.key_code().raw();
+            let evdev = xkb_keycode.saturating_sub(8);
+            let key_state = event.state();
+            let pressed = key_state == KeyState::Pressed;
+            let mods_before = state.keys.modifiers();
+
+            if pressed
+                && let Some(vt) = parse_vt_switch_chord(mods_before, evdev)
+            {
+                info!(vt, "switching virtual terminal via Ctrl+Alt+Fn");
+                if let Err(err) = state.session.change_vt(vt) {
+                    warn!(vt, error = %err, "VT switch failed");
+                }
+                return;
+            }
+
+            if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
+                && let Ok(Some(outcome)) = state.server.simulate_key(mods, sym)
+            {
+                if outcome == ActionOutcome::ExitRequested {
+                    state.should_exit = true;
+                }
+                state.dirty = true;
+                return;
+            }
+
+            let _ = state.server.forward_key_event(xkb_keycode, key_state);
+        }
+        InputEvent::PointerMotion { event } => {
+            let _ = state
+                .server
+                .handle_pointer_delta(event.delta_x(), event.delta_y());
+            state.dirty = true;
+        }
+        InputEvent::PointerMotionAbsolute { event } => {
+            let (out_w, out_h) = state.server.state().output_size();
+            let pos = event.position_transformed(Size::from((
+                i32::try_from(out_w).unwrap_or(1920),
+                i32::try_from(out_h).unwrap_or(1080),
+            )));
+            let _ = state.server.handle_pointer_absolute(pos.x, pos.y);
+            state.dirty = true;
+        }
+        InputEvent::PointerButton { event } => {
+            let _ = state
+                .server
+                .handle_pointer_button(event.button_code(), event.state());
+            state.dirty = true;
+        }
+        InputEvent::PointerAxis { event } => {
+            let horiz = event
+                .amount(Axis::Horizontal)
+                .or_else(|| event.amount_v120(Axis::Horizontal).map(|v| v / 8.0))
+                .unwrap_or(0.0);
+            let vert = event
+                .amount(Axis::Vertical)
+                .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 8.0))
+                .unwrap_or(0.0);
+            let _ = state
+                .server
+                .handle_pointer_axis(horiz, vert, event.source());
+        }
+        _ => {}
+    }
 }
 
 /// Runs the bare-metal DRM/KMS + `libseat` + `libinput` Wayland compositor until clean exit
@@ -509,21 +562,23 @@ pub fn run_drm_session(
         primary_h,
     )?;
 
-    let _ = server.state_mut().core.map_window(NewWindowSpec {
-        app_id: "trellis-drm".to_owned(),
-        title: format!("TRELLIS DESKTOP DRM  WAYLAND_DISPLAY={wayland_display}"),
-        initial_size: (primary_w / 2, primary_h / 2),
-        kind: WindowKind::Normal,
-        parent_terminal_id: None,
-    });
-    let _ = server.state_mut().core.map_window(NewWindowSpec {
-        app_id: "trellis-hints".to_owned(),
-        title: "SUPER+M/T/F  SUPER+SHIFT+P PRIVACY  SUPER+SHIFT+E LOGOUT  CTRL+ALT+F1..12 VT"
-            .to_owned(),
-        initial_size: (primary_w / 2, primary_h / 2),
-        kind: WindowKind::Normal,
-        parent_terminal_id: None,
-    });
+    server.state_mut().seed_starter_placeholders(vec![
+        NewWindowSpec {
+            app_id: "trellis-drm".to_owned(),
+            title: format!("TRELLIS DESKTOP DRM  WAYLAND_DISPLAY={wayland_display}"),
+            initial_size: (primary_w / 2, primary_h / 2),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        },
+        NewWindowSpec {
+            app_id: "trellis-hints".to_owned(),
+            title: "SUPER+ENTER FOOT  SUPER+M/T/F  SUPER+SHIFT+P PRIVACY  SUPER+SHIFT+E LOGOUT"
+                .to_owned(),
+            initial_size: (primary_w / 2, primary_h / 2),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        },
+    ]);
 
     let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
     libinput

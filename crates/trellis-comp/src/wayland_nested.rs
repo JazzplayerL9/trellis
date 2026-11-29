@@ -15,7 +15,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use smithay::backend::allocator::Fourcc;
-use smithay::backend::input::{InputEvent, KeyState, KeyboardKeyEvent as _};
+use smithay::backend::input::{
+    AbsolutePositionEvent as _, Axis, InputEvent, KeyState, KeyboardKeyEvent as _,
+    PointerAxisEvent as _, PointerButtonEvent as _,
+};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::{Frame, ImportMem as _, Renderer as _};
 use smithay::backend::winit::{self, WinitEvent};
@@ -101,23 +104,26 @@ pub fn run_nested_winit(
         init_h,
     )?;
 
-    // Seed two starter placeholders so the user immediately sees dwl master-stack tiling
-    // until real Wayland clients connect over WAYLAND_DISPLAY.
-    let _ = server.state_mut().core.map_window(NewWindowSpec {
-        app_id: "trellis-nested".to_owned(),
-        title: format!("WAYLAND_DISPLAY={wayland_display}"),
-        initial_size: (640, 480),
-        kind: WindowKind::Normal,
-        parent_terminal_id: None,
-    });
+    // Seed two starter placeholders until real Wayland clients (`foot`, etc.) connect.
     let mod_label = mod_key.label();
-    let _ = server.state_mut().core.map_window(NewWindowSpec {
-        app_id: "trellis-hints".to_owned(),
-        title: format!("{mod_label}+M/T/F  {mod_label}+SHIFT+P PRIVACY  {mod_label}+SHIFT+E EXIT"),
-        initial_size: (640, 480),
-        kind: WindowKind::Normal,
-        parent_terminal_id: None,
-    });
+    server.state_mut().seed_starter_placeholders(vec![
+        NewWindowSpec {
+            app_id: "trellis-nested".to_owned(),
+            title: format!("WAYLAND_DISPLAY={wayland_display}"),
+            initial_size: (640, 480),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        },
+        NewWindowSpec {
+            app_id: "trellis-hints".to_owned(),
+            title: format!(
+                "{mod_label}+ENTER FOOT  {mod_label}+M/T/F  {mod_label}+SHIFT+P PRIVACY  {mod_label}+SHIFT+E EXIT"
+            ),
+            initial_size: (640, 480),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        },
+    ]);
 
     info!(
         socket = %server.socket_path().display(),
@@ -132,6 +138,9 @@ pub fn run_nested_winit(
 
     while !should_exit {
         server.pump_once()?;
+        if server.state_mut().take_surface_dirty() {
+            dirty = true;
+        }
 
         let _ = event_loop.dispatch_new_events(|event| match event {
             WinitEvent::CloseRequested => {
@@ -149,23 +158,10 @@ pub fn run_nested_winit(
             WinitEvent::Focus(false) => {
                 keys.reset();
             }
-            WinitEvent::Input(InputEvent::Keyboard { event }) => {
-                let evdev = event.key_code().raw().saturating_sub(8);
-                let pressed = event.state() == KeyState::Pressed;
-                if let Some((raw_mods, sym)) = keys.handle_evdev(evdev, pressed) {
-                    let effective_mods = match mod_key {
-                        NestedModKey::Alt => raw_mods.map_alt_to_super(),
-                        NestedModKey::Super => raw_mods,
-                    };
-                    if let Ok(Some(outcome)) = server.simulate_key(effective_mods, sym) {
-                        if outcome == ActionOutcome::ExitRequested {
-                            should_exit = true;
-                        }
-                        dirty = true;
-                    }
-                }
+            WinitEvent::Input(input) => {
+                handle_nested_input(input, mod_key, &mut keys, &mut server, &mut should_exit, &mut dirty);
             }
-            WinitEvent::Focus(true) | WinitEvent::Input(_) => {}
+            WinitEvent::Focus(true) => {}
         });
 
         if should_exit {
@@ -173,7 +169,7 @@ pub fn run_nested_winit(
         }
 
         if dirty {
-            render_nested_frame(&mut backend, &server, config)?;
+            render_nested_frame(&mut backend, &mut server, config)?;
             dirty = false;
         } else {
             std::thread::sleep(Duration::from_millis(8));
@@ -184,9 +180,66 @@ pub fn run_nested_winit(
     Ok(())
 }
 
+fn handle_nested_input(
+    input: InputEvent<winit::WinitInput>,
+    mod_key: NestedModKey,
+    keys: &mut EvdevKeyTracker,
+    server: &mut HeadlessWaylandServer,
+    should_exit: &mut bool,
+    dirty: &mut bool,
+) {
+    match input {
+        InputEvent::Keyboard { event } => {
+            let xkb_keycode = event.key_code().raw();
+            let evdev = xkb_keycode.saturating_sub(8);
+            let key_state = event.state();
+            let pressed = key_state == KeyState::Pressed;
+            if let Some((raw_mods, sym)) = keys.handle_evdev(evdev, pressed) {
+                let effective_mods = match mod_key {
+                    NestedModKey::Alt => raw_mods.map_alt_to_super(),
+                    NestedModKey::Super => raw_mods,
+                };
+                if let Ok(Some(outcome)) = server.simulate_key(effective_mods, sym) {
+                    if outcome == ActionOutcome::ExitRequested {
+                        *should_exit = true;
+                    }
+                    *dirty = true;
+                    return;
+                }
+            }
+            let _ = server.forward_key_event(xkb_keycode, key_state);
+        }
+        InputEvent::PointerMotionAbsolute { event } => {
+            let (out_w, out_h) = server.state().output_size();
+            let pos = event.position_transformed(Size::from((
+                i32::try_from(out_w).unwrap_or(1280),
+                i32::try_from(out_h).unwrap_or(720),
+            )));
+            let _ = server.handle_pointer_absolute(pos.x, pos.y);
+            *dirty = true;
+        }
+        InputEvent::PointerButton { event } => {
+            let _ = server.handle_pointer_button(event.button_code(), event.state());
+            *dirty = true;
+        }
+        InputEvent::PointerAxis { event } => {
+            let horiz = event
+                .amount(Axis::Horizontal)
+                .or_else(|| event.amount_v120(Axis::Horizontal).map(|v| v / 8.0))
+                .unwrap_or(0.0);
+            let vert = event
+                .amount(Axis::Vertical)
+                .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 8.0))
+                .unwrap_or(0.0);
+            let _ = server.handle_pointer_axis(horiz, vert, event.source());
+        }
+        _ => {}
+    }
+}
+
 fn render_nested_frame(
     backend: &mut winit::WinitGraphicsBackend<GlesRenderer>,
-    server: &HeadlessWaylandServer,
+    server: &mut HeadlessWaylandServer,
     config: &TrellisConfig,
 ) -> Result<(), NestedError> {
     let privacy = server.state().core.privacy_gate().state();
@@ -251,5 +304,6 @@ fn render_nested_frame(
     backend
         .submit(None)
         .map_err(|err| NestedError::Render(err.to_string()))?;
+    let _ = server.send_frame_callbacks();
     Ok(())
 }

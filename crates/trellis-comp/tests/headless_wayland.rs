@@ -22,7 +22,10 @@ use trellis_comp::{
     ActionOutcome, GatedProtocol, HeadlessWaylandServer, KeyModifiers, KeySymbol,
 };
 use trellis_proto::{ClientRole, TrellisConfig};
-use wayland_client::protocol::{wl_compositor, wl_output, wl_registry, wl_surface};
+use wayland_client::protocol::{
+    wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat,
+    wl_surface,
+};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1, ext_session_lock_surface_v1, ext_session_lock_v1,
@@ -40,6 +43,7 @@ struct TestClientState {
     decoration_mgr: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     lock_manager: Option<ext_session_lock_manager_v1::ExtSessionLockManagerV1>,
+    seat: Option<wl_seat::WlSeat>,
     bound_output: Option<wl_output::WlOutput>,
     outputs_seen: usize,
     decoration_modes: Vec<zxdg_toplevel_decoration_v1::Mode>,
@@ -49,6 +53,10 @@ struct TestClientState {
     lock_confirmed: bool,
     lock_finished: bool,
     lock_surface_sizes: Vec<(u32, u32)>,
+    keys_received: Vec<u32>,
+    pointer_entered: usize,
+    pointer_buttons: Vec<u32>,
+    frame_callbacks_done: usize,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for TestClientState {
@@ -81,6 +89,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for TestClientState {
                 }
                 "ext_session_lock_manager_v1" => {
                     state.lock_manager = Some(registry.bind(name, version.min(1), qh, ()));
+                }
+                "wl_seat" => {
+                    state.seat = Some(registry.bind(name, version.min(7), qh, ()));
                 }
                 "wl_output" => {
                     let out: wl_output::WlOutput = registry.bind(name, version.min(4), qh, ());
@@ -288,6 +299,65 @@ impl Dispatch<ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ()> for Test
         {
             surface.ack_configure(serial);
             state.lock_surface_sizes.push((width, height));
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for TestClientState {
+    fn event(
+        _: &mut Self,
+        _: &wl_seat::WlSeat,
+        _: wl_seat::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key { key, .. } = event {
+            state.keys_received.push(key);
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter { .. } => state.pointer_entered += 1,
+            wl_pointer::Event::Button { button, .. } => state.pointer_buttons.push(button),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, wl_callback::Event::Done { .. }) {
+            state.frame_callbacks_done += 1;
         }
     }
 }
@@ -644,6 +714,82 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
         privacy_after.clipboard_masked,
         "clipboard must remain masked after screen unlock until next user copy"
     );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}
+
+#[test]
+fn real_wayland_client_receives_keyboard_pointer_and_frame_callbacks()
+-> Result<(), Box<dyn std::error::Error>> {
+    use smithay::backend::input::{ButtonState, KeyState};
+
+    let runtime_dir = isolated_runtime_dir("input-fwd");
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-input-0",
+        TrellisConfig::default(),
+        1920,
+        1080,
+    )?;
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let srv_bg = Arc::clone(&shared_srv);
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    let stream = UnixStream::connect(&socket_path)?;
+    let conn = Connection::from_socket(stream)?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = TestClientState::default();
+    let _registry = conn.display().get_registry(&qh, ());
+    queue.roundtrip(&mut state)?;
+
+    let comp = state.compositor.clone().expect("wl_compositor");
+    let wm_base = state.wm_base.clone().expect("xdg_wm_base");
+    let seat = state.seat.clone().expect("wl_seat bound");
+    let _kbd = seat.get_keyboard(&qh, ());
+    let _ptr = seat.get_pointer(&qh, ());
+
+    let surf = comp.create_surface(&qh, ());
+    let xdg = wm_base.get_xdg_surface(&surf, &qh, 1);
+    let top = xdg.get_toplevel(&qh, 1);
+    let _frame_cb = surf.frame(&qh, ());
+    surf.commit();
+    queue.roundtrip(&mut state)?;
+
+    // Forward real pointer motion + left click + keystroke + frame callback!
+    {
+        let mut srv = shared_srv.lock().unwrap();
+        srv.handle_pointer_absolute(400.0, 400.0)?;
+        srv.handle_pointer_button(0x110, ButtonState::Pressed)?;
+        srv.forward_key_event(30 + 8, KeyState::Pressed)?; // evdev KEY_A (30)
+        srv.send_frame_callbacks()?;
+        drop(srv);
+    }
+    queue.roundtrip(&mut state)?;
+
+    assert!(state.pointer_entered >= 1, "wl_pointer::enter must fire");
+    assert_eq!(state.pointer_buttons, vec![0x110]);
+    assert_eq!(state.keys_received, vec![30]);
+    assert_eq!(state.frame_callbacks_done, 1);
+
+    top.destroy();
+    xdg.destroy();
+    surf.destroy();
+    queue.roundtrip(&mut state)?;
 
     stop.store(true, Ordering::Relaxed);
     let _ = bg.join();

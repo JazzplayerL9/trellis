@@ -531,6 +531,7 @@ impl CompositorCore {
             CompositorAction::CloseFocused => self
                 .focused_window
                 .map_or(ActionOutcome::NoOp, ActionOutcome::CloseWindowRequested),
+            CompositorAction::SpawnTerminal => ActionOutcome::SpawnTerminalRequested,
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired

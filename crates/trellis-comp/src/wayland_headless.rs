@@ -11,12 +11,17 @@
 use std::collections::HashMap;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
+use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
+use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
@@ -24,7 +29,7 @@ use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
-use smithay::utils::{Point, Serial, Size, Transform};
+use smithay::utils::{Logical, Point, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
@@ -48,7 +53,7 @@ use smithay::{
     delegate_session_lock, delegate_shm, delegate_xdg_decoration, delegate_xdg_shell,
 };
 use thiserror::Error;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
@@ -131,6 +136,8 @@ pub struct HeadlessWaylandState {
     shm_state: ShmState,
     seat_state: SeatState<Self>,
     _seat: Seat<Self>,
+    keyboard: KeyboardHandle<Self>,
+    pointer: PointerHandle<Self>,
     _output_manager_state: OutputManagerState,
     xdg_shell_state: XdgShellState,
     _xdg_decoration_state: XdgDecorationState,
@@ -139,6 +146,16 @@ pub struct HeadlessWaylandState {
     /// Virtual `HEADLESS-0` output handle kept alive for clients.
     _output: Output,
     output_size: (u32, u32),
+    /// Current logical pointer coordinates `(x, y)` clamped to the output bounds.
+    pointer_pos: (f64, f64),
+    /// Monotonic Wayland event serial counter.
+    next_serial: u32,
+    /// Compositor start instant for `wl_callback::done` frame timestamps.
+    start_time: Instant,
+    /// Set whenever a client commits a new surface buffer or maps/unmaps a window.
+    surface_dirty: bool,
+    /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
+    placeholder_ids: Vec<u64>,
     /// Maps Wayland surface object protocol IDs to tracked toplevels.
     toplevels: HashMap<u32, TrackedToplevel>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
@@ -174,7 +191,11 @@ impl HeadlessWaylandState {
         let compositor_state = CompositorState::new::<Self>(dh);
         let shm_state = ShmState::new::<Self>(dh, vec![]);
         let mut seat_state = SeatState::new();
-        let seat = seat_state.new_wl_seat(dh, "seat0");
+        let mut seat = seat_state.new_wl_seat(dh, "seat0");
+        let keyboard = seat
+            .add_keyboard(XkbConfig::default(), 200, 25)
+            .map_err(|err| HeadlessError::WaylandInit(format!("add_keyboard failed: {err}")))?;
+        let pointer = seat.add_pointer();
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(dh);
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(dh);
@@ -213,6 +234,8 @@ impl HeadlessWaylandState {
             shm_state,
             seat_state,
             _seat: seat,
+            keyboard,
+            pointer,
             _output_manager_state: output_manager_state,
             xdg_shell_state,
             _xdg_decoration_state: xdg_decoration_state,
@@ -220,6 +243,11 @@ impl HeadlessWaylandState {
             session_lock_state,
             _output: output,
             output_size: (output_width, output_height),
+            pointer_pos: (f64::from(output_width) * 0.5, f64::from(output_height) * 0.5),
+            next_serial: 1,
+            start_time: Instant::now(),
+            surface_dirty: true,
+            placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
             layer_surfaces: Vec::new(),
             lock_surfaces: Vec::new(),
@@ -227,6 +255,221 @@ impl HeadlessWaylandState {
             lock_surface_committed: false,
             shm_buffers: HashMap::new(),
         })
+    }
+
+    fn alloc_serial(&mut self) -> Serial {
+        let s = self.next_serial;
+        self.next_serial = self.next_serial.wrapping_add(1);
+        Serial::from(s)
+    }
+
+    fn elapsed_ms(&self) -> u32 {
+        u32::try_from(self.start_time.elapsed().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    /// Seeds starter welcome placeholder windows that are automatically unmapped the moment
+    /// the first real Wayland client (`foot`, etc.) maps a toplevel window.
+    pub fn seed_starter_placeholders(&mut self, specs: Vec<NewWindowSpec>) {
+        for spec in specs {
+            let id = self.core.map_window(spec);
+            self.placeholder_ids.push(id);
+        }
+        self.surface_dirty = true;
+    }
+
+    fn clear_placeholders_if_present(&mut self) {
+        if self.placeholder_ids.is_empty() {
+            return;
+        }
+        let ids = std::mem::take(&mut self.placeholder_ids);
+        for id in ids {
+            self.core.unmap_window(id);
+        }
+    }
+
+    /// Returns `true` if a client committed a new surface buffer or mapped/unmapped a window
+    /// since the last check, resetting the flag to `false`.
+    pub const fn take_surface_dirty(&mut self) -> bool {
+        let was = self.surface_dirty;
+        self.surface_dirty = false;
+        was
+    }
+
+    /// Returns the current logical pointer position `(x, y)`.
+    #[must_use]
+    pub const fn pointer_position(&self) -> (f64, f64) {
+        self.pointer_pos
+    }
+
+    /// Synchronizes `wl_keyboard` focus with [`CompositorCore`]'s currently focused window.
+    pub fn sync_keyboard_focus(&mut self) {
+        let focused_surface = if self.session_locked {
+            self.lock_surfaces
+                .last()
+                .map(|ls| ls.wl_surface().clone())
+        } else {
+            let focused_id = self.core.export_wm_state().focused_window_id;
+            focused_id.and_then(|wid| {
+                self.toplevels
+                    .values()
+                    .find(|t| t.window_id == wid)
+                    .map(|t| t.surface.wl_surface().clone())
+            })
+        };
+        let serial = self.alloc_serial();
+        let keyboard = self.keyboard.clone();
+        keyboard.set_focus(self, focused_surface, serial);
+    }
+
+    /// Forwards a physical/nested XKB keycode (`evdev + 8`) to the currently focused Wayland
+    /// client via `wl_keyboard`.
+    pub fn forward_key_event(&mut self, xkb_keycode: u32, state: KeyState) {
+        let serial = self.alloc_serial();
+        let time = self.elapsed_ms();
+        let keyboard = self.keyboard.clone();
+        let _ = keyboard.input(
+            self,
+            xkb_keycode.into(),
+            state,
+            serial,
+            time,
+            |_, _, _| FilterResult::<()>::Forward,
+        );
+    }
+
+    /// Applies relative pointer motion `(dx, dy)` (e.g., from `libinput` on `--drm`) and
+    /// forwards `wl_pointer::motion` to the surface under the cursor.
+    pub fn handle_pointer_delta(&mut self, dx: f64, dy: f64) {
+        let next_x = self.pointer_pos.0 + dx;
+        let next_y = self.pointer_pos.1 + dy;
+        self.handle_pointer_absolute(next_x, next_y);
+    }
+
+    /// Moves the pointer to absolute output coordinates `(x, y)` (clamped to output bounds)
+    /// and forwards `wl_pointer::motion` to the surface under the cursor.
+    pub fn handle_pointer_absolute(&mut self, x: f64, y: f64) {
+        let max_x = f64::from(self.output_size.0.saturating_sub(1));
+        let max_y = f64::from(self.output_size.1.saturating_sub(1));
+        let cx = if x.is_finite() {
+            x.clamp(0.0, max_x)
+        } else {
+            self.pointer_pos.0
+        };
+        let cy = if y.is_finite() {
+            y.clamp(0.0, max_y)
+        } else {
+            self.pointer_pos.1
+        };
+        self.pointer_pos = (cx, cy);
+        self.surface_dirty = true;
+
+        let focus = self.surface_under_pointer().map(|(_, surf, origin)| (surf, origin));
+        let serial = self.alloc_serial();
+        let time = self.elapsed_ms();
+        let pointer = self.pointer.clone();
+        pointer.motion(
+            self,
+            focus,
+            &MotionEvent {
+                location: Point::from((cx, cy)),
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// Handles a mouse button press/release (focusing the clicked window on press) and
+    /// forwards `wl_pointer::button` to the Wayland surface under the cursor.
+    pub fn handle_pointer_button(&mut self, button_code: u32, state: ButtonState) {
+        if state == ButtonState::Pressed
+            && let Some((Some(win_id), _, _)) = self.surface_under_pointer()
+        {
+            self.core.focus_window(Some(win_id));
+            self.sync_keyboard_focus();
+            self.push_all_toplevel_configures();
+            self.surface_dirty = true;
+        }
+        let serial = self.alloc_serial();
+        let time = self.elapsed_ms();
+        let pointer = self.pointer.clone();
+        pointer.button(
+            self,
+            &ButtonEvent {
+                serial,
+                time,
+                button: button_code,
+                state,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// Forwards a pointer scroll/axis event to the Wayland surface under the cursor.
+    pub fn handle_pointer_axis(&mut self, horiz: f64, vert: f64, source: AxisSource) {
+        let time = self.elapsed_ms();
+        let mut frame = AxisFrame::new(time).source(source);
+        if horiz.abs() > f64::EPSILON {
+            frame = frame.value(Axis::Horizontal, horiz);
+        }
+        if vert.abs() > f64::EPSILON {
+            frame = frame.value(Axis::Vertical, vert);
+        }
+        let pointer = self.pointer.clone();
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
+    fn surface_under_pointer(&self) -> Option<(Option<u64>, WlSurface, Point<f64, Logical>)> {
+        if self.session_locked {
+            return self
+                .lock_surfaces
+                .last()
+                .map(|ls| (None, ls.wl_surface().clone(), Point::from((0.0, 0.0))));
+        }
+
+        let (px, py) = self.pointer_pos;
+        let wm = self.core.export_wm_state();
+        let active_tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, |o| o.selected_tags);
+
+        for tracked in self.toplevels.values() {
+            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
+                continue;
+            };
+            if (summary.tag_mask & active_tags) == 0 {
+                continue;
+            }
+            let x0 = f64::from(summary.geometry.x);
+            let y0 = f64::from(summary.geometry.y);
+            let x1 = x0 + f64::from(summary.geometry.width);
+            let y1 = y0 + f64::from(summary.geometry.height);
+            if px >= x0 && px < x1 && py >= y0 && py < y1 {
+                return Some((
+                    Some(tracked.window_id),
+                    tracked.surface.wl_surface().clone(),
+                    Point::from((x0, y0)),
+                ));
+            }
+        }
+        None
+    }
+
+    /// Fires pending `wl_surface::frame` callbacks across all mapped surfaces so clients like
+    /// `foot` repaint smoothly after each frame presentation.
+    pub fn send_frame_callbacks(&self) {
+        let time_ms = self.elapsed_ms();
+        for tracked in self.toplevels.values() {
+            fire_surface_frame_callbacks(tracked.surface.wl_surface(), time_ms);
+        }
+        for ls in &self.layer_surfaces {
+            fire_surface_frame_callbacks(ls.wl_surface(), time_ms);
+        }
+        for lock in &self.lock_surfaces {
+            fire_surface_frame_callbacks(lock.wl_surface(), time_ms);
+        }
     }
 
     /// Pushes every tiled/floating window's authoritative [`Rect`] from [`CompositorCore`]
@@ -237,8 +480,27 @@ impl HeadlessWaylandState {
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
                 let w = i32::try_from(summary.geometry.width).unwrap_or(0);
                 let h = i32::try_from(summary.geometry.height).unwrap_or(0);
+                let is_focused = wm.focused_window_id == Some(tracked.window_id);
+                let is_tiled = !summary.floating;
                 tracked.surface.with_pending_state(|state| {
                     state.size = Some(Size::from((w, h)));
+                    if is_focused {
+                        state.states.set(xdg_toplevel::State::Activated);
+                    } else {
+                        state.states.unset(xdg_toplevel::State::Activated);
+                    }
+                    for edge in [
+                        xdg_toplevel::State::TiledLeft,
+                        xdg_toplevel::State::TiledRight,
+                        xdg_toplevel::State::TiledTop,
+                        xdg_toplevel::State::TiledBottom,
+                    ] {
+                        if is_tiled {
+                            state.states.set(edge);
+                        } else {
+                            state.states.unset(edge);
+                        }
+                    }
                 });
                 tracked.surface.send_configure();
             }
@@ -320,11 +582,14 @@ impl HeadlessWaylandState {
         }
 
         let wm = self.core.export_wm_state();
+        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         for (proto_id, tracked) in &self.toplevels {
             let Some(buf) = self.shm_buffers.get(proto_id) else {
                 continue;
             };
-            if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
+            if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id)
+                && (summary.tag_mask & active_tags) != 0
+            {
                 fb.blit_rgba(
                     summary.geometry.x,
                     summary.geometry.y,
@@ -338,6 +603,15 @@ impl HeadlessWaylandState {
         if let Some(bar_buf) = self.latest_layer_shm_buffer() {
             fb.blit_rgba(0, 0, bar_buf.width, bar_buf.height, &bar_buf.rgba);
         }
+
+        // Draw crisp software pointer arrow on top of all surfaces.
+        let cursor_x = format!("{:.0}", self.pointer_pos.0.floor())
+            .parse::<i32>()
+            .unwrap_or(0);
+        let cursor_y = format!("{:.0}", self.pointer_pos.1.floor())
+            .parse::<i32>()
+            .unwrap_or(0);
+        fb.draw_cursor(cursor_x, cursor_y);
     }
 
     fn recompute_layer_insets(&mut self) {
@@ -372,6 +646,16 @@ impl HeadlessWaylandState {
         self.core
             .set_output_insets(DEFAULT_HEADLESS_OUTPUT, Some(insets));
         self.push_all_toplevel_configures();
+    }
+}
+
+fn fire_surface_frame_callbacks(surface: &WlSurface, time_ms: u32) {
+    let callbacks = with_states(surface, |states| {
+        let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+        std::mem::take(&mut attrs.current().frame_callbacks)
+    });
+    for cb in callbacks {
+        cb.done(time_ms);
     }
 }
 
@@ -467,11 +751,13 @@ impl CompositorHandler for HeadlessWaylandState {
             Some(BufferAssignment::NewBuffer(buf)) => {
                 if let Some(captured) = capture_shm_buffer(&buf) {
                     self.shm_buffers.insert(proto_id, captured);
+                    self.surface_dirty = true;
                 }
                 buf.release();
             }
             Some(BufferAssignment::Removed) => {
                 let _ = self.shm_buffers.remove(&proto_id);
+                self.surface_dirty = true;
             }
             None => {}
         }
@@ -520,6 +806,7 @@ impl XdgShellHandler for HeadlessWaylandState {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        self.clear_placeholders_if_present();
         let proto_id = surface.wl_surface().id().protocol_id();
         let window_id = self.core.map_window(NewWindowSpec {
             app_id: String::new(),
@@ -530,7 +817,10 @@ impl XdgShellHandler for HeadlessWaylandState {
         });
         self.toplevels
             .insert(proto_id, TrackedToplevel { window_id, surface });
+        self.core.focus_window(Some(window_id));
+        self.sync_keyboard_focus();
         self.push_all_toplevel_configures();
+        self.surface_dirty = true;
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -550,9 +840,12 @@ impl XdgShellHandler for HeadlessWaylandState {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let proto_id = surface.wl_surface().id().protocol_id();
+        let _ = self.shm_buffers.remove(&proto_id);
         if let Some(removed) = self.toplevels.remove(&proto_id) {
             self.core.unmap_window(removed.window_id);
+            self.sync_keyboard_focus();
             self.push_all_toplevel_configures();
+            self.surface_dirty = true;
         }
     }
 }
@@ -762,7 +1055,9 @@ impl HeadlessWaylandServer {
         let outcome = self.state.core.execute_action(action);
         match outcome {
             ActionOutcome::RelayoutRequired => {
+                self.state.sync_keyboard_focus();
                 self.state.push_all_toplevel_configures();
+                self.state.surface_dirty = true;
             }
             ActionOutcome::CloseWindowRequested(target_id) => {
                 if let Some(tracked) = self
@@ -774,6 +1069,9 @@ impl HeadlessWaylandServer {
                     tracked.surface.send_close();
                 }
             }
+            ActionOutcome::SpawnTerminalRequested => {
+                self.spawn_terminal();
+            }
             ActionOutcome::PrivacyChanged(_)
             | ActionOutcome::ShellSignal(_)
             | ActionOutcome::ExitRequested
@@ -781,6 +1079,119 @@ impl HeadlessWaylandServer {
         }
         self.display.flush_clients()?;
         Ok(Some(outcome))
+    }
+
+    /// Spawns a Wayland terminal (`$TERMINAL`, `foot`, `kitty`, `alacritty`, or `konsole`)
+    /// detached and wired directly into this compositor's `WAYLAND_DISPLAY` socket.
+    pub fn spawn_terminal(&self) {
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let mut candidates: Vec<String> = Vec::new();
+        if let Ok(term) = std::env::var("TERMINAL")
+            && !term.trim().is_empty()
+        {
+            candidates.push(term);
+        }
+        for bin in ["foot", "kitty", "alacritty", "konsole", "wezterm"] {
+            candidates.push(bin.to_owned());
+        }
+        for bin in candidates {
+            match Command::new(&bin)
+                .env("WAYLAND_DISPLAY", &self.socket_name)
+                .env("XDG_RUNTIME_DIR", runtime_dir)
+                .env("XDG_SESSION_TYPE", "wayland")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(child) => {
+                    info!(terminal = %bin, pid = child.id(), wayland_display = %self.socket_name, "spawned Wayland terminal");
+                    return;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    warn!(terminal = %bin, error = %err, "failed to launch terminal candidate");
+                }
+            }
+        }
+        warn!("no Wayland terminal emulator found (install `foot` or set $TERMINAL)");
+    }
+
+    /// Forwards an XKB keycode (`evdev + 8`) to the currently focused Wayland client and flushes.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
+    pub fn forward_key_event(
+        &mut self,
+        xkb_keycode: u32,
+        state: KeyState,
+    ) -> Result<(), HeadlessError> {
+        self.state.forward_key_event(xkb_keycode, state);
+        self.display.flush_clients()?;
+        Ok(())
+    }
+
+    /// Applies relative pointer motion `(dx, dy)` and flushes outgoing `wl_pointer` events.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
+    pub fn handle_pointer_delta(&mut self, dx: f64, dy: f64) -> Result<(), HeadlessError> {
+        self.state.handle_pointer_delta(dx, dy);
+        self.display.flush_clients()?;
+        Ok(())
+    }
+
+    /// Moves pointer to absolute output coordinates `(x, y)` and flushes `wl_pointer` events.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
+    pub fn handle_pointer_absolute(&mut self, x: f64, y: f64) -> Result<(), HeadlessError> {
+        self.state.handle_pointer_absolute(x, y);
+        self.display.flush_clients()?;
+        Ok(())
+    }
+
+    /// Forwards a mouse button event (focusing clicked window on press) and flushes.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
+    pub fn handle_pointer_button(
+        &mut self,
+        button_code: u32,
+        state: ButtonState,
+    ) -> Result<(), HeadlessError> {
+        self.state.handle_pointer_button(button_code, state);
+        self.display.flush_clients()?;
+        Ok(())
+    }
+
+    /// Forwards a pointer scroll/axis event and flushes.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
+    pub fn handle_pointer_axis(
+        &mut self,
+        horiz: f64,
+        vert: f64,
+        source: AxisSource,
+    ) -> Result<(), HeadlessError> {
+        self.state.handle_pointer_axis(horiz, vert, source);
+        self.display.flush_clients()?;
+        Ok(())
+    }
+
+    /// Fires pending `wl_surface::frame` callbacks and flushes clients so apps like `foot`
+    /// repaint smoothly after every frame.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
+    pub fn send_frame_callbacks(&mut self) -> Result<(), HeadlessError> {
+        self.state.send_frame_callbacks();
+        self.display.flush_clients()?;
+        Ok(())
     }
 
     /// Accepts any pending Wayland client connections, dispatches incoming Wayland protocol
