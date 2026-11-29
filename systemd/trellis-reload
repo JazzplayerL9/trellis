@@ -2,43 +2,73 @@
 # Live environment reload helper for Trellis Desktop.
 #
 # Usage:
-#   trellis-reload          Save session checkpoint and hot-reload trellis-comp + supervisor + shell
-#                           in-session (no display-manager re-login required).
-#   trellis-reload --shell  Zero-disruption restart of trellis-supervisor + trellis-shell only
-#                           (keeps all open Wayland windows running untouched).
+#   trellis-reload          Reload what changed: if the installed trellis-comp was upgraded,
+#                           checkpoint the session and restart the compositor in-session;
+#                           otherwise only restart trellis-supervisor + trellis-shell (config
+#                           edits in trellis.toml already apply live, so no apps are touched).
+#   trellis-reload --force  Always restart the compositor (same as Super+Ctrl+R).
+#   trellis-reload --shell  Zero-disruption restart of trellis-supervisor + trellis-shell only.
 
 set -eu
 
 usage() {
     cat <<'EOF'
-Usage: trellis-reload [--shell | --help]
+Usage: trellis-reload [--force | --shell | --help]
 
-  (default)  Live-reload Trellis Desktop in-session after installing an updated
-             package: saves active workspace tags, layout, Privacy Blackout state,
-             and terminal working directories, then relaunches the upgraded
-             trellis-comp, trellis-supervisor, and trellis-shell without logging out.
+  (default)  Reload only what changed. If the installed trellis-comp is newer
+             than the running one, save the session (tags, layout, Privacy
+             Blackout, terminals, apps) and restart the compositor in-session:
+             terminals reattach via shpool, Qt6 apps reconnect, other apps are
+             relaunched. Otherwise restart only trellis-supervisor and
+             trellis-shell; trellis.toml changes already apply live.
+  --force    Always restart the compositor (same as Super+Ctrl+R).
   --shell    Zero-disruption reload of trellis-supervisor and trellis-shell only
              (all open Wayland apps stay running untouched).
   --help     Show this help message.
 EOF
 }
 
-case "${1:-}" in
+reload_shell() {
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+        systemctl --user daemon-reload || true
+        systemctl --user restart trellis-supervisor.service trellis-shell.service
+        printf 'Reloaded trellis-supervisor and trellis-shell (all open windows preserved).\n'
+        exit 0
+    fi
+    printf 'error: systemd --user is not available in this session\n' >&2
+    exit 1
+}
+
+# True if the running `trellis-comp --drm` was started from a binary that has since been
+# replaced (Linux shows its executable as "... (deleted)" after a package upgrade).
+compositor_upgraded() {
+    for pid in $(pgrep -u "$(id -u)" -f 'trellis-comp --drm' 2>/dev/null); do
+        case "$(readlink "/proc/${pid}/exe" 2>/dev/null)" in
+            *" (deleted)") return 0 ;;
+        esac
+    done
+    return 1
+}
+
+MODE="${1:-}"
+if [ -z "$MODE" ]; then
+    if compositor_upgraded; then
+        MODE="--force"
+    else
+        printf 'trellis-comp is unchanged; reloading shell only (use --force to restart the compositor).\n'
+        reload_shell
+    fi
+fi
+
+case "$MODE" in
     -h|--help)
         usage
         exit 0
         ;;
     --shell)
-        if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
-            systemctl --user daemon-reload || true
-            systemctl --user restart trellis-supervisor.service trellis-shell.service
-            printf 'Reloaded trellis-supervisor and trellis-shell (all open windows preserved).\n'
-            exit 0
-        fi
-        printf 'error: systemd --user is not available in this session\n' >&2
-        exit 1
+        reload_shell
         ;;
-    "")
+    --force)
         # Must match trellis-proto::runtime_paths (private per-user fallback, never shared /tmp).
         RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/trellis-$(id -u)}"
         TRELLIS_DIR="${RUNTIME_DIR}/trellis"
