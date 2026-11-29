@@ -16,6 +16,7 @@
 //!
 //! Research notes (Rule #5) live in `ATTRIBUTION.md`; no third-party code is copied here.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,11 +27,19 @@ pub const SESSION_PREFIX: &str = "trellis-";
 /// Returns the absolute path of executable `name` on `$PATH`, if any.
 #[must_use]
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
+    find_in_path_in(name, &std::env::var_os("PATH")?)
+}
+
+/// Pure core of [`find_in_path`]: searches the `:`-separated directory list `path_var`
+/// (a `$PATH` value) for an executable regular file called `name`.
+///
+/// Names that are empty or contain `/` are rejected, so a caller can never be tricked into
+/// resolving a relative or absolute path instead of a bare command name.
+fn find_in_path_in(name: &str, path_var: &OsStr) -> Option<PathBuf> {
     if name.is_empty() || name.contains('/') {
         return None;
     }
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
+    std::env::split_paths(path_var)
         .map(|dir| dir.join(name))
         .find(|candidate| is_executable_file(candidate))
 }
@@ -43,7 +52,12 @@ fn is_executable_file(path: &Path) -> bool {
 /// `true` if `shpool` is installed, enabling terminals that survive reloads.
 #[must_use]
 pub fn shpool_available() -> bool {
-    find_in_path("shpool").is_some()
+    std::env::var_os("PATH").is_some_and(|path_var| shpool_available_in(&path_var))
+}
+
+/// Pure core of [`shpool_available`]: `true` if `shpool` is an executable on `path_var`.
+fn shpool_available_in(path_var: &OsStr) -> bool {
+    find_in_path_in("shpool", path_var).is_some()
 }
 
 /// Generates a fresh, unique shpool session name (`trellis-<unix secs>-<pid>-<n>`).
@@ -151,14 +165,22 @@ pub fn terminal_args_for_session(terminal_bin: &str, session: &str) -> Vec<Strin
 ///   their environment as they would for a normal launch.
 /// - Chromium-family browsers get `--restore-last-session` so tabs come back.
 #[must_use]
-pub fn normalize_relaunch_argv(mut argv: Vec<String>) -> Vec<String> {
+pub fn normalize_relaunch_argv(argv: Vec<String>) -> Vec<String> {
+    normalize_relaunch_argv_with(argv, find_in_path)
+}
+
+/// Pure core of [`normalize_relaunch_argv`] with the `$PATH` lookup injected as `find`.
+fn normalize_relaunch_argv_with(
+    mut argv: Vec<String>,
+    find: impl Fn(&str) -> Option<PathBuf>,
+) -> Vec<String> {
     let Some(first) = argv.first().cloned() else {
         return argv;
     };
     let path = Path::new(&first);
     if path.is_absolute()
         && let Some(base) = path.file_name().and_then(|b| b.to_str())
-        && let Some(launcher) = find_in_path(base)
+        && let Some(launcher) = find(base)
         && launcher != path
         && let Some(slot) = argv.first_mut()
     {
@@ -195,6 +217,12 @@ pub fn process_alive(pid: i32) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return false;
     };
+    stat_reports_alive(&stat)
+}
+
+/// Parses a `/proc/<pid>/stat` line and returns `true` unless its state is zombie (`Z`) or
+/// dead (`X`), or the line is malformed.
+fn stat_reports_alive(stat: &str) -> bool {
     // `pid (comm) STATE ...`; `comm` may contain spaces/parens, so split after the last ')'.
     stat.rsplit_once(')')
         .and_then(|(_, tail)| tail.split_whitespace().next())
@@ -203,7 +231,157 @@ pub fn process_alive(pid: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
+
+    /// Self-cleaning scratch directory under `std::env::temp_dir()` (no env mutation).
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new(tag: &str) -> std::io::Result<Self> {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!(
+                "trellis-persistence-{tag}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir)?;
+            Ok(Self(dir))
+        }
+
+        /// Creates file `rel` (and its parent dirs) with permission bits `mode`.
+        fn file(&self, rel: &str, mode: u32) -> std::io::Result<PathBuf> {
+            let path = self.0.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, b"#!/bin/sh\n")?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+            Ok(path)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn path_var(dirs: &[&Path]) -> Result<std::ffi::OsString, std::env::JoinPathsError> {
+        std::env::join_paths(dirs)
+    }
+
+    #[test]
+    fn find_in_path_in_returns_only_executable_regular_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = ScratchDir::new("find-a")?;
+        let second = ScratchDir::new("find-b")?;
+        let shadowed = first.file("tool", 0o644)?;
+        let tool = second.file("tool", 0o755)?;
+        let plain = first.file("plain", 0o644)?;
+        let nested = first.file("sub/nested", 0o755)?;
+        std::fs::create_dir(first.0.join("adir"))?;
+        std::fs::set_permissions(first.0.join("adir"), std::fs::Permissions::from_mode(0o755))?;
+        let path = path_var(&[&first.0, &second.0])?;
+
+        assert!(is_executable_file(&tool));
+        assert!(is_executable_file(&nested));
+        assert!(!is_executable_file(&shadowed), "0o644 is not executable");
+        assert!(
+            !is_executable_file(&first.0.join("adir")),
+            "directories never qualify"
+        );
+        assert!(!is_executable_file(&first.0.join("missing")));
+
+        assert_eq!(
+            find_in_path_in("tool", &path),
+            Some(tool),
+            "non-executable earlier entry is skipped"
+        );
+        assert_eq!(find_in_path_in("plain", &path), None);
+        assert!(plain.is_file());
+        assert_eq!(find_in_path_in("adir", &path), None);
+        assert_eq!(find_in_path_in("missing", &path), None);
+        assert!(nested.is_file());
+        assert_eq!(
+            find_in_path_in("sub/nested", &path),
+            None,
+            "names with '/' are never resolved"
+        );
+        assert_eq!(find_in_path_in("", &path), None);
+        Ok(())
+    }
+
+    #[test]
+    fn shpool_available_in_requires_an_executable_shpool() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let with = ScratchDir::new("shpool-yes")?;
+        let without = ScratchDir::new("shpool-no")?;
+        let _ = with.file("shpool", 0o755)?;
+        let _ = without.file("shpool", 0o600)?;
+        assert!(shpool_available_in(&path_var(&[&with.0])?));
+        assert!(!shpool_available_in(&path_var(&[&without.0])?));
+        assert!(shpool_available_in(&path_var(&[&without.0, &with.0])?));
+        Ok(())
+    }
+
+    #[test]
+    fn env_wrappers_delegate_to_the_pure_helpers() {
+        // Reads (never writes) the process `$PATH`.
+        if let Some(path) = std::env::var_os("PATH") {
+            assert_eq!(find_in_path("sh"), find_in_path_in("sh", &path));
+            assert_eq!(shpool_available(), shpool_available_in(&path));
+        }
+        assert_eq!(find_in_path("/bin/sh"), None);
+    }
+
+    #[test]
+    fn relaunch_argv_swaps_internal_binary_for_distinct_path_launcher()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let bin = ScratchDir::new("relaunch")?;
+        let launcher = bin.file("zzapp", 0o755)?;
+        let path = path_var(&[&bin.0])?;
+        let find = |name: &str| find_in_path_in(name, &path);
+
+        let internal = normalize_relaunch_argv_with(
+            vec!["/opt/zzapp-internal/zzapp".into(), "-x".into()],
+            find,
+        );
+        assert_eq!(
+            internal,
+            vec!["zzapp", "-x"],
+            "internal binary -> launcher name"
+        );
+
+        let launcher_str = launcher.to_str().ok_or("non-UTF-8 temp path")?.to_owned();
+        let same = normalize_relaunch_argv_with(vec![launcher_str.clone(), "-y".into()], find);
+        assert_eq!(
+            same,
+            vec![launcher_str, "-y".to_owned()],
+            "argv already naming the launcher stays absolute"
+        );
+
+        let relative = normalize_relaunch_argv_with(vec!["zzapp".into()], find);
+        assert_eq!(relative, vec!["zzapp"]);
+        Ok(())
+    }
+
+    #[test]
+    fn stat_reports_alive_rejects_zombie_dead_and_malformed_lines() {
+        assert!(stat_reports_alive("42 (bash) S 1 42 42"));
+        assert!(stat_reports_alive("42 (my (odd) app) R 1"));
+        assert!(!stat_reports_alive("42 (defunct) Z 1 42"));
+        assert!(!stat_reports_alive("42 (gone) X 1 42"));
+        assert!(
+            stat_reports_alive("42 (tricky) Z) S 1"),
+            "a fake state inside comm is ignored; state follows the last ')'"
+        );
+        assert!(!stat_reports_alive("42 (nostate)"));
+        assert!(!stat_reports_alive("garbage"));
+    }
 
     #[test]
     fn session_list_parsing_keeps_only_trellis_sessions() {
