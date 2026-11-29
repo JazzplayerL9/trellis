@@ -49,7 +49,7 @@
    - Research COSMIC / Waybar / Hyprpanel layer-shell anchoring & multi-monitor bar spawning, then add `smithay-client-toolkit` layer-shell backend alongside the existing `eframe` preview runner.
 
 ## Known Blockers / Environment Notes
-- **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, Arch Linux.
+- **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` installed (Miri component not yet added; install via `rustup component add --toolchain nightly miri`), Arch Linux.
 - **Installed system libs:** `wayland-server 1.26.0`, `wayland-client 1.26.0`, `xkbcommon 1.13.2`, `libinput 1.32.0`, `libudev 262`, `gbm 26.3.1`, `libdrm 2.4.134`, `libpipewire-0.3 1.6.12`, `dbus-1 1.16.4`, `vulkan 1.4.363`.
 - **Missing optional system lib:** `libseat` is not installed (`sudo pacman -S seatd` needed when enabling bare-metal DRM/libseat backend later; `--headless` and `--nested` do NOT require `libseat`).
 - **Sandbox note:** `~/.cargo/registry/src` is read-only inside standard sandbox mode; adding *new* crates from crates.io requires a one-time unsandboxed `cargo fetch`, after which `cargo clippy --offline`, `cargo test --offline`, `cargo doc --offline`, and `cargo mutants -- --offline` all run cleanly sandboxed.

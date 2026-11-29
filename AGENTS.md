@@ -29,6 +29,7 @@ Before modifying any code:
 - **Prefer total, fallible APIs:** Use typed `thiserror` errors, `.get(...)`, saturating/checked arithmetic, bounded buffers, and explicit schema validation before state mutation.
 - **Test adversarially:** Write unit and integration tests for malformed inputs, boundary values (`0`, `u32::MAX`, empty strings, duplicate IDs, zero-size rectangles, disconnect-while-focused, invalid regex, corrupted TOML, oversized IPC frames, Privacy Mode bypass attempts).
 - **Mutation-testing mindset (`cargo mutants`):** Tests must assert *exact behavior and invariants* (not just `is_ok()`), so flipping a `<` to `<=`, deleting a guard clause, or swapping a bitmask causes a test failure.
+- **Undefined-behavior verification (`cargo +nightly miri test`):** Run Miri over pure-Rust crates (`trellis-proto`, `trellis-comp` core) whenever touching bitwise math, parsers, ring buffers, or any `unsafe` boundary to catch UB, aliasing, or out-of-bounds bugs early.
 
 ### Rule #3: Rust 2024 Edition & Latest Compatible Crates
 - All workspace crates use `edition.workspace = true` (**Rust 2024 Edition**).

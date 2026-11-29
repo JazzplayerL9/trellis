@@ -17,10 +17,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
-If you have `cargo-mutants` installed:
+If you have `cargo-mutants` or nightly `miri` installed:
 ```bash
 cargo mutants -p trellis-proto
 cargo mutants -p trellis-comp
+cargo +nightly miri test -p trellis-proto -p trellis-comp
 ```
 
 ## Tracking Progress

@@ -57,6 +57,9 @@ cargo doc --workspace --no-deps --open
 
 # Mutation test a crate (verify tests actually catch logic bugs)
 cargo mutants -p trellis-proto
+
+# Check pure-Rust crates for undefined behavior with Miri (requires nightly + miri component)
+cargo +nightly miri test -p trellis-proto -p trellis-comp
 ```
 
 ---
