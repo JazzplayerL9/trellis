@@ -328,3 +328,60 @@ fn quiet_tool_archive_full_cold_storage_forget_and_rusty_window_graduation() -> 
     assert!(cargo_contents.contains("name = \"rusty-window\""));
     Ok(())
 }
+
+#[test]
+fn graduation_scaffold_neutralizes_code_injection_in_names_and_descriptions() -> TestResult {
+    let tmp = TempDir::new("inject")?;
+    let store = ToolArchiveStore::open(&tmp.path.join("tools.db"))?;
+    let description = "Monitor\"\nfn injected_desc() {}\n// \\ trailing \u{202e}bidi\r\n[dependencies]\nevil = \"1\"";
+    let _ = store.create_ephemeral(
+        "inject-me",
+        "Inject Me",
+        description,
+        ToolSurfaceMode::SlideOut,
+        STATUS_MONITOR_SCRIPT,
+    )?;
+    let repo_dir = tmp.path.join("projects/evil");
+    let _ = store.graduate_to_project("inject-me", "Evil\nfn injected_name() {}\n//", &repo_dir)?;
+
+    // Cargo.toml parses and round-trips the description byte-for-byte, with no smuggled
+    // dependency table entries.
+    let cargo: toml::Table = fs::read_to_string(repo_dir.join("Cargo.toml"))?.parse()?;
+    let package = cargo
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .ok_or("missing [package]")?;
+    assert_eq!(
+        package.get("description").and_then(toml::Value::as_str),
+        Some(description)
+    );
+    let deps = cargo
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .ok_or("missing [dependencies]")?;
+    let mut dep_names: Vec<&str> = deps.keys().map(String::as_str).collect();
+    dep_names.sort_unstable();
+    assert_eq!(dep_names, vec!["eframe", "egui"]);
+
+    // main.rs: no injected item ever starts a line; the description survives as a literal.
+    let main_rs = fs::read_to_string(repo_dir.join("src/main.rs"))?;
+    for line in main_rs.lines() {
+        let trimmed = line.trim_start();
+        assert!(
+            !trimmed.starts_with("fn injected") && !trimmed.starts_with("[dependencies]"),
+            "injected code escaped a comment: {line:?}"
+        );
+    }
+    assert!(!main_rs.contains('\r'));
+    assert!(!main_rs.contains('\u{202e}'));
+    assert!(main_rs.contains(&format!(
+        "const ORIGINAL_DESCRIPTION: &str = {description:?};"
+    )));
+    assert_eq!(
+        main_rs.lines().next(),
+        Some(
+            "//! Evil fn injected_name() {} // — graduated from Trellis Desktop ephemeral sprout `inject-me`."
+        )
+    );
+    Ok(())
+}

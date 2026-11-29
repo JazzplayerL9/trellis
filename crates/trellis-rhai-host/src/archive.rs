@@ -550,13 +550,19 @@ fn write_graduated_scaffold_files(
     let readme_path = target_dir.join("README.md");
     let attribution_path = target_dir.join("ATTRIBUTION.md");
 
+    // User-controlled text is never spliced raw into generated code: TOML values go through
+    // the `toml` serializer and Rust gets a `{:?}` string literal plus a comment-safe copy.
     let cargo_toml = format!(
-        "[package]\nname = \"{package_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nlicense = \"MIT\"\ndescription = \"{desc}\"\n\n[dependencies]\neframe = \"0.37\"\negui = \"0.37\"\n",
-        desc = existing.description.replace('"', "'")
+        "[package]\nname = {name}\nversion = \"0.1.0\"\nedition = \"2024\"\nlicense = \"MIT\"\ndescription = {desc}\n\n[dependencies]\neframe = \"0.37\"\negui = \"0.37\"\n",
+        name = toml_string(package_name),
+        desc = toml_string(&existing.description),
     );
     let main_rs = format!(
-        "//! {display_name} — graduated from Trellis Desktop ephemeral sprout `{slug}`.\n\nfn main() {{\n    // Original prototype description: {desc}\n}}\n",
-        desc = existing.description
+        "//! {title} — graduated from Trellis Desktop ephemeral sprout `{slug}`.\n\n/// Original prototype description.\nconst ORIGINAL_DESCRIPTION: &str = {desc_literal:?};\n\nfn main() {{\n    // Original prototype description: {desc_comment}\n    println!(\"{{ORIGINAL_DESCRIPTION}}\");\n}}\n",
+        title = sanitize_for_line_comment(display_name),
+        slug = sanitize_for_line_comment(slug),
+        desc_literal = existing.description,
+        desc_comment = sanitize_for_line_comment(&existing.description),
     );
     let readme_md = format!(
         "# {display_name}\n\nGraduated from Trellis Desktop ephemeral sprout `{slug}`.\n\n## Purpose\n\n{desc}\n\n## Prototype Rhai Source\n\n```rhai\n{src}\n```\n",
@@ -580,6 +586,38 @@ fn write_graduated_scaffold_files(
     }
 
     Ok(vec![cargo_path, main_path, readme_path, attribution_path])
+}
+
+/// Renders `value` as a correctly escaped TOML string value (quotes included).
+fn toml_string(value: &str) -> String {
+    toml::Value::String(value.to_owned()).to_string()
+}
+
+/// Makes `value` safe to embed in a Rust `//` / `//!` line comment.
+///
+/// Newlines would terminate the comment and let the remainder be compiled as code, bare
+/// carriage returns are rejected in doc comments, and bidirectional overrides can make code
+/// render differently than it compiles ("Trojan Source"). All control characters, Unicode
+/// line/paragraph separators, and bidi controls are replaced with a space.
+#[must_use]
+pub fn sanitize_for_line_comment(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            if ch.is_control()
+                || matches!(
+                    ch,
+                    '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{061c}'
+                )
+                || ('\u{202a}'..='\u{202e}').contains(&ch)
+                || ('\u{2066}'..='\u{2069}').contains(&ch)
+            {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 fn row_to_tool(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArchivedTool> {
