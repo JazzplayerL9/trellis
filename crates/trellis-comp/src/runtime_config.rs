@@ -59,13 +59,25 @@ pub fn load_config_or_default(path: Option<&Path>) -> TrellisConfig {
     }
 }
 
+/// Formats the current local wall-clock time using `chrono` format string `fmt`
+/// (falling back to `"%a %b %d  %H:%M"` if `fmt` is empty).
+#[must_use]
+pub fn format_local_clock_with(fmt: &str) -> String {
+    let effective = if fmt.trim().is_empty() {
+        "%a %b %d  %H:%M"
+    } else {
+        fmt
+    };
+    Local::now()
+        .format(effective)
+        .to_string()
+        .to_ascii_uppercase()
+}
+
 /// Formats the current local wall-clock time for the status bar (e.g., `"SUN NOV 29  07:10"`).
 #[must_use]
 pub fn format_local_clock() -> String {
-    Local::now()
-        .format("%a %b %d  %H:%M")
-        .to_string()
-        .to_ascii_uppercase()
+    format_local_clock_with("%a %b %d  %H:%M")
 }
 
 /// Lightweight modification-time poller for live `trellis.toml` hot-reloading inside

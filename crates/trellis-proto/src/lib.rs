@@ -28,7 +28,7 @@ pub mod power;
 pub mod state;
 pub mod tool_lifecycle;
 
-pub use config::TrellisConfig;
+pub use config::{DisplayConfig, TrellisConfig};
 pub use contracts::{
     CURRENT_PROTOCOL_VERSION, CompositorBackend, ConfigStore, ProtocolVersion,
 };

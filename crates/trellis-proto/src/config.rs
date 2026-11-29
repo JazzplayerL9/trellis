@@ -125,6 +125,8 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
 pub struct TrellisConfig {
     /// Unified theme tokens propagated to compositor borders, `egui` shell, and Living Apps.
     pub theme: ThemeConfig,
+    /// Display scaling preferences (`[display]`).
+    pub display: DisplayConfig,
     /// Status bar geometry, placement, and module toggles.
     pub bar: BarConfig,
     /// `dwl`-style tiling defaults, gaps, focus model, and ergonomics.
@@ -143,6 +145,7 @@ impl Default for TrellisConfig {
     fn default() -> Self {
         Self {
             theme: ThemeConfig::default(),
+            display: DisplayConfig::default(),
             bar: BarConfig::default(),
             tiling: TilingConfig::default(),
             input: InputConfig::default(),
@@ -181,6 +184,7 @@ impl TrellisConfig {
     /// Returns [`ProtoError::Validation`] pointing to the first offending field.
     pub fn validate(&self) -> Result<(), ProtoError> {
         self.theme.validate()?;
+        self.display.validate()?;
         self.bar.validate()?;
         self.tiling.validate()?;
         self.input.validate()?;
@@ -235,6 +239,8 @@ pub struct ThemeConfig {
     pub privacy_indicator: String,
     /// Window border thickness in logical pixels (`0..=32`).
     pub border_px: u16,
+    /// Base UI font family name (e.g., `"Inter"`, `"Noto Sans"`, `"sans-serif"`).
+    pub font_family: String,
     /// Base UI font size in points (`8.0..=36.0`).
     pub font_size_pt: f32,
 }
@@ -252,6 +258,7 @@ impl Default for ThemeConfig {
             urgent: "#d97757".to_owned(),
             privacy_indicator: "#c45c5c".to_owned(),
             border_px: 2,
+            font_family: "sans-serif".to_owned(),
             font_size_pt: 13.0,
         }
     }
@@ -315,8 +322,34 @@ pub enum BarModule {
     Clock,
 }
 
+/// Declarative display scaling settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DisplayConfig {
+    /// Optional integer `HiDPI` scale override (`1..=4`); omit (`None`) for automatic DPI scaling.
+    pub scale: Option<u32>,
+}
+
+impl DisplayConfig {
+    /// Validates optional display scaling override bounds (`1..=4`).
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] if `scale` is set outside `1..=4`.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        if let Some(scale) = self.scale
+            && !(1..=4).contains(&scale)
+        {
+            return Err(ProtoError::Validation {
+                field: "display.scale".to_owned(),
+                reason: format!("scale {scale} must be within 1..=4"),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Declarative configuration for the `trellis-shell` status bar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct BarConfig {
     /// Whether the status bar is visible.
@@ -325,6 +358,10 @@ pub struct BarConfig {
     pub edge: BarEdge,
     /// Status bar height in logical pixels (`16..=128`).
     pub height_px: u16,
+    /// Font family name for status bar text (e.g., `"JetBrains Mono"`, `"monospace"`).
+    pub font_family: String,
+    /// Font size in points for status bar text (`6.0..=36.0`; defaults to `11.0`).
+    pub font_size_pt: f32,
     /// Enabled built-in status bar modules.
     pub modules: Vec<BarModule>,
     /// `chrono` format string used when [`BarModule::Clock`] is present.
@@ -337,6 +374,8 @@ impl Default for BarConfig {
             enabled: true,
             edge: BarEdge::Top,
             height_px: 28,
+            font_family: "monospace".to_owned(),
+            font_size_pt: 11.0,
             modules: vec![
                 BarModule::Tags,
                 BarModule::WindowTitle,
@@ -355,11 +394,11 @@ impl BarConfig {
         self.modules.contains(&module)
     }
 
-    /// Validates bar dimensions and non-empty clock formatting.
+    /// Validates bar dimensions, font bounds, and non-empty clock formatting.
     ///
     /// # Errors
-    /// Returns [`ProtoError::Validation`] if `height_px` is out of range or `clock_format`
-    /// is empty when [`BarModule::Clock`] is enabled.
+    /// Returns [`ProtoError::Validation`] if `height_px`, `font_size_pt`, `font_family`, or
+    /// `clock_format` is invalid.
     pub fn validate(&self) -> Result<(), ProtoError> {
         if self.height_px < MIN_BAR_HEIGHT_PX || self.height_px > MAX_BAR_HEIGHT_PX {
             return Err(ProtoError::Validation {
@@ -367,6 +406,21 @@ impl BarConfig {
                 reason: format!(
                     "height_px {} must be within {MIN_BAR_HEIGHT_PX}..={MAX_BAR_HEIGHT_PX}",
                     self.height_px
+                ),
+            });
+        }
+        if self.font_family.trim().is_empty() {
+            return Err(ProtoError::Validation {
+                field: "bar.font_family".to_owned(),
+                reason: "font_family must not be empty".to_owned(),
+            });
+        }
+        if !self.font_size_pt.is_finite() || self.font_size_pt < 6.0 || self.font_size_pt > 36.0 {
+            return Err(ProtoError::Validation {
+                field: "bar.font_size_pt".to_owned(),
+                reason: format!(
+                    "font_size_pt {} must be finite and within 6.0..=36.0",
+                    self.font_size_pt
                 ),
             });
         }

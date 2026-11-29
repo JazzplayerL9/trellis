@@ -45,7 +45,9 @@ use crate::gles_composite::composite_frame_gles;
 use crate::headless_render::render_desktop_snapshot;
 use crate::reload::{consume_reload_trigger, save_reload_checkpoint, take_reload_checkpoint};
 use crate::rules::WindowKind;
-use crate::runtime_config::{ConfigFilePoller, default_user_config_path, format_local_clock};
+use crate::runtime_config::{
+    ConfigFilePoller, default_user_config_path, format_local_clock_with,
+};
 use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 use crate::workspace::NewWindowSpec;
 
@@ -220,7 +222,7 @@ impl DrmRuntime {
             ..StateSnapshot::default()
         };
 
-        let clock_text = format_local_clock();
+        let clock_text = format_local_clock_with(&self.config.bar.clock_format);
         self.last_clock_text.clone_from(&clock_text);
         let logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
         let output_scale = self.server.state().output_scale();
@@ -502,7 +504,7 @@ fn register_event_sources(
         .insert_source(
             Timer::from_duration(Duration::from_secs(1)),
             |_, (), state| {
-                let now_clock = format_local_clock();
+                let now_clock = format_local_clock_with(&state.config.bar.clock_format);
                 if now_clock != state.last_clock_text {
                     state.last_clock_text = now_clock;
                     state.dirty = true;
@@ -668,7 +670,7 @@ fn initialize_wayland_for_drm(
         .map_or((1920, 1080, 0, 0), |o| {
             (o.width, o.height, o.mm_width, o.mm_height)
         });
-    let output_scale = scale_override.map_or_else(
+    let output_scale = scale_override.or(config.display.scale).map_or_else(
         || compute_auto_output_scale(primary_w, primary_h, mm_w, mm_h),
         |s| s.clamp(1, 4),
     );
@@ -791,7 +793,7 @@ pub fn run_drm_session(
         runtime_dir: runtime_dir.to_path_buf(),
         config: config.clone(),
         config_poller: ConfigFilePoller::new(default_user_config_path()),
-        last_clock_text: format_local_clock(),
+        last_clock_text: format_local_clock_with(&config.bar.clock_format),
         outputs,
         keys: EvdevKeyTracker::default(),
         active: true,

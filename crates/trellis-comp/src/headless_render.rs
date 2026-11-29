@@ -629,6 +629,72 @@ fn render_windows(fb: &mut Framebuffer, snapshot: &StateSnapshot, output: &Outpu
     }
 }
 
+fn bar_text_scale_from_pt(font_size_pt: f32) -> u32 {
+    if font_size_pt <= 12.0 {
+        1
+    } else if font_size_pt <= 18.0 {
+        2
+    } else {
+        3
+    }
+}
+
+fn render_bar_tags(
+    fb: &mut Framebuffer,
+    output: &OutputState,
+    pal: &Palette,
+    bar_y: i32,
+    bar_h: u32,
+    text_y: i32,
+    text_scale: u32,
+) -> i32 {
+    let mut cursor_x = BAR_TAG_START_X;
+    let tag_glyph_w = i32::try_from(GLYPH_W.saturating_mul(text_scale)).unwrap_or(5);
+    let tag_x_offset =
+        (i32::try_from(BAR_TAG_PILL_WIDTH).unwrap_or(22).saturating_sub(tag_glyph_w) / 2)
+            .saturating_sub(BAR_TAG_PILL_PAD_X);
+
+    for tag in 1..=9_u8 {
+        let bit = 1_u16 << (tag - 1);
+        let is_urg = (output.urgent_tags & bit) != 0;
+        let is_sel = (output.selected_tags & bit) != 0;
+        let is_occ = (output.occupied_tags & bit) != 0;
+        if is_urg || is_sel {
+            let pill_col = if is_urg { pal.urgent } else { pal.accent };
+            fb.fill_rect(
+                Rect {
+                    x: cursor_x.saturating_sub(BAR_TAG_PILL_PAD_X),
+                    y: bar_y + 3,
+                    width: BAR_TAG_PILL_WIDTH,
+                    height: bar_h.saturating_sub(6),
+                },
+                pill_col,
+            );
+            fb.draw_text(
+                cursor_x.saturating_add(tag_x_offset),
+                text_y,
+                &tag.to_string(),
+                text_scale,
+                pal.bg,
+            );
+        } else {
+            let col = if is_occ { pal.fg } else { pal.muted };
+            fb.draw_text(
+                cursor_x.saturating_add(tag_x_offset),
+                text_y,
+                &tag.to_string(),
+                text_scale,
+                col,
+            );
+        }
+        cursor_x = cursor_x.saturating_add(BAR_TAG_PITCH);
+    }
+    cursor_x = cursor_x.saturating_add(10);
+    let sym = output.layout.symbol();
+    fb.draw_text(cursor_x, text_y, sym, text_scale, pal.muted);
+    cursor_x.saturating_add(text_pixel_width(sym, text_scale).saturating_add(18))
+}
+
 fn render_bar(
     fb: &mut Framebuffer,
     snapshot: &StateSnapshot,
@@ -637,6 +703,9 @@ fn render_bar(
     clock_text: &str,
 ) {
     let bar_h = u32::from(snapshot.config.bar.height_px);
+    let text_scale = bar_text_scale_from_pt(snapshot.config.bar.font_size_pt);
+    let glyph_h = 7_u32.saturating_mul(text_scale);
+    let char_advance = i32::try_from((GLYPH_W + 1).saturating_mul(text_scale)).unwrap_or(6);
     let bar_y = match snapshot.config.bar.edge {
         trellis_proto::config::BarEdge::Top => 0,
         trellis_proto::config::BarEdge::Bottom => {
@@ -652,66 +721,41 @@ fn render_bar(
         },
         pal.bg,
     );
-    let text_y = bar_y.saturating_add(i32::try_from(bar_h.saturating_sub(14) / 2).unwrap_or(6));
-    let mut cursor_x: i32 = BAR_TAG_START_X;
-
-    if snapshot.config.bar.has_module(BarModule::Tags) {
-        for tag in 1..=9_u8 {
-            let bit = 1_u16 << (tag - 1);
-            let is_urg = (output.urgent_tags & bit) != 0;
-            let is_sel = (output.selected_tags & bit) != 0;
-            let is_occ = (output.occupied_tags & bit) != 0;
-
-            if is_urg || is_sel {
-                let pill_col = if is_urg { pal.urgent } else { pal.accent };
-                fb.fill_rect(
-                    Rect {
-                        x: cursor_x.saturating_sub(BAR_TAG_PILL_PAD_X),
-                        y: bar_y + 3,
-                        width: BAR_TAG_PILL_WIDTH,
-                        height: bar_h.saturating_sub(6),
-                    },
-                    pill_col,
-                );
-                fb.draw_text(cursor_x + 3, text_y, &tag.to_string(), 2, pal.bg);
-            } else {
-                let col = if is_occ { pal.fg } else { pal.muted };
-                fb.draw_text(cursor_x + 3, text_y, &tag.to_string(), 2, col);
-            }
-            cursor_x = cursor_x.saturating_add(BAR_TAG_PITCH);
-        }
-        cursor_x = cursor_x.saturating_add(10);
-        fb.draw_text(cursor_x, text_y, output.layout.symbol(), 2, pal.muted);
-        cursor_x = cursor_x.saturating_add(52);
-    }
+    let text_y =
+        bar_y.saturating_add(i32::try_from(bar_h.saturating_sub(glyph_h) / 2).unwrap_or(6));
+    let cursor_x = if snapshot.config.bar.has_module(BarModule::Tags) {
+        render_bar_tags(fb, output, pal, bar_y, bar_h, text_y, text_scale)
+    } else {
+        BAR_TAG_START_X
+    };
 
     let mut right_x = i32::try_from(output.geometry.width)
         .unwrap_or(1280)
         .saturating_sub(14);
     if snapshot.config.bar.has_module(BarModule::Clock) {
-        let w = text_pixel_width(clock_text, 2);
+        let w = text_pixel_width(clock_text, text_scale);
         right_x = right_x.saturating_sub(w);
-        fb.draw_text(right_x, text_y, clock_text, 2, pal.fg);
-        right_x = right_x.saturating_sub(24);
+        fb.draw_text(right_x, text_y, clock_text, text_scale, pal.fg);
+        right_x = right_x.saturating_sub(20);
     }
 
     if snapshot.config.bar.has_module(BarModule::AiStatus) {
         let ai_label = format_bar_ai_label(snapshot);
-        let w = text_pixel_width(&ai_label, 2);
+        let w = text_pixel_width(&ai_label, text_scale);
         right_x = right_x.saturating_sub(w);
         fb.draw_text(
             right_x,
             text_y,
             &ai_label,
-            2,
+            text_scale,
             if snapshot.privacy.active { pal.privacy } else { pal.accent },
         );
-        right_x = right_x.saturating_sub(22);
+        right_x = right_x.saturating_sub(18);
     }
 
     if snapshot.privacy.active {
         let badge = "PRIVACY BLACKOUT";
-        let w = text_pixel_width(badge, 2);
+        let w = text_pixel_width(badge, text_scale);
         right_x = right_x.saturating_sub(w + 14);
         fb.fill_rect(
             Rect {
@@ -722,7 +766,7 @@ fn render_bar(
             },
             pal.privacy,
         );
-        fb.draw_text(right_x + 7, text_y, badge, 2, pal.bg);
+        fb.draw_text(right_x + 7, text_y, badge, text_scale, pal.bg);
         right_x = right_x.saturating_sub(16);
     }
 
@@ -733,10 +777,10 @@ fn render_bar(
             .filter(|t| !t.trim().is_empty())
             .unwrap_or("TRELLIS DESKTOP");
         let avail_px = right_x.saturating_sub(cursor_x).saturating_sub(16).max(0);
-        let max_chars = usize::try_from(avail_px / 12).unwrap_or(0);
+        let max_chars = usize::try_from(avail_px / char_advance.max(1)).unwrap_or(0);
         if max_chars > 0 {
             let truncated: String = raw_title.chars().take(max_chars).collect();
-            fb.draw_text(cursor_x, text_y, &truncated, 2, pal.fg);
+            fb.draw_text(cursor_x, text_y, &truncated, text_scale, pal.fg);
         }
     }
 }

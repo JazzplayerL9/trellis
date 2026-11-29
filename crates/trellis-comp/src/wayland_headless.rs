@@ -56,8 +56,8 @@ use smithay::wayland::shell::wlr_layer::{
 };
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
-    PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-    XdgToplevelSurfaceData,
+    PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
+    XdgShellState, XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
@@ -638,10 +638,14 @@ impl HeadlessWaylandState {
             let x1 = x0 + f64::from(summary.geometry.width);
             let y1 = y0 + f64::from(summary.geometry.height);
             if px >= x0 && px < x1 && py >= y0 && py < y1 {
+                let geo_off = xdg_geometry_offset(&tracked.surface);
                 return Some((
                     Some(tracked.window_id),
                     tracked.surface.wl_surface().clone(),
-                    Point::from((x0, y0)),
+                    Point::from((
+                        x0 - f64::from(geo_off.x),
+                        y0 - f64::from(geo_off.y),
+                    )),
                 ));
             }
         }
@@ -881,10 +885,15 @@ impl HeadlessWaylandState {
             }
             let win_x = summary.geometry.x;
             let win_y = summary.geometry.y;
+            let geo_off = xdg_geometry_offset(&tracked.surface);
+            let surf_origin = Point::<i32, Logical>::from((
+                win_x.saturating_sub(geo_off.x),
+                win_y.saturating_sub(geo_off.y),
+            ));
             let mut drew_any_shm = false;
             with_surface_tree_upward(
                 tracked.surface.wl_surface(),
-                Point::<i32, Logical>::from((win_x, win_y)),
+                surf_origin,
                 |_surf, states, parent_loc| {
                     let sub_loc = states
                         .cached_state
@@ -974,6 +983,11 @@ impl HeadlessWaylandState {
             }
             let win_x = summary.geometry.x;
             let win_y = summary.geometry.y;
+            let geo_off = xdg_geometry_offset(&tracked.surface);
+            let surf_origin = Point::<i32, Logical>::from((
+                win_x.saturating_sub(geo_off.x),
+                win_y.saturating_sub(geo_off.y),
+            ));
             let win_clip = Rectangle::new(
                 Point::from((
                     win_x.saturating_mul(out_scale_i32),
@@ -988,7 +1002,7 @@ impl HeadlessWaylandState {
 
             with_surface_tree_upward(
                 tracked.surface.wl_surface(),
-                Point::<i32, Logical>::from((win_x, win_y)),
+                surf_origin,
                 |_surf, states, parent_loc| {
                     let sub_loc = states
                         .cached_state
@@ -1109,6 +1123,17 @@ impl HeadlessWaylandState {
             .set_output_insets(DEFAULT_HEADLESS_OUTPUT, Some(insets));
         self.push_all_toplevel_configures();
     }
+}
+
+fn xdg_geometry_offset(surface: &ToplevelSurface) -> Point<i32, Logical> {
+    with_states(surface.wl_surface(), |states| {
+        states
+            .cached_state
+            .get::<SurfaceCachedState>()
+            .current()
+            .geometry
+            .map_or_else(|| Point::from((0, 0)), |rect| rect.loc)
+    })
 }
 
 fn build_dmabuf_placement(
