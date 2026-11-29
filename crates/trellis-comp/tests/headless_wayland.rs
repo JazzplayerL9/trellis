@@ -1306,3 +1306,65 @@ fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }
+
+#[test]
+fn gui_relaunch_waits_for_the_pre_reload_instance_to_exit() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::time::Instant;
+    use trellis_comp::reload::{ReloadCheckpoint, SavedGuiApp};
+
+    let runtime_dir = isolated_runtime_dir("relaunch-wait");
+    let mut server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-relaunch-0",
+        TrellisConfig::default(),
+        1920,
+        1080,
+    )?;
+    // Stand-in for the old app instance that is still shutting down.
+    let mut old_instance = std::process::Command::new("sleep").arg("0.4").spawn()?;
+    let old_pid = i32::try_from(old_instance.id())?;
+    let ckpt = ReloadCheckpoint::new(
+        0b1,
+        trellis_proto::LayoutKind::Tile,
+        0.55,
+        1,
+        false,
+        false,
+        Vec::new(),
+        vec![SavedGuiApp {
+            app_id: "trellis-relaunch-probe".to_owned(),
+            // Harmless command that exits immediately once relaunched.
+            argv: vec!["true".to_owned()],
+            cwd: None,
+            slot_index: 0,
+            tag_mask: 0b1,
+            floating: false,
+            focused: false,
+            pid: Some(old_pid),
+        }],
+        std::collections::BTreeMap::new(),
+    );
+    server.apply_reload_checkpoint(&ckpt);
+    server.pump_once()?;
+    assert_eq!(
+        server.pending_relaunch_count(),
+        1,
+        "must wait while the old instance lives"
+    );
+
+    old_instance.wait()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.pending_relaunch_count() > 0 && Instant::now() < deadline {
+        server.pump_once()?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        server.pending_relaunch_count(),
+        0,
+        "relaunch once the old instance exited"
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}

@@ -66,6 +66,10 @@ pub struct SavedTerminal {
     /// Global tiling slot index shared across saved terminals and GUI apps.
     #[serde(default)]
     pub slot_index: usize,
+    /// `shpool` session holding this terminal's shell; reattached (shell still running) after
+    /// reload. `None` for plain terminals, which reopen in `cwd` with a fresh shell.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 /// Saved GUI application window restored automatically after an in-session reload.
@@ -89,6 +93,9 @@ pub struct SavedGuiApp {
     /// Whether this window held active focus before reload.
     #[serde(default)]
     pub focused: bool,
+    /// PID of the pre-reload instance; the relaunch waits until it has exited.
+    #[serde(default)]
+    pub pid: Option<i32>,
 }
 
 /// Bounded session state preserved across a live `trellis-comp` binary upgrade reload.
@@ -450,6 +457,7 @@ mod tests {
                 tag_mask: 0b0000_0010,
                 focused: true,
                 slot_index: 1,
+                session: Some("trellis-1-0".to_owned()),
             }],
             vec![SavedGuiApp {
                 app_id: "firefox".to_owned(),
@@ -459,6 +467,7 @@ mod tests {
                 tag_mask: 0b0000_0001,
                 floating: false,
                 focused: false,
+                pid: Some(4242),
             }],
             BTreeMap::new(),
         );
@@ -489,6 +498,7 @@ mod tests {
                 tag_mask: 0b1,
                 focused: true,
                 slot_index: 0,
+                session: None,
             }],
             apps,
             BTreeMap::new(),
@@ -507,6 +517,7 @@ mod tests {
                 tag_mask: 0b1,
                 floating: false,
                 focused: false,
+                pid: None,
             })
             .collect();
         let ckpt = privacy_checkpoint(huge_apps);

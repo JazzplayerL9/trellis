@@ -2507,6 +2507,9 @@ struct ConfirmedSessionLock {
     unlock_requested: bool,
 }
 
+/// Longest a GUI relaunch waits for its pre-reload instance to exit.
+const RELAUNCH_MAX_WAIT: Duration = Duration::from_secs(8);
+
 /// Self-contained isolated Wayland compositor instance bound to a dedicated Unix socket.
 ///
 /// Designed for automated integration tests, AI self-testing, and off-screen `trellis-craft`
@@ -2519,6 +2522,24 @@ pub struct HeadlessWaylandServer {
     socket_path: PathBuf,
     spawned_children: Vec<Child>,
     xwayland_spawned: bool,
+    /// When `true`, terminals run inside `shpool` sessions that survive reloads. Only live
+    /// backends enable this; tests never create sessions on the host (Rule #7).
+    terminal_persistence: bool,
+    /// Terminal process ID -> its `shpool` session, so closing the window ends the session and
+    /// a reload can reattach it.
+    terminal_sessions: HashMap<u32, String>,
+    /// GUI relaunches waiting for their pre-reload instance to exit.
+    deferred_launches: Vec<DeferredLaunch>,
+}
+
+/// A saved GUI app whose relaunch waits for the old instance (`old_pid`) to exit, or until
+/// `deadline`, so single-instance apps (Firefox, Chromium) don't hand off to a dying process.
+struct DeferredLaunch {
+    saved: SavedGuiApp,
+    old_pid: Option<i32>,
+    restore: PendingRestore,
+    spawn: bool,
+    deadline: Instant,
 }
 
 impl HeadlessWaylandServer {
@@ -2593,6 +2614,9 @@ impl HeadlessWaylandServer {
             socket_path,
             spawned_children: Vec::new(),
             xwayland_spawned: false,
+            terminal_persistence: false,
+            terminal_sessions: HashMap::new(),
+            deferred_launches: Vec::new(),
         })
     }
 
@@ -2832,12 +2856,17 @@ impl HeadlessWaylandServer {
                 "foot" | "footclient" | "kitty" | "alacritty" | "wezterm" | "org.kde.konsole"
             );
             if is_terminal {
-                if let Some(cwd) = resolve_client_cwd(pid) {
+                let session = u32::try_from(pid)
+                    .ok()
+                    .and_then(|p| self.terminal_sessions.get(&p).cloned());
+                let cwd = resolve_client_cwd(pid);
+                if session.is_some() || cwd.is_some() {
                     terminals.push(SavedTerminal {
-                        cwd,
+                        cwd: cwd.unwrap_or_else(|| PathBuf::from("/")),
                         tag_mask: summary.tag_mask,
                         focused,
                         slot_index,
+                        session,
                     });
                 }
             } else if let Some(argv) = resolve_client_cmdline(pid) {
@@ -2849,6 +2878,7 @@ impl HeadlessWaylandServer {
                     tag_mask: summary.tag_mask,
                     floating: summary.floating,
                     focused,
+                    pid: Some(pid),
                 });
             }
         }
@@ -2932,7 +2962,11 @@ impl HeadlessWaylandServer {
 
         for saved in &ckpt.terminals {
             let dir = saved.cwd.is_dir().then_some(saved.cwd.as_path());
-            if let Some(pid) = self.spawn_terminal_in_dir(dir)
+            let session = saved
+                .session
+                .as_deref()
+                .filter(|name| crate::persistence::is_trellis_session_name(name));
+            if let Some(pid) = self.spawn_terminal_session(dir, session)
                 && let Ok(pid_i32) = i32::try_from(pid)
             {
                 self.state.pending_restores.insert(
@@ -2950,7 +2984,9 @@ impl HeadlessWaylandServer {
 
         let mut spawned_single_instance: std::collections::HashSet<String> =
             std::collections::HashSet::new();
-        let app_expires = Instant::now() + Duration::from_secs(20);
+        // Long enough to cover waiting for old instances to exit plus a slow cold start.
+        let app_expires = Instant::now() + Duration::from_secs(30);
+        let launch_deadline = Instant::now() + RELAUNCH_MAX_WAIT;
         for saved in &ckpt.apps {
             let restore = PendingRestore {
                 slot_index: saved.slot_index,
@@ -2966,18 +3002,90 @@ impl HeadlessWaylandServer {
             );
             let should_spawn =
                 !is_single_instance || spawned_single_instance.insert(app_key.clone());
-            if should_spawn
-                && let Some(pid) = self.spawn_gui_app(saved)
-                && let Ok(pid_i32) = i32::try_from(pid)
-            {
-                self.state.pending_restores.insert(pid_i32, restore);
-            }
+            let mut relaunch = saved.clone();
+            relaunch.argv = crate::persistence::normalize_relaunch_argv(relaunch.argv);
+            self.deferred_launches.push(DeferredLaunch {
+                saved: relaunch,
+                old_pid: saved.pid,
+                restore,
+                spawn: should_spawn,
+                deadline: launch_deadline,
+            });
             if !app_key.is_empty() {
                 self.state.pending_app_restores.push(PendingAppRestore {
                     app_id_lower: app_key,
                     restore,
                     expires_at: app_expires,
                 });
+            }
+        }
+    }
+
+    /// Number of GUI relaunches still waiting for their pre-reload instance to exit.
+    #[must_use]
+    pub const fn pending_relaunch_count(&self) -> usize {
+        self.deferred_launches.len()
+    }
+
+    /// Enables `shpool`-backed terminals that survive `trellis-reload` (live backends only).
+    /// Has no effect unless `shpool` is installed.
+    pub fn set_terminal_persistence(&mut self, enabled: bool) {
+        self.terminal_persistence = enabled && crate::persistence::shpool_available();
+        if enabled && !self.terminal_persistence {
+            info!("shpool not installed; terminals will not survive reloads");
+        }
+    }
+
+    /// Ends every `shpool` session this compositor manages (used on logout so shells don't
+    /// keep running invisibly after the session ends).
+    pub fn end_all_terminal_sessions(&mut self) {
+        let sessions: Vec<String> = self.terminal_sessions.drain().map(|(_, s)| s).collect();
+        for session in sessions {
+            let _ = Command::new("shpool")
+                .args(["kill", session.as_str()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    fn kill_terminal_session(&mut self, session: &str) {
+        if !crate::persistence::is_trellis_session_name(session) {
+            return;
+        }
+        match Command::new("shpool")
+            .args(["kill", session])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => self.spawned_children.push(child),
+            Err(err) => warn!(session, error = %err, "failed ending shpool session"),
+        }
+    }
+
+    /// Spawns relaunches whose old instance has exited (or whose wait timed out).
+    fn run_ready_deferred_launches(&mut self) {
+        if self.deferred_launches.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_launches)
+            .into_iter()
+            .partition(|d| {
+                now >= d.deadline || !d.old_pid.is_some_and(crate::persistence::process_alive)
+            });
+        self.deferred_launches = waiting;
+        for launch in ready {
+            if !launch.spawn {
+                continue;
+            }
+            if let Some(pid) = self.spawn_gui_app(&launch.saved)
+                && let Ok(pid_i32) = i32::try_from(pid)
+            {
+                self.state.pending_restores.insert(pid_i32, launch.restore);
             }
         }
     }
@@ -3075,10 +3183,24 @@ impl HeadlessWaylandServer {
             }
         }
     }
-
-    /// Spawns a Wayland terminal optionally starting inside working directory `cwd`,
-    /// returning its child PID if spawned.
+    /// Spawns a terminal in `cwd` (see [`Self::spawn_terminal_session`]).
     pub fn spawn_terminal_in_dir(&mut self, cwd: Option<&Path>) -> Option<u32> {
+        self.spawn_terminal_session(cwd, None)
+    }
+
+    /// Spawns a terminal, returning its PID.
+    ///
+    /// With terminal persistence enabled (and `shpool` installed) the terminal runs
+    /// `shpool attach` on `session` (re-attaching a shell that survived a reload) or on a
+    /// fresh session name; otherwise it is a plain terminal starting in `cwd`.
+    pub fn spawn_terminal_session(
+        &mut self,
+        cwd: Option<&Path>,
+        session: Option<&str>,
+    ) -> Option<u32> {
+        let session_name = self
+            .terminal_persistence
+            .then(|| session.map_or_else(crate::persistence::new_session_name, str::to_owned));
         let runtime_dir = self
             .socket_path
             .parent()
@@ -3094,6 +3216,9 @@ impl HeadlessWaylandServer {
         }
         for bin in candidates {
             let mut cmd = Command::new(&bin);
+            if let Some(ref name) = session_name {
+                cmd.args(crate::persistence::terminal_args_for_session(&bin, name));
+            }
             cmd.env("WAYLAND_DISPLAY", &self.socket_name)
                 .env("XDG_RUNTIME_DIR", runtime_dir)
                 .env("XDG_SESSION_TYPE", "wayland")
@@ -3114,7 +3239,10 @@ impl HeadlessWaylandServer {
             match cmd.spawn() {
                 Ok(child) => {
                     let pid = child.id();
-                    info!(terminal = %bin, pid, wayland_display = %self.socket_name, "spawned Wayland terminal");
+                    info!(terminal = %bin, pid, session = ?session_name, "spawned Wayland terminal");
+                    if let Some(name) = session_name {
+                        self.terminal_sessions.insert(pid, name);
+                    }
                     self.spawned_children.push(child);
                     return Some(pid);
                 }
@@ -3209,8 +3337,22 @@ impl HeadlessWaylandServer {
     /// Returns [`HeadlessError::Io`] if Wayland socket dispatch or flush fails.
     pub fn pump_once(&mut self) -> Result<(), HeadlessError> {
         // Reap any exited child processes (`foot`, `trellis-launcher`) so they never linger as zombies.
-        self.spawned_children
-            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        let mut exited = Vec::new();
+        self.spawned_children.retain_mut(|child| {
+            let alive = matches!(child.try_wait(), Ok(None));
+            if !alive {
+                exited.push(child.id());
+            }
+            alive
+        });
+        // A terminal that exited (window closed, shell exited) ends its shpool session, just
+        // like closing a normal terminal. A reload never gets here: the compositor exits first.
+        for pid in exited {
+            if let Some(session) = self.terminal_sessions.remove(&pid) {
+                self.kill_terminal_session(&session);
+            }
+        }
+        self.run_ready_deferred_launches();
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {

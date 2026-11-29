@@ -32,6 +32,7 @@ pub mod actions;
 pub mod gles_composite;
 pub mod headless_render;
 pub mod layout;
+pub mod persistence;
 pub mod privacy;
 pub mod reload;
 pub mod rules;

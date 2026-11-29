@@ -703,9 +703,11 @@ fn seed_drm_placeholders(server: &mut HeadlessWaylandServer, wayland_display: &s
     ]);
 }
 
-fn finalize_drm_exit(runtime: &DrmRuntime) -> SessionExit {
+fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
     let reason = runtime.exit_reason.unwrap_or(SessionExit::Logout);
     if reason == SessionExit::Logout {
+        // Logging out ends the shells too; only a reload keeps them for reattachment.
+        runtime.server.end_all_terminal_sessions();
         info!("Trellis Desktop bare-metal DRM session exited cleanly");
     }
     reason
@@ -746,6 +748,8 @@ fn initialize_wayland_for_drm(
     server.enable_dmabuf(main_device, &dmabuf_formats);
     let xwayland = server.start_xwayland(true, Duration::from_millis(600));
 
+    // Terminals live in shpool sessions so their shells survive `trellis-reload`.
+    server.set_terminal_persistence(true);
     let _ = consume_reload_trigger(runtime_dir);
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {
         info!(
@@ -876,7 +880,7 @@ pub fn run_drm_session(
             .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
     }
 
-    Ok(finalize_drm_exit(&runtime))
+    Ok(finalize_drm_exit(&mut runtime))
 }
 
 #[cfg(test)]

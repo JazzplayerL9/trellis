@@ -1,0 +1,205 @@
+//! Keeping the user's work alive across a compositor reload.
+//!
+//! A Wayland client dies when its compositor's socket closes, and almost no toolkit can
+//! reconnect to a new compositor (Qt6 with `QT_WAYLAND_RECONNECT=1` is the notable
+//! exception). So `trellis-reload` preserves work in layers:
+//!
+//! 1. **Terminals survive outright** via [`shpool`](https://github.com/shell-pool/shpool):
+//!    each terminal runs `shpool attach <session>`, so the shell (and anything running in it,
+//!    such as a long-running AI agent CLI) lives in the shpool daemon, outside the
+//!    compositor's process tree. After a reload a fresh terminal re-attaches to the same
+//!    session and shpool repaints the screen. Without shpool installed we fall back to a plain
+//!    terminal reopened in the old working directory.
+//! 2. **GUI apps are relaunched** from their saved command line once the old process has
+//!    actually exited (Firefox/Chromium otherwise hand the launch to the dying instance, which
+//!    then exits), and restore their own windows/tabs.
+//!
+//! Research notes (Rule #5) live in `ATTRIBUTION.md`; no third-party code is copied here.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Prefix of every shpool session Trellis creates (`trellis-<unix secs>-<n>`).
+pub const SESSION_PREFIX: &str = "trellis-";
+
+/// Returns the absolute path of executable `name` on `$PATH`, if any.
+#[must_use]
+pub fn find_in_path(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// `true` if `shpool` is installed, enabling terminals that survive reloads.
+#[must_use]
+pub fn shpool_available() -> bool {
+    find_in_path("shpool").is_some()
+}
+
+/// Generates a fresh, unique shpool session name (`trellis-<unix secs>-<n>`).
+///
+/// The timestamp keeps names unique across compositor restarts (the counter resets).
+#[must_use]
+pub fn new_session_name() -> String {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{SESSION_PREFIX}{secs}-{n}")
+}
+
+/// `true` for names Trellis itself generated, so we never touch the user's own sessions.
+#[must_use]
+pub fn is_trellis_session_name(name: &str) -> bool {
+    name.strip_prefix(SESSION_PREFIX).is_some_and(|rest| {
+        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '-')
+    })
+}
+
+/// Arguments that make terminal `terminal_bin` run `shpool attach` for `session`.
+///
+/// `-f` takes over the session even if a dead terminal from before the reload is still
+/// registered as attached; `--dir .` starts a *new* shell in the terminal's working directory
+/// (ignored when re-attaching to an existing session).
+#[must_use]
+pub fn terminal_args_for_session(terminal_bin: &str, session: &str) -> Vec<String> {
+    let attach = ["shpool", "attach", "-f", "--dir", ".", session].map(str::to_owned);
+    let name = Path::new(terminal_bin)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(terminal_bin);
+    let mut args: Vec<String> = match name {
+        // `kitty` and `wezterm start` take the command directly after `--`.
+        "kitty" => vec!["--".to_owned()],
+        "wezterm" => vec!["start".to_owned(), "--".to_owned()],
+        // foot, alacritty, konsole and most others use `-e`.
+        _ => vec!["-e".to_owned()],
+    };
+    args.extend(attach);
+    args
+}
+
+/// Rewrites a saved `/proc/<pid>/cmdline` into the best command to relaunch it with.
+///
+/// - Internal binaries (e.g. `/usr/lib/firefox/firefox`, `/opt/brave-bin/brave`) are replaced
+///   by the launcher of the same name on `$PATH` when one exists, so wrapper scripts set up
+///   their environment as they would for a normal launch.
+/// - Chromium-family browsers get `--restore-last-session` so tabs come back.
+#[must_use]
+pub fn normalize_relaunch_argv(mut argv: Vec<String>) -> Vec<String> {
+    let Some(first) = argv.first().cloned() else {
+        return argv;
+    };
+    let path = Path::new(&first);
+    if path.is_absolute()
+        && let Some(base) = path.file_name().and_then(|b| b.to_str())
+        && let Some(launcher) = find_in_path(base)
+        && launcher != path
+        && let Some(slot) = argv.first_mut()
+    {
+        base.clone_into(slot);
+    }
+    let base = Path::new(argv.first().map_or("", String::as_str))
+        .file_name()
+        .and_then(|b| b.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let chromium_family = matches!(
+        base.as_str(),
+        "chromium"
+            | "chrome"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "brave"
+            | "brave-browser"
+    );
+    if chromium_family && !argv.iter().any(|a| a == "--restore-last-session") {
+        argv.push("--restore-last-session".to_owned());
+    }
+    argv
+}
+
+/// `true` while process `pid` still exists and is not a zombie.
+///
+/// Used to delay relaunching an app until its pre-reload instance has fully exited.
+#[must_use]
+pub fn process_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // `pid (comm) STATE ...`; `comm` may contain spaces/parens, so split after the last ')'.
+    stat.rsplit_once(')')
+        .and_then(|(_, tail)| tail.split_whitespace().next())
+        .is_some_and(|state| state != "Z" && state != "X")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_names_are_unique_and_recognized_but_foreign_names_are_not() {
+        let a = new_session_name();
+        let b = new_session_name();
+        assert_ne!(a, b);
+        assert!(is_trellis_session_name(&a));
+        assert!(!is_trellis_session_name("work"));
+        assert!(!is_trellis_session_name("trellis-"));
+        assert!(!is_trellis_session_name("trellis-1; rm -rf ~"));
+    }
+
+    #[test]
+    fn terminal_args_wrap_shpool_attach_per_terminal_convention() {
+        let tail = ["shpool", "attach", "-f", "--dir", ".", "trellis-1-0"];
+        let foot = terminal_args_for_session("foot", "trellis-1-0");
+        assert_eq!(foot.first().map(String::as_str), Some("-e"));
+        assert_eq!(foot.get(1..), Some(&tail.map(str::to_owned)[..]));
+        let kitty = terminal_args_for_session("/usr/bin/kitty", "trellis-1-0");
+        assert_eq!(kitty.first().map(String::as_str), Some("--"));
+        let wez = terminal_args_for_session("wezterm", "trellis-1-0");
+        assert_eq!(
+            wez.get(..2),
+            Some(&["start".to_owned(), "--".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn relaunch_argv_adds_chromium_restore_once_and_keeps_args() {
+        let argv = normalize_relaunch_argv(vec!["chromium".into(), "--foo".into()]);
+        assert_eq!(argv, vec!["chromium", "--foo", "--restore-last-session"]);
+        let again = normalize_relaunch_argv(argv);
+        assert_eq!(
+            again
+                .iter()
+                .filter(|a| *a == "--restore-last-session")
+                .count(),
+            1
+        );
+        assert_eq!(normalize_relaunch_argv(Vec::new()), Vec::<String>::new());
+        let unknown = normalize_relaunch_argv(vec!["/nonexistent/dir/zzapp".into(), "-x".into()]);
+        assert_eq!(unknown, vec!["/nonexistent/dir/zzapp", "-x"]);
+    }
+
+    #[test]
+    fn process_alive_tracks_real_processes() {
+        let me = i32::try_from(std::process::id()).unwrap_or(0);
+        assert!(process_alive(me));
+        assert!(!process_alive(0));
+        assert!(!process_alive(-5));
+        assert!(!process_alive(i32::MAX));
+    }
+}
