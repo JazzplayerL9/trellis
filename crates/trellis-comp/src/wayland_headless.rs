@@ -36,6 +36,10 @@ use smithay::wayland::compositor::{
     SurfaceAttributes, with_states,
 };
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::selection::data_device::{
+    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+};
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::session_lock::{
     LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
 };
@@ -49,8 +53,9 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::{
-    delegate_compositor, delegate_layer_shell, delegate_output, delegate_seat,
-    delegate_session_lock, delegate_shm, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_layer_shell, delegate_output,
+    delegate_seat, delegate_session_lock, delegate_shm, delegate_xdg_decoration,
+    delegate_xdg_shell,
 };
 use thiserror::Error;
 use tracing::{debug, info, warn};
@@ -134,6 +139,7 @@ pub struct HeadlessWaylandState {
     pub core: CompositorCore,
     compositor_state: CompositorState,
     shm_state: ShmState,
+    data_device_state: DataDeviceState,
     seat_state: SeatState<Self>,
     _seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
@@ -144,7 +150,7 @@ pub struct HeadlessWaylandState {
     layer_shell_state: WlrLayerShellState,
     session_lock_state: SessionLockManagerState,
     /// Virtual `HEADLESS-0` output handle kept alive for clients.
-    _output: Output,
+    output: Output,
     output_size: (u32, u32),
     /// Current logical pointer coordinates `(x, y)` clamped to the output bounds.
     pointer_pos: (f64, f64),
@@ -190,6 +196,7 @@ impl HeadlessWaylandState {
 
         let compositor_state = CompositorState::new::<Self>(dh);
         let shm_state = ShmState::new::<Self>(dh, vec![]);
+        let data_device_state = DataDeviceState::new::<Self>(dh);
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
         let keyboard = seat
@@ -232,6 +239,7 @@ impl HeadlessWaylandState {
             core,
             compositor_state,
             shm_state,
+            data_device_state,
             seat_state,
             _seat: seat,
             keyboard,
@@ -241,7 +249,7 @@ impl HeadlessWaylandState {
             _xdg_decoration_state: xdg_decoration_state,
             layer_shell_state,
             session_lock_state,
-            _output: output,
+            output,
             output_size: (output_width, output_height),
             pointer_pos: (f64::from(output_width) * 0.5, f64::from(output_height) * 0.5),
             next_serial: 1,
@@ -383,7 +391,7 @@ impl HeadlessWaylandState {
     /// forwards `wl_pointer::button` to the Wayland surface under the cursor.
     pub fn handle_pointer_button(&mut self, button_code: u32, state: ButtonState) {
         if state == ButtonState::Pressed
-            && let Some((Some(win_id), _, _)) = self.surface_under_pointer()
+            && let Some(win_id) = self.window_id_under_pointer()
         {
             self.core.focus_window(Some(win_id));
             self.sync_keyboard_focus();
@@ -403,6 +411,29 @@ impl HeadlessWaylandState {
             },
         );
         pointer.frame(self);
+    }
+
+    /// Finds any visible window (real Wayland client OR starter placeholder) at `pointer_pos`.
+    fn window_id_under_pointer(&self) -> Option<u64> {
+        if self.session_locked {
+            return None;
+        }
+        let (px, py) = self.pointer_pos;
+        let wm = self.core.export_wm_state();
+        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        for summary in &wm.windows {
+            if (summary.tag_mask & active_tags) == 0 {
+                continue;
+            }
+            let x0 = f64::from(summary.geometry.x);
+            let y0 = f64::from(summary.geometry.y);
+            let x1 = x0 + f64::from(summary.geometry.width);
+            let y1 = y0 + f64::from(summary.geometry.height);
+            if px >= x0 && px < x1 && py >= y0 && py < y1 {
+                return Some(summary.id);
+            }
+        }
+        None
     }
 
     /// Forwards a pointer scroll/axis event to the Wayland surface under the cursor.
@@ -604,14 +635,15 @@ impl HeadlessWaylandState {
             fb.blit_rgba(0, 0, bar_buf.width, bar_buf.height, &bar_buf.rgba);
         }
 
-        // Draw crisp software pointer arrow on top of all surfaces.
+        // Draw crisp software pointer arrow on top of all surfaces (2x on 1080p, 3x on 1440p+).
+        let cursor_scale = if self.output_size.1 >= 1440 { 3 } else { 2 };
         let cursor_x = format!("{:.0}", self.pointer_pos.0.floor())
             .parse::<i32>()
             .unwrap_or(0);
         let cursor_y = format!("{:.0}", self.pointer_pos.1.floor())
             .parse::<i32>()
             .unwrap_or(0);
-        fb.draw_cursor(cursor_x, cursor_y);
+        fb.draw_cursor(cursor_x, cursor_y, cursor_scale);
     }
 
     fn recompute_layer_insets(&mut self) {
@@ -808,6 +840,7 @@ impl XdgShellHandler for HeadlessWaylandState {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         self.clear_placeholders_if_present();
         let proto_id = surface.wl_surface().id().protocol_id();
+        self.output.enter(surface.wl_surface());
         let window_id = self.core.map_window(NewWindowSpec {
             app_id: String::new(),
             title: String::new(),
@@ -911,6 +944,30 @@ impl SeatHandler for HeadlessWaylandState {
     }
 }
 
+impl SelectionHandler for HeadlessWaylandState {
+    type SelectionUserData = ();
+
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        _source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        if ty == SelectionTarget::Clipboard {
+            self.core.privacy_gate_mut().notify_user_clipboard_copy();
+        }
+    }
+}
+
+impl ClientDndGrabHandler for HeadlessWaylandState {}
+impl ServerDndGrabHandler for HeadlessWaylandState {}
+
+impl DataDeviceHandler for HeadlessWaylandState {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device_state
+    }
+}
+
 impl SessionLockHandler for HeadlessWaylandState {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
         &mut self.session_lock_state
@@ -946,6 +1003,7 @@ impl SessionLockHandler for HeadlessWaylandState {
 
 delegate_compositor!(HeadlessWaylandState);
 delegate_shm!(HeadlessWaylandState);
+delegate_data_device!(HeadlessWaylandState);
 delegate_seat!(HeadlessWaylandState);
 delegate_output!(HeadlessWaylandState);
 delegate_xdg_shell!(HeadlessWaylandState);

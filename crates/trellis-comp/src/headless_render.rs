@@ -115,8 +115,9 @@ impl Framebuffer {
         }
     }
 
-    /// Draws a crisp, high-contrast pointer cursor arrow anchored at hotspot `(x, y)`.
-    pub fn draw_cursor(&mut self, x: i32, y: i32) {
+    /// Draws a crisp, high-contrast pointer cursor arrow anchored at hotspot `(x, y)` with
+    /// integer pixel scaling `scale` (`2` for 1080p, `3` for HiDPI/1440p+).
+    pub fn draw_cursor(&mut self, x: i32, y: i32, scale: u32) {
         // 12x16 arrow bitmap: '#' = dark outline, 'W' = crisp white fill, '.' = transparent.
         const CURSOR: [&str; 16] = [
             "#...........",
@@ -136,6 +137,7 @@ impl Framebuffer {
             "#....#WW#...",
             "......##....",
         ];
+        let s = i32::try_from(scale.max(1)).unwrap_or(2);
         let outline = RgbaColor {
             r: 15,
             g: 18,
@@ -152,10 +154,6 @@ impl Framebuffer {
             let Ok(row_i32) = i32::try_from(row_idx) else {
                 continue;
             };
-            let py = y.saturating_add(row_i32);
-            let Ok(py_u) = u32::try_from(py) else {
-                continue;
-            };
             for (col_idx, ch) in row.bytes().enumerate() {
                 let color = match ch {
                     b'#' => outline,
@@ -165,9 +163,17 @@ impl Framebuffer {
                 let Ok(col_i32) = i32::try_from(col_idx) else {
                     continue;
                 };
-                let px = x.saturating_add(col_i32);
-                if let Ok(px_u) = u32::try_from(px) {
-                    self.set_pixel(px_u, py_u, color);
+                let base_x = x.saturating_add(col_i32.saturating_mul(s));
+                let base_y = y.saturating_add(row_i32.saturating_mul(s));
+                for sub_y in 0..s {
+                    let Ok(py_u) = u32::try_from(base_y.saturating_add(sub_y)) else {
+                        continue;
+                    };
+                    for sub_x in 0..s {
+                        if let Ok(px_u) = u32::try_from(base_x.saturating_add(sub_x)) {
+                            self.set_pixel(px_u, py_u, color);
+                        }
+                    }
                 }
             }
         }

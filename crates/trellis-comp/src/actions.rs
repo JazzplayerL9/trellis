@@ -334,7 +334,7 @@ pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
         23 => Some(KeySymbol::Letter('i')),
         24 => Some(KeySymbol::Letter('o')),
         25 => Some(KeySymbol::Letter('p')),
-        28 => Some(KeySymbol::Return),
+        28 | 96 => Some(KeySymbol::Return),
         30 => Some(KeySymbol::Letter('a')),
         31 => Some(KeySymbol::Letter('s')),
         32 => Some(KeySymbol::Letter('d')),
