@@ -41,9 +41,15 @@ pub enum ClientRole {
 
 impl ClientRole {
     /// Returns `true` if this client role must be severed and blocked during Privacy Blackout.
+    ///
+    /// Fail-closed: every role that is *not* verified by the supervisor (`AiAgent`,
+    /// `ExternalMcp`, and `Cli`, which is also the default for clients that never send
+    /// `Hello`) is severed. Otherwise any process could claim `Cli` (or skip `Hello`) and keep
+    /// receiving window titles through a blackout. Only the verified local components
+    /// (`Compositor`, `Shell`, `SystemDaemon`) stay connected.
     #[must_use]
     pub const fn blocked_in_privacy_mode(self) -> bool {
-        matches!(self, Self::AiAgent | Self::ExternalMcp)
+        matches!(self, Self::AiAgent | Self::ExternalMcp | Self::Cli)
     }
 
     /// Returns `true` if this client role is authoritative over Privacy Blackout transitions.
@@ -221,7 +227,10 @@ mod tests {
         assert!(!ClientRole::Compositor.blocked_in_privacy_mode());
         assert!(!ClientRole::Shell.blocked_in_privacy_mode());
         assert!(!ClientRole::SystemDaemon.blocked_in_privacy_mode());
-        assert!(!ClientRole::Cli.blocked_in_privacy_mode());
+        assert!(
+            ClientRole::Cli.blocked_in_privacy_mode(),
+            "unverified/default role is severed"
+        );
     }
 
     #[test]

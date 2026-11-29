@@ -128,6 +128,20 @@ async fn config_hot_reload_broadcasts_valid_and_rejects_broken_toml()
     Ok(())
 }
 
+/// Reads events until the client is severed (`PrivacyBlackoutDisconnect` or EOF).
+async fn expect_severed(
+    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for _ in 0..6 {
+        match read_event(reader).await? {
+            Some(SupervisorEvent::PrivacyBlackoutDisconnect) | None => return Ok(()),
+            Some(_) => {}
+        }
+    }
+    Err(format!("{label} client must be severed on Privacy Blackout").into())
+}
+
 async fn connect_role(
     sock: &PathBuf,
     role: ClientRole,
@@ -172,6 +186,12 @@ async fn privacy_blackout_severs_ai_while_keeping_shell_alive_and_blocks_ai_over
 
     let (mut sh_reader, mut sh_w) = connect_role(&sock, ClientRole::Shell, true).await?;
     let (mut ai_reader, mut ai_w) = connect_role(&sock, ClientRole::AiAgent, true).await?;
+    // Unverifiable roles: a client that claims `Cli`, and one that never sends `Hello` at all.
+    let (mut cli_reader, _cli_w) = connect_role(&sock, ClientRole::Cli, true).await?;
+    let (anon_r, mut anon_w) = UnixStream::connect(&sock).await?.into_split();
+    let mut anon_reader = BufReader::new(anon_r);
+    send_req(&mut anon_w, &IpcRequest::Subscribe).await?;
+    let _ = read_event(&mut anon_reader).await?;
 
     // AI attempts to spoof Privacy Mode -> rejected with permission_denied!
     send_req(
@@ -222,6 +242,11 @@ async fn privacy_blackout_severs_ai_while_keeping_shell_alive_and_blocks_ai_over
         "AI agent must be severed on Privacy Blackout"
     );
     assert_eq!(read_event(&mut ai_reader).await?, None);
+
+    // Fail-closed: `Cli` and no-`Hello` clients are unverified, so they are severed too and can
+    // never keep watching window titles through a blackout.
+    expect_severed(&mut cli_reader, "cli").await?;
+    expect_severed(&mut anon_reader, "no-hello").await?;
 
     // A brand-new AI connection is immediately rejected while Privacy Mode is active.
     let (late_r, mut late_w) = UnixStream::connect(&sock).await?.into_split();
