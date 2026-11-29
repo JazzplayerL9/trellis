@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
 use crate::error::ProtoError;
+use crate::power::{AudioState, PowerState};
 use crate::state::{PrivacyState, StateDelta, StateSnapshot, WmState};
 
 /// Hard maximum byte length of any single IPC JSON frame (1 MiB, excluding trailing `\n`).
@@ -28,6 +29,8 @@ pub enum ClientRole {
     Compositor,
     /// Local user interface shell (`trellis-shell` / `trellis-safe-shell`).
     Shell,
+    /// Trusted local system plumbing bridge (`PipeWire`, `logind`, `UPower`, `NetworkManager`).
+    SystemDaemon,
     /// Sandboxed AI agent daemon (`trellis-ai`).
     AiAgent,
     /// External client connected via the inbound desktop MCP server.
@@ -47,6 +50,12 @@ impl ClientRole {
     #[must_use]
     pub const fn may_control_privacy(self) -> bool {
         matches!(self, Self::Compositor)
+    }
+
+    /// Returns `true` if this client role may publish system audio/power telemetry.
+    #[must_use]
+    pub const fn may_publish_system_telemetry(self) -> bool {
+        matches!(self, Self::Compositor | Self::SystemDaemon)
     }
 }
 
@@ -71,6 +80,10 @@ pub enum IpcRequest {
     PublishWmState(WmState),
     /// Publish an authoritative [`PrivacyState`] transition (compositor role only).
     SetPrivacyState(PrivacyState),
+    /// Publish updated `PipeWire` audio state (compositor or system daemon only).
+    PublishAudioState(AudioState),
+    /// Publish updated `UPower` / power-profile state (compositor or system daemon only).
+    PublishPowerState(PowerState),
     /// Validate a candidate TOML string without applying it, returning ok or exact error.
     ValidateConfigToml {
         /// Raw candidate TOML document.
@@ -191,14 +204,23 @@ mod tests {
     fn client_role_privacy_permissions_are_strict() {
         assert!(ClientRole::Compositor.may_control_privacy());
         assert!(!ClientRole::Shell.may_control_privacy());
+        assert!(!ClientRole::SystemDaemon.may_control_privacy());
         assert!(!ClientRole::AiAgent.may_control_privacy());
         assert!(!ClientRole::ExternalMcp.may_control_privacy());
         assert!(!ClientRole::Cli.may_control_privacy());
+
+        assert!(ClientRole::Compositor.may_publish_system_telemetry());
+        assert!(ClientRole::SystemDaemon.may_publish_system_telemetry());
+        assert!(!ClientRole::Shell.may_publish_system_telemetry());
+        assert!(!ClientRole::AiAgent.may_publish_system_telemetry());
+        assert!(!ClientRole::ExternalMcp.may_publish_system_telemetry());
+        assert!(!ClientRole::Cli.may_publish_system_telemetry());
 
         assert!(ClientRole::AiAgent.blocked_in_privacy_mode());
         assert!(ClientRole::ExternalMcp.blocked_in_privacy_mode());
         assert!(!ClientRole::Compositor.blocked_in_privacy_mode());
         assert!(!ClientRole::Shell.blocked_in_privacy_mode());
+        assert!(!ClientRole::SystemDaemon.blocked_in_privacy_mode());
         assert!(!ClientRole::Cli.blocked_in_privacy_mode());
     }
 

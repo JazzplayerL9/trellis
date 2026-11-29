@@ -12,7 +12,7 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] SemVer protocol version negotiation (`CURRENT_PROTOCOL_VERSION`, `ProtocolVersion`) & swappable module traits (`ConfigStore`, `CompositorBackend`)
 - [x] Reactive State Graph data types (`StateSnapshot`, `StateDelta`, `WmState`, `OutputState`, `WindowSummary`, `PrivacyState`, `AiStatusState`, bounded `HealthRingBuffer`)
 - [x] Bounded newline-delimited JSON IPC framing (`IpcRequest`, `IpcResponse`, `SupervisorEvent`) with explicit 1 MiB max-frame protection
-- [x] Adversarial unit tests (15 tests passing); [ ] full `cargo mutants` sweep across `config.rs` & `contracts.rs`
+- [x] Adversarial unit tests (19 tests passing) + 100% `cargo mutants` kill rate on `contracts.rs` & `tool_lifecycle.rs` (38 caught, 0 missed)
 
 ### 1.2 Supervisor & Hot-Reload Broker (`trellis-supervisor`)
 - [x] Load/generate default `~/.config/trellis/config.toml` and watch parent dir with `notify`
@@ -30,9 +30,10 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
   - [x] Hot-reloadable regex TOML window rules + auto-float/center for dialogs/modals/PiP
   - [x] Named scratchpads & terminal window swallowing stack
   - [x] Compositor-owned `PrivacyGate` (independent user-hotkey & screen-lock triggers + post-blackout clipboard mask)
-- [x] Adversarial unit tests (19 tests) + 100% `cargo mutants` kill rate on `privacy.rs` and `tags.rs` (49 caught, 0 missed)
-- [ ] Research-First survey of GNOME/KDE/Hyprland/XFCE/Niri/COSMIC/`dwl` compositor patterns (`docs/RESEARCH_COMPOSITOR.md`)
-- [ ] Smithay Wayland backend wiring: **`--headless` isolated sandbox self-test mode first** (virtual output + `wlr-screencopy` PNG capture + virtual input simulation), then `--nested` (`winit` dev window), then feature-gated DRM/KMS + on-demand XWayland + `smithay-egui` last-resort overlay
+- [x] Adversarial unit tests (22 tests) + 100% `cargo mutants` kill rate on `privacy.rs`, `tags.rs`, and `layout.rs` (74 caught, 0 missed) + Miri verified
+- [x] Research-First survey of GNOME/KDE/Hyprland/XFCE/Niri/COSMIC/`dwl` compositor patterns (`docs/RESEARCH_COMPOSITOR.md`)
+- [x] Smithay Wayland backend `--headless` isolated sandbox self-test mode (virtual output `HEADLESS-0`, dynamic `wlr-layer-shell-v1` exclusive zones, `wl_shm` buffer capture, simulated keybind/action dispatcher)
+- [ ] Smithay `--nested` (`winit` dev window), feature-gated `--drm` (DRM/KMS + `libseat`), on-demand XWayland, and `smithay-egui` last-resort overlay
 
 ### 1.4 Immediate-Mode `egui` Status Bar & Session Entry (`trellis-shell` + `systemd/`)
 - [x] Event-driven `egui 0.37` + `eframe` (`wgpu 30`) status bar UI (tags 1–9 with focused/occupied/urgent styling, `dwl` layout symbol, active window title, Privacy Blackout badge, AI Status & Quota pill, health alert badge, clock, live TOML theme sync)
@@ -43,12 +44,16 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 ---
 
 ## Phase 2 — Daily-Driver Plumbing, Privacy Blackout & Boot-Level Safety
-- [ ] `pipewire-rs` audio graph & per-app mixer state streams
-- [ ] `zbus` integrations: `systemd-logind` delay sleep lock (`Inhibit("sleep", ..., "delay")`), `UPower`, `power-profiles-daemon`, NetworkManager, BlueZ, AT-SPI semantic UI bridge, backlight, `wlr-gamma-control` night light, keyring
+- [x] Phase 2 Research-First survey (`docs/RESEARCH_PHASE2.md`: `systemd-boot` UAPI.1 boot counting, GRUB `grub-reboot`, `pstore`/`ramoops`, `systemd-logind` zero-flash sleep-lock across GNOME/KDE/COSMIC/Hyprland, PipeWire & `UPower`)
+- [x] `trellis-boot-guard` core library & CLI (UAPI.1 boot-counting, GRUB one-shot fallback planner, `RebootCheckpoint` without Tier-2 grant persistence, bounded `pstore`/`ramoops` forensics, `BootGuardBackend` trait + `FsSystemdBootBackend`, 100% mutation kill rate)
+- [x] `AudioState`, `PowerState`, and zero-flash `SleepLockMachine` contracts in `trellis-proto` wired into `trellis-supervisor` & `trellis-shell` (100% mutation kill rate)
+- [ ] `trellis-rescue-tui` minimal TTY recovery console + optional Btrfs/ZFS snapshot pairing for `trellis-boot-guard`
+- [ ] Live `pipewire-rs` audio graph & per-app mixer state streams
+- [ ] Live `zbus` integrations: `systemd-logind` delay sleep lock (`Inhibit("sleep", ..., "delay")`), `UPower`, `power-profiles-daemon`, NetworkManager, BlueZ, AT-SPI semantic UI bridge, backlight, `wlr-gamma-control` night light, keyring
 - [ ] `ext-session-lock-v1` + `ext-idle-notify-v1` + PAM/`fprintd` screen locker + `trellis-safe-shell` fallback locker & recovery UI
-- [ ] `trellis-boot-guard` + `trellis-rescue-tui`: `systemd-boot` boot-counting / GRUB `grub-reboot` A/B fallback, LKG kernel/initramfs preservation, optional Btrfs/ZFS snapshots, `pstore`/`journalctl -b -1` forensics, minimal TTY rescue console
 - [ ] End-to-end Privacy Blackout: compositor protocol gating + AT-SPI cutoff + PipeWire mic teardown + cgroup v2 freezer + clipboard masking + lock-screen auto-blackout
 - [ ] Daily-driver shell surfaces: Unified Launcher & Running Switcher (`systemd --user` cgroup scopes), Notifications, Quick Settings, SNI System Tray, Polkit dialog, Clipboard Manager, Screenshot/Recorder, Wallpaper daemon, XDG Portals
+- [ ] Arch Linux packaging (`../TrellisDesktop-pkgbuilds` sibling folder) + `trellis-session` login/logout wrapper for display managers (SDDM/GDM/greetd/Ly) so Trellis can be logged into and exited cleanly on real hardware
 
 ---
 

@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::TrellisConfig;
+use crate::power::{AudioState, PowerState};
 
 /// Default maximum number of health diagnostics kept in memory by [`HealthRingBuffer`].
 pub const DEFAULT_HEALTH_CAPACITY: usize = 256;
@@ -318,6 +319,12 @@ pub struct StateSnapshot {
     pub privacy: PrivacyState,
     /// Current AI & voice status pill metadata (`ai.*`).
     pub ai: AiStatusState,
+    /// Current `PipeWire` audio summary (`audio.*`).
+    #[serde(default)]
+    pub audio: AudioState,
+    /// Current `UPower` / `power-profiles-daemon` power summary (`power.*`).
+    #[serde(default)]
+    pub power: PowerState,
     /// Recent structured health diagnostics (`health.*`).
     pub recent_health: Vec<HealthEvent>,
 }
@@ -334,6 +341,10 @@ pub enum StateDelta {
     PrivacyUpdated(PrivacyState),
     /// AI/voice status pill metadata changed.
     AiStatusUpdated(AiStatusState),
+    /// `PipeWire` audio state changed.
+    AudioUpdated(AudioState),
+    /// `UPower` / power-profile state changed.
+    PowerUpdated(PowerState),
     /// A new health diagnostic was recorded.
     HealthRecorded(HealthEvent),
 }

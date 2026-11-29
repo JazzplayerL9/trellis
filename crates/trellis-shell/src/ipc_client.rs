@@ -28,6 +28,8 @@ pub fn apply_delta(snapshot: &mut StateSnapshot, delta: StateDelta) {
         StateDelta::WmUpdated(wm) => snapshot.wm = wm,
         StateDelta::PrivacyUpdated(p) => snapshot.privacy = p,
         StateDelta::AiStatusUpdated(ai) => snapshot.ai = ai,
+        StateDelta::AudioUpdated(audio) => snapshot.audio = audio,
+        StateDelta::PowerUpdated(power) => snapshot.power = power,
         StateDelta::HealthRecorded(ev) => {
             if snapshot.recent_health.len() >= 256 {
                 let _ = snapshot.recent_health.remove(0);
@@ -158,5 +160,25 @@ mod tests {
             }),
         );
         assert!(snap.privacy.active);
+
+        apply_delta(
+            &mut snap,
+            StateDelta::AudioUpdated(trellis_proto::AudioState {
+                sink_volume_pct: 75,
+                ..trellis_proto::AudioState::default()
+            }),
+        );
+        assert_eq!(snap.audio.sink_volume_pct, 75);
+
+        apply_delta(
+            &mut snap,
+            StateDelta::PowerUpdated(trellis_proto::PowerState {
+                battery_pct: Some(88),
+                on_ac_power: true,
+                ..trellis_proto::PowerState::default()
+            }),
+        );
+        assert_eq!(snap.power.battery_pct, Some(88));
+        assert!(snap.power.on_ac_power);
     }
 }

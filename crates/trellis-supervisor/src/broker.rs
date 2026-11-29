@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use tokio::sync::{RwLock, broadcast, watch};
 use trellis_proto::{
-    AiStatusState, CURRENT_PROTOCOL_VERSION, ClientRole, HealthEvent, HealthRingBuffer,
-    HealthSeverity, IpcRequest, IpcResponse, PrivacyState, ProtoError, StateDelta, StateSnapshot,
-    TrellisConfig, VoiceState, WmState,
+    AiStatusState, AudioState, CURRENT_PROTOCOL_VERSION, ClientRole, HealthEvent, HealthRingBuffer,
+    HealthSeverity, IpcRequest, IpcResponse, PowerState, PrivacyState, PrivacyTrigger, ProtoError,
+    SleepLockDirective, SleepLockEvent, SleepLockMachine, StateDelta, StateSnapshot, TrellisConfig,
+    VoiceState, WmState,
 };
 
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
@@ -18,6 +19,9 @@ struct BrokerInner {
     wm: WmState,
     privacy: PrivacyState,
     ai: AiStatusState,
+    audio: AudioState,
+    power: PowerState,
+    sleep_lock: SleepLockMachine,
     health: HealthRingBuffer,
 }
 
@@ -50,6 +54,9 @@ impl SupervisorBroker {
                 model_label: "unconfigured".to_owned(),
                 ..AiStatusState::default()
             },
+            audio: AudioState::default(),
+            power: PowerState::default(),
+            sleep_lock: SleepLockMachine::new(),
             health,
         };
 
@@ -85,8 +92,54 @@ impl SupervisorBroker {
             wm: guard.wm.clone(),
             privacy: guard.privacy.clone(),
             ai: guard.ai.clone(),
+            audio: guard.audio.clone(),
+            power: guard.power.clone(),
             recent_health: guard.health.snapshot(),
         }
+    }
+
+    /// Advances the zero-flash `systemd-logind` sleep-lock state machine and enforces
+    /// immediate Privacy Blackout severance whenever screen-lock privacy engages.
+    pub async fn handle_sleep_lock_event(&self, event: SleepLockEvent) -> Vec<SleepLockDirective> {
+        let (directives, privacy_update) = {
+            let mut guard = self.inner.write().await;
+            let directives = guard.sleep_lock.handle_event(event);
+            let mut privacy_update = None;
+
+            for &directive in &directives {
+                match directive {
+                    SleepLockDirective::EngageScreenLockPrivacy => {
+                        let next = PrivacyState {
+                            active: true,
+                            trigger: Some(PrivacyTrigger::ScreenLock),
+                            clipboard_masked: true,
+                        };
+                        privacy_update = Some(next);
+                    }
+                    SleepLockDirective::ReleaseScreenLockPrivacy => {
+                        // Preserve an active UserHotkey blackout; only release ScreenLock trigger.
+                        if guard.privacy.trigger == Some(PrivacyTrigger::ScreenLock) {
+                            let next = PrivacyState {
+                                active: false,
+                                trigger: None,
+                                clipboard_masked: true,
+                            };
+                            privacy_update = Some(next);
+                        }
+                    }
+                    SleepLockDirective::ActivateSessionLock
+                    | SleepLockDirective::DeactivateSessionLock
+                    | SleepLockDirective::AcquireSleepInhibitor
+                    | SleepLockDirective::ReleaseSleepInhibitor => {}
+                }
+            }
+            (directives, privacy_update)
+        };
+
+        if let Some(next_privacy) = privacy_update {
+            self.set_privacy_authoritative(next_privacy).await;
+        }
+        directives
     }
 
     /// Records a structured health event and broadcasts [`StateDelta::HealthRecorded`].
@@ -219,7 +272,41 @@ impl SupervisorBroker {
                 self.set_privacy_authoritative(new_privacy).await;
                 IpcResponse::Ok
             }
+            IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
+            IpcRequest::PublishPowerState(power) => self.publish_power_state(role, power).await,
         }
+    }
+
+    async fn publish_audio_state(&self, role: ClientRole, audio: AudioState) -> IpcResponse {
+        if !role.may_publish_system_telemetry() {
+            return IpcResponse::Error {
+                code: "permission_denied".to_owned(),
+                message: "only compositor or system daemons may publish audio telemetry".to_owned(),
+            };
+        }
+        let normalized = audio.clamped();
+        {
+            let mut guard = self.inner.write().await;
+            guard.audio = normalized.clone();
+        }
+        let _ = self.delta_tx.send(StateDelta::AudioUpdated(normalized));
+        IpcResponse::Ok
+    }
+
+    async fn publish_power_state(&self, role: ClientRole, power: PowerState) -> IpcResponse {
+        if !role.may_publish_system_telemetry() {
+            return IpcResponse::Error {
+                code: "permission_denied".to_owned(),
+                message: "only compositor or system daemons may publish power telemetry".to_owned(),
+            };
+        }
+        let normalized = power.clamped();
+        {
+            let mut guard = self.inner.write().await;
+            guard.power = normalized.clone();
+        }
+        let _ = self.delta_tx.send(StateDelta::PowerUpdated(normalized));
+        IpcResponse::Ok
     }
 
     async fn set_privacy_authoritative(&self, new_privacy: PrivacyState) {

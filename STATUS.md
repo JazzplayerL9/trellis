@@ -5,10 +5,10 @@
 ---
 
 ## Current Phase
-**Phase 1 — Minimal `dwl`-Style Rust Core, Hot-Reload Supervisor & Live `egui` Bar** *(Core Foundation Complete; Smithay Live Backend + Layer-Shell Surface Next)*
+**Phase 2 — Daily-Driver Plumbing, Privacy Blackout & Boot-Level Safety** *(Phase 1 merged to `main` at `9d1dc04`; Phase 2 Foundations active on `dev`)*
 
 ## Active Work in Progress
-- None — clean handoff checkpoint reached! All 4 Phase 1 crates compile with zero Clippy warnings (`pedantic` + `nursery` + no `unwrap`/`expect`/`panic`/indexing + `missing_docs`), pass 43 unit & integration tests, generate clean rustdoc, and achieve 100% mutation kill rate on `PrivacyGate` and `TagMask`.
+- None — clean handoff checkpoint reached on `dev`! All 5 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`) compile with zero Clippy warnings (`-D warnings`), pass **70/70 tests**, generate clean rustdoc, pass **46/46 Miri tests**, and achieve **245/245 viable mutants caught (0 missed)** across core pure/safety modules.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -39,12 +39,23 @@
   - **Full 3-daemon isolated E2E test (`tests/full_stack_e2e.rs`)** proving `trellis-supervisor` hot-reload → Unix IPC → `trellis-shell --layer-shell` `wl_shm` repaint → `trellis-comp` dynamic exclusive-zone tiling + exact SHM pixel capture!
   - 5 unit tests + 1 full 3-daemon E2E test passing
 - [x] `systemd/` login manager session templates (`trellis.desktop`, `trellis-session.target`, `trellis-supervisor.service`, `trellis-shell.service`)
+- [x] **Phase 2 Research-First survey** (`docs/RESEARCH_PHASE2.md` + Phase 2 citations in `ATTRIBUTION.md`) covering `systemd-boot` UAPI.1 boot counting, GRUB `grub-reboot`, `pstore`/`ramoops`, `systemd-logind` zero-flash sleep-lock across GNOME/KDE/COSMIC/Hyprland, and PipeWire/`UPower`
+- [x] **`trellis-boot-guard`** (`crates/trellis-boot-guard`):
+  - Injectable-root bootloader detection (`SystemdBoot`, `Grub`, `Unknown`), strict UAPI.1 `+tries-done` parser/stager/decrementer/blesser, shell-free GRUB one-shot `grub-reboot` plan builder
+  - Atomic `RebootCheckpoint` (`pending_reboot.json`) with 256 KiB cap and explicit non-persistence of Tier-2 elevated grants across reboots
+  - Bounded `pstore`/`ramoops` forensic collector (1-level shallow scan, no symlink following, strict per-file/total/artifact budgets)
+  - Post-boot `assess_boot` engine + swappable `BootGuardBackend` trait + `FsSystemdBootBackend` + JSON-emitting CLI (`trellis-boot-guard`)
+  - 10 adversarial `/tmp` integration & CLI tests passing; **`cargo mutants`: 103/103 viable caught, 0 missed**
+- [x] **Phase 2 Audio, Power & Zero-Flash Sleep-Lock (`trellis-proto::power` + `trellis-supervisor` + `trellis-shell`):**
+  - `AudioState` (clamped `0..=150%`, `is_mic_hot()`), `PowerState` (clamped `0..=100%`, `BatteryStatus`, `PowerProfile`), and pure `SleepLockMachine` (`InhibitorAcquired`, `ManualLockRequested`, `PrepareForSleep`, `LockSurfaceCommitted`, `DelayTimeoutExpired`, `UnlockSucceeded`)
+  - Role-gated `ClientRole::SystemDaemon` telemetry publishing (`PublishAudioState`, `PublishPowerState`) and `SupervisorBroker::handle_sleep_lock_event` severing AI sockets immediately on `PrepareForSleep(true)` while keeping Privacy Blackout locked across wake until explicit unlock
+  - **`cargo mutants` on `power.rs`: 30/30 viable caught, 0 missed**; 6 async `trellis-supervisor` integration tests passing
 
 ## Next Up (Ordered TODO)
-1. **Run `cargo mutants`** on remaining pure logic modules (`trellis-proto/src/config.rs`, `trellis-proto/src/contracts.rs`, `trellis-comp/src/layout.rs`, `trellis-comp/src/rules.rs`, `trellis-comp/src/workspace.rs`) and strengthen tests for any missed mutants.
-2. **Add `trellis-comp --nested` (`winit` dev window)** and **`wlr-layer-shell-v1` surface backend (`smithay-client-toolkit`)** to `trellis-shell` so you can run a live interactive nested Trellis desktop window on your existing Wayland/X11 session.
-3. **Add virtual input simulation (`virtual-keyboard-v1` / `virtual-pointer-v1`) and real `wlr-screencopy-v1` SHM capture** to `trellis-comp --headless` so tests can drive keybinds/clicks and capture real Wayland client SHM buffers end-to-end.
-4. **Add `trellis-comp --drm` (feature-gated `drm-libseat`)** once `seatd`/`libseat` is installed for bare-metal TTY/login-manager boot testing.
+1. **Live `zbus` & `pipewire-rs` daemons/adapters:** Wire real `systemd-logind` (`Inhibit("sleep", ..., "delay")` + `PrepareForSleep`), `UPower`, `power-profiles-daemon`, and `PipeWire` streams into `SupervisorBroker` (gated so isolated tests keep using mocks without touching host D-Bus/audio).
+2. **`ext-session-lock-v1` + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Implement Wayland session lock in `trellis-comp`, PAM/`fprintd` locker, and minimal TTY rescue console paired with `trellis-boot-guard`.
+3. **Interactive nested & bare-metal compositor backends:** Add `trellis-comp --nested` (`winit` dev window) and feature-gated `trellis-comp --drm` (`drm-libseat` once `seatd` is installed).
+4. **Arch Linux packaging & login/logout session wrapper:** Create sibling folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` with `PKGBUILD`s + a clean `trellis-session` wrapper so Trellis Desktop appears in display managers (SDDM/GDM/greetd/Ly), boots cleanly, and exits cleanly back to the login screen.
 
 ## Known Blockers / Environment Notes
 - **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` with `miri` + `rust-src` installed and sysroot cached (`~/.cache/miri`), Arch Linux.
@@ -56,6 +67,21 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-29 — Session 5 (Branch `dev`: Phase 2 Foundations — Research Survey, `trellis-boot-guard`, and Zero-Flash `SleepLockMachine` + Audio/Power State Graph)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Documented Phase 2 Research-First survey in `docs/RESEARCH_PHASE2.md` and recorded provenance in `ATTRIBUTION.md` (`systemd-boot` UAPI.1 boot counting, GRUB `grub-reboot`, Linux `pstore`/`ramoops`, `systemd-logind` zero-flash sleep-lock across GNOME/KDE/COSMIC/Hyprland, PipeWire & `UPower`, plus planned sibling Arch `PKGBUILD`s and `trellis-session` login/logout wrapper).
+  - Created workspace crate `crates/trellis-boot-guard` (`bootloader.rs`, `checkpoint.rs`, `forensics.rs`, `assess.rs`, `error.rs`, `main.rs`, `tests/boot_guard_tests.rs`): UAPI.1 boot-counting filename transitions, GRUB one-shot fallback argv plans, atomic `RebootCheckpoint` (explicitly excluding Tier-2 grants across reboots), bounded symlink-safe `pstore` forensic collection, `BootGuardBackend` trait + `FsSystemdBootBackend`, and JSON-emitting CLI tested end-to-end in `/tmp`.
+  - Added `crates/trellis-proto/src/power.rs` (`AudioState`, `PowerState`, `SleepLockMachine` zero-flash state machine) and additive `StateSnapshot`/`StateDelta`/`IpcRequest`/`ClientRole::SystemDaemon` contracts.
+  - Wired `PublishAudioState`, `PublishPowerState` (role-gated + bounds-clamped), and `SupervisorBroker::handle_sleep_lock_event` (immediate AI socket severance on `PrepareForSleep(true)` + fail-closed lock retention across wake) into `trellis-supervisor` and `trellis-shell::ipc_client`.
+- **Verification Results:**
+  - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS (0 warnings)**
+  - `cargo test --workspace --offline`: **PASS (70/70 tests across all 5 crates)**
+  - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline`: **PASS (0 warnings)**
+  - `cargo mutants`: **103/103 viable caught (0 missed)** on `trellis-boot-guard` core; **30/30 viable caught (0 missed)** on `trellis-proto/src/power.rs` (cumulative **245/245 caught, 0 missed**)
+  - `MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p trellis-proto -p trellis-comp --lib --offline`: **PASS (46/46 unit tests, 0 UB, 0 leaks)**
+- **Recommended Next Step:** Add live `zbus` (`systemd-logind`, `UPower`, `power-profiles-daemon`) and `pipewire-rs` adapters, or wire `ext-session-lock-v1` + `trellis-comp --nested` + sibling Arch `PKGBUILD`s (`../TrellisDesktop-pkgbuilds`) for real login-manager testing.
 
 ### 2026-11-28 — Session 4 (Merged Milestone to `main` + Branch `dev`: 100% Mutation Kill on `tool_lifecycle.rs` & `layout.rs` + `dwl` Keybind/Action Dispatcher & Simulated Wayland Input E2E)
 - **Author:** AI Assistant + User (`zajones`)

@@ -24,6 +24,7 @@ pub mod config;
 pub mod contracts;
 pub mod error;
 pub mod ipc;
+pub mod power;
 pub mod state;
 pub mod tool_lifecycle;
 
@@ -33,6 +34,10 @@ pub use contracts::{
 };
 pub use error::ProtoError;
 pub use ipc::{ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent};
+pub use power::{
+    AudioState, BatteryStatus, MAX_AUDIO_VOLUME_PCT, MAX_BATTERY_PCT, PowerProfile, PowerState,
+    SleepLockDirective, SleepLockEvent, SleepLockMachine, SleepLockPhase,
+};
 pub use state::{
     AiProviderMode, AiStatusState, HealthEvent, HealthRingBuffer, HealthSeverity, LayoutKind,
     OutputState, PrivacyState, PrivacyTrigger, Rect, StateDelta, StateSnapshot, VoiceState,

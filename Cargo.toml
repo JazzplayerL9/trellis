@@ -5,6 +5,7 @@ members = [
     "crates/trellis-supervisor",
     "crates/trellis-comp",
     "crates/trellis-shell",
+    "crates/trellis-boot-guard",
 ]
 
 [workspace.package]

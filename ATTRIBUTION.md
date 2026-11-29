@@ -26,3 +26,15 @@ status, and credit here (and inside each individual Living App's `ATTRIBUTION.md
 | **KDE KWin & XFCE (`xfwl4`)** | GPL-2.0+ *(conceptual inspiration only; zero code copied)* | `xdg-decoration-unstable-v1` Server-Side Decoration negotiation (KWin) and clean-slate Rust/Smithay + `wlr-layer-shell-v1` exclusive-zone architecture (`xfwl4`). |
 | **`egui` & `egui_mcp`** (`github.com/emilk/egui`, `rerun-io/egui_crates`) | MIT OR Apache-2.0 | Immediate-mode shell rendering (`egui 0.37`) and planned AccessKit-backed MCP UI introspection for `trellis-app-sdk`. |
 | **CraftAnything** & **REA (`morluto/rea`)** | Reference workflows | Evidence-driven `MECHANICS.md` / `mechanics.json` separation of observed facts from estimates and automated verification rounds planned for `trellis-craft`. |
+
+---
+
+## Architectural Inspirations & References (Phase 2)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **UAPI.1 Automatic Boot Assessment & `systemd-boot` / `systemd-bless-boot`** (`uapi-group.org`, `systemd`) | LGPL-2.1-or-later / CC-BY-SA-4.0 *(public spec only; clean-room Rust implementation)* | Atomic `+tries-done` boot-entry filename counting, `LoaderBootCountPath` EFI handoff, and automatic fallback to Last-Known-Good (LKG) entries in `trellis-boot-guard`. |
+| **GNU GRUB (`grub-reboot` / `grubenv`)** | GPL-3.0-or-later *(conceptual integration with CLI/spec only; zero code copied)* | One-shot `next_entry` candidate testing with automatic fallback to `saved_entry` (LKG) on kernel panic or hang. |
+| **Linux `pstore` / `ramoops` & `systemd-pstore`** | GPL-2.0-only / LGPL-2.1-or-later *(kernel ABI/filesystem interface only)* | Bounded post-crash forensic extraction from `/sys/fs/pstore` and `/var/lib/pstore` following an unexpected fallback to LKG. |
+| **GNOME (`gnome-shell`/`gsd-power`), KDE (`PowerDevil`/`kscreenlocker`), COSMIC (`cosmic-comp`/`cosmic-idle`), Hyprland (`hypridle`/`hyprlock`)** | GPL / LGPL / BSD-3-Clause *(public D-Bus & Wayland protocol patterns only; zero code copied)* | Zero-flash suspend-and-lock handshake combining `systemd-logind` `Inhibit("sleep", ..., "delay")`, `PrepareForSleep(bool)`, and `ext-session-lock-v1` modeled in `trellis-proto::power::SleepLockMachine`. |
+| **PipeWire** (`pipewire.org`) & **FreeDesktop `UPower` / `power-profiles-daemon`** | MIT / GPL-2.0+ *(public protocols & D-Bus specs)* | Reactive `AudioState` (sink/source volume, mute, capture-stream awareness for Privacy Blackout) and `PowerState` (battery, charging, lid, power profiles) State Graph contracts. |

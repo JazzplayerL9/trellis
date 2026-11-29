@@ -8,8 +8,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use trellis_proto::{
-    CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES,
-    PrivacyState, PrivacyTrigger, ProtocolVersion, StateDelta, SupervisorEvent, TrellisConfig,
+    AudioState, BatteryStatus, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse,
+    MAX_AUDIO_VOLUME_PCT, MAX_BATTERY_PCT, MAX_IPC_FRAME_BYTES, PowerProfile, PowerState,
+    PrivacyState, PrivacyTrigger, ProtocolVersion, SleepLockDirective, SleepLockEvent, StateDelta,
+    SupervisorEvent, TrellisConfig,
     ipc::{decode_frame, encode_frame},
 };
 use trellis_supervisor::broker::SupervisorBroker;
@@ -296,6 +298,156 @@ async fn incompatible_protocol_version_is_rejected_and_disconnected()
         Some(SupervisorEvent::Response(IpcResponse::Error { code, .. })) if code == "incompatible_protocol"
     ));
     assert_eq!(read_event(&mut reader).await?, None);
+
+    server_task.abort();
+    let _ = std::fs::remove_file(&sock);
+    Ok(())
+}
+
+#[tokio::test]
+async fn system_telemetry_enforces_role_and_clamps_bounds()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sock = unique_socket_path("telemetry");
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let listener = bind_socket(&sock)?;
+    let server_task = tokio::spawn(serve(listener, sock.clone(), broker));
+
+    let (mut sh_reader, _sh_w) = connect_role(&sock, ClientRole::Shell, true).await?;
+    let (mut sys_reader, mut sys_w) = connect_role(&sock, ClientRole::SystemDaemon, false).await?;
+    let (mut ai_reader, mut ai_w) = connect_role(&sock, ClientRole::AiAgent, false).await?;
+
+    // AI cannot spoof audio or power telemetry.
+    send_req(&mut ai_w, &IpcRequest::PublishAudioState(AudioState::default())).await?;
+    assert!(matches!(
+        read_event(&mut ai_reader).await?,
+        Some(SupervisorEvent::Response(IpcResponse::Error { code, .. })) if code == "permission_denied"
+    ));
+    send_req(&mut ai_w, &IpcRequest::PublishPowerState(PowerState::default())).await?;
+    assert!(matches!(
+        read_event(&mut ai_reader).await?,
+        Some(SupervisorEvent::Response(IpcResponse::Error { code, .. })) if code == "permission_denied"
+    ));
+
+    // SystemDaemon publishes Audio + Power with out-of-range values -> clamped & broadcast!
+    send_req(
+        &mut sys_w,
+        &IpcRequest::PublishAudioState(AudioState {
+            default_sink_name: Some("Speakers".to_owned()),
+            sink_volume_pct: 500,
+            sink_muted: false,
+            default_source_name: Some("Mic".to_owned()),
+            source_volume_pct: 250,
+            source_muted: false,
+            active_capture_streams: 1,
+        }),
+    )
+    .await?;
+    assert_eq!(
+        read_event(&mut sys_reader).await?,
+        Some(SupervisorEvent::Response(IpcResponse::Ok))
+    );
+    assert!(matches!(
+        read_event(&mut sh_reader).await?,
+        Some(SupervisorEvent::Delta(StateDelta::AudioUpdated(a)))
+            if a.sink_volume_pct == MAX_AUDIO_VOLUME_PCT && a.source_volume_pct == MAX_AUDIO_VOLUME_PCT
+    ));
+
+    send_req(
+        &mut sys_w,
+        &IpcRequest::PublishPowerState(PowerState {
+            battery_pct: Some(250),
+            battery_status: BatteryStatus::Discharging,
+            on_ac_power: false,
+            lid_closed: false,
+            profile: PowerProfile::PowerSaver,
+        }),
+    )
+    .await?;
+    assert_eq!(
+        read_event(&mut sys_reader).await?,
+        Some(SupervisorEvent::Response(IpcResponse::Ok))
+    );
+    assert!(matches!(
+        read_event(&mut sh_reader).await?,
+        Some(SupervisorEvent::Delta(StateDelta::PowerUpdated(p)))
+            if p.battery_pct == Some(MAX_BATTERY_PCT) && p.profile == PowerProfile::PowerSaver
+    ));
+
+    server_task.abort();
+    let _ = std::fs::remove_file(&sock);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sleep_lock_severs_ai_until_unlock_and_masks_clipboard()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sock = unique_socket_path("sleep-lock");
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let listener = bind_socket(&sock)?;
+    let server_task = tokio::spawn(serve(listener, sock.clone(), broker.clone()));
+
+    let (mut ai_reader, _ai_w) = connect_role(&sock, ClientRole::AiAgent, true).await?;
+
+    // Arm sleep delay inhibitor, then trigger PrepareForSleep(true) -> immediately severs AI!
+    assert_eq!(
+        broker
+            .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
+            .await,
+        Vec::<SleepLockDirective>::new()
+    );
+    let enter_dirs = broker
+        .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep {
+            going_to_sleep: true,
+        })
+        .await;
+    assert_eq!(
+        enter_dirs,
+        vec![
+            SleepLockDirective::EngageScreenLockPrivacy,
+            SleepLockDirective::ActivateSessionLock,
+        ]
+    );
+    assert!(broker.is_privacy_active().await);
+
+    let mut ai_severed = false;
+    for _ in 0..6 {
+        match read_event(&mut ai_reader).await? {
+            Some(SupervisorEvent::PrivacyBlackoutDisconnect) => {
+                ai_severed = true;
+                break;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    assert!(ai_severed, "PrepareForSleep(true) must sever AI sockets");
+
+    // Lock surface commits -> release sleep inhibitor; resume -> still strictly locked & blacked out!
+    assert_eq!(
+        broker
+            .handle_sleep_lock_event(SleepLockEvent::LockSurfaceCommitted)
+            .await,
+        vec![SleepLockDirective::ReleaseSleepInhibitor]
+    );
+    assert_eq!(
+        broker
+            .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep {
+                going_to_sleep: false,
+            })
+            .await,
+        vec![SleepLockDirective::AcquireSleepInhibitor]
+    );
+    assert!(broker.is_privacy_active().await);
+
+    // PAM/fprintd unlock clears ScreenLock privacy while keeping clipboard_masked = true!
+    let unlock_dirs = broker
+        .handle_sleep_lock_event(SleepLockEvent::UnlockSucceeded)
+        .await;
+    assert!(unlock_dirs.contains(&SleepLockDirective::DeactivateSessionLock));
+    assert!(unlock_dirs.contains(&SleepLockDirective::ReleaseScreenLockPrivacy));
+    let snap = broker.snapshot().await;
+    assert!(!snap.privacy.active);
+    assert!(snap.privacy.clipboard_masked);
 
     server_task.abort();
     let _ = std::fs::remove_file(&sock);

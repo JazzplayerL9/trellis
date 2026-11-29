@@ -3088,6 +3088,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellis-boot-guard"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "trellis-proto",
+]
+
+[[package]]
 name = "trellis-comp"
 version = "0.1.0"
 dependencies = [

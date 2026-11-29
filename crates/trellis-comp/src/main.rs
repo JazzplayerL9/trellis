@@ -125,6 +125,7 @@ fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             quota_remaining_pct: None,
         },
         recent_health: Vec::new(),
+        ..StateSnapshot::default()
     };
     let normal_fb = render_desktop_snapshot(&normal_snap, "SAT NOV 28  22:15");
     normal_fb.write_png(&out_dir.join("trellis-phase1-tiling.png"))?;
