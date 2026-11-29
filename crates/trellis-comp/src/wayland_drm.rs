@@ -32,7 +32,7 @@ use smithay::backend::udev;
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::drm::control::{Device as _, ModeTypeFlags, connector, crtc};
-use smithay::reexports::input::{ClickMethod, Libinput};
+use smithay::reexports::input::{ClickMethod, Device as InputDevice, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{DeviceFd, Physical, Size, Transform};
 use thiserror::Error;
@@ -195,6 +195,7 @@ struct DrmRuntime {
     config_poller: ConfigFilePoller,
     last_clock_text: String,
     outputs: HashMap<crtc::Handle, ActiveDrmOutput>,
+    input_devices: Vec<InputDevice>,
     keys: EvdevKeyTracker,
     active: bool,
     dirty: bool,
@@ -518,6 +519,9 @@ fn register_event_sources(
                         warn!(error = %err, "failed applying hot-reloaded trellis.toml");
                     } else {
                         state.config = updated_cfg;
+                        for dev in &mut state.input_devices {
+                            configure_input_device(dev, &state.config.input);
+                        }
                         state.dirty = true;
                     }
                 }
@@ -532,20 +536,36 @@ fn register_event_sources(
     Ok(())
 }
 
+fn configure_input_device(
+    device: &mut InputDevice,
+    input_cfg: &trellis_proto::config::InputConfig,
+) {
+    if device.config_tap_finger_count() > 0 {
+        let _ = device.config_tap_set_enabled(input_cfg.touchpad_tap_to_click);
+        let _ = device.config_tap_set_drag_enabled(input_cfg.touchpad_tap_to_click);
+        let _ = device.config_dwt_set_enabled(true);
+        if device.config_scroll_has_natural_scroll() {
+            let _ = device
+                .config_scroll_set_natural_scroll_enabled(input_cfg.touchpad_natural_scroll);
+        }
+    }
+    let _ = device.config_click_set_method(ClickMethod::Clickfinger);
+}
+
 fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut DrmRuntime) {
     match event {
         InputEvent::DeviceAdded { mut device } => {
-            if device.config_tap_finger_count() > 0 {
-                let _ = device.config_tap_set_enabled(true);
-                let _ = device.config_tap_set_drag_enabled(true);
-                let _ = device.config_dwt_set_enabled(true);
-            }
-            let _ = device.config_click_set_method(ClickMethod::Clickfinger);
+            configure_input_device(&mut device, &state.config.input);
             info!(
                 device = device.name(),
                 tap_fingers = device.config_tap_finger_count(),
+                natural_scroll = state.config.input.touchpad_natural_scroll,
                 "configured libinput input device"
             );
+            state.input_devices.push(device);
+        }
+        InputEvent::DeviceRemoved { device } => {
+            state.input_devices.retain(|d| d != &device);
         }
         InputEvent::Keyboard { event } => {
             let xkb_keycode = event.key_code().raw();
@@ -800,6 +820,7 @@ pub fn run_drm_session(
         config_poller: ConfigFilePoller::new(default_user_config_path()),
         last_clock_text: format_local_clock_with(&config.bar.clock_format),
         outputs,
+        input_devices: Vec::new(),
         keys: EvdevKeyTracker::default(),
         active: true,
         dirty: true,
