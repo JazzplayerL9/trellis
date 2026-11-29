@@ -14,22 +14,24 @@
 use std::path::Path;
 use std::time::Duration;
 
-use smithay::backend::allocator::Fourcc;
+use smithay::backend::egl::EGLDevice;
 use smithay::backend::input::{
     AbsolutePositionEvent as _, Axis, InputEvent, KeyState, KeyboardKeyEvent as _,
     PointerAxisEvent as _, PointerButtonEvent as _,
 };
+use smithay::backend::renderer::ImportDma as _;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::{Frame, ImportMem as _, Renderer as _};
 use smithay::backend::winit::{self, WinitEvent};
 use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::WindowAttributes;
-use smithay::utils::{Physical, Rectangle, Size, Transform};
+use smithay::utils::{Size, Transform};
 use thiserror::Error;
 use tracing::info;
+use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker};
+use crate::gles_composite::composite_frame_gles;
 use crate::headless_render::render_desktop_snapshot;
 use crate::rules::WindowKind;
 use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer};
@@ -103,6 +105,13 @@ pub fn run_nested_winit(
         init_w,
         init_h,
     )?;
+
+    let main_device = EGLDevice::device_for_display(backend.renderer().egl_context().display())
+        .ok()
+        .and_then(|dev| dev.try_get_render_node().ok().flatten())
+        .map(|node| node.dev_id());
+    let dmabuf_formats: Vec<_> = backend.renderer().dmabuf_formats().into_iter().collect();
+    server.enable_dmabuf(main_device, &dmabuf_formats);
 
     // Seed two starter placeholders until real Wayland clients (`foot`, etc.) connect.
     let mod_label = mod_key.label();
@@ -261,44 +270,41 @@ fn render_nested_frame(
     };
 
     let mut fb = render_desktop_snapshot(&snapshot, "NESTED DEV");
-    server.state().composite_shm_overlays(&mut fb);
+    if server.state().has_active_dmabuf_surfaces() && !server.state().is_session_locked() {
+        server.state().composite_shm_windows_only(&mut fb);
+    } else {
+        server.state().composite_shm_overlays(&mut fb);
+    }
 
-    let fb_w = i32::try_from(fb.width()).unwrap_or(1);
-    let fb_h = i32::try_from(fb.height()).unwrap_or(1);
+    let privacy_col =
+        RgbaColor::parse_hex("privacy_indicator", &config.theme.privacy_indicator).unwrap_or(
+            RgbaColor {
+                r: 0xc4,
+                g: 0x5c,
+                b: 0x5c,
+                a: 255,
+            },
+        );
+    let privacy_border = (u32::from(config.privacy.indicator_border_px), privacy_col);
     let win_size = backend.window_size();
-    let full_rect: Rectangle<i32, Physical> = Rectangle::from_size(win_size);
 
     {
         let (renderer, mut target) = backend
             .bind()
             .map_err(|err| NestedError::Render(err.to_string()))?;
-        let tex = renderer
-            .import_memory(
-                fb.as_rgba(),
-                Fourcc::Abgr8888,
-                Size::from((fb_w, fb_h)),
-                false,
-            )
-            .map_err(|err| NestedError::Render(err.to_string()))?;
         // OpenGL / EGL winit swapchains have origin at bottom-left, while Smithay and our
         // RGBA framebuffer use top-left origin (`Transform::Flipped180` inverts Y only).
-        let mut frame = renderer
-            .render(&mut target, win_size, Transform::Flipped180)
-            .map_err(|err| NestedError::Render(err.to_string()))?;
-        Frame::render_texture_from_to(
-            &mut frame,
-            &tex,
-            Rectangle::from_size(Size::from((f64::from(fb_w), f64::from(fb_h)))),
-            full_rect,
-            &[full_rect],
-            &[full_rect],
-            Transform::Normal,
-            1.0,
+        let _ = composite_frame_gles(
+            renderer,
+            &mut target,
+            win_size,
+            Transform::Flipped180,
+            &fb,
+            server.state(),
+            privacy.active,
+            privacy_border,
         )
-        .map_err(|err| NestedError::Render(err.to_string()))?;
-        let _ = frame
-            .finish()
-            .map_err(|err| NestedError::Render(err.to_string()))?;
+        .map_err(NestedError::Render)?;
     }
 
     backend

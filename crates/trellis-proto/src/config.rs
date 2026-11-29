@@ -492,8 +492,8 @@ impl Default for InputConfig {
     fn default() -> Self {
         Self {
             xkb_layout: "us".to_owned(),
-            repeat_rate: 35,
-            repeat_delay_ms: 250,
+            repeat_rate: 25,
+            repeat_delay_ms: 400,
             touchpad_tap_to_click: true,
             touchpad_natural_scroll: true,
             three_finger_tag_swipe: true,

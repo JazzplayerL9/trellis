@@ -25,6 +25,8 @@
 //! is the immediate next milestone tracked in `STATUS.md`.
 
 pub mod actions;
+#[cfg(any(feature = "nested", feature = "drm-libseat"))]
+pub mod gles_composite;
 pub mod headless_render;
 pub mod layout;
 pub mod privacy;

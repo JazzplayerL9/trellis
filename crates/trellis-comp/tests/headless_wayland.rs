@@ -57,6 +57,7 @@ struct TestClientState {
     pointer_entered: usize,
     pointer_buttons: Vec<u32>,
     frame_callbacks_done: usize,
+    advertised_globals: Vec<(String, u32)>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for TestClientState {
@@ -74,6 +75,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for TestClientState {
             version,
         } = event
         {
+            state.advertised_globals.push((interface.clone(), version));
             match interface.as_str() {
                 "wl_compositor" => {
                     state.compositor = Some(registry.bind(name, version.min(4), qh, ()));
@@ -910,6 +912,88 @@ fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click
     xdg_a.destroy();
     surf_a.destroy();
     queue_a.roundtrip(&mut state_a)?;
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}
+
+#[test]
+fn dmabuf_v4_feedback_subcompositor_and_viewporter_advertise_for_gpu_clients()
+-> Result<(), Box<dyn std::error::Error>> {
+    use smithay::backend::allocator::{Format, Fourcc, Modifier};
+
+    let runtime_dir = isolated_runtime_dir("dmabuf-globals");
+    let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
+        &runtime_dir,
+        "wayland-trellis-dmabuf-0",
+        TrellisConfig::default(),
+        3000,
+        2000,
+        2,
+    )?;
+    assert!(!server.state().has_dmabuf_global());
+    server.enable_dmabuf(
+        Some(0x0000_E280),
+        &[
+            Format {
+                code: Fourcc::Argb8888,
+                modifier: Modifier::Linear,
+            },
+            Format {
+                code: Fourcc::Xrgb8888,
+                modifier: Modifier::Linear,
+            },
+        ],
+    );
+    assert!(server.state().has_dmabuf_global());
+
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let srv_bg = Arc::clone(&shared_srv);
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    let conn = Connection::from_socket(UnixStream::connect(&socket_path)?)?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = TestClientState::default();
+    let _reg = conn.display().get_registry(&qh, ());
+    queue.roundtrip(&mut state)?;
+
+    let dmabuf_ver = state
+        .advertised_globals
+        .iter()
+        .find(|(iface, _)| iface == "zwp_linux_dmabuf_v1")
+        .map(|(_, ver)| *ver);
+    assert!(
+        dmabuf_ver.is_some_and(|v| v >= 4),
+        "expected zwp_linux_dmabuf_v1 v4+, got {dmabuf_ver:?}"
+    );
+    assert!(
+        state
+            .advertised_globals
+            .iter()
+            .any(|(iface, _)| iface == "wl_subcompositor"),
+        "wl_subcompositor must be advertised for Firefox/Chromium/Electron"
+    );
+    assert!(
+        state
+            .advertised_globals
+            .iter()
+            .any(|(iface, _)| iface == "wp_viewporter"),
+        "wp_viewporter must be advertised for modern Wayland clients"
+    );
 
     stop.store(true, Ordering::Relaxed);
     let _ = bg.join();

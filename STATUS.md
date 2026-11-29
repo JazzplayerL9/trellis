@@ -8,7 +8,7 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **91/91 tests**, and generate clean rustdoc.
+- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **92/92 tests**, and generate clean rustdoc.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -57,8 +57,8 @@
   - `systemd/trellis-session` + `/usr/bin/...` unit updates + sibling Arch packaging folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` (`trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s)
 
 ## Next Up (Ordered TODO)
-1. **`zwp_linux_dmabuf_v1` in `trellis-comp`:** Enable GPU-accelerated Wayland clients (browsers, Electron, Antigravity GUI, Vulkan/OpenGL apps) to render alongside `wl_shm` clients like `foot`.
-2. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Connect live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into the Wayland shell.
+1. **Daily-driver compositor ergonomics & focus-follows-mouse:** Configurable `focus_follows_mouse` (sloppy focus on pointer enter), live clock in the status bar, window titles synced from `xdg_toplevel::set_title`, and cross-app `wl_data_device` clipboard pipe transfers.
+2. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Wire live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into `systemd/trellis-session` + `trellis-shell --layer-shell`.
 3. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
 4. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
 
@@ -71,6 +71,15 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-29 — Session 9 (Branch `dev`: `zwp_linux_dmabuf_v1` v4 GPU Compositing, Subsurfaces, `wp_viewporter`, Stale DRM Cursor Fix & Repeat Tuning)
+- **Author:** AI Assistant + User (`zajones`) — *developed live from inside bare-metal Trellis Desktop!*
+- **What Changed:**
+  - Reset stale DRM planes (`disable_connectors = true` in `DrmDevice::new` and `drm.activate(true)`) so SDDM/GDM's frozen hardware cursor plane is cleared on startup and VT resume.
+  - Added `zwp_linux_dmabuf_v1` (v4 `DmabufFeedback` bound to the GPU render node, with v3 fallback), `wp_viewporter`, `wl_surface::preferred_buffer_scale` (`send_surface_state`), and full subsurface-tree (`with_surface_tree_upward`) buffer ingestion, compositing, and frame-callback delivery in `crates/trellis-comp/src/wayland_headless.rs`.
+  - Created shared 3-pass GLES compositor (`crates/trellis-comp/src/gles_composite.rs`) wired into both `--drm` and `--nested`: Pass 1 renders base/bar/SHM windows (`foot`, `trellis-shell`), Pass 2 imports & composites GPU `dmabuf` surfaces zero-copy on GPU via `GlesRenderer::import_dmabuf`, and Pass 3 renders solid GPU focus borders, fail-closed Privacy Blackout border, and the crisp software cursor sprite on top of all surfaces.
+  - Tuned default key repeat from `200ms/25cps` to `400ms/25cps` (`InputConfig::default()` wired into `seat.add_keyboard`) and added `focus_follows_mouse` to `Next Up`.
+  - Added `dmabuf_v4_feedback_subcompositor_and_viewporter_advertise_for_gpu_clients` E2E test (**92/92 passing**, 0 Clippy warnings, 0 rustdoc warnings).
 
 ### 2026-11-29 — Session 8 (Branch `dev`: Live Self-Hosting Fixes — Multi-Client `ObjectId`, Auto-`HiDPI` Retina Blitting, Clickable Workspace Bar & Trackpad Tap-to-Click)
 - **Author:** AI Assistant + User (`zajones`) — *developed live from inside bare-metal Trellis Desktop!*

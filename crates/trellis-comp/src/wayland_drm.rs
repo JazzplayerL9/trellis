@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface};
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, GbmBufferedSurface, NodeType};
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::input::{
     AbsolutePositionEvent as _, Axis, InputEvent, KeyState, KeyboardKeyEvent as _,
@@ -25,7 +25,7 @@ use smithay::backend::input::{
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::{Bind as _, Frame, ImportMem as _, Renderer as _};
+use smithay::backend::renderer::{Bind as _, ImportDma as _};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session as _};
 use smithay::backend::udev;
@@ -34,15 +34,17 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::drm::control::{Device as _, ModeTypeFlags, connector, crtc};
 use smithay::reexports::input::{ClickMethod, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
-use smithay::utils::{DeviceFd, Physical, Rectangle, Size, Transform};
+use smithay::utils::{DeviceFd, Physical, Size, Transform};
 use thiserror::Error;
 use tracing::{info, warn};
+use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
+use crate::gles_composite::composite_frame_gles;
 use crate::headless_render::render_desktop_snapshot;
 use crate::rules::WindowKind;
-use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer};
+use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 use crate::workspace::NewWindowSpec;
 
 /// Color formats tried in priority order when creating a DRM/GBM scanout surface.
@@ -206,18 +208,40 @@ impl DrmRuntime {
         let logical_fb = render_desktop_snapshot(&snapshot, "TRELLIS DRM");
         let output_scale = self.server.state().output_scale();
         let mut base_fb = logical_fb.upscale_integer(output_scale);
-        self.server.state().composite_shm_overlays(&mut base_fb);
+        if self.server.state().has_active_dmabuf_surfaces() && !self.server.state().is_session_locked() {
+            self.server.state().composite_shm_windows_only(&mut base_fb);
+        } else {
+            self.server.state().composite_shm_overlays(&mut base_fb);
+        }
 
-        let fb_w = i32::try_from(base_fb.width()).unwrap_or(1);
-        let fb_h = i32::try_from(base_fb.height()).unwrap_or(1);
+        let privacy_col = RgbaColor::parse_hex("privacy_indicator", &self.config.theme.privacy_indicator)
+            .unwrap_or(RgbaColor {
+                r: 0xc4,
+                g: 0x5c,
+                b: 0x5c,
+                a: 255,
+            });
+        let privacy_border = (
+            u32::from(self.config.privacy.indicator_border_px).saturating_mul(output_scale),
+            privacy_col,
+        );
+
         let mut any_still_waiting = false;
+        let wayland_state = self.server.state();
 
         for out in self.outputs.values_mut() {
             if out.flip_pending {
                 any_still_waiting = true;
                 continue;
             }
-            if let Err(err) = render_one_output(&mut self.renderer, out, &base_fb, fb_w, fb_h) {
+            if let Err(err) = render_one_output(
+                &mut self.renderer,
+                out,
+                &base_fb,
+                wayland_state,
+                privacy.active,
+                privacy_border,
+            ) {
                 warn!(output = %out.name, error = %err, "DRM output frame render failed");
             }
         }
@@ -231,8 +255,9 @@ fn render_one_output(
     renderer: &mut GlesRenderer,
     out: &mut ActiveDrmOutput,
     fb: &crate::headless_render::Framebuffer,
-    fb_w: i32,
-    fb_h: i32,
+    state: &HeadlessWaylandState,
+    privacy_active: bool,
+    privacy_border: (u32, RgbaColor),
 ) -> Result<(), String> {
     let (mut dmabuf, _age) = out
         .surface
@@ -242,37 +267,21 @@ fn render_one_output(
     let out_w = i32::try_from(out.width).unwrap_or(1920);
     let out_h = i32::try_from(out.height).unwrap_or(1080);
     let phys_size: Size<i32, Physical> = Size::from((out_w, out_h));
-    let full_rect: Rectangle<i32, Physical> = Rectangle::from_size(phys_size);
 
     let sync = {
         let mut target = renderer
             .bind(&mut dmabuf)
             .map_err(|err| format!("bind dmabuf failed: {err}"))?;
-        let tex = renderer
-            .import_memory(
-                fb.as_rgba(),
-                Fourcc::Abgr8888,
-                Size::from((fb_w, fb_h)),
-                false,
-            )
-            .map_err(|err| format!("import_memory failed: {err}"))?;
-        let mut frame = renderer
-            .render(&mut target, phys_size, Transform::Normal)
-            .map_err(|err| format!("render begin failed: {err}"))?;
-        Frame::render_texture_from_to(
-            &mut frame,
-            &tex,
-            Rectangle::from_size(Size::from((f64::from(fb_w), f64::from(fb_h)))),
-            full_rect,
-            &[full_rect],
-            &[full_rect],
+        composite_frame_gles(
+            renderer,
+            &mut target,
+            phys_size,
             Transform::Normal,
-            1.0,
-        )
-        .map_err(|err| format!("render_texture_from_to failed: {err}"))?;
-        frame
-            .finish()
-            .map_err(|err| format!("frame finish failed: {err}"))?
+            fb,
+            state,
+            privacy_active,
+            privacy_border,
+        )?
     };
 
     out.surface
@@ -643,6 +652,21 @@ pub fn run_drm_session(
         primary_h,
         output_scale,
     )?;
+
+    // Advertise `zwp_linux_dmabuf_v1` (v4 default feedback using the GPU's render node) so
+    // hardware-accelerated Wayland apps (browsers, Electron, Vulkan/OpenGL) run zero-copy!
+    let main_device = DrmNode::from_path(&gpu_path)
+        .ok()
+        .and_then(|node| {
+            node.node_with_type(NodeType::Render)
+                .and_then(Result::ok)
+                .or(Some(node))
+        })
+        .map(|node| node.dev_id())
+        .or_else(|| drm.device_fd().dev_id().ok());
+    let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
+    server.enable_dmabuf(main_device, &dmabuf_formats);
+
     seed_drm_placeholders(&mut server, wayland_display);
 
     let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));

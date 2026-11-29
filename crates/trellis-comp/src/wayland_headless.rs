@@ -15,6 +15,8 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::allocator::{Buffer as _, Format as DrmFormat};
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
@@ -33,7 +35,11 @@ use smithay::utils::{Logical, Point, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
-    SurfaceAttributes, with_states,
+    SubsurfaceCachedState, SurfaceAttributes, TraversalAction, send_surface_state, with_states,
+    with_surface_tree_upward,
+};
+use smithay::wayland::dmabuf::{
+    DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
 };
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::data_device::{
@@ -52,10 +58,11 @@ use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
+use smithay::wayland::viewporter::ViewporterState;
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_layer_shell, delegate_output,
-    delegate_seat, delegate_session_lock, delegate_shm, delegate_xdg_decoration,
-    delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_layer_shell,
+    delegate_output, delegate_seat, delegate_session_lock, delegate_shm, delegate_viewporter,
+    delegate_xdg_decoration, delegate_xdg_shell,
 };
 use thiserror::Error;
 use tracing::{debug, info, warn};
@@ -132,6 +139,43 @@ impl CapturedShmBuffer {
     }
 }
 
+/// Live GPU-backed `zwp_linux_dmabuf_v1` buffer committed to a Wayland surface.
+#[derive(Debug, Clone)]
+pub struct CommittedDmabuf {
+    /// Underlying Linux DMA-BUF handle imported zero-copy by `GlesRenderer`.
+    pub dmabuf: Dmabuf,
+    /// Kept alive until superseded and finished rendering, then released via `WlBuffer::release`.
+    buffer: WlBuffer,
+    /// `wl_surface.set_buffer_scale` reported by the client (`1` by default, `2` for `HiDPI`).
+    pub buffer_scale: u32,
+}
+
+/// Positioned GPU `dmabuf` surface ready for zero-copy GLES scanout compositing.
+#[derive(Debug, Clone)]
+pub struct DmabufSurfacePlacement {
+    /// Underlying Linux DMA-BUF handle.
+    pub dmabuf: Dmabuf,
+    /// Destination physical X coordinate on the output.
+    pub phys_x: i32,
+    /// Destination physical Y coordinate on the output.
+    pub phys_y: i32,
+    /// Destination physical width in output pixels.
+    pub phys_w: u32,
+    /// Destination physical height in output pixels.
+    pub phys_h: u32,
+}
+
+/// Physical rectangle and RGBA color for a window focus border drawn on top of GPU surfaces.
+#[derive(Debug, Clone, Copy)]
+pub struct WindowBorderOverlay {
+    /// Physical window bounds `(x, y, width, height)`.
+    pub rect: Rect,
+    /// Physical border thickness in pixels (`border_px * output_scale`).
+    pub thickness: u32,
+    /// Border color (`border_focused`, `border_unfocused`, or `urgent`).
+    pub color: RgbaColor,
+}
+
 struct TrackedToplevel {
     window_id: u64,
     surface: ToplevelSurface,
@@ -143,6 +187,9 @@ pub struct HeadlessWaylandState {
     pub core: CompositorCore,
     compositor_state: CompositorState,
     shm_state: ShmState,
+    dmabuf_state: DmabufState,
+    dmabuf_global: Option<DmabufGlobal>,
+    _viewporter_state: ViewporterState,
     data_device_state: DataDeviceState,
     seat_state: SeatState<Self>,
     _seat: Seat<Self>,
@@ -181,6 +228,10 @@ pub struct HeadlessWaylandState {
     lock_surface_committed: bool,
     /// Most recently committed `wl_shm` pixel snapshots keyed by unique surface [`ObjectId`].
     shm_buffers: HashMap<ObjectId, CapturedShmBuffer>,
+    /// Most recently committed GPU `dmabuf` buffers keyed by unique surface [`ObjectId`].
+    dmabuf_buffers: HashMap<ObjectId, CommittedDmabuf>,
+    /// Superseded `dmabuf` `WlBuffer`s released right after the next GLES frame finishes.
+    retired_dmabuf_buffers: Vec<WlBuffer>,
 }
 
 impl HeadlessWaylandState {
@@ -208,11 +259,15 @@ impl HeadlessWaylandState {
 
         let compositor_state = CompositorState::new::<Self>(dh);
         let shm_state = ShmState::new::<Self>(dh, vec![]);
+        let dmabuf_state = DmabufState::new();
+        let viewporter_state = ViewporterState::new::<Self>(dh);
         let data_device_state = DataDeviceState::new::<Self>(dh);
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
+        let repeat_delay = i32::from(core.config().input.repeat_delay_ms);
+        let repeat_rate = i32::from(core.config().input.repeat_rate);
         let keyboard = seat
-            .add_keyboard(XkbConfig::default(), 200, 25)
+            .add_keyboard(XkbConfig::default(), repeat_delay, repeat_rate)
             .map_err(|err| HeadlessError::WaylandInit(format!("add_keyboard failed: {err}")))?;
         let pointer = seat.add_pointer();
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(dh);
@@ -251,6 +306,9 @@ impl HeadlessWaylandState {
             core,
             compositor_state,
             shm_state,
+            dmabuf_state,
+            dmabuf_global: None,
+            _viewporter_state: viewporter_state,
             data_device_state,
             seat_state,
             _seat: seat,
@@ -275,6 +333,8 @@ impl HeadlessWaylandState {
             session_locked: false,
             lock_surface_committed: false,
             shm_buffers: HashMap::new(),
+            dmabuf_buffers: HashMap::new(),
+            retired_dmabuf_buffers: Vec::new(),
         })
     }
 
@@ -544,18 +604,21 @@ impl HeadlessWaylandState {
         None
     }
 
-    /// Fires pending `wl_surface::frame` callbacks across all mapped surfaces so clients like
-    /// `foot` repaint smoothly after each frame presentation.
-    pub fn send_frame_callbacks(&self) {
+    /// Fires pending `wl_surface::frame` callbacks across all mapped surface trees (including
+    /// child subsurfaces) and releases any superseded GPU `dmabuf` buffers after presentation.
+    pub fn send_frame_callbacks(&mut self) {
         let time_ms = self.elapsed_ms();
         for tracked in self.toplevels.values() {
-            fire_surface_frame_callbacks(tracked.surface.wl_surface(), time_ms);
+            fire_surface_tree_frame_callbacks(tracked.surface.wl_surface(), time_ms);
         }
         for ls in &self.layer_surfaces {
-            fire_surface_frame_callbacks(ls.wl_surface(), time_ms);
+            fire_surface_tree_frame_callbacks(ls.wl_surface(), time_ms);
         }
         for lock in &self.lock_surfaces {
-            fire_surface_frame_callbacks(lock.wl_surface(), time_ms);
+            fire_surface_tree_frame_callbacks(lock.wl_surface(), time_ms);
+        }
+        for buf in self.retired_dmabuf_buffers.drain(..) {
+            buf.release();
         }
     }
 
@@ -683,16 +746,40 @@ impl HeadlessWaylandState {
         (focused, unfocused, urgent)
     }
 
+    /// Returns `true` when at least one mapped surface currently holds a GPU `dmabuf` buffer.
+    #[must_use]
+    pub fn has_active_dmabuf_surfaces(&self) -> bool {
+        !self.dmabuf_buffers.is_empty()
+    }
+
+    /// Returns `true` if `zwp_linux_dmabuf_v1` has been advertised on this Wayland display.
+    #[must_use]
+    pub const fn has_dmabuf_global(&self) -> bool {
+        self.dmabuf_global.is_some()
+    }
+
     /// Blits committed `wl_shm` buffers from mapped toplevels and `wlr-layer-shell` surfaces
-    /// onto `fb` (expected at physical resolution `output_size * output_scale`), preserving
-    /// native 1:1 Retina crispness for `HiDPI` clients (`buffer_scale == output_scale`) and
-    /// integer-upscaling legacy `buffer_scale == 1` clients cleanly.
+    /// onto `fb` (expected at physical resolution `output_size * output_scale`), including the
+    /// software pointer cursor.
     pub fn composite_shm_overlays(&self, fb: &mut crate::headless_render::Framebuffer) {
+        self.composite_shm_internal(fb, true);
+    }
+
+    /// Blits committed `wl_shm` windows and borders onto `fb` WITHOUT the software cursor
+    /// (used by multi-pass GLES compositing so the cursor renders above GPU `dmabuf` windows).
+    pub fn composite_shm_windows_only(&self, fb: &mut crate::headless_render::Framebuffer) {
+        self.composite_shm_internal(fb, false);
+    }
+
+    fn composite_shm_internal(
+        &self,
+        fb: &mut crate::headless_render::Framebuffer,
+        draw_cursor: bool,
+    ) {
         let out_scale = self.output_scale.max(1);
         let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
 
         if self.session_locked {
-            // Fail-closed: never composite normal toplevel buffers while session is locked!
             if let Some(lock_buf) = self
                 .lock_surfaces
                 .iter()
@@ -700,14 +787,7 @@ impl HeadlessWaylandState {
                 .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id()))
             {
                 let blit_scale = (out_scale / lock_buf.buffer_scale.max(1)).max(1);
-                fb.blit_rgba_scaled(
-                    0,
-                    0,
-                    lock_buf.width,
-                    lock_buf.height,
-                    &lock_buf.rgba,
-                    blit_scale,
-                );
+                fb.blit_rgba_scaled(0, 0, lock_buf.width, lock_buf.height, &lock_buf.rgba, blit_scale);
             }
             return;
         }
@@ -717,17 +797,46 @@ impl HeadlessWaylandState {
         let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
         let (focused_col, unfocused_col, urgent_col) = self.border_colors();
 
-        for (surf_id, tracked) in &self.toplevels {
-            let Some(buf) = self.shm_buffers.get(surf_id) else {
+        for tracked in self.toplevels.values() {
+            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
                 continue;
             };
-            if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id)
-                && (summary.tag_mask & active_tags) != 0
-            {
-                let phys_x = summary.geometry.x.saturating_mul(out_scale_i32);
-                let phys_y = summary.geometry.y.saturating_mul(out_scale_i32);
-                let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
-                fb.blit_rgba_scaled(phys_x, phys_y, buf.width, buf.height, &buf.rgba, blit_scale);
+            if (summary.tag_mask & active_tags) == 0 {
+                continue;
+            }
+            let win_x = summary.geometry.x;
+            let win_y = summary.geometry.y;
+            let mut drew_any_shm = false;
+            with_surface_tree_upward(
+                tracked.surface.wl_surface(),
+                Point::<i32, Logical>::from((win_x, win_y)),
+                |_surf, states, parent_loc| {
+                    let sub_loc = states
+                        .cached_state
+                        .get::<SubsurfaceCachedState>()
+                        .current()
+                        .location;
+                    TraversalAction::DoChildren(*parent_loc + sub_loc)
+                },
+                |surf, _states, loc| {
+                    if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+                        let phys_x = loc.x.saturating_mul(out_scale_i32);
+                        let phys_y = loc.y.saturating_mul(out_scale_i32);
+                        let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+                        fb.blit_rgba_scaled(
+                            phys_x,
+                            phys_y,
+                            buf.width,
+                            buf.height,
+                            &buf.rgba,
+                            blit_scale,
+                        );
+                        drew_any_shm = true;
+                    }
+                },
+                |_surf, _states, _loc| true,
+            );
+            if drew_any_shm {
                 let b_col = if summary.urgent {
                     urgent_col
                 } else if wm.focused_window_id == Some(summary.id) {
@@ -737,8 +846,8 @@ impl HeadlessWaylandState {
                 };
                 fb.stroke_rect(
                     Rect {
-                        x: phys_x,
-                        y: phys_y,
+                        x: win_x.saturating_mul(out_scale_i32),
+                        y: win_y.saturating_mul(out_scale_i32),
                         width: summary.geometry.width.saturating_mul(out_scale),
                         height: summary.geometry.height.saturating_mul(out_scale),
                     },
@@ -753,6 +862,113 @@ impl HeadlessWaylandState {
             fb.blit_rgba_scaled(0, 0, bar_buf.width, bar_buf.height, &bar_buf.rgba, blit_scale);
         }
 
+        if draw_cursor {
+            let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
+            fb.draw_cursor(cursor_x, cursor_y, cursor_scale);
+        }
+    }
+
+    /// Collects all visible GPU `dmabuf` surfaces (including child subsurfaces in painter's
+    /// order) and their window focus borders for zero-copy GLES scanout compositing.
+    ///
+    /// Returns empty vectors while `session_locked == true` (fail-closed privacy guarantee).
+    #[must_use]
+    pub fn collect_dmabuf_placements(
+        &self,
+    ) -> (Vec<DmabufSurfacePlacement>, Vec<WindowBorderOverlay>) {
+        if self.session_locked || self.dmabuf_buffers.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+
+        let out_scale = self.output_scale.max(1);
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        let wm = self.core.export_wm_state();
+        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
+        let (focused_col, unfocused_col, urgent_col) = self.border_colors();
+
+        let mut placements = Vec::new();
+        let mut borders = Vec::new();
+
+        for tracked in self.toplevels.values() {
+            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
+                continue;
+            };
+            if (summary.tag_mask & active_tags) == 0 {
+                continue;
+            }
+            let win_x = summary.geometry.x;
+            let win_y = summary.geometry.y;
+            let mut has_dmabuf = false;
+
+            with_surface_tree_upward(
+                tracked.surface.wl_surface(),
+                Point::<i32, Logical>::from((win_x, win_y)),
+                |_surf, states, parent_loc| {
+                    let sub_loc = states
+                        .cached_state
+                        .get::<SubsurfaceCachedState>()
+                        .current()
+                        .location;
+                    TraversalAction::DoChildren(*parent_loc + sub_loc)
+                },
+                |surf, _states, loc| {
+                    if let Some(committed) = self.dmabuf_buffers.get(&surf.id()) {
+                        let buf_size = committed.dmabuf.size();
+                        let buf_w = u32::try_from(buf_size.w).unwrap_or(1).max(1);
+                        let buf_h = u32::try_from(buf_size.h).unwrap_or(1).max(1);
+                        let b_scale = committed.buffer_scale.max(1);
+                        let phys_w = buf_w
+                            .saturating_mul(out_scale)
+                            .checked_div(b_scale)
+                            .unwrap_or(buf_w)
+                            .max(1);
+                        let phys_h = buf_h
+                            .saturating_mul(out_scale)
+                            .checked_div(b_scale)
+                            .unwrap_or(buf_h)
+                            .max(1);
+                        placements.push(DmabufSurfacePlacement {
+                            dmabuf: committed.dmabuf.clone(),
+                            phys_x: loc.x.saturating_mul(out_scale_i32),
+                            phys_y: loc.y.saturating_mul(out_scale_i32),
+                            phys_w,
+                            phys_h,
+                        });
+                        has_dmabuf = true;
+                    }
+                },
+                |_surf, _states, _loc| true,
+            );
+
+            if has_dmabuf {
+                let b_col = if summary.urgent {
+                    urgent_col
+                } else if wm.focused_window_id == Some(summary.id) {
+                    focused_col
+                } else {
+                    unfocused_col
+                };
+                borders.push(WindowBorderOverlay {
+                    rect: Rect {
+                        x: win_x.saturating_mul(out_scale_i32),
+                        y: win_y.saturating_mul(out_scale_i32),
+                        width: summary.geometry.width.saturating_mul(out_scale),
+                        height: summary.geometry.height.saturating_mul(out_scale),
+                    },
+                    thickness: border_px,
+                    color: b_col,
+                });
+            }
+        }
+
+        (placements, borders)
+    }
+
+    /// Computes physical `(cursor_x, cursor_y, cursor_scale)` for the software pointer arrow.
+    #[must_use]
+    pub fn physical_cursor_geometry(&self) -> (i32, i32, u32) {
+        let out_scale = self.output_scale.max(1);
         let cursor_scale = if out_scale >= 2 {
             out_scale.saturating_add(1)
         } else if self.output_size.1 >= 1440 {
@@ -764,7 +980,28 @@ impl HeadlessWaylandState {
         let scaled_ptr_y = (self.pointer_pos.1 * f64::from(out_scale)).floor();
         let cursor_x = format!("{scaled_ptr_x:.0}").parse::<i32>().unwrap_or(0);
         let cursor_y = format!("{scaled_ptr_y:.0}").parse::<i32>().unwrap_or(0);
-        fb.draw_cursor(cursor_x, cursor_y, cursor_scale);
+        (cursor_x, cursor_y, cursor_scale)
+    }
+
+    /// Renders a tiny transparent RGBA cursor sprite (`(sprite_fb, phys_x, phys_y)`) for GPU
+    /// overlay compositing on top of `dmabuf` windows.
+    #[must_use]
+    pub fn render_cursor_sprite(&self) -> (crate::headless_render::Framebuffer, i32, i32) {
+        let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
+        let sprite_w = 12_u32.saturating_mul(cursor_scale).max(16);
+        let sprite_h = 16_u32.saturating_mul(cursor_scale).max(16);
+        let mut sprite = crate::headless_render::Framebuffer::new(
+            sprite_w,
+            sprite_h,
+            RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+        );
+        sprite.draw_cursor(0, 0, cursor_scale);
+        (sprite, cursor_x, cursor_y)
     }
 
     fn recompute_layer_insets(&mut self) {
@@ -802,14 +1039,24 @@ impl HeadlessWaylandState {
     }
 }
 
-fn fire_surface_frame_callbacks(surface: &WlSurface, time_ms: u32) {
-    let callbacks = with_states(surface, |states| {
-        let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-        std::mem::take(&mut attrs.current().frame_callbacks)
-    });
-    for cb in callbacks {
-        cb.done(time_ms);
-    }
+fn fire_surface_tree_frame_callbacks(root: &WlSurface, time_ms: u32) {
+    with_surface_tree_upward(
+        root,
+        (),
+        |_surf, _states, ()| TraversalAction::DoChildren(()),
+        |_surf, states, ()| {
+            let callbacks = {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                let cbs = std::mem::take(&mut attrs.current().frame_callbacks);
+                drop(attrs);
+                cbs
+            };
+            for cb in callbacks {
+                cb.done(time_ms);
+            }
+        },
+        |_surf, _states, ()| true,
+    );
 }
 
 fn capture_shm_buffer(buffer: &WlBuffer, buffer_scale: u32) -> Option<CapturedShmBuffer> {
@@ -879,7 +1126,122 @@ impl ShmHandler for HeadlessWaylandState {
     }
 }
 
+impl DmabufHandler for HeadlessWaylandState {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        let size = dmabuf.size();
+        if size.w <= 0 || size.h <= 0 {
+            notifier.invalid_dimensions();
+            return;
+        }
+        if dmabuf.num_planes() == 0 {
+            notifier.incomplete();
+            return;
+        }
+        debug!(
+            w = size.w,
+            h = size.h,
+            planes = dmabuf.num_planes(),
+            format = ?dmabuf.format(),
+            "imported zwp_linux_dmabuf_v1 buffer"
+        );
+        let _ = notifier.successful::<Self>();
+    }
+}
+
 impl OutputHandler for HeadlessWaylandState {}
+
+impl HeadlessWaylandState {
+    fn ingest_surface_tree_buffers(&mut self, root: &WlSurface) {
+        let scale_i32 = i32::try_from(self.output_scale.max(1)).unwrap_or(1);
+        let mut updates: Vec<(ObjectId, Option<BufferAssignment>, u32)> = Vec::new();
+        with_surface_tree_upward(
+            root,
+            (),
+            |_surf, _states, ()| TraversalAction::DoChildren(()),
+            |surf, states, ()| {
+                self.output.enter(surf);
+                send_surface_state(surf, states, scale_i32, Transform::Normal);
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                let current = attrs.current();
+                let b_scale = u32::try_from(current.buffer_scale)
+                    .ok()
+                    .filter(|&s| s >= 1)
+                    .unwrap_or(1);
+                let assignment = current.buffer.take();
+                drop(attrs);
+                if assignment.is_some() {
+                    updates.push((surf.id(), assignment, b_scale));
+                }
+            },
+            |_surf, _states, ()| true,
+        );
+
+        for (surf_id, attached, buffer_scale) in updates {
+            match attached {
+                Some(BufferAssignment::NewBuffer(buf)) => {
+                    if let Ok(dmabuf) = get_dmabuf(&buf) {
+                        let dmabuf_clone = dmabuf.clone();
+                        let _ = self.shm_buffers.remove(&surf_id);
+                        if let Some(old) = self.dmabuf_buffers.insert(
+                            surf_id,
+                            CommittedDmabuf {
+                                dmabuf: dmabuf_clone,
+                                buffer: buf,
+                                buffer_scale,
+                            },
+                        ) {
+                            self.retired_dmabuf_buffers.push(old.buffer);
+                        }
+                        self.surface_dirty = true;
+                    } else {
+                        if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
+                            self.retired_dmabuf_buffers.push(old.buffer);
+                        }
+                        if let Some(captured) = capture_shm_buffer(&buf, buffer_scale) {
+                            self.shm_buffers.insert(surf_id, captured);
+                            self.surface_dirty = true;
+                        }
+                        buf.release();
+                    }
+                }
+                Some(BufferAssignment::Removed) => {
+                    let _ = self.shm_buffers.remove(&surf_id);
+                    if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
+                        self.retired_dmabuf_buffers.push(old.buffer);
+                    }
+                    self.surface_dirty = true;
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn purge_surface_tree_buffers(&mut self, root: &WlSurface) {
+        let mut ids: Vec<ObjectId> = Vec::new();
+        with_surface_tree_upward(
+            root,
+            (),
+            |_surf, _states, ()| TraversalAction::DoChildren(()),
+            |surf, _states, ()| {
+                ids.push(surf.id());
+            },
+            |_surf, _states, ()| true,
+        );
+        for id in ids {
+            let _ = self.shm_buffers.remove(&id);
+            let _ = self.dmabuf_buffers.remove(&id);
+        }
+    }
+}
 
 impl CompositorHandler for HeadlessWaylandState {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -895,33 +1257,7 @@ impl CompositorHandler for HeadlessWaylandState {
     fn commit(&mut self, surface: &WlSurface) {
         let surf_id = surface.id();
         debug!(surface_id = %surf_id, "wl_surface commit");
-
-        let (attached_buffer, buffer_scale) = with_states(surface, |states| {
-            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-            let current = attrs.current();
-            let scale = u32::try_from(current.buffer_scale)
-                .ok()
-                .filter(|&s| s >= 1)
-                .unwrap_or(1);
-            let buf = current.buffer.take();
-            drop(attrs);
-            (buf, scale)
-        });
-
-        match attached_buffer {
-            Some(BufferAssignment::NewBuffer(buf)) => {
-                if let Some(captured) = capture_shm_buffer(&buf, buffer_scale) {
-                    self.shm_buffers.insert(surf_id.clone(), captured);
-                    self.surface_dirty = true;
-                }
-                buf.release();
-            }
-            Some(BufferAssignment::Removed) => {
-                let _ = self.shm_buffers.remove(&surf_id);
-                self.surface_dirty = true;
-            }
-            None => {}
-        }
+        self.ingest_surface_tree_buffers(surface);
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self
@@ -1003,7 +1339,7 @@ impl XdgShellHandler for HeadlessWaylandState {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let surf_id = surface.wl_surface().id();
-        let _ = self.shm_buffers.remove(&surf_id);
+        self.purge_surface_tree_buffers(surface.wl_surface());
         if let Some(removed) = self.toplevels.remove(&surf_id) {
             self.core.unmap_window(removed.window_id);
             self.sync_keyboard_focus();
@@ -1059,8 +1395,7 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        let surf_id = surface.wl_surface().id();
-        let _ = self.shm_buffers.remove(&surf_id);
+        self.purge_surface_tree_buffers(surface.wl_surface());
         self.layer_surfaces.retain(|s| s != &surface);
         self.recompute_layer_insets();
     }
@@ -1136,6 +1471,8 @@ impl SessionLockHandler for HeadlessWaylandState {
 
 delegate_compositor!(HeadlessWaylandState);
 delegate_shm!(HeadlessWaylandState);
+delegate_dmabuf!(HeadlessWaylandState);
+delegate_viewporter!(HeadlessWaylandState);
 delegate_data_device!(HeadlessWaylandState);
 delegate_seat!(HeadlessWaylandState);
 delegate_output!(HeadlessWaylandState);
@@ -1220,6 +1557,42 @@ impl HeadlessWaylandServer {
             socket_name: socket_name.to_owned(),
             socket_path,
         })
+    }
+
+    /// Advertises `zwp_linux_dmabuf_v1` to Wayland clients so GPU-accelerated apps (browsers,
+    /// Electron, Vulkan/OpenGL apps, `Alacritty`/`Kitty`, `wgpu`) can submit zero-copy DMA-BUFs.
+    ///
+    /// When `main_device` is provided (the GPU render node `dev_t`), advertises v4
+    /// `DmabufFeedback` with the GPU's format/modifier tranches; otherwise advertises v3
+    /// format modifiers directly.
+    pub fn enable_dmabuf(&mut self, main_device: Option<u64>, formats: &[DrmFormat]) {
+        if formats.is_empty() || self.state.dmabuf_global.is_some() {
+            return;
+        }
+        let dh = self.display.handle();
+        let feedback = main_device.and_then(|dev| {
+            DmabufFeedbackBuilder::new(dev, formats.iter().copied())
+                .build()
+                .ok()
+        });
+        let global = if let Some(feedback) = feedback {
+            info!(
+                format_count = formats.len(),
+                "advertising zwp_linux_dmabuf_v1 (v4 default feedback)"
+            );
+            self.state
+                .dmabuf_state
+                .create_global_with_default_feedback::<HeadlessWaylandState>(&dh, &feedback)
+        } else {
+            info!(
+                format_count = formats.len(),
+                "advertising zwp_linux_dmabuf_v1 (v3)"
+            );
+            self.state
+                .dmabuf_state
+                .create_global::<HeadlessWaylandState>(&dh, formats.iter().copied())
+        };
+        self.state.dmabuf_global = Some(global);
     }
 
     /// Returns the Wayland socket filename suitable for `WAYLAND_DISPLAY`.
