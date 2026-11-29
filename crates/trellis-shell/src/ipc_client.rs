@@ -2,15 +2,86 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tracing::{info, warn};
 use trellis_proto::{
-    ClientRole, IpcRequest, IpcResponse, StateDelta, StateSnapshot, SupervisorEvent,
+    ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, ProtoError, StateDelta,
+    StateSnapshot, SupervisorEvent,
     ipc::{decode_frame, encode_frame},
 };
+
+/// First reconnect delay after a failure.
+pub const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
+/// Upper bound for the exponential reconnect delay.
+pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// Minimum post-handshake uptime before the reconnect backoff resets.
+///
+/// Otherwise a server that accepts and immediately closes (e.g. an
+/// incompatible or role-rejecting supervisor) would cause a tight reconnect loop.
+pub const STABLE_SESSION: Duration = Duration::from_secs(5);
+
+/// Capped exponential reconnect backoff for the supervisor connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconnectBackoff {
+    next: Duration,
+}
+
+impl Default for ReconnectBackoff {
+    fn default() -> Self {
+        Self {
+            next: INITIAL_BACKOFF,
+        }
+    }
+}
+
+impl ReconnectBackoff {
+    /// Returns the delay before the next reconnect attempt.
+    ///
+    /// `stable_session` must be `true` only if the previous connection completed its
+    /// handshake and stayed up for at least [`STABLE_SESSION`]; that resets the delay to
+    /// [`INITIAL_BACKOFF`]. Every call doubles the following delay up to [`MAX_BACKOFF`].
+    pub fn next_delay(&mut self, stable_session: bool) -> Duration {
+        if stable_session {
+            self.next = INITIAL_BACKOFF;
+        }
+        let delay = self.next;
+        self.next = self.next.saturating_mul(2).min(MAX_BACKOFF);
+        delay
+    }
+}
+
+/// Reads one newline-terminated frame into `line`, refusing to buffer more than
+/// `max_bytes` of payload (excluding `\n`) so a misbehaving server cannot exhaust memory.
+///
+/// Returns `Ok(0)` on EOF.
+///
+/// # Errors
+/// Returns [`std::io::ErrorKind::InvalidData`] wrapping [`ProtoError::FrameTooLarge`] when
+/// the frame exceeds `max_bytes`, and propagates I/O / UTF-8 errors.
+pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut String,
+    max_bytes: usize,
+) -> Result<usize, std::io::Error> {
+    line.clear();
+    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
+    let n = (&mut *reader).take(limit).read_line(line).await?;
+    if n > max_bytes && !line.ends_with('\n') {
+        let size = line.len();
+        line.clear();
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            ProtoError::FrameTooLarge {
+                size,
+                max: max_bytes,
+            },
+        ));
+    }
+    Ok(n)
+}
 
 /// Shared live state updated by the background IPC thread and read by the `egui` UI.
 #[derive(Debug, Default)]
@@ -58,32 +129,42 @@ where
         };
 
         rt.block_on(async move {
-            let mut backoff_ms: u64 = 250;
+            let mut backoff = ReconnectBackoff::default();
             loop {
-                match run_connection(&socket_path, &shared, &notify).await {
+                let mut handshake_at = None;
+                let result =
+                    run_connection(&socket_path, &shared, &notify, &mut handshake_at).await;
+                let stable = handshake_at.is_some_and(|t: Instant| t.elapsed() >= STABLE_SESSION);
+                let delay = backoff.next_delay(stable);
+                match result {
                     Ok(()) => {
-                        info!("supervisor IPC connection closed; reconnecting");
-                        backoff_ms = 250;
+                        info!(
+                            ?delay,
+                            stable, "supervisor IPC connection closed; reconnecting"
+                        );
                     }
                     Err(err) => {
-                        warn!(error = %err, backoff_ms, "supervisor IPC error; retrying");
+                        warn!(error = %err, ?delay, "supervisor IPC error; retrying");
                     }
                 }
                 if let Ok(mut guard) = shared.lock() {
                     guard.connected = false;
                 }
                 notify();
-                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                backoff_ms = (backoff_ms.saturating_mul(2)).min(5_000);
+                tokio::time::sleep(delay).await;
             }
         });
     });
 }
 
+/// Runs one supervisor session. `handshake_at` is set when the initial snapshot arrives
+/// (i.e. `Hello` was accepted), so the caller can tell a healthy session from an
+/// immediate rejection.
 async fn run_connection<F: Fn() + Send + Sync>(
     socket_path: &PathBuf,
     shared: &Arc<Mutex<LiveShellState>>,
     notify: &Arc<F>,
+    handshake_at: &mut Option<Instant>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Never talk to a socket in a directory another user could have planted (e.g. /tmp).
     if let Some(parent) = socket_path.parent() {
@@ -113,14 +194,16 @@ async fn run_connection<F: Fn() + Send + Sync>(
 
     let mut line = String::new();
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line).await?;
+        let n = read_bounded_line(&mut reader, &mut line, MAX_IPC_FRAME_BYTES).await?;
         if n == 0 {
             return Ok(());
         }
         if let Ok(event) = decode_frame::<SupervisorEvent>(&line) {
             match event {
                 SupervisorEvent::Response(IpcResponse::Snapshot(snap)) => {
+                    if handshake_at.is_none() {
+                        *handshake_at = Some(Instant::now());
+                    }
                     if let Ok(mut guard) = shared.lock() {
                         guard.snapshot = *snap;
                     }
@@ -131,6 +214,9 @@ async fn run_connection<F: Fn() + Send + Sync>(
                         apply_delta(&mut guard.snapshot, delta);
                     }
                     notify();
+                }
+                SupervisorEvent::Response(IpcResponse::Error { code, message }) => {
+                    warn!(%code, %message, "supervisor rejected a shell request");
                 }
                 SupervisorEvent::Response(_) | SupervisorEvent::PrivacyBlackoutDisconnect => {}
             }
@@ -143,6 +229,46 @@ mod tests {
     use trellis_proto::{PrivacyState, PrivacyTrigger};
 
     use super::*;
+
+    #[test]
+    fn backoff_only_resets_after_a_stable_session() {
+        let mut backoff = ReconnectBackoff::default();
+        // A server that accepts then closes immediately (no stable session) must not
+        // reset the delay: it grows exponentially up to the 30 s cap.
+        let delays: Vec<u128> = (0..10)
+            .map(|_| backoff.next_delay(false).as_millis())
+            .collect();
+        assert_eq!(
+            delays,
+            vec![
+                250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000
+            ]
+        );
+        // After a session that stayed up past STABLE_SESSION, start over.
+        assert_eq!(backoff.next_delay(true), INITIAL_BACKOFF);
+        assert_eq!(backoff.next_delay(false), Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn bounded_line_rejects_oversized_server_frames() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut server, client) = tokio::io::duplex(256);
+        let mut reader = BufReader::new(client);
+        let mut line = String::new();
+        server.write_all(b"12345678\n123456789\n").await?;
+        drop(server);
+        // Exactly at the cap: accepted.
+        assert_eq!(read_bounded_line(&mut reader, &mut line, 8).await?, 9);
+        assert_eq!(line, "12345678\n");
+        // One byte over: rejected without buffering the rest.
+        let err = read_bounded_line(&mut reader, &mut line, 8)
+            .await
+            .err()
+            .ok_or("oversized frame must be rejected")?;
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(line, "");
+        Ok(())
+    }
 
     #[test]
     fn apply_delta_updates_snapshot_fields_cleanly() {
