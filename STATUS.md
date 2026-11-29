@@ -28,7 +28,11 @@
   - 4 async Unix-socket integration tests passing
 - [x] **`trellis-comp`** (`crates/trellis-comp`):
   - Pure-Rust `dwl`-modeled core (`TagMask`, overflow-safe `layout::solve_layout` + `center_rect`, `CompiledRuleSet` + auto-float dialogs/PiP, `PrivacyGate` with independent hotkey/lock triggers & post-blackout clipboard mask, `CompositorCore` with smart dock/undock origin recall, named scratchpads, terminal window swallowing, urgency indicators, `CompositorBackend` impl)
-  - 19 unit tests passing; **`cargo mutants` on `privacy.rs` + `tags.rs`: 49 caught, 0 missed (7 unviable)**
+  - Research-First compositor survey documented in [`docs/RESEARCH_COMPOSITOR.md`](./docs/RESEARCH_COMPOSITOR.md) and [`ATTRIBUTION.md`](./ATTRIBUTION.md)
+  - **Smithay 0.7.0 headless Wayland server (`--headless`)** in `wayland_headless.rs` advertising `wl_compositor`, `wl_shm`, `wl_seat`, `wl_output` (`HEADLESS-0`), `xdg_wm_base`, `zxdg_decoration_manager_v1` (enforcing `ServerSide`), and `zwlr_layer_shell_v1`
+  - **Isolated `wayland-client` ↔ Smithay E2E test (`tests/headless_wayland.rs`)** verifying real `wlr-layer-shell` bar anchoring, SSD override, master-stack tiling split, and window close re-expansion in a throwaway `/tmp/trellis-wl-*` runtime dir
+  - **Deterministic headless PNG preview renderer (`headless_render.rs`)** + authentic Phase 1 screenshots embedded in [`README.md`](./README.md) (`docs/screenshots/trellis-phase1-tiling.png` and `trellis-phase1-privacy.png`)
+  - 21 unit tests + 1 real Wayland E2E test passing; **`cargo mutants` on `privacy.rs` + `tags.rs`: 49 caught, 0 missed**; **Miri: 34/34 passed across `trellis-comp` + `trellis-proto`**
 - [x] **`trellis-shell`** (`crates/trellis-shell`):
   - Event-driven `egui 0.37` + `eframe` (`wgpu 30`) status bar displaying 1–9 tags (selected/occupied/urgent), `dwl` layout symbol, focused window title, Privacy Blackout badge, AI Status & Quota pill, health warning badge, and clock
   - Live `ResolvedTheme` conversion with corrupted-hex fallback + reconnecting supervisor IPC client
@@ -36,18 +40,10 @@
 - [x] `systemd/` login manager session templates (`trellis.desktop`, `trellis-session.target`, `trellis-supervisor.service`, `trellis-shell.service`)
 
 ## Next Up (Ordered TODO)
-1. **Run `cargo mutants`** on the remaining pure logic modules (`trellis-proto/src/config.rs`, `trellis-proto/src/contracts.rs`, `trellis-comp/src/layout.rs`, `trellis-comp/src/rules.rs`, `trellis-comp/src/workspace.rs`) and add tests for any missed mutants.
-2. **Research-First (Rule #5) for Phase 1.3b (`trellis-comp` Smithay Backend):** Survey how **Niri**, **COSMIC (`cosmic-comp`)**, **Hyprland**, **GNOME Mutter**, **KDE KWin**, and **`dwl`** handle Smithay/wlroots nested dev mode, headless virtual outputs, `wlr-layer-shell-v1`, `xdg-decoration-unstable-v1`, and `libinput` hotplug; document findings in `docs/RESEARCH_COMPOSITOR.md`.
-3. **Wire Smithay into `trellis-comp` (Phase 1.3b):**
-   - Fetch latest compatible `smithay` crate (requires network for initial `cargo fetch`).
-   - Implement `--headless` (virtual Wayland display + off-screen virtual output + `wlr-screencopy` PNG capture) FIRST so agents and CI can self-test Trellis in an isolated `/tmp/trellis-test-*` `XDG_RUNTIME_DIR` without ever touching the user's live desktop!
-   - Implement `--nested` (`winit` dev window) and feature-gated `--drm` (`libseat` / DRM/KMS).
-4. **Build Isolated Self-Test Harness (`trellis-test-harness` / integration test):**
-   - Boot `trellis-supervisor` + `trellis-comp --headless` + `trellis-shell` in a throwaway `XDG_RUNTIME_DIR`.
-   - Simulate keystrokes/pointer actions, hot-reload `config.toml`, toggle Privacy Blackout, capture PNG screenshots via `wlr-screencopy`, and assert UI state via `AccessKit` / `egui_kittest`.
-   - Save compelling real screenshots to `docs/screenshots/` and embed them in `README.md`.
-5. **Upgrade `trellis-shell` Surface to `wlr-layer-shell-v1` (Phase 1.4b):**
-   - Research COSMIC / Waybar / Hyprpanel layer-shell anchoring & multi-monitor bar spawning, then add `smithay-client-toolkit` layer-shell backend alongside the existing `eframe` preview runner.
+1. **Run `cargo mutants`** on remaining pure logic modules (`trellis-proto/src/config.rs`, `trellis-proto/src/contracts.rs`, `trellis-comp/src/layout.rs`, `trellis-comp/src/rules.rs`, `trellis-comp/src/workspace.rs`) and strengthen tests for any missed mutants.
+2. **Add `trellis-comp --nested` (`winit` dev window)** and **`wlr-layer-shell-v1` surface backend (`smithay-client-toolkit`)** to `trellis-shell` so you can run a live interactive nested Trellis desktop window on your existing Wayland/X11 session.
+3. **Add virtual input simulation (`virtual-keyboard-v1` / `virtual-pointer-v1`) and real `wlr-screencopy-v1` SHM capture** to `trellis-comp --headless` so tests can drive keybinds/clicks and capture real Wayland client SHM buffers end-to-end.
+4. **Add `trellis-comp --drm` (feature-gated `drm-libseat`)** once `seatd`/`libseat` is installed for bare-metal TTY/login-manager boot testing.
 
 ## Known Blockers / Environment Notes
 - **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` with `miri` + `rust-src` installed and sysroot cached (`~/.cache/miri`), Arch Linux.
@@ -59,6 +55,20 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-28 — Session 2 (Branch `dev`: Compositor Research, Smithay 0.7.0 Headless Server, E2E Wayland Test & Preview Screenshots)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Documented Research-First survey of XFCE (`xfwl4`), Niri, COSMIC (`cosmic-comp`), Hyprland, KDE KWin, GNOME Mutter, and `dwl` in `docs/RESEARCH_COMPOSITOR.md` and credited upstream inspirations in `ATTRIBUTION.md`.
+  - Added "Software is just a tool (on-demand, adaptable, disposable)" as Design Principle #1 in `README.md` and `docs/ARCHITECTURE.md`.
+  - Wired `smithay 0.7.0` (`wayland_frontend`, `desktop`) into `trellis-comp` (`wayland_headless.rs`) exposing real `wl_compositor`, `wl_shm`, `wl_seat`, `wl_output` (`HEADLESS-0`), `xdg_wm_base`, `zxdg_decoration_manager_v1` (enforcing `ServerSide`), and `zwlr_layer_shell_v1`.
+  - Added isolated `tests/headless_wayland.rs` proving real `wayland-client` ↔ Smithay E2E negotiation and `dwl` master-stack tiling without touching the host desktop.
+  - Added `headless_render.rs` + `--render-preview` CLI mode, visually caught and fixed an unselected-tag draw bug (with regression test), and embedded Phase 1 preview screenshots in `README.md`.
+- **Verification Results:**
+  - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS (0 warnings)**
+  - `cargo test --workspace --offline`: **PASS (46/46 tests — 21 comp unit + 1 real Smithay Wayland E2E + 15 proto + 5 shell + 4 supervisor integration)**
+  - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline`: **PASS (0 warnings)**
+- **Recommended Next Step:** Wire `winit` nested dev mode into `trellis-comp` and `smithay-client-toolkit` `wlr-layer-shell-v1` into `trellis-shell` on `dev`.
 
 ### 2026-11-28 — Session 1 (Architecture, Repo Bootstrap & Phase 1 Core Foundation)
 - **Author:** AI Assistant + User (`zajones`)

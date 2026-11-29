@@ -1,29 +1,57 @@
 //! Binary entrypoint for `trellis-comp`.
 //!
-//! In Phase 1.3a, this binary boots the pure-Rust [`trellis_comp::CompositorCore`] and
-//! connects to `trellis-supervisor` as [`trellis_proto::ClientRole::Compositor`] to publish
-//! authoritative `WmState` snapshots. Phase 1.3b wires the Smithay Wayland display server
-//! (`winit` nested dev backend + DRM/KMS) directly onto this core.
+//! Supports three modes in Phase 1:
+//! - `--headless`: boots a real Smithay Wayland display server (`HEADLESS-0`) inside an
+//!   isolated runtime directory so tests and AI agents can connect real Wayland clients
+//!   without touching the host desktop session.
+//! - `--render-preview <dir>`: renders authentic Phase 1 PNG screenshots directly from
+//!   [`trellis_comp::CompositorCore`] + [`trellis_comp::headless_render`] (both normal
+//!   master-stack tiling and Privacy Blackout mode).
+//! - Default: initializes [`trellis_comp::CompositorCore`] and publishes `WmState` to
+//!   `trellis-supervisor`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use clap::Parser;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tracing::{info, warn};
-use trellis_comp::{CompositorCore, NewWindowSpec, WindowKind};
-use trellis_proto::{ClientRole, IpcRequest, Rect, TrellisConfig, ipc::encode_frame};
+use trellis_comp::headless_render::render_desktop_snapshot;
+use trellis_comp::{
+    CompositorCore, HeadlessWaylandServer, NewWindowSpec, TagMask, WindowKind,
+};
+use trellis_proto::{
+    AiProviderMode, AiStatusState, ClientRole, IpcRequest, PrivacyState, PrivacyTrigger, Rect,
+    StateSnapshot, TrellisConfig, VoiceState, ipc::encode_frame,
+};
 
 /// Command-line flags for `trellis-comp`.
 #[derive(Debug, Parser)]
 #[command(
     name = "trellis-comp",
-    about = "Minimal dwl-style Rust compositor core for Trellis Desktop"
+    about = "Minimal dwl-style Rust Wayland compositor for Trellis Desktop"
 )]
 struct Cli {
     /// Path to `trellis-supervisor` Unix socket.
     #[arg(long)]
     socket: Option<PathBuf>,
+
+    /// Run an isolated headless Smithay Wayland server (never touches the host desktop).
+    #[arg(long)]
+    headless: bool,
+
+    /// Isolated directory where `--headless` binds its Wayland socket (defaults to `/tmp/trellis-headless`).
+    #[arg(long)]
+    runtime_dir: Option<PathBuf>,
+
+    /// Wayland socket name for `--headless` (defaults to `wayland-trellis-0`).
+    #[arg(long, default_value = "wayland-trellis-0")]
+    wayland_display: String,
+
+    /// Render Phase 1 PNG screenshots into the given directory and exit.
+    #[arg(long)]
+    render_preview: Option<PathBuf>,
 }
 
 fn default_socket_path() -> PathBuf {
@@ -37,12 +65,120 @@ fn default_socket_path() -> PathBuf {
     PathBuf::from("/tmp/trellis-supervisor.sock")
 }
 
+fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let config = TrellisConfig::default();
+    let mut core = CompositorCore::new(config.clone())?;
+    core.connect_output(
+        "HEADLESS-0",
+        Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        },
+    );
+
+    let term = core.map_window(NewWindowSpec {
+        app_id: "foot-term".to_owned(),
+        title: "CARGO TEST & MIRI".to_owned(),
+        initial_size: (700, 600),
+        kind: WindowKind::Normal,
+        parent_terminal_id: None,
+    });
+    let _btop = core.map_window(NewWindowSpec {
+        app_id: "trellis-btop2".to_owned(),
+        title: "EPHEMERAL SYSTEM STATS".to_owned(),
+        initial_size: (500, 340),
+        kind: WindowKind::Normal,
+        parent_terminal_id: None,
+    });
+    let _notes = core.map_window(NewWindowSpec {
+        app_id: "trellis-info".to_owned(),
+        title: "PHASE 1 CORE".to_owned(),
+        initial_size: (500, 340),
+        kind: WindowKind::Normal,
+        parent_terminal_id: None,
+    });
+    // Put a background urgent window on tag 3 to showcase tag indicators!
+    if let Some(tag3) = TagMask::from_tag(3) {
+        core.view_tags(tag3);
+        let bg = core.map_window(NewWindowSpec {
+            app_id: "build-notify".to_owned(),
+            title: "Build Complete".to_owned(),
+            initial_size: (400, 300),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        core.view_tags(TagMask::TAG_ONE);
+        core.focus_window(Some(term));
+        core.set_urgent(bg, true);
+    }
+
+    let normal_snap = StateSnapshot {
+        config,
+        wm: core.export_wm_state(),
+        privacy: PrivacyState::default(),
+        ai: AiStatusState {
+            provider_mode: AiProviderMode::Local,
+            model_label: "local".to_owned(),
+            voice_state: VoiceState::WakeWordArmed,
+            quota_remaining_pct: None,
+        },
+        recent_health: Vec::new(),
+    };
+    let normal_fb = render_desktop_snapshot(&normal_snap, "SAT NOV 28  22:15");
+    normal_fb.write_png(&out_dir.join("trellis-phase1-tiling.png"))?;
+
+    let privacy_snap = StateSnapshot {
+        privacy: PrivacyState {
+            active: true,
+            trigger: Some(PrivacyTrigger::UserHotkey),
+            clipboard_masked: true,
+        },
+        ai: AiStatusState {
+            provider_mode: AiProviderMode::Local,
+            model_label: "local".to_owned(),
+            voice_state: VoiceState::BlackoutSevered,
+            quota_remaining_pct: None,
+        },
+        ..normal_snap
+    };
+    let privacy_fb = render_desktop_snapshot(&privacy_snap, "SAT NOV 28  22:15");
+    privacy_fb.write_png(&out_dir.join("trellis-phase1-privacy.png"))?;
+
+    info!(dir = %out_dir.display(), "wrote Phase 1 preview screenshots");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
-    let socket_path = cli.socket.unwrap_or_else(default_socket_path);
 
+    if let Some(out_dir) = cli.render_preview {
+        return render_previews(&out_dir);
+    }
+
+    if cli.headless {
+        let runtime_dir = cli
+            .runtime_dir
+            .unwrap_or_else(|| PathBuf::from("/tmp/trellis-headless"));
+        let mut server = HeadlessWaylandServer::bind_in_dir(
+            &runtime_dir,
+            &cli.wayland_display,
+            TrellisConfig::default(),
+            1920,
+            1080,
+        )?;
+        info!(
+            socket = %server.socket_path().display(),
+            "running headless Smithay Wayland server (Ctrl-C to stop)"
+        );
+        server.run_until(Duration::from_millis(16), |_| false)?;
+        return Ok(());
+    }
+
+    let socket_path = cli.socket.unwrap_or_else(default_socket_path);
     let mut core = CompositorCore::new(TrellisConfig::default())?;
     core.connect_output(
         "eDP-1",
@@ -60,11 +196,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         kind: WindowKind::Normal,
         parent_terminal_id: None,
     });
-
-    info!(
-        socket = %socket_path.display(),
-        "trellis-comp core initialized (Smithay backend wiring queued in Phase 1.3b)"
-    );
 
     match UnixStream::connect(&socket_path).await {
         Ok(mut stream) => {

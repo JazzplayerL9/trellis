@@ -10,10 +10,23 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 
 ## Core Ideas Being Explored
 
-1. **Boring Compositor, Malleable Shell:** Keep the Wayland compositor (`trellis-comp`, Smithay) small and `dwl`-minimal so UI experiments in the shell (`trellis-shell`, `egui` + `wgpu`) cannot bring down your open windows.
-2. **Process-Boundary Privacy Blackout:** Isolate AI, voice, craft, and local MCP services behind a single broker (`trellis-supervisor`). Toggling Privacy Blackout via a hardcoded compositor chord severs IPC/Wayland/AT-SPI/PipeWire handles and freezes AI cgroups rather than relying on polite prompt rules.
-3. **Rule #2 — If There Is a Way to Break It, Someone Will:** Harsh Clippy lints (`pedantic`, `nursery`, no `unwrap`/`expect`/`panic`/unchecked indexing in library/production paths), adversarial unit & integration tests, `cargo mutants` mutation testing, schema-validated hot-reload, Git/SQLite rollback ledgers, and planned boot-level A/B fallbacks.
-4. **Living Desktop & Application Set (Phases 3–4):** Start with instant TOML hot-reload and sandboxed Rhai `egui` widgets/ephemeral apps, promote keepers into manifest-sandboxed native Rust + `egui` apps sharing live themes and AccessKit/MCP introspection, and explore evidence-driven "Craft & Graft" tooling with explicit SPDX attribution.
+1. **Software Is Just a Tool (On-Demand Tooling):** Most everyday computing tasks don't need a permanent 400 MB application suite. Trellis treats software as lightweight, on-demand tooling: spin up a bespoke tool for today's task, adapt it to a new role tomorrow, discard/prune it cleanly when done, and solidify only the tools that genuinely earn a permanent home.
+2. **Boring Compositor, Malleable Shell:** Keep the Wayland compositor (`trellis-comp`, Smithay) small and `dwl`-minimal so UI experiments in the shell (`trellis-shell`, `egui` + `wgpu`) cannot bring down your open windows.
+3. **Process-Boundary Privacy Blackout:** Isolate AI, voice, craft, and local MCP services behind a single broker (`trellis-supervisor`). Toggling Privacy Blackout via a hardcoded compositor chord severs IPC/Wayland/AT-SPI/PipeWire handles and freezes AI cgroups rather than relying on polite prompt rules.
+4. **Rule #2 — If There Is a Way to Break It, Someone Will:** Harsh Clippy lints (`pedantic`, `nursery`, no `unwrap`/`expect`/`panic`/unchecked indexing in production paths), adversarial unit & integration tests, `cargo mutants`, Miri UB checks, schema-validated hot-reload, Git/SQLite rollback ledgers, and planned boot-level A/B fallbacks.
+5. **Living Desktop & Application Set (Phases 3–4):** Start with instant TOML hot-reload and sandboxed Rhai `egui` widgets/ephemeral tools, promote keepers into manifest-sandboxed native Rust + `egui` apps sharing live themes and AccessKit/MCP introspection, and explore evidence-driven "Craft & Graft" tooling with explicit SPDX attribution.
+
+---
+
+## Early Phase 1 Previews (Headless Compositor Renders)
+
+*Generated directly by `cargo run -p trellis-comp -- --render-preview docs/screenshots` from `CompositorCore`'s real `dwl` master-stack geometry solver, live TOML theme tokens, and Privacy Blackout pass (Phase 1 headless visual harness—live DRM/nested GPU compositing is next).*
+
+### Default Forest Palette & Master-Stack Tiling (`[]=`)
+![Trellis Phase 1 Master-Stack Tiling Preview](./docs/screenshots/trellis-phase1-tiling.png)
+
+### Compositor-Enforced Privacy Blackout Mode
+![Trellis Phase 1 Privacy Blackout Preview](./docs/screenshots/trellis-phase1-privacy.png)
 
 ---
 

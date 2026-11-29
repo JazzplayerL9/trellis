@@ -19,6 +19,10 @@ status, and credit here (and inside each individual Living App's `ATTRIBUTION.md
 | Project | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
 | **`dwl`** (`codeberg.org/dwl/dwl`) | GPL-3.0-only *(conceptual inspiration only; zero code copied)* | Minimal 9-tag bitmask tiling model, master-stack (`nmaster`/`mfact`), monocle, SSD borders, and concise layout symbols (`[]=`, `[M]`, `><>`). |
-| **Smithay** (`github.com/Smithay/smithay`) | MIT | Planned Rust Wayland compositor foundation for `trellis-comp` and `smithay-egui` last-resort overlay concept. |
+| **Smithay** (`github.com/Smithay/smithay`) | MIT | Rust Wayland compositor library (`smithay 0.7`) used for `trellis-comp`'s Wayland protocol frontend (`xdg-shell`, `xdg-decoration`, `wlr-layer-shell`) and planned `smithay-egui` fallback overlay. |
+| **Niri** (`github.com/YaLTeR/niri`) | GPL-3.0-or-later *(conceptual inspiration only; zero code copied)* | Unified headless virtual output pipeline shared between automated tests and off-screen verification, plus compositor-native screenshot concepts. |
+| **COSMIC (`cosmic-comp`)** (`github.com/pop-os/cosmic-comp`) | GPL-3.0-only *(conceptual inspiration only; zero code copied)* | Lessons on keeping Smithay `Output` abstractions decoupled from physical DRM handles for virtual/headless outputs. |
+| **Hyprland** (`github.com/hyprwm/Hyprland`) | BSD-3-Clause *(conceptual inspiration only; zero code copied)* | Automatic `HEADLESS-0` (`1920x1080@60Hz`) fallback output pattern and `wlr-screencopy` capture flow. |
+| **KDE KWin & XFCE (`xfwl4`)** | GPL-2.0+ *(conceptual inspiration only; zero code copied)* | `xdg-decoration-unstable-v1` Server-Side Decoration negotiation (KWin) and clean-slate Rust/Smithay + `wlr-layer-shell-v1` exclusive-zone architecture (`xfwl4`). |
 | **`egui` & `egui_mcp`** (`github.com/emilk/egui`, `rerun-io/egui_crates`) | MIT OR Apache-2.0 | Immediate-mode shell rendering (`egui 0.37`) and planned AccessKit-backed MCP UI introspection for `trellis-app-sdk`. |
 | **CraftAnything** & **REA (`morluto/rea`)** | Reference workflows | Evidence-driven `MECHANICS.md` / `mechanics.json` separation of observed facts from estimates and automated verification rounds planned for `trellis-craft`. |

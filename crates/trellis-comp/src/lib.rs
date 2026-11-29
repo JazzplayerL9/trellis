@@ -24,13 +24,16 @@
 //! live Smithay DRM/KMS + nested `winit` Wayland server frontend onto [`workspace::CompositorCore`]
 //! is the immediate next milestone tracked in `STATUS.md`.
 
+pub mod headless_render;
 pub mod layout;
 pub mod privacy;
 pub mod rules;
 pub mod tags;
+pub mod wayland_headless;
 pub mod workspace;
 
 pub use privacy::{GatedProtocol, PrivacyGate};
 pub use rules::WindowKind;
 pub use tags::TagMask;
+pub use wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 pub use workspace::{CompositorCore, NewWindowSpec};

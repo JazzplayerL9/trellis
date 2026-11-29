@@ -1,0 +1,353 @@
+//! End-to-end isolated Wayland client <-> Smithay headless compositor integration test.
+//!
+//! Boots a real [`HeadlessWaylandServer`] inside a throwaway `/tmp/trellis-wl-test-*`
+//! directory (never touching the host desktop's `WAYLAND_DISPLAY` or `~/.config`), connects
+//! a real `wayland-client`, and verifies:
+//! 1. `wl_compositor`, `wl_output` (`HEADLESS-0`), `xdg_wm_base`,
+//!    `zxdg_decoration_manager_v1`, and `zwlr_layer_shell_v1` globals are advertised.
+//! 2. Mapping two `xdg_toplevel` windows negotiates `ServerSide` decorations and computes
+//!    exact `dwl` master-stack tiled geometries (`mfact = 0.55`, gaps, bar work area).
+//! 3. Destroying the second window automatically reconfigures the first back to full width.
+//! 4. Creating a `wlr-layer-shell` bar surface receives an exact output-width configure.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use trellis_comp::HeadlessWaylandServer;
+use trellis_proto::TrellisConfig;
+use wayland_client::protocol::{wl_compositor, wl_output, wl_registry, wl_surface};
+use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::xdg::decoration::zv1::client::{
+    zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
+};
+use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+
+#[derive(Default)]
+struct TestClientState {
+    compositor: Option<wl_compositor::WlCompositor>,
+    wm_base: Option<xdg_wm_base::XdgWmBase>,
+    decoration_mgr: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
+    layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    outputs_seen: usize,
+    decoration_modes: Vec<zxdg_toplevel_decoration_v1::Mode>,
+    toplevel_sizes: Vec<(u32, i32, i32)>,
+    layer_sizes: Vec<(u32, u32)>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        (): &(),
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        {
+            match interface.as_str() {
+                "wl_compositor" => {
+                    state.compositor = Some(registry.bind(name, version.min(4), qh, ()));
+                }
+                "xdg_wm_base" => {
+                    state.wm_base = Some(registry.bind(name, version.min(2), qh, ()));
+                }
+                "zxdg_decoration_manager_v1" => {
+                    state.decoration_mgr = Some(registry.bind(name, version.min(1), qh, ()));
+                }
+                "zwlr_layer_shell_v1" => {
+                    state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()));
+                }
+                "wl_output" => {
+                    let _out: wl_output::WlOutput = registry.bind(name, version.min(4), qh, ());
+                    state.outputs_seen += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_compositor::WlCompositor, ()> for TestClientState {
+    fn event(
+        _: &mut Self,
+        _: &wl_compositor::WlCompositor,
+        _: wl_compositor::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_surface::WlSurface, ()> for TestClientState {
+    fn event(
+        _: &mut Self,
+        _: &wl_surface::WlSurface,
+        _: wl_surface::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for TestClientState {
+    fn event(
+        _: &mut Self,
+        _: &wl_output::WlOutput,
+        _: wl_output::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for TestClientState {
+    fn event(
+        _: &mut Self,
+        wm_base: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm_base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, u32> for TestClientState {
+    fn event(
+        _: &mut Self,
+        surface: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        _: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, u32> for TestClientState {
+    fn event(
+        state: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        tag: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+            state.toplevel_sizes.push((*tag, width, height));
+        }
+    }
+}
+
+impl Dispatch<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, ()> for TestClientState {
+    fn event(
+        _: &mut Self,
+        _: &zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+        _: zxdg_decoration_manager_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+        event: zxdg_toplevel_decoration_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event
+            && let wayland_client::WEnum::Value(val) = mode
+        {
+            state.decoration_modes.push(val);
+        }
+    }
+}
+
+impl Dispatch<zwlr_layer_shell_v1::ZwlrLayerShellV1, ()> for TestClientState {
+    fn event(
+        _: &mut Self,
+        _: &zwlr_layer_shell_v1::ZwlrLayerShellV1,
+        _: zwlr_layer_shell_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_layer_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            surface.ack_configure(serial);
+            state.layer_sizes.push((width, height));
+        }
+    }
+}
+
+fn isolated_runtime_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    std::env::temp_dir().join(format!(
+        "trellis-wl-{label}-{}-{nanos}",
+        std::process::id()
+    ))
+}
+
+#[test]
+fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("e2e");
+    let mut server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-test-0",
+        TrellisConfig::default(),
+        1920,
+        1080,
+    )?;
+    let socket_path = server.socket_path().to_path_buf();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let server_thread = std::thread::spawn(move || {
+        let _ = server.run_until(Duration::from_millis(2), |_| stop_bg.load(Ordering::Relaxed));
+        server.wm_state()
+    });
+
+    // Connect a REAL Wayland client to our isolated headless socket!
+    let stream = UnixStream::connect(&socket_path)?;
+    let conn = Connection::from_socket(stream)?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = TestClientState::default();
+
+    let _registry = conn.display().get_registry(&qh, ());
+    queue.roundtrip(&mut state)?;
+
+    assert_eq!(state.outputs_seen, 1);
+    let comp = state.compositor.clone().expect("wl_compositor bound");
+    let wm_base = state.wm_base.clone().expect("xdg_wm_base bound");
+    let dec_mgr = state
+        .decoration_mgr
+        .clone()
+        .expect("zxdg_decoration_manager_v1 bound");
+    let layer_shell = state
+        .layer_shell
+        .clone()
+        .expect("zwlr_layer_shell_v1 bound");
+
+    // 1. Create a wlr-layer-shell top bar surface with Top|Left|Right anchors and exclusive zone.
+    let bar_wl = comp.create_surface(&qh, ());
+    let bar_layer = layer_shell.get_layer_surface(
+        &bar_wl,
+        None,
+        zwlr_layer_shell_v1::Layer::Top,
+        "trellis-bar".to_owned(),
+        &qh,
+        (),
+    );
+    bar_layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left | zwlr_layer_surface_v1::Anchor::Right);
+    bar_layer.set_size(0, 28);
+    bar_layer.set_exclusive_zone(28);
+    bar_wl.commit();
+    queue.roundtrip(&mut state)?;
+    assert_eq!(state.layer_sizes.last(), Some(&(1920, 28)));
+
+    // 2. Map Window 1 -> receives ServerSide decoration + full tiled work area (1908x1040).
+    let s1 = comp.create_surface(&qh, ());
+    let x1 = wm_base.get_xdg_surface(&s1, &qh, 1);
+    let t1 = x1.get_toplevel(&qh, 1);
+    let d1 = dec_mgr.get_toplevel_decoration(&t1, &qh, ());
+    d1.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide); // Ask for CSD; compositor enforces SSD!
+    s1.commit();
+    queue.roundtrip(&mut state)?;
+
+    assert_eq!(
+        state.decoration_modes.last(),
+        Some(&zxdg_toplevel_decoration_v1::Mode::ServerSide),
+        "compositor must enforce ServerSide decorations"
+    );
+    assert_eq!(
+        state.toplevel_sizes.iter().rev().find(|(id, _, _)| *id == 1),
+        Some(&(1, 1908, 1040))
+    );
+
+    // 3. Map Window 2 -> master-stack splits 1908px (minus 6px inner gap = 1902px) at mfact=0.55!
+    //    Master = round(1902 * 0.55) = 1046px; Stack = 1902 - 1046 = 856px.
+    let s2 = comp.create_surface(&qh, ());
+    let x2 = wm_base.get_xdg_surface(&s2, &qh, 2);
+    let t2 = x2.get_toplevel(&qh, 2);
+    s2.commit();
+    queue.roundtrip(&mut state)?;
+
+    assert_eq!(
+        state.toplevel_sizes.iter().rev().find(|(id, _, _)| *id == 1),
+        Some(&(1, 1046, 1040))
+    );
+    assert_eq!(
+        state.toplevel_sizes.iter().rev().find(|(id, _, _)| *id == 2),
+        Some(&(2, 856, 1040))
+    );
+
+    // 4. Destroy Window 2 -> Window 1 re-expands to full width (1908x1040)!
+    t2.destroy();
+    x2.destroy();
+    s2.destroy();
+    queue.roundtrip(&mut state)?;
+    assert_eq!(
+        state.toplevel_sizes.iter().rev().find(|(id, _, _)| *id == 1),
+        Some(&(1, 1908, 1040))
+    );
+
+    bar_layer.destroy();
+    bar_wl.destroy();
+    d1.destroy();
+    t1.destroy();
+    x1.destroy();
+    s1.destroy();
+    queue.roundtrip(&mut state)?;
+
+    stop.store(true, Ordering::Relaxed);
+    let final_wm = server_thread.join().expect("headless server thread joined cleanly");
+    assert_eq!(final_wm.windows, Vec::new());
+
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}

@@ -1,0 +1,683 @@
+//! Deterministic headless RGBA framebuffer & PNG renderer for visual self-testing and
+//! documentation previews.
+//!
+//! Renders a complete Trellis Desktop frame—status bar (1–9 tags, active layout symbol,
+//! focused title, Privacy Blackout badge, AI Status pill, clock), tiled windows at the
+//! exact [`trellis_proto::Rect`] coordinates computed by [`crate::CompositorCore`],
+//! `dwl`-style focused/unfocused borders, and the compositor-drawn Privacy Blackout border
+//! frame—into an in-memory RGBA buffer or PNG file without requiring a GPU or physical monitor.
+
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::Path;
+
+use trellis_proto::config::{BarModule, RgbaColor};
+use trellis_proto::{AiProviderMode, OutputState, Rect, StateSnapshot, VoiceState};
+
+/// Simple 5×7 uppercase/ASCII pixel font glyph width for deterministic headless UI previews.
+const GLYPH_W: u32 = 5;
+
+/// In-memory RGBA8 framebuffer rendered directly from a Trellis [`StateSnapshot`].
+#[derive(Debug, Clone)]
+pub struct Framebuffer {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Framebuffer {
+    /// Creates a new solid-colored RGBA8 framebuffer.
+    #[must_use]
+    pub fn new(width: u32, height: u32, clear: RgbaColor) -> Self {
+        let pixel_count = usize::try_from(width)
+            .unwrap_or(0)
+            .saturating_mul(usize::try_from(height).unwrap_or(0));
+        let mut pixels = Vec::with_capacity(pixel_count.saturating_mul(4));
+        for _ in 0..pixel_count {
+            pixels.extend_from_slice(&[clear.r, clear.g, clear.b, clear.a]);
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// Returns framebuffer width in pixels.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Returns framebuffer height in pixels.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Returns the raw RGBA8 byte slice (`width * height * 4`).
+    #[must_use]
+    pub fn as_rgba(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    /// Samples a single pixel at `(x, y)` if inside bounds.
+    #[must_use]
+    pub fn get_pixel(&self, x: u32, y: u32) -> Option<RgbaColor> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let idx = (usize::try_from(y).ok()?.saturating_mul(usize::try_from(self.width).ok()?))
+            .saturating_add(usize::try_from(x).ok()?)
+            .saturating_mul(4);
+        Some(RgbaColor {
+            r: *self.pixels.get(idx)?,
+            g: *self.pixels.get(idx + 1)?,
+            b: *self.pixels.get(idx + 2)?,
+            a: *self.pixels.get(idx + 3)?,
+        })
+    }
+
+    /// Writes a single pixel with bounds checking.
+    pub fn set_pixel(&mut self, x: u32, y: u32, color: RgbaColor) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let (Ok(ux), Ok(uy), Ok(uw)) = (
+            usize::try_from(x),
+            usize::try_from(y),
+            usize::try_from(self.width),
+        ) else {
+            return;
+        };
+        let idx = uy.saturating_mul(uw).saturating_add(ux).saturating_mul(4);
+        if let Some(slice) = self.pixels.get_mut(idx..idx + 4) {
+            slice.copy_from_slice(&[color.r, color.g, color.b, color.a]);
+        }
+    }
+
+    /// Fills a logical rectangle clipped to framebuffer bounds.
+    pub fn fill_rect(&mut self, rect: Rect, color: RgbaColor) {
+        let x0 = u32::try_from(rect.x.max(0)).unwrap_or(0);
+        let y0 = u32::try_from(rect.y.max(0)).unwrap_or(0);
+        let x1 = x0.saturating_add(rect.width).min(self.width);
+        let y1 = y0.saturating_add(rect.height).min(self.height);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                self.set_pixel(x, y, color);
+            }
+        }
+    }
+
+    /// Draws an inner rectangle border of thickness `px` clipped to framebuffer bounds.
+    pub fn stroke_rect(&mut self, rect: Rect, thickness: u32, color: RgbaColor) {
+        if thickness == 0 || rect.width == 0 || rect.height == 0 {
+            return;
+        }
+        let t = thickness.min(rect.width / 2).min(rect.height / 2).max(1);
+        // Top
+        self.fill_rect(Rect { x: rect.x, y: rect.y, width: rect.width, height: t }, color);
+        // Bottom
+        let bottom_y = rect
+            .y
+            .saturating_add(i32::try_from(rect.height.saturating_sub(t)).unwrap_or(0));
+        self.fill_rect(Rect { x: rect.x, y: bottom_y, width: rect.width, height: t }, color);
+        // Left
+        self.fill_rect(Rect { x: rect.x, y: rect.y, width: t, height: rect.height }, color);
+        // Right
+        let right_x = rect
+            .x
+            .saturating_add(i32::try_from(rect.width.saturating_sub(t)).unwrap_or(0));
+        self.fill_rect(Rect { x: right_x, y: rect.y, width: t, height: rect.height }, color);
+    }
+
+    /// Draws crisp pixel text at `(x, y)` with integer scale factor `scale`.
+    pub fn draw_text(&mut self, x: i32, y: i32, text: &str, scale: u32, color: RgbaColor) {
+        let scale = scale.max(1);
+        let mut cursor_x = x;
+        let advance = i32::try_from((GLYPH_W + 1).saturating_mul(scale)).unwrap_or(6);
+        for ch in text.chars() {
+            let rows = glyph_5x7(ch);
+            for (row_idx, &bits) in rows.iter().enumerate() {
+                for col in 0..GLYPH_W {
+                    if (bits & (1_u8 << (GLYPH_W - 1 - col))) != 0 {
+                        let px = cursor_x
+                            .saturating_add(i32::try_from(col.saturating_mul(scale)).unwrap_or(0));
+                        let py = y.saturating_add(
+                            i32::try_from(
+                                u32::try_from(row_idx)
+                                    .unwrap_or(0)
+                                    .saturating_mul(scale),
+                            )
+                            .unwrap_or(0),
+                        );
+                        self.fill_rect(
+                            Rect {
+                                x: px,
+                                y: py,
+                                width: scale,
+                                height: scale,
+                            },
+                            color,
+                        );
+                    }
+                }
+            }
+            cursor_x = cursor_x.saturating_add(advance);
+        }
+    }
+
+    /// Encodes the framebuffer as an RGBA8 PNG file at `path`.
+    ///
+    /// # Errors
+    /// Returns an I/O or PNG encoding error if the file cannot be created or written.
+    pub fn write_png(&self, path: &Path) -> Result<(), std::io::Error> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = File::create(path)?;
+        let writer = BufWriter::new(file);
+        let mut encoder = png::Encoder::new(writer, self.width, self.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut png_writer = encoder
+            .write_header()
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        png_writer
+            .write_image_data(&self.pixels)
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        Ok(())
+    }
+}
+
+struct Palette {
+    bg: RgbaColor,
+    fg: RgbaColor,
+    muted: RgbaColor,
+    accent: RgbaColor,
+    border_focused: RgbaColor,
+    border_unfocused: RgbaColor,
+    urgent: RgbaColor,
+    privacy: RgbaColor,
+}
+
+impl Palette {
+    fn from_snapshot(snapshot: &StateSnapshot) -> Self {
+        Self {
+            bg: color_or(&snapshot.config.theme.background, 0x1c, 0x20, 0x1d),
+            fg: color_or(&snapshot.config.theme.foreground, 0xe6, 0xeb, 0xe4),
+            muted: color_or(&snapshot.config.theme.muted, 0x8f, 0x9b, 0x8e),
+            accent: color_or(&snapshot.config.theme.accent, 0x7e, 0xa8, 0x7b),
+            border_focused: color_or(&snapshot.config.theme.border_focused, 0x7e, 0xa8, 0x7b),
+            border_unfocused: color_or(&snapshot.config.theme.border_unfocused, 0x36, 0x3d, 0x37),
+            urgent: color_or(&snapshot.config.theme.urgent, 0xd9, 0x77, 0x57),
+            privacy: color_or(&snapshot.config.theme.privacy_indicator, 0xc4, 0x5c, 0x5c),
+        }
+    }
+}
+
+/// Renders a full desktop scene from `snapshot` (using the focused output's exact geometry,
+/// live theme tokens, status bar modules, tiled windows, and Privacy Blackout border).
+#[must_use]
+pub fn render_desktop_snapshot(snapshot: &StateSnapshot, clock_text: &str) -> Framebuffer {
+    let default_out = OutputState {
+        geometry: Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        },
+        ..OutputState::default()
+    };
+    let output = snapshot
+        .wm
+        .focused_output
+        .as_deref()
+        .and_then(|name| snapshot.wm.outputs.iter().find(|o| o.name == name))
+        .or_else(|| snapshot.wm.outputs.first())
+        .unwrap_or(&default_out);
+
+    let pal = Palette::from_snapshot(snapshot);
+    let mut fb = render_backdrop(output.geometry, &pal);
+    render_windows(&mut fb, snapshot, output, &pal);
+    if snapshot.config.bar.enabled {
+        render_bar(&mut fb, snapshot, output, &pal, clock_text);
+    }
+    if snapshot.privacy.active {
+        fb.stroke_rect(
+            Rect {
+                x: 0,
+                y: 0,
+                width: output.geometry.width,
+                height: output.geometry.height,
+            },
+            u32::from(snapshot.config.privacy.indicator_border_px),
+            pal.privacy,
+        );
+    }
+    fb
+}
+
+fn render_backdrop(geo: Rect, pal: &Palette) -> Framebuffer {
+    let wallpaper = RgbaColor {
+        r: pal.bg.r.saturating_sub(10),
+        g: pal.bg.g.saturating_sub(10),
+        b: pal.bg.b.saturating_sub(10),
+        a: 255,
+    };
+    let mut fb = Framebuffer::new(geo.width, geo.height, wallpaper);
+    let grid_col = RgbaColor {
+        r: pal.bg.r.saturating_add(4),
+        g: pal.bg.g.saturating_add(6),
+        b: pal.bg.b.saturating_add(4),
+        a: 255,
+    };
+    for gx in (0..geo.width).step_by(48) {
+        fb.fill_rect(
+            Rect {
+                x: i32::try_from(gx).unwrap_or(0),
+                y: 0,
+                width: 1,
+                height: geo.height,
+            },
+            grid_col,
+        );
+    }
+    for gy in (0..geo.height).step_by(48) {
+        fb.fill_rect(
+            Rect {
+                x: 0,
+                y: i32::try_from(gy).unwrap_or(0),
+                width: geo.width,
+                height: 1,
+            },
+            grid_col,
+        );
+    }
+    fb
+}
+
+fn render_windows(fb: &mut Framebuffer, snapshot: &StateSnapshot, output: &OutputState, pal: &Palette) {
+    let surface_fill = RgbaColor {
+        r: pal.bg.r.saturating_add(5),
+        g: pal.bg.g.saturating_add(7),
+        b: pal.bg.b.saturating_add(6),
+        a: 255,
+    };
+    let header_strip = RgbaColor {
+        r: pal.bg.r.saturating_add(14),
+        g: pal.bg.g.saturating_add(17),
+        b: pal.bg.b.saturating_add(15),
+        a: 255,
+    };
+    let border_px = u32::from(snapshot.config.theme.border_px);
+
+    for win in &snapshot.wm.windows {
+        if win.output != output.name || (win.tag_mask & output.selected_tags) == 0 {
+            continue;
+        }
+        let is_focused = snapshot.wm.focused_window_id == Some(win.id);
+        let b_color = if win.urgent {
+            pal.urgent
+        } else if is_focused {
+            pal.border_focused
+        } else {
+            pal.border_unfocused
+        };
+
+        fb.fill_rect(win.geometry, surface_fill);
+        let content_y = win.geometry.y.saturating_add(i32::try_from(border_px).unwrap_or(2));
+        let content_x = win.geometry.x.saturating_add(i32::try_from(border_px).unwrap_or(2));
+        let inner_w = win.geometry.width.saturating_sub(border_px.saturating_mul(2));
+        fb.fill_rect(
+            Rect {
+                x: content_x,
+                y: content_y,
+                width: inner_w,
+                height: 26,
+            },
+            header_strip,
+        );
+        fb.draw_text(
+            content_x.saturating_add(10),
+            content_y.saturating_add(7),
+            &format!("{}  |  {}", win.app_id, win.title),
+            2,
+            if is_focused { pal.accent } else { pal.muted },
+        );
+        render_window_preview_body(
+            fb,
+            win.geometry,
+            &win.app_id,
+            pal.accent,
+            pal.urgent,
+            pal.fg,
+            pal.muted,
+        );
+        fb.stroke_rect(win.geometry, border_px, b_color);
+    }
+}
+
+fn render_bar(
+    fb: &mut Framebuffer,
+    snapshot: &StateSnapshot,
+    output: &OutputState,
+    pal: &Palette,
+    clock_text: &str,
+) {
+    let bar_h = u32::from(snapshot.config.bar.height_px);
+    let bar_y = match snapshot.config.bar.edge {
+        trellis_proto::config::BarEdge::Top => 0,
+        trellis_proto::config::BarEdge::Bottom => {
+            i32::try_from(output.geometry.height.saturating_sub(bar_h)).unwrap_or(0)
+        }
+    };
+    fb.fill_rect(
+        Rect {
+            x: 0,
+            y: bar_y,
+            width: output.geometry.width,
+            height: bar_h,
+        },
+        pal.bg,
+    );
+    let text_y = bar_y.saturating_add(i32::try_from(bar_h.saturating_sub(14) / 2).unwrap_or(6));
+    let mut cursor_x: i32 = 12;
+
+    if snapshot.config.bar.has_module(BarModule::Tags) {
+        for tag in 1..=9_u8 {
+            let bit = 1_u16 << (tag - 1);
+            let is_urg = (output.urgent_tags & bit) != 0;
+            let is_sel = (output.selected_tags & bit) != 0;
+            let is_occ = (output.occupied_tags & bit) != 0;
+
+            if is_urg || is_sel {
+                let pill_col = if is_urg { pal.urgent } else { pal.accent };
+                fb.fill_rect(
+                    Rect {
+                        x: cursor_x - 3,
+                        y: bar_y + 3,
+                        width: 22,
+                        height: bar_h.saturating_sub(6),
+                    },
+                    pill_col,
+                );
+                fb.draw_text(cursor_x + 3, text_y, &tag.to_string(), 2, pal.bg);
+            } else {
+                let col = if is_occ { pal.fg } else { pal.muted };
+                fb.draw_text(cursor_x + 3, text_y, &tag.to_string(), 2, col);
+            }
+            cursor_x = cursor_x.saturating_add(26);
+        }
+        cursor_x = cursor_x.saturating_add(10);
+        fb.draw_text(cursor_x, text_y, output.layout.symbol(), 2, pal.muted);
+        cursor_x = cursor_x.saturating_add(52);
+    }
+
+    if snapshot.config.bar.has_module(BarModule::WindowTitle) {
+        let title = output.focused_title.as_deref().unwrap_or("TRELLIS DESKTOP");
+        fb.draw_text(cursor_x, text_y, title, 2, pal.fg);
+    }
+
+    let mut right_x = i32::try_from(output.geometry.width)
+        .unwrap_or(1280)
+        .saturating_sub(14);
+    if snapshot.config.bar.has_module(BarModule::Clock) {
+        let w = text_pixel_width(clock_text, 2);
+        right_x = right_x.saturating_sub(w);
+        fb.draw_text(right_x, text_y, clock_text, 2, pal.fg);
+        right_x = right_x.saturating_sub(24);
+    }
+
+    if snapshot.config.bar.has_module(BarModule::AiStatus) {
+        let ai_label = format_bar_ai_label(snapshot);
+        let w = text_pixel_width(&ai_label, 2);
+        right_x = right_x.saturating_sub(w);
+        fb.draw_text(
+            right_x,
+            text_y,
+            &ai_label,
+            2,
+            if snapshot.privacy.active { pal.privacy } else { pal.accent },
+        );
+        right_x = right_x.saturating_sub(22);
+    }
+
+    if snapshot.privacy.active {
+        let badge = "PRIVACY BLACKOUT";
+        let w = text_pixel_width(badge, 2);
+        right_x = right_x.saturating_sub(w + 14);
+        fb.fill_rect(
+            Rect {
+                x: right_x,
+                y: bar_y + 3,
+                width: u32::try_from(w + 14).unwrap_or(180),
+                height: bar_h.saturating_sub(6),
+            },
+            pal.privacy,
+        );
+        fb.draw_text(right_x + 7, text_y, badge, 2, pal.bg);
+    }
+}
+
+fn format_bar_ai_label(snapshot: &StateSnapshot) -> String {
+    if snapshot.privacy.active {
+        return "AI:BLACKOUT".to_owned();
+    }
+    let mode = match snapshot.ai.provider_mode {
+        AiProviderMode::Offline => "OFFLINE",
+        AiProviderMode::Local => "LOCAL",
+        AiProviderMode::Cloud => "CLOUD",
+    };
+    let voice = match snapshot.ai.voice_state {
+        VoiceState::Off => "",
+        VoiceState::WakeWordArmed => " MIC:ARMED",
+        VoiceState::WorkshopActive => " WORKSHOP",
+        VoiceState::BlackoutSevered => " MIC:CUT",
+    };
+    snapshot.ai.quota_remaining_pct.map_or_else(
+        || format!("AI:{mode}{voice}"),
+        |pct| format!("AI:{mode} {pct}%{voice}"),
+    )
+}
+
+fn render_window_preview_body(
+    fb: &mut Framebuffer,
+    geo: Rect,
+    app_id: &str,
+    accent: RgbaColor,
+    urgent: RgbaColor,
+    fg: RgbaColor,
+    muted: RgbaColor,
+) {
+    let base_x = geo.x.saturating_add(16);
+    let base_y = geo.y.saturating_add(44);
+    let inner_w = geo.width.saturating_sub(32);
+    if inner_w < 80 || geo.height < 120 {
+        return;
+    }
+
+    if app_id.contains("btop") {
+        let bars: [(&str, u32, RgbaColor); 4] = [
+            ("CPU 34%", 34, accent),
+            ("MEM 48%", 48, accent),
+            ("GPU 22%", 22, accent),
+            ("TMP 61C", 61, urgent),
+        ];
+        for (idx, (label, pct, col)) in bars.iter().enumerate() {
+            let y = base_y.saturating_add(i32::try_from(idx.saturating_mul(36)).unwrap_or(0));
+            fb.draw_text(base_x, y, label, 2, fg);
+            let bar_y = y.saturating_add(18);
+            let track_w = inner_w.min(460);
+            fb.fill_rect(Rect { x: base_x, y: bar_y, width: track_w, height: 10 }, muted);
+            let fill_w = track_w.saturating_mul(*pct) / 100;
+            fb.fill_rect(Rect { x: base_x, y: bar_y, width: fill_w, height: 10 }, *col);
+        }
+    } else if app_id.contains("term") || app_id.contains("foot") {
+        let lines = [
+            "$ CARGO TEST --WORKSPACE",
+            "  TRELLIS-COMP     19 PASSED",
+            "  TRELLIS-PROTO    15 PASSED",
+            "  TRELLIS-SHELL     5 PASSED",
+            "  TRELLIS-SUP       4 PASSED",
+            "$ CARGO MUTANTS  49 CAUGHT / 0 MISSED",
+            "$ CARGO +NIGHTLY MIRI TEST  34 OK",
+        ];
+        for (idx, line) in lines.iter().enumerate() {
+            let y = base_y.saturating_add(i32::try_from(idx.saturating_mul(24)).unwrap_or(0));
+            let col = if line.starts_with('$') { accent } else { fg };
+            fb.draw_text(base_x, y, line, 2, col);
+        }
+    } else {
+        let lines = [
+            "TRELLIS-COMP  HEADLESS-0  1280X720",
+            "LAYOUT: DWL MASTER-STACK  MFACT 0.55",
+            "CONFIG: HOT-RELOAD TOML  <10MS",
+            "PRIVACY: COMPOSITOR PROTOCOL GATE",
+        ];
+        for (idx, line) in lines.iter().enumerate() {
+            let y = base_y.saturating_add(i32::try_from(idx.saturating_mul(24)).unwrap_or(0));
+            fb.draw_text(base_x, y, line, 2, muted);
+        }
+    }
+}
+
+fn color_or(hex: &str, r: u8, g: u8, b: u8) -> RgbaColor {
+    RgbaColor::parse_hex("theme", hex).unwrap_or(RgbaColor { r, g, b, a: 255 })
+}
+
+fn text_pixel_width(text: &str, scale: u32) -> i32 {
+    let chars = u32::try_from(text.chars().count()).unwrap_or(0);
+    i32::try_from(chars.saturating_mul((GLYPH_W + 1).saturating_mul(scale))).unwrap_or(0)
+}
+
+#[allow(clippy::too_many_lines)]
+const fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
+        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+        '0' => [0b01110, 0b10011, 0b10101, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100],
+        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        '=' => [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000],
+        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+        '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
+        '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
+        ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
+        '<' => [0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010],
+        '>' => [0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000],
+        '|' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        '$' => [0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100],
+        '&' => [0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101],
+        _ => [0; 7],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_renderer_draws_privacy_border_only_when_active() {
+        let mut snap = StateSnapshot::default();
+        snap.wm.outputs.push(OutputState {
+            name: "HEADLESS-0".to_owned(),
+            geometry: Rect {
+                x: 0,
+                y: 0,
+                width: 320,
+                height: 200,
+            },
+            ..OutputState::default()
+        });
+        snap.wm.focused_output = Some("HEADLESS-0".to_owned());
+
+        let normal = render_desktop_snapshot(&snap, "22:00");
+        let priv_col = RgbaColor {
+            r: 0xc4,
+            g: 0x5c,
+            b: 0x5c,
+            a: 255,
+        };
+        assert_ne!(normal.get_pixel(0, 0), Some(priv_col));
+
+        snap.privacy.active = true;
+        let blackout = render_desktop_snapshot(&snap, "22:00");
+        assert_eq!(blackout.get_pixel(0, 0), Some(priv_col));
+        assert_eq!(blackout.get_pixel(319, 199), Some(priv_col));
+    }
+
+    #[test]
+    fn headless_renderer_skips_windows_on_unselected_tags() {
+        let mut snap = StateSnapshot::default();
+        snap.config.bar.enabled = false;
+        snap.wm.outputs.push(OutputState {
+            name: "HEADLESS-0".to_owned(),
+            geometry: Rect {
+                x: 0,
+                y: 0,
+                width: 200,
+                height: 200,
+            },
+            selected_tags: 0b0000_0001, // Tag 1 only
+            ..OutputState::default()
+        });
+        snap.wm.focused_output = Some("HEADLESS-0".to_owned());
+        let baseline = render_desktop_snapshot(&snap, "22:00");
+
+        // Add a window exclusively on Tag 3 (unselected) -> must not alter rendered pixels!
+        snap.wm.windows.push(trellis_proto::WindowSummary {
+            id: 1,
+            app_id: "hidden".to_owned(),
+            title: "Hidden".to_owned(),
+            output: "HEADLESS-0".to_owned(),
+            tag_mask: 0b0000_0100,
+            floating: false,
+            fullscreen: false,
+            urgent: true,
+            geometry: Rect {
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 100,
+            },
+        });
+        let with_hidden = render_desktop_snapshot(&snap, "22:00");
+        assert_eq!(baseline.as_rgba(), with_hidden.as_rgba());
+    }
+}
