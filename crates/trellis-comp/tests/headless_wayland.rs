@@ -10,8 +10,6 @@
 //! 3. Destroying the second window automatically reconfigures the first back to full width.
 //! 4. Creating a `wlr-layer-shell` bar surface receives an exact output-width configure.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -416,16 +414,16 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
     queue.roundtrip(&mut state)?;
 
     assert_eq!(state.outputs_seen, 1);
-    let comp = state.compositor.clone().expect("wl_compositor bound");
-    let wm_base = state.wm_base.clone().expect("xdg_wm_base bound");
+    let comp = state.compositor.clone().ok_or("wl_compositor bound")?;
+    let wm_base = state.wm_base.clone().ok_or("xdg_wm_base bound")?;
     let dec_mgr = state
         .decoration_mgr
         .clone()
-        .expect("zxdg_decoration_manager_v1 bound");
+        .ok_or("zxdg_decoration_manager_v1 bound")?;
     let layer_shell = state
         .layer_shell
         .clone()
-        .expect("zwlr_layer_shell_v1 bound");
+        .ok_or("zwlr_layer_shell_v1 bound")?;
 
     // 1. Create a wlr-layer-shell top bar surface with Top|Left|Right anchors and exclusive zone.
     let bar_wl = comp.create_surface(&qh, ());
@@ -521,7 +519,7 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
     stop.store(true, Ordering::Relaxed);
     let final_wm = server_thread
         .join()
-        .expect("headless server thread joined cleanly");
+        .map_err(|_| "headless server thread panicked")?;
     assert_eq!(final_wm.windows, Vec::new());
 
     let _ = std::fs::remove_dir_all(&runtime_dir);
@@ -532,11 +530,11 @@ fn press_key(
     shared_srv: &Arc<Mutex<HeadlessWaylandServer>>,
     mods: KeyModifiers,
     key: KeySymbol,
-) -> Result<Option<ActionOutcome>, trellis_comp::HeadlessError> {
-    let mut srv = shared_srv.lock().unwrap();
-    let res = srv.simulate_key(mods, key);
+) -> Result<Option<ActionOutcome>, Box<dyn std::error::Error>> {
+    let mut srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
+    let res = srv.simulate_key(mods, key)?;
     drop(srv);
-    res
+    Ok(res)
 }
 
 fn latest_size(state: &TestClientState, id: u32) -> Option<(i32, i32)> {
@@ -582,8 +580,8 @@ fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
     let _registry = conn.display().get_registry(&qh, ());
     queue.roundtrip(&mut state)?;
 
-    let comp = state.compositor.clone().expect("wl_compositor");
-    let wm_base = state.wm_base.clone().expect("xdg_wm_base");
+    let comp = state.compositor.clone().ok_or("wl_compositor")?;
+    let wm_base = state.wm_base.clone().ok_or("xdg_wm_base")?;
 
     // Map two real Wayland toplevel windows -> starts at mfact = 0.55 (1046 + 856).
     let s1 = comp.create_surface(&qh, ());
@@ -622,7 +620,7 @@ fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
     )?;
     assert!(matches!(privacy_outcome, Some(ActionOutcome::PrivacyChanged(p)) if p.active));
     let ai_allowed = {
-        let srv = shared_srv.lock().unwrap();
+        let srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
         let allowed = srv
             .state()
             .core
@@ -694,12 +692,12 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
     let _registry = conn.display().get_registry(&qh, ());
     queue.roundtrip(&mut state)?;
 
-    let comp = state.compositor.clone().expect("wl_compositor");
+    let comp = state.compositor.clone().ok_or("wl_compositor")?;
     let lock_mgr = state
         .lock_manager
         .clone()
-        .expect("ext_session_lock_manager_v1 bound");
-    let output = state.bound_output.clone().expect("wl_output bound");
+        .ok_or("ext_session_lock_manager_v1 bound")?;
+    let output = state.bound_output.clone().ok_or("wl_output bound")?;
 
     // 1. Acquire real ext-session-lock-v1 lock -> compositor confirms locked & engages PrivacyGate!
     let lock = lock_mgr.lock(&qh, ());
@@ -711,7 +709,7 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
     assert!(!state.lock_finished);
 
     let (locked_now, ai_blocked) = {
-        let srv = shared_srv.lock().unwrap();
+        let srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
         let locked = srv.state().is_session_locked();
         let blocked = !srv
             .state()
@@ -736,7 +734,7 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
     lock_wl.commit();
     queue.roundtrip(&mut state)?;
     let committed = {
-        let srv = shared_srv.lock().unwrap();
+        let srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
         let res = srv.state().is_lock_surface_committed() && srv.state().lock_surface_count() == 1;
         drop(srv);
         res
@@ -753,7 +751,7 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
     queue.roundtrip(&mut state)?;
 
     let (still_locked, privacy_after) = {
-        let srv = shared_srv.lock().unwrap();
+        let srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
         let res = (
             srv.state().is_session_locked(),
             srv.state().core.privacy_gate().state(),
@@ -866,7 +864,7 @@ fn rogue_session_lock_client_cannot_unlock_and_keybinds_are_inert_while_locked()
             (KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('e')),
             (KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p')),
         ] {
-            assert_eq!(press_key_checked(&shared_srv, mods, key)?, None);
+            assert_eq!(press_key(&shared_srv, mods, key)?, None);
         }
         assert!(server_locked(&shared_srv)?);
 
@@ -884,15 +882,6 @@ fn rogue_session_lock_client_cannot_unlock_and_keybinds_are_inert_while_locked()
     let _ = bg.join();
     let _ = std::fs::remove_dir_all(&runtime_dir);
     outcome
-}
-
-fn press_key_checked(
-    shared_srv: &Arc<Mutex<HeadlessWaylandServer>>,
-    mods: KeyModifiers,
-    key: KeySymbol,
-) -> Result<Option<ActionOutcome>, Box<dyn std::error::Error>> {
-    let mut srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
-    Ok(srv.simulate_key(mods, key)?)
 }
 
 #[test]
@@ -931,9 +920,9 @@ fn real_wayland_client_receives_keyboard_pointer_and_frame_callbacks()
     let _registry = conn.display().get_registry(&qh, ());
     queue.roundtrip(&mut state)?;
 
-    let comp = state.compositor.clone().expect("wl_compositor");
-    let wm_base = state.wm_base.clone().expect("xdg_wm_base");
-    let seat = state.seat.clone().expect("wl_seat bound");
+    let comp = state.compositor.clone().ok_or("wl_compositor")?;
+    let wm_base = state.wm_base.clone().ok_or("xdg_wm_base")?;
+    let seat = state.seat.clone().ok_or("wl_seat bound")?;
     let _kbd = seat.get_keyboard(&qh, ());
     let _ptr = seat.get_pointer(&qh, ());
 
@@ -946,7 +935,7 @@ fn real_wayland_client_receives_keyboard_pointer_and_frame_callbacks()
 
     // Forward real pointer motion + left click + keystroke + frame callback!
     {
-        let mut srv = shared_srv.lock().unwrap();
+        let mut srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
         srv.handle_pointer_absolute(400.0, 400.0)?;
         srv.handle_pointer_button(0x110, ButtonState::Pressed)?;
         srv.forward_key_event(30 + 8, KeyState::Pressed)?; // evdev KEY_A (30)
@@ -1027,15 +1016,15 @@ fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click
     let _reg_a = conn_a.display().get_registry(&qh_a, ());
     queue_a.roundtrip(&mut state_a)?;
 
-    let comp_a = state_a.compositor.clone().expect("client A wl_compositor");
-    let wm_a = state_a.wm_base.clone().expect("client A xdg_wm_base");
+    let comp_a = state_a.compositor.clone().ok_or("client A wl_compositor")?;
+    let wm_a = state_a.wm_base.clone().ok_or("client A xdg_wm_base")?;
     let surf_a = comp_a.create_surface(&qh_a, ());
     let xdg_a = wm_a.get_xdg_surface(&surf_a, &qh_a, 1);
     let top_a = xdg_a.get_toplevel(&qh_a, 1);
     surf_a.commit();
     queue_a.roundtrip(&mut state_a)?;
 
-    let first_size_a = latest_size(&state_a, 1).expect("client A received initial configure");
+    let first_size_a = latest_size(&state_a, 1).ok_or("client A received initial configure")?;
     assert_eq!(first_size_a, (1488, 960));
 
     // Connect Client B (simulates pressing Super+Enter a second time for a second `foot`).
@@ -1047,8 +1036,8 @@ fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click
     let _reg_b = conn_b.display().get_registry(&qh_b, ());
     queue_b.roundtrip(&mut state_b)?;
 
-    let comp_b = state_b.compositor.clone().expect("client B wl_compositor");
-    let wm_b = state_b.wm_base.clone().expect("client B xdg_wm_base");
+    let comp_b = state_b.compositor.clone().ok_or("client B wl_compositor")?;
+    let wm_b = state_b.wm_base.clone().ok_or("client B xdg_wm_base")?;
     let surf_b = comp_b.create_surface(&qh_b, ());
     let xdg_b = wm_b.get_xdg_surface(&surf_b, &qh_b, 1);
     let top_b = xdg_b.get_toplevel(&qh_b, 1);
@@ -1057,8 +1046,8 @@ fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click
     queue_a.roundtrip(&mut state_a)?;
 
     // BOTH Client A and Client B must remain tracked and receive tiled master/stack widths!
-    let tiled_a = latest_size(&state_a, 1).expect("client A received tiled resize configure");
-    let tiled_b = latest_size(&state_b, 1).expect("client B received tiled configure");
+    let tiled_a = latest_size(&state_a, 1).ok_or("client A received tiled resize configure")?;
+    let tiled_b = latest_size(&state_b, 1).ok_or("client B received tiled configure")?;
     assert!(
         tiled_a.0 < first_size_a.0,
         "client A must shrink from {first_size_a:?} into master half, got {tiled_a:?}"
@@ -1072,7 +1061,7 @@ fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click
 
     // Click workspace tag pill `2` in the top status bar -> switches active tag to Tag 2!
     {
-        let mut srv = shared_srv.lock().unwrap();
+        let mut srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
         srv.handle_pointer_absolute(42.0, 14.0)?;
         srv.handle_pointer_button(0x110, ButtonState::Pressed)?;
         let selected = srv.wm_state().outputs.first().map(|o| o.selected_tags);
@@ -1235,12 +1224,12 @@ fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
     let surf_a = state_a
         .compositor
         .clone()
-        .expect("A")
+        .ok_or("A")?
         .create_surface(&qh_a, ());
     let xdg_a = state_a
         .wm_base
         .clone()
-        .expect("A")
+        .ok_or("A")?
         .get_xdg_surface(&surf_a, &qh_a, 1);
     let top_a = xdg_a.get_toplevel(&qh_a, 1);
     top_a.set_app_id("firefox".to_owned());
@@ -1257,12 +1246,12 @@ fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
     let surf_b = state_b
         .compositor
         .clone()
-        .expect("B")
+        .ok_or("B")?
         .create_surface(&qh_b, ());
     let xdg_b = state_b
         .wm_base
         .clone()
-        .expect("B")
+        .ok_or("B")?
         .get_xdg_surface(&surf_b, &qh_b, 1);
     let top_b = xdg_b.get_toplevel(&qh_b, 1);
     top_b.set_app_id("foot".to_owned());
@@ -1271,20 +1260,20 @@ fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
     queue_b.roundtrip(&mut state_b)?;
 
     {
-        let mut srv = shared_srv.lock().unwrap();
+        let mut srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
         let wm = srv.wm_state();
         assert_eq!(wm.windows.len(), 2);
         let id_a = wm
             .windows
             .iter()
             .find(|w| w.app_id == "firefox")
-            .expect("firefox window synced")
+            .ok_or("firefox window synced")?
             .id;
         let id_b = wm
             .windows
             .iter()
             .find(|w| w.app_id == "foot")
-            .expect("foot window synced")
+            .ok_or("foot window synced")?
             .id;
         assert_eq!(wm.focused_window_id, Some(id_b));
         assert_eq!(
