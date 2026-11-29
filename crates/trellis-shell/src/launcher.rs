@@ -3,8 +3,10 @@
 //!
 //! Scans standard `XDG_DATA_DIRS` (`/usr/share/applications`) and user
 //! (`~/.local/share/applications`) desktop entries, filters hidden/non-display entries,
-//! strips freedesktop `%f/%F/%u/%U/%i/%c/%k` field codes, and spawns the chosen app
-//! detached with native Wayland environment variables.
+//! expands freedesktop `Exec=` field codes per the Desktop Entry Specification (see
+//! [`expand_exec`]), and spawns the chosen app detached with native Wayland environment
+//! variables. Commands are always executed directly as an argv vector; no shell is ever
+//! involved.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
@@ -20,7 +22,7 @@ pub struct DesktopApp {
     pub name: String,
     /// Optional short subtitle (`GenericName=` or `Comment=`).
     pub description: String,
-    /// Sanitized command-line tokens (`Exec=`, with `%u`/`%f`/etc. field codes stripped).
+    /// Command-line tokens from `Exec=` with field codes expanded (see [`expand_exec`]).
     pub argv: Vec<String>,
     /// Whether the application expects a terminal (`Terminal=true`).
     pub terminal: bool,
@@ -52,7 +54,7 @@ pub fn discover_desktop_apps_in(dirs: &[PathBuf]) -> Vec<DesktopApp> {
                 continue;
             }
             if let Ok(raw) = std::fs::read_to_string(&path)
-                && let Some(app) = parse_desktop_entry(&raw)
+                && let Some(app) = parse_desktop_entry_at(&raw, Some(&path))
             {
                 let key = app.name.to_ascii_lowercase();
                 by_name.insert(key, app);
@@ -63,9 +65,19 @@ pub fn discover_desktop_apps_in(dirs: &[PathBuf]) -> Vec<DesktopApp> {
 }
 
 /// Parses a single `.desktop` file's `[Desktop Entry]` section into a [`DesktopApp`].
+///
+/// Equivalent to [`parse_desktop_entry_at`] without a known file path (`%k` expands to
+/// nothing).
 #[must_use]
 pub fn parse_desktop_entry(contents: &str) -> Option<DesktopApp> {
+    parse_desktop_entry_at(contents, None)
+}
+
+/// Parses a `.desktop` file located at `path` (used for the `%k` field code).
+#[must_use]
+pub fn parse_desktop_entry_at(contents: &str, path: Option<&Path>) -> Option<DesktopApp> {
     let mut in_main = false;
+    let mut icon: Option<String> = None;
     let mut entry_type: Option<&str> = None;
     let mut name: Option<String> = None;
     let mut generic: Option<String> = None;
@@ -96,6 +108,7 @@ pub fn parse_desktop_entry(contents: &str) -> Option<DesktopApp> {
             "Name" if name.is_none() => name = Some(val.to_owned()),
             "GenericName" if generic.is_none() => generic = Some(val.to_owned()),
             "Exec" => exec_raw = Some(val.to_owned()),
+            "Icon" => icon = Some(val.to_owned()).filter(|i| !i.is_empty()),
             "NoDisplay" => no_display = val.eq_ignore_ascii_case("true"),
             "Hidden" => hidden = val.eq_ignore_ascii_case("true"),
             "Terminal" => terminal = val.eq_ignore_ascii_case("true"),
@@ -107,7 +120,12 @@ pub fn parse_desktop_entry(contents: &str) -> Option<DesktopApp> {
         return None;
     }
     let name = name.filter(|n| !n.trim().is_empty())?;
-    let argv = sanitize_exec_tokens(&exec_raw?);
+    let ctx = ExecContext {
+        name: Some(name.clone()),
+        icon,
+        desktop_file: path.map(|p| p.to_string_lossy().into_owned()),
+    };
+    let argv = expand_exec(&exec_raw?, &ctx);
     if argv.is_empty() {
         return None;
     }
@@ -119,11 +137,54 @@ pub fn parse_desktop_entry(contents: &str) -> Option<DesktopApp> {
     })
 }
 
-/// Splits a freedesktop `Exec=` line into tokens, stripping `%f/%F/%u/%U/%i/%c/%k` codes.
+/// Values substituted for the `%c`, `%i`, and `%k` field codes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecContext {
+    /// `Name=` of the entry (`%c`).
+    pub name: Option<String>,
+    /// `Icon=` of the entry (`%i` expands to `--icon <Icon>` when set).
+    pub icon: Option<String>,
+    /// Location of the `.desktop` file (`%k`).
+    pub desktop_file: Option<String>,
+}
+
+/// Splits a freedesktop `Exec=` line into argv tokens with field codes expanded using an
+/// empty [`ExecContext`]. Also used for ad-hoc commands typed into the launcher.
 #[must_use]
 pub fn sanitize_exec_tokens(exec: &str) -> Vec<String> {
+    expand_exec(exec, &ExecContext::default())
+}
+
+/// Splits an `Exec=` value into argv tokens and expands field codes per the freedesktop
+/// Desktop Entry Specification, for a launch **without** files or URLs.
+///
+/// - `%f %F %u %U` (and deprecated `%d %D %n %N`): no files are passed, so any argument
+///   containing one is dropped entirely (`--file=%f` disappears instead of passing a
+///   literal `%f` or a dangling `--file=`).
+/// - `%i`: as a standalone argument, becomes `--icon <Icon>` if `Icon=` is set, otherwise
+///   nothing; embedded in a larger argument it is removed.
+/// - `%c`: replaced by the entry `Name=`; `%k`: replaced by the `.desktop` file path.
+/// - `%v %m` (deprecated) and unknown codes are removed.
+/// - `%%` becomes a literal `%`.
+///
+/// Arguments that become empty solely through field-code removal are dropped; explicitly
+/// quoted empty arguments (`""`) are preserved. The result is only ever passed directly to
+/// `exec`, never to a shell, so no shell metacharacters are interpreted.
+#[must_use]
+pub fn expand_exec(exec: &str, ctx: &ExecContext) -> Vec<String> {
+    let mut out = Vec::new();
+    for (token, quoted) in split_exec_tokens(exec) {
+        expand_token(&token, quoted, ctx, &mut out);
+    }
+    out
+}
+
+/// Tokenizes with double/single quotes and backslash escapes; returns `(token, was_quoted)`.
+fn split_exec_tokens(exec: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut cur = String::new();
+    let mut in_token = false;
+    let mut quoted = false;
     let mut quote: Option<char> = None;
     let mut escaped = false;
 
@@ -135,6 +196,7 @@ pub fn sanitize_exec_tokens(exec: &str) -> Vec<String> {
         }
         if ch == '\\' && quote != Some('\'') {
             escaped = true;
+            in_token = true;
             continue;
         }
         if let Some(q) = quote {
@@ -146,31 +208,67 @@ pub fn sanitize_exec_tokens(exec: &str) -> Vec<String> {
             continue;
         }
         match ch {
-            '"' | '\'' => quote = Some(ch),
-            c if c.is_whitespace() => {
-                if !cur.is_empty() {
-                    push_filtered_token(&mut out, std::mem::take(&mut cur));
-                }
+            '"' | '\'' => {
+                quote = Some(ch);
+                in_token = true;
+                quoted = true;
             }
-            _ => cur.push(ch),
+            c if c.is_whitespace() => {
+                if in_token {
+                    out.push((std::mem::take(&mut cur), quoted));
+                }
+                in_token = false;
+                quoted = false;
+            }
+            _ => {
+                cur.push(ch);
+                in_token = true;
+            }
         }
     }
-    if !cur.is_empty() {
-        push_filtered_token(&mut out, cur);
+    if in_token {
+        out.push((cur, quoted));
     }
     out
 }
 
-fn push_filtered_token(out: &mut Vec<String>, token: String) {
-    if matches!(
-        token.as_str(),
-        "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%i" | "%c" | "%k" | "%v" | "%m"
-    ) {
+fn expand_token(token: &str, quoted: bool, ctx: &ExecContext, out: &mut Vec<String>) {
+    if token == "%i" {
+        if let Some(icon) = &ctx.icon {
+            out.push("--icon".to_owned());
+            out.push(icon.clone());
+        }
         return;
     }
-    if !token.is_empty() {
-        out.push(token);
+    let mut result = String::with_capacity(token.len());
+    let mut had_code = false;
+    let mut chars = token.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            result.push(ch);
+            continue;
+        }
+        match chars.next() {
+            // `%%` unescapes to `%`; a trailing lone `%` is kept literally.
+            Some('%') | None => result.push('%'),
+            // File/URL codes: we never pass files, so the whole argument is meaningless.
+            Some('f' | 'F' | 'u' | 'U' | 'd' | 'D' | 'n' | 'N') => return,
+            Some('c') => {
+                had_code = true;
+                result.push_str(ctx.name.as_deref().unwrap_or_default());
+            }
+            Some('k') => {
+                had_code = true;
+                result.push_str(ctx.desktop_file.as_deref().unwrap_or_default());
+            }
+            // %i embedded in a larger argument, deprecated %v/%m, and unknown codes.
+            Some(_) => had_code = true,
+        }
     }
+    if result.is_empty() && (had_code || !quoted) {
+        return;
+    }
+    out.push(result);
 }
 
 /// Filters `apps` by case-insensitive substring/subsequence query (prioritizing prefix matches).
@@ -446,6 +544,67 @@ mod tests {
         let hidden =
             "[Desktop Entry]\nType=Application\nName=Helper\nExec=/bin/true\nNoDisplay=true\n";
         assert!(parse_desktop_entry(hidden).is_none());
+    }
+
+    #[test]
+    fn exec_field_codes_follow_the_desktop_entry_spec() {
+        let ctx = ExecContext {
+            name: Some("My App".to_owned()),
+            icon: Some("my-icon".to_owned()),
+            desktop_file: Some("/usr/share/applications/my.desktop".to_owned()),
+        };
+        // Embedded file codes drop the whole argument; %% unescapes to %.
+        assert_eq!(
+            expand_exec("app --file=%f --pct=100%% %U", &ctx),
+            vec!["app", "--pct=100%"]
+        );
+        // %i expands to two arguments; %c and %k substitute inline.
+        assert_eq!(
+            expand_exec("app %i --name=%c --from %k", &ctx),
+            vec![
+                "app",
+                "--icon",
+                "my-icon",
+                "--name=My App",
+                "--from",
+                "/usr/share/applications/my.desktop"
+            ]
+        );
+        // Without an icon %i vanishes; deprecated and unknown codes are removed.
+        assert_eq!(
+            expand_exec(
+                "app %i %v %m -x%z %d %D %n %N %F %u",
+                &ExecContext::default()
+            ),
+            vec!["app", "-x"]
+        );
+        // Quoted empty argument survives; quoted %% unescapes; trailing lone % stays.
+        assert_eq!(
+            expand_exec(r#"app "" "50%%" 100%"#, &ExecContext::default()),
+            vec!["app", "", "50%", "100%"]
+        );
+        // Shell metacharacters are passed through as plain argv, never interpreted.
+        assert_eq!(
+            expand_exec("app ; echo $(id) | cat", &ExecContext::default()),
+            vec!["app", ";", "echo", "$(id)", "|", "cat"]
+        );
+    }
+
+    #[test]
+    fn parse_desktop_entry_at_uses_name_icon_and_path() {
+        let raw = "[Desktop Entry]\nType=Application\nName=Viewer\nIcon=viewer\nExec=viewer %i --title %c %k --open=%u\n";
+        let app = parse_desktop_entry_at(raw, Some(Path::new("/apps/v.desktop")));
+        assert_eq!(
+            app.map(|a| a.argv),
+            Some(vec![
+                "viewer".to_owned(),
+                "--icon".to_owned(),
+                "viewer".to_owned(),
+                "--title".to_owned(),
+                "Viewer".to_owned(),
+                "/apps/v.desktop".to_owned(),
+            ])
+        );
     }
 
     #[test]
