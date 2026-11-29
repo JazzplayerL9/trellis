@@ -918,14 +918,10 @@ impl HeadlessWaylandState {
                     tracked.surface.wl_surface(),
                     surf_origin,
                     |_surf, states, parent_loc| {
-                        let sub_loc = states
-                            .cached_state
-                            .get::<SubsurfaceCachedState>()
-                            .current()
-                            .location;
-                        TraversalAction::DoChildren(*parent_loc + sub_loc)
+                        TraversalAction::DoChildren(*parent_loc + subsurface_loc(states))
                     },
-                    |surf, _states, loc| {
+                    |surf, states, parent_loc| {
+                        let loc = *parent_loc + subsurface_loc(states);
                         if let Some(buf) = self.shm_buffers.get(&surf.id()) {
                             let phys_x = loc.x.saturating_mul(out_scale_i32);
                             let phys_y = loc.y.saturating_mul(out_scale_i32);
@@ -1037,20 +1033,16 @@ impl HeadlessWaylandState {
                     tracked.surface.wl_surface(),
                     surf_origin,
                     |_surf, states, parent_loc| {
-                        let sub_loc = states
-                            .cached_state
-                            .get::<SubsurfaceCachedState>()
-                            .current()
-                            .location;
-                        TraversalAction::DoChildren(*parent_loc + sub_loc)
+                        TraversalAction::DoChildren(*parent_loc + subsurface_loc(states))
                     },
-                    |surf, states, loc| {
+                    |surf, states, parent_loc| {
+                        let loc = *parent_loc + subsurface_loc(states);
                         if let Some(committed) = self.dmabuf_buffers.get(&surf.id()) {
                             let viewport = *states.cached_state.get::<ViewportCachedState>().current();
                             placements.push(build_dmabuf_placement(
                                 committed,
                                 viewport,
-                                *loc,
+                                loc,
                                 out_scale,
                                 win_clip,
                             ));
@@ -1134,14 +1126,10 @@ impl HeadlessWaylandState {
                 tracked.surface.wl_surface(),
                 surf_origin,
                 |_surf, states, parent_loc| {
-                    let sub_loc = states
-                        .cached_state
-                        .get::<SubsurfaceCachedState>()
-                        .current()
-                        .location;
-                    TraversalAction::DoChildren(*parent_loc + sub_loc)
+                    TraversalAction::DoChildren(*parent_loc + subsurface_loc(states))
                 },
-                |surf, _states, loc| {
+                |surf, states, parent_loc| {
+                    let loc = *parent_loc + subsurface_loc(states);
                     if let Some(buf) = self.shm_buffers.get(&surf.id()) {
                         let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
                         placements.push(FloatingShmPlacement {
@@ -1252,6 +1240,14 @@ impl HeadlessWaylandState {
             .set_output_insets(DEFAULT_HEADLESS_OUTPUT, Some(insets));
         self.push_all_toplevel_configures();
     }
+}
+
+fn subsurface_loc(states: &smithay::wayland::compositor::SurfaceData) -> Point<i32, Logical> {
+    states
+        .cached_state
+        .get::<SubsurfaceCachedState>()
+        .current()
+        .location
 }
 
 fn xdg_geometry_offset(surface: &ToplevelSurface) -> Point<i32, Logical> {

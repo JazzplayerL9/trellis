@@ -230,7 +230,8 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false, KeySymbol::Letter('f' | 'F')) => {
             Some(CompositorAction::SetLayout(LayoutKind::Floating))
         }
-        (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
+        (false, false | true, KeySymbol::Letter('c' | 'C'))
+        | (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
         (false, false, KeySymbol::Letter('r' | 'R')) => Some(CompositorAction::SpawnLauncher),
         (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
         (false, true, KeySymbol::Return) => {
@@ -401,6 +402,14 @@ mod tests {
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Digit(3)),
             Some(CompositorAction::SendFocusedToTag(3))
+        );
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER, KeySymbol::Letter('c')),
+            Some(CompositorAction::CloseFocused)
+        );
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('c')),
+            Some(CompositorAction::CloseFocused)
         );
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER, KeySymbol::Digit(0)),
