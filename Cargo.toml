@@ -61,7 +61,7 @@ regex = "1.13.2"
 # Immediate-mode GUI & Wayland stack
 egui = "0.37.0"
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
-smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop"] }
+smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop", "xwayland"] }
 smithay-client-toolkit = { version = "0.19.2", default-features = false }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }

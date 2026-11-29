@@ -8,7 +8,7 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **100/100 tests**, and generate clean rustdoc.
+- **Live bare-metal verification of `XWayland`** (Session 14): automated headless tests pass, but VLC 3.0 under `trellis-comp --drm` has not yet been confirmed by the user on hardware (HiDPI scaling of X11 surfaces, Qt menus, `trellis-reload` restore of X11 apps). Clean `dev` checkpoint otherwise: zero Clippy warnings, **107/107 tests**, clean rustdoc.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -55,9 +55,11 @@
   - `crates/trellis-supervisor/src/pipewire.rs`: live `PipeWire` (`pw-dump --monitor`) bounded JSON framer, incremental object graph tracker, cubic volume conversion, and active mic capture-stream counter (`--no-system-bus` / `--no-pipewire` flags for isolated runs)
   - `crates/trellis-comp`: real `ext-session-lock-v1` (`SessionLockManagerState`, `SessionLockHandler`, auto-Privacy Blackout + lock-surface commit tracking + isolated Wayland E2E test), `Super+Shift+E` (`ExitSession`), `EvdevKeyTracker`, and interactive `trellis-comp --nested` (`winit 0.30` + Smithay `GlesRenderer` with live `wl_shm` client compositing)
   - `systemd/trellis-session` + `/usr/bin/...` unit updates + sibling Arch packaging folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` (`trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s)
+- [x] **Daily-driver session persistence (Session 13):** per-tag focus memory, deterministic reload ordering, independent per-workspace layout/`mfact`/`nmaster`, and GUI app (Firefox/Brave/…) save & restore in exact slots/tags across `trellis-reload`
+- [x] **`XWayland` support (Session 14):** rootless `Xwayland` + Smithay `X11Wm` bridge (`crates/trellis-comp/src/xwayland_bridge.rs`), X11 windows tiled/auto-floated by `CompositorCore`, override-redirect menus rendered on top, `DISPLAY` propagated to spawned apps, X11 apps restored across `trellis-reload` via `_NET_WM_PID`, and an isolated `tests/xwayland_e2e.rs`
 
 ## Next Up (Ordered TODO)
-1. **XWayland support in `trellis-comp`:** Add `smithay` XWayland bridge so legacy X11 GUI apps (like VLC 3.0's Qt5 interface) run seamlessly alongside native Wayland clients.
+1. **`XWayland` follow-ups:** X11 ↔ Wayland clipboard (`XwmHandler::send_selection` / `new_selection` are still no-ops), honor X11 `move_request`/`resize_request` for floating windows, and confirm HiDPI rendering of X11 surfaces on bare metal.
 2. **Rhai `UiNode` slide-out drawer & interactive bar widgets in `trellis-shell`:** Surface `trellis-rhai-host` ephemeral sprouts and clickable audio/power controls in the live shell.
 3. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
 4. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
@@ -71,6 +73,22 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-29 — Session 14 (Branch `dev`: `XWayland` Bridge Completed, `Send`-Safe Server & X11 Reload Restore)
+- **Author:** Claude (Opus 5.5) + User (`zajones`), continuing Antigravity's unfinished Session 14 XWayland work.
+- **What Changed:**
+  - Finished the uncommitted Smithay `XWayland` + `X11Wm` bridge. The `!Send` `calloop` loop no longer lives inside `HeadlessWaylandServer` (that had broken all threaded E2E tests); it is now a public `XWaylandRuntime` owned by the `--drm`/`--nested` backends and pumped via `HeadlessWaylandServer::pump_xwayland`. `enable_xwayland(export_display_to_systemd)` returns `Option<XWaylandRuntime>`.
+  - `systemctl --user set-environment DISPLAY=…` is now opt-in (`--drm` only); `--nested` and tests previously clobbered the host session's `DISPLAY`.
+  - Fixed an `Rc` cycle (the `Xwayland` source callback captured its own `LoopHandle`) that leaked `/tmp/.X<n>-lock` + `/tmp/.X11-unix/X<n>` on every exit/reload; `XWaylandRuntime::drop` removes the source explicitly.
+  - Added `XwmHandler::disconnected`: if `Xwayland` dies, dead X11 tiles are removed and `DISPLAY` cleared (before, they lingered in the layout forever). `state.xwm` is never cleared once set, so Smithay's `xwm_state` callback always has a WM to return.
+  - X11 apps (e.g. VLC) are now saved/restored across `trellis-reload` using `_NET_WM_PID` (never the `Xwayland` client PID); restored X11 windows no longer steal focus on map.
+  - New `crates/trellis-comp/tests/xwayland_e2e.rs` (no `unwrap`/`expect`): real `xmessage` maps tiled, unmaps on exit, display lock released on drop, and compositor survives `SIGKILL` of its `Xwayland` child. Mutation-checked: disabling `disconnected` fails the crash test.
+- **Verification:** `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings` (0 warnings), `cargo test --workspace --offline` (**107/107 passing**), `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` (0 warnings).
+- **Next Step:** Rebuild the `trellis-desktop-local` package, then live-test VLC 3.0 on bare metal (tiling, menus, HiDPI, `Super+Ctrl+R` restore).
+
+### 2026-11-29 — Session 13 (Branch `dev`: Daily-Driver Persistence — Per-Tag Focus, Per-Workspace Layouts & GUI App Reload Restore) *(back-filled in Session 14; Antigravity ran out of tokens before logging it)*
+- **What Changed (commits `3001c3c`..`b837915`):** live-reloadable `touchpad_natural_scroll`/`touchpad_tap_to_click`; launcher detached via `setsid --fork` with built-in auto-float and child zombie reaping; subsurface offset fix (Firefox alignment) and `Super+C` close; SHM CSD shadows clipped to tiles, per-tag focus memory and deterministic reload order; independent per-workspace layout/`mfact`/`nmaster` persisted across reload; GUI apps (Firefox, Brave, …) saved via `/proc/<pid>/cmdline` and restored into exact slots/tags across `trellis-reload`.
+- **Verification:** not recorded at the time; re-verified as part of Session 14's green run.
 
 ### 2026-11-29 — Session 12 (Branch `dev`: Full Live `trellis-shell --layer-shell` Telemetry Bar, `SupervisorBridge`, `Super+R` App Launcher & Floating-Over-GPU Compositing)
 - **Author:** AI Assistant + User (`zajones`) — *developed live from inside bare-metal Trellis Desktop!*

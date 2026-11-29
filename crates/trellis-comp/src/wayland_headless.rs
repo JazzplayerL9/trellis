@@ -61,10 +61,12 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
+use smithay::wayland::xwayland_shell::XWaylandShellState;
+use smithay::xwayland::{X11Wm, XWaylandClientData};
 use smithay::{
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_layer_shell,
     delegate_output, delegate_seat, delegate_session_lock, delegate_shm, delegate_viewporter,
-    delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_xdg_decoration, delegate_xdg_shell, delegate_xwayland_shell,
 };
 use thiserror::Error;
 use tracing::{debug, info, warn};
@@ -80,6 +82,7 @@ use crate::reload::{
 use crate::rules::WindowKind;
 use crate::tags::TagMask;
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
+use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
 /// Default virtual output name matching Hyprland's headless convention.
 pub const DEFAULT_HEADLESS_OUTPUT: &str = "HEADLESS-0";
@@ -246,8 +249,14 @@ pub struct HeadlessWaylandState {
     _xdg_decoration_state: XdgDecorationState,
     layer_shell_state: WlrLayerShellState,
     session_lock_state: SessionLockManagerState,
+    pub(crate) xwayland_shell_state: XWaylandShellState,
+    /// Embedded X11 window manager. **Invariant:** once set it is never cleared (only
+    /// replaced), because Smithay keeps the `X11Wm` event source registered after the WM is
+    /// dropped and would then call `XwmHandler::xwm_state` with nothing to return.
+    pub(crate) xwm: Option<X11Wm>,
+    pub(crate) x11_display: Option<String>,
     /// Virtual `HEADLESS-0` output handle kept alive for clients.
-    output: Output,
+    pub(crate) output: Output,
     /// Logical output dimensions `(width, height)` (`physical / output_scale`).
     output_size: (u32, u32),
     /// Integer `HiDPI` output scale (`1` for standard displays, `2` for 3000×2000/4K `HiDPI`).
@@ -259,11 +268,13 @@ pub struct HeadlessWaylandState {
     /// Compositor start instant for `wl_callback::done` frame timestamps.
     start_time: Instant,
     /// Set whenever a client commits a new surface buffer or maps/unmaps a window.
-    surface_dirty: bool,
+    pub(crate) surface_dirty: bool,
     /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
     placeholder_ids: Vec<u64>,
     /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
     toplevels: HashMap<ObjectId, TrackedToplevel>,
+    /// Maps X11 window IDs to tracked `XWayland` windows (normal + override-redirect menus).
+    pub(crate) x11_windows: HashMap<u32, TrackedX11Window>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
     layer_surfaces: Vec<LayerSurface>,
     /// Active `ext-session-lock-v1` lock surfaces while the session is locked.
@@ -326,6 +337,7 @@ impl HeadlessWaylandState {
         let xdg_decoration_state = XdgDecorationState::new::<Self>(dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
+        let xwayland_shell_state = XWaylandShellState::new::<Self>(dh);
 
         let output = Output::new(
             DEFAULT_HEADLESS_OUTPUT.to_owned(),
@@ -371,6 +383,9 @@ impl HeadlessWaylandState {
             _xdg_decoration_state: xdg_decoration_state,
             layer_shell_state,
             session_lock_state,
+            xwayland_shell_state,
+            xwm: None,
+            x11_display: None,
             output,
             output_size: (logical_width, logical_height),
             output_scale: scale,
@@ -380,6 +395,7 @@ impl HeadlessWaylandState {
             surface_dirty: true,
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
+            x11_windows: HashMap::new(),
             layer_surfaces: Vec::new(),
             lock_surfaces: Vec::new(),
             session_locked: false,
@@ -412,7 +428,7 @@ impl HeadlessWaylandState {
         self.surface_dirty = true;
     }
 
-    fn clear_placeholders_if_present(&mut self) {
+    pub(crate) fn clear_placeholders_if_present(&mut self) {
         if self.placeholder_ids.is_empty() {
             return;
         }
@@ -436,8 +452,8 @@ impl HeadlessWaylandState {
         self.pointer_pos
     }
 
-    /// Synchronizes `wl_keyboard` and `wl_data_device` (clipboard) focus with
-    /// [`CompositorCore`]'s currently focused window.
+    /// Synchronizes `wl_keyboard`, `X11Wm` activation, and `wl_data_device` (clipboard) focus
+    /// with [`CompositorCore`]'s currently focused window.
     pub fn sync_keyboard_focus(&mut self) {
         let focused_surface = if self.session_locked {
             self.lock_surfaces
@@ -445,11 +461,23 @@ impl HeadlessWaylandState {
                 .map(|ls| ls.wl_surface().clone())
         } else {
             let focused_id = self.core.export_wm_state().focused_window_id;
+            for x11 in self.x11_windows.values() {
+                if !x11.override_redirect && x11.window_id.is_some() {
+                    let active = x11.window_id == focused_id;
+                    let _ = x11.surface.set_activated(active);
+                }
+            }
             focused_id.and_then(|wid| {
                 self.toplevels
                     .values()
                     .find(|t| t.window_id == wid)
                     .map(|t| t.surface.wl_surface().clone())
+                    .or_else(|| {
+                        self.x11_windows
+                            .values()
+                            .find(|x| x.window_id == Some(wid))
+                            .and_then(|x| x.surface.wl_surface())
+                    })
             })
         };
         let focused_client = focused_surface
@@ -673,6 +701,25 @@ impl HeadlessWaylandState {
             .first()
             .map_or(1_u16, |o| o.selected_tags);
 
+        // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.
+        for x11 in self.x11_windows.values() {
+            if !x11.override_redirect || !x11.surface.is_mapped() {
+                continue;
+            }
+            let Some(wl) = x11.surface.wl_surface() else {
+                continue;
+            };
+            let geo = x11.surface.geometry();
+            let x0 = f64::from(geo.loc.x);
+            let y0 = f64::from(geo.loc.y);
+            let x1 = x0 + f64::from(geo.size.w.max(0));
+            let y1 = y0 + f64::from(geo.size.h.max(0));
+            if px >= x0 && px < x1 && py >= y0 && py < y1 {
+                return Some((None, wl, Point::from((x0, y0))));
+            }
+        }
+
+        // 2. Managed Wayland and XWayland windows (floating above tiled).
         for want_floating in [true, false] {
             for tracked in self.toplevels.values() {
                 let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
@@ -697,6 +744,27 @@ impl HeadlessWaylandState {
                     ));
                 }
             }
+            for x11 in self.x11_windows.values() {
+                let Some(win_id) = x11.window_id else {
+                    continue;
+                };
+                let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) else {
+                    continue;
+                };
+                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                    continue;
+                }
+                let Some(wl) = x11.surface.wl_surface() else {
+                    continue;
+                };
+                let x0 = f64::from(summary.geometry.x);
+                let y0 = f64::from(summary.geometry.y);
+                let x1 = x0 + f64::from(summary.geometry.width);
+                let y1 = y0 + f64::from(summary.geometry.height);
+                if px >= x0 && px < x1 && py >= y0 && py < y1 {
+                    return Some((Some(win_id), wl, Point::from((x0, y0))));
+                }
+            }
         }
         None
     }
@@ -707,6 +775,11 @@ impl HeadlessWaylandState {
         let time_ms = self.elapsed_ms();
         for tracked in self.toplevels.values() {
             fire_surface_tree_frame_callbacks(tracked.surface.wl_surface(), time_ms);
+        }
+        for x11 in self.x11_windows.values() {
+            if let Some(wl) = x11.surface.wl_surface() {
+                fire_surface_tree_frame_callbacks(&wl, time_ms);
+            }
         }
         for ls in &self.layer_surfaces {
             fire_surface_tree_frame_callbacks(ls.wl_surface(), time_ms);
@@ -720,8 +793,8 @@ impl HeadlessWaylandState {
     }
 
     /// Pushes every tiled/floating window's authoritative [`Rect`] from [`CompositorCore`]
-    /// back to its Wayland `xdg_toplevel` via `send_configure`.
-    fn push_all_toplevel_configures(&self) {
+    /// back to its Wayland `xdg_toplevel` or `XWayland` `X11Surface`.
+    pub(crate) fn push_all_toplevel_configures(&mut self) {
         let wm = self.core.export_wm_state();
         for tracked in self.toplevels.values() {
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
@@ -750,6 +823,26 @@ impl HeadlessWaylandState {
                     }
                 });
                 tracked.surface.send_configure();
+            }
+        }
+        for x11 in self.x11_windows.values() {
+            let Some(win_id) = x11.window_id else {
+                continue;
+            };
+            if let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) {
+                let rect = Rectangle::new(
+                    Point::from((summary.geometry.x, summary.geometry.y)),
+                    Size::from((
+                        i32::try_from(summary.geometry.width).unwrap_or(1).max(1),
+                        i32::try_from(summary.geometry.height).unwrap_or(1).max(1),
+                    )),
+                );
+                let is_focused = wm.focused_window_id == Some(win_id);
+                let _ = x11.surface.configure(rect);
+                let _ = x11.surface.set_activated(is_focused);
+                if is_focused && let Some(ref mut xwm) = self.xwm {
+                    let _ = xwm.raise_window(&x11.surface);
+                }
             }
         }
     }
@@ -852,16 +945,10 @@ impl HeadlessWaylandState {
         }
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
-        for tracked in self.toplevels.values() {
-            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
-                continue;
-            };
-            if (summary.tag_mask & active_tags) == 0 {
-                continue;
-            }
+        let has_live_dmabuf = |root: &WlSurface| -> bool {
             let mut found = false;
             with_surface_tree_upward(
-                tracked.surface.wl_surface(),
+                root,
                 (),
                 |_surf, _states, ()| TraversalAction::DoChildren(()),
                 |surf, _states, ()| {
@@ -873,7 +960,29 @@ impl HeadlessWaylandState {
                 },
                 |_surf, _states, ()| true,
             );
-            if found {
+            found
+        };
+        for tracked in self.toplevels.values() {
+            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
+                continue;
+            };
+            if (summary.tag_mask & active_tags) != 0
+                && has_live_dmabuf(tracked.surface.wl_surface())
+            {
+                return true;
+            }
+        }
+        for x11 in self.x11_windows.values() {
+            let visible = if x11.override_redirect {
+                x11.surface.is_mapped()
+            } else {
+                x11.window_id.is_some_and(|wid| {
+                    wm.windows
+                        .iter()
+                        .any(|w| w.id == wid && (w.tag_mask & active_tags) != 0)
+                })
+            };
+            if visible && let Some(wl) = x11.surface.wl_surface() && has_live_dmabuf(&wl) {
                 return true;
             }
         }
@@ -995,11 +1104,93 @@ impl HeadlessWaylandState {
             }
         }
 
+        self.composite_x11_shm_windows(
+            fb,
+            &wm,
+            active_tags,
+            out_scale,
+            border_px,
+            (focused_col, unfocused_col, urgent_col),
+        );
         self.blit_layer_bar(fb, out_scale);
 
         if draw_cursor {
             let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
             fb.draw_cursor(cursor_x, cursor_y, cursor_scale);
+        }
+    }
+
+    fn composite_x11_shm_windows(
+        &self,
+        fb: &mut crate::headless_render::Framebuffer,
+        wm: &WmState,
+        active_tags: u16,
+        out_scale: u32,
+        border_px: u32,
+        border_cols: (RgbaColor, RgbaColor, RgbaColor),
+    ) {
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        let (focused_col, unfocused_col, urgent_col) = border_cols;
+        for want_floating in [false, true] {
+            for x11 in self.x11_windows.values() {
+                let Some(win_id) = x11.window_id else {
+                    continue;
+                };
+                let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) else {
+                    continue;
+                };
+                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                    continue;
+                }
+                let Some(wl) = x11.surface.wl_surface() else {
+                    continue;
+                };
+                let Some(buf) = self.shm_buffers.get(&wl.id()) else {
+                    continue;
+                };
+                let phys_x = summary.geometry.x.saturating_mul(out_scale_i32);
+                let phys_y = summary.geometry.y.saturating_mul(out_scale_i32);
+                let win_clip = Rect {
+                    x: phys_x,
+                    y: phys_y,
+                    width: summary.geometry.width.saturating_mul(out_scale),
+                    height: summary.geometry.height.saturating_mul(out_scale),
+                };
+                let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+                fb.blit_rgba_scaled_clipped(
+                    phys_x,
+                    phys_y,
+                    buf.width,
+                    buf.height,
+                    &buf.rgba,
+                    blit_scale,
+                    win_clip,
+                );
+                let b_col = if summary.urgent {
+                    urgent_col
+                } else if wm.focused_window_id == Some(summary.id) {
+                    focused_col
+                } else {
+                    unfocused_col
+                };
+                fb.stroke_rect(win_clip, border_px, b_col);
+            }
+        }
+        for x11 in self.x11_windows.values() {
+            if !x11.override_redirect || !x11.surface.is_mapped() {
+                continue;
+            }
+            let Some(wl) = x11.surface.wl_surface() else {
+                continue;
+            };
+            let Some(buf) = self.shm_buffers.get(&wl.id()) else {
+                continue;
+            };
+            let geo = x11.surface.geometry();
+            let phys_x = geo.loc.x.saturating_mul(out_scale_i32);
+            let phys_y = geo.loc.y.saturating_mul(out_scale_i32);
+            let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+            fb.blit_rgba_scaled(phys_x, phys_y, buf.width, buf.height, &buf.rgba, blit_scale);
         }
     }
 
@@ -1112,7 +1303,113 @@ impl HeadlessWaylandState {
             }
         }
 
+        self.collect_x11_dmabufs(
+            &wm,
+            active_tags,
+            out_scale,
+            border_px,
+            (focused_col, unfocused_col, urgent_col),
+            &mut placements,
+            &mut borders,
+        );
         (placements, borders)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_x11_dmabufs(
+        &self,
+        wm: &WmState,
+        active_tags: u16,
+        out_scale: u32,
+        border_px: u32,
+        border_cols: (RgbaColor, RgbaColor, RgbaColor),
+        placements: &mut Vec<DmabufSurfacePlacement>,
+        borders: &mut Vec<WindowBorderOverlay>,
+    ) {
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        let (focused_col, unfocused_col, urgent_col) = border_cols;
+        for want_floating in [false, true] {
+            for x11 in self.x11_windows.values() {
+                let Some(win_id) = x11.window_id else {
+                    continue;
+                };
+                let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) else {
+                    continue;
+                };
+                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                    continue;
+                }
+                let Some(wl) = x11.surface.wl_surface() else {
+                    continue;
+                };
+                let Some(committed) = self.dmabuf_buffers.get(&wl.id()) else {
+                    continue;
+                };
+                let win_clip = Rectangle::new(
+                    Point::from((
+                        summary.geometry.x.saturating_mul(out_scale_i32),
+                        summary.geometry.y.saturating_mul(out_scale_i32),
+                    )),
+                    Size::from((
+                        i32::try_from(summary.geometry.width.saturating_mul(out_scale)).unwrap_or(1),
+                        i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
+                    )),
+                );
+                let viewport = with_states(&wl, |s| {
+                    *s.cached_state.get::<ViewportCachedState>().current()
+                });
+                placements.push(build_dmabuf_placement(
+                    committed,
+                    viewport,
+                    Point::from((summary.geometry.x, summary.geometry.y)),
+                    out_scale,
+                    win_clip,
+                ));
+                let b_col = if summary.urgent {
+                    urgent_col
+                } else if wm.focused_window_id == Some(summary.id) {
+                    focused_col
+                } else {
+                    unfocused_col
+                };
+                borders.push(WindowBorderOverlay {
+                    rect: Rect {
+                        x: summary.geometry.x.saturating_mul(out_scale_i32),
+                        y: summary.geometry.y.saturating_mul(out_scale_i32),
+                        width: summary.geometry.width.saturating_mul(out_scale),
+                        height: summary.geometry.height.saturating_mul(out_scale),
+                    },
+                    thickness: border_px,
+                    color: b_col,
+                });
+            }
+        }
+        for x11 in self.x11_windows.values() {
+            if !x11.override_redirect || !x11.surface.is_mapped() {
+                continue;
+            }
+            let Some(wl) = x11.surface.wl_surface() else {
+                continue;
+            };
+            let Some(committed) = self.dmabuf_buffers.get(&wl.id()) else {
+                continue;
+            };
+            let geo = x11.surface.geometry();
+            let clip = Rectangle::new(
+                Point::from((
+                    geo.loc.x.saturating_mul(out_scale_i32),
+                    geo.loc.y.saturating_mul(out_scale_i32),
+                )),
+                Size::from((
+                    geo.size.w.max(1).saturating_mul(out_scale_i32),
+                    geo.size.h.max(1).saturating_mul(out_scale_i32),
+                )),
+            );
+            let viewport = with_states(&wl, |s| {
+                *s.cached_state.get::<ViewportCachedState>().current()
+            });
+            placements.push(build_dmabuf_placement(committed, viewport, geo.loc, out_scale, clip));
+        }
     }
 
     /// Collects visible floating `wl_shm` surfaces (for example the centered `Super+R`
@@ -1203,7 +1500,100 @@ impl HeadlessWaylandState {
                 });
             }
         }
+        self.collect_x11_floating_shm_overlays(
+            &wm,
+            active_tags,
+            out_scale,
+            border_px,
+            (focused_col, unfocused_col, urgent_col),
+            &mut placements,
+            &mut borders,
+        );
         (placements, borders)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_x11_floating_shm_overlays<'a>(
+        &'a self,
+        wm: &WmState,
+        active_tags: u16,
+        out_scale: u32,
+        border_px: u32,
+        border_cols: (RgbaColor, RgbaColor, RgbaColor),
+        placements: &mut Vec<FloatingShmPlacement<'a>>,
+        borders: &mut Vec<WindowBorderOverlay>,
+    ) {
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        let (focused_col, unfocused_col, urgent_col) = border_cols;
+        for x11 in self.x11_windows.values() {
+            let Some(wl) = x11.surface.wl_surface() else {
+                continue;
+            };
+            let Some(buf) = self.shm_buffers.get(&wl.id()) else {
+                continue;
+            };
+            let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+            if x11.override_redirect && x11.surface.is_mapped() {
+                let geo = x11.surface.geometry();
+                let phys_x = geo.loc.x.saturating_mul(out_scale_i32);
+                let phys_y = geo.loc.y.saturating_mul(out_scale_i32);
+                let phys_w = buf.width.saturating_mul(blit_scale);
+                let phys_h = buf.height.saturating_mul(blit_scale);
+                placements.push(FloatingShmPlacement {
+                    buffer: buf,
+                    phys_x,
+                    phys_y,
+                    phys_w,
+                    phys_h,
+                    clip_rect: Rectangle::new(
+                        Point::from((phys_x, phys_y)),
+                        Size::from((
+                            i32::try_from(phys_w).unwrap_or(1),
+                            i32::try_from(phys_h).unwrap_or(1),
+                        )),
+                    ),
+                });
+            } else if let Some(win_id) = x11.window_id
+                && let Some(summary) = wm.windows.iter().find(|w| w.id == win_id)
+                && summary.floating
+                && (summary.tag_mask & active_tags) != 0
+            {
+                let phys_x = summary.geometry.x.saturating_mul(out_scale_i32);
+                let phys_y = summary.geometry.y.saturating_mul(out_scale_i32);
+                let win_clip = Rectangle::new(
+                    Point::from((phys_x, phys_y)),
+                    Size::from((
+                        i32::try_from(summary.geometry.width.saturating_mul(out_scale)).unwrap_or(1),
+                        i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
+                    )),
+                );
+                placements.push(FloatingShmPlacement {
+                    buffer: buf,
+                    phys_x,
+                    phys_y,
+                    phys_w: buf.width.saturating_mul(blit_scale),
+                    phys_h: buf.height.saturating_mul(blit_scale),
+                    clip_rect: win_clip,
+                });
+                let b_col = if summary.urgent {
+                    urgent_col
+                } else if wm.focused_window_id == Some(summary.id) {
+                    focused_col
+                } else {
+                    unfocused_col
+                };
+                borders.push(WindowBorderOverlay {
+                    rect: Rect {
+                        x: phys_x,
+                        y: phys_y,
+                        width: summary.geometry.width.saturating_mul(out_scale),
+                        height: summary.geometry.height.saturating_mul(out_scale),
+                    },
+                    thickness: border_px,
+                    color: b_col,
+                });
+            }
+        }
     }
 
     /// Computes physical `(cursor_x, cursor_y, cursor_scale)` for the software pointer arrow.
@@ -1553,7 +1943,7 @@ impl HeadlessWaylandState {
         }
     }
 
-    fn purge_surface_tree_buffers(&mut self, root: &WlSurface) {
+    pub(crate) fn purge_surface_tree_buffers(&mut self, root: &WlSurface) {
         let mut ids: Vec<ObjectId> = Vec::new();
         with_surface_tree_upward(
             root,
@@ -1568,6 +1958,34 @@ impl HeadlessWaylandState {
             let _ = self.shm_buffers.remove(&id);
             let _ = self.dmabuf_buffers.remove(&id);
         }
+    }
+
+    /// Maps a new window into [`CompositorCore`], first consuming any pending post-reload
+    /// restore matched by client `pid` (exact) or `app_id` (fallback), and placing the window
+    /// back into its saved slot/tags. Used by the `XWayland` map path.
+    ///
+    /// Returns `(window_id, restored)`. When `restored` is `true` the saved focus has already
+    /// been applied and callers must not steal focus.
+    pub(crate) fn map_window_with_pending_restore(
+        &mut self,
+        spec: NewWindowSpec,
+        pid: Option<i32>,
+    ) -> (u64, bool) {
+        let by_pid = pid.and_then(|p| self.pending_restores.remove(&p));
+        let restore = by_pid.or_else(|| self.take_pending_app_restore(&spec.app_id));
+        let restored = restore.is_some();
+        let window_id = self.core.map_window_with_focus(spec, !restored);
+        if let Some(restore) = restore {
+            self.core.apply_restored_window_placement(
+                window_id,
+                TagMask::from_raw(restore.tag_mask),
+                restore.slot_index,
+                restore.floating,
+                restore.focused,
+                restore.has_focused_peer,
+            );
+        }
+        (window_id, restored)
     }
 
     fn take_pending_app_restore(&mut self, app_id: &str) -> Option<PendingRestore> {
@@ -1639,9 +2057,13 @@ impl CompositorHandler for HeadlessWaylandState {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        client
-            .get_data::<TrellisClientData>()
-            .map_or_else(|| unreachable!("every client inserts TrellisClientData"), |d| &d.compositor_state)
+        if let Some(d) = client.get_data::<TrellisClientData>() {
+            return &d.compositor_state;
+        }
+        if let Some(x) = client.get_data::<XWaylandClientData>() {
+            return &x.compositor_state;
+        }
+        unreachable!("every client inserts TrellisClientData or XWaylandClientData")
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -1920,6 +2342,7 @@ delegate_xdg_shell!(HeadlessWaylandState);
 delegate_xdg_decoration!(HeadlessWaylandState);
 delegate_layer_shell!(HeadlessWaylandState);
 delegate_session_lock!(HeadlessWaylandState);
+delegate_xwayland_shell!(HeadlessWaylandState);
 
 /// Self-contained isolated Wayland compositor instance bound to a dedicated Unix socket.
 ///
@@ -1932,6 +2355,7 @@ pub struct HeadlessWaylandServer {
     socket_name: String,
     socket_path: PathBuf,
     spawned_children: Vec<Child>,
+    xwayland_spawned: bool,
 }
 
 impl HeadlessWaylandServer {
@@ -1998,7 +2422,78 @@ impl HeadlessWaylandServer {
             socket_name: socket_name.to_owned(),
             socket_path,
             spawned_children: Vec::new(),
+            xwayland_spawned: false,
         })
+    }
+
+    /// Spawns a rootless `XWayland` server and attaches Smithay's `X11Wm` so legacy X11 GUI
+    /// applications (e.g. VLC 3.0 Qt5) run seamlessly alongside native Wayland clients.
+    ///
+    /// The returned [`XWaylandRuntime`] owns the `!Send` `calloop` loop that drives `Xwayland`;
+    /// the caller must keep it alive and call [`Self::pump_xwayland`] after every
+    /// [`Self::pump_once`]. Dropping it shuts X11 support down.
+    ///
+    /// Set `export_display_to_systemd` only for the real login session (`--drm`): it pushes
+    /// `DISPLAY` into `systemd --user`, which would clobber the host session if done from a
+    /// nested compositor or a test.
+    ///
+    /// Returns `None` (after logging a warning) if `XWayland` was already enabled on this
+    /// server or `/usr/bin/Xwayland` cannot be spawned; the compositor then continues in pure
+    /// Wayland mode.
+    pub fn enable_xwayland(&mut self, export_display_to_systemd: bool) -> Option<XWaylandRuntime> {
+        if self.xwayland_spawned {
+            warn!("enable_xwayland called twice; ignoring the second call");
+            return None;
+        }
+        let dh = self.display.handle();
+        match spawn_xwayland_runtime(&dh, export_display_to_systemd) {
+            Ok(runtime) => {
+                self.xwayland_spawned = true;
+                Some(runtime)
+            }
+            Err(err) => {
+                warn!(error = %err, "XWayland unavailable; continuing in pure Wayland mode");
+                None
+            }
+        }
+    }
+
+    /// Dispatches pending `XWayland` / `X11Wm` events against this server's state and flushes
+    /// any resulting Wayland events to clients.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing Wayland clients fails.
+    pub fn pump_xwayland(&mut self, runtime: &mut XWaylandRuntime) -> Result<(), HeadlessError> {
+        runtime.dispatch(&mut self.state);
+        self.display.flush_clients()?;
+        Ok(())
+    }
+
+    /// Pumps Wayland and `XWayland` briefly (up to `timeout`) until `XWayland` reports its
+    /// ready `DISPLAY` name (e.g. `":0"`), returning `Some(display)` if ready in time.
+    pub fn wait_xwayland_ready(
+        &mut self,
+        runtime: &mut XWaylandRuntime,
+        timeout: Duration,
+    ) -> Option<String> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Some(ref disp) = self.state.x11_display {
+                return Some(disp.clone());
+            }
+            if let Err(err) = self.pump_once().and_then(|()| self.pump_xwayland(runtime)) {
+                warn!(error = %err, "pump failed while waiting for XWayland");
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.state.x11_display.clone()
+    }
+
+    /// Returns the active `XWayland` `DISPLAY` string (for example `":0"`), if ready.
+    #[must_use]
+    pub fn x11_display(&self) -> Option<&str> {
+        self.state.x11_display.as_deref()
     }
 
     /// Advertises `zwp_linux_dmabuf_v1` to Wayland clients so GPU-accelerated apps (browsers,
@@ -2097,6 +2592,13 @@ impl HeadlessWaylandServer {
                     .find(|t| t.window_id == target_id)
                 {
                     tracked.surface.send_close();
+                } else if let Some(x11) = self
+                    .state
+                    .x11_windows
+                    .values()
+                    .find(|x| x.window_id == Some(target_id))
+                {
+                    let _ = x11.surface.close();
                 }
             }
             ActionOutcome::SpawnTerminalRequested => {
@@ -2130,26 +2632,11 @@ impl HeadlessWaylandServer {
         // Iterate `wm.windows` in deterministic tiling order (never `HashMap` `toplevels.values()`!)
         // so reloaded terminals and GUI apps keep their exact master/stack positions, tags, and focus.
         for (slot_index, summary) in wm.windows.iter().enumerate() {
-            let Some(tracked) = self
-                .state
-                .toplevels
-                .values()
-                .find(|t| t.window_id == summary.id)
-            else {
-                continue;
-            };
             let app_lower = summary.app_id.to_ascii_lowercase();
             if matches!(app_lower.as_str(), "trellis-launcher" | "trellis-shell") {
                 continue;
             }
-            let Ok(client) = self
-                .state
-                .display_handle
-                .get_client(tracked.surface.wl_surface().id())
-            else {
-                continue;
-            };
-            let Ok(creds) = client.get_credentials(&self.state.display_handle) else {
+            let Some(pid) = self.client_pid_for_window(summary.id) else {
                 continue;
             };
             let focused = wm.focused_window_id == Some(summary.id);
@@ -2158,7 +2645,7 @@ impl HeadlessWaylandServer {
                 "foot" | "footclient" | "kitty" | "alacritty" | "wezterm" | "org.kde.konsole"
             );
             if is_terminal {
-                if let Some(cwd) = resolve_client_cwd(creds.pid) {
+                if let Some(cwd) = resolve_client_cwd(pid) {
                     terminals.push(SavedTerminal {
                         cwd,
                         tag_mask: summary.tag_mask,
@@ -2166,11 +2653,11 @@ impl HeadlessWaylandServer {
                         slot_index,
                     });
                 }
-            } else if let Some(argv) = resolve_client_cmdline(creds.pid) {
+            } else if let Some(argv) = resolve_client_cmdline(pid) {
                 apps.push(SavedGuiApp {
                     app_id: summary.app_id.clone(),
                     argv,
-                    cwd: resolve_direct_cwd(creds.pid),
+                    cwd: resolve_direct_cwd(pid),
                     slot_index,
                     tag_mask: summary.tag_mask,
                     floating: summary.floating,
@@ -2191,6 +2678,36 @@ impl HeadlessWaylandServer {
             apps,
             per_tag_layouts,
         )
+    }
+
+    /// Resolves the owning process ID of a managed window for reload checkpointing.
+    ///
+    /// Wayland toplevels use the client socket's `SO_PEERCRED` PID. `XWayland` windows cannot
+    /// (their Wayland client is `Xwayland` itself, which must never be relaunched), so they use
+    /// the X11 `_NET_WM_PID` property instead; windows without it are skipped.
+    fn client_pid_for_window(&self, window_id: u64) -> Option<i32> {
+        if let Some(tracked) = self
+            .state
+            .toplevels
+            .values()
+            .find(|t| t.window_id == window_id)
+        {
+            let client = self
+                .state
+                .display_handle
+                .get_client(tracked.surface.wl_surface().id())
+                .ok()?;
+            return client
+                .get_credentials(&self.state.display_handle)
+                .ok()
+                .map(|creds| creds.pid);
+        }
+        self.state
+            .x11_windows
+            .values()
+            .find(|x| x.window_id == Some(window_id))
+            .and_then(|x| x.surface.pid())
+            .and_then(|pid| i32::try_from(pid).ok())
     }
 
     /// Applies a [`ReloadCheckpoint`] captured moments before an in-session compositor reload:
@@ -2296,6 +2813,9 @@ impl HeadlessWaylandServer {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if let Some(ref disp) = self.state.x11_display {
+            cmd.env("DISPLAY", disp);
+        }
         if let Some(ref dir) = saved.cwd
             && dir.is_dir()
         {
@@ -2351,6 +2871,9 @@ impl HeadlessWaylandServer {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+        if let Some(ref disp) = self.state.x11_display {
+            cmd.env("DISPLAY", disp);
+        }
         match cmd.spawn() {
             Ok(child) => {
                 info!(pid = child.id(), "spawned Super+R Trellis application launcher");
@@ -2391,6 +2914,9 @@ impl HeadlessWaylandServer {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            if let Some(ref disp) = self.state.x11_display {
+                cmd.env("DISPLAY", disp);
+            }
             if let Some(dir) = cwd {
                 cmd.current_dir(dir);
             }

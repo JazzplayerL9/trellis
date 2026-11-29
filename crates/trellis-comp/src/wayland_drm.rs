@@ -51,6 +51,7 @@ use crate::runtime_config::{
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 use crate::workspace::NewWindowSpec;
+use crate::xwayland_bridge::XWaylandRuntime;
 
 /// Reason the bare-metal DRM session loop terminated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +190,8 @@ struct DrmRuntime {
     renderer: GlesRenderer,
     libinput: Libinput,
     server: HeadlessWaylandServer,
+    /// `XWayland` runtime (`None` if `Xwayland` is not installed or failed to spawn).
+    xwayland: Option<XWaylandRuntime>,
     supervisor: SupervisorBridge,
     runtime_dir: PathBuf,
     config: TrellisConfig,
@@ -496,6 +499,11 @@ fn register_event_sources(
                 if let Err(err) = state.server.pump_once() {
                     warn!(error = %err, "Wayland client pump error");
                 }
+                if let Some(ref mut xwl) = state.xwayland
+                    && let Err(err) = state.server.pump_xwayland(xwl)
+                {
+                    warn!(error = %err, "XWayland pump error");
+                }
                 if state.server.state_mut().take_surface_dirty() {
                     state.dirty = true;
                 }
@@ -687,7 +695,7 @@ fn initialize_wayland_for_drm(
     renderer: &GlesRenderer,
     outputs: &HashMap<crtc::Handle, ActiveDrmOutput>,
     scale_override: Option<u32>,
-) -> Result<HeadlessWaylandServer, DrmBackendError> {
+) -> Result<(HeadlessWaylandServer, Option<XWaylandRuntime>), DrmBackendError> {
     let (primary_w, primary_h, mm_w, mm_h) = outputs
         .values()
         .next()
@@ -711,6 +719,10 @@ fn initialize_wayland_for_drm(
 
     let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
     server.enable_dmabuf(main_device, &dmabuf_formats);
+    let mut xwayland = server.enable_xwayland(true);
+    if let Some(ref mut xwl) = xwayland {
+        let _ = server.wait_xwayland_ready(xwl, Duration::from_millis(600));
+    }
 
     let _ = consume_reload_trigger(runtime_dir);
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {
@@ -724,7 +736,7 @@ fn initialize_wayland_for_drm(
     } else {
         seed_drm_placeholders(&mut server, wayland_display);
     }
-    Ok(server)
+    Ok((server, xwayland))
 }
 
 /// Runs the bare-metal DRM/KMS + `libseat` + `libinput` Wayland compositor until clean exit
@@ -783,7 +795,7 @@ pub fn run_drm_session(
         .map(|node| node.dev_id())
         .or_else(|| drm.device_fd().dev_id().ok());
 
-    let server = initialize_wayland_for_drm(
+    let (server, xwayland) = initialize_wayland_for_drm(
         runtime_dir,
         wayland_display,
         config,
@@ -814,6 +826,7 @@ pub fn run_drm_session(
         renderer,
         libinput,
         server,
+        xwayland,
         supervisor: SupervisorBridge::spawn(runtime_dir.join("trellis").join("supervisor.sock")),
         runtime_dir: runtime_dir.to_path_buf(),
         config: config.clone(),

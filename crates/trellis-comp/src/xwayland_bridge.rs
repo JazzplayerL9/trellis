@@ -1,0 +1,461 @@
+//! `XWayland` + `X11Wm` bridge for legacy X11 GUI applications (such as VLC 3.0 Qt5,
+//! Steam/Proton titles, and older GTK2/Motif utilities) inside `trellis-comp`.
+//!
+//! Spawns a rootless `/usr/bin/Xwayland` server wired directly to our Wayland display via
+//! Smithay's [`XWayland`] + [`X11Wm`] + [`XWaylandShellState`], maps normal X11 windows into
+//! [`crate::CompositorCore`] tiling slots right alongside native Wayland clients, auto-floats
+//! X11 dialogs/utilities, renders override-redirect popups/menus cleanly above parent tiles,
+//! and propagates `DISPLAY=:<n>` to terminals and the `Super+R` launcher.
+
+use std::os::unix::io::OwnedFd;
+use std::process::{Command, Stdio};
+
+use smithay::reexports::calloop::{EventLoop, RegistrationToken};
+use smithay::reexports::wayland_server::DisplayHandle;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::wayland::selection::SelectionTarget;
+use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
+use smithay::xwayland::xwm::settings::Value as XSettingValue;
+use smithay::xwayland::xwm::{Reorder, ResizeEdge, WmWindowProperty, WmWindowType, XwmId};
+use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
+use tracing::{debug, info, warn};
+
+use crate::rules::WindowKind;
+use crate::wayland_headless::HeadlessWaylandState;
+use crate::workspace::NewWindowSpec;
+
+/// Tracked X11 window owned by the embedded [`X11Wm`].
+#[derive(Debug, Clone)]
+pub struct TrackedX11Window {
+    /// Corresponding [`crate::CompositorCore`] window ID once mapped (always `None` for
+    /// unmanaged override-redirect menus/tooltips).
+    pub window_id: Option<u64>,
+    /// Underlying Smithay [`X11Surface`] handle.
+    pub surface: X11Surface,
+    /// `true` for unmanaged X11 override-redirect windows (context menus, dropdowns, tooltips).
+    pub override_redirect: bool,
+}
+
+/// Owned `XWayland` runtime: the private `calloop` event loop that drives the rootless
+/// `Xwayland` process source and every `X11Wm` connection source Smithay registers.
+///
+/// # Why this lives outside [`crate::HeadlessWaylandServer`]
+/// `calloop::EventLoop` is `Rc`-based and therefore `!Send`. Keeping it out of the server
+/// keeps [`crate::HeadlessWaylandServer`] `Send`, so tests and off-screen tooling can build a
+/// server on one thread and pump it on another. Live backends (`--drm`, `--nested`) own this
+/// value next to their server and pump it with
+/// [`crate::HeadlessWaylandServer::pump_xwayland`] every frame.
+pub struct XWaylandRuntime {
+    event_loop: EventLoop<'static, HeadlessWaylandState>,
+    /// Token of the `Xwayland` process source. Its callback captures a clone of this loop's
+    /// own `LoopHandle` (needed to start `X11Wm`), which forms an `Rc` cycle; [`Drop`] removes
+    /// the source explicitly to break it so Smithay's `X11Lock` runs and deletes
+    /// `/tmp/.X<n>-lock` + `/tmp/.X11-unix/X<n>`.
+    xwayland_source: RegistrationToken,
+}
+
+impl Drop for XWaylandRuntime {
+    fn drop(&mut self) {
+        self.event_loop.handle().remove(self.xwayland_source);
+    }
+}
+
+impl std::fmt::Debug for XWaylandRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XWaylandRuntime").finish_non_exhaustive()
+    }
+}
+
+impl XWaylandRuntime {
+    /// Dispatches all pending `Xwayland` / `X11Wm` events without blocking.
+    pub fn dispatch(&mut self, state: &mut HeadlessWaylandState) {
+        if let Err(err) = self.event_loop.dispatch(Some(std::time::Duration::ZERO), state) {
+            warn!(error = %err, "XWayland event loop dispatch failed");
+        }
+    }
+}
+
+/// Spawns a rootless `XWayland` server and returns the [`XWaylandRuntime`] that must be
+/// pumped alongside the Wayland server.
+///
+/// When `export_display_to_systemd` is `true`, the ready `DISPLAY` is pushed into the user's
+/// `systemd --user` manager environment. Only the bare-metal `--drm` session may do this:
+/// nested compositors and tests would otherwise clobber the *host* session's `DISPLAY`.
+///
+/// # Errors
+/// Returns a descriptive error string if `/usr/bin/Xwayland` cannot be spawned or the
+/// calloop event loop cannot be initialized.
+pub fn spawn_xwayland_runtime(
+    dh: &DisplayHandle,
+    export_display_to_systemd: bool,
+) -> Result<XWaylandRuntime, String> {
+    let event_loop: EventLoop<'static, HeadlessWaylandState> =
+        EventLoop::try_new().map_err(|err| format!("XWayland event loop init failed: {err}"))?;
+    let loop_handle = event_loop.handle();
+    let wm_handle = loop_handle.clone();
+
+    let (xwayland, client) = XWayland::spawn(
+        dh,
+        None,
+        std::iter::empty::<(String, String)>(),
+        true,
+        Stdio::null(),
+        Stdio::null(),
+        |_| {},
+    )
+    .map_err(|err| format!("failed spawning Xwayland binary: {err}"))?;
+
+    let xwayland_source = loop_handle
+        .insert_source(xwayland, move |event, (), state| match event {
+            XWaylandEvent::Ready {
+                x11_socket,
+                display_number,
+            } => match X11Wm::start_wm(wm_handle.clone(), x11_socket, client.clone()) {
+                Ok(mut wm) => {
+                    // XWayland rootless surfaces render at 1x logical pixels and are upscaled
+                    // by the compositor for HiDPI, so keep standard 96 DPI in XSETTINGS.
+                    let _ = wm.set_xsettings(
+                        std::iter::once(("Xft/DPI".to_owned(), XSettingValue::Integer(96 * 1024))),
+                    );
+                    let display_name = format!(":{display_number}");
+                    info!(display = %display_name, "XWayland ready and X11Wm attached");
+                    state.xwm = Some(wm);
+                    state.x11_display = Some(display_name.clone());
+                    if export_display_to_systemd {
+                        export_display_to_user_systemd(&display_name);
+                    }
+                }
+                Err(err) => {
+                    warn!(error = %err, "failed starting Smithay X11Wm on ready XWayland socket");
+                }
+            },
+            XWaylandEvent::Error => {
+                // Keep `state.xwm` (see its invariant); `XwmHandler::disconnected` drops the
+                // dead X11 tiles once the WM connection reports closed.
+                warn!("XWayland server exited with an error");
+                state.x11_display = None;
+            }
+        })
+        .map_err(|err| format!("failed inserting XWayland source into calloop: {err}"))?;
+
+    Ok(XWaylandRuntime {
+        event_loop,
+        xwayland_source,
+    })
+}
+
+fn export_display_to_user_systemd(display_name: &str) {
+    // Best-effort non-blocking propagation so `trellis-shell` and user services see `DISPLAY`.
+    let _ = Command::new("systemctl")
+        .args(["--user", "set-environment", &format!("DISPLAY={display_name}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn classify_x11_window_kind(window: &X11Surface) -> WindowKind {
+    if window.is_popup() || window.is_transient_for().is_some() {
+        return WindowKind::DialogOrModal;
+    }
+    match window.window_type() {
+        Some(
+            WmWindowType::Dialog
+            | WmWindowType::Utility
+            | WmWindowType::Splash
+            | WmWindowType::Toolbar
+            | WmWindowType::Menu
+            | WmWindowType::PopupMenu
+            | WmWindowType::DropdownMenu
+            | WmWindowType::Tooltip
+            | WmWindowType::Notification,
+        ) => WindowKind::DialogOrModal,
+        _ => WindowKind::Normal,
+    }
+}
+
+impl XWaylandShellHandler for HeadlessWaylandState {
+    fn xwayland_shell_state(&mut self) -> &mut XWaylandShellState {
+        &mut self.xwayland_shell_state
+    }
+
+    fn surface_associated(&mut self, _xwm: XwmId, surface: WlSurface, window: X11Surface) {
+        self.output.enter(&surface);
+        debug!(x11_id = window.window_id(), "associated wl_surface with X11Surface");
+        self.sync_keyboard_focus();
+        self.sync_pointer_focus();
+        self.surface_dirty = true;
+    }
+}
+
+impl XwmHandler for HeadlessWaylandState {
+    fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
+        // Smithay only invokes this from the event source registered by `X11Wm::start_wm`,
+        // and that source exists only after we store the WM in `self.xwm`, which is never
+        // cleared afterwards (see the field invariant). The trait demands `&mut X11Wm`, so
+        // there is no fallible return path; this arm cannot be reached.
+        #[allow(clippy::unreachable)]
+        self.xwm
+            .as_mut()
+            .unwrap_or_else(|| unreachable!("X11Wm event source fired before X11Wm was stored"))
+    }
+
+    fn disconnected(&mut self, _xwm: XwmId) {
+        warn!("X11Wm lost its connection to Xwayland; removing X11 windows");
+        self.x11_display = None;
+        let mut any_unmapped = false;
+        let dead: Vec<TrackedX11Window> = self.x11_windows.drain().map(|(_, t)| t).collect();
+        for tracked in dead {
+            if let Some(wl) = tracked.surface.wl_surface() {
+                self.purge_surface_tree_buffers(&wl);
+            }
+            if let Some(win_id) = tracked.window_id {
+                self.core.unmap_window(win_id);
+                any_unmapped = true;
+            }
+        }
+        if any_unmapped {
+            self.sync_keyboard_focus();
+            self.sync_pointer_focus();
+            self.push_all_toplevel_configures();
+        }
+        self.surface_dirty = true;
+    }
+
+    fn new_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        let xid = window.window_id();
+        self.x11_windows.insert(
+            xid,
+            TrackedX11Window {
+                window_id: None,
+                surface: window,
+                override_redirect: false,
+            },
+        );
+    }
+
+    fn new_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        let xid = window.window_id();
+        self.x11_windows.insert(
+            xid,
+            TrackedX11Window {
+                window_id: None,
+                surface: window,
+                override_redirect: true,
+            },
+        );
+    }
+
+    fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        let xid = window.window_id();
+        self.clear_placeholders_if_present();
+
+        let existing_win_id = self
+            .x11_windows
+            .get(&xid)
+            .and_then(|tracked| tracked.window_id);
+        // `true` when a post-reload restore already placed and focused this window.
+        let mut restored = false;
+        let win_id = if let Some(id) = existing_win_id {
+            id
+        } else {
+            let geo = window.geometry();
+            let init_w = u32::try_from(geo.size.w).unwrap_or(800).clamp(240, 1400);
+            let init_h = u32::try_from(geo.size.h).unwrap_or(600).clamp(160, 900);
+            let class = window.class();
+            let app_id = if class.is_empty() {
+                window.instance()
+            } else {
+                class
+            };
+            let title = window.title();
+            let kind = classify_x11_window_kind(&window);
+            let pid = window.pid().and_then(|p| i32::try_from(p).ok());
+            let (id, was_restored) = self.map_window_with_pending_restore(
+                NewWindowSpec {
+                    app_id,
+                    title,
+                    initial_size: (init_w, init_h),
+                    kind,
+                    parent_terminal_id: None,
+                },
+                pid,
+            );
+            restored = was_restored;
+            self.x11_windows.insert(
+                xid,
+                TrackedX11Window {
+                    window_id: Some(id),
+                    surface: window.clone(),
+                    override_redirect: false,
+                },
+            );
+            id
+        };
+
+        if let Err(err) = window.set_mapped(true) {
+            warn!(x11_id = xid, error = %err, "failed mapping X11 window");
+        }
+        if !restored {
+            self.core.focus_window(Some(win_id));
+        }
+        self.push_all_toplevel_configures();
+        self.sync_keyboard_focus();
+        self.sync_pointer_focus();
+        self.surface_dirty = true;
+    }
+
+    fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        let xid = window.window_id();
+        self.x11_windows.insert(
+            xid,
+            TrackedX11Window {
+                window_id: None,
+                surface: window,
+                override_redirect: true,
+            },
+        );
+        self.sync_pointer_focus();
+        self.surface_dirty = true;
+    }
+
+    fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        let xid = window.window_id();
+        if let Some(wl) = window.wl_surface() {
+            self.purge_surface_tree_buffers(&wl);
+        }
+        if let Some(tracked) = self.x11_windows.get_mut(&xid)
+            && let Some(win_id) = tracked.window_id.take()
+        {
+            self.core.unmap_window(win_id);
+            self.sync_keyboard_focus();
+            self.sync_pointer_focus();
+            self.push_all_toplevel_configures();
+        }
+        self.surface_dirty = true;
+    }
+
+    fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        let xid = window.window_id();
+        if let Some(wl) = window.wl_surface() {
+            self.purge_surface_tree_buffers(&wl);
+        }
+        if let Some(removed) = self.x11_windows.remove(&xid)
+            && let Some(win_id) = removed.window_id
+        {
+            self.core.unmap_window(win_id);
+            self.sync_keyboard_focus();
+            self.sync_pointer_focus();
+            self.push_all_toplevel_configures();
+        }
+        self.surface_dirty = true;
+    }
+
+    fn configure_request(
+        &mut self,
+        _xwm: XwmId,
+        window: X11Surface,
+        x: Option<i32>,
+        y: Option<i32>,
+        w: Option<u32>,
+        h: Option<u32>,
+        _reorder: Option<Reorder>,
+    ) {
+        let xid = window.window_id();
+        let managed = self
+            .x11_windows
+            .get(&xid)
+            .and_then(|t| t.window_id)
+            .and_then(|wid| {
+                self.core
+                    .export_wm_state()
+                    .windows
+                    .into_iter()
+                    .find(|s| s.id == wid)
+            });
+
+        let target = if let Some(summary) = managed
+            && !summary.floating
+        {
+            Rectangle::new(
+                Point::from((summary.geometry.x, summary.geometry.y)),
+                Size::from((
+                    i32::try_from(summary.geometry.width).unwrap_or(1).max(1),
+                    i32::try_from(summary.geometry.height).unwrap_or(1).max(1),
+                )),
+            )
+        } else {
+            let mut geo = window.geometry();
+            if let Some(nx) = x {
+                geo.loc.x = nx;
+            }
+            if let Some(ny) = y {
+                geo.loc.y = ny;
+            }
+            if let Some(nw) = w {
+                geo.size.w = i32::try_from(nw).unwrap_or(geo.size.w).max(1);
+            }
+            if let Some(nh) = h {
+                geo.size.h = i32::try_from(nh).unwrap_or(geo.size.h).max(1);
+            }
+            geo
+        };
+        let _ = window.configure(target);
+        self.surface_dirty = true;
+    }
+
+    fn configure_notify(
+        &mut self,
+        _xwm: XwmId,
+        _window: X11Surface,
+        _geometry: Rectangle<i32, Logical>,
+        _above: Option<u32>,
+    ) {
+        self.surface_dirty = true;
+    }
+
+    fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+        if !matches!(property, WmWindowProperty::Title | WmWindowProperty::Class) {
+            return;
+        }
+        let xid = window.window_id();
+        let Some(win_id) = self.x11_windows.get(&xid).and_then(|t| t.window_id) else {
+            return;
+        };
+        let class = window.class();
+        let app_id = if class.is_empty() {
+            None
+        } else {
+            Some(class)
+        };
+        let title = Some(window.title());
+        let (changed, relayout) = self.core.update_window_metadata(win_id, title, app_id);
+        if relayout {
+            self.push_all_toplevel_configures();
+        }
+        if changed || relayout {
+            self.surface_dirty = true;
+        }
+    }
+
+    fn resize_request(
+        &mut self,
+        _xwm: XwmId,
+        _window: X11Surface,
+        _button: u32,
+        _resize_edge: ResizeEdge,
+    ) {
+    }
+
+    fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
+
+    fn send_selection(
+        &mut self,
+        _xwm: XwmId,
+        _selection: SelectionTarget,
+        _mime_type: String,
+        _fd: OwnedFd,
+    ) {
+    }
+}

@@ -17,13 +17,16 @@
 //! - [`workspace`]: Complete multi-output [`workspace::CompositorCore`] state machine
 //!   supporting smart dock/undock origin recall, named scratchpads, terminal window
 //!   swallowing, urgency indicators, and [`trellis_proto::WmState`] export.
+//! - [`wayland_headless`]: Smithay Wayland frontend shared by every backend (`--headless`
+//!   tests, `--nested` `winit`, bare-metal `--drm`), plus the `XWayland` bridge
+//!   ([`XWaylandRuntime`]) that maps legacy X11 apps into the same tiling core.
 //!
-//! ## Current Phase 1 Status
+//! ## Current Status
 //! The pure-Rust `dwl` core, rules engine, swallowing/scratchpads, smart dock/undock, and
-//! `PrivacyGate` are implemented and heavily tested (including `cargo mutants`). Wiring the
-//! live Smithay DRM/KMS + nested `winit` Wayland server frontend onto [`workspace::CompositorCore`]
-//! is the immediate next milestone tracked in `STATUS.md`.
-
+//! `PrivacyGate` are implemented and heavily tested (including `cargo mutants`). The Smithay
+//! frontend runs live on bare metal (`--drm`) and nested (`--nested`), with `XWayland` support
+//! verified by isolated headless tests. See `STATUS.md` for what is verified on hardware.
+//!
 pub mod actions;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;
@@ -41,6 +44,7 @@ pub mod wayland_headless;
 #[cfg(feature = "nested")]
 pub mod wayland_nested;
 pub mod workspace;
+mod xwayland_bridge;
 
 pub use actions::{
     ActionOutcome, CompositorAction, EvdevKeyTracker, KeyModifiers, KeySymbol, evdev_to_key_symbol,
@@ -53,3 +57,4 @@ pub use wayland_headless::{
     CapturedShmBuffer, HeadlessError, HeadlessWaylandServer, HeadlessWaylandState,
 };
 pub use workspace::{CompositorCore, NewWindowSpec, OutputInsets};
+pub use xwayland_bridge::XWaylandRuntime;
