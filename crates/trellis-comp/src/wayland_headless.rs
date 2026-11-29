@@ -58,6 +58,7 @@ use smithay::wayland::shell::wlr_layer::{
 use smithay::desktop::{PopupKind, PopupManager};
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
+    XdgPopupSurfaceData,
     PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
     XdgShellState, XdgToplevelSurfaceData,
 };
@@ -696,12 +697,31 @@ impl HeadlessWaylandState {
                 for (popup, offset) in
                     PopupManager::popups_for_surface(tracked.surface.wl_surface())
                 {
+                    if !self.popup_is_mapped(popup.wl_surface()) {
+                        continue;
+                    }
                     let origin = win_loc + offset - popup.geometry().loc;
                     out.push((popup.wl_surface().clone(), origin));
                 }
             }
         }
         out
+    }
+
+    /// A popup is shown only once it is really mapped: a commit has applied an acknowledged
+    /// configure (so its position is final) and its root surface has a buffer. Clients such as
+    /// Firefox commit content to a *subsurface* before acknowledging the popup's configure;
+    /// drawing then would flash the menu at the parent window's top-left corner.
+    fn popup_is_mapped(&self, surface: &WlSurface) -> bool {
+        let positioned = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<XdgPopupSurfaceData>()
+                .and_then(|data| data.lock().ok().map(|attrs| attrs.current_serial.is_some()))
+                .unwrap_or(false)
+        });
+        let id = surface.id();
+        positioned && (self.shm_buffers.contains_key(&id) || self.dmabuf_buffers.contains_key(&id))
     }
 
     /// Topmost popup under the pointer (by its window geometry) and its surface origin.

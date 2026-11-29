@@ -24,7 +24,8 @@ use trellis_comp::headless_render::Framebuffer;
 use trellis_proto::TrellisConfig;
 use trellis_proto::config::RgbaColor;
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface,
+    wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::shell::client::{
@@ -38,6 +39,7 @@ struct Client {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
+    subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     popup_done: bool,
     popup_configured: bool,
 }
@@ -59,6 +61,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
+                "wl_subcompositor" => state.subcompositor = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
             }
         }
@@ -81,6 +84,8 @@ ignore_events!(
     wl_buffer::WlBuffer,
     xdg_positioner::XdgPositioner,
     xdg_toplevel::XdgToplevel,
+    wl_subcompositor::WlSubcompositor,
+    wl_subsurface::WlSubsurface,
 );
 
 impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Client {
@@ -392,6 +397,95 @@ fn overlapping_floating_windows_paint_and_focus_the_same_topmost_window() -> Tes
             "click focuses the window that is drawn on top"
         );
         drop(s);
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+#[test]
+fn popup_content_committed_before_configure_ack_never_flashes_at_window_origin() -> TestResult {
+    let dir = runtime_dir();
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &dir,
+        "wayland-trellis-popup-flash-0",
+        TrellisConfig::default(),
+        1280,
+        800,
+    )?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+        let shm = client.shm.clone().ok_or("no wl_shm")?;
+        let wm_base = client.wm_base.clone().ok_or("no xdg_wm_base")?;
+        let subcomp = client.subcompositor.clone().ok_or("no wl_subcompositor")?;
+
+        // Red 200x200 window.
+        let parent = compositor.create_surface(&qh, ());
+        let parent_xdg = wm_base.get_xdg_surface(&parent, &qh, ());
+        let _toplevel = parent_xdg.get_toplevel(&qh, ());
+        parent.commit();
+        queue.roundtrip(&mut client)?;
+        let red = solid_buffer(&shm, &qh, &dir, (200, 200), RED)?;
+        parent.attach(Some(&red), 0, 0);
+        parent.commit();
+        queue.roundtrip(&mut client)?;
+
+        // Firefox-style: popup + desync content subsurface whose buffer is committed BEFORE
+        // the client has received/acked the popup's configure.
+        let positioner = wm_base.create_positioner(&qh, ());
+        positioner.set_size(40, 30);
+        positioner.set_anchor_rect(100, 100, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        let menu = compositor.create_surface(&qh, ());
+        let menu_xdg = wm_base.get_xdg_surface(&menu, &qh, ());
+        let _popup = menu_xdg.get_popup(Some(&parent_xdg), &positioner, &qh, ());
+        let content = compositor.create_surface(&qh, ());
+        let sub = subcomp.get_subsurface(&content, &menu, &qh, ());
+        sub.set_desync();
+        menu.commit();
+        let green = solid_buffer(&shm, &qh, &dir, (40, 30), GREEN)?;
+        content.attach(Some(&green), 0, 0);
+        content.commit();
+        conn.flush()?;
+        std::thread::sleep(Duration::from_millis(100));
+
+        let (win_x, win_y, fb) = snapshot_frame(&srv)?;
+        let at_origin = fb.get_pixel(u32::try_from(win_x + 5)?, u32::try_from(win_y + 5)?);
+        assert_eq!(
+            at_origin,
+            Some(rgb(255, 0, 0)),
+            "unconfigured popup must not flash at window origin"
+        );
+
+        // Now the client acks the configure and maps the popup root: it shows at the anchor.
+        queue.roundtrip(&mut client)?;
+        let root_buf = solid_buffer(&shm, &qh, &dir, (40, 30), GREEN)?;
+        menu.attach(Some(&root_buf), 0, 0);
+        menu.commit();
+        queue.roundtrip(&mut client)?;
+        let (win_x, win_y, fb) = snapshot_frame(&srv)?;
+        let at_anchor = fb.get_pixel(u32::try_from(win_x + 110)?, u32::try_from(win_y + 110)?);
+        assert_eq!(
+            at_anchor,
+            Some(rgb(0, 255, 0)),
+            "mapped popup must show at its anchor"
+        );
+        let at_origin = fb.get_pixel(u32::try_from(win_x + 5)?, u32::try_from(win_y + 5)?);
+        assert_eq!(at_origin, Some(rgb(255, 0, 0)));
         Ok(())
     })();
 
