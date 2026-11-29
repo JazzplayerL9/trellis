@@ -421,7 +421,7 @@ fn register_event_sources(
             SessionEvent::ActivateSession => {
                 info!("libseat activated session; resuming input and DRM");
                 let _ = state.libinput.resume();
-                if let Err(err) = state.drm.activate(false) {
+                if let Err(err) = state.drm.activate(true) {
                     warn!(error = %err, "DRM resume failed");
                 }
                 for out in state.outputs.values_mut() {
@@ -604,7 +604,9 @@ pub fn run_drm_session(
         .map_err(|err| DrmBackendError::Graphics(format!("session.open GPU failed: {err}")))?;
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(raw_fd));
 
-    let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), false)
+    // Pass `disable_connectors = true` so any stale planes left behind by the login manager
+    // (such as SDDM/GDM's frozen hardware cursor plane) are cleared before we scan out.
+    let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), true)
         .map_err(|err| DrmBackendError::Graphics(format!("DrmDevice::new failed: {err}")))?;
     let gbm = GbmDevice::new(drm_fd)
         .map_err(|err| DrmBackendError::Graphics(format!("GbmDevice::new failed: {err}")))?;
