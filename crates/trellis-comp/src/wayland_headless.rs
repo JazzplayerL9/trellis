@@ -653,6 +653,24 @@ impl HeadlessWaylandState {
         );
         pointer.frame(self);
     }
+    /// Wayland toplevels paired with their core summary in stacking order (bottom to top, the
+    /// core's window order). Painting walks this forwards and hit-testing backwards, so what is
+    /// drawn on top is also what receives the pointer.
+    fn toplevels_in_stack_order<'a>(
+        &'a self,
+        wm: &'a WmState,
+    ) -> Vec<(&'a TrackedToplevel, &'a trellis_proto::WindowSummary)> {
+        wm.windows
+            .iter()
+            .filter_map(|summary| {
+                self.toplevels
+                    .values()
+                    .find(|t| t.window_id == summary.id)
+                    .map(|t| (t, summary))
+            })
+            .collect()
+    }
+
     /// Open `xdg_popup` surfaces of windows visible on the active tags, bottom-to-top, with
     /// the logical position of each popup's *surface* origin.
     ///
@@ -839,28 +857,10 @@ impl HeadlessWaylandState {
 
     /// Finds any visible window (real Wayland client OR starter placeholder) at `pointer_pos`.
     fn window_id_under_pointer(&self) -> Option<u64> {
-        if self.session_locked || self.popup_under_pointer().is_some() {
-            // Clicking a menu item must not focus whatever window lies beneath the menu.
-            return None;
-        }
-        let (px, py) = self.pointer_pos;
-        let wm = self.core.export_wm_state();
-        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
-        for want_floating in [true, false] {
-            for summary in &wm.windows {
-                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
-                    continue;
-                }
-                let x0 = f64::from(summary.geometry.x);
-                let y0 = f64::from(summary.geometry.y);
-                let x1 = x0 + f64::from(summary.geometry.width);
-                let y1 = y0 + f64::from(summary.geometry.height);
-                if px >= x0 && px < x1 && py >= y0 && py < y1 {
-                    return Some(summary.id);
-                }
-            }
-        }
-        None
+        // Same hit test that delivers pointer events, so the window that gets focus on click
+        // is always the one receiving the click. Popups/menus and override-redirect windows
+        // report `None`, so clicking a menu never focuses a window underneath.
+        self.surface_under_pointer().and_then(|(id, _, _)| id)
     }
 
     /// Forwards a pointer scroll/axis event to the Wayland surface under the cursor.
@@ -913,10 +913,7 @@ impl HeadlessWaylandState {
 
         // 2. Managed Wayland and XWayland windows (floating above tiled).
         for want_floating in [true, false] {
-            for tracked in self.toplevels.values() {
-                let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
-                    continue;
-                };
+            for (tracked, summary) in self.toplevels_in_stack_order(&wm).into_iter().rev() {
                 if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
                     continue;
                 }
@@ -1171,10 +1168,7 @@ impl HeadlessWaylandState {
             );
             found
         };
-        for tracked in self.toplevels.values() {
-            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
-                continue;
-            };
+        for (tracked, summary) in self.toplevels_in_stack_order(&wm) {
             if (summary.tag_mask & active_tags) != 0
                 && has_live_dmabuf(tracked.surface.wl_surface())
             {
@@ -1263,10 +1257,7 @@ impl HeadlessWaylandState {
         let (focused_col, unfocused_col, urgent_col) = self.border_colors();
 
         for want_floating in [false, true] {
-            for tracked in self.toplevels.values() {
-                let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
-                    continue;
-                };
+            for (tracked, summary) in self.toplevels_in_stack_order(&wm) {
                 if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
                     continue;
                 }
@@ -1520,10 +1511,7 @@ impl HeadlessWaylandState {
         let mut borders = Vec::new();
 
         for want_floating in [false, true] {
-            for tracked in self.toplevels.values() {
-                let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
-                    continue;
-                };
+            for (tracked, summary) in self.toplevels_in_stack_order(&wm) {
                 if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
                     continue;
                 }
@@ -1762,10 +1750,7 @@ impl HeadlessWaylandState {
         let mut placements = Vec::new();
         let mut borders = Vec::new();
 
-        for tracked in self.toplevels.values() {
-            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
-                continue;
-            };
+        for (tracked, summary) in self.toplevels_in_stack_order(&wm) {
             if !summary.floating || (summary.tag_mask & active_tags) == 0 {
                 continue;
             }

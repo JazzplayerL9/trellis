@@ -6,6 +6,9 @@
 //!    native Wayland apps used to be invisible.
 //! 2. The pointer over the popup targets the popup (it is hit-tested above its window).
 //! 3. A click outside every popup sends `xdg_popup.popup_done` (menus close).
+//!
+//! It also checks stacking: of two overlapping floating windows, the one painted on top is the
+//! one that receives focus when clicked.
 
 use std::io::Write as _;
 use std::os::fd::AsFd as _;
@@ -279,6 +282,116 @@ fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -
             client.popup_done,
             "a click outside the menu must dismiss it"
         );
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// Spawns a pump thread for `srv`; returns the stop flag and join handle.
+fn spawn_pump(
+    srv: &Arc<Mutex<HeadlessWaylandServer>>,
+) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (srv_bg, stop_bg) = (Arc::clone(srv), Arc::clone(&stop));
+    let handle = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut s) = srv_bg.lock() {
+                let _ = s.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    (stop, handle)
+}
+
+/// Maps a floating 300x200 toplevel with `app_id` filled with `argb`.
+fn map_floating(
+    client: &mut Client,
+    queue: &mut wayland_client::EventQueue<Client>,
+    dir: &std::path::Path,
+    app_id: &str,
+    argb: u32,
+) -> TestResult {
+    let qh = queue.handle();
+    let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+    let shm = client.shm.clone().ok_or("no wl_shm")?;
+    let wm_base = client.wm_base.clone().ok_or("no xdg_wm_base")?;
+    let surface = compositor.create_surface(&qh, ());
+    let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_app_id(app_id.to_owned());
+    surface.commit();
+    queue.roundtrip(client)?;
+    let buffer = solid_buffer(&shm, &qh, dir, (300, 200), argb)?;
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    queue.roundtrip(client)?;
+    Ok(())
+}
+
+#[test]
+fn overlapping_floating_windows_paint_and_focus_the_same_topmost_window() -> TestResult {
+    let dir = runtime_dir();
+    let mut config = TrellisConfig::default();
+    config.rules.push(trellis_proto::config::WindowRuleConfig {
+        name: "float-probes".to_owned(),
+        app_id_regex: Some("^stack-".to_owned()),
+        title_regex: None,
+        tag: None,
+        floating: Some(true),
+        sticky: None,
+        scratchpad: None,
+    });
+    let server =
+        HeadlessWaylandServer::bind_in_dir(&dir, "wayland-trellis-stack-0", config, 1280, 800)?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&queue.handle(), ());
+        queue.roundtrip(&mut client)?;
+        map_floating(&mut client, &mut queue, &dir, "stack-bottom", RED)?;
+        map_floating(&mut client, &mut queue, &dir, "stack-top", GREEN)?;
+
+        let mut s = srv.lock().map_err(|_| "server mutex poisoned")?;
+        let wm = s.wm_state();
+        let find = |app: &str| wm.windows.iter().find(|w| w.app_id == app).cloned();
+        let bottom = find("stack-bottom").ok_or("bottom window not mapped")?;
+        let top = find("stack-top").ok_or("top window not mapped")?;
+        assert!(
+            bottom.floating && top.floating,
+            "rule must float both probes"
+        );
+        // Both are centered, so they overlap; probe a point inside both.
+        let cx = top.geometry.x + 20;
+        let cy = top.geometry.y + 20;
+        let mut fb = Framebuffer::new(1280, 800, rgb(0, 0, 0));
+        s.state().composite_shm_overlays(&mut fb);
+        let painted = fb.get_pixel(u32::try_from(cx)?, u32::try_from(cy)?);
+        assert_eq!(
+            painted,
+            Some(rgb(0, 255, 0)),
+            "later-mapped window is painted on top"
+        );
+
+        // Focus the bottom window first, then click the overlap: the painted window wins.
+        s.handle_pointer_absolute(f64::from(cx), f64::from(cy))?;
+        s.handle_pointer_button(0x110, ButtonState::Pressed)?;
+        s.handle_pointer_button(0x110, ButtonState::Released)?;
+        assert_eq!(
+            s.wm_state().focused_window_id,
+            Some(top.id),
+            "click focuses the window that is drawn on top"
+        );
+        drop(s);
         Ok(())
     })();
 
