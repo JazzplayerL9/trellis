@@ -471,6 +471,7 @@ impl TilingConfig {
 }
 
 /// Declarative keyboard, pointer, and touchpad gesture settings.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
@@ -486,6 +487,8 @@ pub struct InputConfig {
     pub touchpad_natural_scroll: bool,
     /// Enable 3-finger horizontal touchpad swipe for tag navigation.
     pub three_finger_tag_swipe: bool,
+    /// Automatically focus windows when the pointer enters them (sloppy focus-follows-mouse).
+    pub focus_follows_mouse: bool,
 }
 
 impl Default for InputConfig {
@@ -497,6 +500,7 @@ impl Default for InputConfig {
             touchpad_tap_to_click: true,
             touchpad_natural_scroll: true,
             three_finger_tag_swipe: true,
+            focus_follows_mouse: true,
         }
     }
 }

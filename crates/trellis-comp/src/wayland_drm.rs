@@ -44,6 +44,7 @@ use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
 use crate::gles_composite::composite_frame_gles;
 use crate::headless_render::render_desktop_snapshot;
 use crate::rules::WindowKind;
+use crate::runtime_config::{ConfigFilePoller, default_user_config_path, format_local_clock};
 use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 use crate::workspace::NewWindowSpec;
 
@@ -175,6 +176,8 @@ struct DrmRuntime {
     libinput: Libinput,
     server: HeadlessWaylandServer,
     config: TrellisConfig,
+    config_poller: ConfigFilePoller,
+    last_clock_text: String,
     outputs: HashMap<crtc::Handle, ActiveDrmOutput>,
     keys: EvdevKeyTracker,
     active: bool,
@@ -205,7 +208,9 @@ impl DrmRuntime {
             ..StateSnapshot::default()
         };
 
-        let logical_fb = render_desktop_snapshot(&snapshot, "TRELLIS DRM");
+        let clock_text = format_local_clock();
+        self.last_clock_text.clone_from(&clock_text);
+        let logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
         let output_scale = self.server.state().output_scale();
         let mut base_fb = logical_fb.upscale_integer(output_scale);
         if self.server.state().has_active_dmabuf_surfaces() && !self.server.state().is_session_locked() {
@@ -481,6 +486,28 @@ fn register_event_sources(
         )
         .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
 
+    handle
+        .insert_source(
+            Timer::from_duration(Duration::from_secs(1)),
+            |_, (), state| {
+                let now_clock = format_local_clock();
+                if now_clock != state.last_clock_text {
+                    state.last_clock_text = now_clock;
+                    state.dirty = true;
+                }
+                if let Some(updated_cfg) = state.config_poller.poll_changed() {
+                    if let Err(err) = state.server.state_mut().apply_config(updated_cfg.clone()) {
+                        warn!(error = %err, "failed applying hot-reloaded trellis.toml");
+                    } else {
+                        state.config = updated_cfg;
+                        state.dirty = true;
+                    }
+                }
+                TimeoutAction::ToDuration(Duration::from_secs(1))
+            },
+        )
+        .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+
     Ok(())
 }
 
@@ -691,6 +718,8 @@ pub fn run_drm_session(
         libinput,
         server,
         config: config.clone(),
+        config_poller: ConfigFilePoller::new(default_user_config_path()),
+        last_clock_text: format_local_clock(),
         outputs,
         keys: EvdevKeyTracker::default(),
         active: true,

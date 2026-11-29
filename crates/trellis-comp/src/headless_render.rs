@@ -685,11 +685,6 @@ fn render_bar(
         cursor_x = cursor_x.saturating_add(52);
     }
 
-    if snapshot.config.bar.has_module(BarModule::WindowTitle) {
-        let title = output.focused_title.as_deref().unwrap_or("TRELLIS DESKTOP");
-        fb.draw_text(cursor_x, text_y, title, 2, pal.fg);
-    }
-
     let mut right_x = i32::try_from(output.geometry.width)
         .unwrap_or(1280)
         .saturating_sub(14);
@@ -728,6 +723,21 @@ fn render_bar(
             pal.privacy,
         );
         fb.draw_text(right_x + 7, text_y, badge, 2, pal.bg);
+        right_x = right_x.saturating_sub(16);
+    }
+
+    if snapshot.config.bar.has_module(BarModule::WindowTitle) {
+        let raw_title = output
+            .focused_title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or("TRELLIS DESKTOP");
+        let avail_px = right_x.saturating_sub(cursor_x).saturating_sub(16).max(0);
+        let max_chars = usize::try_from(avail_px / 12).unwrap_or(0);
+        if max_chars > 0 {
+            let truncated: String = raw_title.chars().take(max_chars).collect();
+            fb.draw_text(cursor_x, text_y, &truncated, 2, pal.fg);
+        }
     }
 }
 

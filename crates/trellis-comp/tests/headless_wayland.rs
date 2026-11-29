@@ -1000,3 +1000,119 @@ fn dmabuf_v4_feedback_subcompositor_and_viewporter_advertise_for_gpu_clients()
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }
+
+#[test]
+fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("ffm-title");
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-ffm-0",
+        TrellisConfig::default(),
+        1500,
+        1000,
+    )?;
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let srv_bg = Arc::clone(&shared_srv);
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    // Client A (left master)
+    let conn_a = Connection::from_socket(UnixStream::connect(&socket_path)?)?;
+    let (mut queue_a, mut state_a) = (conn_a.new_event_queue(), TestClientState::default());
+    let qh_a = queue_a.handle();
+    let _reg_a = conn_a.display().get_registry(&qh_a, ());
+    queue_a.roundtrip(&mut state_a)?;
+    let surf_a = state_a.compositor.clone().expect("A").create_surface(&qh_a, ());
+    let xdg_a = state_a.wm_base.clone().expect("A").get_xdg_surface(&surf_a, &qh_a, 1);
+    let top_a = xdg_a.get_toplevel(&qh_a, 1);
+    top_a.set_app_id("firefox".to_owned());
+    top_a.set_title("Trellis Docs — Mozilla Firefox".to_owned());
+    surf_a.commit();
+    queue_a.roundtrip(&mut state_a)?;
+
+    // Client B (right stack) -> newly mapped, so Client B starts focused.
+    let conn_b = Connection::from_socket(UnixStream::connect(&socket_path)?)?;
+    let (mut queue_b, mut state_b) = (conn_b.new_event_queue(), TestClientState::default());
+    let qh_b = queue_b.handle();
+    let _reg_b = conn_b.display().get_registry(&qh_b, ());
+    queue_b.roundtrip(&mut state_b)?;
+    let surf_b = state_b.compositor.clone().expect("B").create_surface(&qh_b, ());
+    let xdg_b = state_b.wm_base.clone().expect("B").get_xdg_surface(&surf_b, &qh_b, 1);
+    let top_b = xdg_b.get_toplevel(&qh_b, 1);
+    top_b.set_app_id("foot".to_owned());
+    top_b.set_title("foot terminal".to_owned());
+    surf_b.commit();
+    queue_b.roundtrip(&mut state_b)?;
+
+    {
+        let mut srv = shared_srv.lock().unwrap();
+        let wm = srv.wm_state();
+        assert_eq!(wm.windows.len(), 2);
+        let id_a = wm
+            .windows
+            .iter()
+            .find(|w| w.app_id == "firefox")
+            .expect("firefox window synced")
+            .id;
+        let id_b = wm
+            .windows
+            .iter()
+            .find(|w| w.app_id == "foot")
+            .expect("foot window synced")
+            .id;
+        assert_eq!(wm.focused_window_id, Some(id_b));
+        assert_eq!(
+            wm.outputs.first().and_then(|o| o.focused_title.as_deref()),
+            Some("foot terminal")
+        );
+
+        // Hover pointer over left master (Client A) WITHOUT clicking -> sloppy FFM focuses A!
+        srv.handle_pointer_absolute(200.0, 500.0)?;
+        let wm_after = srv.wm_state();
+        assert_eq!(wm_after.focused_window_id, Some(id_a));
+        assert_eq!(
+            wm_after
+                .outputs
+                .first()
+                .and_then(|o| o.focused_title.as_deref()),
+            Some("Trellis Docs — Mozilla Firefox")
+        );
+
+        // Drift pointer into top status bar -> sloppy focus keeps Client A focused!
+        srv.handle_pointer_absolute(500.0, 10.0)?;
+        assert_eq!(srv.wm_state().focused_window_id, Some(id_a));
+
+        // Hot-reload config with focus_follows_mouse = false -> hovering B no longer shifts focus!
+        let mut cfg = TrellisConfig::default();
+        cfg.input.focus_follows_mouse = false;
+        srv.state_mut().apply_config(cfg)?;
+        srv.handle_pointer_absolute(1200.0, 500.0)?;
+        assert_eq!(srv.wm_state().focused_window_id, Some(id_a));
+        drop(srv);
+    }
+
+    top_b.destroy();
+    xdg_b.destroy();
+    surf_b.destroy();
+    top_a.destroy();
+    xdg_a.destroy();
+    surf_a.destroy();
+    queue_b.roundtrip(&mut state_b)?;
+    queue_a.roundtrip(&mut state_a)?;
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}

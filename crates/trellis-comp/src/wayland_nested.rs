@@ -34,6 +34,7 @@ use crate::actions::{ActionOutcome, EvdevKeyTracker};
 use crate::gles_composite::composite_frame_gles;
 use crate::headless_render::render_desktop_snapshot;
 use crate::rules::WindowKind;
+use crate::runtime_config::format_local_clock;
 use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer};
 use crate::workspace::NewWindowSpec;
 
@@ -269,7 +270,8 @@ fn render_nested_frame(
         ..StateSnapshot::default()
     };
 
-    let mut fb = render_desktop_snapshot(&snapshot, "NESTED DEV");
+    let clock_text = format_local_clock();
+    let mut fb = render_desktop_snapshot(&snapshot, &clock_text);
     if server.state().has_active_dmabuf_surfaces() && !server.state().is_session_locked() {
         server.state().composite_shm_windows_only(&mut fb);
     } else {

@@ -8,7 +8,7 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **92/92 tests**, and generate clean rustdoc.
+- None — clean handoff checkpoint reached on `dev`! All 6 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`, `trellis-rhai-host`) compile with zero Clippy warnings (`-D warnings`), pass **95/95 tests**, and generate clean rustdoc.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -57,9 +57,9 @@
   - `systemd/trellis-session` + `/usr/bin/...` unit updates + sibling Arch packaging folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` (`trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s)
 
 ## Next Up (Ordered TODO)
-1. **Daily-driver compositor ergonomics & focus-follows-mouse:** Configurable `focus_follows_mouse` (sloppy focus on pointer enter), live clock in the status bar, window titles synced from `xdg_toplevel::set_title`, and cross-app `wl_data_device` clipboard pipe transfers.
-2. **Live environment hot-reload for package updates:** Research & implement hot-reloading after installing a new Trellis build (`trellis-shell` / `trellis-supervisor` live restart with state handoff, and compositor restart/re-exec or Wayland session-restore protocol / `exec()` FD handoff so updates can be applied smoothly without tearing down the user's whole desktop session).
-3. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Wire live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into `systemd/trellis-session` + `trellis-shell --layer-shell`.
+1. **Live environment hot-reload for package updates:** Research & implement hot-reloading after installing a new Trellis build (`trellis-shell` / `trellis-supervisor` live restart with state handoff, and compositor restart/re-exec or Wayland session-restore protocol / `exec()` FD handoff so updates can be applied smoothly without tearing down the user's whole desktop session).
+2. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Wire live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into `systemd/trellis-session` + `trellis-shell --layer-shell`.
+3. **XWayland support in `trellis-comp`:** Add `smithay` XWayland bridge so legacy X11 GUI apps (like VLC 3.0's Qt5 interface) run seamlessly alongside native Wayland clients.
 4. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
 5. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
 
@@ -72,6 +72,15 @@
 ---
 
 ## Session Handoff Log
+
+### 2026-11-29 — Session 10 (Branch `dev`: Daily-Driver Ergonomics — Sloppy Focus-Follows-Mouse, Cross-App Clipboard, Live Bar Clock, Real Window Titles & Live `trellis.toml` Hot-Reload)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Added configurable `input.focus_follows_mouse` (default `true`) in `trellis-proto::InputConfig` and implemented sloppy focus-follows-mouse in `HeadlessWaylandState::handle_pointer_absolute` (entering another window shifts focus & green border automatically while drifting onto gaps/status bar preserves last focus).
+  - Wired `set_data_device_focus` inside `sync_keyboard_focus()` so Wayland `wl_data_device` cross-app clipboard copy/paste works natively between `foot`, Firefox, Brave, and Qt6 apps (still gated by `PrivacyGate::notify_user_clipboard_copy()`).
+  - Implemented `XdgShellHandler::title_changed` / `app_id_changed` + `CompositorCore::update_window_metadata` and width-aware title truncation in `headless_render.rs` so real app/tab titles appear cleanly in the top status bar.
+  - Added `crates/trellis-comp/src/runtime_config.rs` (`format_local_clock()`, `default_user_config_path()`, `load_config_or_default()`, and `ConfigFilePoller`) wiring a live ticking wall-clock and live `~/.config/trellis/trellis.toml` hot-reload (including live repeat-rate/delay & FFM toggling) into `trellis-comp --drm` and `--nested`.
+  - Added 3 new unit & real multi-client Wayland E2E tests (**95/95 passing**, 0 Clippy warnings, 0 rustdoc warnings).
 
 ### 2026-11-29 — Session 9 (Branch `dev`: `zwp_linux_dmabuf_v1` v4 GPU Compositing, Subsurfaces, `wp_viewporter`, Stale DRM Cursor Fix & Repeat Tuning)
 - **Author:** AI Assistant + User (`zajones`) — *developed live from inside bare-metal Trellis Desktop!*

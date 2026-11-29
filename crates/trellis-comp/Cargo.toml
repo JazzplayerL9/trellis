@@ -24,6 +24,7 @@ drm-libseat = [
 ]
 
 [dependencies]
+chrono.workspace = true
 clap.workspace = true
 png.workspace = true
 regex.workspace = true

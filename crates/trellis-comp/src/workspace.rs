@@ -340,6 +340,36 @@ impl CompositorCore {
         self.relayout_all();
     }
 
+    /// Updates a mapped window's `title` and/or `app_id` (e.g., from Wayland
+    /// `xdg_toplevel::set_title` / `set_app_id`), returning `true` if either field changed.
+    pub fn update_window_metadata(
+        &mut self,
+        id: u64,
+        title: Option<String>,
+        app_id: Option<String>,
+    ) -> bool {
+        let Some(win) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        let title_changed = if let Some(new_title) = title
+            && win.title != new_title
+        {
+            win.title = new_title;
+            true
+        } else {
+            false
+        };
+        let app_id_changed = if let Some(new_app_id) = app_id
+            && win.app_id != new_app_id
+        {
+            win.app_id = new_app_id;
+            true
+        } else {
+            false
+        };
+        title_changed || app_id_changed
+    }
+
     /// Sets active focus to `window_id` (clearing its urgency flag if present).
     pub fn focus_window(&mut self, window_id: Option<u64>) {
         if let Some(id) = window_id

@@ -18,6 +18,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tracing::{info, warn};
 use trellis_comp::headless_render::render_desktop_snapshot;
+use trellis_comp::runtime_config::{default_user_config_path, load_config_or_default};
 use trellis_comp::{
     CompositorCore, HeadlessWaylandServer, NewWindowSpec, TagMask, WindowKind,
 };
@@ -241,10 +242,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "drm-libseat")]
         {
             let runtime_dir = resolve_runtime_dir(cli.runtime_dir, "/tmp/trellis-drm");
+            let user_cfg = load_config_or_default(default_user_config_path().as_deref());
             trellis_comp::wayland_drm::run_drm_session(
                 &runtime_dir,
                 &cli.wayland_display,
-                &TrellisConfig::default(),
+                &user_cfg,
                 cli.scale,
             )?;
             return Ok(());
@@ -259,6 +261,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "nested")]
         {
             let runtime_dir = resolve_runtime_dir(cli.runtime_dir, "/tmp/trellis-nested");
+            let user_cfg = load_config_or_default(default_user_config_path().as_deref());
             let mod_key = match cli.nested_mod {
                 NestedModArg::Alt => trellis_comp::wayland_nested::NestedModKey::Alt,
                 NestedModArg::Super => trellis_comp::wayland_nested::NestedModKey::Super,
@@ -266,7 +269,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             trellis_comp::wayland_nested::run_nested_winit(
                 &runtime_dir,
                 &cli.wayland_display,
-                &TrellisConfig::default(),
+                &user_cfg,
                 mod_key,
             )?;
             return Ok(());
@@ -281,10 +284,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let runtime_dir = cli
             .runtime_dir
             .unwrap_or_else(|| PathBuf::from("/tmp/trellis-headless"));
+        let user_cfg = load_config_or_default(default_user_config_path().as_deref());
         let mut server = HeadlessWaylandServer::bind_in_dir(
             &runtime_dir,
             &cli.wayland_display,
-            TrellisConfig::default(),
+            user_cfg,
             1920,
             1080,
         )?;

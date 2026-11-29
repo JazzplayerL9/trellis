@@ -31,6 +31,7 @@ pub mod headless_render;
 pub mod layout;
 pub mod privacy;
 pub mod rules;
+pub mod runtime_config;
 pub mod tags;
 #[cfg(feature = "drm-libseat")]
 pub mod wayland_drm;

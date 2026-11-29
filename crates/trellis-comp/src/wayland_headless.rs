@@ -44,6 +44,7 @@ use smithay::wayland::dmabuf::{
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+    set_data_device_focus,
 };
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::session_lock::{
@@ -56,6 +57,7 @@ use smithay::wayland::shell::wlr_layer::{
 use smithay::wayland::shell::xdg::decoration::{XdgDecorationHandler, XdgDecorationState};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+    XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
@@ -189,6 +191,7 @@ struct TrackedToplevel {
 pub struct HeadlessWaylandState {
     /// Pure-Rust `dwl` tiling core.
     pub core: CompositorCore,
+    display_handle: DisplayHandle,
     compositor_state: CompositorState,
     shm_state: ShmState,
     dmabuf_state: DmabufState,
@@ -196,7 +199,7 @@ pub struct HeadlessWaylandState {
     _viewporter_state: ViewporterState,
     data_device_state: DataDeviceState,
     seat_state: SeatState<Self>,
-    _seat: Seat<Self>,
+    seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
     pointer: PointerHandle<Self>,
     _output_manager_state: OutputManagerState,
@@ -308,6 +311,7 @@ impl HeadlessWaylandState {
 
         Ok(Self {
             core,
+            display_handle: dh.clone(),
             compositor_state,
             shm_state,
             dmabuf_state,
@@ -315,7 +319,7 @@ impl HeadlessWaylandState {
             _viewporter_state: viewporter_state,
             data_device_state,
             seat_state,
-            _seat: seat,
+            seat,
             keyboard,
             pointer,
             _output_manager_state: output_manager_state,
@@ -386,7 +390,8 @@ impl HeadlessWaylandState {
         self.pointer_pos
     }
 
-    /// Synchronizes `wl_keyboard` focus with [`CompositorCore`]'s currently focused window.
+    /// Synchronizes `wl_keyboard` and `wl_data_device` (clipboard) focus with
+    /// [`CompositorCore`]'s currently focused window.
     pub fn sync_keyboard_focus(&mut self) {
         let focused_surface = if self.session_locked {
             self.lock_surfaces
@@ -401,9 +406,29 @@ impl HeadlessWaylandState {
                     .map(|t| t.surface.wl_surface().clone())
             })
         };
+        let focused_client = focused_surface
+            .as_ref()
+            .and_then(|surf| self.display_handle.get_client(surf.id()).ok());
+        set_data_device_focus(&self.display_handle, &self.seat, focused_client);
+
         let serial = self.alloc_serial();
         let keyboard = self.keyboard.clone();
         keyboard.set_focus(self, focused_surface, serial);
+    }
+
+    /// Applies a validated hot-reloaded [`TrellisConfig`] live, updating tiling, theme,
+    /// focus-follows-mouse, and keyboard repeat settings without closing open windows.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Proto`] if compiling updated window rules fails.
+    pub fn apply_config(&mut self, config: TrellisConfig) -> Result<(), HeadlessError> {
+        let repeat_rate = i32::from(config.input.repeat_rate);
+        let repeat_delay = i32::from(config.input.repeat_delay_ms);
+        self.core.apply_config(config)?;
+        self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
+        self.push_all_toplevel_configures();
+        self.surface_dirty = true;
+        Ok(())
     }
 
     /// Forwards a physical/nested XKB keycode (`evdev + 8`) to the currently focused Wayland
@@ -447,6 +472,18 @@ impl HeadlessWaylandState {
         };
         self.pointer_pos = (cx, cy);
         self.surface_dirty = true;
+
+        // Sloppy focus-follows-mouse: entering another window immediately focuses it while
+        // drifting into gaps or the top status bar preserves the last focused window.
+        if self.core.config().input.focus_follows_mouse
+            && !self.session_locked
+            && let Some(win_id) = self.window_id_under_pointer()
+            && self.core.export_wm_state().focused_window_id != Some(win_id)
+        {
+            self.core.focus_window(Some(win_id));
+            self.sync_keyboard_focus();
+            self.push_all_toplevel_configures();
+        }
 
         let focus = self.surface_under_pointer().map(|(_, surf, origin)| (surf, origin));
         let serial = self.alloc_serial();
@@ -1343,6 +1380,27 @@ impl HeadlessWaylandState {
             let _ = self.dmabuf_buffers.remove(&id);
         }
     }
+
+    fn sync_toplevel_metadata(&mut self, surface: &ToplevelSurface) {
+        let surf_id = surface.wl_surface().id();
+        let Some(window_id) = self.toplevels.get(&surf_id).map(|t| t.window_id) else {
+            return;
+        };
+        let (title, app_id) = read_toplevel_metadata(surface);
+        if self.core.update_window_metadata(window_id, title, app_id) {
+            self.surface_dirty = true;
+        }
+    }
+}
+
+fn read_toplevel_metadata(surface: &ToplevelSurface) -> (Option<String>, Option<String>) {
+    with_states(surface.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .and_then(|mutex| mutex.lock().ok())
+            .map_or((None, None), |role| (role.title.clone(), role.app_id.clone()))
+    })
 }
 
 impl CompositorHandler for HeadlessWaylandState {
@@ -1408,9 +1466,10 @@ impl XdgShellHandler for HeadlessWaylandState {
         self.clear_placeholders_if_present();
         let surf_id = surface.wl_surface().id();
         self.output.enter(surface.wl_surface());
+        let (title, app_id) = read_toplevel_metadata(&surface);
         let window_id = self.core.map_window(NewWindowSpec {
-            app_id: String::new(),
-            title: String::new(),
+            app_id: app_id.unwrap_or_default(),
+            title: title.unwrap_or_default(),
             initial_size: (640, 480),
             kind: WindowKind::Normal,
             parent_terminal_id: None,
@@ -1422,6 +1481,14 @@ impl XdgShellHandler for HeadlessWaylandState {
         self.sync_pointer_focus();
         self.push_all_toplevel_configures();
         self.surface_dirty = true;
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        self.sync_toplevel_metadata(&surface);
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.sync_toplevel_metadata(&surface);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
