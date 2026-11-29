@@ -353,11 +353,29 @@ pub fn save_reload_checkpoint_degrading(
 /// `--ozone-platform=wayland` when relaunched.
 #[must_use]
 pub fn resolve_client_cmdline(pid: i32) -> Option<Vec<String>> {
-    if pid <= 0 {
+    if pid <= 0 || !shares_our_mount_namespace(pid) {
         return None;
     }
-    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    // Bounded read: never pull more than the parser will accept.
+    let file = std::fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+    let limit = u64::try_from(MAX_CMDLINE_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut raw = Vec::new();
+    file.take(limit).read_to_end(&mut raw).ok()?;
     parse_proc_cmdline(&raw)
+}
+
+/// `true` if process `pid` sees the same filesystem as we do.
+///
+/// Sandboxed apps (Flatpak, bubblewrap, containers) run in their own mount namespace and can
+/// rewrite their own `cmdline`; relaunching that on the host after a reload would run an
+/// arbitrary command *outside* the sandbox. Such apps are not checkpointed by command line.
+#[must_use]
+pub fn shares_our_mount_namespace(pid: i32) -> bool {
+    let theirs = std::fs::read_link(format!("/proc/{pid}/ns/mnt"));
+    let ours = std::fs::read_link("/proc/self/ns/mnt");
+    matches!((theirs, ours), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Parses NUL-delimited `/proc/<pid>/cmdline` bytes into a sanitized launch `argv`.
@@ -596,6 +614,16 @@ mod tests {
         assert_eq!(take_reload_checkpoint(&dir), None);
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cmdline_is_only_trusted_within_our_mount_namespace() {
+        let me = i32::try_from(std::process::id()).unwrap_or(0);
+        assert!(shares_our_mount_namespace(me));
+        assert!(resolve_client_cmdline(me).is_some());
+        // Nonexistent process: cannot be verified, so never trusted.
+        assert!(!shares_our_mount_namespace(i32::MAX));
+        assert_eq!(resolve_client_cmdline(i32::MAX), None);
     }
 
     #[test]

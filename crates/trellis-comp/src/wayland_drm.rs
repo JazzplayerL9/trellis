@@ -484,6 +484,7 @@ fn register_event_sources(
                 info!("libseat paused session; suspending input and DRM");
                 state.active = false;
                 state.keys.reset();
+                state.server.state_mut().release_all_pressed_keys();
                 state.libinput.suspend();
                 state.drm.pause();
             }
@@ -722,6 +723,39 @@ struct DrmSocket<'a> {
     inherited_listener: Option<UnixListener>,
 }
 
+/// Deterministic primary output (sets the logical size and `HiDPI` scale): the built-in panel
+/// (`eDP*`/`LVDS*`/`DSI*`) if present, otherwise the alphabetically first connector, so the
+/// choice never changes between boots or reloads.
+fn primary_output(outputs: &HashMap<crtc::Handle, ActiveDrmOutput>) -> Option<&ActiveDrmOutput> {
+    outputs.values().min_by_key(|o| {
+        let internal = ["eDP", "LVDS", "DSI"].iter().any(|p| o.name.starts_with(p));
+        (!internal, o.name.clone())
+    })
+}
+
+/// Opens the `libseat` session, retrying briefly: during a live reload the previous
+/// compositor may not have released the seat yet when the new one starts.
+fn acquire_seat_with_retry() -> Result<
+    (
+        LibSeatSession,
+        smithay::backend::session::libseat::LibSeatSessionNotifier,
+    ),
+    DrmBackendError,
+> {
+    let mut last_err = String::new();
+    for attempt in 0..10_u32 {
+        match LibSeatSession::new() {
+            Ok(pair) => return Ok(pair),
+            Err(err) => {
+                last_err = err.to_string();
+                warn!(attempt, error = %last_err, "libseat session not available yet; retrying");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+    Err(DrmBackendError::Seat(last_err))
+}
+
 fn initialize_wayland_for_drm(
     socket: DrmSocket<'_>,
     config: &TrellisConfig,
@@ -735,8 +769,8 @@ fn initialize_wayland_for_drm(
         wayland_display,
         inherited_listener,
     } = socket;
-    let (primary_w, primary_h, mm_w, mm_h) =
-        outputs.values().next().map_or((1920, 1080, 0, 0), |o| {
+    let (primary_w, primary_h, mm_w, mm_h) = primary_output(outputs)
+        .map_or((1920, 1080, 0, 0), |o| {
             (o.width, o.height, o.mm_width, o.mm_height)
         });
     let output_scale = scale_override.or(config.display.scale).map_or_else(
@@ -805,8 +839,7 @@ pub fn run_drm_session(
     scale_override: Option<u32>,
     inherited_listener: Option<UnixListener>,
 ) -> Result<SessionExit, DrmBackendError> {
-    let (mut session, session_notifier) =
-        LibSeatSession::new().map_err(|err| DrmBackendError::Seat(err.to_string()))?;
+    let (mut session, session_notifier) = acquire_seat_with_retry()?;
     let seat_name = session.seat();
     let gpu_path = resolve_primary_gpu(&seat_name)?;
 

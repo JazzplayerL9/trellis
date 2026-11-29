@@ -52,6 +52,7 @@ struct TestClientState {
     lock_finished: bool,
     lock_surface_sizes: Vec<(u32, u32)>,
     keys_received: Vec<u32>,
+    keys_released: Vec<u32>,
     pointer_entered: usize,
     pointer_buttons: Vec<u32>,
     frame_callbacks_done: usize,
@@ -324,8 +325,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for TestClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Key { key, .. } = event {
-            state.keys_received.push(key);
+        if let wl_keyboard::Event::Key {
+            key,
+            state: key_state,
+            ..
+        } = event
+        {
+            if key_state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Released) {
+                state.keys_released.push(key);
+            } else {
+                state.keys_received.push(key);
+            }
         }
     }
 }
@@ -949,6 +959,21 @@ fn real_wayland_client_receives_keyboard_pointer_and_frame_callbacks()
     assert_eq!(state.pointer_buttons, vec![0x110]);
     assert_eq!(state.keys_received, vec![30]);
     assert_eq!(state.frame_callbacks_done, 1);
+
+    // Session pause / VT switch mid-keypress: every held key is released to the client so it
+    // never sees a stuck key (e.g. Ctrl+Alt) after switching back.
+    {
+        let mut srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
+        srv.state_mut().release_all_pressed_keys();
+        srv.send_frame_callbacks()?;
+        drop(srv);
+    }
+    queue.roundtrip(&mut state)?;
+    assert_eq!(
+        state.keys_released,
+        vec![30],
+        "held key must be released on session pause"
+    );
 
     top.destroy();
     xdg.destroy();

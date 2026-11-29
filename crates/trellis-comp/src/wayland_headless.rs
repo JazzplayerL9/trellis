@@ -555,6 +555,38 @@ impl HeadlessWaylandState {
         Ok(())
     }
 
+    /// Queues a superseded GPU buffer for release after the next presented frame. If frames
+    /// stop being presented (e.g. switched to another VT), the oldest are released early so
+    /// the queue stays bounded.
+    fn retire_dmabuf(&mut self, buffer: WlBuffer) {
+        const MAX_RETIRED: usize = 64;
+        self.retired_dmabuf_buffers.push(buffer);
+        if self.retired_dmabuf_buffers.len() > MAX_RETIRED {
+            let excess = self.retired_dmabuf_buffers.len() - MAX_RETIRED;
+            for old in self.retired_dmabuf_buffers.drain(..excess) {
+                if old.is_alive() {
+                    old.release();
+                }
+            }
+        }
+    }
+
+    /// Sends a release for every key the seat still considers pressed.
+    ///
+    /// Used when input stops reaching us mid-chord (VT switch / session pause): otherwise the
+    /// focused client keeps seeing e.g. Ctrl+Alt held after switching back.
+    pub fn release_all_pressed_keys(&mut self) {
+        let pressed: Vec<u32> = self
+            .keyboard
+            .pressed_keys()
+            .iter()
+            .map(|k| k.raw())
+            .collect();
+        for code in pressed {
+            self.forward_key_event(code, KeyState::Released);
+        }
+    }
+
     /// Forwards a physical/nested XKB keycode (`evdev + 8`) to the currently focused Wayland
     /// client via `wl_keyboard`.
     pub fn forward_key_event(&mut self, xkb_keycode: u32, state: KeyState) {
@@ -2075,6 +2107,11 @@ fn fire_surface_tree_frame_callbacks(root: &WlSurface, time_ms: u32) {
     );
 }
 
+/// Largest accepted `wl_shm` buffer side (pixels).
+const MAX_SHM_DIMENSION: usize = 16_384;
+/// Largest accepted `wl_shm` buffer area: an 8K (7680x4320) frame with headroom.
+const MAX_SHM_PIXELS: usize = 40_000_000;
+
 fn capture_shm_buffer(buffer: &WlBuffer, buffer_scale: u32) -> Option<CapturedShmBuffer> {
     with_buffer_contents(buffer, |ptr, pool_len, data| {
         let width = usize::try_from(data.width).ok()?;
@@ -2083,6 +2120,15 @@ fn capture_shm_buffer(buffer: &WlBuffer, buffer_scale: u32) -> Option<CapturedSh
         let offset = usize::try_from(data.offset).ok()?;
 
         if width == 0 || height == 0 || stride < width.saturating_mul(4) {
+            return None;
+        }
+        // Each commit copies the whole buffer into compositor memory, so refuse absurd sizes
+        // (a client could otherwise make us allocate gigabytes per surface).
+        if width > MAX_SHM_DIMENSION
+            || height > MAX_SHM_DIMENSION
+            || width.saturating_mul(height) > MAX_SHM_PIXELS
+        {
+            warn!(width, height, "ignoring oversized wl_shm buffer");
             return None;
         }
         let required_end = offset
@@ -2218,12 +2264,12 @@ impl HeadlessWaylandState {
                                 buffer_scale,
                             },
                         ) {
-                            self.retired_dmabuf_buffers.push(old.buffer);
+                            self.retire_dmabuf(old.buffer);
                         }
                         self.surface_dirty = true;
                     } else {
                         if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
-                            self.retired_dmabuf_buffers.push(old.buffer);
+                            self.retire_dmabuf(old.buffer);
                         }
                         if let Some(captured) = capture_shm_buffer(&buf, buffer_scale) {
                             self.shm_buffers.insert(surf_id, captured);
@@ -2235,7 +2281,7 @@ impl HeadlessWaylandState {
                 Some(BufferAssignment::Removed) => {
                     let _ = self.shm_buffers.remove(&surf_id);
                     if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
-                        self.retired_dmabuf_buffers.push(old.buffer);
+                        self.retire_dmabuf(old.buffer);
                     }
                     self.surface_dirty = true;
                 }
@@ -2375,13 +2421,18 @@ impl CompositorHandler for HeadlessWaylandState {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        // Every client we insert carries `TrellisClientData` or `XWaylandClientData`, so the
+        // fallback is never used; it exists so an unexpected client cannot crash the compositor.
+        static FALLBACK: std::sync::LazyLock<CompositorClientState> =
+            std::sync::LazyLock::new(CompositorClientState::default);
         if let Some(d) = client.get_data::<TrellisClientData>() {
             return &d.compositor_state;
         }
         if let Some(x) = client.get_data::<XWaylandClientData>() {
             return &x.compositor_state;
         }
-        unreachable!("every client inserts TrellisClientData or XWaylandClientData")
+        warn!("client without Trellis client data; using fallback compositor state");
+        &FALLBACK
     }
 
     fn commit(&mut self, surface: &WlSurface) {

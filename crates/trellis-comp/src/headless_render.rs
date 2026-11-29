@@ -91,9 +91,17 @@ pub struct Framebuffer {
 }
 
 impl Framebuffer {
+    /// Largest framebuffer side in pixels (16K).
+    pub const MAX_SIDE: u32 = 16_384;
+
     /// Creates a new solid-colored RGBA8 framebuffer.
+    ///
+    /// Each side is clamped to [`Self::MAX_SIDE`] so a bogus geometry can never trigger a
+    /// capacity-overflow panic or a multi-gigabyte allocation.
     #[must_use]
     pub fn new(width: u32, height: u32, clear: RgbaColor) -> Self {
+        let width = width.min(Self::MAX_SIDE);
+        let height = height.min(Self::MAX_SIDE);
         let pixel_count = usize::try_from(width)
             .unwrap_or(0)
             .saturating_mul(usize::try_from(height).unwrap_or(0));
@@ -1222,6 +1230,32 @@ const fn glyph_5x7(ch: char) -> [u8; 7] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absurd_framebuffer_geometry_is_clamped_not_panicking() {
+        // A u32::MAX-wide strip would overflow `width * height * 4`; it must clamp instead.
+        // (Only a 1-pixel-high strip, so the test allocates just 64 KiB.)
+        let strip = Framebuffer::new(
+            u32::MAX,
+            1,
+            RgbaColor {
+                r: 1,
+                g: 2,
+                b: 3,
+                a: 4,
+            },
+        );
+        assert_eq!((strip.width(), strip.height()), (Framebuffer::MAX_SIDE, 1));
+        assert_eq!(
+            strip.get_pixel(Framebuffer::MAX_SIDE - 1, 0),
+            Some(RgbaColor {
+                r: 1,
+                g: 2,
+                b: 3,
+                a: 4
+            })
+        );
+    }
 
     #[test]
     fn headless_renderer_draws_privacy_border_only_when_active() {

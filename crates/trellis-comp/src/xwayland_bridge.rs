@@ -151,7 +151,7 @@ pub fn spawn_xwayland_runtime(
 
 fn export_display_to_user_systemd(display_name: &str) {
     // Best-effort non-blocking propagation so `trellis-shell` and user services see `DISPLAY`.
-    let _ = Command::new("systemctl")
+    if let Ok(mut child) = Command::new("systemctl")
         .args([
             "--user",
             "set-environment",
@@ -160,7 +160,15 @@ fn export_display_to_user_systemd(display_name: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        // Reap it off-thread so it never lingers as a zombie.
+        let _ = std::thread::Builder::new()
+            .name("trellis-display-export".to_owned())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
 }
 
 fn classify_x11_window_kind(window: &X11Surface) -> WindowKind {
