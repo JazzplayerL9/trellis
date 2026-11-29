@@ -394,7 +394,7 @@ impl XwmHandler for HeadlessWaylandState {
                     .find(|s| s.id == wid)
             });
 
-        let target = if let Some(summary) = managed
+        let target = if let Some(summary) = managed.as_ref()
             && !summary.floating
         {
             Rectangle::new(
@@ -417,6 +417,27 @@ impl XwmHandler for HeadlessWaylandState {
             }
             if let Some(nh) = h {
                 geo.size.h = i32::try_from(nh).unwrap_or(geo.size.h).max(1);
+            }
+            // Floating managed windows: the core owns the geometry we draw and hit-test with,
+            // so record the request there (clamped on-screen) and configure X to match.
+            if let Some(summary) = managed.as_ref()
+                && let Some(applied) = self.core.set_floating_geometry(
+                    summary.id,
+                    trellis_proto::Rect {
+                        x: geo.loc.x,
+                        y: geo.loc.y,
+                        width: u32::try_from(geo.size.w).unwrap_or(1),
+                        height: u32::try_from(geo.size.h).unwrap_or(1),
+                    },
+                )
+            {
+                geo = Rectangle::new(
+                    Point::from((applied.x, applied.y)),
+                    Size::from((
+                        i32::try_from(applied.width).unwrap_or(1).max(1),
+                        i32::try_from(applied.height).unwrap_or(1).max(1),
+                    )),
+                );
             }
             geo
         };

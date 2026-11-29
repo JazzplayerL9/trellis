@@ -12,6 +12,7 @@ use trellis_proto::{
 };
 
 use crate::actions::{ActionOutcome, CompositorAction};
+use crate::headless_render::Framebuffer;
 use crate::layout::{LayoutParams, center_rect, solve_layout};
 use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
@@ -574,6 +575,51 @@ impl CompositorCore {
         }
 
         self.relayout_all();
+    }
+
+    /// Moves/resizes a **floating** window (e.g. an X11 app's own `ConfigureRequest`), keeping
+    /// at least a 32 px corner of it on its output so it can never be lost off-screen.
+    /// Tiled windows are owned by the layout and are left unchanged. Returns the geometry the
+    /// window actually has afterwards, or `None` if `id` is unknown.
+    pub fn set_floating_geometry(&mut self, id: u64, requested: Rect) -> Option<Rect> {
+        let out_geo = self
+            .windows
+            .get(&id)
+            .and_then(|w| self.outputs.get(&w.output))
+            .map(|o| o.geometry);
+        let win = self.windows.get_mut(&id)?;
+        if !win.floating {
+            return Some(win.geometry);
+        }
+        let width = requested.width.clamp(1, Framebuffer::MAX_SIDE);
+        let height = requested.height.clamp(1, Framebuffer::MAX_SIDE);
+        let (mut x, mut y) = (requested.x, requested.y);
+        if let Some(out) = out_geo {
+            const VISIBLE: i32 = 32;
+            let out_right = out
+                .x
+                .saturating_add(i32::try_from(out.width).unwrap_or(i32::MAX));
+            let out_bottom = out
+                .y
+                .saturating_add(i32::try_from(out.height).unwrap_or(i32::MAX));
+            let w = i32::try_from(width).unwrap_or(i32::MAX);
+            let h = i32::try_from(height).unwrap_or(i32::MAX);
+            x = x.clamp(
+                out.x.saturating_sub(w).saturating_add(VISIBLE),
+                out_right.saturating_sub(VISIBLE).max(out.x),
+            );
+            y = y.clamp(
+                out.y.saturating_sub(h).saturating_add(VISIBLE),
+                out_bottom.saturating_sub(VISIBLE).max(out.y),
+            );
+        }
+        win.geometry = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        Some(win.geometry)
     }
 
     /// Marks a window as requesting attention (sets urgency without stealing focus if it is
@@ -1391,6 +1437,43 @@ mod tests {
                 .and_then(|o| o.last_focused_by_tag.get(&1).copied()),
             Some(a)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn floating_geometry_requests_apply_but_never_strand_or_touch_tiled_windows()
+    -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let tiled = core.map_window(spec("foot"));
+        let pad = core.map_window(spec("btop2")); // scratchpad rule => floating
+        let tiled_before = core.windows.get(&tiled).map(|w| w.geometry);
+        let req = Rect {
+            x: 100,
+            y: 120,
+            width: 640,
+            height: 480,
+        };
+        assert_eq!(core.set_floating_geometry(pad, req), Some(req));
+        assert_eq!(
+            core.set_floating_geometry(tiled, req),
+            tiled_before,
+            "tiled is layout-owned"
+        );
+        let far = core.set_floating_geometry(
+            pad,
+            Rect {
+                x: 99_999,
+                y: -99_999,
+                width: 640,
+                height: 480,
+            },
+        );
+        assert_eq!(
+            far.map(|r| (r.x, r.y)),
+            Some((1920 - 32, 32 - 480)),
+            "corner stays visible"
+        );
+        assert_eq!(core.set_floating_geometry(999, req), None);
         Ok(())
     }
 
