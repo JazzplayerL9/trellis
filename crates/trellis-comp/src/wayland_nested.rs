@@ -198,8 +198,10 @@ fn render_nested_frame(
                 false,
             )
             .map_err(|err| NestedError::Render(err.to_string()))?;
+        // OpenGL / EGL winit swapchains have origin at bottom-left, while Smithay and our
+        // RGBA framebuffer use top-left origin (`Transform::Flipped180` inverts Y only).
         let mut frame = renderer
-            .render(&mut target, win_size, Transform::Normal)
+            .render(&mut target, win_size, Transform::Flipped180)
             .map_err(|err| NestedError::Render(err.to_string()))?;
         Frame::render_texture_from_to(
             &mut frame,
