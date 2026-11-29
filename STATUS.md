@@ -109,7 +109,11 @@
   - `e04c447` cancelled reload unfreezes spawning (R5 regression), bounded `shpool list`, closing terminals' sessions ended before reload.
   - latest commit: logout removes a same-dispatch checkpoint, Hello re-baselines the epoch, `shpool list` drains via `output()` on a helper thread, no kills after a committed reload.
 - **Known remaining minors (accepted):** a lagging trusted subscriber (shell) is not re-sent a snapshot (self-heals on the next change of that category); duplicate health-event line possible in the shell around connect; `export_wm_state` cloned every 16 ms tick; a lagging blocked client gets `PrivacyBlackoutDisconnect` even without a blackout (fail-closed, reconnects).
-- **Next Step:** live hardware test of reload persistence (shpool reattach, Qt6 reconnect, Firefox relaunch), popups, XWayland/VLC; then consider merging `dev` → `main` (Rule #8: needs mutants + Miri on pure crates first).
+- **Live hardware feedback (same day):** VLC/XWayland works. Firefox right-click menus missing → root cause: Trellis forced libinput *clickfinger*, turning corner presses into left clicks (`d6344ae`: device default + `[input] touchpad_click_method`; HiDPI popup content size via `wp_viewport`; `info` logging by default). Found by running real Firefox against an isolated headless compositor with GPU dmabuf on the render node (probe kept at `~/.cache/trellis-probes/popup_probe.rs`, not committed).
+  - `bac4702` popups shown only once mapped (Firefox commits menu content to a subsurface before acking configure → one-frame flash at the window's top-left).
+  - `73987ba` pointer sluggishness: cursor motion / GPU-client frames reuse a cached base texture (GPU passes only) instead of a ~20–30 ms CPU re-render + 16 MB upload per motion at 2x; cursor always GPU-drawn.
+- **Merged `dev` → `main` at `d6344ae`** (fast-forward, user request). Rule #8: mutants run on changed core files this session (216/1); Miri run on `trellis-proto` + core `trellis-comp` modules started afterwards (see next entry for result).
+- **Next Step:** user re-test (menus, pointer feel, reload persistence). Known remaining perf cost: every `wl_shm` commit (e.g. foot output) still rebuilds the CPU base; fix = per-surface cached GPU textures for shm windows.
 
 ### 2026-11-29 — Session 14 (Branch `dev`: `XWayland` Bridge Completed, `Send`-Safe Server & X11 Reload Restore)
 - **Author:** Claude (Opus 5.5) + User (`zajones`), continuing Antigravity's unfinished Session 14 XWayland work.
