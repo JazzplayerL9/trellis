@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1826,6 +1826,7 @@ pub struct HeadlessWaylandServer {
     listener: UnixListener,
     socket_name: String,
     socket_path: PathBuf,
+    spawned_children: Vec<Child>,
 }
 
 impl HeadlessWaylandServer {
@@ -1891,6 +1892,7 @@ impl HeadlessWaylandServer {
             listener,
             socket_name: socket_name.to_owned(),
             socket_path,
+            spawned_children: Vec::new(),
         })
     }
 
@@ -2092,13 +2094,13 @@ impl HeadlessWaylandServer {
 
     /// Spawns a Wayland terminal (`$TERMINAL`, `foot`, `kitty`, `alacritty`, or `konsole`)
     /// detached and wired directly into this compositor's `WAYLAND_DISPLAY` socket.
-    pub fn spawn_terminal(&self) {
+    pub fn spawn_terminal(&mut self) {
         self.spawn_terminal_in_dir(None);
     }
 
     /// Spawns the interactive `.desktop` application launcher (`Super+R`) inside a centered
-    /// floating terminal (`foot -a trellis-launcher -e trellis-shell --launcher`).
-    pub fn spawn_launcher(&self) {
+    /// floating terminal (`foot -a trellis-launcher -w 680x440 -e trellis-shell --launcher`).
+    pub fn spawn_launcher(&mut self) {
         let runtime_dir = self
             .socket_path
             .parent()
@@ -2109,6 +2111,8 @@ impl HeadlessWaylandServer {
             "trellis-launcher",
             "-T",
             "Trellis Launcher",
+            "-w",
+            "680x440",
             "-e",
             "trellis-shell",
             "--launcher",
@@ -2127,6 +2131,7 @@ impl HeadlessWaylandServer {
         match cmd.spawn() {
             Ok(child) => {
                 info!(pid = child.id(), "spawned Super+R Trellis application launcher");
+                self.spawned_children.push(child);
             }
             Err(err) => {
                 warn!(error = %err, "failed to launch Super+R application launcher (is `foot` installed?)");
@@ -2135,7 +2140,7 @@ impl HeadlessWaylandServer {
     }
 
     /// Spawns a Wayland terminal optionally starting inside working directory `cwd`.
-    pub fn spawn_terminal_in_dir(&self, cwd: Option<&Path>) {
+    pub fn spawn_terminal_in_dir(&mut self, cwd: Option<&Path>) {
         let runtime_dir = self
             .socket_path
             .parent()
@@ -2168,6 +2173,7 @@ impl HeadlessWaylandServer {
             match cmd.spawn() {
                 Ok(child) => {
                     info!(terminal = %bin, pid = child.id(), wayland_display = %self.socket_name, "spawned Wayland terminal");
+                    self.spawned_children.push(child);
                     return;
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -2259,6 +2265,9 @@ impl HeadlessWaylandServer {
     /// # Errors
     /// Returns [`HeadlessError::Io`] if Wayland socket dispatch or flush fails.
     pub fn pump_once(&mut self) -> Result<(), HeadlessError> {
+        // Reap any exited child processes (`foot`, `trellis-launcher`) so they never linger as zombies.
+        self.spawned_children
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {

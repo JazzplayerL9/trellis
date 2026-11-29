@@ -8,8 +8,10 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// Parsed freedesktop `.desktop` application entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,8 +205,11 @@ pub fn filter_apps<'a>(apps: &'a [DesktopApp], query: &str) -> Vec<&'a DesktopAp
     scored.into_iter().map(|(_, app)| app).collect()
 }
 
-/// Spawns `app` detached with native Wayland environment variables (adding
-/// `--ozone-platform=wayland` automatically for Chromium/Brave binaries if omitted).
+/// Spawns `app` in a detached session with native Wayland environment variables.
+///
+/// Uses `setsid --fork` so the launched app survives the launcher terminal closing its PTY
+/// without `SIGHUP`, and automatically adds `--ozone-platform=wayland` for Chromium/Brave
+/// binaries when omitted.
 ///
 /// # Errors
 /// Returns an I/O error if spawning the chosen executable fails.
@@ -226,25 +231,108 @@ pub fn spawn_desktop_app(app: &DesktopApp) -> io::Result<()> {
         args.push("--ozone-platform=wayland".to_owned());
     }
 
-    let mut cmd = if app.terminal {
-        let mut c = Command::new("foot");
-        c.arg("-e").arg(bin).args(&args);
-        c
+    let (target_bin, target_args): (&str, Vec<String>) = if app.terminal {
+        let mut full = Vec::with_capacity(args.len().saturating_add(2));
+        full.push("-e".to_owned());
+        full.push(bin.clone());
+        full.extend(args);
+        ("foot", full)
     } else {
-        let mut c = Command::new(bin);
-        c.args(&args);
-        c
+        (bin.as_str(), args)
     };
-    cmd.env("XDG_SESSION_TYPE", "wayland")
+
+    // Launch via `setsid --fork` so the GUI app starts in its own session reparented to PID 1
+    // and survives `foot` closing the launcher PTY immediately afterward without `SIGHUP`.
+    let mut setsid = Command::new("setsid");
+    setsid
+        .arg("--fork")
+        .arg("--")
+        .arg(target_bin)
+        .args(&target_args)
+        .env("XDG_SESSION_TYPE", "wayland")
         .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
         .env("MOZ_ENABLE_WAYLAND", "1")
         .env("QT_QPA_PLATFORM", "wayland;xcb")
         .env("GDK_BACKEND", "wayland,x11")
+        .env("SDL_VIDEODRIVER", "wayland")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    Ok(())
+        .stderr(Stdio::null());
+
+    match setsid.status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(io::Error::other(format!(
+            "setsid failed launching '{target_bin}' (exit status: {status})"
+        ))),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let mut fallback = Command::new(target_bin);
+            fallback
+                .args(&target_args)
+                .process_group(0)
+                .env("XDG_SESSION_TYPE", "wayland")
+                .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+                .env("MOZ_ENABLE_WAYLAND", "1")
+                .env("QT_QPA_PLATFORM", "wayland;xcb")
+                .env("GDK_BACKEND", "wayland,x11")
+                .env("SDL_VIDEODRIVER", "wayland")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn launch_and_report(stdout: &mut io::Stdout, app: &DesktopApp) -> io::Result<bool> {
+    match spawn_desktop_app(app) {
+        Ok(()) => Ok(true),
+        Err(err) => {
+            writeln!(stdout, "Failed to launch '{}': {err}", app.name)?;
+            stdout.flush()?;
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(false)
+        }
+    }
+}
+
+fn resolve_multi_match(
+    stdout: &mut io::Stdout,
+    stdin: &io::Stdin,
+    matches: &[&DesktopApp],
+) -> io::Result<Option<String>> {
+    let Some(&first) = matches.first() else {
+        return Ok(None);
+    };
+    for (idx, app) in matches.iter().take(12).enumerate() {
+        writeln!(
+            stdout,
+            "  {:>2}. {} ({})",
+            idx + 1,
+            app.name,
+            app.argv.first().map_or("", String::as_str)
+        )?;
+    }
+    write!(stdout, "Enter to launch '{}' or type # / query> ", first.name)?;
+    stdout.flush()?;
+    let mut confirm = String::new();
+    if stdin.read_line(&mut confirm)? == 0 {
+        return Ok(None);
+    }
+    let c = confirm.trim();
+    if c.is_empty() {
+        let _ = launch_and_report(stdout, first)?;
+        return Ok(None);
+    }
+    if let Ok(num) = c.parse::<usize>()
+        && num >= 1
+        && let Some(&chosen) = matches.get(num - 1)
+    {
+        let _ = launch_and_report(stdout, chosen)?;
+        return Ok(None);
+    }
+    Ok(Some(c.to_owned()))
 }
 
 /// Runs the interactive terminal application launcher (`trellis-shell --launcher`).
@@ -256,7 +344,11 @@ pub fn run_terminal_launcher() -> io::Result<()> {
     let mut stdout = io::stdout();
     let stdin = io::stdin();
 
-    writeln!(stdout, "Trellis Launcher ({} apps) — type a name or number, Enter to launch, empty to cancel:", apps.len())?;
+    writeln!(
+        stdout,
+        "Trellis Launcher ({} apps) — type a name or number, Enter to launch, empty to cancel:",
+        apps.len()
+    )?;
     for (idx, app) in apps.iter().take(18).enumerate() {
         if app.description.is_empty() {
             writeln!(stdout, "  {:>2}. {}", idx + 1, app.name)?;
@@ -265,14 +357,19 @@ pub fn run_terminal_launcher() -> io::Result<()> {
         }
     }
 
+    let mut pending_query: Option<String> = None;
     loop {
-        write!(stdout, "\nlaunch> ")?;
-        stdout.flush()?;
-        let mut line = String::new();
-        if stdin.read_line(&mut line)? == 0 {
-            return Ok(());
-        }
-        let query = line.trim();
+        let query = if let Some(q) = pending_query.take() {
+            q
+        } else {
+            write!(stdout, "\nlaunch> ")?;
+            stdout.flush()?;
+            let mut line = String::new();
+            if stdin.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            line.trim().to_owned()
+        };
         if query.is_empty() {
             return Ok(());
         }
@@ -280,49 +377,36 @@ pub fn run_terminal_launcher() -> io::Result<()> {
             && num >= 1
             && let Some(app) = apps.get(num - 1)
         {
-            spawn_desktop_app(app)?;
-            return Ok(());
+            if launch_and_report(&mut stdout, app)? {
+                return Ok(());
+            }
+            continue;
         }
-        let matches = filter_apps(&apps, query);
+        let matches = filter_apps(&apps, &query);
         if let Some(first) = matches.first() {
-            if matches.len() == 1 || first.name.eq_ignore_ascii_case(query) {
-                spawn_desktop_app(first)?;
+            if matches.len() == 1 || first.name.eq_ignore_ascii_case(&query) {
+                if launch_and_report(&mut stdout, first)? {
+                    return Ok(());
+                }
+                continue;
+            }
+            pending_query = resolve_multi_match(&mut stdout, &stdin, &matches)?;
+            if pending_query.is_none() {
                 return Ok(());
             }
-            for (idx, app) in matches.iter().take(12).enumerate() {
-                writeln!(stdout, "  {:>2}. {} ({})", idx + 1, app.name, app.argv.first().map_or("", String::as_str))?;
-            }
-            write!(stdout, "Enter to launch '{}' or refine query> ", first.name)?;
-            stdout.flush()?;
-            let mut confirm = String::new();
-            if stdin.read_line(&mut confirm)? == 0 {
-                return Ok(());
-            }
-            let c = confirm.trim();
-            if c.is_empty() {
-                spawn_desktop_app(first)?;
-                return Ok(());
-            }
-            if let Ok(num) = c.parse::<usize>()
-                && num >= 1
-                && let Some(chosen) = matches.get(num - 1)
-            {
-                spawn_desktop_app(chosen)?;
-                return Ok(());
-            }
-            // Fall through to launch literal command if no desktop entry matched.
         } else {
-            let tokens = sanitize_exec_tokens(query);
+            let tokens = sanitize_exec_tokens(&query);
             if !tokens.is_empty() {
                 let adhoc = DesktopApp {
-                    name: query.to_owned(),
+                    name: query.clone(),
                     description: String::new(),
                     argv: tokens,
                     terminal: false,
                 };
-                if spawn_desktop_app(&adhoc).is_ok() {
+                if launch_and_report(&mut stdout, &adhoc)? {
                     return Ok(());
                 }
+                continue;
             }
             writeln!(stdout, "No app matching '{query}'.")?;
         }

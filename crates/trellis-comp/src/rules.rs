@@ -86,20 +86,29 @@ impl CompiledRuleSet {
     /// in order (later matching rules override earlier fields).
     #[must_use]
     pub fn evaluate(&self, app_id: &str, title: &str, kind: WindowKind) -> RuleDecision {
-        let mut decision = match kind {
-            WindowKind::Normal => RuleDecision::default(),
-            WindowKind::DialogOrModal => RuleDecision {
+        let mut decision = if app_id == "trellis-launcher" {
+            RuleDecision {
                 tag_override: None,
                 floating: true,
                 center_on_map: true,
                 scratchpad: None,
-            },
-            WindowKind::PictureInPicture => RuleDecision {
-                tag_override: Some(TagMask::ALL),
-                floating: true,
-                center_on_map: false,
-                scratchpad: None,
-            },
+            }
+        } else {
+            match kind {
+                WindowKind::Normal => RuleDecision::default(),
+                WindowKind::DialogOrModal => RuleDecision {
+                    tag_override: None,
+                    floating: true,
+                    center_on_map: true,
+                    scratchpad: None,
+                },
+                WindowKind::PictureInPicture => RuleDecision {
+                    tag_override: Some(TagMask::ALL),
+                    floating: true,
+                    center_on_map: false,
+                    scratchpad: None,
+                },
+            }
         };
 
         for rule in &self.rules {
@@ -150,6 +159,10 @@ mod tests {
         let pip = empty.evaluate("firefox", "Picture-in-Picture", WindowKind::PictureInPicture);
         assert!(pip.floating);
         assert_eq!(pip.tag_override, Some(TagMask::ALL));
+
+        let launcher = empty.evaluate("trellis-launcher", "Trellis Launcher", WindowKind::Normal);
+        assert!(launcher.floating);
+        assert!(launcher.center_on_map);
     }
 
     #[test]
