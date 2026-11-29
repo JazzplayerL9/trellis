@@ -45,11 +45,13 @@
 4. **Build Isolated Self-Test Harness (`trellis-test-harness` / integration test):**
    - Boot `trellis-supervisor` + `trellis-comp --headless` + `trellis-shell` in a throwaway `XDG_RUNTIME_DIR`.
    - Simulate keystrokes/pointer actions, hot-reload `config.toml`, toggle Privacy Blackout, capture PNG screenshots via `wlr-screencopy`, and assert UI state via `AccessKit` / `egui_kittest`.
+   - Save compelling real screenshots to `docs/screenshots/` and embed them in `README.md`.
 5. **Upgrade `trellis-shell` Surface to `wlr-layer-shell-v1` (Phase 1.4b):**
    - Research COSMIC / Waybar / Hyprpanel layer-shell anchoring & multi-monitor bar spawning, then add `smithay-client-toolkit` layer-shell backend alongside the existing `eframe` preview runner.
 
 ## Known Blockers / Environment Notes
-- **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` installed (Miri component not yet added; install via `rustup component add --toolchain nightly miri`), Arch Linux.
+- **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` with `miri` + `rust-src` installed and sysroot cached (`~/.cache/miri`), Arch Linux.
+- **Branching policy:** Develop on `dev`; merge into `main` only after an adequately tested milestone.
 - **Installed system libs:** `wayland-server 1.26.0`, `wayland-client 1.26.0`, `xkbcommon 1.13.2`, `libinput 1.32.0`, `libudev 262`, `gbm 26.3.1`, `libdrm 2.4.134`, `libpipewire-0.3 1.6.12`, `dbus-1 1.16.4`, `vulkan 1.4.363`.
 - **Missing optional system lib:** `libseat` is not installed (`sudo pacman -S seatd` needed when enabling bare-metal DRM/libseat backend later; `--headless` and `--nested` do NOT require `libseat`).
 - **Sandbox note:** `~/.cargo/registry/src` is read-only inside standard sandbox mode; adding *new* crates from crates.io requires a one-time unsandboxed `cargo fetch`, after which `cargo clippy --offline`, `cargo test --offline`, `cargo doc --offline`, and `cargo mutants -- --offline` all run cleanly sandboxed.
@@ -69,4 +71,5 @@
   - `cargo test --workspace --offline`: **PASS (43/43 tests — 15 proto, 19 comp, 5 shell, 4 supervisor integration)**
   - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline`: **PASS (0 warnings)**
   - `cargo mutants -p trellis-comp -f crates/trellis-comp/src/privacy.rs -f crates/trellis-comp/src/tags.rs -- --offline`: **PASS (49 caught, 0 missed, 7 unviable)**
-- **Recommended Next Step:** Start with TODO #1 (`cargo mutants` on remaining pure modules) or jump straight into TODO #2 & #3 (researching GNOME/KDE/Hyprland/Niri/COSMIC/`dwl` compositor patterns + wiring Smithay `--headless` virtual Wayland self-test mode into `trellis-comp`).
+  - `MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p trellis-comp -p trellis-proto --lib --offline`: **PASS (34/34 tests — 19 comp + 15 proto, 0 UB, 0 leaks)**
+- **Recommended Next Step:** All work now happens on **`dev`** (merging to `main` only on tested milestones). Start with TODO #1 (`cargo mutants` on remaining pure modules) or jump straight into TODO #2 & #3 (researching GNOME/KDE/Hyprland/XFCE/Niri/COSMIC/`dwl` compositor patterns + wiring Smithay `--headless` virtual Wayland self-test mode into `trellis-comp`).

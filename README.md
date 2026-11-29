@@ -74,6 +74,6 @@ cargo +nightly miri test -p trellis-proto -p trellis-comp
 
 ---
 
-## License
+## License & Attribution
 
-Dual-licensed under **MIT** or **Apache-2.0**, at your option. Any future grafted features from third-party open-source software will carry explicit upstream license review and `ATTRIBUTION.md` provenance.
+Licensed under the **MIT License** (see [`LICENSE`](./LICENSE)). Any ideas, algorithms, or grafted features inspired by third-party open-source software are tracked with explicit SPDX license review and upstream credit in [`ATTRIBUTION.md`](./ATTRIBUTION.md) (and per-app `ATTRIBUTION.md` files for future Living Apps).

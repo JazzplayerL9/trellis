@@ -126,11 +126,24 @@ const fn default_protocol_version() -> ProtocolVersion {
 /// Returns [`ProtoError::JsonCodec`] if serialization fails or [`ProtoError::FrameTooLarge`]
 /// if the serialized payload exceeds [`MAX_IPC_FRAME_BYTES`].
 pub fn encode_frame<T: Serialize>(value: &T) -> Result<String, ProtoError> {
+    encode_frame_with_limit(value, MAX_IPC_FRAME_BYTES)
+}
+
+/// Encodes a serializable message into a newline-terminated JSON frame, enforcing an
+/// explicit `max_bytes` ceiling.
+///
+/// # Errors
+/// Returns [`ProtoError::JsonCodec`] if serialization fails or [`ProtoError::FrameTooLarge`]
+/// if the serialized payload exceeds `max_bytes`.
+pub fn encode_frame_with_limit<T: Serialize>(
+    value: &T,
+    max_bytes: usize,
+) -> Result<String, ProtoError> {
     let mut json = serde_json::to_string(value)?;
-    if json.len() > MAX_IPC_FRAME_BYTES {
+    if json.len() > max_bytes {
         return Err(ProtoError::FrameTooLarge {
             size: json.len(),
-            max: MAX_IPC_FRAME_BYTES,
+            max: max_bytes,
         });
     }
     json.push('\n');
@@ -144,11 +157,24 @@ pub fn encode_frame<T: Serialize>(value: &T) -> Result<String, ProtoError> {
 /// [`ProtoError::EmptyFrame`] if the trimmed line is empty, or [`ProtoError::JsonCodec`]
 /// if the payload is not valid JSON for `T`.
 pub fn decode_frame<T: DeserializeOwned>(raw_line: &str) -> Result<T, ProtoError> {
+    decode_frame_with_limit(raw_line, MAX_IPC_FRAME_BYTES)
+}
+
+/// Decodes a single newline-delimited JSON frame, enforcing an explicit `max_bytes` ceiling.
+///
+/// # Errors
+/// Returns [`ProtoError::FrameTooLarge`] if `raw_line` exceeds `max_bytes`,
+/// [`ProtoError::EmptyFrame`] if the trimmed line is empty, or [`ProtoError::JsonCodec`]
+/// if the payload is not valid JSON for `T`.
+pub fn decode_frame_with_limit<T: DeserializeOwned>(
+    raw_line: &str,
+    max_bytes: usize,
+) -> Result<T, ProtoError> {
     let trimmed = raw_line.trim_end_matches(['\r', '\n']);
-    if trimmed.len() > MAX_IPC_FRAME_BYTES {
+    if trimmed.len() > max_bytes {
         return Err(ProtoError::FrameTooLarge {
             size: trimmed.len(),
-            max: MAX_IPC_FRAME_BYTES,
+            max: max_bytes,
         });
     }
     if trimmed.trim().is_empty() {
@@ -204,17 +230,32 @@ mod tests {
             Err(ProtoError::JsonCodec(_))
         ));
 
-        let huge_payload = "x".repeat(MAX_IPC_FRAME_BYTES + 1);
-        let huge_req = IpcRequest::ValidateConfigToml { toml: huge_payload };
+        let over_small_limit = IpcRequest::ValidateConfigToml {
+            toml: "x".repeat(64),
+        };
         assert!(matches!(
-            encode_frame(&huge_req),
+            encode_frame_with_limit(&over_small_limit, 32),
+            Err(ProtoError::FrameTooLarge { .. })
+        ));
+        assert!(matches!(
+            decode_frame_with_limit::<IpcRequest>(&"a".repeat(33), 32),
             Err(ProtoError::FrameTooLarge { .. })
         ));
 
-        let huge_line = "a".repeat(MAX_IPC_FRAME_BYTES + 1);
-        assert!(matches!(
-            decode_frame::<IpcRequest>(&huge_line),
-            Err(ProtoError::FrameTooLarge { .. })
-        ));
+        #[cfg(not(miri))]
+        {
+            let huge_payload = "x".repeat(MAX_IPC_FRAME_BYTES + 1);
+            let huge_req = IpcRequest::ValidateConfigToml { toml: huge_payload };
+            assert!(matches!(
+                encode_frame(&huge_req),
+                Err(ProtoError::FrameTooLarge { .. })
+            ));
+
+            let huge_line = "a".repeat(MAX_IPC_FRAME_BYTES + 1);
+            assert!(matches!(
+                decode_frame::<IpcRequest>(&huge_line),
+                Err(ProtoError::FrameTooLarge { .. })
+            ));
+        }
     }
 }

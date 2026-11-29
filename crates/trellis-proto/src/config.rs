@@ -151,7 +151,7 @@ impl Default for TrellisConfig {
                 WindowRuleConfig {
                     name: "picture-in-picture".to_owned(),
                     app_id_regex: None,
-                    title_regex: Some("(?i)picture[- ]in[- ]picture".to_owned()),
+                    title_regex: Some("(?i-u)picture[- ]in[- ]picture".to_owned()),
                     tag: None,
                     floating: Some(true),
                     sticky: Some(true),

@@ -40,7 +40,7 @@ Before modifying any code:
 
 ### Rule #5: Research First (Learn From GNOME, KDE, Hyprland, XFCE, Niri, COSMIC & `dwl`)
 - Before implementing any new desktop subsystem from scratch (compositor protocols, layer-shell, idle/lock/logind suspend, SNI tray, PipeWire mixer, Polkit, XDG portals, bootloader A/B), **research how mature Linux desktops solved the edge cases first**—specifically surveying **GNOME (Mutter/Shell)**, **KDE (KWin/Plasma)**, **Hyprland**, **XFCE**, **Niri**, **COSMIC**, and **`dwl`**.
-- Record the borrowed insights, trade-offs, and upstream attribution in the crate's `//!` docs or a short note in `docs/` so future contributors understand *why* a pattern was chosen.
+- Record the borrowed insights, trade-offs, and upstream attribution in the crate's `//!` docs and [`ATTRIBUTION.md`](./ATTRIBUTION.md) (respecting our **MIT** license compatibility policy: never copy GPL/AGPL code into this MIT repository without explicit maintainer review).
 
 ### Rule #6: Versioned, Swappable Module Interfaces
 - Every crate boundary and IPC wire contract MUST expose a well-defined, semantically versioned interface (`trellis_proto::contracts::CURRENT_PROTOCOL_VERSION` and trait contracts like `CompositorBackend` / `ConfigStore`).
@@ -49,6 +49,10 @@ Before modifying any code:
 ### Rule #7: Self-Test in an Isolated Headless Sandbox (Never Touch the User's Live Desktop)
 - Always run desktop tests inside an isolated temporary `XDG_RUNTIME_DIR`, temporary `config.toml`, and dedicated headless Wayland display (`trellis-comp --headless` once Smithay backend lands in Phase 1.3b) so neither automated tests nor AI agents can disrupt the user's real Wayland session.
 - Prefer automated interaction testing via virtual input (`virtual-keyboard-v1` / `virtual-pointer-v1`), `wlr-screencopy` PNG visual verification, and `AccessKit` / `egui_kittest` semantic UI assertions.
+
+### Rule #8: Branching Strategy (`dev` → `main`)
+- All day-to-day development happens on the **`dev`** branch (or short-lived feature branches merged into `dev`).
+- **Never commit work-in-progress directly to `main`.** Only merge `dev` into `main` when a milestone is complete and passes the full verification suite (`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, `cargo mutants`, and Miri on pure-Rust crates).
 
 ---
 

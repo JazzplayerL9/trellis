@@ -24,5 +24,6 @@ cargo mutants -p trellis-comp
 cargo +nightly miri test -p trellis-proto -p trellis-comp
 ```
 
-## Tracking Progress
-Please check [`STATUS.md`](./STATUS.md) and [`docs/ROADMAP.md`](./docs/ROADMAP.md) before starting work so efforts stay coordinated across human contributors and AI sessions.
+## Branching & Tracking Progress
+- Active development lives on the **`dev`** branch; **`main`** tracks adequately tested milestones. Please base feature branches and PRs on `dev`.
+- Check [`STATUS.md`](./STATUS.md) and [`docs/ROADMAP.md`](./docs/ROADMAP.md) before starting work so efforts stay coordinated across human contributors and AI sessions.

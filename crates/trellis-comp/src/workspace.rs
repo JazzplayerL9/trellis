@@ -553,6 +553,7 @@ mod tests {
 
     fn test_core() -> Result<CompositorCore, ProtoError> {
         let mut cfg = TrellisConfig::default();
+        cfg.rules.clear();
         cfg.rules.push(WindowRuleConfig {
             name: "btop-scratch".to_owned(),
             app_id_regex: Some("^btop2$".to_owned()),
