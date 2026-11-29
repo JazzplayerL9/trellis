@@ -35,7 +35,9 @@ pub fn pipewire_cubic_to_pct(gain: f64) -> u16 {
     if !gain.is_finite() || gain <= 0.0 {
         return 0;
     }
-    let pct = (gain.cbrt() * 100.0).clamp(0.0, f64::from(MAX_AUDIO_VOLUME_PCT)).round();
+    let pct = (gain.cbrt() * 100.0)
+        .clamp(0.0, f64::from(MAX_AUDIO_VOLUME_PCT))
+        .round();
     format!("{pct:.0}").parse::<u16>().unwrap_or(0)
 }
 
@@ -355,8 +357,7 @@ impl PwDumpGraphTracker {
         if let Some(arr) = root.as_array() {
             for obj in arr {
                 if let Some(id) = obj.get("id").and_then(Value::as_u64) {
-                    if obj.get("info").is_some_and(Value::is_null)
-                        && obj.get("metadata").is_none()
+                    if obj.get("info").is_some_and(Value::is_null) && obj.get("metadata").is_none()
                     {
                         let _ = self.objects.remove(&id);
                     } else {
@@ -533,7 +534,10 @@ mod tests {
         );
         assert_eq!(state.sink_volume_pct, 50);
         assert!(!state.sink_muted);
-        assert_eq!(state.default_source_name.as_deref(), Some("USB Podcast Mic"));
+        assert_eq!(
+            state.default_source_name.as_deref(),
+            Some("USB Podcast Mic")
+        );
         assert_eq!(state.source_volume_pct, 100);
         assert!(!state.source_muted);
         assert_eq!(state.active_capture_streams, 1);
@@ -554,13 +558,16 @@ mod tests {
 
         // Oversized array is silently dropped without OOM, and framer recovers for next array.
         let mut small = PwDumpJsonFramer::new(8);
-        assert_eq!(small.push_line("[1, 2, 3, 4, 5, 6, 7]\n"), Vec::<String>::new());
+        assert_eq!(
+            small.push_line("[1, 2, 3, 4, 5, 6, 7]\n"),
+            Vec::<String>::new()
+        );
         assert_eq!(small.push_line("[1,2]\n"), vec!["[1,2]".to_owned()]);
     }
 
     #[test]
-    fn graph_tracker_applies_incremental_updates_and_node_removals()
-    -> Result<(), serde_json::Error> {
+    fn graph_tracker_applies_incremental_updates_and_node_removals() -> Result<(), serde_json::Error>
+    {
         let mut tracker = PwDumpGraphTracker::default();
         let initial = tracker.apply_frame(SAMPLE_PW_DUMP)?;
         assert_eq!(initial.active_capture_streams, 1);

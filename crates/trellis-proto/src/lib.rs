@@ -28,10 +28,10 @@ pub mod power;
 pub mod state;
 pub mod tool_lifecycle;
 
-pub use config::{DisplayConfig, TrellisConfig};
-pub use contracts::{
-    CURRENT_PROTOCOL_VERSION, CompositorBackend, ConfigStore, ProtocolVersion,
+pub use config::{
+    DEFAULT_CLOCK_FORMAT, DisplayConfig, TrellisConfig, format_clock, is_valid_clock_format,
 };
+pub use contracts::{CURRENT_PROTOCOL_VERSION, CompositorBackend, ConfigStore, ProtocolVersion};
 pub use error::ProtoError;
 pub use ipc::{ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent};
 pub use power::{

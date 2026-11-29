@@ -18,9 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use trellis_comp::{
-    ActionOutcome, GatedProtocol, HeadlessWaylandServer, KeyModifiers, KeySymbol,
-};
+use trellis_comp::{ActionOutcome, GatedProtocol, HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::{ClientRole, TrellisConfig};
 use wayland_client::protocol::{
     wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat,
@@ -368,10 +366,7 @@ fn isolated_runtime_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!(
-        "trellis-wl-{label}-{}-{nanos}",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("trellis-wl-{label}-{}-{nanos}", std::process::id()))
 }
 
 #[test]
@@ -390,7 +385,9 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = Arc::clone(&stop);
     let server_thread = std::thread::spawn(move || {
-        let _ = server.run_until(Duration::from_millis(2), |_| stop_bg.load(Ordering::Relaxed));
+        let _ = server.run_until(Duration::from_millis(2), |_| {
+            stop_bg.load(Ordering::Relaxed)
+        });
         server.wm_state()
     });
 
@@ -426,7 +423,11 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
         &qh,
         (),
     );
-    bar_layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left | zwlr_layer_surface_v1::Anchor::Right);
+    bar_layer.set_anchor(
+        zwlr_layer_surface_v1::Anchor::Top
+            | zwlr_layer_surface_v1::Anchor::Left
+            | zwlr_layer_surface_v1::Anchor::Right,
+    );
     bar_layer.set_size(0, 28);
     bar_layer.set_exclusive_zone(28);
     bar_wl.commit();
@@ -448,7 +449,11 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
         "compositor must enforce ServerSide decorations"
     );
     assert_eq!(
-        state.toplevel_sizes.iter().rev().find(|(id, _, _)| *id == 1),
+        state
+            .toplevel_sizes
+            .iter()
+            .rev()
+            .find(|(id, _, _)| *id == 1),
         Some(&(1, 1908, 1040))
     );
 
@@ -461,11 +466,19 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
     queue.roundtrip(&mut state)?;
 
     assert_eq!(
-        state.toplevel_sizes.iter().rev().find(|(id, _, _)| *id == 1),
+        state
+            .toplevel_sizes
+            .iter()
+            .rev()
+            .find(|(id, _, _)| *id == 1),
         Some(&(1, 1046, 1040))
     );
     assert_eq!(
-        state.toplevel_sizes.iter().rev().find(|(id, _, _)| *id == 2),
+        state
+            .toplevel_sizes
+            .iter()
+            .rev()
+            .find(|(id, _, _)| *id == 2),
         Some(&(2, 856, 1040))
     );
 
@@ -475,7 +488,11 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
     s2.destroy();
     queue.roundtrip(&mut state)?;
     assert_eq!(
-        state.toplevel_sizes.iter().rev().find(|(id, _, _)| *id == 1),
+        state
+            .toplevel_sizes
+            .iter()
+            .rev()
+            .find(|(id, _, _)| *id == 1),
         Some(&(1, 1908, 1040))
     );
 
@@ -488,7 +505,9 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
     queue.roundtrip(&mut state)?;
 
     stop.store(true, Ordering::Relaxed);
-    let final_wm = server_thread.join().expect("headless server thread joined cleanly");
+    let final_wm = server_thread
+        .join()
+        .expect("headless server thread joined cleanly");
     assert_eq!(final_wm.windows, Vec::new());
 
     let _ = std::fs::remove_dir_all(&runtime_dir);
@@ -582,8 +601,11 @@ fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
     assert_eq!(latest_size(&state, 2), Some((1908, 1040)));
 
     // 3. Simulate Super+Shift+P (Immutable Privacy Blackout chord) -> AI screencopy blocked!
-    let privacy_outcome =
-        press_key(&shared_srv, KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
+    let privacy_outcome = press_key(
+        &shared_srv,
+        KeyModifiers::SUPER_SHIFT,
+        KeySymbol::Letter('p'),
+    )?;
     assert!(matches!(privacy_outcome, Some(ActionOutcome::PrivacyChanged(p)) if p.active));
     let ai_allowed = {
         let srv = shared_srv.lock().unwrap();
@@ -598,9 +620,15 @@ fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
     assert!(!ai_allowed);
 
     // 4. Simulate Super+Shift+Q (Close Focused -> window 2 receives real xdg_toplevel::Close!).
-    let close_outcome =
-        press_key(&shared_srv, KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('q'))?;
-    assert!(matches!(close_outcome, Some(ActionOutcome::CloseWindowRequested(_))));
+    let close_outcome = press_key(
+        &shared_srv,
+        KeyModifiers::SUPER_SHIFT,
+        KeySymbol::Letter('q'),
+    )?;
+    assert!(matches!(
+        close_outcome,
+        Some(ActionOutcome::CloseWindowRequested(_))
+    ));
     queue.roundtrip(&mut state)?;
     assert_eq!(state.closed_toplevels, vec![2]);
 
@@ -662,7 +690,10 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
     // 1. Acquire real ext-session-lock-v1 lock -> compositor confirms locked & engages PrivacyGate!
     let lock = lock_mgr.lock(&qh, ());
     queue.roundtrip(&mut state)?;
-    assert!(state.lock_confirmed, "compositor must send ext_session_lock_v1::locked");
+    assert!(
+        state.lock_confirmed,
+        "compositor must send ext_session_lock_v1::locked"
+    );
     assert!(!state.lock_finished);
 
     let (locked_now, ai_blocked) = {
@@ -677,7 +708,10 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
         (locked, blocked)
     };
     assert!(locked_now);
-    assert!(ai_blocked, "session lock must immediately block AI screencopy");
+    assert!(
+        ai_blocked,
+        "session lock must immediately block AI screencopy"
+    );
 
     // 2. Create full-output lock surface -> receives 1920x1080 configure and records commit!
     let lock_wl = comp.create_surface(&qh, ());
@@ -693,7 +727,10 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
         drop(srv);
         res
     };
-    assert!(committed, "lock surface commit must be tracked for zero-flash sleep handshake");
+    assert!(
+        committed,
+        "lock surface commit must be tracked for zero-flash sleep handshake"
+    );
 
     // 3. Unlock cleanly -> releases session lock & ScreenLock privacy while keeping clipboard mask!
     lock_surface.destroy();
@@ -721,6 +758,127 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
     let _ = bg.join();
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
+}
+
+/// A connected test client: connection, its event queue + handle, and bound-global state.
+type TestClient = (
+    Connection,
+    wayland_client::EventQueue<TestClientState>,
+    QueueHandle<TestClientState>,
+    TestClientState,
+);
+
+/// Connects a fresh Wayland client to `socket_path` and binds its globals.
+fn connect_client(socket_path: &std::path::Path) -> Result<TestClient, Box<dyn std::error::Error>> {
+    let conn = Connection::from_socket(UnixStream::connect(socket_path)?)?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = TestClientState::default();
+    let _registry = conn.display().get_registry(&qh, ());
+    queue.roundtrip(&mut state)?;
+    Ok((conn, queue, qh, state))
+}
+
+fn server_locked(
+    shared_srv: &Arc<Mutex<HeadlessWaylandServer>>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
+    Ok(srv.state().is_session_locked())
+}
+
+#[test]
+fn rogue_session_lock_client_cannot_unlock_and_keybinds_are_inert_while_locked()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("lock-rogue");
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-lock-rogue-0",
+        TrellisConfig::default(),
+        1920,
+        1080,
+    )?;
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let srv_bg = Arc::clone(&shared_srv);
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    let outcome = (|| -> Result<(), Box<dyn std::error::Error>> {
+        // Legitimate locker A.
+        let (_conn_a, mut queue_a, qh_a, mut state_a) = connect_client(&socket_path)?;
+        let mgr_a = state_a.lock_manager.clone().ok_or("A: no lock manager")?;
+        let lock_a = mgr_a.lock(&qh_a, ());
+        queue_a.roundtrip(&mut state_a)?;
+        assert!(
+            state_a.lock_confirmed,
+            "A must be confirmed as the session locker"
+        );
+        assert!(server_locked(&shared_srv)?);
+
+        // Rogue client B: its lock must be refused (`finished`), and its
+        // `unlock_and_destroy` must NOT end A's lock (Smithay forwards it to `unlock()`).
+        let (_conn_b, mut queue_b, qh_b, mut state_b) = connect_client(&socket_path)?;
+        let mgr_b = state_b.lock_manager.clone().ok_or("B: no lock manager")?;
+        let lock_b = mgr_b.lock(&qh_b, ());
+        queue_b.roundtrip(&mut state_b)?;
+        assert!(
+            !state_b.lock_confirmed,
+            "second locker must not be confirmed"
+        );
+        assert!(
+            state_b.lock_finished,
+            "second locker must receive `finished`"
+        );
+        lock_b.unlock_and_destroy();
+        // B is disconnected with a protocol error, so this roundtrip is expected to fail.
+        let _ = queue_b.roundtrip(&mut state_b);
+        queue_a.roundtrip(&mut state_a)?;
+        assert!(
+            server_locked(&shared_srv)?,
+            "a rogue client's unlock_and_destroy must not unlock the session"
+        );
+
+        // No compositor keybind may fire while locked (reload would restart unlocked).
+        for (mods, key) in [
+            (KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('q')),
+            (KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('e')),
+            (KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p')),
+        ] {
+            assert_eq!(press_key_checked(&shared_srv, mods, key)?, None);
+        }
+        assert!(server_locked(&shared_srv)?);
+
+        // The legitimate locker can still unlock.
+        lock_a.unlock_and_destroy();
+        queue_a.roundtrip(&mut state_a)?;
+        assert!(
+            !server_locked(&shared_srv)?,
+            "the confirmed locker must be able to unlock"
+        );
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    outcome
+}
+
+fn press_key_checked(
+    shared_srv: &Arc<Mutex<HeadlessWaylandServer>>,
+    mods: KeyModifiers,
+    key: KeySymbol,
+) -> Result<Option<ActionOutcome>, Box<dyn std::error::Error>> {
+    let mut srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
+    Ok(srv.simulate_key(mods, key)?)
 }
 
 #[test]
@@ -889,13 +1047,21 @@ fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click
         srv.handle_pointer_absolute(42.0, 14.0)?;
         srv.handle_pointer_button(0x110, ButtonState::Pressed)?;
         let selected = srv.wm_state().outputs.first().map(|o| o.selected_tags);
-        assert_eq!(selected, Some(1_u16 << 1), "clicking tag 2 pill must switch to tag 2");
+        assert_eq!(
+            selected,
+            Some(1_u16 << 1),
+            "clicking tag 2 pill must switch to tag 2"
+        );
 
         // Click tag pill `1` -> switches back to Tag 1!
         srv.handle_pointer_absolute(15.0, 14.0)?;
         srv.handle_pointer_button(0x110, ButtonState::Pressed)?;
         let selected_back = srv.wm_state().outputs.first().map(|o| o.selected_tags);
-        assert_eq!(selected_back, Some(1_u16), "clicking tag 1 pill must switch back to tag 1");
+        assert_eq!(
+            selected_back,
+            Some(1_u16),
+            "clicking tag 1 pill must switch back to tag 1"
+        );
         drop(srv);
     }
 
@@ -1033,8 +1199,16 @@ fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
     let qh_a = queue_a.handle();
     let _reg_a = conn_a.display().get_registry(&qh_a, ());
     queue_a.roundtrip(&mut state_a)?;
-    let surf_a = state_a.compositor.clone().expect("A").create_surface(&qh_a, ());
-    let xdg_a = state_a.wm_base.clone().expect("A").get_xdg_surface(&surf_a, &qh_a, 1);
+    let surf_a = state_a
+        .compositor
+        .clone()
+        .expect("A")
+        .create_surface(&qh_a, ());
+    let xdg_a = state_a
+        .wm_base
+        .clone()
+        .expect("A")
+        .get_xdg_surface(&surf_a, &qh_a, 1);
     let top_a = xdg_a.get_toplevel(&qh_a, 1);
     top_a.set_app_id("firefox".to_owned());
     top_a.set_title("Trellis Docs — Mozilla Firefox".to_owned());
@@ -1047,8 +1221,16 @@ fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
     let qh_b = queue_b.handle();
     let _reg_b = conn_b.display().get_registry(&qh_b, ());
     queue_b.roundtrip(&mut state_b)?;
-    let surf_b = state_b.compositor.clone().expect("B").create_surface(&qh_b, ());
-    let xdg_b = state_b.wm_base.clone().expect("B").get_xdg_surface(&surf_b, &qh_b, 1);
+    let surf_b = state_b
+        .compositor
+        .clone()
+        .expect("B")
+        .create_surface(&qh_b, ());
+    let xdg_b = state_b
+        .wm_base
+        .clone()
+        .expect("B")
+        .get_xdg_surface(&surf_b, &qh_b, 1);
     let top_b = xdg_b.get_toplevel(&qh_b, 1);
     top_b.set_app_id("foot".to_owned());
     top_b.set_title("foot terminal".to_owned());

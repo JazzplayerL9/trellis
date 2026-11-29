@@ -25,6 +25,7 @@ use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale as O
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
@@ -281,6 +282,8 @@ pub struct HeadlessWaylandState {
     lock_surfaces: Vec<LockSurface>,
     /// Whether an `ext-session-lock-v1` lock is currently active (fail-closed until unlock).
     session_locked: bool,
+    /// The lock we confirmed with `locked`; only it may end the session lock.
+    confirmed_lock: Option<ConfirmedSessionLock>,
     /// Whether at least one lock surface has committed a frame during the active lock.
     lock_surface_committed: bool,
     /// Most recently committed `wl_shm` pixel snapshots keyed by unique surface [`ObjectId`].
@@ -389,7 +392,10 @@ impl HeadlessWaylandState {
             output,
             output_size: (logical_width, logical_height),
             output_scale: scale,
-            pointer_pos: (f64::from(logical_width) * 0.5, f64::from(logical_height) * 0.5),
+            pointer_pos: (
+                f64::from(logical_width) * 0.5,
+                f64::from(logical_height) * 0.5,
+            ),
             next_serial: 1,
             start_time: Instant::now(),
             surface_dirty: true,
@@ -399,6 +405,7 @@ impl HeadlessWaylandState {
             layer_surfaces: Vec::new(),
             lock_surfaces: Vec::new(),
             session_locked: false,
+            confirmed_lock: None,
             lock_surface_committed: false,
             shm_buffers: HashMap::new(),
             dmabuf_buffers: HashMap::new(),
@@ -452,13 +459,61 @@ impl HeadlessWaylandState {
         self.pointer_pos
     }
 
+    /// Completes a pending `unlock_and_destroy` **only** if it came from the confirmed locker:
+    /// its lock object must now be destroyed while its client is still connected. A refused
+    /// locker's unlock leaves the confirmed object alive; a crashed locker has no live client.
+    /// Either way the session stays locked (fail closed).
+    pub(crate) fn resolve_pending_unlock(&mut self) {
+        let Some(confirmed) = self.confirmed_lock.as_mut() else {
+            return;
+        };
+        if !std::mem::take(&mut confirmed.unlock_requested) || !self.session_locked {
+            return;
+        }
+        let owner_object_gone = !confirmed.object.is_alive();
+        let owner_client_connected = confirmed.client.as_ref().is_some_and(|id| {
+            self.display_handle
+                .backend_handle()
+                .get_client_data(id.clone())
+                .is_ok()
+        });
+        if !(owner_object_gone && owner_client_connected) {
+            warn!(
+                "ignoring ext-session-lock-v1 unlock that did not come from the session's locker"
+            );
+            return;
+        }
+        self.session_locked = false;
+        self.confirmed_lock = None;
+        self.lock_surface_committed = false;
+        for ls in std::mem::take(&mut self.lock_surfaces) {
+            self.purge_surface_tree_buffers(ls.wl_surface());
+        }
+        // Clears only the ScreenLock trigger; any independent UserHotkey blackout & clipboard
+        // mask remain strictly preserved inside PrivacyGate.
+        let _ = self.core.privacy_gate_mut().set_screen_locked(false);
+        self.sync_keyboard_focus();
+        self.sync_pointer_focus();
+        self.surface_dirty = true;
+        info!("ext-session-lock-v1 unlocked");
+    }
+
+    /// `true` while the confirmed `ext_session_lock_v1` object (and its client) is still alive.
+    fn active_session_lock_is_live(&self) -> bool {
+        self.confirmed_lock.as_ref().is_some_and(|confirmed| {
+            confirmed.object.is_alive()
+                && self
+                    .display_handle
+                    .get_client(confirmed.object.id())
+                    .is_ok()
+        })
+    }
+
     /// Synchronizes `wl_keyboard`, `X11Wm` activation, and `wl_data_device` (clipboard) focus
     /// with [`CompositorCore`]'s currently focused window.
     pub fn sync_keyboard_focus(&mut self) {
         let focused_surface = if self.session_locked {
-            self.lock_surfaces
-                .last()
-                .map(|ls| ls.wl_surface().clone())
+            self.lock_surfaces.last().map(|ls| ls.wl_surface().clone())
         } else {
             let focused_id = self.core.export_wm_state().focused_window_id;
             for x11 in self.x11_windows.values() {
@@ -511,14 +566,9 @@ impl HeadlessWaylandState {
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let keyboard = self.keyboard.clone();
-        let _ = keyboard.input(
-            self,
-            xkb_keycode.into(),
-            state,
-            serial,
-            time,
-            |_, _, _| FilterResult::<()>::Forward,
-        );
+        let _ = keyboard.input(self, xkb_keycode.into(), state, serial, time, |_, _, _| {
+            FilterResult::<()>::Forward
+        });
     }
 
     /// Applies relative pointer motion `(dx, dy)` (e.g., from `libinput` on `--drm`) and
@@ -559,7 +609,9 @@ impl HeadlessWaylandState {
             self.push_all_toplevel_configures();
         }
 
-        let focus = self.surface_under_pointer().map(|(_, surf, origin)| (surf, origin));
+        let focus = self
+            .surface_under_pointer()
+            .map(|(_, surf, origin)| (surf, origin));
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let pointer = self.pointer.clone();
@@ -579,7 +631,9 @@ impl HeadlessWaylandState {
     /// moving the cursor (ensures newly mapped windows receive clicks immediately).
     pub fn sync_pointer_focus(&mut self) {
         let (cx, cy) = self.pointer_pos;
-        let focus = self.surface_under_pointer().map(|(_, surf, origin)| (surf, origin));
+        let focus = self
+            .surface_under_pointer()
+            .map(|(_, surf, origin)| (surf, origin));
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let pointer = self.pointer.clone();
@@ -696,10 +750,7 @@ impl HeadlessWaylandState {
 
         let (px, py) = self.pointer_pos;
         let wm = self.core.export_wm_state();
-        let active_tags = wm
-            .outputs
-            .first()
-            .map_or(1_u16, |o| o.selected_tags);
+        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
 
         // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.
         for x11 in self.x11_windows.values() {
@@ -737,10 +788,7 @@ impl HeadlessWaylandState {
                     return Some((
                         Some(tracked.window_id),
                         tracked.surface.wl_surface().clone(),
-                        Point::from((
-                            x0 - f64::from(geo_off.x),
-                            y0 - f64::from(geo_off.y),
-                        )),
+                        Point::from((x0 - f64::from(geo_off.x), y0 - f64::from(geo_off.y))),
                     ));
                 }
             }
@@ -940,8 +988,16 @@ impl HeadlessWaylandState {
     /// the active tag holds a live GPU `dmabuf` buffer.
     #[must_use]
     pub fn has_active_dmabuf_surfaces(&self) -> bool {
-        if self.session_locked || self.dmabuf_buffers.is_empty() {
+        if self.dmabuf_buffers.is_empty() {
             return false;
+        }
+        if self.session_locked {
+            // While locked ONLY the lock client's surface may reach the screen.
+            return self.lock_surfaces.iter().any(|ls| {
+                self.dmabuf_buffers
+                    .get(&ls.wl_surface().id())
+                    .is_some_and(|b| b.buffer.is_alive())
+            });
         }
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
@@ -982,7 +1038,10 @@ impl HeadlessWaylandState {
                         .any(|w| w.id == wid && (w.tag_mask & active_tags) != 0)
                 })
             };
-            if visible && let Some(wl) = x11.surface.wl_surface() && has_live_dmabuf(&wl) {
+            if visible
+                && let Some(wl) = x11.surface.wl_surface()
+                && has_live_dmabuf(&wl)
+            {
                 return true;
             }
         }
@@ -1024,7 +1083,14 @@ impl HeadlessWaylandState {
                 .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id()))
             {
                 let blit_scale = (out_scale / lock_buf.buffer_scale.max(1)).max(1);
-                fb.blit_rgba_scaled(0, 0, lock_buf.width, lock_buf.height, &lock_buf.rgba, blit_scale);
+                fb.blit_rgba_scaled(
+                    0,
+                    0,
+                    lock_buf.width,
+                    lock_buf.height,
+                    &lock_buf.rgba,
+                    blit_scale,
+                );
             }
             return;
         }
@@ -1069,12 +1135,7 @@ impl HeadlessWaylandState {
                             let phys_y = loc.y.saturating_mul(out_scale_i32);
                             let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
                             fb.blit_rgba_scaled_clipped(
-                                phys_x,
-                                phys_y,
-                                buf.width,
-                                buf.height,
-                                &buf.rgba,
-                                blit_scale,
+                                phys_x, phys_y, buf.width, buf.height, &buf.rgba, blit_scale,
                                 win_clip,
                             );
                             drew_any_shm = true;
@@ -1158,13 +1219,7 @@ impl HeadlessWaylandState {
                 };
                 let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
                 fb.blit_rgba_scaled_clipped(
-                    phys_x,
-                    phys_y,
-                    buf.width,
-                    buf.height,
-                    &buf.rgba,
-                    blit_scale,
-                    win_clip,
+                    phys_x, phys_y, buf.width, buf.height, &buf.rgba, blit_scale, win_clip,
                 );
                 let b_col = if summary.urgent {
                     urgent_col
@@ -1205,24 +1260,69 @@ impl HeadlessWaylandState {
                 )
                 .unwrap_or(0),
             };
-            fb.blit_rgba_scaled(0, bar_y, bar_buf.width, bar_buf.height, &bar_buf.rgba, blit_scale);
+            fb.blit_rgba_scaled(
+                0,
+                bar_y,
+                bar_buf.width,
+                bar_buf.height,
+                &bar_buf.rgba,
+                blit_scale,
+            );
         }
+    }
+
+    /// Full-output placement of the newest `ext-session-lock-v1` surface that holds a GPU
+    /// `dmabuf` (e.g. `hyprlock`), or nothing if the lock client uses `wl_shm` / hasn't committed.
+    fn collect_lock_surface_dmabuf(&self, out_scale: u32) -> Vec<DmabufSurfacePlacement> {
+        let full_clip = Rectangle::new(
+            Point::from((0, 0)),
+            Size::from((
+                i32::try_from(self.output_size.0.saturating_mul(out_scale)).unwrap_or(i32::MAX),
+                i32::try_from(self.output_size.1.saturating_mul(out_scale)).unwrap_or(i32::MAX),
+            )),
+        );
+        let mut placements = Vec::new();
+        if let Some(lock) = self
+            .lock_surfaces
+            .iter()
+            .rev()
+            .find(|ls| self.dmabuf_buffers.contains_key(&ls.wl_surface().id()))
+            && let Some(committed) = self.dmabuf_buffers.get(&lock.wl_surface().id())
+        {
+            let viewport = with_states(lock.wl_surface(), |states| {
+                *states.cached_state.get::<ViewportCachedState>().current()
+            });
+            placements.push(build_dmabuf_placement(
+                committed,
+                viewport,
+                Point::from((0, 0)),
+                out_scale,
+                full_clip,
+            ));
+        }
+        placements
     }
 
     /// Collects all visible GPU `dmabuf` surfaces (including child subsurfaces in painter's
     /// order) and their window focus borders for zero-copy GLES scanout compositing.
     ///
-    /// Returns empty vectors while `session_locked == true` (fail-closed privacy guarantee).
+    /// While `session_locked == true` this returns **only** the `ext-session-lock-v1` lock
+    /// surface (GPU lock screens such as `hyprlock`), clipped to the full output, and never any
+    /// window content (fail-closed privacy guarantee).
     #[must_use]
     pub fn collect_dmabuf_placements(
         &self,
     ) -> (Vec<DmabufSurfacePlacement>, Vec<WindowBorderOverlay>) {
-        if self.session_locked || self.dmabuf_buffers.is_empty() {
+        if self.dmabuf_buffers.is_empty() {
             return (Vec::new(), Vec::new());
         }
 
         let out_scale = self.output_scale.max(1);
         let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+
+        if self.session_locked {
+            return (self.collect_lock_surface_dmabuf(out_scale), Vec::new());
+        }
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
@@ -1252,8 +1352,10 @@ impl HeadlessWaylandState {
                         win_y.saturating_mul(out_scale_i32),
                     )),
                     Size::from((
-                        i32::try_from(summary.geometry.width.saturating_mul(out_scale)).unwrap_or(1),
-                        i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
+                        i32::try_from(summary.geometry.width.saturating_mul(out_scale))
+                            .unwrap_or(1),
+                        i32::try_from(summary.geometry.height.saturating_mul(out_scale))
+                            .unwrap_or(1),
                     )),
                 );
                 let mut has_dmabuf = false;
@@ -1267,13 +1369,10 @@ impl HeadlessWaylandState {
                     |surf, states, parent_loc| {
                         let loc = *parent_loc + subsurface_loc(states);
                         if let Some(committed) = self.dmabuf_buffers.get(&surf.id()) {
-                            let viewport = *states.cached_state.get::<ViewportCachedState>().current();
+                            let viewport =
+                                *states.cached_state.get::<ViewportCachedState>().current();
                             placements.push(build_dmabuf_placement(
-                                committed,
-                                viewport,
-                                loc,
-                                out_scale,
-                                win_clip,
+                                committed, viewport, loc, out_scale, win_clip,
                             ));
                             has_dmabuf = true;
                         }
@@ -1351,8 +1450,10 @@ impl HeadlessWaylandState {
                         summary.geometry.y.saturating_mul(out_scale_i32),
                     )),
                     Size::from((
-                        i32::try_from(summary.geometry.width.saturating_mul(out_scale)).unwrap_or(1),
-                        i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
+                        i32::try_from(summary.geometry.width.saturating_mul(out_scale))
+                            .unwrap_or(1),
+                        i32::try_from(summary.geometry.height.saturating_mul(out_scale))
+                            .unwrap_or(1),
                     )),
                 );
                 let viewport = with_states(&wl, |s| {
@@ -1408,7 +1509,9 @@ impl HeadlessWaylandState {
             let viewport = with_states(&wl, |s| {
                 *s.cached_state.get::<ViewportCachedState>().current()
             });
-            placements.push(build_dmabuf_placement(committed, viewport, geo.loc, out_scale, clip));
+            placements.push(build_dmabuf_placement(
+                committed, viewport, geo.loc, out_scale, clip,
+            ));
         }
     }
 
@@ -1563,8 +1666,10 @@ impl HeadlessWaylandState {
                 let win_clip = Rectangle::new(
                     Point::from((phys_x, phys_y)),
                     Size::from((
-                        i32::try_from(summary.geometry.width.saturating_mul(out_scale)).unwrap_or(1),
-                        i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
+                        i32::try_from(summary.geometry.width.saturating_mul(out_scale))
+                            .unwrap_or(1),
+                        i32::try_from(summary.geometry.height.saturating_mul(out_scale))
+                            .unwrap_or(1),
                     )),
                 );
                 placements.push(FloatingShmPlacement {
@@ -2004,15 +2109,17 @@ impl HeadlessWaylandState {
 
     fn sync_toplevel_metadata(&mut self, surface: &ToplevelSurface) {
         let surf_id = surface.wl_surface().id();
-        let Some((window_id, already_restored)) =
-            self.toplevels.get(&surf_id).map(|t| (t.window_id, t.restored))
+        let Some((window_id, already_restored)) = self
+            .toplevels
+            .get(&surf_id)
+            .map(|t| (t.window_id, t.restored))
         else {
             return;
         };
         let (title, app_id) = read_toplevel_metadata(surface);
-        let (changed, mut relayout) = self
-            .core
-            .update_window_metadata(window_id, title, app_id.clone());
+        let (changed, mut relayout) =
+            self.core
+                .update_window_metadata(window_id, title, app_id.clone());
         if !already_restored
             && let Some(ref aid) = app_id
             && let Some(restore) = self.take_pending_app_restore(aid)
@@ -2047,7 +2154,9 @@ fn read_toplevel_metadata(surface: &ToplevelSurface) -> (Option<String>, Option<
             .data_map
             .get::<XdgToplevelSurfaceData>()
             .and_then(|mutex| mutex.lock().ok())
-            .map_or((None, None), |role| (role.title.clone(), role.app_id.clone()))
+            .map_or((None, None), |role| {
+                (role.title.clone(), role.app_id.clone())
+            })
     })
 }
 
@@ -2279,10 +2388,12 @@ impl SelectionHandler for HeadlessWaylandState {
     fn new_selection(
         &mut self,
         ty: SelectionTarget,
-        _source: Option<SelectionSource>,
+        source: Option<SelectionSource>,
         _seat: Seat<Self>,
     ) {
-        if ty == SelectionTarget::Clipboard {
+        // Only a real new copy (a source with content) lifts the post-blackout mask; clearing
+        // the clipboard (`source == None`) must not.
+        if ty == SelectionTarget::Clipboard && source.is_some() {
             self.core.privacy_gate_mut().notify_user_clipboard_copy();
         }
     }
@@ -2303,22 +2414,39 @@ impl SessionLockHandler for HeadlessWaylandState {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        if self.session_locked && self.active_session_lock_is_live() {
+            // A second locker must never be confirmed while a live lock exists; dropping the
+            // `SessionLocker` sends `finished` to it.
+            warn!("rejecting ext-session-lock-v1 lock request: session is already locked");
+            drop(confirmation);
+            return;
+        }
         // Engage compositor-authoritative screen-lock Privacy Blackout BEFORE confirming lock.
         let _ = self.core.privacy_gate_mut().set_screen_locked(true);
         self.session_locked = true;
         self.lock_surface_committed = false;
+        let object = confirmation.ext_session_lock().clone();
+        self.confirmed_lock = Some(ConfirmedSessionLock {
+            client: object.client().map(|c| c.id()),
+            object,
+            unlock_requested: false,
+        });
         confirmation.lock();
+        // Pull keyboard/pointer/clipboard focus off the desktop immediately so keystrokes
+        // (e.g. the password) can never reach the previously focused app.
+        self.sync_keyboard_focus();
+        self.sync_pointer_focus();
+        self.surface_dirty = true;
         info!("ext-session-lock-v1 engaged (Privacy Blackout active)");
     }
 
     fn unlock(&mut self) {
-        self.session_locked = false;
-        self.lock_surface_committed = false;
-        self.lock_surfaces.clear();
-        // Clears only the ScreenLock trigger; any independent UserHotkey blackout & clipboard
-        // mask remain strictly preserved inside PrivacyGate.
-        let _ = self.core.privacy_gate_mut().set_screen_locked(false);
-        info!("ext-session-lock-v1 unlocked");
+        // Smithay forwards `unlock_and_destroy` from ANY lock object here (even ones we
+        // refused), and the confirmed object is still alive while its own destructor is being
+        // dispatched. So only note the request; `resolve_pending_unlock` decides after dispatch.
+        if let Some(confirmed) = self.confirmed_lock.as_mut() {
+            confirmed.unlock_requested = true;
+        }
     }
 
     fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
@@ -2328,6 +2456,8 @@ impl SessionLockHandler for HeadlessWaylandState {
         });
         surface.send_configure();
         self.lock_surfaces.push(surface);
+        self.sync_keyboard_focus();
+        self.sync_pointer_focus();
     }
 }
 
@@ -2343,6 +2473,20 @@ delegate_xdg_decoration!(HeadlessWaylandState);
 delegate_layer_shell!(HeadlessWaylandState);
 delegate_session_lock!(HeadlessWaylandState);
 delegate_xwayland_shell!(HeadlessWaylandState);
+
+/// The `ext_session_lock_v1` lock we confirmed with `locked`.
+///
+/// Smithay forwards `unlock_and_destroy` from *any* lock object (even ones we refused) to
+/// [`SessionLockHandler::unlock`], and the confirmed object is still alive while its own
+/// destructor is dispatched, so `unlock` only sets `unlock_requested` and
+/// [`HeadlessWaylandState::resolve_pending_unlock`] authenticates it after dispatch.
+#[derive(Debug)]
+struct ConfirmedSessionLock {
+    object: ExtSessionLockV1,
+    /// Owning client, to tell a real `unlock_and_destroy` from the lock client crashing.
+    client: Option<ClientId>,
+    unlock_requested: bool,
+}
 
 /// Self-contained isolated Wayland compositor instance bound to a dedicated Unix socket.
 ///
@@ -2372,7 +2516,14 @@ impl HeadlessWaylandServer {
         output_width: u32,
         output_height: u32,
     ) -> Result<Self, HeadlessError> {
-        Self::bind_in_dir_scaled(runtime_dir, socket_name, config, output_width, output_height, 1)
+        Self::bind_in_dir_scaled(
+            runtime_dir,
+            socket_name,
+            config,
+            output_width,
+            output_height,
+            1,
+        )
     }
 
     /// Starts a new isolated Wayland display server listening at `runtime_dir/socket_name`
@@ -2573,6 +2724,11 @@ impl HeadlessWaylandServer {
         mods: KeyModifiers,
         key: KeySymbol,
     ) -> Result<Option<ActionOutcome>, HeadlessError> {
+        if self.state.session_locked {
+            // While locked no compositor keybind may run (no reload, logout, close, privacy
+            // toggle, launcher…); keys fall through to the lock surface instead.
+            return Ok(None);
+        }
         let Some(action) = resolve_keybind(mods, key) else {
             return Ok(None);
         };
@@ -2624,8 +2780,8 @@ impl HeadlessWaylandServer {
         let wm = self.state.core.export_wm_state();
         let (selected_tags, layout, mfact, nmaster) = self.state.core.primary_output_view();
         let privacy = self.state.core.privacy_gate().state();
-        let user_blackout = privacy.active
-            && privacy.trigger == Some(trellis_proto::PrivacyTrigger::UserHotkey);
+        let user_blackout =
+            privacy.active && privacy.trigger == Some(trellis_proto::PrivacyTrigger::UserHotkey);
 
         let mut terminals = Vec::new();
         let mut apps = Vec::new();
@@ -2777,7 +2933,8 @@ impl HeadlessWaylandServer {
                 app_key.as_str(),
                 "firefox" | "firefox-esr" | "brave-browser" | "chromium" | "google-chrome"
             );
-            let should_spawn = !is_single_instance || spawned_single_instance.insert(app_key.clone());
+            let should_spawn =
+                !is_single_instance || spawned_single_instance.insert(app_key.clone());
             if should_spawn
                 && let Some(pid) = self.spawn_gui_app(saved)
                 && let Ok(pid_i32) = i32::try_from(pid)
@@ -2876,7 +3033,10 @@ impl HeadlessWaylandServer {
         }
         match cmd.spawn() {
             Ok(child) => {
-                info!(pid = child.id(), "spawned Super+R Trellis application launcher");
+                info!(
+                    pid = child.id(),
+                    "spawned Super+R Trellis application launcher"
+                );
                 self.spawned_children.push(child);
             }
             Err(err) => {
@@ -3033,6 +3193,7 @@ impl HeadlessWaylandServer {
             }
         }
         let _ = self.display.dispatch_clients(&mut self.state)?;
+        self.state.resolve_pending_unlock();
         self.display.flush_clients()?;
         Ok(())
     }

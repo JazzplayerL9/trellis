@@ -50,7 +50,8 @@ pub fn hit_test_bar_tag(
     }
 
     for tag in 1..=9_u8 {
-        let cursor_x = BAR_TAG_START_X.saturating_add(i32::from(tag - 1).saturating_mul(BAR_TAG_PITCH));
+        let cursor_x =
+            BAR_TAG_START_X.saturating_add(i32::from(tag - 1).saturating_mul(BAR_TAG_PITCH));
         let pill_x0 = f64::from(cursor_x.saturating_sub(BAR_TAG_PILL_PAD_X));
         let pill_x1 = pill_x0 + f64::from(BAR_TAG_PILL_WIDTH);
         if x >= pill_x0 && x < pill_x1 {
@@ -107,6 +108,27 @@ impl Framebuffer {
         }
     }
 
+    /// Paints the whole framebuffer opaque black.
+    ///
+    /// Used while `ext-session-lock-v1` is engaged so nothing but the lock client's own surface
+    /// can ever appear on screen, even before it commits its first buffer or if it crashes.
+    pub fn blank_for_session_lock(&mut self) {
+        self.fill_rect(
+            Rect {
+                x: 0,
+                y: 0,
+                width: self.width(),
+                height: self.height(),
+            },
+            RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        );
+    }
+
     /// Returns framebuffer width in pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {
@@ -131,9 +153,11 @@ impl Framebuffer {
         if x >= self.width || y >= self.height {
             return None;
         }
-        let idx = (usize::try_from(y).ok()?.saturating_mul(usize::try_from(self.width).ok()?))
-            .saturating_add(usize::try_from(x).ok()?)
-            .saturating_mul(4);
+        let idx = (usize::try_from(y)
+            .ok()?
+            .saturating_mul(usize::try_from(self.width).ok()?))
+        .saturating_add(usize::try_from(x).ok()?)
+        .saturating_mul(4);
         Some(RgbaColor {
             r: *self.pixels.get(idx)?,
             g: *self.pixels.get(idx + 1)?,
@@ -155,9 +179,8 @@ impl Framebuffer {
         let s_usize = usize::try_from(s).unwrap_or(1);
         let src_row_bytes = usize::try_from(self.width).unwrap_or(0).saturating_mul(4);
         let dst_row_bytes = usize::try_from(out_w).unwrap_or(0).saturating_mul(4);
-        let mut pixels = Vec::with_capacity(
-            dst_row_bytes.saturating_mul(usize::try_from(out_h).unwrap_or(0)),
-        );
+        let mut pixels =
+            Vec::with_capacity(dst_row_bytes.saturating_mul(usize::try_from(out_h).unwrap_or(0)));
         let mut scaled_row = Vec::with_capacity(dst_row_bytes);
 
         if src_row_bytes > 0 {
@@ -265,7 +288,8 @@ impl Framebuffer {
                 .saturating_add(dst_col_start.saturating_mul(4));
             let (Some(src_slice), Some(dst_slice)) = (
                 src_rgba.get(src_off..src_off.saturating_add(copy_bytes)),
-                self.pixels.get_mut(dst_off..dst_off.saturating_add(copy_bytes)),
+                self.pixels
+                    .get_mut(dst_off..dst_off.saturating_add(copy_bytes)),
             ) else {
                 continue;
             };
@@ -483,19 +507,51 @@ impl Framebuffer {
         }
         let t = thickness.min(rect.width / 2).min(rect.height / 2).max(1);
         // Top
-        self.fill_rect(Rect { x: rect.x, y: rect.y, width: rect.width, height: t }, color);
+        self.fill_rect(
+            Rect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: t,
+            },
+            color,
+        );
         // Bottom
         let bottom_y = rect
             .y
             .saturating_add(i32::try_from(rect.height.saturating_sub(t)).unwrap_or(0));
-        self.fill_rect(Rect { x: rect.x, y: bottom_y, width: rect.width, height: t }, color);
+        self.fill_rect(
+            Rect {
+                x: rect.x,
+                y: bottom_y,
+                width: rect.width,
+                height: t,
+            },
+            color,
+        );
         // Left
-        self.fill_rect(Rect { x: rect.x, y: rect.y, width: t, height: rect.height }, color);
+        self.fill_rect(
+            Rect {
+                x: rect.x,
+                y: rect.y,
+                width: t,
+                height: rect.height,
+            },
+            color,
+        );
         // Right
         let right_x = rect
             .x
             .saturating_add(i32::try_from(rect.width.saturating_sub(t)).unwrap_or(0));
-        self.fill_rect(Rect { x: right_x, y: rect.y, width: t, height: rect.height }, color);
+        self.fill_rect(
+            Rect {
+                x: right_x,
+                y: rect.y,
+                width: t,
+                height: rect.height,
+            },
+            color,
+        );
     }
 
     /// Draws crisp pixel text at `(x, y)` with integer scale factor `scale`.
@@ -512,9 +568,7 @@ impl Framebuffer {
                             .saturating_add(i32::try_from(col.saturating_mul(scale)).unwrap_or(0));
                         let py = y.saturating_add(
                             i32::try_from(
-                                u32::try_from(row_idx)
-                                    .unwrap_or(0)
-                                    .saturating_mul(scale),
+                                u32::try_from(row_idx).unwrap_or(0).saturating_mul(scale),
                             )
                             .unwrap_or(0),
                         );
@@ -664,7 +718,12 @@ fn render_backdrop(geo: Rect, pal: &Palette) -> Framebuffer {
     fb
 }
 
-fn render_windows(fb: &mut Framebuffer, snapshot: &StateSnapshot, output: &OutputState, pal: &Palette) {
+fn render_windows(
+    fb: &mut Framebuffer,
+    snapshot: &StateSnapshot,
+    output: &OutputState,
+    pal: &Palette,
+) {
     let surface_fill = RgbaColor {
         r: pal.bg.r.saturating_add(5),
         g: pal.bg.g.saturating_add(7),
@@ -693,9 +752,18 @@ fn render_windows(fb: &mut Framebuffer, snapshot: &StateSnapshot, output: &Outpu
         };
 
         fb.fill_rect(win.geometry, surface_fill);
-        let content_y = win.geometry.y.saturating_add(i32::try_from(border_px).unwrap_or(2));
-        let content_x = win.geometry.x.saturating_add(i32::try_from(border_px).unwrap_or(2));
-        let inner_w = win.geometry.width.saturating_sub(border_px.saturating_mul(2));
+        let content_y = win
+            .geometry
+            .y
+            .saturating_add(i32::try_from(border_px).unwrap_or(2));
+        let content_x = win
+            .geometry
+            .x
+            .saturating_add(i32::try_from(border_px).unwrap_or(2));
+        let inner_w = win
+            .geometry
+            .width
+            .saturating_sub(border_px.saturating_mul(2));
         fb.fill_rect(
             Rect {
                 x: content_x,
@@ -746,9 +814,11 @@ fn render_bar_tags(
 ) -> i32 {
     let mut cursor_x = BAR_TAG_START_X;
     let tag_glyph_w = i32::try_from(GLYPH_W.saturating_mul(text_scale)).unwrap_or(5);
-    let tag_x_offset =
-        (i32::try_from(BAR_TAG_PILL_WIDTH).unwrap_or(22).saturating_sub(tag_glyph_w) / 2)
-            .saturating_sub(BAR_TAG_PILL_PAD_X);
+    let tag_x_offset = (i32::try_from(BAR_TAG_PILL_WIDTH)
+        .unwrap_or(22)
+        .saturating_sub(tag_glyph_w)
+        / 2)
+    .saturating_sub(BAR_TAG_PILL_PAD_X);
 
     for tag in 1..=9_u8 {
         let bit = 1_u16 << (tag - 1);
@@ -844,7 +914,11 @@ fn render_bar(
             text_y,
             &ai_label,
             text_scale,
-            if snapshot.privacy.active { pal.privacy } else { pal.accent },
+            if snapshot.privacy.active {
+                pal.privacy
+            } else {
+                pal.accent
+            },
         );
         right_x = right_x.saturating_sub(18);
     }
@@ -930,9 +1004,25 @@ fn render_window_preview_body(
             fb.draw_text(base_x, y, label, 2, fg);
             let bar_y = y.saturating_add(18);
             let track_w = inner_w.min(460);
-            fb.fill_rect(Rect { x: base_x, y: bar_y, width: track_w, height: 10 }, muted);
+            fb.fill_rect(
+                Rect {
+                    x: base_x,
+                    y: bar_y,
+                    width: track_w,
+                    height: 10,
+                },
+                muted,
+            );
             let fill_w = track_w.saturating_mul(*pct) / 100;
-            fb.fill_rect(Rect { x: base_x, y: bar_y, width: fill_w, height: 10 }, *col);
+            fb.fill_rect(
+                Rect {
+                    x: base_x,
+                    y: bar_y,
+                    width: fill_w,
+                    height: 10,
+                },
+                *col,
+            );
         }
     } else if app_id.contains("term") || app_id.contains("foot") {
         let lines = [
@@ -975,56 +1065,156 @@ fn text_pixel_width(text: &str, scale: u32) -> i32 {
 #[allow(clippy::too_many_lines)]
 const fn glyph_5x7(ch: char) -> [u8; 7] {
     match ch.to_ascii_uppercase() {
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-        'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
-        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
-        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
-        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-        '0' => [0b01110, 0b10011, 0b10101, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
-        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
-        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100],
-        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
-        '=' => [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000],
-        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
-        '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
-        '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
-        ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
-        '<' => [0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010],
-        '>' => [0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000],
-        '|' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        '$' => [0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100],
-        '&' => [0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+        ],
+        'D' => [
+            0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
+            0b01110, 0b10011, 0b10101, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110,
+        ],
+        ':' => [
+            0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100,
+        ],
+        '-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
+        ],
+        '+' => [
+            0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000,
+        ],
+        '=' => [
+            0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000,
+        ],
+        '/' => [
+            0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
+        ],
+        '%' => [
+            0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011,
+        ],
+        '[' => [
+            0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110,
+        ],
+        ']' => [
+            0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110,
+        ],
+        '<' => [
+            0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010,
+        ],
+        '>' => [
+            0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000,
+        ],
+        '|' => [
+            0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        '$' => [
+            0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100,
+        ],
+        '&' => [
+            0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101,
+        ],
         _ => [0; 7],
     }
 }
@@ -1168,15 +1358,30 @@ mod tests {
     #[test]
     fn bar_tag_hit_test_matches_rendered_tag_pills() {
         // Tag 1 pill spans x = 9..31, Tag 2 spans x = 35..57, Tag 9 spans x = 217..239.
-        assert_eq!(hit_test_bar_tag(15.0, 14.0, BarEdge::Top, 28, 1000), Some(1));
-        assert_eq!(hit_test_bar_tag(42.0, 14.0, BarEdge::Top, 28, 1000), Some(2));
-        assert_eq!(hit_test_bar_tag(225.0, 14.0, BarEdge::Top, 28, 1000), Some(9));
+        assert_eq!(
+            hit_test_bar_tag(15.0, 14.0, BarEdge::Top, 28, 1000),
+            Some(1)
+        );
+        assert_eq!(
+            hit_test_bar_tag(42.0, 14.0, BarEdge::Top, 28, 1000),
+            Some(2)
+        );
+        assert_eq!(
+            hit_test_bar_tag(225.0, 14.0, BarEdge::Top, 28, 1000),
+            Some(9)
+        );
         // Below bar or in gap between pills must return None.
         assert_eq!(hit_test_bar_tag(15.0, 40.0, BarEdge::Top, 28, 1000), None);
         assert_eq!(hit_test_bar_tag(33.0, 14.0, BarEdge::Top, 28, 1000), None);
         // Bottom bar edge works too.
-        assert_eq!(hit_test_bar_tag(15.0, 985.0, BarEdge::Bottom, 28, 1000), Some(1));
-        assert_eq!(hit_test_bar_tag(15.0, 14.0, BarEdge::Bottom, 28, 1000), None);
+        assert_eq!(
+            hit_test_bar_tag(15.0, 985.0, BarEdge::Bottom, 28, 1000),
+            Some(1)
+        );
+        assert_eq!(
+            hit_test_bar_tag(15.0, 14.0, BarEdge::Bottom, 28, 1000),
+            None
+        );
     }
 
     #[test]

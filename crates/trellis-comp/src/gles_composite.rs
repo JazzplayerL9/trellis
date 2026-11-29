@@ -10,11 +10,13 @@
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::{GlesFrame, GlesRenderer, GlesTarget, GlesTexture};
 use smithay::backend::renderer::sync::SyncPoint;
-use smithay::backend::renderer::{Color32F, Frame, ImportDma as _, ImportMem as _, Renderer as _, Texture as _};
+use smithay::backend::renderer::{
+    Color32F, Frame, ImportDma as _, ImportMem as _, Renderer as _, Texture as _,
+};
 use smithay::utils::{Physical, Point, Rectangle, Size, Transform};
 use tracing::warn;
-use trellis_proto::config::RgbaColor;
 use trellis_proto::Rect;
+use trellis_proto::config::RgbaColor;
 
 use crate::headless_render::Framebuffer;
 use crate::wayland_headless::{
@@ -101,7 +103,9 @@ pub fn composite_frame_gles(
         )
         .map_err(|err| format!("import base framebuffer failed: {err}"))?;
 
-    if !state.has_active_dmabuf_surfaces() || state.is_session_locked() {
+    // `has_active_dmabuf_surfaces` / `collect_dmabuf_placements` only ever report the lock
+    // surface while the session is locked, so GPU lock screens render and windows never do.
+    if !state.has_active_dmabuf_surfaces() {
         let mut frame = renderer
             .render(target, phys_size, output_transform)
             .map_err(|err| format!("render begin failed: {err}"))?;
@@ -199,8 +203,12 @@ fn import_floating_shm_overlays<'a>(
         .filter_map(|p| {
             let w = i32::try_from(p.buffer.width).unwrap_or(1).max(1);
             let h = i32::try_from(p.buffer.height).unwrap_or(1).max(1);
-            match renderer.import_memory(&p.buffer.rgba, Fourcc::Abgr8888, Size::from((w, h)), false)
-            {
+            match renderer.import_memory(
+                &p.buffer.rgba,
+                Fourcc::Abgr8888,
+                Size::from((w, h)),
+                false,
+            ) {
                 Ok(tex) => Some((p, tex)),
                 Err(err) => {
                     warn!(error = %err, "failed importing floating shm overlay into GLES");
@@ -322,7 +330,10 @@ fn render_gpu_overlays(
     }
 
     let (cursor_x, cursor_y, cur_w, cur_h) = cursor;
-    let cursor_dst = Rectangle::new(Point::from((cursor_x, cursor_y)), Size::from((cur_w, cur_h)));
+    let cursor_dst = Rectangle::new(
+        Point::from((cursor_x, cursor_y)),
+        Size::from((cur_w, cur_h)),
+    );
     if cursor_dst.intersection(full_rect).is_some() {
         let local_damage = Rectangle::from_size(cursor_dst.size);
         Frame::render_texture_from_to(

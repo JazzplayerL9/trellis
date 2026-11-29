@@ -34,7 +34,9 @@ pub enum RhaiHostError {
     InvalidIdentifier(String),
 
     /// Another active tool already owns this slug.
-    #[error("active tool slug '{slug}' already exists (move it to cold storage or forget it first)")]
+    #[error(
+        "active tool slug '{slug}' already exists (move it to cold storage or forget it first)"
+    )]
     ActiveSlugCollision {
         /// Conflicting active slug.
         slug: String,

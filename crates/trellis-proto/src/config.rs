@@ -56,7 +56,9 @@ impl RgbaColor {
         let Some(hex) = input.strip_prefix('#') else {
             return Err(ProtoError::Validation {
                 field: field.to_owned(),
-                reason: format!("color `{input}` must start with `#` (expected `#RRGGBB` or `#RRGGBBAA`)"),
+                reason: format!(
+                    "color `{input}` must start with `#` (expected `#RRGGBB` or `#RRGGBBAA`)"
+                ),
             });
         };
 
@@ -291,7 +293,10 @@ impl ThemeConfig {
         if self.border_px > MAX_BORDER_PX {
             return Err(ProtoError::Validation {
                 field: "theme.border_px".to_owned(),
-                reason: format!("border_px {} exceeds maximum {MAX_BORDER_PX}", self.border_px),
+                reason: format!(
+                    "border_px {} exceeds maximum {MAX_BORDER_PX}",
+                    self.border_px
+                ),
             });
         }
         if !self.font_size_pt.is_finite() || self.font_size_pt < 8.0 || self.font_size_pt > 36.0 {
@@ -437,6 +442,15 @@ impl BarConfig {
             return Err(ProtoError::Validation {
                 field: "bar.clock_format".to_owned(),
                 reason: "clock_format cannot be empty when the clock module is enabled".to_owned(),
+            });
+        }
+        if !is_valid_clock_format(&self.clock_format) {
+            return Err(ProtoError::Validation {
+                field: "bar.clock_format".to_owned(),
+                reason: format!(
+                    "clock_format {:?} is not a valid chrono strftime format",
+                    self.clock_format
+                ),
             });
         }
         Ok(())
@@ -750,8 +764,68 @@ impl AutostartEntry {
     }
 }
 
+/// Default status-bar clock format used when `bar.clock_format` is empty or invalid.
+pub const DEFAULT_CLOCK_FORMAT: &str = "%a %b %d  %H:%M";
+
+/// Returns `true` if `fmt` is a `chrono` strftime string that can be rendered without error.
+///
+/// `chrono`'s `DelayedFormat` reports unknown specifiers (`%Q`) or a dangling `%` as a
+/// `fmt::Error`, which makes `.to_string()` **panic**. Validating with `StrftimeItems` up
+/// front keeps a typo in `trellis.toml` from crashing the compositor or bar.
+#[must_use]
+pub fn is_valid_clock_format(fmt: &str) -> bool {
+    use chrono::format::{Item, StrftimeItems};
+    StrftimeItems::new(fmt).all(|item| !matches!(item, Item::Error))
+}
+
+/// Formats `time` with `fmt`, never panicking.
+///
+/// Falls back to [`DEFAULT_CLOCK_FORMAT`] when `fmt` is empty or invalid, so a bad config can
+/// at worst show the default clock rather than take down the session.
+#[must_use]
+pub fn format_clock<Tz>(time: &chrono::DateTime<Tz>, fmt: &str) -> String
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
+    use std::fmt::Write as _;
+    let effective = if fmt.trim().is_empty() || !is_valid_clock_format(fmt) {
+        DEFAULT_CLOCK_FORMAT
+    } else {
+        fmt
+    };
+    let mut out = String::new();
+    if write!(out, "{}", time.format(effective)).is_err() {
+        out.clear();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_clock_format_is_rejected_and_never_panics_when_formatted()
+    -> Result<(), chrono::ParseError> {
+        assert!(super::is_valid_clock_format("%H:%M"));
+        assert!(super::is_valid_clock_format(super::DEFAULT_CLOCK_FORMAT));
+        assert!(!super::is_valid_clock_format("%Q"));
+        assert!(!super::is_valid_clock_format("%H:%"));
+
+        let mut c = TrellisConfig::default();
+        c.bar.clock_format = "%Q".to_owned();
+        assert!(
+            c.validate().is_err(),
+            "invalid strftime must fail validation"
+        );
+
+        let t = chrono::DateTime::parse_from_rfc3339("2026-11-29T07:10:00-07:00")?;
+        assert_eq!(super::format_clock(&t, "%H:%M"), "07:10");
+        assert_eq!(super::format_clock(&t, "%Q"), "Sun Nov 29  07:10");
+        assert_eq!(super::format_clock(&t, "%H:%"), "Sun Nov 29  07:10");
+        assert_eq!(super::format_clock(&t, ""), "Sun Nov 29  07:10");
+        Ok(())
+    }
+
     use super::*;
 
     #[test]
@@ -781,18 +855,41 @@ mod tests {
     fn rgba_hex_parser_handles_valid_and_adversarial_inputs() -> Result<(), ProtoError> {
         assert_eq!(
             RgbaColor::parse_hex("c", "#000000")?,
-            RgbaColor { r: 0, g: 0, b: 0, a: 255 }
+            RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255
+            }
         );
         assert_eq!(
             RgbaColor::parse_hex("c", "#aBcDeF80")?,
-            RgbaColor { r: 0xab, g: 0xcd, b: 0xef, a: 0x80 }
+            RgbaColor {
+                r: 0xab,
+                g: 0xcd,
+                b: 0xef,
+                a: 0x80
+            }
         );
         assert_eq!(
             RgbaColor::parse_hex("c", "#FFFFFFFF")?,
-            RgbaColor { r: 255, g: 255, b: 255, a: 255 }
+            RgbaColor {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255
+            }
         );
 
-        for bad in ["", "112233", "#12345", "#1234567", "#123456789", "#GGGGGG", "#12345Z"] {
+        for bad in [
+            "",
+            "112233",
+            "#12345",
+            "#1234567",
+            "#123456789",
+            "#GGGGGG",
+            "#12345Z",
+        ] {
             assert!(
                 RgbaColor::parse_hex("c", bad).is_err(),
                 "expected `{bad}` to fail hex parsing"
@@ -950,7 +1047,15 @@ mod tests {
     fn json_schema_contains_top_level_sections() -> Result<(), serde_json::Error> {
         let schema = TrellisConfig::json_schema();
         let json = serde_json::to_string(&schema)?;
-        for section in ["theme", "bar", "tiling", "input", "privacy", "rules", "autostart"] {
+        for section in [
+            "theme",
+            "bar",
+            "tiling",
+            "input",
+            "privacy",
+            "rules",
+            "autostart",
+        ] {
             assert!(json.contains(section), "schema missing `{section}`");
         }
         Ok(())

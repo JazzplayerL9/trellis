@@ -66,8 +66,7 @@ impl ArchivedTool {
         matches!(
             self.stage,
             ToolStage::Ephemeral { .. } | ToolStage::Pinned { .. }
-        ) && self.recall_count.saturating_add(self.adaptation_count)
-            >= DEFAULT_GRADUATION_THRESHOLD
+        ) && self.recall_count.saturating_add(self.adaptation_count) >= DEFAULT_GRADUATION_THRESHOLD
     }
 }
 
@@ -587,8 +586,9 @@ fn row_to_tool(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArchivedTool> {
     let stage_json: String = row.get(4)?;
     let surface_s: String = row.get(5)?;
     let surface_mode = str_to_surface(&surface_s);
-    let stage: ToolStage =
-        serde_json::from_str(&stage_json).unwrap_or(ToolStage::Ephemeral { surface: surface_mode });
+    let stage: ToolStage = serde_json::from_str(&stage_json).unwrap_or(ToolStage::Ephemeral {
+        surface: surface_mode,
+    });
     let recall_i64: i64 = row.get(7)?;
     let adapt_i64: i64 = row.get(8)?;
     Ok(ArchivedTool {

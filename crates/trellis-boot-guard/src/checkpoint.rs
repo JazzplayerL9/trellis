@@ -107,8 +107,7 @@ impl RebootCheckpoint {
         require_non_blank(&self.expected_boot_entry, "expected_boot_entry")?;
         require_non_blank(&self.lkg_boot_entry, "lkg_boot_entry")?;
 
-        if normalize_entry_id(&self.expected_boot_entry)
-            == normalize_entry_id(&self.lkg_boot_entry)
+        if normalize_entry_id(&self.expected_boot_entry) == normalize_entry_id(&self.lkg_boot_entry)
         {
             return Err(BootGuardError::InvalidCheckpoint(
                 "expected_boot_entry and lkg_boot_entry must refer to distinct boot entries"

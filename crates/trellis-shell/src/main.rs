@@ -60,12 +60,10 @@ struct ShellApp {
 impl eframe::App for ShellApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx: Context = ui.ctx().clone();
-        let (snapshot, connected) = self
-            .shared
-            .lock()
-            .map_or_else(|_| (trellis_proto::StateSnapshot::default(), false), |g| {
-                (g.snapshot.clone(), g.connected)
-            });
+        let (snapshot, connected) = self.shared.lock().map_or_else(
+            |_| (trellis_proto::StateSnapshot::default(), false),
+            |g| (g.snapshot.clone(), g.connected),
+        );
 
         let theme = ResolvedTheme::from_config(&snapshot.config.theme);
         if self.last_theme != Some(theme) {
@@ -73,9 +71,8 @@ impl eframe::App for ShellApp {
             self.last_theme = Some(theme);
         }
 
-        let clock_text = Local::now()
-            .format(&snapshot.config.bar.clock_format)
-            .to_string();
+        let clock_text =
+            trellis_proto::format_clock(&Local::now(), &snapshot.config.bar.clock_format);
 
         render_status_bar(ui, &snapshot, &theme, &clock_text, connected);
 
@@ -121,8 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spawn_ipc_thread(socket_path, Arc::clone(&shared), move || {
             dirty_cb.store(true, std::sync::atomic::Ordering::Release);
         });
-        let mut client =
-            connect_layer_shell_with_retry(cli.wayland_socket.as_deref(), &shared)?;
+        let mut client = connect_layer_shell_with_retry(cli.wayland_socket.as_deref(), &shared)?;
         client.roundtrip()?;
         let mut last_clock = String::new();
         while !client.is_closed() {
@@ -130,7 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 |_| "%H:%M".to_owned(),
                 |g| g.snapshot.config.bar.clock_format.clone(),
             );
-            let now_clock = Local::now().format(&clock_fmt).to_string();
+            let now_clock = trellis_proto::format_clock(&Local::now(), &clock_fmt);
             if now_clock != last_clock {
                 last_clock = now_clock;
                 dirty.store(true, std::sync::atomic::Ordering::Release);

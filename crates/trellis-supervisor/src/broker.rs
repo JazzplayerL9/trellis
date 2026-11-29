@@ -183,7 +183,9 @@ impl SupervisorBroker {
             let mut guard = self.inner.write().await;
             guard.health.push(source, severity, message)
         };
-        let _ = self.delta_tx.send(StateDelta::HealthRecorded(event.clone()));
+        let _ = self
+            .delta_tx
+            .send(StateDelta::HealthRecorded(event.clone()));
         event
     }
 
@@ -253,14 +255,15 @@ impl SupervisorBroker {
             IpcRequest::Subscribe => IpcResponse::Ok,
             IpcRequest::Ping => IpcResponse::Pong,
             IpcRequest::GetSnapshot => IpcResponse::Snapshot(Box::new(self.snapshot().await)),
-            IpcRequest::GetConfigSchema => match serde_json::to_string(&TrellisConfig::json_schema())
-            {
-                Ok(schema) => IpcResponse::ConfigSchema(schema),
-                Err(err) => IpcResponse::Error {
-                    code: "schema_error".to_owned(),
-                    message: format!("failed to serialize config schema: {err}"),
-                },
-            },
+            IpcRequest::GetConfigSchema => {
+                match serde_json::to_string(&TrellisConfig::json_schema()) {
+                    Ok(schema) => IpcResponse::ConfigSchema(schema),
+                    Err(err) => IpcResponse::Error {
+                        code: "schema_error".to_owned(),
+                        message: format!("failed to serialize config schema: {err}"),
+                    },
+                }
+            }
             IpcRequest::ValidateConfigToml { toml } => {
                 match TrellisConfig::parse_and_validate(&toml) {
                     Ok(_) => IpcResponse::Ok,

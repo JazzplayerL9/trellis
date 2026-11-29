@@ -38,7 +38,10 @@ fn isolated_dir(label: &str) -> PathBuf {
 
 fn snapshot_comp(
     comp_shared: &Arc<Mutex<HeadlessWaylandServer>>,
-) -> (trellis_proto::WmState, Option<trellis_comp::CapturedShmBuffer>) {
+) -> (
+    trellis_proto::WmState,
+    Option<trellis_comp::CapturedShmBuffer>,
+) {
     let guard = comp_shared.lock().unwrap();
     let wm = guard.wm_state();
     let shm = guard.state().latest_layer_shm_buffer().cloned();
@@ -69,13 +72,8 @@ async fn supervisor_hot_reload_repaints_live_layer_shell_shm_buffer_in_headless_
     let listener = bind_socket(&sup_sock)?;
     let sup_task = tokio::spawn(serve(listener, sup_sock.clone(), broker.clone()));
 
-    let mut comp = HeadlessWaylandServer::bind_in_dir(
-        &dir,
-        "wayland-trellis-e2e-0",
-        initial_cfg,
-        1280,
-        720,
-    )?;
+    let mut comp =
+        HeadlessWaylandServer::bind_in_dir(&dir, "wayland-trellis-e2e-0", initial_cfg, 1280, 720)?;
     let wl_sock = comp.socket_path().to_path_buf();
     let win_id = comp.state_mut().core.map_window(NewWindowSpec {
         app_id: "foot".to_owned(),

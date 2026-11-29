@@ -112,7 +112,11 @@ fn run_bridge_loop(socket_path: &PathBuf, rx: &mpsc::Receiver<BridgeMsg>) {
         }
         let was_disconnected = stream.is_none();
         if let Some(ref wm) = latest_wm {
-            send_request(&mut stream, socket_path, &IpcRequest::PublishWmState(wm.clone()));
+            send_request(
+                &mut stream,
+                socket_path,
+                &IpcRequest::PublishWmState(wm.clone()),
+            );
         }
         if let Some(ref p) = latest_privacy {
             send_request(
@@ -124,7 +128,11 @@ fn run_bridge_loop(socket_path: &PathBuf, rx: &mpsc::Receiver<BridgeMsg>) {
         if was_disconnected && stream.is_some() {
             // Re-sync both halves right after reconnecting.
             if let Some(ref wm) = latest_wm {
-                send_request(&mut stream, socket_path, &IpcRequest::PublishWmState(wm.clone()));
+                send_request(
+                    &mut stream,
+                    socket_path,
+                    &IpcRequest::PublishWmState(wm.clone()),
+                );
             }
         }
     }

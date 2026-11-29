@@ -136,7 +136,11 @@ pub fn render_status_bar(
                 // Right section: clock, AI status pill, privacy badge, health alert.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if snapshot.config.bar.has_module(BarModule::Clock) {
-                        ui.label(RichText::new(clock_text).monospace().color(theme.foreground));
+                        ui.label(
+                            RichText::new(clock_text)
+                                .monospace()
+                                .color(theme.foreground),
+                        );
                         ui.separator();
                     }
 

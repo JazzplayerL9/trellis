@@ -42,7 +42,10 @@ impl ResolvedTheme {
             muted: parse_or(&cfg.muted, Color32::from_rgb(0x8f, 0x9b, 0x8e)),
             accent: parse_or(&cfg.accent, Color32::from_rgb(0x7e, 0xa8, 0x7b)),
             urgent: parse_or(&cfg.urgent, Color32::from_rgb(0xd9, 0x77, 0x57)),
-            privacy_indicator: parse_or(&cfg.privacy_indicator, Color32::from_rgb(0xc4, 0x5c, 0x5c)),
+            privacy_indicator: parse_or(
+                &cfg.privacy_indicator,
+                Color32::from_rgb(0xc4, 0x5c, 0x5c),
+            ),
             font_size_pt_tenths,
         }
     }

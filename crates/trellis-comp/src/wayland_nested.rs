@@ -176,7 +176,14 @@ pub fn run_nested_winit(
                 keys.reset();
             }
             WinitEvent::Input(input) => {
-                handle_nested_input(input, mod_key, &mut keys, &mut server, &mut should_exit, &mut dirty);
+                handle_nested_input(
+                    input,
+                    mod_key,
+                    &mut keys,
+                    &mut server,
+                    &mut should_exit,
+                    &mut dirty,
+                );
             }
             WinitEvent::Focus(true) => {}
         });
@@ -279,21 +286,23 @@ fn render_nested_frame(
 
     let clock_text = format_local_clock();
     let mut fb = render_desktop_snapshot(&snapshot, &clock_text);
-    if server.state().has_active_dmabuf_surfaces() && !server.state().is_session_locked() {
+    if server.state().is_session_locked() {
+        // Fail closed: never show window titles/bar behind (or before) the lock surface.
+        fb.blank_for_session_lock();
+    }
+    if server.state().has_active_dmabuf_surfaces() {
         server.state().composite_shm_windows_only(&mut fb);
     } else {
         server.state().composite_shm_overlays(&mut fb);
     }
 
-    let privacy_col =
-        RgbaColor::parse_hex("privacy_indicator", &config.theme.privacy_indicator).unwrap_or(
-            RgbaColor {
-                r: 0xc4,
-                g: 0x5c,
-                b: 0x5c,
-                a: 255,
-            },
-        );
+    let privacy_col = RgbaColor::parse_hex("privacy_indicator", &config.theme.privacy_indicator)
+        .unwrap_or(RgbaColor {
+            r: 0xc4,
+            g: 0x5c,
+            b: 0x5c,
+            a: 255,
+        });
     let privacy_border = (u32::from(config.privacy.indicator_border_px), privacy_col);
     let win_size = backend.window_size();
 

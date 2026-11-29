@@ -228,7 +228,9 @@ pub fn take_reload_checkpoint(runtime_dir: &Path) -> Option<ReloadCheckpoint> {
     }
 
     let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.file_type().is_file() || usize::try_from(meta.len()).unwrap_or(usize::MAX) > MAX_CHECKPOINT_BYTES {
+    if !meta.file_type().is_file()
+        || usize::try_from(meta.len()).unwrap_or(usize::MAX) > MAX_CHECKPOINT_BYTES
+    {
         let _ = std::fs::remove_file(&path);
         warn!(path = %path.display(), "discarded invalid or oversized reload checkpoint");
         return None;
@@ -247,7 +249,10 @@ pub fn take_reload_checkpoint(runtime_dir: &Path) -> Option<ReloadCheckpoint> {
     };
 
     if ckpt.version != CHECKPOINT_VERSION {
-        warn!(version = ckpt.version, "discarded reload checkpoint with unsupported version");
+        warn!(
+            version = ckpt.version,
+            "discarded reload checkpoint with unsupported version"
+        );
         return None;
     }
 
@@ -389,8 +394,7 @@ mod tests {
         let written = save_reload_checkpoint(&dir, &ckpt).ok();
         assert!(written.is_some());
         if let Some(p) = written {
-            let mode = std::fs::metadata(&p)
-                .map_or(0, |m| m.permissions().mode() & 0o777);
+            let mode = std::fs::metadata(&p).map_or(0, |m| m.permissions().mode() & 0o777);
             assert_eq!(mode, 0o600);
         }
 

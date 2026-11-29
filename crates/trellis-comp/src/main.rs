@@ -20,9 +20,7 @@ use tokio::net::UnixStream;
 use tracing::{info, warn};
 use trellis_comp::headless_render::render_desktop_snapshot;
 use trellis_comp::runtime_config::{default_user_config_path, load_config_or_default};
-use trellis_comp::{
-    CompositorCore, HeadlessWaylandServer, NewWindowSpec, TagMask, WindowKind,
-};
+use trellis_comp::{CompositorCore, HeadlessWaylandServer, NewWindowSpec, TagMask, WindowKind};
 use trellis_proto::{
     AiProviderMode, AiStatusState, ClientRole, IpcRequest, PrivacyState, PrivacyTrigger, Rect,
     StateSnapshot, TrellisConfig, VoiceState, ipc::encode_frame,

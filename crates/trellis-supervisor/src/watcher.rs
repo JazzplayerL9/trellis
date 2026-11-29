@@ -98,27 +98,25 @@ pub fn spawn_config_watcher(
 
     let (tx, mut rx) = mpsc::channel::<()>(16);
 
-    let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
-        let Ok(event) = res else {
-            return;
-        };
-        let relevant_kind = matches!(
-            event.kind,
-            EventKind::Modify(_) | EventKind::Create(_)
-        );
-        if !relevant_kind {
-            return;
-        }
-        let matches_target = target_name.as_ref().is_none_or(|name| {
-            event
-                .paths
-                .iter()
-                .any(|p| p.file_name() == Some(name.as_os_str()))
-        });
-        if matches_target {
-            let _ = tx.try_send(());
-        }
-    })?;
+    let mut watcher =
+        notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
+            let Ok(event) = res else {
+                return;
+            };
+            let relevant_kind = matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_));
+            if !relevant_kind {
+                return;
+            }
+            let matches_target = target_name.as_ref().is_none_or(|name| {
+                event
+                    .paths
+                    .iter()
+                    .any(|p| p.file_name() == Some(name.as_os_str()))
+            });
+            if matches_target {
+                let _ = tx.try_send(());
+            }
+        })?;
 
     watcher.watch(&watch_dir, RecursiveMode::NonRecursive)?;
 

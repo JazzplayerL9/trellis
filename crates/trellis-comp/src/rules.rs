@@ -112,14 +112,8 @@ impl CompiledRuleSet {
         };
 
         for rule in &self.rules {
-            let app_ok = rule
-                .app_id
-                .as_ref()
-                .is_none_or(|re| re.is_match(app_id));
-            let title_ok = rule
-                .title
-                .as_ref()
-                .is_none_or(|re| re.is_match(title));
+            let app_ok = rule.app_id.as_ref().is_none_or(|re| re.is_match(app_id));
+            let title_ok = rule.title.as_ref().is_none_or(|re| re.is_match(title));
             if !(app_ok && title_ok) {
                 continue;
             }
@@ -156,7 +150,11 @@ mod tests {
         assert!(dialog.center_on_map);
         assert_eq!(dialog.tag_override, None);
 
-        let pip = empty.evaluate("firefox", "Picture-in-Picture", WindowKind::PictureInPicture);
+        let pip = empty.evaluate(
+            "firefox",
+            "Picture-in-Picture",
+            WindowKind::PictureInPicture,
+        );
         assert!(pip.floating);
         assert_eq!(pip.tag_override, Some(TagMask::ALL));
 

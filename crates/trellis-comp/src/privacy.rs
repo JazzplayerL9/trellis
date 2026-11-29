@@ -20,6 +20,20 @@ pub enum GatedProtocol {
     VirtualInput,
 }
 
+/// Screen-lock state as seen by the privacy gate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ScreenLock {
+    /// Session is not locked.
+    #[default]
+    Unlocked,
+    /// Locked while `blackout_on_screen_lock` was disabled.
+    Locked,
+    /// Locked and blacked out. **Latched:** once a lock blacks out, only unlocking ends it,
+    /// so a config hot-reload that turns the policy off (possibly written by an AI agent with
+    /// file access) cannot end a lock blackout early.
+    LockedBlackout,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct PrivacyPolicy {
     blackout_on_screen_lock: bool,
@@ -30,7 +44,7 @@ struct PrivacyPolicy {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrivacyGate {
     user_hotkey_active: bool,
-    screen_locked: bool,
+    screen_lock: ScreenLock,
     clipboard_masked: bool,
     policy: PrivacyPolicy,
 }
@@ -41,7 +55,7 @@ impl PrivacyGate {
     pub const fn new(blackout_on_screen_lock: bool, mask_clipboard_after_blackout: bool) -> Self {
         Self {
             user_hotkey_active: false,
-            screen_locked: false,
+            screen_lock: ScreenLock::Unlocked,
             clipboard_masked: false,
             policy: PrivacyPolicy {
                 blackout_on_screen_lock,
@@ -51,14 +65,21 @@ impl PrivacyGate {
     }
 
     /// Updates non-authoritative policy flags (for example after a TOML config hot-reload)
-    /// without ever clearing an active user blackout.
+    /// without ever clearing an active blackout: neither a user-hotkey blackout nor a
+    /// screen-lock blackout already in force can be ended by a policy change. Enabling
+    /// `blackout_on_screen_lock` while locked engages the blackout immediately.
     pub const fn apply_policy(
         &mut self,
         blackout_on_screen_lock: bool,
         mask_clipboard_after_blackout: bool,
     ) {
+        let was_active = self.is_active();
         self.policy.blackout_on_screen_lock = blackout_on_screen_lock;
         self.policy.mask_clipboard_after_blackout = mask_clipboard_after_blackout;
+        if blackout_on_screen_lock && matches!(self.screen_lock, ScreenLock::Locked) {
+            self.screen_lock = ScreenLock::LockedBlackout;
+        }
+        self.update_clipboard_mask(was_active);
     }
 
     /// Toggles Privacy Blackout in response to the hardcoded compositor keybind and returns
@@ -74,7 +95,14 @@ impl PrivacyGate {
     /// [`PrivacyState`].
     pub const fn set_screen_locked(&mut self, locked: bool) -> PrivacyState {
         let was_active = self.is_active();
-        self.screen_locked = locked;
+        self.screen_lock = match (locked, self.policy.blackout_on_screen_lock) {
+            (false, _) => ScreenLock::Unlocked,
+            (true, _) if matches!(self.screen_lock, ScreenLock::LockedBlackout) => {
+                ScreenLock::LockedBlackout
+            }
+            (true, true) => ScreenLock::LockedBlackout,
+            (true, false) => ScreenLock::Locked,
+        };
         self.update_clipboard_mask(was_active);
         self.state()
     }
@@ -90,7 +118,7 @@ impl PrivacyGate {
     /// Returns `true` if Privacy Blackout Mode is currently engaged from any trigger.
     #[must_use]
     pub const fn is_active(&self) -> bool {
-        self.user_hotkey_active || (self.screen_locked && self.policy.blackout_on_screen_lock)
+        self.user_hotkey_active || matches!(self.screen_lock, ScreenLock::LockedBlackout)
     }
 
     /// Returns the exportable [`PrivacyState`] snapshot.
@@ -99,7 +127,7 @@ impl PrivacyGate {
         let active = self.is_active();
         let trigger = if self.user_hotkey_active {
             Some(PrivacyTrigger::UserHotkey)
-        } else if self.screen_locked && self.policy.blackout_on_screen_lock {
+        } else if matches!(self.screen_lock, ScreenLock::LockedBlackout) {
             Some(PrivacyTrigger::ScreenLock)
         } else {
             None
@@ -146,6 +174,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn config_reload_cannot_end_screen_lock_blackout_early() {
+        let mut gate = PrivacyGate::new(true, true);
+        let _ = gate.set_screen_locked(true);
+        assert!(gate.is_active());
+        // Hot-reload turns the policy off while still locked: blackout must persist.
+        gate.apply_policy(false, true);
+        assert!(
+            gate.is_active(),
+            "policy change must not end an in-force lock blackout"
+        );
+        assert_eq!(gate.state().trigger, Some(PrivacyTrigger::ScreenLock));
+        assert!(!gate.allows_protocol(ClientRole::AiAgent, GatedProtocol::Screencopy));
+        // Only unlocking ends it.
+        let _ = gate.set_screen_locked(false);
+        assert!(!gate.is_active());
+        // With the policy now off, the next lock does not black out.
+        let _ = gate.set_screen_locked(true);
+        assert!(!gate.is_active());
+        // Re-enabling the policy mid-lock engages it immediately.
+        gate.apply_policy(true, true);
+        assert!(gate.is_active());
+        assert!(gate.state().clipboard_masked);
+    }
+
+    #[test]
     fn screen_unlock_never_disables_manual_user_privacy_mode() {
         let mut gate = PrivacyGate::new(true, true);
         assert!(!gate.is_active());
@@ -158,7 +211,10 @@ mod tests {
         // Screen locks and unlocks.
         let _ = gate.set_screen_locked(true);
         let s2 = gate.set_screen_locked(false);
-        assert!(s2.active, "unlocking screen must NOT clear manual Privacy Mode");
+        assert!(
+            s2.active,
+            "unlocking screen must NOT clear manual Privacy Mode"
+        );
         assert_eq!(s2.trigger, Some(PrivacyTrigger::UserHotkey));
     }
 

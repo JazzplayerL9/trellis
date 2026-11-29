@@ -44,11 +44,8 @@ pub fn apply_delta(snapshot: &mut StateSnapshot, delta: StateDelta) {
 /// Connects to `socket_path` as [`ClientRole::Shell`], fetches the initial snapshot,
 /// subscribes to live deltas, and invokes `on_change` on every update so `egui` repaints
 /// strictly event-driven.
-pub fn spawn_ipc_thread<F>(
-    socket_path: PathBuf,
-    shared: Arc<Mutex<LiveShellState>>,
-    on_change: F,
-) where
+pub fn spawn_ipc_thread<F>(socket_path: PathBuf, shared: Arc<Mutex<LiveShellState>>, on_change: F)
+where
     F: Fn() + Send + Sync + 'static,
 {
     let notify = Arc::new(on_change);

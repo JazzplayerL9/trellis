@@ -277,7 +277,12 @@ async fn run_upower_loop(conn: Connection, broker: SupervisorBroker) {
     let mut status = map_upower_battery_state(device.state().await.unwrap_or(0));
 
     broker
-        .update_upower_state(normalize_battery_pct(pct_raw, is_present), status, on_ac, lid_closed)
+        .update_upower_state(
+            normalize_battery_pct(pct_raw, is_present),
+            status,
+            on_ac,
+            lid_closed,
+        )
         .await;
 
     let mut on_battery_stream = upower.receive_on_battery_changed().await;
@@ -338,7 +343,9 @@ async fn run_power_profiles_loop(conn: Connection, broker: SupervisorBroker) {
     if let Ok(proxy) = UPowerPowerProfilesProxy::new(&conn).await
         && let Ok(initial) = proxy.active_profile().await
     {
-        broker.update_power_profile(map_power_profile(&initial)).await;
+        broker
+            .update_power_profile(map_power_profile(&initial))
+            .await;
         let mut stream = proxy.receive_active_profile_changed().await;
         while let Some(change) = stream.next().await {
             if let Ok(raw) = change.get().await {
@@ -351,7 +358,9 @@ async fn run_power_profiles_loop(conn: Connection, broker: SupervisorBroker) {
     if let Ok(legacy) = LegacyPowerProfilesProxy::new(&conn).await
         && let Ok(initial) = legacy.active_profile().await
     {
-        broker.update_power_profile(map_power_profile(&initial)).await;
+        broker
+            .update_power_profile(map_power_profile(&initial))
+            .await;
         let mut stream = legacy.receive_active_profile_changed().await;
         while let Some(change) = stream.next().await {
             if let Ok(raw) = change.get().await {
@@ -380,7 +389,10 @@ mod tests {
     #[test]
     fn power_profile_mapping_handles_known_and_unknown_values() {
         assert_eq!(map_power_profile("power-saver"), PowerProfile::PowerSaver);
-        assert_eq!(map_power_profile(" performance "), PowerProfile::Performance);
+        assert_eq!(
+            map_power_profile(" performance "),
+            PowerProfile::Performance
+        );
         assert_eq!(map_power_profile("balanced"), PowerProfile::Balanced);
         assert_eq!(map_power_profile("custom-unknown"), PowerProfile::Balanced);
     }

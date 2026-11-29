@@ -262,8 +262,10 @@ pub fn bless_entry_name(entry_name: &str) -> Result<String> {
 #[must_use]
 pub fn normalize_entry_id(entry: &str) -> String {
     let trimmed = entry.trim();
-    parse_boot_entry_name(trimmed)
-        .map_or_else(|_| trimmed.to_owned(), |parsed| format!("{}.conf", parsed.stem))
+    parse_boot_entry_name(trimmed).map_or_else(
+        |_| trimmed.to_owned(),
+        |parsed| format!("{}.conf", parsed.stem),
+    )
 }
 
 /// Safe, shell-free argv plan for a GRUB one-shot candidate test with LKG fallback.

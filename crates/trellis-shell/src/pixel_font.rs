@@ -85,7 +85,10 @@ pub fn draw_text_bgra(
                         let Ok(ux) = usize::try_from(px) else {
                             continue;
                         };
-                        let idx = uy.saturating_mul(w_usize).saturating_add(ux).saturating_mul(4);
+                        let idx = uy
+                            .saturating_mul(w_usize)
+                            .saturating_add(ux)
+                            .saturating_mul(4);
                         if let Some([b, g, r, a]) = canvas.get_mut(idx..idx + 4) {
                             *b = color.b();
                             *g = color.g();

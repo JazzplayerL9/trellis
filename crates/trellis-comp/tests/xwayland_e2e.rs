@@ -28,10 +28,7 @@ fn isolated_runtime_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!(
-        "trellis-wl-{label}-{}-{nanos}",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("trellis-wl-{label}-{}-{nanos}", std::process::id()))
 }
 
 fn binary_available(name: &str) -> bool {
@@ -72,20 +69,31 @@ fn find_child_xwayland_pid(display: &str) -> Result<u32, Box<dyn Error>> {
     let me = std::process::id();
     for entry in std::fs::read_dir("/proc")? {
         let Ok(entry) = entry else { continue };
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
             continue;
         };
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             continue;
         };
         // `pid (comm) state ppid ...` — `comm` may contain spaces, so split after the last ')'.
-        let Some((head, tail)) = stat.rsplit_once(')') else { continue };
+        let Some((head, tail)) = stat.rsplit_once(')') else {
+            continue;
+        };
         let comm = head.split_once('(').map_or("", |(_, c)| c);
-        let parent_pid = tail.split_whitespace().nth(1).and_then(|p| p.parse::<u32>().ok());
+        let parent_pid = tail
+            .split_whitespace()
+            .nth(1)
+            .and_then(|p| p.parse::<u32>().ok());
         if comm != "Xwayland" || parent_pid != Some(me) {
             continue;
         }
-        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
         if cmdline.split(|b| *b == 0).nth(1) == Some(display.as_bytes()) {
             return Ok(pid);
         }
@@ -98,7 +106,11 @@ fn is_probe(app_id: &str) -> bool {
 }
 
 fn probe_mapped(server: &HeadlessWaylandServer) -> bool {
-    server.wm_state().windows.iter().any(|w| is_probe(&w.app_id))
+    server
+        .wm_state()
+        .windows
+        .iter()
+        .any(|w| is_probe(&w.app_id))
 }
 
 /// Isolated server + ready `XWayland` + a mapped `xmessage` probe window.
@@ -171,7 +183,9 @@ impl Fixture {
     }
 
     fn server(&self) -> Result<&HeadlessWaylandServer, Box<dyn Error>> {
-        self.server.as_ref().ok_or_else(|| "fixture already torn down".into())
+        self.server
+            .as_ref()
+            .ok_or_else(|| "fixture already torn down".into())
     }
 
     fn windows_debug(&self) -> String {
@@ -181,7 +195,10 @@ impl Fixture {
     }
 
     fn lock_path(&self) -> PathBuf {
-        PathBuf::from(format!("/tmp/.X{}-lock", self.display.trim_start_matches(':')))
+        PathBuf::from(format!(
+            "/tmp/.X{}-lock",
+            self.display.trim_start_matches(':')
+        ))
     }
 
     /// Drops the server, then the `XWayland` runtime (the same order `DrmRuntime` uses).
@@ -225,7 +242,11 @@ fn x11_client_maps_into_tiling_layout_and_unmaps_on_exit() -> TestResult {
     assert!(gone, "X11 window must be removed after its client exits");
 
     let lock_path = fx.lock_path();
-    assert!(lock_path.exists(), "XWayland should hold {}", lock_path.display());
+    assert!(
+        lock_path.exists(),
+        "XWayland should hold {}",
+        lock_path.display()
+    );
     fx.shut_down_compositor();
     assert!(
         !lock_path.exists(),
@@ -246,7 +267,10 @@ fn compositor_survives_xwayland_crash_and_drops_dead_x11_tiles() -> TestResult {
     let killed = Command::new("kill")
         .args(["-KILL", &xwayland_pid.to_string()])
         .status()?;
-    assert!(killed.success(), "failed to SIGKILL Xwayland pid {xwayland_pid}");
+    assert!(
+        killed.success(),
+        "failed to SIGKILL Xwayland pid {xwayland_pid}"
+    );
 
     let recovered = fx.pump_until(Duration::from_secs(10), |s| {
         !probe_mapped(s) && s.x11_display().is_none()

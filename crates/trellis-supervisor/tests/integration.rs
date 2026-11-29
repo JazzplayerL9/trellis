@@ -195,7 +195,10 @@ async fn privacy_blackout_severs_ai_while_keeping_shell_alive_and_blocks_ai_over
             None => break,
         }
     }
-    assert!(saw_disconnect, "AI agent must be severed on Privacy Blackout");
+    assert!(
+        saw_disconnect,
+        "AI agent must be severed on Privacy Blackout"
+    );
     assert_eq!(read_event(&mut ai_reader).await?, None);
 
     // A brand-new AI connection is immediately rejected while Privacy Mode is active.
@@ -224,7 +227,10 @@ async fn privacy_blackout_severs_ai_while_keeping_shell_alive_and_blocks_ai_over
             break;
         }
     }
-    assert!(saw_pong, "local shell must stay alive during Privacy Blackout");
+    assert!(
+        saw_pong,
+        "local shell must stay alive during Privacy Blackout"
+    );
 
     server_task.abort();
     let _ = std::fs::remove_file(&sock);
@@ -305,8 +311,8 @@ async fn incompatible_protocol_version_is_rejected_and_disconnected()
 }
 
 #[tokio::test]
-async fn system_telemetry_enforces_role_and_clamps_bounds()
--> Result<(), Box<dyn std::error::Error>> {
+async fn system_telemetry_enforces_role_and_clamps_bounds() -> Result<(), Box<dyn std::error::Error>>
+{
     let sock = unique_socket_path("telemetry");
     let broker = SupervisorBroker::new(TrellisConfig::default());
     let listener = bind_socket(&sock)?;
@@ -317,12 +323,20 @@ async fn system_telemetry_enforces_role_and_clamps_bounds()
     let (mut ai_reader, mut ai_w) = connect_role(&sock, ClientRole::AiAgent, false).await?;
 
     // AI cannot spoof audio or power telemetry.
-    send_req(&mut ai_w, &IpcRequest::PublishAudioState(AudioState::default())).await?;
+    send_req(
+        &mut ai_w,
+        &IpcRequest::PublishAudioState(AudioState::default()),
+    )
+    .await?;
     assert!(matches!(
         read_event(&mut ai_reader).await?,
         Some(SupervisorEvent::Response(IpcResponse::Error { code, .. })) if code == "permission_denied"
     ));
-    send_req(&mut ai_w, &IpcRequest::PublishPowerState(PowerState::default())).await?;
+    send_req(
+        &mut ai_w,
+        &IpcRequest::PublishPowerState(PowerState::default()),
+    )
+    .await?;
     assert!(matches!(
         read_event(&mut ai_reader).await?,
         Some(SupervisorEvent::Response(IpcResponse::Error { code, .. })) if code == "permission_denied"

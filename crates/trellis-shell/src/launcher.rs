@@ -188,7 +188,12 @@ pub fn filter_apps<'a>(apps: &'a [DesktopApp], query: &str) -> Vec<&'a DesktopAp
             let bin_l = app
                 .argv
                 .first()
-                .map_or("", |b| Path::new(b).file_name().and_then(|s| s.to_str()).unwrap_or(b))
+                .map_or("", |b| {
+                    Path::new(b)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(b)
+                })
                 .to_ascii_lowercase();
             if name_l.starts_with(&q) || bin_l.starts_with(&q) {
                 Some((0, app))
@@ -314,7 +319,11 @@ fn resolve_multi_match(
             app.argv.first().map_or("", String::as_str)
         )?;
     }
-    write!(stdout, "Enter to launch '{}' or type # / query> ", first.name)?;
+    write!(
+        stdout,
+        "Enter to launch '{}' or type # / query> ",
+        first.name
+    )?;
     stdout.flush()?;
     let mut confirm = String::new();
     if stdin.read_line(&mut confirm)? == 0 {
@@ -353,7 +362,13 @@ pub fn run_terminal_launcher() -> io::Result<()> {
         if app.description.is_empty() {
             writeln!(stdout, "  {:>2}. {}", idx + 1, app.name)?;
         } else {
-            writeln!(stdout, "  {:>2}. {} — {}", idx + 1, app.name, app.description)?;
+            writeln!(
+                stdout,
+                "  {:>2}. {} — {}",
+                idx + 1,
+                app.name,
+                app.description
+            )?;
         }
     }
 
@@ -428,7 +443,8 @@ mod tests {
             assert!(!app.terminal);
         }
 
-        let hidden = "[Desktop Entry]\nType=Application\nName=Helper\nExec=/bin/true\nNoDisplay=true\n";
+        let hidden =
+            "[Desktop Entry]\nType=Application\nName=Helper\nExec=/bin/true\nNoDisplay=true\n";
         assert!(parse_desktop_entry(hidden).is_none());
     }
 

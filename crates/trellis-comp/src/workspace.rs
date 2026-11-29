@@ -97,11 +97,15 @@ impl ManagedOutput {
     }
 
     fn load_tag_layout(&mut self, tags: TagMask, default_mfact: f32, default_nmaster: u8) {
-        let saved = self.per_tag_layout.get(&tags.bits()).copied().unwrap_or(TagLayoutState {
-            layout: LayoutKind::Tile,
-            mfact: default_mfact,
-            nmaster: default_nmaster,
-        });
+        let saved = self
+            .per_tag_layout
+            .get(&tags.bits())
+            .copied()
+            .unwrap_or(TagLayoutState {
+                layout: LayoutKind::Tile,
+                mfact: default_mfact,
+                nmaster: default_nmaster,
+            });
         self.layout = saved.layout;
         self.mfact = saved.mfact.clamp(0.1, 0.9);
         self.nmaster = saved.nmaster.clamp(1, 16);
@@ -315,9 +319,7 @@ impl CompositorCore {
             |o| (o.selected_tags, self.work_area_for(o.geometry, o.insets)),
         );
 
-        let decision = self
-            .rules
-            .evaluate(&spec.app_id, &spec.title, spec.kind);
+        let decision = self.rules.evaluate(&spec.app_id, &spec.title, spec.kind);
 
         let tags = decision.tag_override.unwrap_or(selected_tags);
         let geometry = if decision.floating && decision.center_on_map {
@@ -356,9 +358,10 @@ impl CompositorCore {
             fullscreen: false,
             urgent: false,
             geometry,
-            scratchpad: decision
-                .scratchpad
-                .map(|name| ScratchpadSlot { name, visible: true }),
+            scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
+                name,
+                visible: true,
+            }),
             swallowed_by: None,
             swallows_terminal,
             restore_slot: None,
@@ -520,10 +523,7 @@ impl CompositorCore {
                 .map_or((1_u8, 0_usize), |slot| (0_u8, slot))
         });
 
-        let target_tags = self
-            .windows
-            .get(&id)
-            .map_or(TagMask::TAG_ONE, |w| w.tags);
+        let target_tags = self.windows.get(&id).map_or(TagMask::TAG_ONE, |w| w.tags);
         let visible_now = self
             .outputs
             .get(&out_name)
@@ -1134,7 +1134,12 @@ mod tests {
         let mut core = CompositorCore::new(cfg)?;
         core.connect_output(
             "eDP-1",
-            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
         );
         Ok(core)
     }
@@ -1144,7 +1149,12 @@ mod tests {
         let mut core = test_core()?;
         core.connect_output(
             "DP-1",
-            Rect { x: 1920, y: 0, width: 2560, height: 1440 },
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            },
         );
         // Focus DP-1 by mapping on eDP-1 first, then move focus via output connect order.
         let w1 = core.map_window(NewWindowSpec {
@@ -1165,23 +1175,55 @@ mod tests {
         });
         assert_ne!(w1, w2);
         // Reconnect eDP-1 (w1 remembers eDP-1 as origin!).
-        core.connect_output("eDP-1", Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        core.connect_output(
+            "eDP-1",
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        );
         let snap = core.export_wm_state();
-        let w1_out = snap.windows.iter().find(|w| w.id == w1).map(|w| w.output.as_str());
-        let w2_out = snap.windows.iter().find(|w| w.id == w2).map(|w| w.output.as_str());
+        let w1_out = snap
+            .windows
+            .iter()
+            .find(|w| w.id == w1)
+            .map(|w| w.output.as_str());
+        let w2_out = snap
+            .windows
+            .iter()
+            .find(|w| w.id == w2)
+            .map(|w| w.output.as_str());
         assert_eq!(w1_out, Some("eDP-1"));
         assert_eq!(w2_out, Some("DP-1"));
 
         // Undock DP-1 -> w2 migrates cleanly to eDP-1.
         core.disconnect_output("DP-1");
         let snap2 = core.export_wm_state();
-        let w2_after_undock = snap2.windows.iter().find(|w| w.id == w2).map(|w| w.output.as_str());
+        let w2_after_undock = snap2
+            .windows
+            .iter()
+            .find(|w| w.id == w2)
+            .map(|w| w.output.as_str());
         assert_eq!(w2_after_undock, Some("eDP-1"));
 
         // Re-dock DP-1 -> w2 automatically returns to DP-1!
-        core.connect_output("DP-1", Rect { x: 1920, y: 0, width: 2560, height: 1440 });
+        core.connect_output(
+            "DP-1",
+            Rect {
+                x: 1920,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            },
+        );
         let snap3 = core.export_wm_state();
-        let w2_redocked = snap3.windows.iter().find(|w| w.id == w2).map(|w| w.output.as_str());
+        let w2_redocked = snap3
+            .windows
+            .iter()
+            .find(|w| w.id == w2)
+            .map(|w| w.output.as_str());
         assert_eq!(w2_redocked, Some("DP-1"));
         Ok(())
     }
@@ -1272,7 +1314,10 @@ mod tests {
         core.set_urgent(w1, true);
         let snap = core.export_wm_state();
         assert_eq!(snap.focused_window_id, Some(w2));
-        assert_eq!(snap.outputs.first().map(|o| o.urgent_tags), Some(TagMask::TAG_ONE.bits()));
+        assert_eq!(
+            snap.outputs.first().map(|o| o.urgent_tags),
+            Some(TagMask::TAG_ONE.bits())
+        );
 
         // Focusing w1 clears urgency.
         core.focus_window(Some(w1));
@@ -1386,8 +1431,16 @@ mod tests {
         let ids: Vec<u64> = wm.windows.iter().map(|w| w.id).collect();
         assert_eq!(ids, vec![left, right, bg]);
         // Slot 0 (`left`) must sit to the left of slot 1 (`right`) despite mapping second!
-        let left_x = wm.windows.iter().find(|w| w.id == left).map(|w| w.geometry.x);
-        let right_x = wm.windows.iter().find(|w| w.id == right).map(|w| w.geometry.x);
+        let left_x = wm
+            .windows
+            .iter()
+            .find(|w| w.id == left)
+            .map(|w| w.geometry.x);
+        let right_x = wm
+            .windows
+            .iter()
+            .find(|w| w.id == right)
+            .map(|w| w.geometry.x);
         assert!(left_x < right_x);
         // Active focus must remain on `right` (which was focused before reload)!
         assert_eq!(wm.focused_window_id, Some(right));

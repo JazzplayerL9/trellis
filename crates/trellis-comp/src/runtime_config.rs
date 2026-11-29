@@ -71,25 +71,17 @@ pub fn load_config_or_default(path: Option<&Path>) -> TrellisConfig {
     }
 }
 
-/// Formats the current local wall-clock time using `chrono` format string `fmt`
-/// (falling back to `"%a %b %d  %H:%M"` if `fmt` is empty).
+/// Formats the current local wall-clock time using `chrono` format string `fmt`, falling
+/// back to [`trellis_proto::DEFAULT_CLOCK_FORMAT`] if `fmt` is empty or invalid (never panics).
 #[must_use]
 pub fn format_local_clock_with(fmt: &str) -> String {
-    let effective = if fmt.trim().is_empty() {
-        "%a %b %d  %H:%M"
-    } else {
-        fmt
-    };
-    Local::now()
-        .format(effective)
-        .to_string()
-        .to_ascii_uppercase()
+    trellis_proto::format_clock(&Local::now(), fmt).to_ascii_uppercase()
 }
 
 /// Formats the current local wall-clock time for the status bar (e.g., `"SUN NOV 29  07:10"`).
 #[must_use]
 pub fn format_local_clock() -> String {
-    format_local_clock_with("%a %b %d  %H:%M")
+    format_local_clock_with(trellis_proto::DEFAULT_CLOCK_FORMAT)
 }
 
 /// Lightweight modification-time poller for live `trellis.toml` hot-reloading inside
@@ -159,7 +151,10 @@ mod tests {
         assert!(poller.poll_changed().is_none());
 
         // Write a valid override disabling focus_follows_mouse.
-        let _ = std::fs::write(&path, "[input]\nfocus_follows_mouse = false\nrepeat_delay_ms = 500\n");
+        let _ = std::fs::write(
+            &path,
+            "[input]\nfocus_follows_mouse = false\nrepeat_delay_ms = 500\n",
+        );
         let reloaded = poller.poll_changed();
         assert!(reloaded.is_some());
         if let Some(cfg) = reloaded {

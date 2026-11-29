@@ -259,10 +259,12 @@ fn checkpoint_atomic_save_load_clear_and_adversarial_validation() -> TestResult 
         "trellis-lkg.conf",
     );
     cp.conversation_id = Some("conv-99".to_owned());
-    cp.assertions
-        .push(BootAssertion::ExpectedKernelRelease("6.13.0-arch1".to_owned()));
-    cp.assertions
-        .push(BootAssertion::RequireSystemdUnitActive("NetworkManager.service".to_owned()));
+    cp.assertions.push(BootAssertion::ExpectedKernelRelease(
+        "6.13.0-arch1".to_owned(),
+    ));
+    cp.assertions.push(BootAssertion::RequireSystemdUnitActive(
+        "NetworkManager.service".to_owned(),
+    ));
 
     save_checkpoint(&cp_path, &cp)?;
     let loaded = load_checkpoint(&cp_path)?.ok_or("expected saved checkpoint")?;
@@ -574,7 +576,10 @@ fn cli_assess_subcommand_reports_fallback_with_pstore_forensics_as_json() -> Tes
     fs::create_dir_all(boot_root.join("loader/entries"))?;
     let pstore_dir = root.path.join("pstore");
     fs::create_dir_all(&pstore_dir)?;
-    fs::write(pstore_dir.join("dmesg-ramoops-0"), "BUG: unable to handle kernel paging")?;
+    fs::write(
+        pstore_dir.join("dmesg-ramoops-0"),
+        "BUG: unable to handle kernel paging",
+    )?;
 
     let cp_path = root.path.join("pending_reboot.json");
     let cp = RebootCheckpoint::new(
@@ -591,12 +596,20 @@ fn cli_assess_subcommand_reports_fallback_with_pstore_forensics_as_json() -> Tes
         .arg(&cp_path)
         .arg("--boot-root")
         .arg(&boot_root)
-        .args(["--current-entry", "trellis-lkg.conf", "--compositor-healthy"])
+        .args([
+            "--current-entry",
+            "trellis-lkg.conf",
+            "--compositor-healthy",
+        ])
         .arg("--pstore-dir")
         .arg(&pstore_dir)
         .output()?;
 
-    assert!(output.status.success(), "CLI failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "CLI failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let parsed: BootAssessment = serde_json::from_slice(&output.stdout)?;
     assert!(matches!(
         parsed,

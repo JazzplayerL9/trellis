@@ -196,9 +196,33 @@ mod tests {
         let (Some(m), Some(s1), Some(s2)) = (rects.first(), rects.get(1), rects.get(2)) else {
             unreachable!();
         };
-        assert_eq!(*m, Rect { x: 0, y: 0, width: 495, height: 600 });
-        assert_eq!(*s1, Rect { x: 505, y: 0, width: 495, height: 295 });
-        assert_eq!(*s2, Rect { x: 505, y: 305, width: 495, height: 295 });
+        assert_eq!(
+            *m,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 495,
+                height: 600
+            }
+        );
+        assert_eq!(
+            *s1,
+            Rect {
+                x: 505,
+                y: 0,
+                width: 495,
+                height: 295
+            }
+        );
+        assert_eq!(
+            *s2,
+            Rect {
+                x: 505,
+                y: 305,
+                width: 495,
+                height: 295
+            }
+        );
     }
 
     #[test]
@@ -261,17 +285,43 @@ mod tests {
     #[test]
     fn center_rect_centers_and_clamps_oversized_dialogs() {
         let centered = center_rect(
-            Rect { x: 100, y: 50, width: 1000, height: 600 },
+            Rect {
+                x: 100,
+                y: 50,
+                width: 1000,
+                height: 600,
+            },
             400,
             200,
         );
-        assert_eq!(centered, Rect { x: 400, y: 250, width: 400, height: 200 });
+        assert_eq!(
+            centered,
+            Rect {
+                x: 400,
+                y: 250,
+                width: 400,
+                height: 200
+            }
+        );
 
         let clamped = center_rect(
-            Rect { x: 10, y: 20, width: 300, height: 200 },
+            Rect {
+                x: 10,
+                y: 20,
+                width: 300,
+                height: 200,
+            },
             999,
             888,
         );
-        assert_eq!(clamped, Rect { x: 10, y: 20, width: 300, height: 200 });
+        assert_eq!(
+            clamped,
+            Rect {
+                x: 10,
+                y: 20,
+                width: 300,
+                height: 200
+            }
+        );
     }
 }

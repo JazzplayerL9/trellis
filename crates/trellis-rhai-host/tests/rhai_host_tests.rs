@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use trellis_proto::tool_lifecycle::{ConceptCard, ToolStage, ToolSurfaceMode};
-use trellis_proto::{AudioState, BatteryStatus, PowerProfile, PowerState, PrivacyState, StateSnapshot};
+use trellis_proto::{
+    AudioState, BatteryStatus, PowerProfile, PowerState, PrivacyState, StateSnapshot,
+};
 use trellis_rhai_host::{
     BadgeTone, DEFAULT_GRADUATION_THRESHOLD, MAX_SPARKLINE_POINTS, MAX_UI_NODES, RhaiHost,
     RhaiHostError, SandboxLimits, ToolArchiveStore, UiNode, normalize_package_name,
@@ -296,7 +298,11 @@ fn quiet_tool_archive_full_cold_storage_forget_and_rusty_window_graduation() -> 
     );
     assert_eq!(graduated.generated_files.len(), 4);
     for path in &graduated.generated_files {
-        assert!(path.is_file(), "expected scaffolded file {}", path.display());
+        assert!(
+            path.is_file(),
+            "expected scaffolded file {}",
+            path.display()
+        );
     }
     let cargo_contents = fs::read_to_string(repo_dir.join("Cargo.toml"))?;
     assert!(cargo_contents.contains("name = \"rusty-window\""));

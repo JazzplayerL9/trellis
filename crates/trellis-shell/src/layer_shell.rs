@@ -86,12 +86,10 @@ impl LayerBarState {
             return;
         };
 
-        let Ok((buffer, canvas)) = self.pool.create_buffer(
-            w_i32,
-            h_i32,
-            stride,
-            wl_shm::Format::Argb8888,
-        ) else {
+        let Ok((buffer, canvas)) =
+            self.pool
+                .create_buffer(w_i32, h_i32, stride, wl_shm::Format::Argb8888)
+        else {
             return;
         };
 
@@ -113,9 +111,7 @@ impl LayerBarState {
 
         render_layer_bar_contents(canvas, self.width, self.height, &snapshot, &theme);
 
-        self.layer
-            .wl_surface()
-            .damage_buffer(0, 0, w_i32, h_i32);
+        self.layer.wl_surface().damage_buffer(0, 0, w_i32, h_i32);
         if buffer.attach_to(self.layer.wl_surface()).is_ok() {
             self.layer.commit();
             self.frames_committed = self.frames_committed.saturating_add(1);
@@ -158,9 +154,7 @@ fn render_layer_bar_contents(
             .as_deref()
             .filter(|t| !t.trim().is_empty())
             .unwrap_or("TRELLIS DESKTOP");
-        let avail_px = right_start_x
-            .saturating_sub(left_end_x)
-            .saturating_sub(16);
+        let avail_px = right_start_x.saturating_sub(left_end_x).saturating_sub(16);
         let char_adv = (GLYPH_W + 1).saturating_mul(text_scale).max(1);
         let max_chars = usize::try_from(avail_px / char_adv).unwrap_or(0);
         if max_chars > 0 {
@@ -221,13 +215,40 @@ fn paint_tags_and_layout(
                     fb_h.saturating_sub(6),
                     pill_col,
                 );
-                draw_text_bgra(canvas, fb_w, fb_h, digit_x, text_y, &label, text_scale, theme.background);
+                draw_text_bgra(
+                    canvas,
+                    fb_w,
+                    fb_h,
+                    digit_x,
+                    text_y,
+                    &label,
+                    text_scale,
+                    theme.background,
+                );
             }
             TagVisual::Occupied => {
-                draw_text_bgra(canvas, fb_w, fb_h, digit_x, text_y, &label, text_scale, theme.foreground);
+                draw_text_bgra(
+                    canvas,
+                    fb_w,
+                    fb_h,
+                    digit_x,
+                    text_y,
+                    &label,
+                    text_scale,
+                    theme.foreground,
+                );
             }
             TagVisual::Empty => {
-                draw_text_bgra(canvas, fb_w, fb_h, digit_x, text_y, &label, text_scale, theme.muted);
+                draw_text_bgra(
+                    canvas,
+                    fb_w,
+                    fb_h,
+                    digit_x,
+                    text_y,
+                    &label,
+                    text_scale,
+                    theme.muted,
+                );
             }
         }
         cursor_x = cursor_x.saturating_add(TAG_PITCH);
@@ -235,7 +256,16 @@ fn paint_tags_and_layout(
 
     cursor_x = cursor_x.saturating_add(10);
     let sym = active_out.layout.symbol();
-    draw_text_bgra(canvas, fb_w, fb_h, cursor_x, text_y, sym, text_scale, theme.muted);
+    draw_text_bgra(
+        canvas,
+        fb_w,
+        fb_h,
+        cursor_x,
+        text_y,
+        sym,
+        text_scale,
+        theme.muted,
+    );
     cursor_x.saturating_add(text_pixel_width(sym, text_scale).saturating_add(18))
 }
 
@@ -251,15 +281,20 @@ fn paint_right_telemetry(
     let mut right_x = fb_w.saturating_sub(14);
 
     if snapshot.config.bar.has_module(BarModule::Clock) {
-        let fmt = if snapshot.config.bar.clock_format.trim().is_empty() {
-            "%a %b %d  %H:%M"
-        } else {
-            &snapshot.config.bar.clock_format
-        };
-        let clock = Local::now().format(fmt).to_string().to_ascii_uppercase();
+        let clock = trellis_proto::format_clock(&Local::now(), &snapshot.config.bar.clock_format)
+            .to_ascii_uppercase();
         let w = text_pixel_width(&clock, text_scale);
         right_x = right_x.saturating_sub(w);
-        draw_text_bgra(canvas, fb_w, fb_h, right_x, text_y, &clock, text_scale, theme.foreground);
+        draw_text_bgra(
+            canvas,
+            fb_w,
+            fb_h,
+            right_x,
+            text_y,
+            &clock,
+            text_scale,
+            theme.foreground,
+        );
         right_x = right_x.saturating_sub(18);
     }
 
@@ -267,7 +302,9 @@ fn paint_right_telemetry(
     if let Some((bat_label, bat_col)) = format_power_pill(snapshot, theme) {
         let w = text_pixel_width(&bat_label, text_scale);
         right_x = right_x.saturating_sub(w);
-        draw_text_bgra(canvas, fb_w, fb_h, right_x, text_y, &bat_label, text_scale, bat_col);
+        draw_text_bgra(
+            canvas, fb_w, fb_h, right_x, text_y, &bat_label, text_scale, bat_col,
+        );
         right_x = right_x.saturating_sub(16);
     }
 
@@ -275,7 +312,16 @@ fn paint_right_telemetry(
     if let Some((audio_label, audio_col)) = format_audio_pill(snapshot, theme) {
         let w = text_pixel_width(&audio_label, text_scale);
         right_x = right_x.saturating_sub(w);
-        draw_text_bgra(canvas, fb_w, fb_h, right_x, text_y, &audio_label, text_scale, audio_col);
+        draw_text_bgra(
+            canvas,
+            fb_w,
+            fb_h,
+            right_x,
+            text_y,
+            &audio_label,
+            text_scale,
+            audio_col,
+        );
         right_x = right_x.saturating_sub(16);
     }
 
@@ -288,7 +334,9 @@ fn paint_right_telemetry(
         } else {
             theme.accent
         };
-        draw_text_bgra(canvas, fb_w, fb_h, right_x, text_y, &ai_label, text_scale, col);
+        draw_text_bgra(
+            canvas, fb_w, fb_h, right_x, text_y, &ai_label, text_scale, col,
+        );
         right_x = right_x.saturating_sub(16);
     }
 
@@ -341,7 +389,8 @@ fn format_power_pill(
     };
     let col = if p.battery_status == BatteryStatus::Discharging && pct <= 20 {
         theme.urgent
-    } else if p.battery_status == BatteryStatus::Charging || p.battery_status == BatteryStatus::Full {
+    } else if p.battery_status == BatteryStatus::Charging || p.battery_status == BatteryStatus::Full
+    {
         theme.accent
     } else {
         theme.foreground
@@ -411,7 +460,10 @@ fn paint_rect_bgra(
             let Ok(ux) = usize::try_from(x) else {
                 continue;
             };
-            let idx = uy.saturating_mul(w_usize).saturating_add(ux).saturating_mul(4);
+            let idx = uy
+                .saturating_mul(w_usize)
+                .saturating_add(ux)
+                .saturating_mul(4);
             if let Some([b, g, r, a]) = canvas.get_mut(idx..idx + 4) {
                 *b = color.b();
                 *g = color.g();
@@ -441,13 +493,7 @@ impl CompositorHandler for LayerBarState {
     ) {
     }
 
-    fn frame(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         self.draw();
     }
 
@@ -549,8 +595,9 @@ impl LayerShellClient {
                 Connection::from_socket(stream)
                     .map_err(|e| LayerShellError::Connect(e.to_string()))?
             }
-            None => Connection::connect_to_env()
-                .map_err(|e| LayerShellError::Connect(e.to_string()))?,
+            None => {
+                Connection::connect_to_env().map_err(|e| LayerShellError::Connect(e.to_string()))?
+            }
         };
 
         let (globals, queue) = registry_queue_init::<LayerBarState>(&conn)
@@ -561,22 +608,22 @@ impl LayerShellClient {
             .map_err(|e| LayerShellError::MissingGlobal(e.to_string()))?;
         let layer_shell = LayerShell::bind(&globals, &qh)
             .map_err(|e| LayerShellError::MissingGlobal(e.to_string()))?;
-        let shm = Shm::bind(&globals, &qh)
-            .map_err(|e| LayerShellError::MissingGlobal(e.to_string()))?;
+        let shm =
+            Shm::bind(&globals, &qh).map_err(|e| LayerShellError::MissingGlobal(e.to_string()))?;
 
         let (edge, bar_height) = shared.lock().map_or_else(
             |_| (BarEdge::Top, 28_u32),
-            |g| (g.snapshot.config.bar.edge, u32::from(g.snapshot.config.bar.height_px)),
+            |g| {
+                (
+                    g.snapshot.config.bar.edge,
+                    u32::from(g.snapshot.config.bar.height_px),
+                )
+            },
         );
 
         let surface = compositor.create_surface(&qh);
-        let layer = layer_shell.create_layer_surface(
-            &qh,
-            surface,
-            Layer::Top,
-            Some("trellis-bar"),
-            None,
-        );
+        let layer =
+            layer_shell.create_layer_surface(&qh, surface, Layer::Top, Some("trellis-bar"), None);
         let anchor = match edge {
             BarEdge::Top => Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
             BarEdge::Bottom => Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,

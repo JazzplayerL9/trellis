@@ -70,7 +70,10 @@ impl std::fmt::Debug for XWaylandRuntime {
 impl XWaylandRuntime {
     /// Dispatches all pending `Xwayland` / `X11Wm` events without blocking.
     pub fn dispatch(&mut self, state: &mut HeadlessWaylandState) {
-        if let Err(err) = self.event_loop.dispatch(Some(std::time::Duration::ZERO), state) {
+        if let Err(err) = self
+            .event_loop
+            .dispatch(Some(std::time::Duration::ZERO), state)
+        {
             warn!(error = %err, "XWayland event loop dispatch failed");
         }
     }
@@ -115,9 +118,10 @@ pub fn spawn_xwayland_runtime(
                 Ok(mut wm) => {
                     // XWayland rootless surfaces render at 1x logical pixels and are upscaled
                     // by the compositor for HiDPI, so keep standard 96 DPI in XSETTINGS.
-                    let _ = wm.set_xsettings(
-                        std::iter::once(("Xft/DPI".to_owned(), XSettingValue::Integer(96 * 1024))),
-                    );
+                    let _ = wm.set_xsettings(std::iter::once((
+                        "Xft/DPI".to_owned(),
+                        XSettingValue::Integer(96 * 1024),
+                    )));
                     let display_name = format!(":{display_number}");
                     info!(display = %display_name, "XWayland ready and X11Wm attached");
                     state.xwm = Some(wm);
@@ -148,7 +152,11 @@ pub fn spawn_xwayland_runtime(
 fn export_display_to_user_systemd(display_name: &str) {
     // Best-effort non-blocking propagation so `trellis-shell` and user services see `DISPLAY`.
     let _ = Command::new("systemctl")
-        .args(["--user", "set-environment", &format!("DISPLAY={display_name}")])
+        .args([
+            "--user",
+            "set-environment",
+            &format!("DISPLAY={display_name}"),
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -182,7 +190,10 @@ impl XWaylandShellHandler for HeadlessWaylandState {
 
     fn surface_associated(&mut self, _xwm: XwmId, surface: WlSurface, window: X11Surface) {
         self.output.enter(&surface);
-        debug!(x11_id = window.window_id(), "associated wl_surface with X11Surface");
+        debug!(
+            x11_id = window.window_id(),
+            "associated wl_surface with X11Surface"
+        );
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
         self.surface_dirty = true;
@@ -424,11 +435,7 @@ impl XwmHandler for HeadlessWaylandState {
             return;
         };
         let class = window.class();
-        let app_id = if class.is_empty() {
-            None
-        } else {
-            Some(class)
-        };
+        let app_id = if class.is_empty() { None } else { Some(class) };
         let title = Some(window.title());
         let (changed, relayout) = self.core.update_window_metadata(win_id, title, app_id);
         if relayout {

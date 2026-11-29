@@ -52,10 +52,13 @@ pub async fn serve(
 ) -> Result<(), SupervisorError> {
     info!(path = %socket_path.display(), "trellis-supervisor IPC listening");
     loop {
-        let (stream, _) = listener.accept().await.map_err(|source| SupervisorError::Io {
-            path: socket_path.clone(),
-            source,
-        })?;
+        let (stream, _) = listener
+            .accept()
+            .await
+            .map_err(|source| SupervisorError::Io {
+                path: socket_path.clone(),
+                source,
+            })?;
         let client_broker = broker.clone();
         tokio::spawn(async move {
             handle_client(stream, client_broker).await;

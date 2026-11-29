@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, GbmBufferedSurface, NodeType};
+use smithay::backend::drm::{
+    DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, GbmBufferedSurface, NodeType,
+};
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::input::{
     AbsolutePositionEvent as _, Axis, InputEvent, KeyState, KeyboardKeyEvent as _,
@@ -45,9 +47,7 @@ use crate::gles_composite::composite_frame_gles;
 use crate::headless_render::render_desktop_snapshot;
 use crate::reload::{consume_reload_trigger, save_reload_checkpoint, take_reload_checkpoint};
 use crate::rules::WindowKind;
-use crate::runtime_config::{
-    ConfigFilePoller, default_user_config_path, format_local_clock_with,
-};
+use crate::runtime_config::{ConfigFilePoller, default_user_config_path, format_local_clock_with};
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 use crate::workspace::NewWindowSpec;
@@ -232,22 +232,27 @@ impl DrmRuntime {
 
         let clock_text = format_local_clock_with(&self.config.bar.clock_format);
         self.last_clock_text.clone_from(&clock_text);
-        let logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
+        let mut logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
+        if self.server.state().is_session_locked() {
+            // Fail closed: never show window titles/bar behind (or before) the lock surface.
+            logical_fb.blank_for_session_lock();
+        }
         let output_scale = self.server.state().output_scale();
         let mut base_fb = logical_fb.upscale_integer(output_scale);
-        if self.server.state().has_active_dmabuf_surfaces() && !self.server.state().is_session_locked() {
+        if self.server.state().has_active_dmabuf_surfaces() {
             self.server.state().composite_shm_windows_only(&mut base_fb);
         } else {
             self.server.state().composite_shm_overlays(&mut base_fb);
         }
 
-        let privacy_col = RgbaColor::parse_hex("privacy_indicator", &self.config.theme.privacy_indicator)
-            .unwrap_or(RgbaColor {
-                r: 0xc4,
-                g: 0x5c,
-                b: 0x5c,
-                a: 255,
-            });
+        let privacy_col =
+            RgbaColor::parse_hex("privacy_indicator", &self.config.theme.privacy_indicator)
+                .unwrap_or(RgbaColor {
+                    r: 0xc4,
+                    g: 0x5c,
+                    b: 0x5c,
+                    a: 255,
+                });
         let privacy_border = (
             u32::from(self.config.privacy.indicator_border_px).saturating_mul(output_scale),
             privacy_col,
@@ -342,7 +347,11 @@ fn initialize_outputs(
 
     let mut used_crtcs: HashSet<crtc::Handle> = HashSet::new();
     let mut outputs: HashMap<crtc::Handle, ActiveDrmOutput> = HashMap::new();
-    let dmabuf_formats: Vec<_> = egl_context.dmabuf_render_formats().iter().copied().collect();
+    let dmabuf_formats: Vec<_> = egl_context
+        .dmabuf_render_formats()
+        .iter()
+        .copied()
+        .collect();
 
     for &conn_handle in res.connectors() {
         let Ok(conn) = drm.get_connector(conn_handle, true) else {
@@ -534,7 +543,13 @@ fn register_event_sources(
                     }
                 }
                 if consume_reload_trigger(&state.runtime_dir) {
-                    state.exit_reason = Some(SessionExit::Reload);
+                    if state.server.state().is_session_locked() {
+                        // A reload restarts the compositor unlocked, so any process touching the
+                        // trigger file could otherwise defeat the lock screen.
+                        warn!("ignoring trellis-reload trigger while the session is locked");
+                    } else {
+                        state.exit_reason = Some(SessionExit::Reload);
+                    }
                 }
                 TimeoutAction::ToDuration(Duration::from_secs(1))
             },
@@ -553,8 +568,8 @@ fn configure_input_device(
         let _ = device.config_tap_set_drag_enabled(input_cfg.touchpad_tap_to_click);
         let _ = device.config_dwt_set_enabled(true);
         if device.config_scroll_has_natural_scroll() {
-            let _ = device
-                .config_scroll_set_natural_scroll_enabled(input_cfg.touchpad_natural_scroll);
+            let _ =
+                device.config_scroll_set_natural_scroll_enabled(input_cfg.touchpad_natural_scroll);
         }
     }
     let _ = device.config_click_set_method(ClickMethod::Clickfinger);
@@ -582,9 +597,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             let pressed = key_state == KeyState::Pressed;
             let mods_before = state.keys.modifiers();
 
-            if pressed
-                && let Some(vt) = parse_vt_switch_chord(mods_before, evdev)
-            {
+            if pressed && let Some(vt) = parse_vt_switch_chord(mods_before, evdev) {
                 info!(vt, "switching virtual terminal via Ctrl+Alt+Fn");
                 if let Err(err) = state.session.change_vt(vt) {
                     warn!(vt, error = %err, "VT switch failed");
@@ -696,17 +709,18 @@ fn initialize_wayland_for_drm(
     outputs: &HashMap<crtc::Handle, ActiveDrmOutput>,
     scale_override: Option<u32>,
 ) -> Result<(HeadlessWaylandServer, Option<XWaylandRuntime>), DrmBackendError> {
-    let (primary_w, primary_h, mm_w, mm_h) = outputs
-        .values()
-        .next()
-        .map_or((1920, 1080, 0, 0), |o| {
+    let (primary_w, primary_h, mm_w, mm_h) =
+        outputs.values().next().map_or((1920, 1080, 0, 0), |o| {
             (o.width, o.height, o.mm_width, o.mm_height)
         });
     let output_scale = scale_override.or(config.display.scale).map_or_else(
         || compute_auto_output_scale(primary_w, primary_h, mm_w, mm_h),
         |s| s.clamp(1, 4),
     );
-    info!(primary_w, primary_h, mm_w, mm_h, output_scale, "selected DRM HiDPI output scale");
+    info!(
+        primary_w,
+        primary_h, mm_w, mm_h, output_scale, "selected DRM HiDPI output scale"
+    );
 
     let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
         runtime_dir,
