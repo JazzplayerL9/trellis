@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use tokio::sync::{RwLock, broadcast, watch};
 use trellis_proto::{
-    AiStatusState, AudioState, CURRENT_PROTOCOL_VERSION, ClientRole, HealthEvent, HealthRingBuffer,
-    HealthSeverity, IpcRequest, IpcResponse, PowerState, PrivacyState, PrivacyTrigger, ProtoError,
-    SleepLockDirective, SleepLockEvent, SleepLockMachine, StateDelta, StateSnapshot, TrellisConfig,
-    VoiceState, WmState,
+    AiStatusState, AudioState, BatteryStatus, CURRENT_PROTOCOL_VERSION, ClientRole, HealthEvent,
+    HealthRingBuffer, HealthSeverity, IpcRequest, IpcResponse, PowerProfile, PowerState,
+    PrivacyState, PrivacyTrigger, ProtoError, SleepLockDirective, SleepLockEvent, SleepLockMachine,
+    StateDelta, StateSnapshot, TrellisConfig, VoiceState, WmState,
 };
 
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
@@ -140,6 +140,36 @@ impl SupervisorBroker {
             self.set_privacy_authoritative(next_privacy).await;
         }
         directives
+    }
+
+    /// Updates `UPower`-sourced battery/AC/lid fields while preserving the active power profile.
+    pub async fn update_upower_state(
+        &self,
+        battery_pct: Option<u8>,
+        battery_status: BatteryStatus,
+        on_ac_power: bool,
+        lid_closed: bool,
+    ) {
+        let updated = {
+            let mut guard = self.inner.write().await;
+            guard.power.battery_pct = battery_pct;
+            guard.power.battery_status = battery_status;
+            guard.power.on_ac_power = on_ac_power;
+            guard.power.lid_closed = lid_closed;
+            guard.power = guard.power.clone().clamped();
+            guard.power.clone()
+        };
+        let _ = self.delta_tx.send(StateDelta::PowerUpdated(updated));
+    }
+
+    /// Updates the active `power-profiles-daemon` mode while preserving `UPower` telemetry.
+    pub async fn update_power_profile(&self, profile: PowerProfile) {
+        let updated = {
+            let mut guard = self.inner.write().await;
+            guard.power.profile = profile;
+            guard.power.clone()
+        };
+        let _ = self.delta_tx.send(StateDelta::PowerUpdated(updated));
     }
 
     /// Records a structured health event and broadcasts [`StateDelta::HealthRecorded`].

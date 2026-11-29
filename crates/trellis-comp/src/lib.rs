@@ -31,9 +31,14 @@ pub mod privacy;
 pub mod rules;
 pub mod tags;
 pub mod wayland_headless;
+#[cfg(feature = "nested")]
+pub mod wayland_nested;
 pub mod workspace;
 
-pub use actions::{ActionOutcome, CompositorAction, KeyModifiers, KeySymbol, resolve_keybind};
+pub use actions::{
+    ActionOutcome, CompositorAction, EvdevKeyTracker, KeyModifiers, KeySymbol, evdev_to_key_symbol,
+    resolve_keybind,
+};
 pub use privacy::{GatedProtocol, PrivacyGate};
 pub use rules::WindowKind;
 pub use tags::TagMask;

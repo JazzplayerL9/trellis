@@ -78,6 +78,43 @@ impl Framebuffer {
         })
     }
 
+    /// Blits an RGBA8 source image onto this framebuffer at `(dst_x, dst_y)`, clipping safely
+    /// to framebuffer bounds.
+    pub fn blit_rgba(&mut self, dst_x: i32, dst_y: i32, src_w: u32, src_h: u32, src_rgba: &[u8]) {
+        let fb_w = i64::from(self.width);
+        let fb_h = i64::from(self.height);
+        for src_row in 0..src_h {
+            let target_row = i64::from(dst_y) + i64::from(src_row);
+            if target_row < 0 || target_row >= fb_h {
+                continue;
+            }
+            let Ok(dst_row) = u32::try_from(target_row) else {
+                continue;
+            };
+            for src_col in 0..src_w {
+                let target_col = i64::from(dst_x) + i64::from(src_col);
+                if target_col < 0 || target_col >= fb_w {
+                    continue;
+                }
+                let Ok(dst_col) = u32::try_from(target_col) else {
+                    continue;
+                };
+                let src_idx = usize::try_from(src_row)
+                    .unwrap_or(0)
+                    .saturating_mul(usize::try_from(src_w).unwrap_or(0))
+                    .saturating_add(usize::try_from(src_col).unwrap_or(0))
+                    .saturating_mul(4);
+                let Some(&[r, g, b, a]) = src_rgba.get(src_idx..src_idx + 4) else {
+                    continue;
+                };
+                if a == 0 {
+                    continue;
+                }
+                self.set_pixel(dst_col, dst_row, RgbaColor { r, g, b, a });
+            }
+        }
+    }
+
     /// Writes a single pixel with bounds checking.
     pub fn set_pixel(&mut self, x: u32, y: u32, color: RgbaColor) {
         if x >= self.width || y >= self.height {

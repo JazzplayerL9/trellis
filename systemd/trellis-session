@@ -1,0 +1,63 @@
+#!/bin/sh
+# Trellis Desktop Wayland session entrypoint for display managers (SDDM, GDM, greetd, Ly)
+# and TTY launches.
+#
+# Responsibilities:
+# 1. Export standard Wayland / XDG desktop environment variables.
+# 2. Import session environment into systemd --user and D-Bus activation.
+# 3. Start `trellis-session.target` (trellis-supervisor + trellis-shell).
+# 4. Run `trellis-comp` and, on clean exit (e.g. Super+Shift+E), tear down
+#    `trellis-session.target` cleanly so the login manager resumes with zero
+#    orphaned user daemons.
+
+set -eu
+
+export XDG_CURRENT_DESKTOP="trellis"
+export XDG_SESSION_DESKTOP="trellis"
+export XDG_SESSION_TYPE="wayland"
+export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+
+HAS_SYSTEMD_USER=0
+if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+    HAS_SYSTEMD_USER=1
+fi
+
+cleanup() {
+    if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
+        systemctl --user stop trellis-session.target >/dev/null 2>&1 || true
+        systemctl --user unset-environment \
+            WAYLAND_DISPLAY \
+            XDG_CURRENT_DESKTOP \
+            XDG_SESSION_DESKTOP \
+            XDG_SESSION_TYPE >/dev/null 2>&1 || true
+    fi
+}
+
+trap cleanup EXIT INT TERM HUP
+
+if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
+    systemctl --user import-environment \
+        XDG_CURRENT_DESKTOP \
+        XDG_SESSION_DESKTOP \
+        XDG_SESSION_TYPE \
+        MOZ_ENABLE_WAYLAND \
+        QT_QPA_PLATFORM || true
+fi
+
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment --systemd \
+        XDG_CURRENT_DESKTOP \
+        XDG_SESSION_DESKTOP \
+        XDG_SESSION_TYPE \
+        MOZ_ENABLE_WAYLAND \
+        QT_QPA_PLATFORM >/dev/null 2>&1 || true
+fi
+
+if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
+    systemctl --user start --no-block trellis-session.target || true
+fi
+
+# Run the compositor in the foreground; when it exits (e.g. Super+Shift+E),
+# the EXIT trap tears down trellis-session.target and returns cleanly to the DM.
+trellis-comp "$@"

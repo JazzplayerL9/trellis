@@ -7,6 +7,8 @@ use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use trellis_proto::TrellisConfig;
 use trellis_supervisor::broker::SupervisorBroker;
+use trellis_supervisor::dbus::spawn_system_bus_bridge;
+use trellis_supervisor::pipewire::spawn_pipewire_bridge;
 use trellis_supervisor::server::{bind_socket, serve};
 use trellis_supervisor::watcher::{
     default_config_path, default_socket_path, load_or_create_default_config, spawn_config_watcher,
@@ -26,6 +28,14 @@ struct Cli {
     /// Path to the supervisor Unix domain socket (defaults to `$XDG_RUNTIME_DIR/trellis/supervisor.sock`).
     #[arg(long)]
     socket: Option<PathBuf>,
+
+    /// Disable live `systemd-logind` / `UPower` / `power-profiles-daemon` system D-Bus bridge.
+    #[arg(long, default_value_t = false)]
+    no_system_bus: bool,
+
+    /// Disable live `PipeWire` (`pw-dump --monitor`) audio graph bridge.
+    #[arg(long, default_value_t = false)]
+    no_pipewire: bool,
 }
 
 #[tokio::main]
@@ -56,6 +66,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let broker = SupervisorBroker::new(initial_config);
     let _watcher = spawn_config_watcher(config_path.clone(), broker.clone())?;
+    let _dbus_task = if cli.no_system_bus {
+        None
+    } else {
+        Some(spawn_system_bus_bridge(broker.clone()))
+    };
+    let _pipewire_task = if cli.no_pipewire {
+        None
+    } else {
+        Some(spawn_pipewire_bridge(broker.clone()))
+    };
     let listener = bind_socket(&socket_path)?;
 
     info!(

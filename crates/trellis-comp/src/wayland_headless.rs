@@ -31,6 +31,9 @@ use smithay::wayland::compositor::{
     SurfaceAttributes, with_states,
 };
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::session_lock::{
+    LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
+};
 use smithay::wayland::shell::wlr_layer::{
     Anchor, ExclusiveZone, Layer, LayerSurface, LayerSurfaceCachedState, WlrLayerShellHandler,
     WlrLayerShellState,
@@ -41,8 +44,8 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
 use smithay::{
-    delegate_compositor, delegate_layer_shell, delegate_output, delegate_seat, delegate_shm,
-    delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_layer_shell, delegate_output, delegate_seat,
+    delegate_session_lock, delegate_shm, delegate_xdg_decoration, delegate_xdg_shell,
 };
 use thiserror::Error;
 use tracing::{debug, info};
@@ -132,6 +135,7 @@ pub struct HeadlessWaylandState {
     xdg_shell_state: XdgShellState,
     _xdg_decoration_state: XdgDecorationState,
     layer_shell_state: WlrLayerShellState,
+    session_lock_state: SessionLockManagerState,
     /// Virtual `HEADLESS-0` output handle kept alive for clients.
     _output: Output,
     output_size: (u32, u32),
@@ -139,6 +143,12 @@ pub struct HeadlessWaylandState {
     toplevels: HashMap<u32, TrackedToplevel>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
     layer_surfaces: Vec<LayerSurface>,
+    /// Active `ext-session-lock-v1` lock surfaces while the session is locked.
+    lock_surfaces: Vec<LockSurface>,
+    /// Whether an `ext-session-lock-v1` lock is currently active (fail-closed until unlock).
+    session_locked: bool,
+    /// Whether at least one lock surface has committed a frame during the active lock.
+    lock_surface_committed: bool,
     /// Most recently committed `wl_shm` pixel snapshots keyed by Wayland surface protocol ID.
     shm_buffers: HashMap<u32, CapturedShmBuffer>,
 }
@@ -169,6 +179,7 @@ impl HeadlessWaylandState {
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(dh);
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
 
         let output = Output::new(
             DEFAULT_HEADLESS_OUTPUT.to_owned(),
@@ -206,10 +217,14 @@ impl HeadlessWaylandState {
             xdg_shell_state,
             _xdg_decoration_state: xdg_decoration_state,
             layer_shell_state,
+            session_lock_state,
             _output: output,
             output_size: (output_width, output_height),
             toplevels: HashMap::new(),
             layer_surfaces: Vec::new(),
+            lock_surfaces: Vec::new(),
+            session_locked: false,
+            lock_surface_committed: false,
             shm_buffers: HashMap::new(),
         })
     }
@@ -236,6 +251,24 @@ impl HeadlessWaylandState {
         self.layer_surfaces.len()
     }
 
+    /// Returns `true` if `ext-session-lock-v1` is currently locking the session.
+    #[must_use]
+    pub const fn is_session_locked(&self) -> bool {
+        self.session_locked
+    }
+
+    /// Returns `true` if an active `ext-session-lock-v1` lock surface has committed a frame.
+    #[must_use]
+    pub const fn is_lock_surface_committed(&self) -> bool {
+        self.lock_surface_committed
+    }
+
+    /// Returns the number of active `ext-session-lock-v1` lock surfaces.
+    #[must_use]
+    pub const fn lock_surface_count(&self) -> usize {
+        self.lock_surfaces.len()
+    }
+
     /// Returns the latest committed `wl_shm` pixel snapshot from any mapped `wlr-layer-shell`
     /// surface (for example `trellis-shell --layer-shell`), if one has committed a buffer.
     #[must_use]
@@ -244,6 +277,67 @@ impl HeadlessWaylandState {
             .iter()
             .rev()
             .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id().protocol_id()))
+    }
+
+    /// Returns the current virtual output size `(width, height)`.
+    #[must_use]
+    pub const fn output_size(&self) -> (u32, u32) {
+        self.output_size
+    }
+
+    /// Resizes the virtual output geometry and pushes updated tiled configures to all clients.
+    pub fn resize_output(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 || self.output_size == (width, height) {
+            return;
+        }
+        self.output_size = (width, height);
+        self.core.connect_output(
+            DEFAULT_HEADLESS_OUTPUT,
+            Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+        );
+        self.recompute_layer_insets();
+    }
+
+    /// Blits committed `wl_shm` buffers from mapped toplevels and `wlr-layer-shell` surfaces
+    /// onto `fb` (used by `--nested` so live Wayland apps & `trellis-shell` appear visually).
+    pub fn composite_shm_overlays(&self, fb: &mut crate::headless_render::Framebuffer) {
+        if self.session_locked {
+            // Fail-closed: never composite normal toplevel buffers while session is locked!
+            if let Some(lock_buf) = self
+                .lock_surfaces
+                .iter()
+                .rev()
+                .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id().protocol_id()))
+            {
+                fb.blit_rgba(0, 0, lock_buf.width, lock_buf.height, &lock_buf.rgba);
+            }
+            return;
+        }
+
+        let wm = self.core.export_wm_state();
+        for (proto_id, tracked) in &self.toplevels {
+            let Some(buf) = self.shm_buffers.get(proto_id) else {
+                continue;
+            };
+            if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
+                fb.blit_rgba(
+                    summary.geometry.x,
+                    summary.geometry.y,
+                    buf.width,
+                    buf.height,
+                    &buf.rgba,
+                );
+            }
+        }
+
+        if let Some(bar_buf) = self.latest_layer_shm_buffer() {
+            fb.blit_rgba(0, 0, bar_buf.width, bar_buf.height, &bar_buf.rgba);
+        }
     }
 
     fn recompute_layer_insets(&mut self) {
@@ -408,6 +502,15 @@ impl CompositorHandler for HeadlessWaylandState {
             }
             self.recompute_layer_insets();
         }
+
+        if self.session_locked
+            && self
+                .lock_surfaces
+                .iter()
+                .any(|ls| ls.wl_surface().id().protocol_id() == proto_id)
+        {
+            self.lock_surface_committed = true;
+        }
     }
 }
 
@@ -515,6 +618,39 @@ impl SeatHandler for HeadlessWaylandState {
     }
 }
 
+impl SessionLockHandler for HeadlessWaylandState {
+    fn lock_state(&mut self) -> &mut SessionLockManagerState {
+        &mut self.session_lock_state
+    }
+
+    fn lock(&mut self, confirmation: SessionLocker) {
+        // Engage compositor-authoritative screen-lock Privacy Blackout BEFORE confirming lock.
+        let _ = self.core.privacy_gate_mut().set_screen_locked(true);
+        self.session_locked = true;
+        self.lock_surface_committed = false;
+        confirmation.lock();
+        info!("ext-session-lock-v1 engaged (Privacy Blackout active)");
+    }
+
+    fn unlock(&mut self) {
+        self.session_locked = false;
+        self.lock_surface_committed = false;
+        self.lock_surfaces.clear();
+        // Clears only the ScreenLock trigger; any independent UserHotkey blackout & clipboard
+        // mask remain strictly preserved inside PrivacyGate.
+        let _ = self.core.privacy_gate_mut().set_screen_locked(false);
+        info!("ext-session-lock-v1 unlocked");
+    }
+
+    fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
+        surface.with_pending_state(|state| {
+            state.size = Some(Size::from((self.output_size.0, self.output_size.1)));
+        });
+        surface.send_configure();
+        self.lock_surfaces.push(surface);
+    }
+}
+
 delegate_compositor!(HeadlessWaylandState);
 delegate_shm!(HeadlessWaylandState);
 delegate_seat!(HeadlessWaylandState);
@@ -522,6 +658,7 @@ delegate_output!(HeadlessWaylandState);
 delegate_xdg_shell!(HeadlessWaylandState);
 delegate_xdg_decoration!(HeadlessWaylandState);
 delegate_layer_shell!(HeadlessWaylandState);
+delegate_session_lock!(HeadlessWaylandState);
 
 /// Self-contained isolated Wayland compositor instance bound to a dedicated Unix socket.
 ///
@@ -639,6 +776,7 @@ impl HeadlessWaylandServer {
             }
             ActionOutcome::PrivacyChanged(_)
             | ActionOutcome::ShellSignal(_)
+            | ActionOutcome::ExitRequested
             | ActionOutcome::NoOp => {}
         }
         self.display.flush_clients()?;

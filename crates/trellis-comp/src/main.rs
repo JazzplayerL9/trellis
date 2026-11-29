@@ -41,11 +41,15 @@ struct Cli {
     #[arg(long)]
     headless: bool,
 
-    /// Isolated directory where `--headless` binds its Wayland socket (defaults to `/tmp/trellis-headless`).
+    /// Run an interactive nested `winit` compositor window on the current desktop.
+    #[arg(long)]
+    nested: bool,
+
+    /// Isolated directory where `--headless` or `--nested` binds its Wayland socket.
     #[arg(long)]
     runtime_dir: Option<PathBuf>,
 
-    /// Wayland socket name for `--headless` (defaults to `wayland-trellis-0`).
+    /// Wayland socket name for `--headless` or `--nested` (defaults to `wayland-trellis-0`).
     #[arg(long, default_value = "wayland-trellis-0")]
     wayland_display: String,
 
@@ -158,6 +162,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(out_dir) = cli.render_preview {
         return render_previews(&out_dir);
+    }
+
+    if cli.nested {
+        #[cfg(feature = "nested")]
+        {
+            let runtime_dir = cli.runtime_dir.unwrap_or_else(|| {
+                std::env::var("XDG_RUNTIME_DIR")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .map_or_else(|| PathBuf::from("/tmp/trellis-nested"), PathBuf::from)
+            });
+            trellis_comp::wayland_nested::run_nested_winit(
+                &runtime_dir,
+                &cli.wayland_display,
+                &TrellisConfig::default(),
+            )?;
+            return Ok(());
+        }
+        #[cfg(not(feature = "nested"))]
+        {
+            return Err("trellis-comp was compiled without the `nested` feature".into());
+        }
     }
 
     if cli.headless {

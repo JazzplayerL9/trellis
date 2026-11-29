@@ -8,7 +8,7 @@
 **Phase 2 — Daily-Driver Plumbing, Privacy Blackout & Boot-Level Safety** *(Phase 1 merged to `main` at `9d1dc04`; Phase 2 Foundations active on `dev`)*
 
 ## Active Work in Progress
-- None — clean handoff checkpoint reached on `dev`! All 5 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`) compile with zero Clippy warnings (`-D warnings`), pass **70/70 tests**, generate clean rustdoc, pass **46/46 Miri tests**, and achieve **245/245 viable mutants caught (0 missed)** across core pure/safety modules.
+- None — clean handoff checkpoint reached on `dev`! All 5 workspace crates (`trellis-proto`, `trellis-supervisor`, `trellis-comp`, `trellis-shell`, `trellis-boot-guard`) compile with zero Clippy warnings (`-D warnings`), pass **79/79 tests**, generate clean rustdoc, and include live `zbus` (`logind`/`UPower`/`power-profiles-daemon`), `PipeWire` audio streaming, `ext-session-lock-v1`, interactive `trellis-comp --nested` (`winit` + `GlesRenderer`), `systemd/trellis-session`, and sibling Arch Linux `PKGBUILD`s.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -50,23 +50,42 @@
   - `AudioState` (clamped `0..=150%`, `is_mic_hot()`), `PowerState` (clamped `0..=100%`, `BatteryStatus`, `PowerProfile`), and pure `SleepLockMachine` (`InhibitorAcquired`, `ManualLockRequested`, `PrepareForSleep`, `LockSurfaceCommitted`, `DelayTimeoutExpired`, `UnlockSucceeded`)
   - Role-gated `ClientRole::SystemDaemon` telemetry publishing (`PublishAudioState`, `PublishPowerState`) and `SupervisorBroker::handle_sleep_lock_event` severing AI sockets immediately on `PrepareForSleep(true)` while keeping Privacy Blackout locked across wake until explicit unlock
   - **`cargo mutants` on `power.rs`: 30/30 viable caught, 0 missed**; 6 async `trellis-supervisor` integration tests passing
+- [x] **Live System Plumbing, `ext-session-lock-v1`, Nested `winit`, and Arch Packaging:**
+  - `crates/trellis-supervisor/src/dbus.rs`: live `zbus 5.19` system-bus bridge (`org.freedesktop.login1.Manager` sleep `delay` inhibitor + `PrepareForSleep` + 4s fail-closed safety timeout, `org.freedesktop.UPower`, and `UPower.PowerProfiles` / `net.hadess.PowerProfiles`)
+  - `crates/trellis-supervisor/src/pipewire.rs`: live `PipeWire` (`pw-dump --monitor`) bounded JSON framer, incremental object graph tracker, cubic volume conversion, and active mic capture-stream counter (`--no-system-bus` / `--no-pipewire` flags for isolated runs)
+  - `crates/trellis-comp`: real `ext-session-lock-v1` (`SessionLockManagerState`, `SessionLockHandler`, auto-Privacy Blackout + lock-surface commit tracking + isolated Wayland E2E test), `Super+Shift+E` (`ExitSession`), `EvdevKeyTracker`, and interactive `trellis-comp --nested` (`winit 0.30` + Smithay `GlesRenderer` with live `wl_shm` client compositing)
+  - `systemd/trellis-session` + `/usr/bin/...` unit updates + sibling Arch packaging folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` (`trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s)
 
 ## Next Up (Ordered TODO)
-1. **Live `zbus` & `pipewire-rs` daemons/adapters:** Wire real `systemd-logind` (`Inhibit("sleep", ..., "delay")` + `PrepareForSleep`), `UPower`, `power-profiles-daemon`, and `PipeWire` streams into `SupervisorBroker` (gated so isolated tests keep using mocks without touching host D-Bus/audio).
-2. **`ext-session-lock-v1` + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Implement Wayland session lock in `trellis-comp`, PAM/`fprintd` locker, and minimal TTY rescue console paired with `trellis-boot-guard`.
-3. **Interactive nested & bare-metal compositor backends:** Add `trellis-comp --nested` (`winit` dev window) and feature-gated `trellis-comp --drm` (`drm-libseat` once `seatd` is installed).
-4. **Arch Linux packaging & login/logout session wrapper:** Create sibling folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` with `PKGBUILD`s + a clean `trellis-session` wrapper so Trellis Desktop appears in display managers (SDDM/GDM/greetd/Ly), boots cleanly, and exits cleanly back to the login screen.
+1. **Bare-metal `--drm` compositor backend (`libseat 0.9.3` is now installed!):** Wire `smithay` DRM/KMS + `libseat` + `libinput` + `udev` into `trellis-comp --drm` so logging into **Trellis Desktop** from SDDM/GDM/greetd/Ly brings up real physical monitors and exits cleanly on `Super+Shift+E`.
+2. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
+3. **Remaining `zbus` integrations & shell bar telemetry pills:** Display live `AudioState` / `PowerState` in `trellis-shell` and add NetworkManager / BlueZ / backlight / `wlr-gamma-control`.
+4. **Phase 3 kickoff:** Sandboxed `trellis-rhai-host` ephemeral sprouts, Quiet Tool Archive + Cold Storage/Compost SQLite store, and bidirectional `trellis-mcp`.
 
 ## Known Blockers / Environment Notes
 - **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` with `miri` + `rust-src` installed and sysroot cached (`~/.cache/miri`), Arch Linux.
 - **Branching policy:** Develop on `dev`; merge into `main` only after an adequately tested milestone.
-- **Installed system libs:** `wayland-server 1.26.0`, `wayland-client 1.26.0`, `xkbcommon 1.13.2`, `libinput 1.32.0`, `libudev 262`, `gbm 26.3.1`, `libdrm 2.4.134`, `libpipewire-0.3 1.6.12`, `dbus-1 1.16.4`, `vulkan 1.4.363`.
-- **Missing optional system lib:** `libseat` is not installed (`sudo pacman -S seatd` needed when enabling bare-metal DRM/libseat backend later; `--headless` and `--nested` do NOT require `libseat`).
+- **Installed system libs:** `wayland-server 1.26.0`, `wayland-client 1.26.0`, `xkbcommon 1.13.2`, `libinput 1.32.0`, `libudev 262`, `gbm 26.3.1`, `libdrm 2.4.134`, `libseat 0.9.3`, `libpipewire-0.3 1.6.12`, `dbus-1 1.16.4`, `vulkan 1.4.363`.
 - **Sandbox note:** `~/.cargo/registry/src` is read-only inside standard sandbox mode; adding *new* crates from crates.io requires a one-time unsandboxed `cargo fetch`, after which `cargo clippy --offline`, `cargo test --offline`, `cargo doc --offline`, and `cargo mutants -- --offline` all run cleanly sandboxed.
 
 ---
 
 ## Session Handoff Log
+
+### 2026-11-29 — Session 6 (Branch `dev`: Live `zbus` + `PipeWire` Bridges, `ext-session-lock-v1`, Nested `winit` Compositor & Arch `PKGBUILD`s)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Added live `zbus 5.19` system D-Bus bridge (`crates/trellis-supervisor/src/dbus.rs`: `systemd-logind` sleep `delay` inhibitor + `PrepareForSleep` + 4s fail-closed timeout, `UPower`, and `UPower.PowerProfiles` / `net.hadess.PowerProfiles`) and live `PipeWire` audio graph bridge (`crates/trellis-supervisor/src/pipewire.rs`: bounded `PwDumpJsonFramer`, incremental `PwDumpGraphTracker`, cubic volume conversion, hot-mic capture-stream counter), with `--no-system-bus` / `--no-pipewire` flags and graceful degradation in headless environments.
+  - Wired `ext-session-lock-v1` (`SessionLockManagerState`, `SessionLockHandler`, auto-Privacy Blackout + lock-surface commit tracking) into `trellis-comp/src/wayland_headless.rs` with isolated Wayland E2E test (`ext_session_lock_engages_privacy_configures_full_output_and_unlocks`).
+  - Added `CompositorAction::ExitSession` (`Super+Shift+E`), bitmask `EvdevKeyTracker`, `Framebuffer::blit_rgba`, `HeadlessWaylandState::composite_shm_overlays`, and interactive `trellis-comp --nested` (`crates/trellis-comp/src/wayland_nested.rs` using Smithay `winit` + `GlesRenderer`).
+  - Added executable `systemd/trellis-session` display-manager login/logout wrapper, updated systemd user units to `/usr/bin/...`, and created sibling Arch Linux packaging directory `/home/zajones/Projects/TrellisDesktop-pkgbuilds` (`trellis-desktop-local/PKGBUILD`, `trellis-desktop-git/PKGBUILD`, `README.md`).
+  - Verified host now has `libseat 0.9.3` installed for upcoming bare-metal `--drm` backend work.
+- **Verification Results:**
+  - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS (0 warnings)**
+  - `cargo test --workspace --offline`: **PASS (79/79 tests across all 5 crates)**
+  - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline`: **PASS (0 warnings)**
+  - `sh -n systemd/trellis-session` & `bash -n ../TrellisDesktop-pkgbuilds/*/PKGBUILD`: **PASS**
+- **Recommended Next Step:** Wire bare-metal `trellis-comp --drm` (`smithay` DRM/KMS + `libseat 0.9.3` + `libinput` + `udev`) so logging into Trellis Desktop from a display manager drives physical outputs cleanly, and display live Audio/Power pills in `trellis-shell`.
 
 ### 2026-11-29 — Session 5 (Branch `dev`: Phase 2 Foundations — Research Survey, `trellis-boot-guard`, and Zero-Flash `SleepLockMachine` + Audio/Power State Graph)
 - **Author:** AI Assistant + User (`zajones`)

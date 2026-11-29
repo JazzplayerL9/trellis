@@ -32,8 +32,9 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
   - [x] Compositor-owned `PrivacyGate` (independent user-hotkey & screen-lock triggers + post-blackout clipboard mask)
 - [x] Adversarial unit tests (22 tests) + 100% `cargo mutants` kill rate on `privacy.rs`, `tags.rs`, and `layout.rs` (74 caught, 0 missed) + Miri verified
 - [x] Research-First survey of GNOME/KDE/Hyprland/XFCE/Niri/COSMIC/`dwl` compositor patterns (`docs/RESEARCH_COMPOSITOR.md`)
-- [x] Smithay Wayland backend `--headless` isolated sandbox self-test mode (virtual output `HEADLESS-0`, dynamic `wlr-layer-shell-v1` exclusive zones, `wl_shm` buffer capture, simulated keybind/action dispatcher)
-- [ ] Smithay `--nested` (`winit` dev window), feature-gated `--drm` (DRM/KMS + `libseat`), on-demand XWayland, and `smithay-egui` last-resort overlay
+- [x] Smithay Wayland backend `--headless` isolated sandbox self-test mode (virtual output `HEADLESS-0`, dynamic `wlr-layer-shell-v1` exclusive zones, `wl_shm` buffer capture, `ext-session-lock-v1`, simulated keybind/action dispatcher)
+- [x] Smithay `--nested` (`winit` + `GlesRenderer` interactive dev window with live `evdev` keybind dispatch and `wl_shm` client compositing)
+- [ ] Feature-gated `--drm` (DRM/KMS + `libseat` 0.9.3), on-demand XWayland, and `smithay-egui` last-resort overlay
 
 ### 1.4 Immediate-Mode `egui` Status Bar & Session Entry (`trellis-shell` + `systemd/`)
 - [x] Event-driven `egui 0.37` + `eframe` (`wgpu 30`) status bar UI (tags 1–9 with focused/occupied/urgent styling, `dwl` layout symbol, active window title, Privacy Blackout badge, AI Status & Quota pill, health alert badge, clock, live TOML theme sync)
@@ -48,12 +49,14 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] `trellis-boot-guard` core library & CLI (UAPI.1 boot-counting, GRUB one-shot fallback planner, `RebootCheckpoint` without Tier-2 grant persistence, bounded `pstore`/`ramoops` forensics, `BootGuardBackend` trait + `FsSystemdBootBackend`, 100% mutation kill rate)
 - [x] `AudioState`, `PowerState`, and zero-flash `SleepLockMachine` contracts in `trellis-proto` wired into `trellis-supervisor` & `trellis-shell` (100% mutation kill rate)
 - [ ] `trellis-rescue-tui` minimal TTY recovery console + optional Btrfs/ZFS snapshot pairing for `trellis-boot-guard`
-- [ ] Live `pipewire-rs` audio graph & per-app mixer state streams
-- [ ] Live `zbus` integrations: `systemd-logind` delay sleep lock (`Inhibit("sleep", ..., "delay")`), `UPower`, `power-profiles-daemon`, NetworkManager, BlueZ, AT-SPI semantic UI bridge, backlight, `wlr-gamma-control` night light, keyring
-- [ ] `ext-session-lock-v1` + `ext-idle-notify-v1` + PAM/`fprintd` screen locker + `trellis-safe-shell` fallback locker & recovery UI
+- [x] Live `PipeWire` audio graph bridge (`pw-dump --monitor` bounded JSON framer, incremental graph tracker, cubic volume & hot-mic detection wired into `trellis-supervisor`)
+- [x] Live `zbus 5.19` system bus bridge (`systemd-logind` `Inhibit("sleep", ..., "delay")` + `PrepareForSleep` zero-flash sleep-lock, `UPower`, `power-profiles-daemon`) wired into `trellis-supervisor`
+- [ ] Remaining `zbus` integrations: NetworkManager, BlueZ, AT-SPI semantic UI bridge, backlight, `wlr-gamma-control` night light, keyring
+- [x] `ext-session-lock-v1` compositor protocol in `trellis-comp` (auto-Privacy Blackout + lock-surface commit tracking + isolated Wayland E2E)
+- [ ] `ext-idle-notify-v1` + PAM/`fprintd` screen locker client + `trellis-safe-shell` fallback locker & recovery UI
 - [ ] End-to-end Privacy Blackout: compositor protocol gating + AT-SPI cutoff + PipeWire mic teardown + cgroup v2 freezer + clipboard masking + lock-screen auto-blackout
 - [ ] Daily-driver shell surfaces: Unified Launcher & Running Switcher (`systemd --user` cgroup scopes), Notifications, Quick Settings, SNI System Tray, Polkit dialog, Clipboard Manager, Screenshot/Recorder, Wallpaper daemon, XDG Portals
-- [ ] Arch Linux packaging (`../TrellisDesktop-pkgbuilds` sibling folder) + `trellis-session` login/logout wrapper for display managers (SDDM/GDM/greetd/Ly) so Trellis can be logged into and exited cleanly on real hardware
+- [x] Arch Linux packaging (`../TrellisDesktop-pkgbuilds` sibling folder: `trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s) + `systemd/trellis-session` login/logout wrapper for display managers (SDDM/GDM/greetd/Ly)
 
 ---
 

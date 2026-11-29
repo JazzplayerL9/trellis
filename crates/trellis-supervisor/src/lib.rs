@@ -18,7 +18,9 @@
 //!   Mode engages.
 
 pub mod broker;
+pub mod dbus;
 pub mod error;
+pub mod pipewire;
 pub mod server;
 pub mod watcher;
 

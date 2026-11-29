@@ -24,6 +24,9 @@ use trellis_comp::{
 use trellis_proto::{ClientRole, TrellisConfig};
 use wayland_client::protocol::{wl_compositor, wl_output, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1, ext_session_lock_surface_v1, ext_session_lock_v1,
+};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
 };
@@ -36,11 +39,16 @@ struct TestClientState {
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     decoration_mgr: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    lock_manager: Option<ext_session_lock_manager_v1::ExtSessionLockManagerV1>,
+    bound_output: Option<wl_output::WlOutput>,
     outputs_seen: usize,
     decoration_modes: Vec<zxdg_toplevel_decoration_v1::Mode>,
     toplevel_sizes: Vec<(u32, i32, i32)>,
     closed_toplevels: Vec<u32>,
     layer_sizes: Vec<(u32, u32)>,
+    lock_confirmed: bool,
+    lock_finished: bool,
+    lock_surface_sizes: Vec<(u32, u32)>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for TestClientState {
@@ -71,8 +79,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for TestClientState {
                 "zwlr_layer_shell_v1" => {
                     state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()));
                 }
+                "ext_session_lock_manager_v1" => {
+                    state.lock_manager = Some(registry.bind(name, version.min(1), qh, ()));
+                }
                 "wl_output" => {
-                    let _out: wl_output::WlOutput = registry.bind(name, version.min(4), qh, ());
+                    let out: wl_output::WlOutput = registry.bind(name, version.min(4), qh, ());
+                    state.bound_output = Some(out);
                     state.outputs_seen += 1;
                 }
                 _ => {}
@@ -226,6 +238,56 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for TestClientState
         {
             surface.ack_configure(serial);
             state.layer_sizes.push((width, height));
+        }
+    }
+}
+
+impl Dispatch<ext_session_lock_manager_v1::ExtSessionLockManagerV1, ()> for TestClientState {
+    fn event(
+        _: &mut Self,
+        _: &ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+        _: ext_session_lock_manager_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ext_session_lock_v1::ExtSessionLockV1, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        _: &ext_session_lock_v1::ExtSessionLockV1,
+        event: ext_session_lock_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_session_lock_v1::Event::Locked => state.lock_confirmed = true,
+            ext_session_lock_v1::Event::Finished => state.lock_finished = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        surface: &ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            surface.ack_configure(serial);
+            state.lock_surface_sizes.push((width, height));
         }
     }
 }
@@ -477,6 +539,111 @@ fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
     x1.destroy();
     s1.destroy();
     queue.roundtrip(&mut state)?;
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}
+
+#[test]
+fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("session-lock");
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-lock-0",
+        TrellisConfig::default(),
+        1920,
+        1080,
+    )?;
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let srv_bg = Arc::clone(&shared_srv);
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    let stream = UnixStream::connect(&socket_path)?;
+    let conn = Connection::from_socket(stream)?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = TestClientState::default();
+    let _registry = conn.display().get_registry(&qh, ());
+    queue.roundtrip(&mut state)?;
+
+    let comp = state.compositor.clone().expect("wl_compositor");
+    let lock_mgr = state
+        .lock_manager
+        .clone()
+        .expect("ext_session_lock_manager_v1 bound");
+    let output = state.bound_output.clone().expect("wl_output bound");
+
+    // 1. Acquire real ext-session-lock-v1 lock -> compositor confirms locked & engages PrivacyGate!
+    let lock = lock_mgr.lock(&qh, ());
+    queue.roundtrip(&mut state)?;
+    assert!(state.lock_confirmed, "compositor must send ext_session_lock_v1::locked");
+    assert!(!state.lock_finished);
+
+    let (locked_now, ai_blocked) = {
+        let srv = shared_srv.lock().unwrap();
+        let locked = srv.state().is_session_locked();
+        let blocked = !srv
+            .state()
+            .core
+            .privacy_gate()
+            .allows_protocol(ClientRole::AiAgent, GatedProtocol::Screencopy);
+        drop(srv);
+        (locked, blocked)
+    };
+    assert!(locked_now);
+    assert!(ai_blocked, "session lock must immediately block AI screencopy");
+
+    // 2. Create full-output lock surface -> receives 1920x1080 configure and records commit!
+    let lock_wl = comp.create_surface(&qh, ());
+    let lock_surface = lock.get_lock_surface(&lock_wl, &output, &qh, ());
+    queue.roundtrip(&mut state)?;
+    assert_eq!(state.lock_surface_sizes, vec![(1920, 1080)]);
+
+    lock_wl.commit();
+    queue.roundtrip(&mut state)?;
+    let committed = {
+        let srv = shared_srv.lock().unwrap();
+        let res = srv.state().is_lock_surface_committed() && srv.state().lock_surface_count() == 1;
+        drop(srv);
+        res
+    };
+    assert!(committed, "lock surface commit must be tracked for zero-flash sleep handshake");
+
+    // 3. Unlock cleanly -> releases session lock & ScreenLock privacy while keeping clipboard mask!
+    lock_surface.destroy();
+    lock_wl.destroy();
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut state)?;
+
+    let (still_locked, privacy_after) = {
+        let srv = shared_srv.lock().unwrap();
+        let res = (
+            srv.state().is_session_locked(),
+            srv.state().core.privacy_gate().state(),
+        );
+        drop(srv);
+        res
+    };
+    assert!(!still_locked);
+    assert!(!privacy_after.active);
+    assert!(
+        privacy_after.clipboard_masked,
+        "clipboard must remain masked after screen unlock until next user copy"
+    );
 
     stop.store(true, Ordering::Relaxed);
     let _ = bg.join();

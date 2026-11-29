@@ -489,6 +489,7 @@ impl CompositorCore {
             CompositorAction::ModifyOrGraftFocusedApp => {
                 ActionOutcome::ShellSignal("modify_or_graft_focused")
             }
+            CompositorAction::ExitSession => ActionOutcome::ExitRequested,
             CompositorAction::ViewTag(tag) => {
                 TagMask::from_tag(tag).map_or(ActionOutcome::NoOp, |mask| {
                     self.view_tags(mask);

@@ -11,6 +11,10 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["nested"]
+nested = ["smithay/backend_winit", "smithay/renderer_gl"]
+
 [dependencies]
 clap.workspace = true
 png.workspace = true

@@ -47,6 +47,8 @@ schemars = "1.2.2"
 
 # Async runtime, filesystem watching, errors, logging, CLI
 tokio = { version = "1.54.1", features = ["full"] }
+futures-util = "0.3.34"
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 notify = "8.2.0"
 thiserror = "2.0.21"
 tracing = "0.1.44"

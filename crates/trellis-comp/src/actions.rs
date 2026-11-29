@@ -111,6 +111,8 @@ pub enum CompositorAction {
     ToggleVoiceWorkshop,
     /// Open AI pre-scoped to the focused Living App's source/provenance (`Super+Shift+G`).
     ModifyOrGraftFocusedApp,
+    /// Cleanly exit the Trellis compositor and return to the display manager (`Super+Shift+E`).
+    ExitSession,
 
     // --- Classic `dwl` Window Manager Controls ---
     /// View a single 1-based tag (`1..=9`).
@@ -146,6 +148,8 @@ pub enum ActionOutcome {
     CloseWindowRequested(u64),
     /// Forward an immutable shell/supervisor escape hatch signal (safe mode, AI console, etc.).
     ShellSignal(&'static str),
+    /// User requested a clean compositor/session logout (`Super+Shift+E`).
+    ExitRequested,
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
@@ -172,6 +176,9 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, true, KeySymbol::Space) => return Some(CompositorAction::ToggleVoiceWorkshop),
         (false, true, KeySymbol::Letter('g' | 'G')) => {
             return Some(CompositorAction::ModifyOrGraftFocusedApp);
+        }
+        (false, true, KeySymbol::Letter('e' | 'E')) => {
+            return Some(CompositorAction::ExitSession);
         }
         _ => {}
     }
@@ -200,6 +207,129 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, true, KeySymbol::Return) => {
             Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))
         }
+        _ => None,
+    }
+}
+
+/// Stateful tracker translating raw Linux `evdev` scancodes (press/release) into
+/// [`KeyModifiers`] and [`KeySymbol`] pairs.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EvdevKeyTracker {
+    held_bits: u8,
+}
+
+impl EvdevKeyTracker {
+    const LEFT_SUPER: u8 = 1 << 0;
+    const RIGHT_SUPER: u8 = 1 << 1;
+    const LEFT_SHIFT: u8 = 1 << 2;
+    const RIGHT_SHIFT: u8 = 1 << 3;
+    const LEFT_CTRL: u8 = 1 << 4;
+    const RIGHT_CTRL: u8 = 1 << 5;
+    const LEFT_ALT: u8 = 1 << 6;
+    const RIGHT_ALT: u8 = 1 << 7;
+
+    /// Returns the currently held [`KeyModifiers`].
+    #[must_use]
+    pub const fn modifiers(&self) -> KeyModifiers {
+        let mut mods = KeyModifiers::NONE;
+        if (self.held_bits & (Self::LEFT_SUPER | Self::RIGHT_SUPER)) != 0 {
+            mods = mods.with_super();
+        }
+        if (self.held_bits & (Self::LEFT_SHIFT | Self::RIGHT_SHIFT)) != 0 {
+            mods = mods.with_shift();
+        }
+        if (self.held_bits & (Self::LEFT_CTRL | Self::RIGHT_CTRL)) != 0 {
+            mods = mods.with_ctrl();
+        }
+        if (self.held_bits & (Self::LEFT_ALT | Self::RIGHT_ALT)) != 0 {
+            mods = mods.with_alt();
+        }
+        mods
+    }
+
+    const fn set_bit(&mut self, mask: u8, pressed: bool) {
+        if pressed {
+            self.held_bits |= mask;
+        } else {
+            self.held_bits &= !mask;
+        }
+    }
+
+    /// Updates held modifier state for `evdev_code`, returning `Some((mods, symbol))` when
+    /// a non-modifier key is pressed (`pressed == true`).
+    pub const fn handle_evdev(
+        &mut self,
+        evdev_code: u32,
+        pressed: bool,
+    ) -> Option<(KeyModifiers, KeySymbol)> {
+        let modifier_mask = match evdev_code {
+            125 => Some(Self::LEFT_SUPER),
+            126 => Some(Self::RIGHT_SUPER),
+            42 => Some(Self::LEFT_SHIFT),
+            54 => Some(Self::RIGHT_SHIFT),
+            29 => Some(Self::LEFT_CTRL),
+            97 => Some(Self::RIGHT_CTRL),
+            56 => Some(Self::LEFT_ALT),
+            100 => Some(Self::RIGHT_ALT),
+            _ => None,
+        };
+        if let Some(mask) = modifier_mask {
+            self.set_bit(mask, pressed);
+            return None;
+        }
+
+        if !pressed {
+            return None;
+        }
+        match evdev_to_key_symbol(evdev_code) {
+            Some(sym) => Some((self.modifiers(), sym)),
+            None => None,
+        }
+    }
+}
+
+/// Converts a standard US-QWERTY Linux `evdev` scancode into a [`KeySymbol`].
+#[must_use]
+pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
+    match evdev_code {
+        1 => Some(KeySymbol::Escape),
+        2 => Some(KeySymbol::Digit(1)),
+        3 => Some(KeySymbol::Digit(2)),
+        4 => Some(KeySymbol::Digit(3)),
+        5 => Some(KeySymbol::Digit(4)),
+        6 => Some(KeySymbol::Digit(5)),
+        7 => Some(KeySymbol::Digit(6)),
+        8 => Some(KeySymbol::Digit(7)),
+        9 => Some(KeySymbol::Digit(8)),
+        10 => Some(KeySymbol::Digit(9)),
+        16 => Some(KeySymbol::Letter('q')),
+        17 => Some(KeySymbol::Letter('w')),
+        18 => Some(KeySymbol::Letter('e')),
+        19 => Some(KeySymbol::Letter('r')),
+        20 => Some(KeySymbol::Letter('t')),
+        21 => Some(KeySymbol::Letter('y')),
+        22 => Some(KeySymbol::Letter('u')),
+        23 => Some(KeySymbol::Letter('i')),
+        24 => Some(KeySymbol::Letter('o')),
+        25 => Some(KeySymbol::Letter('p')),
+        28 => Some(KeySymbol::Return),
+        30 => Some(KeySymbol::Letter('a')),
+        31 => Some(KeySymbol::Letter('s')),
+        32 => Some(KeySymbol::Letter('d')),
+        33 => Some(KeySymbol::Letter('f')),
+        34 => Some(KeySymbol::Letter('g')),
+        35 => Some(KeySymbol::Letter('h')),
+        36 => Some(KeySymbol::Letter('j')),
+        37 => Some(KeySymbol::Letter('k')),
+        38 => Some(KeySymbol::Letter('l')),
+        44 => Some(KeySymbol::Letter('z')),
+        45 => Some(KeySymbol::Letter('x')),
+        46 => Some(KeySymbol::Letter('c')),
+        47 => Some(KeySymbol::Letter('v')),
+        48 => Some(KeySymbol::Letter('b')),
+        49 => Some(KeySymbol::Letter('n')),
+        50 => Some(KeySymbol::Letter('m')),
+        57 => Some(KeySymbol::Space),
         _ => None,
     }
 }
@@ -246,5 +376,36 @@ mod tests {
             resolve_keybind(KeyModifiers::default(), KeySymbol::Letter('m')),
             None
         );
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('e')),
+            Some(CompositorAction::ExitSession)
+        );
+    }
+
+    #[test]
+    fn evdev_key_tracker_resolves_chords_and_releases_modifiers_cleanly() {
+        let mut tracker = EvdevKeyTracker::default();
+        assert_eq!(tracker.modifiers(), KeyModifiers::NONE);
+
+        // Press LeftSuper (125) + LeftShift (42) + E (18) -> ExitSession chord.
+        assert_eq!(tracker.handle_evdev(125, true), None);
+        assert_eq!(tracker.handle_evdev(42, true), None);
+        assert_eq!(
+            tracker.handle_evdev(18, true),
+            Some((KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('e')))
+        );
+
+        // Release E emits nothing; release Shift leaves Super alone.
+        assert_eq!(tracker.handle_evdev(18, false), None);
+        assert_eq!(tracker.handle_evdev(42, false), None);
+        assert_eq!(tracker.modifiers(), KeyModifiers::SUPER);
+
+        // Press 2 (evdev 3) -> Super+2.
+        assert_eq!(
+            tracker.handle_evdev(3, true),
+            Some((KeyModifiers::SUPER, KeySymbol::Digit(2)))
+        );
+        // Unknown evdev code returns None cleanly.
+        assert_eq!(tracker.handle_evdev(999, true), None);
     }
 }

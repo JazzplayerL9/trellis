@@ -1,0 +1,224 @@
+//! Interactive nested `winit` Wayland compositor window (`trellis-comp --nested`).
+//!
+//! Lets developers run a live, interactive Trellis Desktop compositor inside a normal
+//! window on their existing Wayland or X11 session without leaving their current desktop:
+//! - Binds a real Wayland socket (`WAYLAND_DISPLAY=wayland-trellis-nested` by default)
+//!   backed by [`crate::HeadlessWaylandServer`].
+//! - Translates live keyboard events through [`crate::actions::EvdevKeyTracker`] into
+//!   immutable escape hatches (`Super+Shift+P` Privacy Blackout, `Super+Shift+E` clean
+//!   exit) and classic `dwl` tiling bindings (`Super+1..9`, `Super+M`/`T`/`F`, `Super+H`/`L`).
+//! - Renders the live desktop frame (status bar, SSD borders, Privacy Blackout border, and
+//!   any connected client `wl_shm` surfaces such as `trellis-shell --layer-shell`) via
+//!   Smithay's OpenGL ES (`GlesRenderer`) + `winit` backend.
+
+use std::path::Path;
+use std::time::Duration;
+
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::input::{InputEvent, KeyState, KeyboardKeyEvent as _};
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::{Frame, ImportMem as _, Renderer as _};
+use smithay::backend::winit::{self, WinitEvent};
+use smithay::reexports::winit::dpi::LogicalSize;
+use smithay::reexports::winit::window::WindowAttributes;
+use smithay::utils::{Physical, Rectangle, Size, Transform};
+use thiserror::Error;
+use tracing::info;
+use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
+
+use crate::actions::{ActionOutcome, EvdevKeyTracker};
+use crate::headless_render::render_desktop_snapshot;
+use crate::rules::WindowKind;
+use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer};
+use crate::workspace::NewWindowSpec;
+
+/// Errors produced when initializing or running the nested `winit` compositor window.
+#[derive(Debug, Error)]
+pub enum NestedError {
+    /// Failed to initialize the `winit` / EGL graphics backend.
+    #[error("failed to initialize nested winit backend: {0}")]
+    WinitInit(String),
+
+    /// Failed to bind or pump the Wayland server socket.
+    #[error(transparent)]
+    Wayland(#[from] HeadlessError),
+
+    /// OpenGL ES rendering or buffer swap error.
+    #[error("nested renderer error: {0}")]
+    Render(String),
+}
+
+/// Launches an interactive nested `winit` Trellis compositor window bound to
+/// `runtime_dir/wayland_display`.
+///
+/// Press `Super+Shift+E` or close the host window to exit cleanly.
+///
+/// # Errors
+///
+/// Returns [`NestedError`] if `winit`/EGL initialization, Wayland socket binding, or GL
+/// rendering fails.
+pub fn run_nested_winit(
+    runtime_dir: &Path,
+    wayland_display: &str,
+    config: &TrellisConfig,
+) -> Result<(), NestedError> {
+    let attrs = WindowAttributes::default()
+        .with_title("Trellis Desktop — Nested Dev Compositor")
+        .with_inner_size(LogicalSize::new(1280_u32, 720_u32));
+
+    let (mut backend, mut event_loop) = winit::init_from_attributes::<GlesRenderer>(attrs)
+        .map_err(|err| NestedError::WinitInit(err.to_string()))?;
+
+    let initial_size = backend.window_size();
+    let init_w = u32::try_from(initial_size.w).unwrap_or(1280).max(320);
+    let init_h = u32::try_from(initial_size.h).unwrap_or(720).max(240);
+
+    let mut server = HeadlessWaylandServer::bind_in_dir(
+        runtime_dir,
+        wayland_display,
+        config.clone(),
+        init_w,
+        init_h,
+    )?;
+
+    // Seed two starter placeholders so the user immediately sees dwl master-stack tiling
+    // until real Wayland clients connect over WAYLAND_DISPLAY.
+    let _ = server.state_mut().core.map_window(NewWindowSpec {
+        app_id: "trellis-nested".to_owned(),
+        title: format!("WAYLAND_DISPLAY={wayland_display}"),
+        initial_size: (640, 480),
+        kind: WindowKind::Normal,
+        parent_terminal_id: None,
+    });
+    let _ = server.state_mut().core.map_window(NewWindowSpec {
+        app_id: "trellis-hints".to_owned(),
+        title: "SUPER+M/T/F  SUPER+SHIFT+P PRIVACY  SUPER+SHIFT+E EXIT".to_owned(),
+        initial_size: (640, 480),
+        kind: WindowKind::Normal,
+        parent_terminal_id: None,
+    });
+
+    info!(
+        socket = %server.socket_path().display(),
+        wayland_display,
+        "started nested Trellis Desktop window (Super+Shift+E or close window to exit)"
+    );
+
+    let mut keys = EvdevKeyTracker::default();
+    let mut should_exit = false;
+    let mut dirty = true;
+
+    while !should_exit {
+        server.pump_once()?;
+
+        let _ = event_loop.dispatch_new_events(|event| match event {
+            WinitEvent::CloseRequested => {
+                should_exit = true;
+            }
+            WinitEvent::Resized { size, .. } => {
+                let w = u32::try_from(size.w).unwrap_or(init_w).max(1);
+                let h = u32::try_from(size.h).unwrap_or(init_h).max(1);
+                server.state_mut().resize_output(w, h);
+                dirty = true;
+            }
+            WinitEvent::Redraw => {
+                dirty = true;
+            }
+            WinitEvent::Input(InputEvent::Keyboard { event }) => {
+                let evdev = event.key_code().raw().saturating_sub(8);
+                let pressed = event.state() == KeyState::Pressed;
+                if let Some((mods, sym)) = keys.handle_evdev(evdev, pressed)
+                    && let Ok(Some(outcome)) = server.simulate_key(mods, sym)
+                {
+                    if outcome == ActionOutcome::ExitRequested {
+                        should_exit = true;
+                    }
+                    dirty = true;
+                }
+            }
+            WinitEvent::Focus(_) | WinitEvent::Input(_) => {}
+        });
+
+        if should_exit {
+            break;
+        }
+
+        if dirty {
+            render_nested_frame(&mut backend, &server, config)?;
+            dirty = false;
+        } else {
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    info!("nested Trellis compositor exited cleanly");
+    Ok(())
+}
+
+fn render_nested_frame(
+    backend: &mut winit::WinitGraphicsBackend<GlesRenderer>,
+    server: &HeadlessWaylandServer,
+    config: &TrellisConfig,
+) -> Result<(), NestedError> {
+    let privacy = server.state().core.privacy_gate().state();
+    let snapshot = StateSnapshot {
+        config: config.clone(),
+        wm: server.wm_state(),
+        privacy: privacy.clone(),
+        ai: AiStatusState {
+            provider_mode: AiProviderMode::Local,
+            model_label: "nested".to_owned(),
+            voice_state: if privacy.active {
+                VoiceState::BlackoutSevered
+            } else {
+                VoiceState::Off
+            },
+            quota_remaining_pct: None,
+        },
+        ..StateSnapshot::default()
+    };
+
+    let mut fb = render_desktop_snapshot(&snapshot, "NESTED DEV");
+    server.state().composite_shm_overlays(&mut fb);
+
+    let fb_w = i32::try_from(fb.width()).unwrap_or(1);
+    let fb_h = i32::try_from(fb.height()).unwrap_or(1);
+    let win_size = backend.window_size();
+    let full_rect: Rectangle<i32, Physical> = Rectangle::from_size(win_size);
+
+    {
+        let (renderer, mut target) = backend
+            .bind()
+            .map_err(|err| NestedError::Render(err.to_string()))?;
+        let tex = renderer
+            .import_memory(
+                fb.as_rgba(),
+                Fourcc::Abgr8888,
+                Size::from((fb_w, fb_h)),
+                false,
+            )
+            .map_err(|err| NestedError::Render(err.to_string()))?;
+        let mut frame = renderer
+            .render(&mut target, win_size, Transform::Normal)
+            .map_err(|err| NestedError::Render(err.to_string()))?;
+        Frame::render_texture_from_to(
+            &mut frame,
+            &tex,
+            Rectangle::from_size(Size::from((f64::from(fb_w), f64::from(fb_h)))),
+            full_rect,
+            &[full_rect],
+            &[full_rect],
+            Transform::Normal,
+            1.0,
+        )
+        .map_err(|err| NestedError::Render(err.to_string()))?;
+        let _ = frame
+            .finish()
+            .map_err(|err| NestedError::Render(err.to_string()))?;
+    }
+
+    backend
+        .submit(None)
+        .map_err(|err| NestedError::Render(err.to_string()))?;
+    Ok(())
+}
