@@ -112,7 +112,7 @@
 - **Live hardware feedback (same day):** VLC/XWayland works. Firefox right-click menus missing → root cause: Trellis forced libinput *clickfinger*, turning corner presses into left clicks (`d6344ae`: device default + `[input] touchpad_click_method`; HiDPI popup content size via `wp_viewport`; `info` logging by default). Found by running real Firefox against an isolated headless compositor with GPU dmabuf on the render node (probe kept at `~/.cache/trellis-probes/popup_probe.rs`, not committed).
   - `bac4702` popups shown only once mapped (Firefox commits menu content to a subsurface before acking configure → one-frame flash at the window's top-left).
   - `73987ba` pointer sluggishness: cursor motion / GPU-client frames reuse a cached base texture (GPU passes only) instead of a ~20–30 ms CPU re-render + 16 MB upload per motion at 2x; cursor always GPU-drawn.
-- **Merged `dev` → `main` at `d6344ae`** (fast-forward, user request). Rule #8: mutants run on changed core files this session (216/1); Miri run on `trellis-proto` + core `trellis-comp` modules started afterwards (see next entry for result).
+- **Merged `dev` → `main` at `d6344ae`** (fast-forward, user request). Rule #8: mutants run on changed core files this session (216/1); **Miri afterwards: clean** — `trellis-proto` 33/33, `trellis-comp` core (`workspace`, `tags`, `layout`, `privacy`) 53/53, no UB (`-Zmiri-disable-isolation`).
 - **Next Step:** user re-test (menus, pointer feel, reload persistence). Known remaining perf cost: every `wl_shm` commit (e.g. foot output) still rebuilds the CPU base; fix = per-surface cached GPU textures for shm windows.
 
 ### 2026-11-29 — Session 14 (Branch `dev`: `XWayland` Bridge Completed, `Send`-Safe Server & X11 Reload Restore)
