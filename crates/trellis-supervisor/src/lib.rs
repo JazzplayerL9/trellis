@@ -16,11 +16,15 @@
 //!   with hard per-frame byte limits enforced *while reading* (preventing memory exhaustion
 //!   from runaway clients) and immediately severs AI/MCP sockets when Privacy Blackout
 //!   Mode engages.
+//! - **Role-claim verification ([`role_verify`]):** Checks privileged `Hello` role claims
+//!   against the peer executable (`SO_PEERCRED` + `/proc/<pid>/exe`). This raises the bar
+//!   for casual spoofing but is not a security boundary against same-UID processes.
 
 pub mod broker;
 pub mod dbus;
 pub mod error;
 pub mod pipewire;
+pub mod role_verify;
 pub mod server;
 pub mod watcher;
 

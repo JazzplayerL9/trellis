@@ -8,12 +8,14 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, info, warn};
 use trellis_proto::{
-    ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, ProtoError, SupervisorEvent,
+    ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, ProtoError,
+    SupervisorEvent,
     ipc::{decode_frame, encode_frame},
 };
 
 use crate::broker::SupervisorBroker;
 use crate::error::SupervisorError;
+use crate::role_verify::RoleVerifier;
 
 /// Binds a Unix domain socket at `socket_path` (removing any stale socket file first) and
 /// returns the bound [`UnixListener`].
@@ -43,8 +45,8 @@ pub fn bind_socket(socket_path: &Path) -> Result<UnixListener, SupervisorError> 
     })
 }
 
-/// Runs the IPC accept loop until the task is cancelled or an unrecoverable listener error
-/// occurs.
+/// Runs the IPC accept loop with the production [`RoleVerifier`] (`/proc/<pid>/exe`
+/// file-name check) until the task is cancelled or an unrecoverable listener error occurs.
 ///
 /// # Errors
 /// Returns [`SupervisorError::Io`] if accepting from the listener fails.
@@ -52,6 +54,23 @@ pub async fn serve(
     listener: UnixListener,
     socket_path: PathBuf,
     broker: SupervisorBroker,
+) -> Result<(), SupervisorError> {
+    serve_with_verifier(listener, socket_path, broker, RoleVerifier::default()).await
+}
+
+/// Runs the IPC accept loop, verifying privileged `Hello` role claims with `verifier`.
+///
+/// Tests (which run inside the cargo harness binary, not `trellis-comp`) inject a policy
+/// here; production should use [`serve`]. See [`crate::role_verify`] for what verification
+/// does and does not guarantee.
+///
+/// # Errors
+/// Returns [`SupervisorError::Io`] if accepting from the listener fails.
+pub async fn serve_with_verifier(
+    listener: UnixListener,
+    socket_path: PathBuf,
+    broker: SupervisorBroker,
+    verifier: RoleVerifier,
 ) -> Result<(), SupervisorError> {
     info!(path = %socket_path.display(), "trellis-supervisor IPC listening");
     loop {
@@ -63,8 +82,9 @@ pub async fn serve(
                 source,
             })?;
         let client_broker = broker.clone();
+        let client_verifier = verifier.clone();
         tokio::spawn(async move {
-            handle_client(stream, client_broker).await;
+            handle_client(stream, client_broker, client_verifier).await;
         });
     }
 }
@@ -179,6 +199,10 @@ async fn send_event<W: AsyncWriteExt + Unpin>(
 struct ClientSession {
     role: ClientRole,
     subscribed: bool,
+    /// Set after the first accepted `Hello`; roles are immutable for the connection.
+    hello_done: bool,
+    /// Peer PID captured from `SO_PEERCRED` at accept time.
+    peer_pid: Option<i32>,
 }
 
 enum ClientControl {
@@ -190,6 +214,7 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
     line: &str,
     session: &mut ClientSession,
     broker: &SupervisorBroker,
+    verifier: &RoleVerifier,
     write_half: &mut W,
 ) -> ClientControl {
     let req = match decode_frame::<IpcRequest>(line) {
@@ -215,12 +240,48 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
         protocol_version,
     } = req
     {
+        if session.hello_done {
+            // A role is fixed for the lifetime of the connection: re-identifying could
+            // escalate privileges or dodge Privacy Blackout severance.
+            let resp = IpcResponse::Error {
+                code: "duplicate_hello".to_owned(),
+                message: format!(
+                    "Hello already accepted for role `{:?}`; roles cannot change mid-session",
+                    session.role
+                ),
+            };
+            return if send_event(write_half, &SupervisorEvent::Response(resp))
+                .await
+                .is_ok()
+            {
+                ClientControl::Continue
+            } else {
+                ClientControl::Disconnect
+            };
+        }
         if !trellis_proto::CURRENT_PROTOCOL_VERSION.accepts_client(protocol_version) {
             let resp = broker.handle_request(session.role, req).await;
             let _ = send_event(write_half, &SupervisorEvent::Response(resp)).await;
             return ClientControl::Disconnect;
         }
+        if let Err(rejection) = verifier.verify(claimed, session.peer_pid) {
+            warn!(role = ?claimed, %rejection, "rejected unverified privileged role claim");
+            let _ = broker
+                .record_health(
+                    "ipc",
+                    HealthSeverity::Warning,
+                    format!("rejected unverified `{claimed:?}` role claim: {rejection}"),
+                )
+                .await;
+            let resp = IpcResponse::Error {
+                code: "role_unverified".to_owned(),
+                message: format!("role `{claimed:?}` rejected: {rejection}"),
+            };
+            let _ = send_event(write_half, &SupervisorEvent::Response(resp)).await;
+            return ClientControl::Disconnect;
+        }
         session.role = claimed;
+        session.hello_done = true;
         if session.role.blocked_in_privacy_mode() && broker.is_privacy_active().await {
             let resp = IpcResponse::Error {
                 code: "privacy_blackout".to_owned(),
@@ -254,7 +315,8 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
     }
 }
 
-async fn handle_client(stream: UnixStream, broker: SupervisorBroker) {
+async fn handle_client(stream: UnixStream, broker: SupervisorBroker, verifier: RoleVerifier) {
+    let peer_pid = stream.peer_cred().ok().and_then(|cred| cred.pid());
     let (read_half, mut write_half) = stream.into_split();
     // Partial frames persist across `select!` iterations (cancel-safe), see
     // `BoundedLineReader`.
@@ -264,6 +326,8 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker) {
     let mut session = ClientSession {
         role: ClientRole::Cli,
         subscribed: false,
+        hello_done: false,
+        peer_pid,
     };
     let mut delta_rx = broker.subscribe_deltas();
     let mut privacy_rx = broker.subscribe_privacy_active();
@@ -302,7 +366,7 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker) {
                     Ok(None) => break,
                     Ok(Some(line)) => {
                         if matches!(
-                            dispatch_incoming_line(&line, &mut session, &broker, &mut write_half).await,
+                            dispatch_incoming_line(&line, &mut session, &broker, &verifier, &mut write_half).await,
                             ClientControl::Disconnect
                         ) {
                             break;

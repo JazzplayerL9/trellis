@@ -24,7 +24,8 @@ use trellis_proto::config::RgbaColor;
 use trellis_shell::LayerShellClient;
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
 use trellis_supervisor::broker::SupervisorBroker;
-use trellis_supervisor::server::{bind_socket, serve};
+use trellis_supervisor::role_verify::RoleVerifier;
+use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 
 fn isolated_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -49,6 +50,13 @@ fn snapshot_comp(
     (wm, shm)
 }
 
+/// The shell IPC client runs inside this test binary, not a real `trellis-shell`, so let
+/// this executable claim the role (still via real `SO_PEERCRED` + `/proc` resolution).
+fn this_binary_verifier() -> Result<RoleVerifier, std::io::Error> {
+    let me = std::env::current_exe()?;
+    Ok(RoleVerifier::with_exe_policy(move |_, exe| exe == me))
+}
+
 async fn wait_for<F: Fn() -> bool>(cond: F) -> bool {
     for _ in 0..60 {
         if cond() {
@@ -70,7 +78,12 @@ async fn supervisor_hot_reload_repaints_live_layer_shell_shm_buffer_in_headless_
     let sup_sock = dir.join("supervisor.sock");
     let broker = SupervisorBroker::new(initial_cfg.clone());
     let listener = bind_socket(&sup_sock)?;
-    let sup_task = tokio::spawn(serve(listener, sup_sock.clone(), broker.clone()));
+    let sup_task = tokio::spawn(serve_with_verifier(
+        listener,
+        sup_sock.clone(),
+        broker.clone(),
+        this_binary_verifier()?,
+    ));
 
     let mut comp =
         HeadlessWaylandServer::bind_in_dir(&dir, "wayland-trellis-e2e-0", initial_cfg, 1280, 720)?;

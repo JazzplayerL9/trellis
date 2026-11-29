@@ -15,7 +15,15 @@ use trellis_proto::{
     ipc::{decode_frame, encode_frame},
 };
 use trellis_supervisor::broker::SupervisorBroker;
-use trellis_supervisor::server::{bind_socket, serve};
+use trellis_supervisor::role_verify::RoleVerifier;
+use trellis_supervisor::server::{bind_socket, serve, serve_with_verifier};
+
+/// Verifier that lets *this* test binary claim any role, while still exercising the real
+/// `SO_PEERCRED` + `/proc/<pid>/exe` resolution path.
+fn test_verifier() -> Result<RoleVerifier, std::io::Error> {
+    let me = std::env::current_exe()?;
+    Ok(RoleVerifier::with_exe_policy(move |_, exe| exe == me))
+}
 
 fn unique_socket_path(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -58,7 +66,12 @@ async fn config_hot_reload_broadcasts_valid_and_rejects_broken_toml()
     let sock = unique_socket_path("hotreload");
     let broker = SupervisorBroker::new(TrellisConfig::default());
     let listener = bind_socket(&sock)?;
-    let server_task = tokio::spawn(serve(listener, sock.clone(), broker.clone()));
+    let server_task = tokio::spawn(serve_with_verifier(
+        listener,
+        sock.clone(),
+        broker.clone(),
+        test_verifier()?,
+    ));
 
     let stream = UnixStream::connect(&sock).await?;
     let (r, mut w) = stream.into_split();
@@ -150,7 +163,12 @@ async fn privacy_blackout_severs_ai_while_keeping_shell_alive_and_blocks_ai_over
     let sock = unique_socket_path("privacy");
     let broker = SupervisorBroker::new(TrellisConfig::default());
     let listener = bind_socket(&sock)?;
-    let server_task = tokio::spawn(serve(listener, sock.clone(), broker.clone()));
+    let server_task = tokio::spawn(serve_with_verifier(
+        listener,
+        sock.clone(),
+        broker.clone(),
+        test_verifier()?,
+    ));
 
     let (mut sh_reader, mut sh_w) = connect_role(&sock, ClientRole::Shell, true).await?;
     let (mut ai_reader, mut ai_w) = connect_role(&sock, ClientRole::AiAgent, true).await?;
@@ -247,7 +265,12 @@ async fn oversized_frame_disconnects_attacker_without_affecting_other_clients()
     let sock = unique_socket_path("oversized");
     let broker = SupervisorBroker::new(TrellisConfig::default());
     let listener = bind_socket(&sock)?;
-    let server_task = tokio::spawn(serve(listener, sock.clone(), broker));
+    let server_task = tokio::spawn(serve_with_verifier(
+        listener,
+        sock.clone(),
+        broker,
+        test_verifier()?,
+    ));
 
     // Attacker streams > 1 MiB without a newline.
     let (att_r, mut att_w) = UnixStream::connect(&sock).await?.into_split();
@@ -286,7 +309,12 @@ async fn incompatible_protocol_version_is_rejected_and_disconnected()
     let sock = unique_socket_path("badproto");
     let broker = SupervisorBroker::new(TrellisConfig::default());
     let listener = bind_socket(&sock)?;
-    let server_task = tokio::spawn(serve(listener, sock.clone(), broker));
+    let server_task = tokio::spawn(serve_with_verifier(
+        listener,
+        sock.clone(),
+        broker,
+        test_verifier()?,
+    ));
 
     let (r, mut w) = UnixStream::connect(&sock).await?.into_split();
     let mut reader = BufReader::new(r);
@@ -320,7 +348,12 @@ async fn system_telemetry_enforces_role_and_clamps_bounds() -> Result<(), Box<dy
     let sock = unique_socket_path("telemetry");
     let broker = SupervisorBroker::new(TrellisConfig::default());
     let listener = bind_socket(&sock)?;
-    let server_task = tokio::spawn(serve(listener, sock.clone(), broker));
+    let server_task = tokio::spawn(serve_with_verifier(
+        listener,
+        sock.clone(),
+        broker,
+        test_verifier()?,
+    ));
 
     let (mut sh_reader, _sh_w) = connect_role(&sock, ClientRole::Shell, true).await?;
     let (mut sys_reader, mut sys_w) = connect_role(&sock, ClientRole::SystemDaemon, false).await?;
@@ -402,7 +435,12 @@ async fn sleep_lock_severs_ai_until_unlock_and_masks_clipboard()
     let sock = unique_socket_path("sleep-lock");
     let broker = SupervisorBroker::new(TrellisConfig::default());
     let listener = bind_socket(&sock)?;
-    let server_task = tokio::spawn(serve(listener, sock.clone(), broker.clone()));
+    let server_task = tokio::spawn(serve_with_verifier(
+        listener,
+        sock.clone(),
+        broker.clone(),
+        test_verifier()?,
+    ));
 
     let (mut ai_reader, _ai_w) = connect_role(&sock, ClientRole::AiAgent, true).await?;
 
@@ -478,7 +516,12 @@ async fn large_request_split_around_a_delta_is_not_corrupted()
     let sock = unique_socket_path("split-frame");
     let broker = SupervisorBroker::new(TrellisConfig::default());
     let listener = bind_socket(&sock)?;
-    let server_task = tokio::spawn(serve(listener, sock.clone(), broker.clone()));
+    let server_task = tokio::spawn(serve_with_verifier(
+        listener,
+        sock.clone(),
+        broker.clone(),
+        test_verifier()?,
+    ));
 
     let (mut reader, mut w) = connect_role(&sock, ClientRole::AiAgent, true).await?;
 
@@ -510,6 +553,143 @@ async fn large_request_split_around_a_delta_is_not_corrupted()
         read_event(&mut reader).await?,
         Some(SupervisorEvent::Response(IpcResponse::Ok)),
         "the full request must be decoded, not a truncated tail"
+    );
+
+    server_task.abort();
+    let _ = std::fs::remove_file(&sock);
+    Ok(())
+}
+
+#[tokio::test]
+async fn production_verifier_rejects_spoofed_privileged_roles_and_disconnects()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sock = unique_socket_path("spoof-role");
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let listener = bind_socket(&sock)?;
+    // Production default: only real `trellis-comp` / `trellis-shell` / `trellis-supervisor`
+    // executables may claim privileged roles; this cargo test binary is none of them.
+    let server_task = tokio::spawn(serve(listener, sock.clone(), broker.clone()));
+
+    for role in [
+        ClientRole::Compositor,
+        ClientRole::Shell,
+        ClientRole::SystemDaemon,
+    ] {
+        let (r, mut w) = UnixStream::connect(&sock).await?.into_split();
+        let mut reader = BufReader::new(r);
+        send_req(
+            &mut w,
+            &IpcRequest::Hello {
+                role,
+                protocol_version: CURRENT_PROTOCOL_VERSION,
+            },
+        )
+        .await?;
+        assert!(
+            matches!(
+                read_event(&mut reader).await?,
+                Some(SupervisorEvent::Response(IpcResponse::Error { code, .. })) if code == "role_unverified"
+            ),
+            "spoofed {role:?} claim must be rejected"
+        );
+        assert_eq!(
+            read_event(&mut reader).await?,
+            None,
+            "{role:?} spoofer must be disconnected"
+        );
+    }
+
+    // Unprivileged roles need no verification.
+    let (r, mut w) = UnixStream::connect(&sock).await?.into_split();
+    let mut reader = BufReader::new(r);
+    send_req(
+        &mut w,
+        &IpcRequest::Hello {
+            role: ClientRole::AiAgent,
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+        },
+    )
+    .await?;
+    assert_eq!(
+        read_event(&mut reader).await?,
+        Some(SupervisorEvent::Response(IpcResponse::Ok))
+    );
+    assert!(!broker.is_privacy_active().await);
+
+    server_task.abort();
+    let _ = std::fs::remove_file(&sock);
+    Ok(())
+}
+
+#[tokio::test]
+async fn second_hello_is_rejected_and_role_stays_fixed() -> Result<(), Box<dyn std::error::Error>> {
+    let sock = unique_socket_path("second-hello");
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let listener = bind_socket(&sock)?;
+    let server_task = tokio::spawn(serve_with_verifier(
+        listener,
+        sock.clone(),
+        broker.clone(),
+        test_verifier()?,
+    ));
+
+    let (mut ai_reader, mut ai_w) = connect_role(&sock, ClientRole::AiAgent, true).await?;
+    send_req(
+        &mut ai_w,
+        &IpcRequest::Hello {
+            role: ClientRole::Compositor,
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+        },
+    )
+    .await?;
+    assert!(matches!(
+        read_event(&mut ai_reader).await?,
+        Some(SupervisorEvent::Response(IpcResponse::Error { code, .. })) if code == "duplicate_hello"
+    ));
+
+    // Still an AI agent: privacy control is denied...
+    send_req(
+        &mut ai_w,
+        &IpcRequest::SetPrivacyState(PrivacyState {
+            active: false,
+            trigger: None,
+            clipboard_masked: false,
+        }),
+    )
+    .await?;
+    let mut denied = false;
+    for _ in 0..4 {
+        match read_event(&mut ai_reader).await? {
+            Some(SupervisorEvent::Response(IpcResponse::Error { code, .. })) => {
+                denied = code == "permission_denied";
+                break;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    assert!(denied, "role must not have changed to Compositor");
+
+    // ...and Privacy Blackout still severs it.
+    broker
+        .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep {
+            going_to_sleep: true,
+        })
+        .await;
+    let mut severed = false;
+    for _ in 0..8 {
+        match read_event(&mut ai_reader).await? {
+            Some(SupervisorEvent::PrivacyBlackoutDisconnect) => {
+                severed = true;
+                break;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    assert!(
+        severed,
+        "AI must still be severed after a rejected second Hello"
     );
 
     server_task.abort();
