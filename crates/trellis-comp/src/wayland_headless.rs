@@ -2682,6 +2682,10 @@ impl SessionLockHandler for HeadlessWaylandState {
         self.session_locked = true;
         self.lock_surface_committed = false;
         let object = confirmation.ext_session_lock().clone();
+        // Surfaces from a previous (dead) locker must never be shown or focused again.
+        for stale in std::mem::take(&mut self.lock_surfaces) {
+            self.purge_surface_tree_buffers(stale.wl_surface());
+        }
         self.confirmed_lock = Some(ConfirmedSessionLock {
             client: object.client().map(|c| c.id()),
             object,
@@ -2706,6 +2710,18 @@ impl SessionLockHandler for HeadlessWaylandState {
     }
 
     fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
+        // Smithay hands us lock surfaces from ANY ext_session_lock_v1 object, including ones
+        // we refused. Only the confirmed locker's live lock may put a surface on screen;
+        // otherwise a refused client could show a fake lock screen and receive the password.
+        let owner_ok = self.session_locked
+            && self.confirmed_lock.as_ref().is_some_and(|confirmed| {
+                confirmed.object.is_alive()
+                    && surface.wl_surface().client().map(|c| c.id()) == confirmed.client
+            });
+        if !owner_ok {
+            warn!("ignoring ext-session-lock-v1 surface from a client that does not own the lock");
+            return;
+        }
         self.output.enter(surface.wl_surface());
         surface.with_pending_state(|state| {
             state.size = Some(Size::from((self.output_size.0, self.output_size.1)));

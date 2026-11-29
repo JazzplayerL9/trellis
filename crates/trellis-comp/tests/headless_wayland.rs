@@ -849,6 +849,24 @@ fn rogue_session_lock_client_cannot_unlock_and_keybinds_are_inert_while_locked()
             state_b.lock_finished,
             "second locker must receive `finished`"
         );
+        // B tries to put its own (fake) lock surface on screen: it must be ignored.
+        let comp_b = state_b.compositor.clone().ok_or("B: no compositor")?;
+        let out_b = state_b.bound_output.clone().ok_or("B: no output")?;
+        let fake = comp_b.create_surface(&qh_b, ());
+        let _fake_lock = lock_b.get_lock_surface(&fake, &out_b, &qh_b, ());
+        queue_b.roundtrip(&mut state_b)?;
+        assert!(
+            state_b.lock_surface_sizes.is_empty(),
+            "a refused locker's surface must not be configured"
+        );
+        {
+            let srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
+            assert_eq!(
+                srv.state().lock_surface_count(),
+                0,
+                "fake lock surface must not be tracked"
+            );
+        }
         lock_b.unlock_and_destroy();
         // B is disconnected with a protocol error, so this roundtrip is expected to fail.
         let _ = queue_b.roundtrip(&mut state_b);
