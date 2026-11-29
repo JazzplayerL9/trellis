@@ -37,6 +37,8 @@ pub mod privacy;
 pub mod reload;
 pub mod rules;
 pub mod runtime_config;
+#[cfg(feature = "drm-libseat")]
+pub mod session_wrapper;
 pub mod supervisor_bridge;
 pub mod tags;
 #[cfg(feature = "drm-libseat")]

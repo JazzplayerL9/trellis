@@ -21,6 +21,14 @@ export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
 export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
+# Qt6 apps reconnect to the new compositor after `trellis-reload` (the socket is kept alive
+# by `trellis-comp --session`), so they survive reloads instead of being relaunched.
+export QT_WAYLAND_RECONNECT="${QT_WAYLAND_RECONNECT:-1}"
+
+# Every variable this session exports into systemd/D-Bus, so cleanup can remove them all.
+SESSION_VARS="WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE \
+MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM QT_WAYLAND_RECONNECT ELECTRON_OZONE_PLATFORM_HINT \
+GDK_BACKEND SDL_VIDEODRIVER"
 
 HAS_SYSTEMD_USER=0
 if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
@@ -30,64 +38,42 @@ fi
 cleanup() {
     if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
         systemctl --user stop trellis-session.target >/dev/null 2>&1 || true
-        systemctl --user unset-environment \
-            WAYLAND_DISPLAY \
-            XDG_CURRENT_DESKTOP \
-            XDG_SESSION_DESKTOP \
-            XDG_SESSION_TYPE >/dev/null 2>&1 || true
+        # DISPLAY is pushed by trellis-comp once XWayland is ready.
+        # shellcheck disable=SC2086
+        systemctl --user unset-environment $SESSION_VARS DISPLAY >/dev/null 2>&1 || true
     fi
 }
 
 trap cleanup EXIT INT TERM HUP
 
 if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
-    systemctl --user import-environment \
-        WAYLAND_DISPLAY \
-        XDG_CURRENT_DESKTOP \
-        XDG_SESSION_DESKTOP \
-        XDG_SESSION_TYPE \
-        MOZ_ENABLE_WAYLAND \
-        QT_QPA_PLATFORM || true
+    # shellcheck disable=SC2086
+    systemctl --user import-environment $SESSION_VARS || true
 fi
 
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
-    dbus-update-activation-environment --systemd \
-        WAYLAND_DISPLAY \
-        XDG_CURRENT_DESKTOP \
-        XDG_SESSION_DESKTOP \
-        XDG_SESSION_TYPE \
-        MOZ_ENABLE_WAYLAND \
-        QT_QPA_PLATFORM >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    dbus-update-activation-environment --systemd $SESSION_VARS >/dev/null 2>&1 || true
 fi
 
 if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
     systemctl --user start --no-block trellis-session.target || true
 fi
 
-# Run the bare-metal DRM/KMS compositor in a safe reload loop:
-# - Exit 0 (Super+Shift+E): clean logout back to display manager.
-# - Exit 42 (Super+Ctrl+R / trellis-reload): restart user daemons and immediately relaunch
-#   the newly installed `trellis-comp` binary in-session (preserving reload checkpoint).
-# - Any other non-zero exit code: stop immediately (fail-safe; never infinite-loop).
-while :; do
-    set +e
-    if [ "$#" -eq 0 ]; then
-        trellis-comp --drm --wayland-display "$WAYLAND_DISPLAY"
-    else
-        trellis-comp "$@"
-    fi
-    RC=$?
-    set -e
-
-    if [ "$RC" -eq 42 ]; then
-        if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
-            systemctl --user daemon-reload >/dev/null 2>&1 || true
-            systemctl --user restart --no-block \
-                trellis-supervisor.service \
-                trellis-shell.service >/dev/null 2>&1 || true
-        fi
-        continue
-    fi
-
-    exit "$RC"
-done
+# Run the session. With no arguments, `trellis-comp --session` holds the Wayland socket and
+# runs `trellis-comp --drm` children in a reload loop:
+# - Exit 0 (Super+Shift+E): clean logout back to the display manager.
+# - Exit 42 (Super+Ctrl+R / trellis-reload): relaunch the newly installed trellis-comp on the
+#   SAME socket (restarting trellis-supervisor/trellis-shell), so terminals reattach via
+#   shpool, Qt6 apps reconnect, and other apps are relaunched from the checkpoint.
+# - Any other exit code: end the session (fail-safe; repeated rapid reloads are capped too).
+# With arguments, run `trellis-comp "$@"` once (debugging).
+set +e
+if [ "$#" -eq 0 ]; then
+    trellis-comp --session --wayland-display "$WAYLAND_DISPLAY"
+else
+    trellis-comp "$@"
+fi
+RC=$?
+set -e
+exit "$RC"

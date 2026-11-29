@@ -12,6 +12,7 @@
 //!   Privacy Blackout; `Super+M/T/F`, `Super+H/L`, `Super+1..9` drive `dwl` tiling).
 
 use std::collections::{HashMap, HashSet};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -713,15 +714,27 @@ fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
     reason
 }
 
+/// Where the DRM compositor serves Wayland clients.
+struct DrmSocket<'a> {
+    runtime_dir: &'a Path,
+    wayland_display: &'a str,
+    /// Socket held by `trellis-comp --session` (survives reloads), or `None` to bind our own.
+    inherited_listener: Option<UnixListener>,
+}
+
 fn initialize_wayland_for_drm(
-    runtime_dir: &Path,
-    wayland_display: &str,
+    socket: DrmSocket<'_>,
     config: &TrellisConfig,
     main_device: Option<u64>,
     renderer: &GlesRenderer,
     outputs: &HashMap<crtc::Handle, ActiveDrmOutput>,
     scale_override: Option<u32>,
 ) -> Result<(HeadlessWaylandServer, Option<XWaylandRuntime>), DrmBackendError> {
+    let DrmSocket {
+        runtime_dir,
+        wayland_display,
+        inherited_listener,
+    } = socket;
     let (primary_w, primary_h, mm_w, mm_h) =
         outputs.values().next().map_or((1920, 1080, 0, 0), |o| {
             (o.width, o.height, o.mm_width, o.mm_height)
@@ -735,14 +748,26 @@ fn initialize_wayland_for_drm(
         primary_h, mm_w, mm_h, output_scale, "selected DRM HiDPI output scale"
     );
 
-    let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
-        runtime_dir,
-        wayland_display,
-        config.clone(),
-        primary_w,
-        primary_h,
-        output_scale,
-    )?;
+    let mut server = match inherited_listener {
+        // Socket held by `trellis-comp --session`: it survives this compositor's reloads.
+        Some(listener) => HeadlessWaylandServer::from_listener(
+            runtime_dir,
+            wayland_display,
+            listener,
+            config.clone(),
+            primary_w,
+            primary_h,
+            output_scale,
+        )?,
+        None => HeadlessWaylandServer::bind_in_dir_scaled(
+            runtime_dir,
+            wayland_display,
+            config.clone(),
+            primary_w,
+            primary_h,
+            output_scale,
+        )?,
+    };
 
     let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
     server.enable_dmabuf(main_device, &dmabuf_formats);
@@ -778,6 +803,7 @@ pub fn run_drm_session(
     wayland_display: &str,
     config: &TrellisConfig,
     scale_override: Option<u32>,
+    inherited_listener: Option<UnixListener>,
 ) -> Result<SessionExit, DrmBackendError> {
     let (mut session, session_notifier) =
         LibSeatSession::new().map_err(|err| DrmBackendError::Seat(err.to_string()))?;
@@ -822,8 +848,11 @@ pub fn run_drm_session(
         .or_else(|| drm.device_fd().dev_id().ok());
 
     let (server, xwayland) = initialize_wayland_for_drm(
-        runtime_dir,
-        wayland_display,
+        DrmSocket {
+            runtime_dir,
+            wayland_display,
+            inherited_listener,
+        },
         config,
         main_device,
         &renderer,

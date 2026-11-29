@@ -39,7 +39,12 @@ enum NestedModArg {
 #[derive(Debug, Parser)]
 #[command(
     name = "trellis-comp",
-    about = "Minimal dwl-style Rust Wayland compositor for Trellis Desktop"
+    about = "Minimal dwl-style Rust Wayland compositor for Trellis Desktop",
+    group(clap::ArgGroup::new("mode").args(["headless", "nested", "drm", "session"]).multiple(false))
+)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "clap mode flags; mutually exclusive via the `mode` ArgGroup"
 )]
 struct Cli {
     /// Path to `trellis-supervisor` Unix socket.
@@ -57,6 +62,15 @@ struct Cli {
     /// Run bare-metal on physical monitors via DRM/KMS + `libseat` + `libinput`.
     #[arg(long)]
     drm: bool,
+
+    /// Run the login session: hold the Wayland socket and run `--drm` children, restarting on
+    /// live reload (exit 42) so reconnect-capable apps (Qt6) survive. Used by `trellis-session`.
+    #[arg(long)]
+    session: bool,
+
+    /// Internal: listening socket fd inherited from `--session` (requires `--drm`).
+    #[arg(long, requires = "drm")]
+    wayland_fd: Option<i32>,
 
     /// Modifier key for `--nested` mode (defaults to `alt` to avoid fighting host `Super`).
     #[arg(long, value_enum, default_value_t = NestedModArg::Alt)]
@@ -245,16 +259,42 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if cli.session {
+        #[cfg(feature = "drm-libseat")]
+        {
+            let runtime_dir = resolve_runtime_dir(cli.runtime_dir, None)?;
+            let extra: Vec<String> = cli
+                .scale
+                .map(|s| vec!["--scale".to_owned(), s.to_string()])
+                .unwrap_or_default();
+            let code = trellis_comp::session_wrapper::run_session(
+                &runtime_dir,
+                &cli.wayland_display,
+                &extra,
+            )?;
+            return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
+        }
+        #[cfg(not(feature = "drm-libseat"))]
+        {
+            return Err("trellis-comp was compiled without the `drm-libseat` feature".into());
+        }
+    }
+
     if cli.drm {
         #[cfg(feature = "drm-libseat")]
         {
             let runtime_dir = resolve_runtime_dir(cli.runtime_dir, None)?;
+            let inherited = cli
+                .wayland_fd
+                .map(trellis_comp::session_wrapper::adopt_inherited_listener)
+                .transpose()?;
             let user_cfg = load_config_or_default(default_user_config_path().as_deref());
             let exit = trellis_comp::wayland_drm::run_drm_session(
                 &runtime_dir,
                 &cli.wayland_display,
                 &user_cfg,
                 cli.scale,
+                inherited,
             )?;
             return Ok(match exit {
                 trellis_comp::wayland_drm::SessionExit::Logout => ExitCode::SUCCESS,

@@ -2530,6 +2530,9 @@ pub struct HeadlessWaylandServer {
     terminal_sessions: HashMap<u32, String>,
     /// GUI relaunches waiting for their pre-reload instance to exit.
     deferred_launches: Vec<DeferredLaunch>,
+    /// `false` when the socket was inherited from `trellis-comp --session`, whose file must
+    /// outlive this compositor instance.
+    owns_socket_file: bool,
 }
 
 /// A saved GUI app whose relaunch waits for the old instance (`old_pid`) to exit, or until
@@ -2586,8 +2589,37 @@ impl HeadlessWaylandServer {
         if socket_path.exists() {
             std::fs::remove_file(&socket_path)?;
         }
-
         let listener = UnixListener::bind(&socket_path)?;
+        let mut server = Self::from_listener(
+            runtime_dir,
+            socket_name,
+            listener,
+            config,
+            phys_width,
+            phys_height,
+            output_scale,
+        )?;
+        server.owns_socket_file = true;
+        Ok(server)
+    }
+
+    /// Like [`Self::bind_in_dir_scaled`] but serves an already-bound `listener` (inherited from
+    /// `trellis-comp --session`). The socket file at `runtime_dir/socket_name` belongs to the
+    /// wrapper and is **not** removed when this server drops, so it survives reloads.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if the listener cannot be made non-blocking or
+    /// [`HeadlessError::Proto`] if `config` contains invalid rules.
+    pub fn from_listener(
+        runtime_dir: &Path,
+        socket_name: &str,
+        listener: UnixListener,
+        config: TrellisConfig,
+        phys_width: u32,
+        phys_height: u32,
+        output_scale: u32,
+    ) -> Result<Self, HeadlessError> {
+        let socket_path = runtime_dir.join(socket_name);
         listener.set_nonblocking(true)?;
 
         let display: Display<HeadlessWaylandState> =
@@ -2617,6 +2649,7 @@ impl HeadlessWaylandServer {
             terminal_persistence: false,
             terminal_sessions: HashMap::new(),
             deferred_launches: Vec::new(),
+            owns_socket_file: false,
         })
     }
 
@@ -3004,6 +3037,10 @@ impl HeadlessWaylandServer {
                 !is_single_instance || spawned_single_instance.insert(app_key.clone());
             let mut relaunch = saved.clone();
             relaunch.argv = crate::persistence::normalize_relaunch_argv(relaunch.argv);
+            if let Some(old_pid) = saved.pid {
+                // If the old instance reconnects instead of dying, put it back in its slot.
+                self.state.pending_restores.insert(old_pid, restore);
+            }
             self.deferred_launches.push(DeferredLaunch {
                 saved: relaunch,
                 old_pid: saved.pid,
@@ -3066,14 +3103,37 @@ impl HeadlessWaylandServer {
         }
     }
 
+    /// Process IDs of clients that currently have a mapped toplevel.
+    fn live_toplevel_client_pids(&self) -> std::collections::HashSet<i32> {
+        self.state
+            .toplevels
+            .values()
+            .filter_map(|t| {
+                let client = self
+                    .state
+                    .display_handle
+                    .get_client(t.surface.wl_surface().id())
+                    .ok()?;
+                client
+                    .get_credentials(&self.state.display_handle)
+                    .ok()
+                    .map(|c| c.pid)
+            })
+            .collect()
+    }
+
     /// Spawns relaunches whose old instance has exited (or whose wait timed out).
     fn run_ready_deferred_launches(&mut self) {
         if self.deferred_launches.is_empty() {
             return;
         }
         let now = Instant::now();
+        let reconnected = self.live_toplevel_client_pids();
         let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_launches)
             .into_iter()
+            // The old instance reconnected on its own (e.g. Qt6 with QT_WAYLAND_RECONNECT=1
+            // via the session wrapper's persistent socket): it survived, so never duplicate it.
+            .filter(|d| !d.old_pid.is_some_and(|pid| reconnected.contains(&pid)))
             .partition(|d| {
                 now >= d.deadline || !d.old_pid.is_some_and(crate::persistence::process_alive)
             });
@@ -3104,6 +3164,7 @@ impl HeadlessWaylandServer {
             .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
             .env("MOZ_ENABLE_WAYLAND", "1")
             .env("QT_QPA_PLATFORM", "wayland;xcb")
+            .env("QT_WAYLAND_RECONNECT", "1")
             .env("GDK_BACKEND", "wayland,x11")
             .env("SDL_VIDEODRIVER", "wayland")
             .stdin(Stdio::null())
@@ -3162,6 +3223,7 @@ impl HeadlessWaylandServer {
         .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
         .env("MOZ_ENABLE_WAYLAND", "1")
         .env("QT_QPA_PLATFORM", "wayland;xcb")
+        .env("QT_WAYLAND_RECONNECT", "1")
         .env("GDK_BACKEND", "wayland,x11")
         .env("SDL_VIDEODRIVER", "wayland")
         .stdin(Stdio::null())
@@ -3225,6 +3287,7 @@ impl HeadlessWaylandServer {
                 .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
                 .env("MOZ_ENABLE_WAYLAND", "1")
                 .env("QT_QPA_PLATFORM", "wayland;xcb")
+                .env("QT_WAYLAND_RECONNECT", "1")
                 .env("GDK_BACKEND", "wayland,x11")
                 .env("SDL_VIDEODRIVER", "wayland")
                 .stdin(Stdio::null())
@@ -3391,6 +3454,8 @@ impl HeadlessWaylandServer {
 
 impl Drop for HeadlessWaylandServer {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.socket_path);
+        if self.owns_socket_file {
+            let _ = std::fs::remove_file(&self.socket_path);
+        }
     }
 }
