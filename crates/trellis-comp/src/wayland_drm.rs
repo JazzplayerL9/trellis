@@ -213,6 +213,10 @@ impl DrmRuntime {
     /// all, the reload is refused and the session keeps running: restarting without a
     /// checkpoint would drop every window and any active Privacy Blackout.
     fn request_reload(&mut self) {
+        // A terminal closed just now must be really gone before the next compositor looks for
+        // orphaned sessions to reattach.
+        self.server
+            .finish_pending_session_kills(Duration::from_secs(2));
         let ckpt = self.server.build_reload_checkpoint();
         match save_reload_checkpoint_degrading(&self.runtime_dir, &ckpt) {
             Ok(path) => {

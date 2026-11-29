@@ -2805,6 +2805,8 @@ pub struct HeadlessWaylandServer {
     terminal_mapped: std::collections::HashSet<u32>,
     /// GUI relaunches waiting for their pre-reload instance to exit.
     deferred_launches: Vec<DeferredLaunch>,
+    /// In-flight `shpool kill` processes (reaped in `pump_once`, awaited before a reload).
+    session_kills: Vec<Child>,
     /// Relaunched GUI apps by new PID, kept until the process exits so a reload that happens
     /// before their window appears still checkpoints them.
     relaunched_apps: HashMap<u32, SavedGuiApp>,
@@ -2928,6 +2930,7 @@ impl HeadlessWaylandServer {
             terminal_sessions: HashMap::new(),
             terminal_mapped: std::collections::HashSet::new(),
             deferred_launches: Vec::new(),
+            session_kills: Vec::new(),
             relaunched_apps: HashMap::new(),
             owns_socket_file: false,
         })
@@ -3153,6 +3156,10 @@ impl HeadlessWaylandServer {
 
         let mut terminals = Vec::new();
         let mut apps = Vec::new();
+        // A multi-window terminal process (kitty, alacritty) owns ONE session: only its first
+        // window carries it, or two restored terminals would `attach -f` and fight over it.
+        let mut sessions_saved: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         // Iterate `wm.windows` in deterministic tiling order (never `HashMap` `toplevels.values()`!)
         // so reloaded terminals and GUI apps keep their exact master/stack positions, tags, and focus.
         for (slot_index, summary) in wm.windows.iter().enumerate() {
@@ -3175,7 +3182,8 @@ impl HeadlessWaylandServer {
             if is_terminal {
                 let session = u32::try_from(pid)
                     .ok()
-                    .and_then(|p| self.terminal_sessions.get(&p).cloned());
+                    .and_then(|p| self.terminal_sessions.get(&p).cloned())
+                    .filter(|name| sessions_saved.insert(name.clone()));
                 let cwd = resolve_client_cwd(pid);
                 if session.is_some() || cwd.is_some() {
                     terminals.push(SavedTerminal {
@@ -3223,7 +3231,17 @@ impl HeadlessWaylandServer {
         terminals: &mut Vec<SavedTerminal>,
         apps: &mut Vec<SavedGuiApp>,
     ) {
-        let mapped = self.live_toplevel_client_pids();
+        // Every PID that owns a managed window, X11 (`_NET_WM_PID`) included: anything here was
+        // already saved by the window loop and must not be saved twice (it would relaunch twice).
+        let mapped: std::collections::HashSet<i32> = self
+            .state
+            .core
+            .export_wm_state()
+            .windows
+            .iter()
+            .filter_map(|w| self.client_pid_for_window(w.id))
+            .chain(self.live_toplevel_client_pids())
+            .collect();
         let is_unmapped = |pid: u32| i32::try_from(pid).is_ok_and(|p| !mapped.contains(&p));
         let mut next_slot = terminals.len().saturating_add(apps.len());
         for (&pid, session) in &self.terminal_sessions {
@@ -3242,7 +3260,11 @@ impl HeadlessWaylandServer {
             });
             next_slot = next_slot.saturating_add(1);
         }
-        for launch in self.deferred_launches.iter().filter(|d| d.spawn) {
+        for launch in self
+            .deferred_launches
+            .iter()
+            .filter(|d| d.spawn && !d.old_pid.is_some_and(|pid| mapped.contains(&pid)))
+        {
             let mut saved = launch.saved.clone();
             saved.pid = launch.old_pid;
             apps.push(saved);
@@ -3447,9 +3469,28 @@ impl HeadlessWaylandServer {
             .stderr(Stdio::null())
             .spawn()
         {
-            Ok(child) => self.spawned_children.push(child),
+            Ok(child) => self.session_kills.push(child),
             Err(err) => warn!(session, error = %err, "failed ending shpool session"),
         }
+    }
+
+    /// Waits (up to `timeout`) for in-flight `shpool kill`s. Called before a reload so a
+    /// terminal the user just closed is really gone and the next compositor doesn't reattach
+    /// its session as an orphan.
+    pub fn finish_pending_session_kills(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            self.session_kills
+                .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+            if self.session_kills.is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        warn!(
+            pending = self.session_kills.len(),
+            "shpool kill still running at reload"
+        );
     }
 
     /// Process IDs of clients that currently have a mapped toplevel.
@@ -3635,9 +3676,14 @@ impl HeadlessWaylandServer {
             candidates.push(bin.to_owned());
         }
         for bin in candidates {
-            let session_name = wanted_session
-                .clone()
-                .filter(|_| crate::persistence::terminal_supports_sessions(&bin));
+            let supports = crate::persistence::terminal_supports_sessions(&bin);
+            if session.is_some() && self.terminal_persistence && !supports {
+                // Reattaching an existing session needs a terminal that can host it; a plain
+                // terminal would neither show the shell nor track it (and orphan adoption would
+                // open another one at every startup).
+                continue;
+            }
+            let session_name = wanted_session.clone().filter(|_| supports);
             let mut cmd = Command::new(&bin);
             if let Some(ref name) = session_name {
                 cmd.args(crate::persistence::terminal_args_for_session(&bin, name));
@@ -3780,8 +3826,15 @@ impl HeadlessWaylandServer {
                 }
             }
         }
+        self.session_kills
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         for pid in exited {
             let _ = self.relaunched_apps.remove(&pid);
+            // A child that exited without mapping must not leave its restore slot behind for
+            // a reused PID to fall into.
+            if let Ok(pid_i32) = i32::try_from(pid) {
+                let _ = self.state.pending_restores.remove(&pid_i32);
+            }
             let was_mapped = self.terminal_mapped.remove(&pid);
             if let Some(session) = self.terminal_sessions.remove(&pid)
                 && was_mapped

@@ -55,10 +55,13 @@ impl SupervisorBridge {
 
     /// Publishes `wm` and `privacy` only when either has changed since the last broadcast.
     pub fn publish_if_changed(&mut self, wm: &WmState, privacy: &PrivacyState) {
-        // Privacy first, so a blackout is never queued behind a window-title update.
-        if self.last_privacy.as_ref() != Some(privacy)
-            && enqueue_nonblocking(&self.tx, BridgeMsg::Privacy(privacy.clone()))
-        {
+        // Privacy first, so a blackout is never queued behind a window-title update. If the
+        // privacy change could not be queued (queue full), hold window state back too: it is
+        // retried next frame together with privacy, never ahead of it.
+        if self.last_privacy.as_ref() != Some(privacy) {
+            if !enqueue_nonblocking(&self.tx, BridgeMsg::Privacy(privacy.clone())) {
+                return;
+            }
             self.last_privacy = Some(privacy.clone());
         }
         if self.last_wm.as_ref() != Some(wm)
