@@ -113,7 +113,8 @@
   - `bac4702` popups shown only once mapped (Firefox commits menu content to a subsurface before acking configure → one-frame flash at the window's top-left).
   - `73987ba` pointer sluggishness: cursor motion / GPU-client frames reuse a cached base texture (GPU passes only) instead of a ~20–30 ms CPU re-render + 16 MB upload per motion at 2x; cursor always GPU-drawn.
 - **Merged `dev` → `main` at `d6344ae`** (fast-forward, user request). Rule #8: mutants run on changed core files this session (216/1); **Miri afterwards: clean** — `trellis-proto` 33/33, `trellis-comp` core (`workspace`, `tags`, `layout`, `privacy`) 53/53, no UB (`-Zmiri-disable-isolation`).
-- **Next Step:** user re-test (menus, pointer feel, reload persistence). Known remaining perf cost: every `wl_shm` commit (e.g. foot output) still rebuilds the CPU base; fix = per-surface cached GPU textures for shm windows.
+- **Hardware re-test (user):** pointer much better; right-click menus OK; reloads keep shpool terminals; kcalc (Qt6) survives reloads via socket handover; Firefox reopens after reload but shows a crash report (it exits on lost Wayland connection).
+- **Next Step:** (1) before a reload, send `xdg_toplevel.close` to GUI apps and give them a few seconds to exit cleanly (Firefox saves its session; no crash report), falling back to the current path for apps that block on a dialog; (2) per-surface cached GPU textures for `wl_shm` windows (terminal output still rebuilds the CPU base). Known remaining perf cost: every `wl_shm` commit (e.g. foot output) still rebuilds the CPU base; fix = per-surface cached GPU textures for shm windows.
 
 ### 2026-11-29 — Session 14 (Branch `dev`: `XWayland` Bridge Completed, `Send`-Safe Server & X11 Reload Restore)
 - **Author:** Claude (Opus 5.5) + User (`zajones`), continuing Antigravity's unfinished Session 14 XWayland work.
