@@ -57,6 +57,20 @@
 
 ## Session Handoff Log
 
+### 2026-11-28 — Session 4 (Merged Milestone to `main` + Branch `dev`: 100% Mutation Kill on `tool_lifecycle.rs` & `layout.rs` + `dwl` Keybind/Action Dispatcher & Simulated Wayland Input E2E)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Fast-forward merged tested Phase 1 milestone (`9d1dc04`) into `main` and pushed `origin/main`; continued development strictly on `dev`.
+  - Ran `cargo mutants` on `trellis-proto/src/tool_lifecycle.rs` (hardened 6 gaps → **31/31 caught, 0 missed**) and `trellis-comp/src/layout.rs` (**25/25 caught, 0 missed** — bringing cumulative core mutation score to **112/112 viable mutants killed, 0 missed** across `privacy.rs`, `tags.rs`, `contracts.rs`, `tool_lifecycle.rs`, and `layout.rs`).
+  - Implemented `crates/trellis-comp/src/actions.rs` (immutable escape hatches evaluated before `dwl` bindings, bitmask `KeyModifiers`, typed `CompositorAction` & `ActionOutcome`), wired `CompositorCore::execute_action` (`adjust_mfact`, `inc_nmaster`, `cycle_focus`, `send_focused_to_tags`, `CloseFocused`), and added `HeadlessWaylandServer::simulate_key`.
+  - Added real simulated-keystroke Wayland E2E test (`simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close`) proving `Super+L` (`mfact` resize), `Super+M` (Monocle), `Super+Shift+P` (Privacy Blackout protocol block), and `Super+Shift+Q` (`xdg_toplevel::Close`) over real Wayland protocol roundtrips in 0.02s.
+- **Verification Results:**
+  - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS (0 warnings)**
+  - `cargo test --workspace --offline`: **PASS (53/53 tests)**
+  - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline`: **PASS (0 warnings)**
+  - `cargo mutants`: **112/112 viable mutants caught, 0 missed** across `privacy.rs`, `tags.rs`, `contracts.rs`, `tool_lifecycle.rs`, and `layout.rs`
+- **Recommended Next Step:** Wire `trellis-comp --nested` (`winit` interactive dev window) or begin Phase 2 plumbing (`pipewire-rs` / `zbus` State Graph streams + `trellis-boot-guard` research & scaffold).
+
 ### 2026-11-28 — Session 3 (Branch `dev`: Native `wlr-layer-shell-v1` Bar, Dynamic Exclusive Zones, Real `wl_shm` Capture & Full 3-Daemon E2E)
 - **Author:** AI Assistant + User (`zajones`)
 - **What Changed:**

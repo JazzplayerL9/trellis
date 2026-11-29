@@ -49,6 +49,7 @@ use tracing::{debug, info};
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
+use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, resolve_keybind};
 use crate::rules::WindowKind;
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 
@@ -605,6 +606,43 @@ impl HeadlessWaylandServer {
     #[must_use]
     pub fn wm_state(&self) -> WmState {
         self.state.core.export_wm_state()
+    }
+
+    /// Simulates a compositor keybind chord (`mods + key`) on the live headless compositor,
+    /// dispatching any resulting Wayland `configure` or `xdg_toplevel::close` events to
+    /// connected clients immediately.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland client events fails.
+    pub fn simulate_key(
+        &mut self,
+        mods: KeyModifiers,
+        key: KeySymbol,
+    ) -> Result<Option<ActionOutcome>, HeadlessError> {
+        let Some(action) = resolve_keybind(mods, key) else {
+            return Ok(None);
+        };
+        let outcome = self.state.core.execute_action(action);
+        match outcome {
+            ActionOutcome::RelayoutRequired => {
+                self.state.push_all_toplevel_configures();
+            }
+            ActionOutcome::CloseWindowRequested(target_id) => {
+                if let Some(tracked) = self
+                    .state
+                    .toplevels
+                    .values()
+                    .find(|t| t.window_id == target_id)
+                {
+                    tracked.surface.send_close();
+                }
+            }
+            ActionOutcome::PrivacyChanged(_)
+            | ActionOutcome::ShellSignal(_)
+            | ActionOutcome::NoOp => {}
+        }
+        self.display.flush_clients()?;
+        Ok(Some(outcome))
     }
 
     /// Accepts any pending Wayland client connections, dispatches incoming Wayland protocol

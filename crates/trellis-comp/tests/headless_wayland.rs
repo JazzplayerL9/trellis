@@ -14,12 +14,14 @@
 
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use trellis_comp::HeadlessWaylandServer;
-use trellis_proto::TrellisConfig;
+use trellis_comp::{
+    ActionOutcome, GatedProtocol, HeadlessWaylandServer, KeyModifiers, KeySymbol,
+};
+use trellis_proto::{ClientRole, TrellisConfig};
 use wayland_client::protocol::{wl_compositor, wl_output, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::decoration::zv1::client::{
@@ -37,6 +39,7 @@ struct TestClientState {
     outputs_seen: usize,
     decoration_modes: Vec<zxdg_toplevel_decoration_v1::Mode>,
     toplevel_sizes: Vec<(u32, i32, i32)>,
+    closed_toplevels: Vec<u32>,
     layer_sizes: Vec<(u32, u32)>,
 }
 
@@ -153,8 +156,14 @@ impl Dispatch<xdg_toplevel::XdgToplevel, u32> for TestClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
-            state.toplevel_sizes.push((*tag, width, height));
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                state.toplevel_sizes.push((*tag, width, height));
+            }
+            xdg_toplevel::Event::Close => {
+                state.closed_toplevels.push(*tag);
+            }
+            _ => {}
         }
     }
 }
@@ -348,6 +357,129 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
     let final_wm = server_thread.join().expect("headless server thread joined cleanly");
     assert_eq!(final_wm.windows, Vec::new());
 
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}
+
+fn press_key(
+    shared_srv: &Arc<Mutex<HeadlessWaylandServer>>,
+    mods: KeyModifiers,
+    key: KeySymbol,
+) -> Result<Option<ActionOutcome>, trellis_comp::HeadlessError> {
+    let mut srv = shared_srv.lock().unwrap();
+    let res = srv.simulate_key(mods, key);
+    drop(srv);
+    res
+}
+
+fn latest_size(state: &TestClientState, id: u32) -> Option<(i32, i32)> {
+    state
+        .toplevel_sizes
+        .iter()
+        .rev()
+        .find(|(wid, _, _)| *wid == id)
+        .map(|(_, w, h)| (*w, *h))
+}
+
+#[test]
+fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("simkeys");
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-sim-0",
+        TrellisConfig::default(),
+        1920,
+        1080,
+    )?;
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let srv_bg = Arc::clone(&shared_srv);
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    let stream = UnixStream::connect(&socket_path)?;
+    let conn = Connection::from_socket(stream)?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = TestClientState::default();
+    let _registry = conn.display().get_registry(&qh, ());
+    queue.roundtrip(&mut state)?;
+
+    let comp = state.compositor.clone().expect("wl_compositor");
+    let wm_base = state.wm_base.clone().expect("xdg_wm_base");
+
+    // Map two real Wayland toplevel windows -> starts at mfact = 0.55 (1046 + 856).
+    let s1 = comp.create_surface(&qh, ());
+    let x1 = wm_base.get_xdg_surface(&s1, &qh, 1);
+    let t1 = x1.get_toplevel(&qh, 1);
+    s1.commit();
+    let s2 = comp.create_surface(&qh, ());
+    let x2 = wm_base.get_xdg_surface(&s2, &qh, 2);
+    let t2 = x2.get_toplevel(&qh, 2);
+    s2.commit();
+    queue.roundtrip(&mut state)?;
+
+    // 1. Simulate Super+L (widen master by +0.05 -> mfact=0.60 -> 1141px + 761px).
+    assert_eq!(
+        press_key(&shared_srv, KeyModifiers::SUPER, KeySymbol::Letter('l'))?,
+        Some(ActionOutcome::RelayoutRequired)
+    );
+    queue.roundtrip(&mut state)?;
+    assert_eq!(latest_size(&state, 1), Some((1141, 1040)));
+    assert_eq!(latest_size(&state, 2), Some((761, 1040)));
+
+    // 2. Simulate Super+M (Monocle) -> both real Wayland windows expand to 1908x1040!
+    assert_eq!(
+        press_key(&shared_srv, KeyModifiers::SUPER, KeySymbol::Letter('m'))?,
+        Some(ActionOutcome::RelayoutRequired)
+    );
+    queue.roundtrip(&mut state)?;
+    assert_eq!(latest_size(&state, 1), Some((1908, 1040)));
+    assert_eq!(latest_size(&state, 2), Some((1908, 1040)));
+
+    // 3. Simulate Super+Shift+P (Immutable Privacy Blackout chord) -> AI screencopy blocked!
+    let privacy_outcome =
+        press_key(&shared_srv, KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
+    assert!(matches!(privacy_outcome, Some(ActionOutcome::PrivacyChanged(p)) if p.active));
+    let ai_allowed = {
+        let srv = shared_srv.lock().unwrap();
+        let allowed = srv
+            .state()
+            .core
+            .privacy_gate()
+            .allows_protocol(ClientRole::AiAgent, GatedProtocol::Screencopy);
+        drop(srv);
+        allowed
+    };
+    assert!(!ai_allowed);
+
+    // 4. Simulate Super+Shift+Q (Close Focused -> window 2 receives real xdg_toplevel::Close!).
+    let close_outcome =
+        press_key(&shared_srv, KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('q'))?;
+    assert!(matches!(close_outcome, Some(ActionOutcome::CloseWindowRequested(_))));
+    queue.roundtrip(&mut state)?;
+    assert_eq!(state.closed_toplevels, vec![2]);
+
+    t2.destroy();
+    x2.destroy();
+    s2.destroy();
+    t1.destroy();
+    x1.destroy();
+    s1.destroy();
+    queue.roundtrip(&mut state)?;
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }

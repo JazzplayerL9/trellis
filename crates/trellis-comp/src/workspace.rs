@@ -10,6 +10,7 @@ use trellis_proto::{
     LayoutKind, OutputState, ProtoError, Rect, TrellisConfig, WindowSummary, WmState,
 };
 
+use crate::actions::{ActionOutcome, CompositorAction};
 use crate::layout::{LayoutParams, center_rect, solve_layout};
 use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
@@ -392,6 +393,148 @@ impl CompositorCore {
             out.layout = layout;
         }
         self.relayout_all();
+    }
+
+    /// Adjusts `mfact` on the focused output by `delta`, clamped safely to `0.1..=0.9`.
+    pub fn adjust_mfact(&mut self, delta: f32) {
+        if !delta.is_finite() {
+            return;
+        }
+        let Some(ref out_name) = self.focused_output.clone() else {
+            return;
+        };
+        if let Some(out) = self.outputs.get_mut(out_name) {
+            out.mfact = (out.mfact + delta).clamp(0.1, 0.9);
+        }
+        self.relayout_all();
+    }
+
+    /// Adjusts `nmaster` on the focused output by `delta`, clamped safely to `1..=16`.
+    pub fn inc_nmaster(&mut self, delta: i8) {
+        let Some(ref out_name) = self.focused_output.clone() else {
+            return;
+        };
+        if let Some(out) = self.outputs.get_mut(out_name) {
+            let next = i16::from(out.nmaster).saturating_add(i16::from(delta));
+            out.nmaster = u8::try_from(next.clamp(1, 16)).unwrap_or(1);
+        }
+        self.relayout_all();
+    }
+
+    /// Moves the currently focused window onto `tags` (ignoring empty masks) and relayouts.
+    pub fn send_focused_to_tags(&mut self, tags: TagMask) {
+        if tags.is_empty() {
+            return;
+        }
+        if let Some(id) = self.focused_window
+            && let Some(win) = self.windows.get_mut(&id)
+        {
+            win.tags = tags;
+            self.relayout_all();
+        }
+    }
+
+    /// Cycles focus forward (`forward = true`) or backward (`forward = false`) across visible
+    /// windows on the focused output.
+    pub fn cycle_focus(&mut self, forward: bool) {
+        let Some(ref out_name) = self.focused_output.clone() else {
+            return;
+        };
+        let Some(selected) = self.outputs.get(out_name).map(|o| o.selected_tags) else {
+            return;
+        };
+        let visible: Vec<u64> = self
+            .window_order
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.windows.get(id).is_some_and(|w| {
+                    w.output == *out_name
+                        && w.swallowed_by.is_none()
+                        && !w.is_scratchpad_hidden()
+                        && w.tags.intersects(selected)
+                })
+            })
+            .collect();
+        if visible.is_empty() {
+            return;
+        }
+        let current_idx = self
+            .focused_window
+            .and_then(|fid| visible.iter().position(|&id| id == fid))
+            .unwrap_or(0);
+        let next_idx = if forward {
+            (current_idx + 1) % visible.len()
+        } else if current_idx == 0 {
+            visible.len() - 1
+        } else {
+            current_idx - 1
+        };
+        if let Some(&target_id) = visible.get(next_idx) {
+            self.focus_window(Some(target_id));
+        }
+    }
+
+    /// Executes a typed [`CompositorAction`] and returns the resulting [`ActionOutcome`].
+    pub fn execute_action(&mut self, action: CompositorAction) -> ActionOutcome {
+        match action {
+            CompositorAction::TogglePrivacyBlackout => {
+                ActionOutcome::PrivacyChanged(self.privacy.toggle_user_hotkey())
+            }
+            CompositorAction::EnterSafeModeRollback => ActionOutcome::ShellSignal("safe_mode"),
+            CompositorAction::ToggleAiConsole => ActionOutcome::ShellSignal("toggle_ai_console"),
+            CompositorAction::ToggleVoiceWorkshop => {
+                ActionOutcome::ShellSignal("toggle_voice_workshop")
+            }
+            CompositorAction::ModifyOrGraftFocusedApp => {
+                ActionOutcome::ShellSignal("modify_or_graft_focused")
+            }
+            CompositorAction::ViewTag(tag) => {
+                TagMask::from_tag(tag).map_or(ActionOutcome::NoOp, |mask| {
+                    self.view_tags(mask);
+                    ActionOutcome::RelayoutRequired
+                })
+            }
+            CompositorAction::ToggleViewTag(tag) => {
+                TagMask::from_tag(tag).map_or(ActionOutcome::NoOp, |mask| {
+                    self.toggle_view_tags(mask);
+                    ActionOutcome::RelayoutRequired
+                })
+            }
+            CompositorAction::SendFocusedToTag(tag) => {
+                TagMask::from_tag(tag).map_or(ActionOutcome::NoOp, |mask| {
+                    self.send_focused_to_tags(mask);
+                    ActionOutcome::RelayoutRequired
+                })
+            }
+            CompositorAction::FocusNext => {
+                self.cycle_focus(true);
+                ActionOutcome::RelayoutRequired
+            }
+            CompositorAction::FocusPrev => {
+                self.cycle_focus(false);
+                ActionOutcome::RelayoutRequired
+            }
+            CompositorAction::AdjustMfact(delta) => {
+                self.adjust_mfact(delta);
+                ActionOutcome::RelayoutRequired
+            }
+            CompositorAction::IncNmaster(delta) => {
+                self.inc_nmaster(delta);
+                ActionOutcome::RelayoutRequired
+            }
+            CompositorAction::SetLayout(layout) => {
+                self.set_layout(layout);
+                ActionOutcome::RelayoutRequired
+            }
+            CompositorAction::CloseFocused => self
+                .focused_window
+                .map_or(ActionOutcome::NoOp, ActionOutcome::CloseWindowRequested),
+            CompositorAction::ToggleScratchpad(name) => {
+                self.toggle_scratchpad(&name);
+                ActionOutcome::RelayoutRequired
+            }
+        }
     }
 
     /// Toggles visibility of all windows assigned to named scratchpad `name`, moving shown

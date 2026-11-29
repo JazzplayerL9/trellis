@@ -416,4 +416,48 @@ mod tests {
         assert!(!rec.is_some_and(ToolRecord::should_suggest_graduation));
         Ok(())
     }
+
+    #[test]
+    fn graduation_and_archive_queries_enforce_slug_isolation_and_input_validation()
+    -> Result<(), ProtoError> {
+        let mut reg = ToolRegistry::new();
+        let a = reg.sprout_ephemeral("alpha", "Alpha", ToolSurfaceMode::Window)?;
+        let b = reg.sprout_ephemeral("beta", "Beta", ToolSurfaceMode::SlideOut)?;
+
+        // Blank slug or blank repo_path must fail independently.
+        assert!(
+            reg.graduate_to_project(a, "  ", "Alpha", "/tmp/a", ToolSurfaceMode::Window)
+                .is_err()
+        );
+        assert!(
+            reg.graduate_to_project(a, "alpha", "Alpha", "  ", ToolSurfaceMode::Window)
+                .is_err()
+        );
+        // Colliding with another active tool's slug must fail.
+        assert!(
+            reg.graduate_to_project(a, "beta", "Alpha", "/tmp/a", ToolSurfaceMode::Window)
+                .is_err()
+        );
+        // Keeping own slug while another active tool exists under a different slug must succeed.
+        reg.graduate_to_project(a, "alpha", "Alpha", "/tmp/a", ToolSurfaceMode::Window)?;
+
+        // Cold storage and concept lookups must strictly filter by BOTH stage AND slug.
+        reg.move_to_cold_storage(b, "cold://beta-1")?;
+        let b2 = reg.sprout_ephemeral("beta", "Beta 2", ToolSurfaceMode::SlideOut)?;
+        assert_eq!(reg.cold_storage_by_slug("beta").len(), 1);
+        assert_eq!(reg.cold_storage_by_slug("alpha").len(), 0);
+        assert_eq!(reg.cold_storage_by_slug("nonexistent").len(), 0);
+
+        reg.forget_keep_concept(
+            b2,
+            ConceptCard {
+                summary: "Beta notes".to_owned(),
+                useful_feeds: vec![],
+                lessons: vec![],
+            },
+        )?;
+        assert_eq!(reg.concepts_by_slug("beta").len(), 1);
+        assert_eq!(reg.concepts_by_slug("alpha").len(), 0);
+        Ok(())
+    }
 }
