@@ -8,6 +8,27 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 
 ---
 
+## What We're Aiming For (An Everyday Example)
+
+> **Day 1:** *"Make me a status monitor for my system."*
+> Trellis spins up a lightweight, ephemeral immediate-mode tool in seconds—no 400 MB install, no clutter in your app menu. When you close it, it rests quietly in a tiny local tool archive instead of polluting your system.
+>
+> **Three weeks later:** *"Hey, do you remember that status monitor you made? What if we used that as a network monitor too, and added X, Y, and Z to it?"*
+>
+> **Trellis:** *"Sure, no problem. By the way, it seems like we're getting more use out of this monitor—did you want to make it a permanent feature for your desktop?"*
+>
+> **You:** *"Sure!"*
+>
+> **Trellis:** *"Cool, we'll make it a project so we can keep adding to it over time if you need. Creating a repository and committing the first iteration of... what did you want to call it?"*
+>
+> **You:** *"You give it a name."*
+>
+> **Trellis:** *"Rusty Window it is!"*
+
+*(That organic lifecycle—**ephemeral sprout → quiet archive → adapt on demand → graduate into a real standalone Rust + `egui` Git repository**—is our north star for Phases 3–4.)*
+
+---
+
 ## Core Ideas Being Explored
 
 1. **Software Is Just a Tool (On-Demand Tooling):** Most everyday computing tasks don't need a permanent 400 MB application suite. Trellis treats software as lightweight, on-demand tooling: spin up a bespoke tool for today's task, adapt it to a new role tomorrow, discard/prune it cleanly when done, and solidify only the tools that genuinely earn a permanent home.

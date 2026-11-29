@@ -149,10 +149,16 @@ Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repa
 ### 3.6 "Craft & Graft" Engine (`trellis-craft`) & Living Application Set (`trellis-app-sdk`)
 Inspired by **CraftAnything** and **Reverse-Engineer Anything (REA)**, `trellis-craft` aims to make building small bespoke utilities—or carefully reimplementing single needed features from larger open-source projects—a practical, well-verified part of everyday desktop use.
 
-#### Two Craft Paths
+#### Two Craft Paths & The Organic Tool Lifecycle
+Trellis models on-demand software with four natural stages rather than a binary "installed vs. deleted" split:
+1. **Ephemeral Sprout (`< 50 ms`):** Quick needs spawn immediately as sandboxed Rhai `egui` panels bound to `sys.*`, `audio.*`, or `mcp.*`—zero clutter in your application launcher.
+2. **Quiet Tool Archive (Compost / Recall):** When closed without pinning, ephemeral tools rest cleanly in a lightweight local archive (`~/.local/share/trellis/archive/`, indexed in local SQLite with purpose, tags, usage/adaptation counts, and source; never written during Privacy Blackout). Weeks later, you can ask *"remember that status monitor you made?"* and immediately re-open and adapt it into a new role (e.g., adding network monitoring + new controls)—or let unused sprouts prune cleanly.
+3. **Usage-Aware Graduation Proposal:** When a tool is recalled or adapted repeatedly, `trellis-ai` can organically ask whether you'd like to make it a permanent desktop feature.
+4. **Project Graduation (Standalone Git Repo):** Saying *"yes"* promotes it out of the archive into a real, versioned project repository (e.g., `~/Projects/RustyWindow/` with Rust 2024 `Cargo.toml` on `trellis-app-sdk`, `README.md`, `LICENSE`, `ATTRIBUTION.md`, `app.toml`, `craft.json`, initial Git commit, and Launcher/scratchpad registration) so you can keep evolving it over time—or even publish it!
+
 1. **Craft a Missing Tool (From Scratch):**
-   * Lightweight needs start as instant Rhai ephemeral panels (e.g., a custom `btop2` monitor), iterate live, pin cleanly (Stage 1), and optionally promote asynchronously into a compiled Rust + `egui` binary (Stage 2).
-   * Richer standalone utilities can initialize a full `trellis-craft` Rust + `egui` project (`craft.json`) with automated verification rounds.
+   * Lightweight needs start as instant Rhai ephemeral sprouts, iterate live, rest in the Tool Archive when closed, and graduate on demand into pinned Rhai or compiled Rust + `egui` project repositories.
+   * Richer standalone utilities can initialize a full `trellis-craft` Rust + `egui` project (`craft.json`) directly with automated verification rounds.
 2. **Graft a Feature (From Open-Source Repos or Local Targets):**
    * Uses integrated **REA-style MCP inspection tools** (source/AST inspection for open-source Git repos & scripts; local target analysis where appropriate) to ground designs in concrete evidence rather than guesses.
    * Produces **`MECHANICS.md`** and **`mechanics.json`** separating *observed/sourced facts* from *estimates*.
