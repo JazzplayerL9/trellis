@@ -69,72 +69,100 @@ pub async fn serve(
     }
 }
 
-/// Reads a single newline-terminated line into `out` while enforcing `max_bytes` *during*
-/// the read so an adversarial peer cannot exhaust memory by omitting `\n`.
+/// Cancel-safe, size-bounded reader of newline-delimited frames.
 ///
-/// Returns `Ok(0)` on clean EOF.
+/// The connection loop races reads against delta broadcasts and Privacy Blackout
+/// notifications in `tokio::select!`. A naive "read a line into a local buffer" future
+/// loses every byte it already consumed when another branch wins, corrupting large
+/// requests that arrive in several socket reads. `BoundedLineReader` keeps the partially
+/// accumulated frame in `self`, so dropping a pending [`BoundedLineReader::read_line`]
+/// future never loses data: the next call resumes where the previous one stopped.
 ///
-/// # Errors
-/// Returns [`ProtoError::FrameTooLarge`] if more than `max_bytes` are read before `\n`, or
-/// wraps UTF-8 / I/O errors cleanly.
-pub async fn read_bounded_line<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-    out: &mut String,
+/// The `max_bytes` cap (excluding the trailing `\n`) is enforced *while reading* so an
+/// adversarial peer cannot exhaust memory by omitting `\n`.
+#[derive(Debug)]
+pub struct BoundedLineReader<R> {
+    reader: BufReader<R>,
+    partial: Vec<u8>,
     max_bytes: usize,
-) -> Result<usize, std::io::Error> {
-    out.clear();
-    let mut buf = Vec::new();
-    let mut total: usize = 0;
+}
 
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            break;
+impl<R: AsyncRead + Unpin> BoundedLineReader<R> {
+    /// Wraps `reader`, rejecting frames longer than `max_bytes` (excluding `\n`).
+    pub fn new(reader: R, max_bytes: usize) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            partial: Vec::new(),
+            max_bytes,
         }
-        if let Some(newline_pos) = available.iter().position(|&b| b == b'\n') {
-            let take = newline_pos + 1;
-            if total.saturating_add(newline_pos) > max_bytes {
-                reader.consume(take);
+    }
+
+    /// Number of bytes of an incomplete frame currently buffered.
+    #[must_use]
+    pub const fn pending_len(&self) -> usize {
+        self.partial.len()
+    }
+
+    /// Reads the next complete line (including its trailing `\n`).
+    ///
+    /// Returns `Ok(None)` on clean EOF with no buffered partial frame. A trailing
+    /// unterminated frame at EOF is returned as a final line.
+    ///
+    /// # Cancel safety
+    /// This method is cancel-safe: bytes are moved from the `BufReader` into the internal
+    /// partial buffer without an intervening `.await`, so cancelling the future between
+    /// polls never drops consumed input.
+    ///
+    /// # Errors
+    /// Returns [`std::io::ErrorKind::InvalidData`] wrapping [`ProtoError::FrameTooLarge`] if
+    /// the frame exceeds the cap (the partial buffer is discarded), or wrapping a UTF-8
+    /// error for non-UTF-8 frames, and propagates underlying I/O errors.
+    pub async fn read_line(&mut self) -> Result<Option<String>, std::io::Error> {
+        loop {
+            let available = self.reader.fill_buf().await?;
+            if available.is_empty() {
+                if self.partial.is_empty() {
+                    return Ok(None);
+                }
+                return self.take_line().map(Some);
+            }
+            let (chunk_len, complete) = available
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or((available.len(), false), |pos| {
+                    (pos.saturating_add(1), true)
+                });
+            let payload_len = self
+                .partial
+                .len()
+                .saturating_add(chunk_len)
+                .saturating_sub(usize::from(complete));
+            if payload_len > self.max_bytes {
+                self.reader.consume(chunk_len);
+                self.partial.clear();
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     ProtoError::FrameTooLarge {
-                        size: total.saturating_add(newline_pos),
-                        max: max_bytes,
+                        size: payload_len,
+                        max: self.max_bytes,
                     },
                 ));
             }
-            if let Some(slice) = available.get(..take) {
-                buf.extend_from_slice(slice);
+            if let Some(slice) = available.get(..chunk_len) {
+                self.partial.extend_from_slice(slice);
             }
-            total = total.saturating_add(take);
-            reader.consume(take);
-            break;
+            self.reader.consume(chunk_len);
+            if complete {
+                return self.take_line().map(Some);
+            }
         }
-
-        let len = available.len();
-        if total.saturating_add(len) > max_bytes {
-            reader.consume(len);
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                ProtoError::FrameTooLarge {
-                    size: total.saturating_add(len),
-                    max: max_bytes,
-                },
-            ));
-        }
-        buf.extend_from_slice(available);
-        total = total.saturating_add(len);
-        reader.consume(len);
     }
 
-    if total == 0 {
-        return Ok(0);
+    fn take_line(&mut self) -> Result<String, std::io::Error> {
+        let bytes = std::mem::take(&mut self.partial);
+        String::from_utf8(bytes)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
     }
-
-    let text = String::from_utf8(buf)
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    out.push_str(&text);
-    Ok(total)
 }
 
 async fn send_event<W: AsyncWriteExt + Unpin>(
@@ -228,8 +256,9 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
 
 async fn handle_client(stream: UnixStream, broker: SupervisorBroker) {
     let (read_half, mut write_half) = stream.into_split();
-    let mut reader = BufReader::new(read_half);
-    let mut line = String::new();
+    // Partial frames persist across `select!` iterations (cancel-safe), see
+    // `BoundedLineReader`.
+    let mut reader = BoundedLineReader::new(read_half, MAX_IPC_FRAME_BYTES);
 
     // Default unauthenticated role is least-privileged CLI until `Hello` is received.
     let mut session = ClientSession {
@@ -268,10 +297,10 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker) {
                     Err(RecvError::Closed) => break,
                 }
             }
-            read_res = read_bounded_line(&mut reader, &mut line, MAX_IPC_FRAME_BYTES) => {
+            read_res = reader.read_line() => {
                 match read_res {
-                    Ok(0) => break,
-                    Ok(_) => {
+                    Ok(None) => break,
+                    Ok(Some(line)) => {
                         if matches!(
                             dispatch_incoming_line(&line, &mut session, &broker, &mut write_half).await,
                             ClientControl::Disconnect
@@ -290,5 +319,68 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::AsyncWriteExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_read_keeps_partial_frame() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let mut reader = BoundedLineReader::new(server, MAX_IPC_FRAME_BYTES);
+        let first = "a".repeat(10_000);
+        client.write_all(first.as_bytes()).await?;
+
+        // Another `select!` branch wins while the read is mid-frame.
+        tokio::select! {
+            res = reader.read_line() => {
+                return Err(format!("read must not complete without newline: {res:?}").into());
+            }
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        assert_eq!(reader.pending_len(), 10_000);
+
+        client.write_all(b"bcd\n").await?;
+        let line = reader.read_line().await?;
+        assert_eq!(line, Some(format!("{first}bcd\n")));
+        assert_eq!(reader.pending_len(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn frame_cap_is_exact_and_eof_semantics_hold() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut client, server) = tokio::io::duplex(1024);
+        let mut reader = BoundedLineReader::new(server, 8);
+        // Exactly 8 payload bytes + newline is accepted.
+        client.write_all(b"12345678\n").await?;
+        assert_eq!(reader.read_line().await?, Some("12345678\n".to_owned()));
+        // 9 payload bytes are rejected even though split across writes.
+        client.write_all(b"12345").await?;
+        tokio::select! {
+            res = reader.read_line() => {
+                return Err(format!("unexpected completion: {res:?}").into());
+            }
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        client.write_all(b"6789\n").await?;
+        let err = reader
+            .read_line()
+            .await
+            .err()
+            .ok_or("expected FrameTooLarge")?;
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(reader.pending_len(), 0);
+        // Trailing unterminated data is returned at EOF, then clean EOF.
+        client.write_all(b"tail").await?;
+        drop(client);
+        assert_eq!(reader.read_line().await?, Some("tail".to_owned()));
+        assert_eq!(reader.read_line().await?, None);
+        Ok(())
     }
 }

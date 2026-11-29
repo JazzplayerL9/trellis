@@ -471,3 +471,48 @@ async fn sleep_lock_severs_ai_until_unlock_and_masks_clipboard()
     let _ = std::fs::remove_file(&sock);
     Ok(())
 }
+
+#[tokio::test]
+async fn large_request_split_around_a_delta_is_not_corrupted()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sock = unique_socket_path("split-frame");
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let listener = bind_socket(&sock)?;
+    let server_task = tokio::spawn(serve(listener, sock.clone(), broker.clone()));
+
+    let (mut reader, mut w) = connect_role(&sock, ClientRole::AiAgent, true).await?;
+
+    // A >8 KiB request (larger than the BufReader capacity) arrives in two pieces...
+    let frame = encode_frame(&IpcRequest::ValidateConfigToml {
+        toml: format!("# {}\n", "x".repeat(20_000)),
+    })?;
+    let (head, tail) = frame.split_at(12_000);
+    w.write_all(head.as_bytes()).await?;
+    w.flush().await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // ...and a delta wins the server's `select!` in between.
+    let _ = broker
+        .record_health(
+            "test",
+            trellis_proto::HealthSeverity::Info,
+            "between halves",
+        )
+        .await;
+    assert!(matches!(
+        read_event(&mut reader).await?,
+        Some(SupervisorEvent::Delta(StateDelta::HealthRecorded(_)))
+    ));
+
+    w.write_all(tail.as_bytes()).await?;
+    w.flush().await?;
+    assert_eq!(
+        read_event(&mut reader).await?,
+        Some(SupervisorEvent::Response(IpcResponse::Ok)),
+        "the full request must be decoded, not a truncated tail"
+    );
+
+    server_task.abort();
+    let _ = std::fs::remove_file(&sock);
+    Ok(())
+}
