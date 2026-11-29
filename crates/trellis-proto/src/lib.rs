@@ -1,0 +1,39 @@
+//! # `trellis-proto` — Shared Protocol, Schema & State Graph Types
+//!
+//! `trellis-proto` is the foundational contract crate shared by every component of
+//! **Trellis Desktop** (`trellis-comp`, `trellis-supervisor`, `trellis-shell`, and future
+//! AI/MCP/craft daemons).
+//!
+//! ## What This Crate Owns
+//! - **Declarative Configuration ([`config`]):** Strongly-typed TOML configuration
+//!   (`TrellisConfig`), strict semantic validation, and JSON Schema export (`schemars`) so
+//!   both human editors and AI agents receive deterministic feedback before invalid config
+//!   can reach a live desktop.
+//! - **Reactive State Graph Types ([`state`]):** Immutable snapshots, incremental deltas,
+//!   privacy state, AI status metadata, and a bounded [`state::HealthRingBuffer`] for
+//!   structured diagnostics.
+//! - **Bounded IPC Framing ([`ipc`]):** Client role identification and size-capped
+//!   newline-delimited JSON encoding/decoding used over local Unix domain sockets.
+//!
+//! ## What This Crate Intentionally Does NOT Own
+//! - No I/O, sockets, threads, or Wayland protocol bindings. Keeping `trellis-proto` pure
+//!   and deterministic makes it trivial to unit-test, fuzz, and mutation-test with
+//!   `cargo mutants`.
+
+pub mod config;
+pub mod contracts;
+pub mod error;
+pub mod ipc;
+pub mod state;
+
+pub use config::TrellisConfig;
+pub use contracts::{
+    CURRENT_PROTOCOL_VERSION, CompositorBackend, ConfigStore, ProtocolVersion,
+};
+pub use error::ProtoError;
+pub use ipc::{ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent};
+pub use state::{
+    AiProviderMode, AiStatusState, HealthEvent, HealthRingBuffer, HealthSeverity, LayoutKind,
+    OutputState, PrivacyState, PrivacyTrigger, Rect, StateDelta, StateSnapshot, VoiceState,
+    WindowSummary, WmState,
+};

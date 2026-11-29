@@ -1,0 +1,107 @@
+//! Binary entrypoint for `trellis-shell` (Phase 1 event-driven `egui` + `wgpu` status bar).
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::Local;
+use clap::Parser;
+use egui::{Context, ViewportBuilder};
+use trellis_shell::bar::render_status_bar;
+use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
+use trellis_shell::theme::ResolvedTheme;
+
+/// Command-line flags for `trellis-shell`.
+#[derive(Debug, Parser)]
+#[command(
+    name = "trellis-shell",
+    about = "Immediate-mode egui + wgpu status bar and desktop shell for Trellis Desktop"
+)]
+struct Cli {
+    /// Path to `trellis-supervisor` Unix domain socket.
+    #[arg(long)]
+    socket: Option<PathBuf>,
+
+    /// Initial bar width in logical pixels (Phase 1 preview window; layer-shell replaces this in Phase 1.4b).
+    #[arg(long, default_value_t = 1280.0)]
+    width: f32,
+}
+
+fn default_socket_path() -> PathBuf {
+    if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR")
+        && !runtime.trim().is_empty()
+    {
+        return PathBuf::from(runtime)
+            .join("trellis")
+            .join("supervisor.sock");
+    }
+    PathBuf::from("/tmp/trellis-supervisor.sock")
+}
+
+struct ShellApp {
+    shared: Arc<Mutex<LiveShellState>>,
+    last_theme: Option<ResolvedTheme>,
+}
+
+impl eframe::App for ShellApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx: Context = ui.ctx().clone();
+        let (snapshot, connected) = self
+            .shared
+            .lock()
+            .map_or_else(|_| (trellis_proto::StateSnapshot::default(), false), |g| {
+                (g.snapshot.clone(), g.connected)
+            });
+
+        let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        if self.last_theme != Some(theme) {
+            theme.apply_to_ctx(&ctx);
+            self.last_theme = Some(theme);
+        }
+
+        let clock_text = Local::now()
+            .format(&snapshot.config.bar.clock_format)
+            .to_string();
+
+        render_status_bar(ui, &snapshot, &theme, &clock_text, connected);
+
+        // Event-driven repainting: wake at most once per second for the clock if no IPC delta arrives.
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt::init();
+    let cli = Cli::parse();
+    let socket_path = cli.socket.unwrap_or_else(default_socket_path);
+
+    let shared = Arc::new(Mutex::new(LiveShellState::default()));
+    let initial_height = f32::from(trellis_proto::TrellisConfig::default().bar.height_px);
+
+    let native_options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_inner_size([cli.width, initial_height])
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_title("trellis-shell"),
+        ..eframe::NativeOptions::default()
+    };
+
+    let shared_for_app = Arc::clone(&shared);
+    eframe::run_native(
+        "trellis-shell",
+        native_options,
+        Box::new(move |cc| {
+            let ctx_clone = cc.egui_ctx.clone();
+            spawn_ipc_thread(socket_path, Arc::clone(&shared_for_app), move || {
+                ctx_clone.request_repaint();
+            });
+            Ok(Box::new(ShellApp {
+                shared: shared_for_app,
+                last_theme: None,
+            }))
+        }),
+    )?;
+
+    Ok(())
+}

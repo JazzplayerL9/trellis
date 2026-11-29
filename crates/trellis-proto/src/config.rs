@@ -1,0 +1,891 @@
+//! Declarative TOML configuration, semantic validation, and JSON Schema export.
+//!
+//! Trellis keeps all hot-reloadable user preferences in a single declarative TOML document
+//! (`~/.config/trellis/config.toml`). Before a new configuration is applied to the live
+//! desktop, [`TrellisConfig::parse_and_validate`] runs strict semantic checks (color
+//! syntax, numeric bounds, regex validity, tag bounds) so a typo by a human or an AI agent
+//! can never leave the compositor or shell in an inconsistent state.
+
+use regex::Regex;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::ProtoError;
+
+/// Minimum supported master-area fraction in master-stack tiling.
+pub const MIN_MFACT: f32 = 0.1;
+/// Maximum supported master-area fraction in master-stack tiling.
+pub const MAX_MFACT: f32 = 0.9;
+/// Minimum supported number of master windows.
+pub const MIN_NMASTER: u8 = 1;
+/// Maximum supported number of master windows.
+pub const MAX_NMASTER: u8 = 16;
+/// Minimum supported status bar height in logical pixels.
+pub const MIN_BAR_HEIGHT_PX: u16 = 16;
+/// Maximum supported status bar height in logical pixels.
+pub const MAX_BAR_HEIGHT_PX: u16 = 128;
+/// Maximum supported window border width in logical pixels.
+pub const MAX_BORDER_PX: u16 = 32;
+/// Maximum supported inner or outer tiling gap in logical pixels.
+pub const MAX_GAP_PX: u16 = 128;
+/// Minimum 1-based tag number (`dwl` uses tags `1..=9`).
+pub const MIN_TAG_NUMBER: u8 = 1;
+/// Maximum 1-based tag number (`dwl` uses tags `1..=9`).
+pub const MAX_TAG_NUMBER: u8 = 9;
+
+/// Parsed 8-bit RGBA color produced from a validated hex string (`#RRGGBB` or `#RRGGBBAA`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct RgbaColor {
+    /// Red channel (`0..=255`).
+    pub r: u8,
+    /// Green channel (`0..=255`).
+    pub g: u8,
+    /// Blue channel (`0..=255`).
+    pub b: u8,
+    /// Alpha channel (`0..=255`, defaults to `255` when omitted in `#RRGGBB`).
+    pub a: u8,
+}
+
+impl RgbaColor {
+    /// Parses a `#RRGGBB` or `#RRGGBBAA` hexadecimal color string.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] if the string does not begin with `#`, has an
+    /// invalid byte length, or contains non-hexadecimal ASCII digits.
+    pub fn parse_hex(field: &str, input: &str) -> Result<Self, ProtoError> {
+        let Some(hex) = input.strip_prefix('#') else {
+            return Err(ProtoError::Validation {
+                field: field.to_owned(),
+                reason: format!("color `{input}` must start with `#` (expected `#RRGGBB` or `#RRGGBBAA`)"),
+            });
+        };
+
+        let bytes = hex.as_bytes();
+        if bytes.len() != 6 && bytes.len() != 8 {
+            return Err(ProtoError::Validation {
+                field: field.to_owned(),
+                reason: format!(
+                    "color `{input}` must have 6 or 8 hex digits after `#`, found {}",
+                    bytes.len()
+                ),
+            });
+        }
+
+        let r = parse_hex_pair(field, input, bytes.first(), bytes.get(1))?;
+        let g = parse_hex_pair(field, input, bytes.get(2), bytes.get(3))?;
+        let b = parse_hex_pair(field, input, bytes.get(4), bytes.get(5))?;
+        let a = if bytes.len() == 8 {
+            parse_hex_pair(field, input, bytes.get(6), bytes.get(7))?
+        } else {
+            255
+        };
+
+        Ok(Self { r, g, b, a })
+    }
+}
+
+fn parse_hex_pair(
+    field: &str,
+    full_input: &str,
+    hi: Option<&u8>,
+    lo: Option<&u8>,
+) -> Result<u8, ProtoError> {
+    let (Some(&h), Some(&l)) = (hi, lo) else {
+        return Err(ProtoError::Validation {
+            field: field.to_owned(),
+            reason: format!("color `{full_input}` is truncated"),
+        });
+    };
+    let h_val = hex_nibble(h).ok_or_else(|| ProtoError::Validation {
+        field: field.to_owned(),
+        reason: format!("color `{full_input}` contains invalid hex digit"),
+    })?;
+    let l_val = hex_nibble(l).ok_or_else(|| ProtoError::Validation {
+        field: field.to_owned(),
+        reason: format!("color `{full_input}` contains invalid hex digit"),
+    })?;
+    Ok((h_val << 4) | l_val)
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Top-level declarative configuration for Trellis Desktop (`~/.config/trellis/config.toml`).
+///
+/// Every subsection implements `Default`, so an empty TOML file produces a clean,
+/// valid baseline configuration inspired by calm natural palettes and `dwl` defaults.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct TrellisConfig {
+    /// Unified theme tokens propagated to compositor borders, `egui` shell, and Living Apps.
+    pub theme: ThemeConfig,
+    /// Status bar geometry, placement, and module toggles.
+    pub bar: BarConfig,
+    /// `dwl`-style tiling defaults, gaps, focus model, and ergonomics.
+    pub tiling: TilingConfig,
+    /// Declarative `libinput` and keyboard behavior settings.
+    pub input: InputConfig,
+    /// Privacy Blackout presentation and hygiene preferences.
+    pub privacy: PrivacyConfig,
+    /// Ordered list of regex window matching rules evaluated on window creation and reload.
+    pub rules: Vec<WindowRuleConfig>,
+    /// Applications launched automatically inside `systemd --user` scopes on login.
+    pub autostart: Vec<AutostartEntry>,
+}
+
+impl Default for TrellisConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeConfig::default(),
+            bar: BarConfig::default(),
+            tiling: TilingConfig::default(),
+            input: InputConfig::default(),
+            privacy: PrivacyConfig::default(),
+            rules: vec![
+                WindowRuleConfig {
+                    name: "picture-in-picture".to_owned(),
+                    app_id_regex: None,
+                    title_regex: Some("(?i)picture[- ]in[- ]picture".to_owned()),
+                    tag: None,
+                    floating: Some(true),
+                    sticky: Some(true),
+                    scratchpad: None,
+                },
+            ],
+            autostart: Vec::new(),
+        }
+    }
+}
+
+impl TrellisConfig {
+    /// Parses a TOML string and runs full semantic validation before returning the config.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::TomlParse`] for syntax/type issues or [`ProtoError::Validation`]
+    /// if any color, range, tag number, or regex violates desktop invariants.
+    pub fn parse_and_validate(toml_str: &str) -> Result<Self, ProtoError> {
+        let cfg: Self = toml::from_str(toml_str)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validates all semantic invariants on an in-memory configuration.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] pointing to the first offending field.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        self.theme.validate()?;
+        self.bar.validate()?;
+        self.tiling.validate()?;
+        self.input.validate()?;
+        self.privacy.validate()?;
+
+        for (idx, rule) in self.rules.iter().enumerate() {
+            rule.validate(idx)?;
+        }
+        for (idx, entry) in self.autostart.iter().enumerate() {
+            entry.validate(idx)?;
+        }
+        Ok(())
+    }
+
+    /// Serializes this configuration to formatted TOML.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::TomlSerialize`] if serialization fails.
+    pub fn to_toml_string(&self) -> Result<String, ProtoError> {
+        Ok(toml::to_string_pretty(self)?)
+    }
+
+    /// Generates the JSON Schema for [`TrellisConfig`].
+    ///
+    /// This schema is exposed directly to AI agents and editor tooling so proposed config
+    /// edits conform to exact field names and value types.
+    #[must_use]
+    pub fn json_schema() -> schemars::Schema {
+        schemars::schema_for!(Self)
+    }
+}
+
+/// Unified color, typography, and border tokens shared across the desktop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThemeConfig {
+    /// Background surface color for the status bar and shell panels (`#RRGGBB[AA]`).
+    pub background: String,
+    /// Primary foreground text color (`#RRGGBB[AA]`).
+    pub foreground: String,
+    /// Secondary muted text color (`#RRGGBB[AA]`).
+    pub muted: String,
+    /// Primary accent color (active tags, focused highlights, interactive controls).
+    pub accent: String,
+    /// Compositor border color for the focused window.
+    pub border_focused: String,
+    /// Compositor border color for unfocused windows.
+    pub border_unfocused: String,
+    /// Highlight color for urgent/attention-requesting windows and error badges.
+    pub urgent: String,
+    /// Compositor-rendered border and badge color when Privacy Blackout Mode is active.
+    pub privacy_indicator: String,
+    /// Window border thickness in logical pixels (`0..=32`).
+    pub border_px: u16,
+    /// Base UI font size in points (`8.0..=36.0`).
+    pub font_size_pt: f32,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        // Calm forest/cedar palette inspired by natural wood & moss tones.
+        Self {
+            background: "#1c201d".to_owned(),
+            foreground: "#e6ebe4".to_owned(),
+            muted: "#8f9b8e".to_owned(),
+            accent: "#7ea87b".to_owned(),
+            border_focused: "#7ea87b".to_owned(),
+            border_unfocused: "#363d37".to_owned(),
+            urgent: "#d97757".to_owned(),
+            privacy_indicator: "#c45c5c".to_owned(),
+            border_px: 2,
+            font_size_pt: 13.0,
+        }
+    }
+}
+
+impl ThemeConfig {
+    /// Validates all hex colors, border thickness, and font size bounds.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] if any theme token is invalid.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        let _ = RgbaColor::parse_hex("theme.background", &self.background)?;
+        let _ = RgbaColor::parse_hex("theme.foreground", &self.foreground)?;
+        let _ = RgbaColor::parse_hex("theme.muted", &self.muted)?;
+        let _ = RgbaColor::parse_hex("theme.accent", &self.accent)?;
+        let _ = RgbaColor::parse_hex("theme.border_focused", &self.border_focused)?;
+        let _ = RgbaColor::parse_hex("theme.border_unfocused", &self.border_unfocused)?;
+        let _ = RgbaColor::parse_hex("theme.urgent", &self.urgent)?;
+        let _ = RgbaColor::parse_hex("theme.privacy_indicator", &self.privacy_indicator)?;
+
+        if self.border_px > MAX_BORDER_PX {
+            return Err(ProtoError::Validation {
+                field: "theme.border_px".to_owned(),
+                reason: format!("border_px {} exceeds maximum {MAX_BORDER_PX}", self.border_px),
+            });
+        }
+        if !self.font_size_pt.is_finite() || self.font_size_pt < 8.0 || self.font_size_pt > 36.0 {
+            return Err(ProtoError::Validation {
+                field: "theme.font_size_pt".to_owned(),
+                reason: format!(
+                    "font_size_pt {} must be finite and within 8.0..=36.0",
+                    self.font_size_pt
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Screen edge where the status bar anchors via `wlr-layer-shell-v1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BarEdge {
+    /// Anchored to the top edge of the output.
+    Top,
+    /// Anchored to the bottom edge of the output.
+    Bottom,
+}
+
+/// Built-in status bar module identifiers that can be toggled and reordered in TOML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BarModule {
+    /// 1–9 tag strip and active `dwl` layout symbol.
+    Tags,
+    /// Focused window title.
+    WindowTitle,
+    /// Built-in AI provider, voice state, and quota pill.
+    AiStatus,
+    /// Local system clock formatted via [`BarConfig::clock_format`].
+    Clock,
+}
+
+/// Declarative configuration for the `trellis-shell` status bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BarConfig {
+    /// Whether the status bar is visible.
+    pub enabled: bool,
+    /// Screen edge where the status bar is docked.
+    pub edge: BarEdge,
+    /// Status bar height in logical pixels (`16..=128`).
+    pub height_px: u16,
+    /// Enabled built-in status bar modules.
+    pub modules: Vec<BarModule>,
+    /// `chrono` format string used when [`BarModule::Clock`] is present.
+    pub clock_format: String,
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            edge: BarEdge::Top,
+            height_px: 28,
+            modules: vec![
+                BarModule::Tags,
+                BarModule::WindowTitle,
+                BarModule::AiStatus,
+                BarModule::Clock,
+            ],
+            clock_format: "%a %b %d  %H:%M".to_owned(),
+        }
+    }
+}
+
+impl BarConfig {
+    /// Returns `true` if `module` is included in [`Self::modules`].
+    #[must_use]
+    pub fn has_module(&self, module: BarModule) -> bool {
+        self.modules.contains(&module)
+    }
+
+    /// Validates bar dimensions and non-empty clock formatting.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] if `height_px` is out of range or `clock_format`
+    /// is empty when [`BarModule::Clock`] is enabled.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        if self.height_px < MIN_BAR_HEIGHT_PX || self.height_px > MAX_BAR_HEIGHT_PX {
+            return Err(ProtoError::Validation {
+                field: "bar.height_px".to_owned(),
+                reason: format!(
+                    "height_px {} must be within {MIN_BAR_HEIGHT_PX}..={MAX_BAR_HEIGHT_PX}",
+                    self.height_px
+                ),
+            });
+        }
+        if self.has_module(BarModule::Clock) && self.clock_format.trim().is_empty() {
+            return Err(ProtoError::Validation {
+                field: "bar.clock_format".to_owned(),
+                reason: "clock_format cannot be empty when the clock module is enabled".to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Pointer-to-keyboard focus policy in `trellis-comp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusPolicy {
+    /// Moving the pointer into a window focuses it automatically (`dwl` default).
+    FocusFollowsMouse,
+    /// Clicking inside a window is required to change keyboard focus.
+    ClickToFocus,
+}
+
+/// `dwl`-inspired tiling layout and ergonomic settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct TilingConfig {
+    /// Default fraction of output width occupied by the master stack (`0.1..=0.9`).
+    pub mfact: f32,
+    /// Default number of windows in the master stack (`1..=16`).
+    pub nmaster: u8,
+    /// Inner gap between tiled windows in logical pixels (`0..=128`).
+    pub inner_gap_px: u16,
+    /// Outer gap between tiled windows and output edges in logical pixels (`0..=128`).
+    pub outer_gap_px: u16,
+    /// Focus activation policy.
+    pub focus_policy: FocusPolicy,
+    /// Whether keyboard focus navigation warps the pointer to the target window center.
+    pub warp_pointer: bool,
+    /// Whether GUI applications launched from a terminal temporarily swallow that terminal tile.
+    pub enable_window_swallowing: bool,
+}
+
+impl Default for TilingConfig {
+    fn default() -> Self {
+        Self {
+            mfact: 0.55,
+            nmaster: 1,
+            inner_gap_px: 6,
+            outer_gap_px: 6,
+            focus_policy: FocusPolicy::FocusFollowsMouse,
+            warp_pointer: false,
+            enable_window_swallowing: true,
+        }
+    }
+}
+
+impl TilingConfig {
+    /// Validates `mfact`, `nmaster`, and gap pixel limits.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] if any tiling parameter falls outside safe bounds.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        if !self.mfact.is_finite() || self.mfact < MIN_MFACT || self.mfact > MAX_MFACT {
+            return Err(ProtoError::Validation {
+                field: "tiling.mfact".to_owned(),
+                reason: format!(
+                    "mfact {} must be finite and within {MIN_MFACT}..={MAX_MFACT}",
+                    self.mfact
+                ),
+            });
+        }
+        if self.nmaster < MIN_NMASTER || self.nmaster > MAX_NMASTER {
+            return Err(ProtoError::Validation {
+                field: "tiling.nmaster".to_owned(),
+                reason: format!(
+                    "nmaster {} must be within {MIN_NMASTER}..={MAX_NMASTER}",
+                    self.nmaster
+                ),
+            });
+        }
+        if self.inner_gap_px > MAX_GAP_PX {
+            return Err(ProtoError::Validation {
+                field: "tiling.inner_gap_px".to_owned(),
+                reason: format!(
+                    "inner_gap_px {} exceeds maximum {MAX_GAP_PX}",
+                    self.inner_gap_px
+                ),
+            });
+        }
+        if self.outer_gap_px > MAX_GAP_PX {
+            return Err(ProtoError::Validation {
+                field: "tiling.outer_gap_px".to_owned(),
+                reason: format!(
+                    "outer_gap_px {} exceeds maximum {MAX_GAP_PX}",
+                    self.outer_gap_px
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Declarative keyboard, pointer, and touchpad gesture settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct InputConfig {
+    /// XKB layout string (e.g., `"us"` or `"us,de"`).
+    pub xkb_layout: String,
+    /// Key repeat rate in keys per second (`1..=200`).
+    pub repeat_rate: u16,
+    /// Key repeat initial delay in milliseconds (`100..=2000`).
+    pub repeat_delay_ms: u16,
+    /// Enable tap-to-click on touchpads.
+    pub touchpad_tap_to_click: bool,
+    /// Enable natural (reverse) scrolling on touchpads.
+    pub touchpad_natural_scroll: bool,
+    /// Enable 3-finger horizontal touchpad swipe for tag navigation.
+    pub three_finger_tag_swipe: bool,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            xkb_layout: "us".to_owned(),
+            repeat_rate: 35,
+            repeat_delay_ms: 250,
+            touchpad_tap_to_click: true,
+            touchpad_natural_scroll: true,
+            three_finger_tag_swipe: true,
+        }
+    }
+}
+
+impl InputConfig {
+    /// Validates keyboard layout presence and repeat bounds.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] if `xkb_layout` is empty or repeat timings are invalid.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        if self.xkb_layout.trim().is_empty() {
+            return Err(ProtoError::Validation {
+                field: "input.xkb_layout".to_owned(),
+                reason: "xkb_layout cannot be empty".to_owned(),
+            });
+        }
+        if self.repeat_rate == 0 || self.repeat_rate > 200 {
+            return Err(ProtoError::Validation {
+                field: "input.repeat_rate".to_owned(),
+                reason: format!("repeat_rate {} must be within 1..=200", self.repeat_rate),
+            });
+        }
+        if self.repeat_delay_ms < 100 || self.repeat_delay_ms > 2000 {
+            return Err(ProtoError::Validation {
+                field: "input.repeat_delay_ms".to_owned(),
+                reason: format!(
+                    "repeat_delay_ms {} must be within 100..=2000",
+                    self.repeat_delay_ms
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Privacy Blackout presentation and hygiene configuration.
+///
+/// Note: Whether Privacy Blackout is *currently active* is owned exclusively by
+/// `trellis-comp` and is intentionally NOT stored in hot-reloadable TOML so no config
+/// rewrite can turn Privacy Mode off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrivacyConfig {
+    /// Automatically engage Privacy Blackout whenever `ext-session-lock-v1` is active.
+    pub blackout_on_screen_lock: bool,
+    /// Mask clipboard reads from AI clients after leaving Privacy Mode until the next copy.
+    pub mask_clipboard_after_blackout: bool,
+    /// Thickness of the compositor-rendered privacy frame border in pixels (`1..=16`).
+    pub indicator_border_px: u16,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            blackout_on_screen_lock: true,
+            mask_clipboard_after_blackout: true,
+            indicator_border_px: 3,
+        }
+    }
+}
+
+impl PrivacyConfig {
+    /// Validates privacy indicator border thickness.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] if `indicator_border_px` is `0` or exceeds `16`.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        if self.indicator_border_px == 0 || self.indicator_border_px > 16 {
+            return Err(ProtoError::Validation {
+                field: "privacy.indicator_border_px".to_owned(),
+                reason: format!(
+                    "indicator_border_px {} must be within 1..=16",
+                    self.indicator_border_px
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Declarative regex rule evaluated against newly mapped or updated windows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WindowRuleConfig {
+    /// Human-readable rule identifier (for diagnostics and AI diffs).
+    pub name: String,
+    /// Optional regex matched against Wayland `app_id` (or `XWayland` class).
+    pub app_id_regex: Option<String>,
+    /// Optional regex matched against window title.
+    pub title_regex: Option<String>,
+    /// Optional 1-based tag (`1..=9`) to assign matching windows.
+    pub tag: Option<u8>,
+    /// Optional override forcing floating (`true`) or tiled (`false`).
+    pub floating: Option<bool>,
+    /// Optional override pinning the window across all tags (`true`).
+    pub sticky: Option<bool>,
+    /// Optional named scratchpad bucket (e.g., `"terminal"` or `"btop2"`).
+    pub scratchpad: Option<String>,
+}
+
+impl WindowRuleConfig {
+    /// Validates rule identity, matcher presence, regex syntax, and tag bounds.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] if the rule is malformed or matches nothing.
+    pub fn validate(&self, index: usize) -> Result<(), ProtoError> {
+        if self.name.trim().is_empty() {
+            return Err(ProtoError::Validation {
+                field: format!("rules[{index}].name"),
+                reason: "window rule name cannot be empty".to_owned(),
+            });
+        }
+        if self.app_id_regex.is_none() && self.title_regex.is_none() {
+            return Err(ProtoError::Validation {
+                field: format!("rules[{index}]"),
+                reason: "window rule must specify at least one of `app_id_regex` or `title_regex`"
+                    .to_owned(),
+            });
+        }
+        if let Some(ref pat) = self.app_id_regex {
+            Regex::new(pat).map_err(|err| ProtoError::Validation {
+                field: format!("rules[{index}].app_id_regex"),
+                reason: format!("invalid regex `{pat}`: {err}"),
+            })?;
+        }
+        if let Some(ref pat) = self.title_regex {
+            Regex::new(pat).map_err(|err| ProtoError::Validation {
+                field: format!("rules[{index}].title_regex"),
+                reason: format!("invalid regex `{pat}`: {err}"),
+            })?;
+        }
+        if let Some(tag) = self.tag
+            && !(MIN_TAG_NUMBER..=MAX_TAG_NUMBER).contains(&tag)
+        {
+            return Err(ProtoError::Validation {
+                field: format!("rules[{index}].tag"),
+                reason: format!("tag {tag} must be within {MIN_TAG_NUMBER}..={MAX_TAG_NUMBER}"),
+            });
+        }
+        if let Some(ref sp) = self.scratchpad
+            && sp.trim().is_empty()
+        {
+            return Err(ProtoError::Validation {
+                field: format!("rules[{index}].scratchpad"),
+                reason: "scratchpad name cannot be blank".to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Application launched automatically on session startup inside a `systemd --user` scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutostartEntry {
+    /// Logical name used for the systemd scope (`app-trellis-<name>.scope`).
+    pub name: String,
+    /// Executable path or binary name.
+    pub command: String,
+    /// Optional CLI arguments passed to `command`.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+impl AutostartEntry {
+    /// Validates that autostart `name` and `command` are non-empty.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] if either string is blank.
+    pub fn validate(&self, index: usize) -> Result<(), ProtoError> {
+        if self.name.trim().is_empty() {
+            return Err(ProtoError::Validation {
+                field: format!("autostart[{index}].name"),
+                reason: "autostart entry name cannot be empty".to_owned(),
+            });
+        }
+        if self.command.trim().is_empty() {
+            return Err(ProtoError::Validation {
+                field: format!("autostart[{index}].command"),
+                reason: "autostart entry command cannot be empty".to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_roundtrips_and_validates() -> Result<(), ProtoError> {
+        let cfg = TrellisConfig::default();
+        cfg.validate()?;
+        let toml_out = cfg.to_toml_string()?;
+        let reparsed = TrellisConfig::parse_and_validate(&toml_out)?;
+        assert_eq!(cfg, reparsed);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_toml_yields_valid_defaults() -> Result<(), ProtoError> {
+        let cfg = TrellisConfig::parse_and_validate("")?;
+        assert_eq!(cfg, TrellisConfig::default());
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_toml_field_is_rejected() {
+        let res = TrellisConfig::parse_and_validate("nonexistent_key = true\n");
+        assert!(matches!(res, Err(ProtoError::TomlParse(_))));
+    }
+
+    #[test]
+    fn rgba_hex_parser_handles_valid_and_adversarial_inputs() -> Result<(), ProtoError> {
+        assert_eq!(
+            RgbaColor::parse_hex("c", "#000000")?,
+            RgbaColor { r: 0, g: 0, b: 0, a: 255 }
+        );
+        assert_eq!(
+            RgbaColor::parse_hex("c", "#aBcDeF80")?,
+            RgbaColor { r: 0xab, g: 0xcd, b: 0xef, a: 0x80 }
+        );
+        assert_eq!(
+            RgbaColor::parse_hex("c", "#FFFFFFFF")?,
+            RgbaColor { r: 255, g: 255, b: 255, a: 255 }
+        );
+
+        for bad in ["", "112233", "#12345", "#1234567", "#123456789", "#GGGGGG", "#12345Z"] {
+            assert!(
+                RgbaColor::parse_hex("c", bad).is_err(),
+                "expected `{bad}` to fail hex parsing"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tiling_bounds_enforce_exact_edges() {
+        let mut cfg = TrellisConfig::default();
+        cfg.tiling.mfact = MIN_MFACT;
+        cfg.tiling.nmaster = MIN_NMASTER;
+        cfg.tiling.inner_gap_px = MAX_GAP_PX;
+        cfg.tiling.outer_gap_px = MAX_GAP_PX;
+        assert!(cfg.validate().is_ok());
+
+        cfg.tiling.mfact = MAX_MFACT;
+        cfg.tiling.nmaster = MAX_NMASTER;
+        assert!(cfg.validate().is_ok());
+
+        for bad_mfact in [0.09, 0.91, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut c = TrellisConfig::default();
+            c.tiling.mfact = bad_mfact;
+            assert!(matches!(
+                c.validate(),
+                Err(ProtoError::Validation { field, .. }) if field == "tiling.mfact"
+            ));
+        }
+
+        for bad_nmaster in [0, 17] {
+            let mut c = TrellisConfig::default();
+            c.tiling.nmaster = bad_nmaster;
+            assert!(matches!(
+                c.validate(),
+                Err(ProtoError::Validation { field, .. }) if field == "tiling.nmaster"
+            ));
+        }
+
+        let mut c = TrellisConfig::default();
+        c.tiling.inner_gap_px = MAX_GAP_PX + 1;
+        assert!(c.validate().is_err());
+
+        let mut c = TrellisConfig::default();
+        c.tiling.outer_gap_px = MAX_GAP_PX + 1;
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn theme_bar_input_and_privacy_bounds_are_enforced() {
+        let mut c = TrellisConfig::default();
+        c.theme.border_px = MAX_BORDER_PX + 1;
+        assert!(c.validate().is_err());
+
+        let mut c = TrellisConfig::default();
+        c.theme.font_size_pt = 7.9;
+        assert!(c.validate().is_err());
+        c.theme.font_size_pt = 36.1;
+        assert!(c.validate().is_err());
+        c.theme.font_size_pt = f32::NAN;
+        assert!(c.validate().is_err());
+
+        let mut c = TrellisConfig::default();
+        c.bar.height_px = MIN_BAR_HEIGHT_PX - 1;
+        assert!(c.validate().is_err());
+        c.bar.height_px = MAX_BAR_HEIGHT_PX + 1;
+        assert!(c.validate().is_err());
+
+        let mut c = TrellisConfig::default();
+        c.bar.clock_format = "   ".to_owned();
+        assert!(c.validate().is_err());
+        c.bar.modules.retain(|m| *m != BarModule::Clock);
+        assert!(c.validate().is_ok());
+
+        let mut c = TrellisConfig::default();
+        c.input.xkb_layout = " ".to_owned();
+        assert!(c.validate().is_err());
+
+        let mut c = TrellisConfig::default();
+        c.input.repeat_rate = 0;
+        assert!(c.validate().is_err());
+        c.input.repeat_rate = 201;
+        assert!(c.validate().is_err());
+
+        let mut c = TrellisConfig::default();
+        c.input.repeat_delay_ms = 99;
+        assert!(c.validate().is_err());
+        c.input.repeat_delay_ms = 2001;
+        assert!(c.validate().is_err());
+
+        let mut c = TrellisConfig::default();
+        c.privacy.indicator_border_px = 0;
+        assert!(c.validate().is_err());
+        c.privacy.indicator_border_px = 17;
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn window_rules_and_autostart_reject_malformed_entries() {
+        let base_rule = WindowRuleConfig {
+            name: "valid".to_owned(),
+            app_id_regex: Some("^foot$".to_owned()),
+            title_regex: None,
+            tag: Some(1),
+            floating: None,
+            sticky: None,
+            scratchpad: None,
+        };
+        assert!(base_rule.validate(0).is_ok());
+
+        let mut bad_regex = base_rule.clone();
+        bad_regex.app_id_regex = Some("[unclosed".to_owned());
+        assert!(bad_regex.validate(0).is_err());
+
+        let mut bad_title_regex = base_rule.clone();
+        bad_title_regex.title_regex = Some("(unclosed".to_owned());
+        assert!(bad_title_regex.validate(0).is_err());
+
+        let mut no_matcher = base_rule.clone();
+        no_matcher.app_id_regex = None;
+        assert!(no_matcher.validate(0).is_err());
+
+        let mut bad_tag_low = base_rule.clone();
+        bad_tag_low.tag = Some(0);
+        assert!(bad_tag_low.validate(0).is_err());
+
+        let mut bad_tag_high = base_rule.clone();
+        bad_tag_high.tag = Some(10);
+        assert!(bad_tag_high.validate(0).is_err());
+
+        let mut blank_name = base_rule.clone();
+        blank_name.name = "  ".to_owned();
+        assert!(blank_name.validate(0).is_err());
+
+        let mut blank_scratchpad = base_rule;
+        blank_scratchpad.scratchpad = Some(" ".to_owned());
+        assert!(blank_scratchpad.validate(0).is_err());
+
+        let bad_auto = AutostartEntry {
+            name: String::new(),
+            command: "foot".to_owned(),
+            args: vec![],
+        };
+        assert!(bad_auto.validate(0).is_err());
+
+        let bad_cmd = AutostartEntry {
+            name: "term".to_owned(),
+            command: "   ".to_owned(),
+            args: vec![],
+        };
+        assert!(bad_cmd.validate(0).is_err());
+    }
+
+    #[test]
+    fn json_schema_contains_top_level_sections() -> Result<(), serde_json::Error> {
+        let schema = TrellisConfig::json_schema();
+        let json = serde_json::to_string(&schema)?;
+        for section in ["theme", "bar", "tiling", "input", "privacy", "rules", "autostart"] {
+            assert!(json.contains(section), "schema missing `{section}`");
+        }
+        Ok(())
+    }
+}

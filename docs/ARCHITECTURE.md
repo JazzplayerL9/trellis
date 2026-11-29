@@ -1,0 +1,297 @@
+# Trellis Desktop — Architecture & Feature Blueprint
+
+> **Trellis Desktop (`trellis`)** — *An exploratory Rust + Wayland desktop built around a minimal, resilient frame designed to support a living, user-steered desktop and application set.*
+
+> [!NOTE]
+> **Project Posture:** Trellis is an ambitious, long-term exploration in personal computing. Rather than promising everything at once, this blueprint lays out the north-star ideas we hope to prove out alongside grounded, incremental phases where each milestone is independently useful on GNU/Linux.
+
+---
+
+## 1. Vision & Design Principles
+
+Trellis explores what a daily-driver GNU/Linux Wayland desktop could feel like if a minimal, `dwl`-inspired Rust compositor and an immediate-mode **`egui`** shell were designed from the ground up to collaborate with local and cloud AI tools.
+
+Our long-term hope is a desktop that grows organically around the user's workflow: starting from a rock-solid tiling core, adding voice/text co-development and bidirectional MCP, experimenting with crafting missing utilities on demand (or cleanly reimplementing isolated features from larger open-source projects with clear license attribution), and making it easy to prune what you don't keep—all while treating **compositor-enforced Privacy Blackout**, **explicit user-granted OS actions**, **process sandboxing**, and **layered recovery paths** as foundational priorities rather than afterthoughts.
+
+### Core Design Principles
+1. **Boring Compositor, Malleable Shell:** Keep the Wayland compositor small, auditable, and free of user/AI script execution. If the shell crashes, open applications should stay alive and hardcoded recovery hotkeys should remain reachable (with a minimal `smithay-egui` in-compositor overlay as a last-resort fallback).
+2. **Privacy Blackout at the Process Boundary:** Rather than relying on prompt instructions, isolate AI, voice, craft, and local MCP daemons in restricted sandboxes with no direct access to Wayland, PipeWire, AT-SPI, `/proc`, or system logs. Route all capabilities through a single supervisor broker that can sever sockets and freeze cgroups when Privacy Mode is enabled.
+3. **Transactional & Recoverable by Default:** Track configs, widgets, window rules, crafted apps, and MCP definitions in a local Git repository; record typed inverses for runtime OS actions in an Action Ledger; guard binary and display swaps with a 15-second confirmation watchdog; and pair kernel/boot mutations with A/B fallback entries and TTY rescue tooling.
+4. **Evidence-Driven & Properly Attributed Crafting:** When crafting utilities or drawing inspiration from open-source software, separate observed behavior from guesses (`MECHANICS.md` / `mechanics.json`), verify builds with automated checks, and generate transparent SPDX license and `ATTRIBUTION.md` records.
+5. **Capability-Bounded Execution:** Run ephemeral UI inside op-budgeted Rhai; run promoted native Rust apps and AI-authored local MCP servers inside Bubblewrap/Landlock sandboxes governed by explicit `app.toml` manifests.
+6. **Local-First Voice & Offline Recovery:** Keep raw microphone audio local (local wake-word + PipeWire AEC/VAD + local Whisper STT + optional local TTS), and maintain an offline local LLM option alongside deterministic Safe-Mode and TTY rollback tools so recovery does not depend on network access.
+
+---
+
+## 2. High-Level System Architecture
+
+```mermaid
+flowchart TB
+    subgraph Kernel["Trusted Minimal Base"]
+        Comp["trellis-comp<br/>(Rust dwl-style Smithay Compositor)<br/>• Master-stack / Monocle / Floating<br/>• 9 Tags/Output, Scratchpads, Swallowing<br/>• Smart Dock/Undock, SSD Borders, Gaps<br/>• Headless Virtual Output (Verification)<br/>• On-demand XWayland, Input/Gestures<br/>• Native Privacy Gate + Border Indicator<br/>• smithay-egui Last-Resort Fallback Overlay<br/>• Hardcoded Escape Hotkeys"]
+        Sup["trellis-supervisor & Capability Broker<br/>• Reactive State Graph (OS + MCP + App Pipes)<br/>• AT-SPI / AccessKit Semantic UI Bridge<br/>• Policy Gate (Tier 0 / 1 / 2)<br/>• Inbound Desktop MCP Server<br/>• Git Auto-Commit & SQLite Action Ledger<br/>• App Launcher (systemd --user scopes)<br/>• Watchdog + Health Ring Buffer<br/>• Privacy Cutoff & cgroup v2 Freezer"]
+        Safe["trellis-safe-shell<br/>(Minimal Recovery UI + Fallback Locker)"]
+        Boot["trellis-boot-guard & trellis-rescue-tui<br/>• A/B Boot Fallback (systemd-boot / GRUB)<br/>• Preserved LKG Kernel/Initramfs + CoW Snapshots<br/>• Reboot Checkpoint & Resume + pstore Forensics<br/>• TTY Rescue Console if GPU/Wayland Fails"]
+    end
+
+    subgraph System["GNU/Linux Plumbing"]
+        PW["PipeWire<br/>(Audio, Mic Graph & AEC)"]
+        DBus["D-Bus / zbus<br/>(logind, UPower, NM, BlueZ, AT-SPI,<br/>power-profiles, fprintd, Keyring, Portals)"]
+        FS["Git Repo + Flatpak/Distro Bridge +<br/>Optional Btrfs/ZFS Snapshot Hook"]
+    end
+
+    subgraph LivingShell["Malleable Immediate-Mode Shell & Living Apps (egui + wgpu + SCTK)"]
+        Shell["trellis-shell<br/>• TOML Status Bar + SNI Tray + AI Quota/State Pill<br/>• Unified Launcher & Running Switcher<br/>• Living Apps & MCP Manager<br/>• Notifications, Quick Settings, Clipboard<br/>• Screenshot/Record, Wallpaper, Night Light<br/>• Polkit Dialog, Lock UI, AI Console & Grant Pills"]
+        Rhai["trellis-rhai-host<br/>• Sandboxed egui + egui_plot + State Graph<br/>• Per-Frame Op-Count Budget & Panic Isolation"]
+        Apps["Living Application Set (trellis-app-sdk)<br/>• Promoted Rust+egui Apps (btop2, meld, etc.)<br/>• Live Theme Sync & AccessKit/egui_mcp Bridge<br/>• Inter-App Piping & Contextual Modify Hotkey<br/>• craft.json + ATTRIBUTION.md + Bubblewrap/Landlock"]
+    end
+
+    subgraph Sandbox["Sandboxed AI, Voice, Craft & MCP (cgroup v2 / Bubblewrap)"]
+        AI["trellis-ai<br/>• Cloud Providers + Local Ollama/llama.cpp<br/>• Workshop Dialogue Manager<br/>• MCP Client (stdio & Streamable HTTP)<br/>• Local Markdown/SQLite Memory"]
+        Voice["trellis-voice<br/>• Local Wake-Word (openWakeWord/rustpotter)<br/>• PipeWire AEC + VAD + Barge-In<br/>• Local whisper.cpp STT & Piper/Kokoro TTS"]
+        Craft["trellis-craft<br/>• CraftAnything + REA-Style MCP Inspector<br/>• MECHANICS.md / mechanics.json / ATTRIBUTION.md<br/>• Build + Headless Screencopy + AccessKit Checks"]
+        MCP["External & AI-Authored Local MCP Servers<br/>(mcp.toml + Keyring Secrets + Sandbox)"]
+    end
+
+    Comp <--> Sup
+    PW <--> Sup
+    DBus <--> Sup
+    FS <--> Sup
+    Sup <--> Shell
+    Shell --> Rhai
+    Sup <--> Apps
+    Sup -->|"Privacy Cutoff<br/>(Sever + cgroup Freeze)"| AI
+    Sup -->|"Privacy Cutoff<br/>(Sever PipeWire Mic + Freeze)"| Voice
+    Sup <-->|"Headless Verification<br/>& Privacy Cutoff"| Craft
+    Sup <-->|"Policy-Gated MCP Feeds<br/>& Privacy Cutoff"| MCP
+    AI <-->|"MCP Client & Co-Build"| Craft
+    AI <-->|"MCP Client"| MCP
+    AI <-->|"AccessKit / Per-App MCP"| Apps
+    Comp -.->|"On 3x Shell Crash / Hotkey"| Safe
+```
+
+---
+
+## 3. Subsystem Specifications
+
+### 3.1 `trellis-comp` — Rust `dwl`-Style Wayland Compositor & Window Behavior
+A deliberately minimal tiling compositor built on **Smithay**, modeled on `dwl` and intentionally skipping animation/blur complexity to stay small and debuggable.
+
+* **Layouts & Tiling:** Master-stack (`nmaster`, `mfact`), monocle, and floating layouts. On-demand XWayland (spawned lazily when an X11 client connects).
+* **Decorations, Borders & Gaps:** `dwl`-style **Server-Side Decorations (SSD)** via `xdg-decoration-unstable-v1` (no titlebars, clean 1–2px borders) + optional TOML gaps and live theme borders.
+* **Focus & Pointer Behavior:** Configurable **focus-follows-mouse (default)** or click-to-focus; configurable **pointer warping** on keyboard focus changes; `Super + LMB` drag move and `Super + RMB` drag resize for floating windows.
+* **Multi-Monitor Tags & Laptop Hotplug:** Independent per-monitor tag bitmasks (`1–9` per output, multi-tag viewing like `1+3`), fractional HiDPI scaling, and **dock/undock migration** (moves windows cleanly to the primary output preserving tags on disconnect, and recalls origin output IDs on replug).
+* **Window Rules & Daily-Driver Behaviors:**
+  * Hot-reloadable TOML window rules (`app_id`/`title` regex → tag, float, fullscreen, sticky/pin; editable manually or via AI).
+  * Auto-float & center for dialogs, modals, Polkit prompts, and Picture-in-Picture windows.
+  * **Named Scratchpads** (hotkey-toggled persistent floating windows across tags, e.g., dropdown terminal or `btop2`).
+  * **Terminal Window Swallowing** (GUI app launched from a terminal temporarily takes its tile until closed).
+  * **Urgency / Attention Hints** on status bar tags without stealing focus.
+* **Input & Touchpad Gestures:** Declarative TOML `libinput`/`xkbcommon` config (layouts, repeat rate, tap-to-click, natural scroll, **3-finger swipe gestures**).
+* **Headless Virtual Output:** Off-screen virtual output intended for `trellis-craft` to launch and `screencopy`-verify newly crafted apps without disturbing active workspaces.
+* **Wayland Protocols:** `xdg-shell`, `xdg-decoration-unstable-v1`, `wlr-layer-shell-v1`, `ext-session-lock-v1`, `ext-idle-notify-v1`, `wlr-output-management-v1`, `wlr-gamma-control-unstable-v1`, `wlr-screencopy-v1` / `ext-image-copy-capture-v1`, `ext-data-control-v1`, `wlr-foreign-toplevel-management-v1`, `virtual-keyboard-v1` / `virtual-pointer-v1`.
+* **Privacy Gate, Last-Resort UI & Hardcoded Escape Hatches:**
+  * Compositor-owned `privacy_mode` toggled **only** by hardcoded keybind (or automatically on `ext-session-lock-v1`), not writable via AI IPC.
+  * Compositor-rendered border/glyph drawn in Smithay's final scanout pass; per-client protocol gating for capture/clipboard/toplevel/virtual-input.
+  * Minimal in-compositor **`smithay-egui` emergency overlay** as a last-resort unlock/rollback prompt if `trellis-safe-shell` cannot spawn.
+  * Hardcoded fallback hotkeys: AI Text Console, Voice Listen / Workshop toggle, Privacy Blackout toggle, Contextual "Modify / Graft Focused App" chord, and Safe-Mode / Rollback chord.
+
+---
+
+### 3.2 Reactive State Graph & Capability Broker (`trellis-supervisor`)
+A single typed pub/sub daemon mediating between GNU/Linux, local UI, Living Apps, and AI/MCP clients:
+* **Typed State Streams:**
+  * `wm.*` — outputs, tags, layouts, urgency flags, focused window (`app_id`, `title`, geometry), scratchpads
+  * `ui.a11y.*` — **AT-SPI & AccessKit semantic widget trees** for focused/visible apps (allowing structured UI reading across GTK, Qt, Electron, Firefox, and `egui` without relying solely on screenshots; gated by Privacy Blackout)
+  * `sys.*` — per-core CPU, memory, GPU temps/load, disk I/O, network throughput, per-app `systemd --user` cgroup CPU/RAM
+  * `audio.*` — PipeWire sinks, sources, per-app streams, volumes, mutes, live peak meters (`pipewire-rs`)
+  * `power.*` — UPower battery/AC, `power-profiles-daemon`, `logind` lid/sleep, brightness, night-light gamma
+  * `net.*` — NetworkManager Wi-Fi/ethernet, BlueZ Bluetooth
+  * `ai.*` — active provider/model (Cloud vs. Local Ollama), Workshop/mic state, token usage & rate-limit headroom
+  * `mcp.<server>.*` — live resources/feeds from configured MCP servers and per-app MCP endpoints
+  * `pipe.*` — typed inter-app data streams allowing Living Apps to pass structured data cleanly
+  * `health.*` — structured JSON ring buffer of config schema errors, Rhai panics/timeouts, craft check failures, Wayland errors, and crash dumps
+
+---
+
+### 3.3 Immediate-Mode Shell & Live Mutability (`trellis-shell` + `trellis-rhai-host`)
+Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repainting** (rendering only on input, active animations, or State Graph deltas to keep idle power draw low on laptops).
+
+| Tier | Mechanism | Target Reload Speed | Safety Mechanism |
+| :--- | :--- | :--- | :--- |
+| **1. Declarative Config** | **TOML** (`serde` + `schemars` + `toml_edit`) for themes, bar layout, window rules, input/gestures, keybinds, autostart, voice/wake-word, idle timers | Near-instant (`< 10 ms`) | Validated against JSON schema in memory before applying; structured validation errors returned on failure. |
+| **2. Sandboxed Dynamic UI** | Embedded **Rhai** scripts (`trellis-rhai-host`) bound to `egui` + `egui_plot` + State Graph (`sys.*`, `audio.*`, `mcp.*`) | Rapid (`< 50 ms`) | Per-frame Rhai op-count cap (~2ms target budget) + panic isolation; failing widgets fall back to an inline error badge + trace in `health.*`. |
+| **3. Compiled Native Rust** | Promoted standalone Rust + `egui` Living Apps (or shell updates) compiled via `cargo build --release` | Seconds (async) | Background build → headless screenshot + AccessKit/mechanics check → **15s watchdog** + Bubblewrap/Landlock sandbox per `app.toml`. |
+
+---
+
+### 3.4 Workshop Voice Mode, AI Brain & Local Memory (`trellis-ai` + `trellis-voice`)
+* **Provider-Agnostic LLM Layer:** Cloud adapters (Anthropic, Gemini, OpenAI-compatible streaming) + local **`ollama` / `llama.cpp`** fallback for offline operation and Safe Mode.
+* **Voice + Text UX:**
+  * **Text:** Hotkey triggers a slide-out `egui` console window so you can watch the desktop and crafted apps change live alongside the conversation.
+  * **Voice — Local PipeWire Pipeline:**
+    * Configurable **hotkey listen mode** OR **auto-listen mode** with a user-configurable wake word/phrase (`openWakeWord` / `rustpotter`).
+    * **Workshop / Co-Build Session Mode (Goal):** Speaking the wake word (or pressing the Workshop hotkey) starts a continuous back-and-forth voice dialogue using PipeWire Acoustic Echo Cancellation (AEC), local Voice Activity Detection (VAD), and **barge-in interruption**—narrating background builds, screenshot checks, and milestones concisely until you say *"stand down"*, hit the hotkey, or toggle Privacy Mode.
+    * Local **`whisper.cpp`** (`whisper-rs`) STT + optional local **`Piper` / `Kokoro`** TTS so raw mic audio stays on the machine.
+* **Transparent Local Memory:** User-editable Markdown/TOML preferences (`~/.local/share/trellis/ai/preferences.md`) + local SQLite chat history (`history.db`), easily inspectable/wipeable and paused during Privacy Mode.
+
+---
+
+### 3.5 Bidirectional Model Context Protocol (`trellis-mcp`)
+1. **Outbound (`trellis-ai` as MCP Client):** Connects to external/local MCP servers over **`stdio`** or **Streamable HTTP / SSE**, configured in hot-reloadable **`mcp.toml`** with secrets retrieved from the OS keyring (`org.freedesktop.secrets`).
+2. **Inbound (`trellis-supervisor` as Policy-Gated MCP Server):** Exposes the State Graph, AT-SPI/AccessKit UI trees, reversible controls, and ephemeral UI conjuring to external agents/IDEs—subject to the same 3-tier Grant Pills, Action Ledger, and Privacy Blackout gate.
+3. **MCP-Backed Widgets & Local MCP Servers:** MCP resources can mount onto `mcp.<server>.*` for status bar widgets and Living Apps (with per-server `ai_only` vs `local_ui = true` Privacy policy). The AI can also scaffold and promote sandboxed local MCP servers.
+4. **Permissions & Privacy:** `readOnlyHint` tools/resources default to Tier 0; mutating external MCP tools default to Tier 2 confirm (overridable per tool in `mcp.toml`). Privacy Blackout freezes AI-scoped `stdio` MCPs, closes outbound AI MCP connections, and rejects inbound desktop MCP requests.
+
+---
+
+### 3.6 "Craft & Graft" Engine (`trellis-craft`) & Living Application Set (`trellis-app-sdk`)
+Inspired by **CraftAnything** and **Reverse-Engineer Anything (REA)**, `trellis-craft` aims to make building small bespoke utilities—or carefully reimplementing single needed features from larger open-source projects—a practical, well-verified part of everyday desktop use.
+
+#### Two Craft Paths
+1. **Craft a Missing Tool (From Scratch):**
+   * Lightweight needs start as instant Rhai ephemeral panels (e.g., a custom `btop2` monitor), iterate live, pin cleanly (Stage 1), and optionally promote asynchronously into a compiled Rust + `egui` binary (Stage 2).
+   * Richer standalone utilities can initialize a full `trellis-craft` Rust + `egui` project (`craft.json`) with automated verification rounds.
+2. **Graft a Feature (From Open-Source Repos or Local Targets):**
+   * Uses integrated **REA-style MCP inspection tools** (source/AST inspection for open-source Git repos & scripts; local target analysis where appropriate) to ground designs in concrete evidence rather than guesses.
+   * Produces **`MECHANICS.md`** and **`mechanics.json`** separating *observed/sourced facts* from *estimates*.
+   * Checks upstream licenses (SPDX), surfaces compatibility notes, and generates **`ATTRIBUTION.md`** crediting upstream projects and authors.
+   * Implements only the focused feature cleanly in native Rust + `egui`, either as a lean new Living App or integrated into an existing one.
+
+#### Automated Verification Loop (`craft.json`)
+Each craft/graft round runs structured checks and reports unknowns honestly:
+1. **`build`:** Compiles the crate (`cargo build --release`).
+2. **`app-screenshot`:** Spawns the app in `trellis-comp`'s **headless virtual output**, captures a `screencopy` PNG, and verifies clean startup/rendering.
+3. **`mechanics`:** Exercises the running app via its built-in **AccessKit / `egui_mcp` inspection bridge** alongside unit tests against `mechanics.json`, surfacing any unverified items explicitly in `craft.json`.
+
+#### Shared Capabilities via `trellis-app-sdk`
+Every crafted or grafted Rust + `egui` app built on `trellis-app-sdk` is designed to inherit five shared conventions:
+1. **Live Theme & Font Sync:** Unified re-skinning across `trellis-comp` borders, `trellis-shell`, and open Living Apps from shared TOML theme tokens.
+2. **Built-In Per-App MCP + AccessKit (`egui_mcp`) Bridge:** Exposes AccessKit semantic widget trees and app actions over local MCP—enabling structured AI automation, `mechanics` verification, and screen-reader accessibility simultaneously.
+3. **Contextual "Modify / Graft This App" Hotkey:** Opens the AI console pre-scoped to the focused Living App's source tree, `craft.json`, `MECHANICS.md`, `ATTRIBUTION.md`, and current state.
+4. **Embedded Provenance & Rollback:** Bundles `craft.json`, `ATTRIBUTION.md`, `app.toml` capability manifest, and Git revision history inside the Living Apps Manager.
+5. **Structured Inter-App Piping (`pipe.*` / MCP):** Allows Living Apps to pass typed data directly to each other without ad-hoc temp files.
+
+---
+
+### 3.7 Privacy Blackout Mode (Compositor & Broker Enforced)
+Triggered via hardcoded compositor hotkey or automatically upon screen lock (`ext-session-lock-v1`):
+1. **Compositor Visual Indicator:** Renders an explicit border/glyph directly in Smithay's final scanout pass.
+2. **Capability Severance:** Broker closes IPC sockets to `trellis-ai`, `trellis-voice`, `trellis-craft`, and inbound MCP Server clients; compositor refuses `screencopy`, `data-control`, `foreign-toplevel`, and `virtual-input`; broker revokes AT-SPI/AccessKit reading; PipeWire tears down `trellis-voice`'s microphone and monitor links (even when auto-listen is enabled).
+3. **Process Freeze:** Supervisor places `trellis-ai`, `trellis-voice`, `trellis-craft`, and AI-scoped `stdio` MCP cgroup v2 slices into `FROZEN` state to halt CPU, network, and background polling activity.
+4. **Anti-Leakage Hygiene:** Activity telemetry is dropped (not queued) during blackout; blackout durations/timestamps are omitted from AI context; no catch-up diffs replay on resume; AI clipboard reads stay masked until the **first new copy event after** exiting blackout; crashes during blackout fall back strictly locally to `trellis-safe-shell`.
+
+---
+
+### 3.8 User-Granted "Hands" & Transactional Undo Ledger
+* **Tier 0 (Auto-Allowed):** State Graph & `ui.a11y.*` reads, `readOnlyHint` MCP resources (outside Privacy Mode), and spawning/hot-reloading sandboxed Rhai ephemeral panels.
+* **Tier 1 (Fast Grant — `Enter`/`Esc` or voice *"confirm"*, optional per-chat toggle):** Reversible desktop & OS controls (TOML config/themes/bar/window rules, pinning apps, WM tags/focus/layouts, PipeWire sinks/volumes, display scale/brightness/night-light, power profiles).
+* **Tier 2 (Explicit Confirm + `IRREVERSIBLE` Badge):** Shell commands, external file writes, Flatpak/distro package changes, kernel/boot mutations, mutating external MCP tools (unless overridden), and `virtual-keyboard`/`virtual-pointer` input injection.
+* **Undo & Recovery Stack:**
+  1. Automatic Git commits (`git2`) for configs, widgets, Living App sources, and `mcp.toml`.
+  2. SQLite Action Ledger recording `git_before`/`git_after`, typed `InverseAction` for OS runtime state, and forensic logs/diffs for Tier-2 commands.
+  3. Optional auto-detected **Btrfs / ZFS CoW snapshot hook** before granted Tier-2 actions.
+  4. **15s Dead-Man's-Switch Watchdog** for display mode changes and compiled binary swaps.
+  5. **Minimal Safe-Mode Recovery (`trellis-safe-shell`):** Auto-triggers on 3× shell crash loop or compositor hotkey → terminal, one-click Rollback button, and AI chat pre-loaded with crash dump + last diff (local fallback LLM if offline).
+
+---
+
+### 3.9 Application Management & Daily-Driver Plumbing
+* **Process Isolation & Lifecycle:** Launches apps inside per-app **`systemd --user` cgroup scopes** (`app-trellis-<name>-<id>.scope`) for accurate per-app CPU/RAM telemetry, clean process-tree teardown, and OOM isolation. Declarative TOML autostart + opt-in tag/layout session restore on login.
+* **Manifest Sandboxing:** Promoted native Living Apps and AI-authored local MCP servers declare permissions in `app.toml` (default: State Graph + per-app MCP socket only; no raw FS/network unless granted) and execute inside **Bubblewrap + Landlock**.
+* **Unified Launcher & Running-App Switcher:** Fuzzy search across XDG `.desktop`, Flatpak, AppImage, pinned Rhai, and promoted native Living Apps with live cgroup stats and quick focus/move-tag/kill actions.
+* **Living Apps & MCP Manager UI:** Native `egui` registry to browse crafted apps/widgets/MCPs, inspect source, `craft.json` checks, `ATTRIBUTION.md`, capability manifests, trigger Stage-2 native compile, rollback, or uninstall.
+* **Thin System Package Bridge (Tier-2 Gated):** Flatpak + auto-detected distro package manager (`pacman`/`dnf`/`apt`) search/install/update/remove via AI/CLI bridge.
+* **Built-In Shell Surfaces & Ergonomics:**
+  * Configurable TOML/Rhai **Status Bar** + **System Tray (`StatusNotifierItem` / SNI)** + built-in **AI Status & Quota Pill** (active Cloud vs. Local model, Workshop/mic state, Privacy Blackout status, rate-limit/token headroom)
+  * **Unified Live Theming** (compositor borders, `egui` shell, Living Apps, and GTK/Qt dark-mode portals)
+  * **Wallpaper Daemon** (solid, per-output image, or live `wgpu`/Rhai shaders, idle-paused when occluded/on battery)
+  * **Night Light** (`wlr-gamma-control-unstable-v1`, sunset schedule + Quick Settings slider)
+  * **Screenshot & Screen Recording** (region/window/output, clipboard or file, Privacy-Mode aware)
+  * **Notification Daemon** (`org.freedesktop.Notifications` toasts, actions, history, DND)
+  * **Quick Settings Popover** (PipeWire mixer, NetworkManager Wi-Fi, BlueZ Bluetooth, brightness, night light, power profiles)
+  * **Clipboard History Manager** (`ext-data-control-v1` with Privacy Mode masking)
+  * **Polkit Authentication Agent** (native `egui` dialog) & **XDG Desktop Portals** (screen share, file picker)
+  * **Screen Lock & Sleep/Resume:** `ext-idle-notify-v1` + `systemd-logind` delay sleep inhibitor (`Inhibit("sleep", ..., "delay")`) to lock before suspend without flashing unlocked frames on wake; `ext-session-lock-v1` + PAM/`fprintd` + fallback locker + automatic Privacy Blackout while locked
+  * **Login Manager Integration:** `/usr/share/wayland-sessions/trellis.desktop` + `systemd --user` (`trellis-session.target`) for SDDM/GDM/`greetd`, plus optional matching `trellis-greeter` (`egui` greeter for `greetd`).
+
+---
+
+### 3.10 Boot-Level A/B Fallback, Kernel Safety & Reboot Continuity (`trellis-boot-guard` + `trellis-rescue-tui`)
+* **Bootloader-Adaptive A/B Candidate Boot:** Before kernel, module, `initramfs`, GPU/DRM driver, or cmdline edits (Tier-2 confirmed), preserves an LKG copy of kernel + `initramfs` + cmdline (paired with a Btrfs/ZFS CoW snapshot when available) and stages changes as a candidate boot via **`systemd-boot` boot-counting (`+2` + `systemd-bless-boot`)** or **GRUB one-shot `grub-reboot`**, backed by systemd hardware watchdog (`RuntimeWatchdogSec` / `RebootWatchdogSec`).
+* **Boot Blessing:** Promotes the candidate boot to new LKG only after reaching `trellis-session.target`, clean compositor render, and passing post-reboot health checks.
+* **Reboot Continuation Checkpoints (`pending_reboot.json`):** Saves open tag/window restore state, active AI/Workshop conversation ID & goal, and post-reboot assertions before rebooting. On next login (after normal PAM auth, with fresh Tier-2 grant boundaries), restores your workspace and resumes the conversation where you left off.
+* **Failed-Boot Forensics & TTY Rescue (`trellis-rescue-tui`):** If the candidate boot falls back to LKG, `trellis-boot-guard` gathers `/sys/fs/pstore` kernel panic logs, `journalctl -b -1`, `dmesg`, and the Action Ledger diff and presents a one-click rollback. If GPU/Wayland itself fails to start, `trellis-rescue-tui` runs on VT / minimal recovery boot with Action Ledger rollback, snapshot restore, and local `llama.cpp` diagnosis.
+
+---
+
+## 4. Proposed Rust Workspace Layout
+
+```text
+trellis/
+├── Cargo.toml                     # Rust workspace manifest
+├── crates/
+│   ├── trellis-proto/             # Shared IPC, State Graph, Pipe, Action Ledger, Grant, craft.json & app.toml types
+│   ├── trellis-comp/              # Rust dwl-style Smithay compositor, window rules, gestures, headless virtual output, smithay-egui fallback & Privacy Gate
+│   ├── trellis-supervisor/        # Capability Broker, State Graph, AT-SPI bridge, systemd scope launcher, Git/SQLite Ledger, Watchdog, Freezer
+│   ├── trellis-boot-guard/        # A/B boot manager (systemd-boot/GRUB), LKG kernel/initramfs preservation, CoW snapshots, Reboot Checkpoint & pstore forensics
+│   ├── trellis-rescue-tui/        # Minimal TTY recovery console for broken boot/GPU/Wayland states (local LLM & rollback)
+│   ├── trellis-mcp/               # Bidirectional MCP engine (stdio/HTTP Client, Inbound Desktop MCP Server, keyring/policy)
+│   ├── trellis-craft/             # Craft & Graft engine (REA-style MCP inspector, MECHANICS/ATTRIBUTION generator, headless + AccessKit verification runner)
+│   ├── trellis-shell/             # Main egui+wgpu layer-shell (Bar + AI Quota Pill, Launcher, App Manager, Notifs, Quick Settings, Tray, Polkit, Lock, Screenshot, Wallpaper, AI Console)
+│   ├── trellis-rhai-host/         # Sandboxed Rhai -> egui + egui_plot + State Graph runtime & ephemeral app host
+│   ├── trellis-app-sdk/           # Shared Living App SDK (live theme sync, AccessKit/egui_mcp endpoint, pipe API, Bubblewrap/Landlock manifest harness)
+│   ├── trellis-safe-shell/        # Minimal recovery shell & fallback screen locker
+│   ├── trellis-ai/                # Provider-agnostic LLM client, Workshop dialogue manager, tool runner, local Markdown/SQLite memory
+│   ├── trellis-voice/             # Local PipeWire wake-word + AEC/VAD/barge-in + whisper.cpp STT + Piper/Kokoro TTS daemon
+│   └── trellis-greeter/           # Optional egui greetd login greeter sharing lock-screen components
+├── systemd/                       # trellis-session.target, boot-bless units, user units, /usr/share/wayland-sessions/trellis.desktop
+└── docs/                          # Design ethos, threat model, boot-recovery spec, IPC/MCP specs, Rhai widget, craft.json & app.toml references
+```
+
+---
+
+## 5. Phased Implementation Roadmap
+
+Each phase is scoped to produce a working, testable milestone rather than waiting for the whole stack before delivering value.
+
+### Phase 1 — Minimal `dwl`-Style Rust Compositor & Live TOML Bar
+* Stand up `trellis-comp` (Smithay DRM/KMS + nested `winit` dev mode + headless virtual output + `smithay-egui` last-resort overlay): master-stack/monocle/floating, SSD borders, gaps, 9 per-monitor tags, dock/undock recall, focus/pointer warping, TOML window rules, auto-float dialogs/PiP, named scratchpads, window swallowing, urgency hints, `libinput` + 3-finger gestures, on-demand XWayland, and hardcoded escape hotkeys.
+* Stand up `trellis-supervisor` (`systemd --user` app scopes, autostart, login manager session entry) and minimal `trellis-shell` (`egui` + `wgpu` + SCTK) with `<10ms` hot-reloaded TOML status bar + unified theme tokens.
+
+### Phase 2 — Daily-Driver Plumbing, Privacy Blackout & Boot-Level Safety
+* Wire `pipewire-rs` and `zbus` (`logind` delay sleep inhibitor, `UPower`, `power-profiles-daemon`, NetworkManager, BlueZ, AT-SPI, backlight, `wlr-gamma-control` night light, keyring).
+* Build `ext-session-lock-v1` + `ext-idle-notify-v1` + PAM/`fprintd` locker + `trellis-safe-shell` fallback locker & recovery UI.
+* Build **`trellis-boot-guard` + `trellis-rescue-tui`**: bootloader-adaptive A/B candidate boot (`systemd-boot` / GRUB `grub-reboot`), preserved LKG kernel/initramfs + optional Btrfs/ZFS snapshots, `pstore`/`journalctl -b -1` failed-boot forensic collector, and minimal TTY rescue console.
+* Implement **Privacy Blackout Mode** end-to-end: compositor border + protocol gating + AT-SPI cutoff + PipeWire mic cutoff + cgroup v2 freezer + clipboard masking + lock-screen auto-blackout.
+* Build daily-driver shell surfaces: Unified Launcher & Running Switcher, Notifications, Quick Settings, System Tray (SNI), AI Status & Quota Pill, Polkit agent, Clipboard Manager, Screenshot/Screen-Recorder, Wallpaper daemon, and XDG Desktop Portals.
+
+### Phase 3 — Living Shell, Bidirectional MCP, Undo Ledger & Reboot Continuity
+* Build `trellis-rhai-host` (`egui` + `egui_plot` + State Graph bindings with op-count limits & panic isolation).
+* Build `trellis-mcp`: `mcp.toml` + keyring secrets + per-tool grant policies + outbound MCP Client (`stdio`/Streamable HTTP) + inbound policy-gated Desktop MCP Server + `mcp.<server>.*` State Graph feeds.
+* Build Git Auto-Commit + SQLite Action Ledger + 3-tier Grant Pills + 15s watchdog + thin Tier-2 Flatpak/distro package bridge + **Reboot Continuation Checkpoints** (`pending_reboot.json` → post-login window/AI resume & boot blessing).
+* Build `trellis-ai` (cloud + local `ollama`/`llama.cpp` fallback + local Markdown/SQLite memory) and hotkey slide-out `egui` console.
+* Validate core loops: *"Show me my system stats"* → live `btop2`; MCP-backed bar widget; intentional breakage → automatic rollback & AI diagnosis; simulated failed candidate boot → LKG fallback + forensic recovery.
+
+### Phase 4 — Workshop Voice Mode, Craft & Graft Engine & Living Application Set
+* Build `trellis-voice`: local PipeWire wake-word + AEC/VAD/barge-in + `whisper.cpp` STT + Piper/Kokoro TTS wired into **Workshop Mode**, Privacy Blackout, and lock-screen auto-blackout.
+* Build `trellis-app-sdk` (live theme sync, AccessKit/`egui_mcp` per-app endpoint, inter-app `pipe.*`, contextual Modify/Graft hotkey, `app.toml` Bubblewrap/Landlock sandbox) and the **Living Apps & MCP Manager UI**.
+* Build `trellis-craft`: integrated REA-style inspection, `MECHANICS.md`/`mechanics.json` evidence tracking, automatic SPDX license & `ATTRIBUTION.md` generation, and automated `build` + headless compositor `app-screenshot` + AccessKit `mechanics` verification rounds with concise Workshop narration.
+* Add optional `trellis-greeter` for `greetd` sharing the lock-screen UI and live theme tokens.
+
+---
+
+## 6. Known Hard Problems & Documentation Ethos
+
+### Open Engineering Challenges We Expect to Navigate Honestly
+* **Wayland Compositor Edge Cases:** Writing a daily-driver compositor on Smithay means dealing with fractional scaling quirks, NVIDIA/multi-GPU DRM subtleties, XWayland drag-and-drop/clipboard edge cases, and weird client behavior. Keeping the compositor `dwl`-minimal is our primary defense against scope creep.
+* **Acoustic Echo Cancellation & Barge-In Quality:** Smooth, low-latency local voice turn-taking over laptop speakers varies widely by mic/DSP hardware; PipeWire's `module-echo-cancel` (WebRTC AEC) will need real-world tuning and graceful fallback to hotkey push-to-talk.
+* **Prompt Injection vs. Helpful Context:** Even with 3-tier grants, exposing AT-SPI trees and screenshots to an LLM requires disciplined data/instruction separation and clear confirmation UX so untrusted window content cannot trick the agent into unintended actions.
+* **Bootloader & Distro Diversity:** Supporting both `systemd-boot` and GRUB (plus varied initramfs tools like `dracut`/`mkinitcpio`/`initramfs-tools` and non-CoW filesystems) means `trellis-boot-guard` must detect capabilities conservatively and never mutate `/boot` when preconditions are unclear.
+* **Rhai-to-Rust Promotion Fidelity:** Translating dynamic scripts into clean, idiomatic compiled Rust will take iteration; Stage 1 pinned Rhai apps ensure the UX stays immediately useful even when Stage 2 native compilation is skipped or refined manually.
+
+### Public Documentation Ethos
+All public READMEs, RFCs, and docs for Trellis Desktop should stay **cautiously optimistic, transparent, and grounded**:
+* Share the inspiring long-term vision and why each idea is worth exploring, without marketing hype or premature claims of perfection.
+* Clearly label what is **working today**, what is **experimental**, and what is **aspirational (Phase N)**—especially around security boundaries, boot safety, and AI code generation.
+* Document limitations, trade-offs, and upstream inspirations/attributions openly to invite thoughtful collaboration from the Linux, Rust, and Wayland communities.

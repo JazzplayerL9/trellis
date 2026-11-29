@@ -1,0 +1,21 @@
+//! # `trellis-shell` — Immediate-Mode Desktop Shell (`egui` + `wgpu`)
+//!
+//! `trellis-shell` is the disposable, hot-reloadable user interface layer of Trellis
+//! Desktop. It runs strictly out-of-process from `trellis-comp` so shell or widget changes
+//! can reload rapidly—or crash and recover—without ever taking down open user windows.
+//!
+//! ## Modules
+//! - [`theme`]: Converts validated [`trellis_proto::config::ThemeConfig`] tokens into
+//!   `egui::Color32` values and applies them live to `egui::Context`.
+//! - [`bar`]: Pure immediate-mode status bar renderer displaying 1–9 tags, active `dwl`
+//!   layout symbol, focused window title, Privacy Blackout badge, AI Status & Quota pill,
+//!   health alert badge, and clock.
+//! - [`ipc_client`]: Reconnecting asynchronous client for `trellis-supervisor` that merges
+//!   [`trellis_proto::StateDelta`] updates into shared state and triggers event-driven
+//!   repaints only when desktop state actually changes.
+
+pub mod bar;
+pub mod ipc_client;
+pub mod theme;
+
+pub use theme::ResolvedTheme;

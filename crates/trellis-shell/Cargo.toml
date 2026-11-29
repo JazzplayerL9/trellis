@@ -1,0 +1,22 @@
+[package]
+name = "trellis-shell"
+description = "Immediate-mode egui + wgpu desktop shell and hot-reload status bar for Trellis Desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+eframe.workspace = true
+egui.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+trellis-proto.workspace = true

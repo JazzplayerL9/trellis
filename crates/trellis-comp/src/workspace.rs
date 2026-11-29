@@ -1,0 +1,714 @@
+//! Multi-output `dwl`-style compositor workspace state machine.
+//!
+//! Owns connected outputs, per-output tags and layouts, window lifecycle, smart dock/undock
+//! origin recall, named scratchpads, terminal window swallowing, urgency indicators, and
+//! [`trellis_proto::WmState`] export.
+
+use std::collections::{BTreeMap, HashMap};
+
+use trellis_proto::{
+    LayoutKind, OutputState, ProtoError, Rect, TrellisConfig, WindowSummary, WmState,
+};
+
+use crate::layout::{LayoutParams, center_rect, solve_layout};
+use crate::privacy::PrivacyGate;
+use crate::rules::{CompiledRuleSet, WindowKind};
+use crate::tags::TagMask;
+
+/// Metadata supplied when a new Wayland/XWayland window maps.
+#[derive(Debug, Clone)]
+pub struct NewWindowSpec {
+    /// Wayland `app_id` or `XWayland` class.
+    pub app_id: String,
+    /// Initial window title.
+    pub title: String,
+    /// Initial requested logical size (used when floating).
+    pub initial_size: (u32, u32),
+    /// Window classification hint for smart auto-floating.
+    pub kind: WindowKind,
+    /// Optional parent window ID (if launched from a terminal for window swallowing).
+    pub parent_terminal_id: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+struct ManagedOutput {
+    name: String,
+    geometry: Rect,
+    selected_tags: TagMask,
+    layout: LayoutKind,
+    nmaster: u8,
+    mfact: f32,
+}
+
+#[derive(Debug, Clone)]
+struct ScratchpadSlot {
+    name: String,
+    visible: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ManagedWindow {
+    id: u64,
+    app_id: String,
+    title: String,
+    output: String,
+    /// Remembered connector name so re-docking restores the window to its original display.
+    origin_output: String,
+    tags: TagMask,
+    floating: bool,
+    fullscreen: bool,
+    urgent: bool,
+    geometry: Rect,
+    scratchpad: Option<ScratchpadSlot>,
+    /// If `Some(child_id)`, this terminal is currently swallowed by `child_id`.
+    swallowed_by: Option<u64>,
+    /// If `Some(term_id)`, this GUI window is currently swallowing `term_id`.
+    swallows_terminal: Option<u64>,
+}
+
+impl ManagedWindow {
+    const fn is_scratchpad_hidden(&self) -> bool {
+        matches!(self.scratchpad, Some(ScratchpadSlot { visible: false, .. }))
+    }
+}
+
+/// Pure-Rust `dwl`-modeled window manager core.
+#[derive(Debug, Clone)]
+pub struct CompositorCore {
+    config: TrellisConfig,
+    rules: CompiledRuleSet,
+    privacy: PrivacyGate,
+    outputs: BTreeMap<String, ManagedOutput>,
+    focused_output: Option<String>,
+    windows: HashMap<u64, ManagedWindow>,
+    /// Deterministic stacking/tiling insertion order per window ID.
+    window_order: Vec<u64>,
+    focused_window: Option<u64>,
+    next_window_id: u64,
+}
+
+impl CompositorCore {
+    /// Creates a new [`CompositorCore`] initialized with `config`.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError`] if any rule in `config` fails compilation.
+    pub fn new(config: TrellisConfig) -> Result<Self, ProtoError> {
+        let rules = CompiledRuleSet::compile(&config.rules)?;
+        let privacy = PrivacyGate::new(
+            config.privacy.blackout_on_screen_lock,
+            config.privacy.mask_clipboard_after_blackout,
+        );
+        Ok(Self {
+            config,
+            rules,
+            privacy,
+            outputs: BTreeMap::new(),
+            focused_output: None,
+            windows: HashMap::new(),
+            window_order: Vec::new(),
+            focused_window: None,
+            next_window_id: 1,
+        })
+    }
+
+    /// Returns a reference to the authoritative [`PrivacyGate`].
+    #[must_use]
+    pub const fn privacy_gate(&self) -> &PrivacyGate {
+        &self.privacy
+    }
+
+    /// Returns a mutable reference to the authoritative [`PrivacyGate`].
+    pub const fn privacy_gate_mut(&mut self) -> &mut PrivacyGate {
+        &mut self.privacy
+    }
+
+    /// Applies a validated hot-reloaded [`TrellisConfig`] without dropping open windows.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError`] if compiling updated window rules fails.
+    pub fn apply_config(&mut self, config: TrellisConfig) -> Result<(), ProtoError> {
+        let rules = CompiledRuleSet::compile(&config.rules)?;
+        self.privacy.apply_policy(
+            config.privacy.blackout_on_screen_lock,
+            config.privacy.mask_clipboard_after_blackout,
+        );
+        self.config = config;
+        self.rules = rules;
+        self.relayout_all();
+        Ok(())
+    }
+
+    /// Connects (or updates) an output monitor.
+    ///
+    /// If previously evacuated windows remember `name` as their `origin_output`, they are
+    /// automatically restored to `name` on re-dock!
+    pub fn connect_output(&mut self, name: impl Into<String>, geometry: Rect) {
+        let name = name.into();
+        let is_new = !self.outputs.contains_key(&name);
+
+        self.outputs
+            .entry(name.clone())
+            .and_modify(|o| o.geometry = geometry)
+            .or_insert_with(|| ManagedOutput {
+                name: name.clone(),
+                geometry,
+                selected_tags: TagMask::TAG_ONE,
+                layout: LayoutKind::Tile,
+                nmaster: self.config.tiling.nmaster,
+                mfact: self.config.tiling.mfact,
+            });
+
+        if self.focused_output.is_none() {
+            self.focused_output = Some(name.clone());
+        }
+
+        if is_new {
+            for win in self.windows.values_mut() {
+                if win.origin_output == name && win.output != name {
+                    win.output.clone_from(&name);
+                }
+            }
+        }
+
+        self.relayout_all();
+    }
+
+    /// Disconnects an output monitor, evacuating all of its windows cleanly to another
+    /// connected output while preserving their tags and remembering `name` as `origin_output`.
+    pub fn disconnect_output(&mut self, name: &str) {
+        if self.outputs.remove(name).is_none() {
+            return;
+        }
+        let fallback_output = self.outputs.keys().next().cloned();
+        if self.focused_output.as_deref() == Some(name) {
+            self.focused_output.clone_from(&fallback_output);
+        }
+
+        if let Some(ref target) = fallback_output {
+            for win in self.windows.values_mut() {
+                if win.output == name {
+                    win.output.clone_from(target);
+                }
+            }
+        }
+        self.relayout_all();
+    }
+
+    /// Maps a new window onto the focused output, applying window rules, smart auto-float,
+    /// and optional terminal swallowing, and returns its stable window ID.
+    pub fn map_window(&mut self, spec: NewWindowSpec) -> u64 {
+        let id = self.next_window_id;
+        self.next_window_id = self.next_window_id.saturating_add(1);
+
+        let output_name = self
+            .focused_output
+            .clone()
+            .or_else(|| self.outputs.keys().next().cloned())
+            .unwrap_or_else(|| "default".to_owned());
+
+        let (selected_tags, work_area) = self.outputs.get(&output_name).map_or_else(
+            || {
+                (
+                    TagMask::TAG_ONE,
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        width: 1920,
+                        height: 1080,
+                    },
+                )
+            },
+            |o| (o.selected_tags, self.work_area_for(o.geometry)),
+        );
+
+        let decision = self
+            .rules
+            .evaluate(&spec.app_id, &spec.title, spec.kind);
+
+        let tags = decision.tag_override.unwrap_or(selected_tags);
+        let geometry = if decision.floating && decision.center_on_map {
+            center_rect(work_area, spec.initial_size.0, spec.initial_size.1)
+        } else {
+            Rect {
+                x: work_area.x,
+                y: work_area.y,
+                width: spec.initial_size.0,
+                height: spec.initial_size.1,
+            }
+        };
+
+        // Handle terminal window swallowing if enabled and parent terminal exists.
+        let swallows_terminal = if self.config.tiling.enable_window_swallowing
+            && decision.scratchpad.is_none()
+            && !decision.floating
+            && let Some(parent_id) = spec.parent_terminal_id
+            && let Some(parent) = self.windows.get_mut(&parent_id)
+            && parent.swallowed_by.is_none()
+        {
+            parent.swallowed_by = Some(id);
+            Some(parent_id)
+        } else {
+            None
+        };
+
+        let win = ManagedWindow {
+            id,
+            app_id: spec.app_id,
+            title: spec.title,
+            output: output_name.clone(),
+            origin_output: output_name,
+            tags,
+            floating: decision.floating,
+            fullscreen: false,
+            urgent: false,
+            geometry,
+            scratchpad: decision
+                .scratchpad
+                .map(|name| ScratchpadSlot { name, visible: true }),
+            swallowed_by: None,
+            swallows_terminal,
+        };
+
+        self.windows.insert(id, win);
+        self.window_order.push(id);
+        self.focus_window(Some(id));
+        self.relayout_all();
+        id
+    }
+
+    /// Unmaps (closes) a window, automatically unswallowing any parent terminal it swallowed
+    /// and restoring sensible focus.
+    pub fn unmap_window(&mut self, id: u64) {
+        let Some(removed) = self.windows.remove(&id) else {
+            return;
+        };
+        self.window_order.retain(|&w| w != id);
+
+        if let Some(term_id) = removed.swallows_terminal
+            && let Some(term) = self.windows.get_mut(&term_id)
+        {
+            term.swallowed_by = None;
+            if self.focused_window == Some(id) {
+                self.focused_window = Some(term_id);
+            }
+        } else if self.focused_window == Some(id) {
+            self.focused_window = self.first_visible_window_on(&removed.output);
+        }
+
+        self.relayout_all();
+    }
+
+    /// Sets active focus to `window_id` (clearing its urgency flag if present).
+    pub fn focus_window(&mut self, window_id: Option<u64>) {
+        if let Some(id) = window_id
+            && let Some(win) = self.windows.get_mut(&id)
+        {
+            win.urgent = false;
+            self.focused_output = Some(win.output.clone());
+            self.focused_window = Some(id);
+        } else if window_id.is_none() {
+            self.focused_window = None;
+        }
+    }
+
+    /// Marks a window as requesting attention (sets urgency without stealing focus if it is
+    /// not already the focused window).
+    pub fn set_urgent(&mut self, window_id: u64, urgent: bool) {
+        if self.focused_window == Some(window_id) && urgent {
+            return;
+        }
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            win.urgent = urgent;
+        }
+    }
+
+    /// Switches the focused output to view `tags` (ignoring empty masks).
+    pub fn view_tags(&mut self, tags: TagMask) {
+        if tags.is_empty() {
+            return;
+        }
+        let Some(ref out_name) = self.focused_output.clone() else {
+            return;
+        };
+        if let Some(out) = self.outputs.get_mut(out_name) {
+            out.selected_tags = tags;
+        }
+        self.focused_window = self.first_visible_window_on(out_name);
+        self.relayout_all();
+    }
+
+    /// Toggles `tags` on the focused output's active view (never allowing an empty view).
+    pub fn toggle_view_tags(&mut self, tags: TagMask) {
+        let Some(ref out_name) = self.focused_output.clone() else {
+            return;
+        };
+        if let Some(out) = self.outputs.get_mut(out_name) {
+            out.selected_tags = out.selected_tags.toggle_non_empty(tags);
+        }
+        self.relayout_all();
+    }
+
+    /// Changes the active layout on the focused output.
+    pub fn set_layout(&mut self, layout: LayoutKind) {
+        let Some(ref out_name) = self.focused_output.clone() else {
+            return;
+        };
+        if let Some(out) = self.outputs.get_mut(out_name) {
+            out.layout = layout;
+        }
+        self.relayout_all();
+    }
+
+    /// Toggles visibility of all windows assigned to named scratchpad `name`, moving shown
+    /// scratchpads onto the currently focused output and active tags.
+    pub fn toggle_scratchpad(&mut self, name: &str) {
+        let focused_out = self.focused_output.clone();
+        let active_tags = focused_out
+            .as_ref()
+            .and_then(|o| self.outputs.get(o))
+            .map_or(TagMask::TAG_ONE, |o| o.selected_tags);
+
+        let any_visible = self.windows.values().any(|w| {
+            w.scratchpad
+                .as_ref()
+                .is_some_and(|slot| slot.name == name && slot.visible)
+        });
+
+        let mut shown_id = None;
+        for win in self.windows.values_mut() {
+            if let Some(ref mut slot) = win.scratchpad
+                && slot.name == name
+            {
+                slot.visible = !any_visible;
+                if slot.visible {
+                    if let Some(ref out) = focused_out {
+                        win.output.clone_from(out);
+                    }
+                    win.tags = active_tags;
+                    shown_id = Some(win.id);
+                }
+            }
+        }
+        if let Some(id) = shown_id {
+            self.focus_window(Some(id));
+        }
+        self.relayout_all();
+    }
+
+    /// Exports the current State Graph snapshot (`wm.*`) for `trellis-supervisor` and shell UI.
+    #[must_use]
+    pub fn export_wm_state(&self) -> WmState {
+        let mut outputs = Vec::with_capacity(self.outputs.len());
+        for out in self.outputs.values() {
+            let mut occupied = 0_u16;
+            let mut urgent = 0_u16;
+            for win in self.windows.values() {
+                if win.output == out.name
+                    && win.swallowed_by.is_none()
+                    && !win.is_scratchpad_hidden()
+                {
+                    occupied |= win.tags.bits();
+                    if win.urgent {
+                        urgent |= win.tags.bits();
+                    }
+                }
+            }
+            let focused_win = self
+                .focused_window
+                .and_then(|id| self.windows.get(&id))
+                .filter(|w| w.output == out.name);
+
+            outputs.push(OutputState {
+                name: out.name.clone(),
+                geometry: out.geometry,
+                selected_tags: out.selected_tags.bits(),
+                occupied_tags: occupied,
+                urgent_tags: urgent,
+                layout: out.layout,
+                focused_title: focused_win.map(|w| w.title.clone()),
+                focused_app_id: focused_win.map(|w| w.app_id.clone()),
+            });
+        }
+
+        let windows = self
+            .window_order
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .filter(|w| w.swallowed_by.is_none() && !w.is_scratchpad_hidden())
+            .map(|w| WindowSummary {
+                id: w.id,
+                app_id: w.app_id.clone(),
+                title: w.title.clone(),
+                output: w.output.clone(),
+                tag_mask: w.tags.bits(),
+                floating: w.floating,
+                fullscreen: w.fullscreen,
+                urgent: w.urgent,
+                geometry: w.geometry,
+            })
+            .collect();
+
+        WmState {
+            focused_output: self.focused_output.clone(),
+            focused_window_id: self.focused_window,
+            outputs,
+            windows,
+        }
+    }
+
+    fn work_area_for(&self, output_geo: Rect) -> Rect {
+        if !self.config.bar.enabled {
+            return output_geo;
+        }
+        let bar_h = u32::from(self.config.bar.height_px).min(output_geo.height);
+        match self.config.bar.edge {
+            trellis_proto::config::BarEdge::Top => Rect {
+                x: output_geo.x,
+                y: output_geo
+                    .y
+                    .saturating_add(i32::try_from(bar_h).unwrap_or(0)),
+                width: output_geo.width,
+                height: output_geo.height.saturating_sub(bar_h),
+            },
+            trellis_proto::config::BarEdge::Bottom => Rect {
+                x: output_geo.x,
+                y: output_geo.y,
+                width: output_geo.width,
+                height: output_geo.height.saturating_sub(bar_h),
+            },
+        }
+    }
+
+    fn first_visible_window_on(&self, output_name: &str) -> Option<u64> {
+        let selected = self.outputs.get(output_name)?.selected_tags;
+        self.window_order.iter().copied().find(|id| {
+            self.windows.get(id).is_some_and(|w| {
+                w.output == output_name
+                    && w.swallowed_by.is_none()
+                    && !w.is_scratchpad_hidden()
+                    && w.tags.intersects(selected)
+            })
+        })
+    }
+
+    fn relayout_all(&mut self) {
+        let output_snapshots: Vec<ManagedOutput> = self.outputs.values().cloned().collect();
+        for out in output_snapshots {
+            let work_area = self.work_area_for(out.geometry);
+            let tiled_ids: Vec<u64> = self
+                .window_order
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.windows.get(id).is_some_and(|w| {
+                        w.output == out.name
+                            && !w.floating
+                            && !w.fullscreen
+                            && w.swallowed_by.is_none()
+                            && w.tags.intersects(out.selected_tags)
+                    })
+                })
+                .collect();
+
+            let rects = solve_layout(
+                work_area,
+                tiled_ids.len(),
+                LayoutParams {
+                    kind: out.layout,
+                    nmaster: out.nmaster,
+                    mfact: out.mfact,
+                    inner_gap_px: self.config.tiling.inner_gap_px,
+                    outer_gap_px: self.config.tiling.outer_gap_px,
+                },
+            );
+
+            for (id, rect) in tiled_ids.into_iter().zip(rects) {
+                if let Some(win) = self.windows.get_mut(&id) {
+                    win.geometry = rect;
+                }
+            }
+        }
+    }
+}
+
+impl trellis_proto::CompositorBackend for CompositorCore {
+    fn export_wm_state(&self) -> WmState {
+        Self::export_wm_state(self)
+    }
+
+    fn export_privacy_state(&self) -> trellis_proto::PrivacyState {
+        self.privacy.state()
+    }
+
+    fn apply_config(&mut self, config: TrellisConfig) -> Result<(), ProtoError> {
+        Self::apply_config(self, config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trellis_proto::config::WindowRuleConfig;
+
+    use super::*;
+
+    fn test_core() -> Result<CompositorCore, ProtoError> {
+        let mut cfg = TrellisConfig::default();
+        cfg.rules.push(WindowRuleConfig {
+            name: "btop-scratch".to_owned(),
+            app_id_regex: Some("^btop2$".to_owned()),
+            title_regex: None,
+            tag: None,
+            floating: None,
+            sticky: None,
+            scratchpad: Some("btop2".to_owned()),
+        });
+        let mut core = CompositorCore::new(cfg)?;
+        core.connect_output(
+            "eDP-1",
+            Rect { x: 0, y: 0, width: 1920, height: 1080 },
+        );
+        Ok(core)
+    }
+
+    #[test]
+    fn dock_and_undock_migrates_windows_and_restores_origin_output() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        core.connect_output(
+            "DP-1",
+            Rect { x: 1920, y: 0, width: 2560, height: 1440 },
+        );
+        // Focus DP-1 by mapping on eDP-1 first, then move focus via output connect order.
+        let w1 = core.map_window(NewWindowSpec {
+            app_id: "foot".to_owned(),
+            title: "Shell".to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        // Force w1 onto DP-1 as its origin by disconnecting eDP-1? Better: disconnect DP-1 after mapping on it.
+        core.disconnect_output("eDP-1");
+        let w2 = core.map_window(NewWindowSpec {
+            app_id: "code".to_owned(),
+            title: "Editor".to_owned(),
+            initial_size: (1200, 900),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        assert_ne!(w1, w2);
+        // Reconnect eDP-1 (w1 remembers eDP-1 as origin!).
+        core.connect_output("eDP-1", Rect { x: 0, y: 0, width: 1920, height: 1080 });
+        let snap = core.export_wm_state();
+        let w1_out = snap.windows.iter().find(|w| w.id == w1).map(|w| w.output.as_str());
+        let w2_out = snap.windows.iter().find(|w| w.id == w2).map(|w| w.output.as_str());
+        assert_eq!(w1_out, Some("eDP-1"));
+        assert_eq!(w2_out, Some("DP-1"));
+
+        // Undock DP-1 -> w2 migrates cleanly to eDP-1.
+        core.disconnect_output("DP-1");
+        let snap2 = core.export_wm_state();
+        let w2_after_undock = snap2.windows.iter().find(|w| w.id == w2).map(|w| w.output.as_str());
+        assert_eq!(w2_after_undock, Some("eDP-1"));
+
+        // Re-dock DP-1 -> w2 automatically returns to DP-1!
+        core.connect_output("DP-1", Rect { x: 1920, y: 0, width: 2560, height: 1440 });
+        let snap3 = core.export_wm_state();
+        let w2_redocked = snap3.windows.iter().find(|w| w.id == w2).map(|w| w.output.as_str());
+        assert_eq!(w2_redocked, Some("DP-1"));
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_window_swallowing_hides_parent_and_restores_on_close() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let term = core.map_window(NewWindowSpec {
+            app_id: "foot".to_owned(),
+            title: "Terminal".to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        let viewer = core.map_window(NewWindowSpec {
+            app_id: "zathura".to_owned(),
+            title: "Manual.pdf".to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: Some(term),
+        });
+
+        let during = core.export_wm_state();
+        assert_eq!(during.windows.len(), 1);
+        assert_eq!(during.windows.first().map(|w| w.id), Some(viewer));
+
+        core.unmap_window(viewer);
+        let after = core.export_wm_state();
+        assert_eq!(after.windows.len(), 1);
+        assert_eq!(after.windows.first().map(|w| w.id), Some(term));
+        assert_eq!(after.focused_window_id, Some(term));
+        Ok(())
+    }
+
+    #[test]
+    fn scratchpad_toggle_hides_and_reappears_on_new_tag() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let sp = core.map_window(NewWindowSpec {
+            app_id: "btop2".to_owned(),
+            title: "System Stats".to_owned(),
+            initial_size: (900, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        assert_eq!(core.export_wm_state().windows.len(), 1);
+
+        // Toggle off -> hidden.
+        core.toggle_scratchpad("btop2");
+        assert_eq!(core.export_wm_state().windows, Vec::new());
+
+        // Switch to tag 4 and toggle on -> appears on tag 4!
+        let Some(tag4) = TagMask::from_tag(4) else {
+            unreachable!();
+        };
+        core.view_tags(tag4);
+        core.toggle_scratchpad("btop2");
+        let snap = core.export_wm_state();
+        assert_eq!(snap.windows.len(), 1);
+        assert_eq!(snap.windows.first().map(|w| w.id), Some(sp));
+        assert_eq!(snap.windows.first().map(|w| w.tag_mask), Some(tag4.bits()));
+        Ok(())
+    }
+
+    #[test]
+    fn urgency_marks_background_tag_and_clears_on_focus() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let w1 = core.map_window(NewWindowSpec {
+            app_id: "foot".to_owned(),
+            title: "One".to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        let Some(tag3) = TagMask::from_tag(3) else {
+            unreachable!();
+        };
+        core.view_tags(tag3);
+        let w2 = core.map_window(NewWindowSpec {
+            app_id: "chat".to_owned(),
+            title: "Chat".to_owned(),
+            initial_size: (800, 600),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        });
+        assert_eq!(core.export_wm_state().focused_window_id, Some(w2));
+
+        // Background w1 becomes urgent without stealing focus.
+        core.set_urgent(w1, true);
+        let snap = core.export_wm_state();
+        assert_eq!(snap.focused_window_id, Some(w2));
+        assert_eq!(snap.outputs.first().map(|o| o.urgent_tags), Some(TagMask::TAG_ONE.bits()));
+
+        // Focusing w1 clears urgency.
+        core.focus_window(Some(w1));
+        let snap2 = core.export_wm_state();
+        assert_eq!(snap2.outputs.first().map(|o| o.urgent_tags), Some(0));
+        Ok(())
+    }
+}

@@ -1,0 +1,36 @@
+//! # `trellis-comp` — Minimal `dwl`-Style Compositor Core & Native Privacy Gate
+//!
+//! `trellis-comp` implements the window-management semantics and security boundaries of
+//! Trellis Desktop. Following our **Boring Compositor, Malleable Shell** principle, the
+//! core window-management logic is intentionally small, deterministic, and decoupled from
+//! shell UI rendering.
+//!
+//! ## Architecture of This Crate
+//! - [`tags`]: 9-bitmask per-monitor tag arithmetic (`1..=9`, multi-tag views, never-empty
+//!   selected-tag invariant).
+//! - [`layout`]: Pure, overflow-safe `dwl` geometry solver (master-stack with `nmaster` /
+//!   `mfact`, monocle, floating, inner/outer gaps, and dialog centering).
+//! - [`rules`]: Compiled regex TOML window rules + automatic dialog/modal/PiP floating.
+//! - [`privacy`]: Compositor-authoritative [`privacy::PrivacyGate`] tracking independent
+//!   user-hotkey and screen-lock triggers, post-blackout clipboard masking, and per-protocol
+//!   client gating.
+//! - [`workspace`]: Complete multi-output [`workspace::CompositorCore`] state machine
+//!   supporting smart dock/undock origin recall, named scratchpads, terminal window
+//!   swallowing, urgency indicators, and [`trellis_proto::WmState`] export.
+//!
+//! ## Current Phase 1 Status
+//! The pure-Rust `dwl` core, rules engine, swallowing/scratchpads, smart dock/undock, and
+//! `PrivacyGate` are implemented and heavily tested (including `cargo mutants`). Wiring the
+//! live Smithay DRM/KMS + nested `winit` Wayland server frontend onto [`workspace::CompositorCore`]
+//! is the immediate next milestone tracked in `STATUS.md`.
+
+pub mod layout;
+pub mod privacy;
+pub mod rules;
+pub mod tags;
+pub mod workspace;
+
+pub use privacy::{GatedProtocol, PrivacyGate};
+pub use rules::WindowKind;
+pub use tags::TagMask;
+pub use workspace::{CompositorCore, NewWindowSpec};

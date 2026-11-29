@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/trellis-proto",
+    "crates/trellis-supervisor",
+    "crates/trellis-comp",
+    "crates/trellis-shell",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/JazzplayerL9/trellis"
+authors = ["Trellis Desktop Contributors"]
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+indexing_slicing = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[workspace.dependencies]
+# Workspace crates
+trellis-proto = { path = "crates/trellis-proto" }
+
+# Serialization, configuration, and JSON Schema
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
+schemars = "1.2.2"
+
+# Async runtime, filesystem watching, errors, logging, CLI
+tokio = { version = "1.54.1", features = ["full"] }
+notify = "8.2.0"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+clap = { version = "4.6.10", features = ["derive"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+regex = "1.13.2"
+
+# Immediate-mode GUI stack
+egui = "0.37.0"
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }

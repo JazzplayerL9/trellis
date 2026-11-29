@@ -1,0 +1,76 @@
+# Trellis Desktop
+
+> *A minimal, resilient Rust + Wayland frame upon which a living, user-steered desktop and application set can grow.*
+
+Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environment written in **Rust (2024 Edition)**. It explores a simple premise: what if a lean, `dwl`-inspired tiling compositor and an immediate-mode **`egui`** shell were architected from day one for safe human + AI co-development, composable MCP tooling, compositor-enforced privacy, and layered failure recovery?
+
+> **Status & Expectations:** Trellis is in **early Phase 1** development. Much of the long-term vision (voice co-creation, Craft & Graft app generation, boot-level A/B kernel safety) is planned in clear, incremental phases rather than complete today. See [`STATUS.md`](./STATUS.md) for an honest, live view of what currently builds, passes tests, and is next in the queue.
+
+---
+
+## Core Ideas Being Explored
+
+1. **Boring Compositor, Malleable Shell:** Keep the Wayland compositor (`trellis-comp`, Smithay) small and `dwl`-minimal so UI experiments in the shell (`trellis-shell`, `egui` + `wgpu`) cannot bring down your open windows.
+2. **Process-Boundary Privacy Blackout:** Isolate AI, voice, craft, and local MCP services behind a single broker (`trellis-supervisor`). Toggling Privacy Blackout via a hardcoded compositor chord severs IPC/Wayland/AT-SPI/PipeWire handles and freezes AI cgroups rather than relying on polite prompt rules.
+3. **Rule #2 — If There Is a Way to Break It, Someone Will:** Harsh Clippy lints (`pedantic`, `nursery`, no `unwrap`/`expect`/`panic`/unchecked indexing in library/production paths), adversarial unit & integration tests, `cargo mutants` mutation testing, schema-validated hot-reload, Git/SQLite rollback ledgers, and planned boot-level A/B fallbacks.
+4. **Living Desktop & Application Set (Phases 3–4):** Start with instant TOML hot-reload and sandboxed Rhai `egui` widgets/ephemeral apps, promote keepers into manifest-sandboxed native Rust + `egui` apps sharing live themes and AccessKit/MCP introspection, and explore evidence-driven "Craft & Graft" tooling with explicit SPDX attribution.
+
+---
+
+## Current Project Status
+
+| Area | Phase | Status |
+| :--- | :--- | :--- |
+| Workspace, Rust 2024 lints & handoff docs | Phase 1 | Active / In Progress |
+| `trellis-proto` (TOML config, JSON Schema, State Graph, IPC) | Phase 1 | In Progress |
+| `trellis-supervisor` (Hot-reload watcher, State Graph broker, Privacy gate) | Phase 1 | In Progress |
+| `trellis-comp` (`dwl` tiling core, rules, scratchpads, swallowing, privacy gate) | Phase 1 | In Progress |
+| `trellis-shell` (`egui` + `wgpu` status bar prototype) | Phase 1 | In Progress |
+| Daily-driver plumbing, Privacy cgroup freeze, Boot Guard | Phase 2 | Planned |
+| Rhai live widgets, bidirectional MCP, Undo Ledger, AI Console | Phase 3 | Planned |
+| Local PipeWire Voice Workshop, Craft & Graft, Living App SDK | Phase 4 | Planned |
+
+See [`STATUS.md`](./STATUS.md) for the granular task checklist and [`docs/ROADMAP.md`](./docs/ROADMAP.md) for full phase criteria.
+
+---
+
+## Developer Quickstart
+
+### Prerequisites (GNU/Linux)
+- Rust toolchain supporting **Edition 2024** (`rustc >= 1.85`)
+- Wayland & graphics development libraries (`wayland-server`, `wayland-client`, `xkbcommon`, `libinput`, `libudev`, `gbm`, `libdrm`, `vulkan` / `egl`)
+- Optional for DRM session backend later: `libseat` (`seatd`)
+- Optional for mutation testing: `cargo install cargo-mutants`
+
+### Build, Lint, Test & Read the Manual
+Every crate is documented as a readable manual via `rustdoc`:
+
+```bash
+# Strict Clippy (warnings are errors)
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Run all unit and integration tests
+cargo test --workspace
+
+# Generate and open the full crate-level developer manual
+cargo doc --workspace --no-deps --open
+
+# Mutation test a crate (verify tests actually catch logic bugs)
+cargo mutants -p trellis-proto
+```
+
+---
+
+## Documentation Map
+
+- [`STATUS.md`](./STATUS.md) — **Start here!** Live WIP, completed items, ordered next-up TODOs, and Session Handoff Log (designed for both human contributors and hopping between AI models).
+- [`AGENTS.md`](./AGENTS.md) — Operating manual for AI agents and contributors picking up tasks cleanly.
+- [`CONTRIBUTING.md`](./CONTRIBUTING.md) — Engineering standards, Rule #2 adversarial testing expectations, and PR/commit conventions.
+- [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — Complete system architecture, threat boundaries, and crate layout.
+- [`docs/ROADMAP.md`](./docs/ROADMAP.md) — Detailed Phase 1–4 task breakdown and acceptance criteria.
+
+---
+
+## License
+
+Dual-licensed under **MIT** or **Apache-2.0**, at your option. Any future grafted features from third-party open-source software will carry explicit upstream license review and `ATTRIBUTION.md` provenance.

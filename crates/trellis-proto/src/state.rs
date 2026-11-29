@@ -1,0 +1,388 @@
+//! Reactive State Graph types and bounded structured health telemetry.
+//!
+//! All local UI surfaces (`trellis-shell`, Rhai widgets, promoted Living Apps) and AI
+//! tooling observe the desktop through the same typed State Graph snapshots and deltas.
+//! When Privacy Blackout Mode is active, `trellis-supervisor` revokes AI subscriptions
+//! while keeping local UI subscriptions flowing uninterrupted.
+
+use std::collections::VecDeque;
+
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::config::TrellisConfig;
+
+/// Default maximum number of health diagnostics kept in memory by [`HealthRingBuffer`].
+pub const DEFAULT_HEALTH_CAPACITY: usize = 256;
+
+/// Logical 2D rectangle in compositor output coordinates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Rect {
+    /// Left edge X coordinate in logical pixels.
+    pub x: i32,
+    /// Top edge Y coordinate in logical pixels.
+    pub y: i32,
+    /// Width in logical pixels.
+    pub width: u32,
+    /// Height in logical pixels.
+    pub height: u32,
+}
+
+/// Active tiling layout algorithm on an output (`dwl`-style).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutKind {
+    /// Classic `dwl` master-and-stack layout (`[]=`).
+    #[default]
+    Tile,
+    /// All visible windows maximized to the output work area (`[M]`).
+    Monocle,
+    /// All windows freely positioned and sized (`><>`).
+    Floating,
+}
+
+impl LayoutKind {
+    /// Returns the classic concise `dwl` status-bar symbol for this layout.
+    #[must_use]
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Tile => "[]=",
+            Self::Monocle => "[M]",
+            Self::Floating => "><>",
+        }
+    }
+}
+
+/// Read-only summary of a mapped window exposed over the State Graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WindowSummary {
+    /// Stable compositor-assigned window identifier.
+    pub id: u64,
+    /// Wayland `app_id` or `XWayland` class.
+    pub app_id: String,
+    /// Current window title.
+    pub title: String,
+    /// Name of the output currently hosting this window.
+    pub output: String,
+    /// 9-bit tag bitmask (`bit 0` = tag 1 .. `bit 8` = tag 9).
+    pub tag_mask: u16,
+    /// Whether the window is floating rather than tiled.
+    pub floating: bool,
+    /// Whether the window is currently fullscreen.
+    pub fullscreen: bool,
+    /// Whether the window currently requests user attention.
+    pub urgent: bool,
+    /// Current logical geometry.
+    pub geometry: Rect,
+}
+
+/// State of a single physical or virtual Wayland output (monitor).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutputState {
+    /// Output connector or logical name (e.g., `"eDP-1"`, `"DP-2"`, `"headless-0"`).
+    pub name: String,
+    /// Full output geometry in compositor layout space.
+    pub geometry: Rect,
+    /// Currently visible 9-bit tag bitmask on this output.
+    pub selected_tags: u16,
+    /// Bitmask of tags that have at least one mapped window on this output.
+    pub occupied_tags: u16,
+    /// Bitmask of tags that have at least one urgent window on this output.
+    pub urgent_tags: u16,
+    /// Active layout on this output.
+    pub layout: LayoutKind,
+    /// Active window title on this output, if any.
+    pub focused_title: Option<String>,
+    /// Active window `app_id` on this output, if any.
+    pub focused_app_id: Option<String>,
+}
+
+impl Default for OutputState {
+    fn default() -> Self {
+        Self {
+            name: "default".to_owned(),
+            geometry: Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            selected_tags: 0b0000_0001,
+            occupied_tags: 0,
+            urgent_tags: 0,
+            layout: LayoutKind::Tile,
+            focused_title: None,
+            focused_app_id: None,
+        }
+    }
+}
+
+/// Complete window-manager slice of the reactive State Graph (`wm.*`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WmState {
+    /// Name of the currently focused output, if any.
+    pub focused_output: Option<String>,
+    /// Currently focused window identifier, if any.
+    pub focused_window_id: Option<u64>,
+    /// Per-output state snapshots.
+    pub outputs: Vec<OutputState>,
+    /// Summary of all mapped windows across outputs.
+    pub windows: Vec<WindowSummary>,
+}
+
+/// What caused Privacy Blackout Mode to be active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyTrigger {
+    /// User toggled Privacy Blackout via the hardcoded compositor keybind.
+    UserHotkey,
+    /// Screen locker (`ext-session-lock-v1`) automatically engaged Privacy Blackout.
+    ScreenLock,
+}
+
+/// Authoritative Privacy Blackout status owned by `trellis-comp`.
+///
+/// Note that blackout timestamps and durations are intentionally NOT exposed here to avoid
+/// leaking timing metadata into AI context after resuming from Privacy Mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PrivacyState {
+    /// Whether Privacy Blackout Mode is currently engaged.
+    pub active: bool,
+    /// Active trigger when `active` is `true`.
+    pub trigger: Option<PrivacyTrigger>,
+    /// Whether clipboard reads remain masked until the next user copy event.
+    pub clipboard_masked: bool,
+}
+
+/// Active AI backend mode surfaced in the status bar pill (`ai.*`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProviderMode {
+    /// No AI provider configured yet (Phase 1 baseline).
+    #[default]
+    Offline,
+    /// Local model endpoint (`ollama` / `llama.cpp`).
+    Local,
+    /// Cloud streaming provider with local fallback configured.
+    Cloud,
+}
+
+/// Current voice pipeline state surfaced in the status bar pill.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceState {
+    /// Microphone disconnected / voice disabled.
+    #[default]
+    Off,
+    /// Passive local wake-word listening over `PipeWire`.
+    WakeWordArmed,
+    /// Active Workshop continuous voice dialogue.
+    WorkshopActive,
+    /// Severed by Privacy Blackout Mode.
+    BlackoutSevered,
+}
+
+/// Live AI & voice status metadata displayed in the built-in status bar pill (`ai.*`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AiStatusState {
+    /// Active provider mode.
+    pub provider_mode: AiProviderMode,
+    /// Human-readable active model label (e.g., `"local:qwen3"` or `"unconfigured"`).
+    pub model_label: String,
+    /// Current voice pipeline state.
+    pub voice_state: VoiceState,
+    /// Optional remaining quota percentage (`0..=100`) when reported by a provider.
+    pub quota_remaining_pct: Option<u8>,
+}
+
+/// Severity level for structured desktop health events (`health.*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthSeverity {
+    /// Informational lifecycle milestone (e.g., config hot-reloaded cleanly).
+    Info,
+    /// Recoverable anomaly (e.g., invalid config rejected; previous config retained).
+    Warning,
+    /// Component error or crash (e.g., widget panic, IPC failure, shell restart).
+    Error,
+}
+
+/// Structured diagnostic event emitted into the supervisor's bounded health buffer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HealthEvent {
+    /// Monotonic sequence number assigned by `trellis-supervisor`.
+    pub seq: u64,
+    /// UTC timestamp (serialized as RFC 3339 string) when the event was recorded.
+    #[schemars(with = "String")]
+    pub timestamp: DateTime<Utc>,
+    /// Subsystem that produced this event (e.g., `"config"`, `"comp"`, `"shell"`).
+    pub source: String,
+    /// Severity level.
+    pub severity: HealthSeverity,
+    /// Concise human- and AI-readable diagnostic message.
+    pub message: String,
+}
+
+/// Bounded ring buffer of [`HealthEvent`]s that never grows unbounded in memory.
+///
+/// Even under a runaway error loop, memory usage stays capped at `capacity` entries,
+/// evicting the oldest event first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthRingBuffer {
+    capacity: usize,
+    next_seq: u64,
+    entries: VecDeque<HealthEvent>,
+}
+
+impl HealthRingBuffer {
+    /// Creates a new bounded ring buffer. A requested `capacity` of `0` is clamped to `1`
+    /// so at least the most recent diagnostic is always retained.
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        let safe_cap = capacity.max(1);
+        Self {
+            capacity: safe_cap,
+            next_seq: 1,
+            entries: VecDeque::with_capacity(safe_cap),
+        }
+    }
+
+    /// Returns the configured maximum number of retained events.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Returns the number of events currently stored.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if no health events are currently stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Appends a new diagnostic event, evicting the oldest entry if at capacity, and returns
+    /// a clone of the stamped event.
+    pub fn push(
+        &mut self,
+        source: impl Into<String>,
+        severity: HealthSeverity,
+        message: impl Into<String>,
+    ) -> HealthEvent {
+        let event = HealthEvent {
+            seq: self.next_seq,
+            timestamp: Utc::now(),
+            source: source.into(),
+            severity,
+            message: message.into(),
+        };
+        self.next_seq = self.next_seq.saturating_add(1);
+        if self.entries.len() == self.capacity {
+            let _ = self.entries.pop_front();
+        }
+        self.entries.push_back(event.clone());
+        event
+    }
+
+    /// Returns all currently retained events ordered from oldest to newest.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<HealthEvent> {
+        self.entries.iter().cloned().collect()
+    }
+
+    /// Drops all retained events while preserving monotonic sequence numbering.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+impl Default for HealthRingBuffer {
+    fn default() -> Self {
+        Self::new(DEFAULT_HEALTH_CAPACITY)
+    }
+}
+
+/// Full State Graph snapshot delivered to newly connected IPC clients.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StateSnapshot {
+    /// Currently active validated desktop configuration.
+    pub config: TrellisConfig,
+    /// Current window-manager state (`wm.*`).
+    pub wm: WmState,
+    /// Authoritative Privacy Blackout status.
+    pub privacy: PrivacyState,
+    /// Current AI & voice status pill metadata (`ai.*`).
+    pub ai: AiStatusState,
+    /// Recent structured health diagnostics (`health.*`).
+    pub recent_health: Vec<HealthEvent>,
+}
+
+/// Incremental State Graph update broadcast to subscribed clients.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+pub enum StateDelta {
+    /// Validated configuration was hot-reloaded.
+    ConfigUpdated(Box<TrellisConfig>),
+    /// Window manager state changed.
+    WmUpdated(WmState),
+    /// Authoritative Privacy Blackout state changed.
+    PrivacyUpdated(PrivacyState),
+    /// AI/voice status pill metadata changed.
+    AiStatusUpdated(AiStatusState),
+    /// A new health diagnostic was recorded.
+    HealthRecorded(HealthEvent),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_symbols_match_dwl_conventions() {
+        assert_eq!(LayoutKind::Tile.symbol(), "[]=");
+        assert_eq!(LayoutKind::Monocle.symbol(), "[M]");
+        assert_eq!(LayoutKind::Floating.symbol(), "><>");
+    }
+
+    #[test]
+    fn health_ring_buffer_evicts_oldest_and_keeps_monotonic_sequences() {
+        let mut ring = HealthRingBuffer::new(2);
+        assert!(ring.is_empty());
+        assert_eq!(ring.capacity(), 2);
+
+        let e1 = ring.push("config", HealthSeverity::Info, "loaded");
+        let e2 = ring.push("config", HealthSeverity::Warning, "rejected bad toml");
+        let e3 = ring.push("shell", HealthSeverity::Error, "restarted");
+
+        assert_eq!(e1.seq, 1);
+        assert_eq!(e2.seq, 2);
+        assert_eq!(e3.seq, 3);
+        assert_eq!(ring.len(), 2);
+
+        let snap = ring.snapshot();
+        assert_eq!(snap.len(), 2);
+        assert_eq!(snap.first().map(|e| e.seq), Some(2));
+        assert_eq!(snap.get(1).map(|e| e.seq), Some(3));
+
+        ring.clear();
+        assert!(ring.is_empty());
+        let e4 = ring.push("comp", HealthSeverity::Info, "recovered");
+        assert_eq!(e4.seq, 4);
+    }
+
+    #[test]
+    fn health_ring_buffer_clamps_zero_capacity_to_one() {
+        let mut ring = HealthRingBuffer::new(0);
+        assert_eq!(ring.capacity(), 1);
+        let _ = ring.push("a", HealthSeverity::Info, "first");
+        let _ = ring.push("b", HealthSeverity::Error, "second");
+        let snap = ring.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap.first().map(|e| e.message.as_str()), Some("second"));
+    }
+}

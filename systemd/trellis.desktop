@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Trellis Desktop
+Comment=Minimal Rust + Wayland living desktop environment
+Exec=trellis-session
+TryExec=trellis-comp
+Type=Application
+DesktopNames=trellis

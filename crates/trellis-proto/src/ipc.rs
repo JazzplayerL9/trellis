@@ -1,0 +1,220 @@
+//! Bounded newline-delimited JSON IPC protocol for local Unix domain sockets.
+//!
+//! Every message sent between `trellis-supervisor`, `trellis-comp`, `trellis-shell`, and
+//! future AI/MCP clients is serialized as a single UTF-8 JSON line terminated by `\n` and
+//! capped at [`MAX_IPC_FRAME_BYTES`]. Enforcing a hard frame cap defends the broker against
+//! runaway or malicious local clients attempting memory exhaustion.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
+use crate::error::ProtoError;
+use crate::state::{PrivacyState, StateDelta, StateSnapshot, WmState};
+
+/// Hard maximum byte length of any single IPC JSON frame (1 MiB, excluding trailing `\n`).
+pub const MAX_IPC_FRAME_BYTES: usize = 1_048_576;
+
+/// Security role declared when a client connects to `trellis-supervisor`.
+///
+/// The supervisor uses `ClientRole` to enforce capability boundaries—most importantly,
+/// only [`ClientRole::Compositor`] is permitted to mutate [`PrivacyState`], and
+/// [`ClientRole::AiAgent`] / [`ClientRole::ExternalMcp`] subscriptions are severed when
+/// Privacy Blackout Mode engages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientRole {
+    /// Trusted Wayland compositor (`trellis-comp`).
+    Compositor,
+    /// Local user interface shell (`trellis-shell` / `trellis-safe-shell`).
+    Shell,
+    /// Sandboxed AI agent daemon (`trellis-ai`).
+    AiAgent,
+    /// External client connected via the inbound desktop MCP server.
+    ExternalMcp,
+    /// Local user CLI utility (`trellisctl`).
+    Cli,
+}
+
+impl ClientRole {
+    /// Returns `true` if this client role must be severed and blocked during Privacy Blackout.
+    #[must_use]
+    pub const fn blocked_in_privacy_mode(self) -> bool {
+        matches!(self, Self::AiAgent | Self::ExternalMcp)
+    }
+
+    /// Returns `true` if this client role is authoritative over Privacy Blackout transitions.
+    #[must_use]
+    pub const fn may_control_privacy(self) -> bool {
+        matches!(self, Self::Compositor)
+    }
+}
+
+/// Request sent from an IPC client to `trellis-supervisor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", content = "data", rename_all = "snake_case")]
+pub enum IpcRequest {
+    /// Identify the connecting client's role and protocol version before subscribing or
+    /// issuing commands.
+    Hello {
+        /// Security role claimed by the client.
+        role: ClientRole,
+        /// Wire protocol version spoken by the client (defaults to [`CURRENT_PROTOCOL_VERSION`]).
+        #[serde(default = "default_protocol_version")]
+        protocol_version: ProtocolVersion,
+    },
+    /// Request the current complete [`StateSnapshot`].
+    GetSnapshot,
+    /// Subscribe to live [`StateDelta`] broadcasts on this socket.
+    Subscribe,
+    /// Publish an updated [`WmState`] (compositor role only).
+    PublishWmState(WmState),
+    /// Publish an authoritative [`PrivacyState`] transition (compositor role only).
+    SetPrivacyState(PrivacyState),
+    /// Validate a candidate TOML string without applying it, returning ok or exact error.
+    ValidateConfigToml {
+        /// Raw candidate TOML document.
+        toml: String,
+    },
+    /// Request the JSON Schema for [`crate::TrellisConfig`].
+    GetConfigSchema,
+    /// Liveness ping for watchdogs and clients.
+    Ping,
+}
+
+/// Direct reply from `trellis-supervisor` to an [`IpcRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", content = "data", rename_all = "snake_case")]
+pub enum IpcResponse {
+    /// Request succeeded without an extra payload.
+    Ok,
+    /// Liveness reply to [`IpcRequest::Ping`].
+    Pong,
+    /// Full State Graph snapshot in reply to [`IpcRequest::GetSnapshot`].
+    Snapshot(Box<StateSnapshot>),
+    /// JSON Schema string in reply to [`IpcRequest::GetConfigSchema`].
+    ConfigSchema(String),
+    /// Request was rejected due to validation failure, wrong role, or Privacy Blackout.
+    Error {
+        /// Machine-readable error category (e.g., `"permission_denied"`, `"privacy_blackout"`).
+        code: String,
+        /// Human- and AI-readable explanation.
+        message: String,
+    },
+}
+
+/// Outbound envelope sent from `trellis-supervisor` to connected clients.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "envelope", content = "body", rename_all = "snake_case")]
+pub enum SupervisorEvent {
+    /// Direct reply to a client's request.
+    Response(IpcResponse),
+    /// Asynchronous State Graph delta pushed to subscribed clients.
+    Delta(StateDelta),
+    /// Notice sent immediately before the supervisor disconnects a client due to Privacy Blackout.
+    PrivacyBlackoutDisconnect,
+}
+
+const fn default_protocol_version() -> ProtocolVersion {
+    CURRENT_PROTOCOL_VERSION
+}
+
+/// Encodes a serializable message into a newline-terminated JSON frame, enforcing
+/// [`MAX_IPC_FRAME_BYTES`].
+///
+/// # Errors
+/// Returns [`ProtoError::JsonCodec`] if serialization fails or [`ProtoError::FrameTooLarge`]
+/// if the serialized payload exceeds [`MAX_IPC_FRAME_BYTES`].
+pub fn encode_frame<T: Serialize>(value: &T) -> Result<String, ProtoError> {
+    let mut json = serde_json::to_string(value)?;
+    if json.len() > MAX_IPC_FRAME_BYTES {
+        return Err(ProtoError::FrameTooLarge {
+            size: json.len(),
+            max: MAX_IPC_FRAME_BYTES,
+        });
+    }
+    json.push('\n');
+    Ok(json)
+}
+
+/// Decodes a single newline-delimited JSON frame, enforcing [`MAX_IPC_FRAME_BYTES`].
+///
+/// # Errors
+/// Returns [`ProtoError::FrameTooLarge`] if `raw_line` exceeds [`MAX_IPC_FRAME_BYTES`],
+/// [`ProtoError::EmptyFrame`] if the trimmed line is empty, or [`ProtoError::JsonCodec`]
+/// if the payload is not valid JSON for `T`.
+pub fn decode_frame<T: DeserializeOwned>(raw_line: &str) -> Result<T, ProtoError> {
+    let trimmed = raw_line.trim_end_matches(['\r', '\n']);
+    if trimmed.len() > MAX_IPC_FRAME_BYTES {
+        return Err(ProtoError::FrameTooLarge {
+            size: trimmed.len(),
+            max: MAX_IPC_FRAME_BYTES,
+        });
+    }
+    if trimmed.trim().is_empty() {
+        return Err(ProtoError::EmptyFrame);
+    }
+    Ok(serde_json::from_str(trimmed)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_role_privacy_permissions_are_strict() {
+        assert!(ClientRole::Compositor.may_control_privacy());
+        assert!(!ClientRole::Shell.may_control_privacy());
+        assert!(!ClientRole::AiAgent.may_control_privacy());
+        assert!(!ClientRole::ExternalMcp.may_control_privacy());
+        assert!(!ClientRole::Cli.may_control_privacy());
+
+        assert!(ClientRole::AiAgent.blocked_in_privacy_mode());
+        assert!(ClientRole::ExternalMcp.blocked_in_privacy_mode());
+        assert!(!ClientRole::Compositor.blocked_in_privacy_mode());
+        assert!(!ClientRole::Shell.blocked_in_privacy_mode());
+        assert!(!ClientRole::Cli.blocked_in_privacy_mode());
+    }
+
+    #[test]
+    fn ipc_frame_roundtrip_and_newline_termination() -> Result<(), ProtoError> {
+        let req = IpcRequest::Hello {
+            role: ClientRole::Shell,
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+        };
+        let encoded = encode_frame(&req)?;
+        assert!(encoded.ends_with('\n'));
+        let decoded: IpcRequest = decode_frame(&encoded)?;
+        assert_eq!(req, decoded);
+        Ok(())
+    }
+
+    #[test]
+    fn ipc_rejects_empty_malformed_and_oversized_frames() {
+        assert!(matches!(
+            decode_frame::<IpcRequest>(""),
+            Err(ProtoError::EmptyFrame)
+        ));
+        assert!(matches!(
+            decode_frame::<IpcRequest>("   \r\n"),
+            Err(ProtoError::EmptyFrame)
+        ));
+        assert!(matches!(
+            decode_frame::<IpcRequest>("{not valid json"),
+            Err(ProtoError::JsonCodec(_))
+        ));
+
+        let huge_payload = "x".repeat(MAX_IPC_FRAME_BYTES + 1);
+        let huge_req = IpcRequest::ValidateConfigToml { toml: huge_payload };
+        assert!(matches!(
+            encode_frame(&huge_req),
+            Err(ProtoError::FrameTooLarge { .. })
+        ));
+
+        let huge_line = "a".repeat(MAX_IPC_FRAME_BYTES + 1);
+        assert!(matches!(
+            decode_frame::<IpcRequest>(&huge_line),
+            Err(ProtoError::FrameTooLarge { .. })
+        ));
+    }
+}
