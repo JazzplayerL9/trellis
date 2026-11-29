@@ -227,6 +227,8 @@ impl DrmRuntime {
                     "saved reload checkpoint; handing off to upgraded trellis-comp"
                 );
                 self.exit_reason = Some(SessionExit::Reload);
+                // Anything spawned from now on would exist twice after the reload.
+                self.server.freeze_spawns();
             }
             Err(err) => {
                 warn!(error = %err, "refusing live reload: checkpoint could not be saved");
@@ -542,6 +544,11 @@ fn register_event_sources(
                 {
                     warn!(error = %err, "XWayland pump error");
                 }
+                // Publish every tick, not only on redraw: a privacy change that couldn't be
+                // queued last time is retried within 16 ms instead of at the next repaint.
+                let wm = state.server.wm_state();
+                let privacy = state.server.state().core.privacy_gate().state();
+                state.supervisor.publish_if_changed(&wm, &privacy);
                 if state.server.state_mut().take_surface_dirty() {
                     state.dirty = true;
                 }

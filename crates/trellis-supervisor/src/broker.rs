@@ -51,7 +51,10 @@ impl SleepLockStatus {
 pub struct SupervisorBroker {
     inner: Arc<RwLock<BrokerInner>>,
     delta_tx: broadcast::Sender<StateDelta>,
-    privacy_active_tx: watch::Sender<bool>,
+    /// Blackout epoch: incremented every time Privacy Blackout is (re-)engaged. Connections
+    /// of blocked roles sever when it moves past the value they saw at connect, so even a
+    /// blackout that started and ended while a connection task was busy is never missed.
+    privacy_active_tx: watch::Sender<u64>,
     sleep_lock_tx: watch::Sender<SleepLockStatus>,
 }
 
@@ -60,7 +63,7 @@ impl SupervisorBroker {
     #[must_use]
     pub fn new(initial_config: TrellisConfig) -> Self {
         let (delta_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
-        let (privacy_active_tx, _) = watch::channel(false);
+        let (privacy_active_tx, _) = watch::channel(0_u64);
         let (sleep_lock_tx, _) = watch::channel(SleepLockStatus::of(&SleepLockMachine::new()));
         let mut health = HealthRingBuffer::default();
         let _ = health.push(
@@ -109,9 +112,10 @@ impl SupervisorBroker {
         self.delta_tx.subscribe()
     }
 
-    /// Subscribes to instant Privacy Blackout activation notifications.
+    /// Subscribes to the Privacy Blackout epoch, which increments on every blackout start.
+    /// Compare against the value seen at connect: any change means a blackout began.
     #[must_use]
-    pub fn subscribe_privacy_active(&self) -> watch::Receiver<bool> {
+    pub fn subscribe_privacy_active(&self) -> watch::Receiver<u64> {
         self.privacy_active_tx.subscribe()
     }
 
@@ -463,7 +467,13 @@ impl SupervisorBroker {
             guard.ai.voice_state = VoiceState::Off;
         }
         // Notify connection loops FIRST so AI/MCP sockets sever immediately.
-        let _ = self.privacy_active_tx.send(new_privacy.active);
+        if new_privacy.active {
+            // `send_replace` stores the value even when nobody is subscribed yet.
+            // `send_modify` updates in place under one lock (borrowing the value while calling
+            // `send_replace` would self-deadlock) and stores it even with no subscribers.
+            self.privacy_active_tx
+                .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        }
         let _ = self.delta_tx.send(StateDelta::PrivacyUpdated(new_privacy));
         let _ = self
             .delta_tx

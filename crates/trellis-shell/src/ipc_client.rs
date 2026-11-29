@@ -179,8 +179,10 @@ async fn run_connection<F: Fn() + Send + Sync>(
             role: ClientRole::Shell,
             protocol_version: trellis_proto::CURRENT_PROTOCOL_VERSION,
         },
-        IpcRequest::GetSnapshot,
+        // Subscribe BEFORE the snapshot: a delta broadcast in between then arrives before the
+        // (newer) snapshot instead of rolling the shell back after it.
         IpcRequest::Subscribe,
+        IpcRequest::GetSnapshot,
     ] {
         let frame = encode_frame(&req)?;
         write_half.write_all(frame.as_bytes()).await?;

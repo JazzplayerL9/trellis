@@ -2779,6 +2779,15 @@ struct ConfirmedSessionLock {
     unlock_requested: bool,
 }
 
+/// Who owns the Wayland socket file a server listens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SocketOwnership {
+    /// We bound it; remove the file when the server drops.
+    Owned,
+    /// Inherited from `trellis-comp --session`; the wrapper removes it at session end.
+    Inherited,
+}
+
 /// Longest a GUI relaunch waits for its pre-reload instance to exit.
 const RELAUNCH_MAX_WAIT: Duration = Duration::from_secs(8);
 
@@ -2807,12 +2816,15 @@ pub struct HeadlessWaylandServer {
     deferred_launches: Vec<DeferredLaunch>,
     /// In-flight `shpool kill` processes (reaped in `pump_once`, awaited before a reload).
     session_kills: Vec<Child>,
+    /// Set once a reload checkpoint has been saved: nothing new may be spawned after that, or
+    /// it would exist twice (once from the checkpoint, once live on the persistent socket).
+    spawns_frozen: bool,
     /// Relaunched GUI apps by new PID, kept until the process exits so a reload that happens
     /// before their window appears still checkpoints them.
     relaunched_apps: HashMap<u32, SavedGuiApp>,
-    /// `false` when the socket was inherited from `trellis-comp --session`, whose file must
-    /// outlive this compositor instance.
-    owns_socket_file: bool,
+    /// Whether the socket file is ours to delete on drop (not when inherited from
+    /// `trellis-comp --session`, whose socket must outlive this compositor instance).
+    socket_ownership: SocketOwnership,
 }
 
 /// A saved GUI app whose relaunch waits for the old instance (`old_pid`) to exit, or until
@@ -2879,7 +2891,7 @@ impl HeadlessWaylandServer {
             phys_height,
             output_scale,
         )?;
-        server.owns_socket_file = true;
+        server.socket_ownership = SocketOwnership::Owned;
         Ok(server)
     }
 
@@ -2931,8 +2943,9 @@ impl HeadlessWaylandServer {
             terminal_mapped: std::collections::HashSet::new(),
             deferred_launches: Vec::new(),
             session_kills: Vec::new(),
+            spawns_frozen: false,
             relaunched_apps: HashMap::new(),
-            owns_socket_file: false,
+            socket_ownership: SocketOwnership::Inherited,
         })
     }
 
@@ -3245,7 +3258,9 @@ impl HeadlessWaylandServer {
         let is_unmapped = |pid: u32| i32::try_from(pid).is_ok_and(|p| !mapped.contains(&p));
         let mut next_slot = terminals.len().saturating_add(apps.len());
         for (&pid, session) in &self.terminal_sessions {
-            if !is_unmapped(pid) {
+            // A terminal that already mapped and now has no window is closing, not starting:
+            // saving it would bring back a shell the user just closed.
+            if !is_unmapped(pid) || self.terminal_mapped.contains(&pid) {
                 continue;
             }
             let restore = i32::try_from(pid)
@@ -3448,14 +3463,12 @@ impl HeadlessWaylandServer {
                 sessions.push(orphan);
             }
         }
+        // Spawn every kill first, then wait for all of them under one bounded deadline, so a
+        // hung shpool daemon can never block logout.
         for session in sessions {
-            let _ = Command::new("shpool")
-                .args(["kill", session.as_str()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            self.kill_terminal_session(&session);
         }
+        self.finish_pending_session_kills(Duration::from_secs(3));
     }
 
     fn kill_terminal_session(&mut self, session: &str) {
@@ -3472,6 +3485,12 @@ impl HeadlessWaylandServer {
             Ok(child) => self.session_kills.push(child),
             Err(err) => warn!(session, error = %err, "failed ending shpool session"),
         }
+    }
+
+    /// Stops all further spawning (deferred relaunches, terminals, launcher) for the rest of this
+    /// compositor's life. Called right after a reload checkpoint is saved.
+    pub const fn freeze_spawns(&mut self) {
+        self.spawns_frozen = true;
     }
 
     /// Waits (up to `timeout`) for in-flight `shpool kill`s. Called before a reload so a
@@ -3514,7 +3533,7 @@ impl HeadlessWaylandServer {
 
     /// Spawns relaunches whose old instance has exited (or whose wait timed out).
     fn run_ready_deferred_launches(&mut self) {
-        if self.deferred_launches.is_empty() {
+        if self.spawns_frozen || self.deferred_launches.is_empty() {
             return;
         }
         let now = Instant::now();
@@ -3550,6 +3569,9 @@ impl HeadlessWaylandServer {
     }
 
     fn spawn_gui_app(&mut self, saved: &SavedGuiApp) -> Option<u32> {
+        if self.spawns_frozen {
+            return None;
+        }
         let bin = saved.argv.first()?;
         let runtime_dir = self
             .socket_path
@@ -3600,6 +3622,9 @@ impl HeadlessWaylandServer {
     /// Spawns the interactive `.desktop` application launcher (`Super+R`) inside a centered
     /// floating terminal (`foot -a trellis-launcher -w 680x440 -e trellis-shell --launcher`).
     pub fn spawn_launcher(&mut self) {
+        if self.spawns_frozen {
+            return;
+        }
         let runtime_dir = self
             .socket_path
             .parent()
@@ -3659,6 +3684,9 @@ impl HeadlessWaylandServer {
         cwd: Option<&Path>,
         session: Option<&str>,
     ) -> Option<u32> {
+        if self.spawns_frozen {
+            return None;
+        }
         let wanted_session = self
             .terminal_persistence
             .then(|| session.map_or_else(crate::persistence::new_session_name, str::to_owned));
@@ -3881,7 +3909,7 @@ impl HeadlessWaylandServer {
 
 impl Drop for HeadlessWaylandServer {
     fn drop(&mut self) {
-        if self.owns_socket_file {
+        if self.socket_ownership == SocketOwnership::Owned {
             let _ = std::fs::remove_file(&self.socket_path);
         }
     }

@@ -7,6 +7,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, info, warn};
+use trellis_proto::StateDelta;
 use trellis_proto::{
     ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, ProtoError,
     SupervisorEvent,
@@ -204,6 +205,21 @@ async fn send_event<W: AsyncWriteExt + Unpin>(
     }
 }
 
+/// `true` if a Privacy Blackout began after a connection saw `seen_epoch` (even if it has
+/// already ended again): blocked roles must then be severed, they may have missed it.
+#[must_use]
+pub const fn blackout_started_since(seen_epoch: u64, epoch_now: u64) -> bool {
+    epoch_now != seen_epoch
+}
+
+/// Whether a blocked-role connection must be severed instead of being sent `delta`: the delta
+/// itself announces a blackout, or one began since the connection subscribed.
+#[must_use]
+pub const fn must_sever_before_delta(delta: &StateDelta, seen_epoch: u64, epoch_now: u64) -> bool {
+    matches!(delta, StateDelta::PrivacyUpdated(p) if p.active)
+        || blackout_started_since(seen_epoch, epoch_now)
+}
+
 /// Longest a single event write may block on a slow/stalled client before it is dropped.
 pub const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -342,6 +358,9 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, verifier: R
     };
     let mut delta_rx = broker.subscribe_deltas();
     let mut privacy_rx = broker.subscribe_privacy_active();
+    // Blackout epoch at connect: any later blackout start severs blocked roles, even if it
+    // already ended by the time this task looks (e.g. while it was stuck in a slow send).
+    let seen_epoch = *privacy_rx.borrow_and_update();
 
     loop {
         tokio::select! {
@@ -349,7 +368,7 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, verifier: R
                 if changed.is_err() {
                     break;
                 }
-                if *privacy_rx.borrow() {
+                if blackout_started_since(seen_epoch, *privacy_rx.borrow()) {
                     debug!(role = ?session.role, "severing client socket due to Privacy Blackout");
                     let _ = send_event(&mut write_half, &SupervisorEvent::PrivacyBlackoutDisconnect).await;
                     break;
@@ -358,7 +377,11 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, verifier: R
             delta = delta_rx.recv(), if session.subscribed => {
                 match delta {
                     Ok(d) => {
-                        if session.role.blocked_in_privacy_mode() && broker.is_privacy_active().await {
+                        let epoch_now = *privacy_rx.borrow();
+                        if session.role.blocked_in_privacy_mode()
+                            && (must_sever_before_delta(&d, seen_epoch, epoch_now)
+                                || broker.is_privacy_active().await)
+                        {
                             let _ = send_event(&mut write_half, &SupervisorEvent::PrivacyBlackoutDisconnect).await;
                             break;
                         }
@@ -368,6 +391,11 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, verifier: R
                     }
                     Err(RecvError::Lagged(skipped)) => {
                         warn!(skipped, role = ?session.role, "IPC subscriber lagged; dropping skipped deltas");
+                        // Skipped deltas could have included a blackout: fail closed.
+                        if session.role.blocked_in_privacy_mode() {
+                            let _ = send_event(&mut write_half, &SupervisorEvent::PrivacyBlackoutDisconnect).await;
+                            break;
+                        }
                     }
                     Err(RecvError::Closed) => break,
                 }

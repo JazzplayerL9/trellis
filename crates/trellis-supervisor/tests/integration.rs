@@ -790,3 +790,22 @@ async fn compositor_privacy_clear_unsticks_screen_lock_and_rearms_next_suspend()
     assert!(broker.is_privacy_active().await);
     Ok(())
 }
+
+#[test]
+fn a_blackout_that_already_ended_still_severs_blocked_roles() {
+    use trellis_supervisor::server::{blackout_started_since, must_sever_before_delta};
+    let quiet = trellis_proto::StateDelta::PrivacyUpdated(PrivacyState::default());
+    let loud = trellis_proto::StateDelta::PrivacyUpdated(PrivacyState {
+        active: true,
+        trigger: Some(PrivacyTrigger::UserHotkey),
+        clipboard_masked: true,
+    });
+    // No blackout since connect: deliver.
+    assert!(!blackout_started_since(3, 3));
+    assert!(!must_sever_before_delta(&quiet, 3, 3));
+    // A blackout started and ENDED since connect (privacy is inactive now): still sever.
+    assert!(blackout_started_since(3, 4));
+    assert!(must_sever_before_delta(&quiet, 3, 4));
+    // The delta itself announces a blackout: sever even before the epoch is observed.
+    assert!(must_sever_before_delta(&loud, 3, 3));
+}
