@@ -58,9 +58,10 @@
 
 ## Next Up (Ordered TODO)
 1. **Daily-driver compositor ergonomics & focus-follows-mouse:** Configurable `focus_follows_mouse` (sloppy focus on pointer enter), live clock in the status bar, window titles synced from `xdg_toplevel::set_title`, and cross-app `wl_data_device` clipboard pipe transfers.
-2. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Wire live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into `systemd/trellis-session` + `trellis-shell --layer-shell`.
-3. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
-4. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
+2. **Live environment hot-reload for package updates:** Research & implement hot-reloading after installing a new Trellis build (`trellis-shell` / `trellis-supervisor` live restart with state handoff, and compositor restart/re-exec or Wayland session-restore protocol / `exec()` FD handoff so updates can be applied smoothly without tearing down the user's whole desktop session).
+3. **`Super+R` app launcher + live Audio/Power pills & Rhai `UiNode` slide-out drawer in `trellis-shell`:** Wire live `trellis-supervisor` telemetry and `trellis-rhai-host` ephemeral sprouts into `systemd/trellis-session` + `trellis-shell --layer-shell`.
+4. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
+5. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
 
 ## Known Blockers / Environment Notes
 - **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` with `miri` + `rust-src` installed and sysroot cached (`~/.cache/miri`), Arch Linux.
