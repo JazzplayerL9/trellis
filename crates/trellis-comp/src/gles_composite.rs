@@ -61,8 +61,9 @@ fn draw_solid_border(
 
     for edge in edges {
         if let Some(clipped) = edge.intersection(output_bounds) {
+            let local_damage = Rectangle::from_size(clipped.size);
             frame
-                .draw_solid(clipped, &[clipped], col)
+                .draw_solid(clipped, &[local_damage], col)
                 .map_err(|err| format!("draw_solid border failed: {err}"))?;
         }
     }
@@ -192,13 +193,14 @@ fn render_dmabuf_pass(
                 i32::try_from(placement.phys_h).unwrap_or(1),
             )),
         );
-        if let Some(damage) = dst.intersection(full_rect) {
+        if dst.intersection(full_rect).is_some() {
+            let local_damage = Rectangle::from_size(dst.size);
             Frame::render_texture_from_to(
                 frame,
                 tex,
                 Rectangle::from_size(Size::from((f64::from(tex_size.w), f64::from(tex_size.h)))),
                 dst,
-                &[damage],
+                &[local_damage],
                 &[],
                 Transform::Normal,
                 1.0,
@@ -235,13 +237,14 @@ fn render_gpu_overlays(
 
     let (cursor_x, cursor_y, cur_w, cur_h) = cursor;
     let cursor_dst = Rectangle::new(Point::from((cursor_x, cursor_y)), Size::from((cur_w, cur_h)));
-    if let Some(damage) = cursor_dst.intersection(full_rect) {
+    if cursor_dst.intersection(full_rect).is_some() {
+        let local_damage = Rectangle::from_size(cursor_dst.size);
         Frame::render_texture_from_to(
             frame,
             cursor_tex,
             Rectangle::from_size(Size::from((f64::from(cur_w), f64::from(cur_h)))),
             cursor_dst,
-            &[damage],
+            &[local_damage],
             &[],
             Transform::Normal,
             1.0,

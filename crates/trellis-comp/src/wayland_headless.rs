@@ -746,10 +746,41 @@ impl HeadlessWaylandState {
         (focused, unfocused, urgent)
     }
 
-    /// Returns `true` when at least one mapped surface currently holds a GPU `dmabuf` buffer.
+    /// Returns `true` when at least one currently visible toplevel (or child subsurface) on
+    /// the active tag holds a live GPU `dmabuf` buffer.
     #[must_use]
     pub fn has_active_dmabuf_surfaces(&self) -> bool {
-        !self.dmabuf_buffers.is_empty()
+        if self.session_locked || self.dmabuf_buffers.is_empty() {
+            return false;
+        }
+        let wm = self.core.export_wm_state();
+        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        for tracked in self.toplevels.values() {
+            let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) else {
+                continue;
+            };
+            if (summary.tag_mask & active_tags) == 0 {
+                continue;
+            }
+            let mut found = false;
+            with_surface_tree_upward(
+                tracked.surface.wl_surface(),
+                (),
+                |_surf, _states, ()| TraversalAction::DoChildren(()),
+                |surf, _states, ()| {
+                    if let Some(buf) = self.dmabuf_buffers.get(&surf.id())
+                        && buf.buffer.is_alive()
+                    {
+                        found = true;
+                    }
+                },
+                |_surf, _states, ()| true,
+            );
+            if found {
+                return true;
+            }
+        }
+        false
     }
 
     /// Returns `true` if `zwp_linux_dmabuf_v1` has been advertised on this Wayland display.
@@ -1117,7 +1148,10 @@ fn capture_shm_buffer(buffer: &WlBuffer, buffer_scale: u32) -> Option<CapturedSh
 }
 
 impl BufferHandler for HeadlessWaylandState {
-    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
+        self.dmabuf_buffers
+            .retain(|_, committed| &committed.buffer != buffer);
+    }
 }
 
 impl ShmHandler for HeadlessWaylandState {
@@ -1690,6 +1724,11 @@ impl HeadlessWaylandServer {
                 .env("WAYLAND_DISPLAY", &self.socket_name)
                 .env("XDG_RUNTIME_DIR", runtime_dir)
                 .env("XDG_SESSION_TYPE", "wayland")
+                .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+                .env("MOZ_ENABLE_WAYLAND", "1")
+                .env("QT_QPA_PLATFORM", "wayland;xcb")
+                .env("GDK_BACKEND", "wayland,x11")
+                .env("SDL_VIDEODRIVER", "wayland")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

@@ -16,8 +16,11 @@ export XDG_CURRENT_DESKTOP="trellis"
 export XDG_SESSION_DESKTOP="trellis"
 export XDG_SESSION_TYPE="wayland"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-trellis-0}"
+export ELECTRON_OZONE_PLATFORM_HINT="${ELECTRON_OZONE_PLATFORM_HINT:-wayland}"
 export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
+export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
 
 HAS_SYSTEMD_USER=0
 if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
