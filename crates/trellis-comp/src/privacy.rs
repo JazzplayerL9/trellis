@@ -285,4 +285,36 @@ mod tests {
         assert!(!unlocked.active);
         assert!(!unlocked.clipboard_masked);
     }
+
+    #[test]
+    fn apply_policy_engages_blackout_only_when_locked_and_enabled() {
+        // Enabling the policy while *unlocked* must not black out the session.
+        let mut gate = PrivacyGate::new(false, false);
+        gate.apply_policy(true, false);
+        assert!(!gate.is_active(), "unlocked session must stay visible");
+        assert_eq!(gate.state().trigger, None);
+
+        // A lock that did not black out stays non-blackout when the policy remains off.
+        let mut locked = PrivacyGate::new(false, false);
+        let _ = locked.set_screen_locked(true);
+        locked.apply_policy(false, true);
+        assert!(
+            !locked.is_active(),
+            "policy off while locked must not engage blackout"
+        );
+        assert_eq!(locked.state().trigger, None);
+    }
+
+    #[test]
+    fn repeated_lock_keeps_latched_blackout_after_policy_disabled() {
+        let mut gate = PrivacyGate::new(true, false);
+        let _ = gate.set_screen_locked(true);
+        gate.apply_policy(false, false);
+        // A second lock notification (e.g. a re-sent ext-session-lock event) while the
+        // policy is now off must not downgrade the latched lock blackout.
+        let again = gate.set_screen_locked(true);
+        assert!(again.active, "latched lock blackout must survive a re-lock");
+        assert_eq!(again.trigger, Some(PrivacyTrigger::ScreenLock));
+        assert!(!gate.allows_protocol(ClientRole::AiAgent, GatedProtocol::Screencopy));
+    }
 }
