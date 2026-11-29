@@ -27,7 +27,7 @@ use smithay::backend::input::{
     PointerAxisEvent as _, PointerButtonEvent as _, PointerMotionEvent as _,
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{Bind as _, ImportDma as _};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session as _};
@@ -44,7 +44,7 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
-use crate::gles_composite::composite_frame_gles;
+use crate::gles_composite::{composite_frame_gles, upload_base_texture};
 use crate::headless_render::render_desktop_snapshot;
 use crate::reload::{
     consume_reload_trigger, save_reload_checkpoint_degrading, take_reload_checkpoint,
@@ -200,6 +200,9 @@ struct DrmRuntime {
     config: TrellisConfig,
     config_poller: ConfigFilePoller,
     last_clock_text: String,
+    /// Cached GPU upload of the CPU base frame. `None` means the scene changed and the base
+    /// must be re-rendered; cursor motion and GPU-client frames reuse it as is.
+    base_tex: Option<GlesTexture>,
     outputs: HashMap<crtc::Handle, ActiveDrmOutput>,
     input_devices: Vec<InputDevice>,
     keys: EvdevKeyTracker,
@@ -209,6 +212,38 @@ struct DrmRuntime {
 }
 
 impl DrmRuntime {
+    /// Per-16 ms work: pump Wayland + `XWayland`, publish state, classify redraws, render.
+    fn on_frame_tick(&mut self) {
+        if let Err(err) = self.server.pump_once() {
+            warn!(error = %err, "Wayland client pump error");
+        }
+        if let Some(ref mut xwl) = self.xwayland
+            && let Err(err) = self.server.pump_xwayland(xwl)
+        {
+            warn!(error = %err, "XWayland pump error");
+        }
+        // Publish every tick, not only on redraw: a privacy change that couldn't be queued
+        // last time is retried within 16 ms instead of at the next repaint.
+        let wm = self.server.wm_state();
+        let privacy = self.server.state().core.privacy_gate().state();
+        self.supervisor.publish_if_changed(&wm, &privacy);
+        if self.server.state_mut().take_surface_dirty() {
+            self.mark_scene_dirty();
+        }
+        // GPU-client frames and cursor motion: reuse the cached base, GPU passes only.
+        if self.server.state_mut().take_light_redraw() {
+            self.dirty = true;
+        }
+        self.render_all_outputs();
+    }
+
+    /// Something the CPU base frame shows changed (layout, focus, bar, clock, privacy, a
+    /// `wl_shm` window, ...): re-render and re-upload it on the next frame.
+    fn mark_scene_dirty(&mut self) {
+        self.base_tex = None;
+        self.dirty = true;
+    }
+
     /// Saves the reload checkpoint *before* committing to a reload. If it cannot be saved at
     /// all, the reload is refused and the session keeps running: restarting without a
     /// checkpoint would drop every window and any active Privacy Blackout.
@@ -263,20 +298,29 @@ impl DrmRuntime {
             ..StateSnapshot::default()
         };
 
-        let clock_text = format_local_clock_with(&self.config.bar.clock_format);
-        self.last_clock_text.clone_from(&clock_text);
-        let mut logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
-        if self.server.state().is_session_locked() {
-            // Fail closed: never show window titles/bar behind (or before) the lock surface.
-            logical_fb.blank_for_session_lock();
-        }
         let output_scale = self.server.state().output_scale();
-        let mut base_fb = logical_fb.upscale_integer(output_scale);
-        if self.server.state().has_active_dmabuf_surfaces() {
+        if self.base_tex.is_none() {
+            let clock_text = format_local_clock_with(&self.config.bar.clock_format);
+            self.last_clock_text.clone_from(&clock_text);
+            let mut logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
+            if self.server.state().is_session_locked() {
+                // Fail closed: never show window titles/bar behind (or before) the lock surface.
+                logical_fb.blank_for_session_lock();
+            }
+            let mut base_fb = logical_fb.upscale_integer(output_scale);
+            // Never bake the cursor into the cached base: it is drawn on the GPU every frame.
             self.server.state().composite_shm_windows_only(&mut base_fb);
-        } else {
-            self.server.state().composite_shm_overlays(&mut base_fb);
+            match upload_base_texture(&mut self.renderer, &base_fb) {
+                Ok(tex) => self.base_tex = Some(tex),
+                Err(err) => {
+                    warn!(error = %err, "base frame upload failed");
+                    return;
+                }
+            }
         }
+        let Some(base_tex) = self.base_tex.clone() else {
+            return;
+        };
 
         let privacy_col =
             RgbaColor::parse_hex("privacy_indicator", &self.config.theme.privacy_indicator)
@@ -302,7 +346,7 @@ impl DrmRuntime {
             if let Err(err) = render_one_output(
                 &mut self.renderer,
                 out,
-                &base_fb,
+                &base_tex,
                 wayland_state,
                 privacy.active,
                 privacy_border,
@@ -319,7 +363,7 @@ impl DrmRuntime {
 fn render_one_output(
     renderer: &mut GlesRenderer,
     out: &mut ActiveDrmOutput,
-    fb: &crate::headless_render::Framebuffer,
+    base_tex: &GlesTexture,
     state: &HeadlessWaylandState,
     privacy_active: bool,
     privacy_border: (u32, RgbaColor),
@@ -342,7 +386,7 @@ fn render_one_output(
             &mut target,
             phys_size,
             Transform::Normal,
-            fb,
+            base_tex,
             state,
             privacy_active,
             privacy_border,
@@ -507,7 +551,7 @@ fn register_event_sources(
                     out.flip_pending = false;
                 }
                 state.active = true;
-                state.dirty = true;
+                state.mark_scene_dirty();
             }
         })
         .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
@@ -539,23 +583,7 @@ fn register_event_sources(
         .insert_source(
             Timer::from_duration(Duration::from_millis(16)),
             |_, (), state| {
-                if let Err(err) = state.server.pump_once() {
-                    warn!(error = %err, "Wayland client pump error");
-                }
-                if let Some(ref mut xwl) = state.xwayland
-                    && let Err(err) = state.server.pump_xwayland(xwl)
-                {
-                    warn!(error = %err, "XWayland pump error");
-                }
-                // Publish every tick, not only on redraw: a privacy change that couldn't be
-                // queued last time is retried within 16 ms instead of at the next repaint.
-                let wm = state.server.wm_state();
-                let privacy = state.server.state().core.privacy_gate().state();
-                state.supervisor.publish_if_changed(&wm, &privacy);
-                if state.server.state_mut().take_surface_dirty() {
-                    state.dirty = true;
-                }
-                state.render_all_outputs();
+                state.on_frame_tick();
                 TimeoutAction::ToDuration(Duration::from_millis(16))
             },
         )
@@ -568,7 +596,7 @@ fn register_event_sources(
                 let now_clock = format_local_clock_with(&state.config.bar.clock_format);
                 if now_clock != state.last_clock_text {
                     state.last_clock_text = now_clock;
-                    state.dirty = true;
+                    state.mark_scene_dirty();
                 }
                 if let Some(updated_cfg) = state.config_poller.poll_changed() {
                     if let Err(err) = state.server.state_mut().apply_config(updated_cfg.clone()) {
@@ -578,7 +606,7 @@ fn register_event_sources(
                         for dev in &mut state.input_devices {
                             configure_input_device(dev, &state.config.input);
                         }
-                        state.dirty = true;
+                        state.mark_scene_dirty();
                     }
                 }
                 if consume_reload_trigger(&state.runtime_dir) {
@@ -664,7 +692,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                     ActionOutcome::ReloadRequested => state.request_reload(),
                     _ => {}
                 }
-                state.dirty = true;
+                state.mark_scene_dirty();
                 return;
             }
 
@@ -689,7 +717,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             let _ = state
                 .server
                 .handle_pointer_button(event.button_code(), event.state());
-            state.dirty = true;
+            state.mark_scene_dirty();
         }
         InputEvent::PointerAxis { event } => {
             let horiz = event
@@ -949,6 +977,7 @@ pub fn run_drm_session(
         config: config.clone(),
         config_poller: ConfigFilePoller::new(default_user_config_path()),
         last_clock_text: format_local_clock_with(&config.bar.clock_format),
+        base_tex: None,
         outputs,
         input_devices: Vec::new(),
         keys: EvdevKeyTracker::default(),

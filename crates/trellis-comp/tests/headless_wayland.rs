@@ -1469,3 +1469,38 @@ fn cancelled_reload_unfreezes_spawning() -> Result<(), Box<dyn std::error::Error
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }
+
+#[test]
+fn pointer_motion_requests_a_light_redraw_not_a_base_rebuild()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("light-redraw");
+    let mut server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-light-0",
+        TrellisConfig::default(),
+        1280,
+        800,
+    )?;
+    server.pump_once()?;
+    let _ = server.state_mut().take_surface_dirty();
+    let _ = server.state_mut().take_light_redraw();
+
+    // No windows: motion can't change focus, so only the GPU cursor needs redrawing.
+    server.handle_pointer_absolute(300.0, 300.0)?;
+    server.handle_pointer_absolute(310.0, 305.0)?;
+    assert!(
+        !server.state_mut().take_surface_dirty(),
+        "pointer motion must not force a CPU base re-render"
+    );
+    assert!(
+        server.state_mut().take_light_redraw(),
+        "cursor must still be redrawn"
+    );
+    assert!(
+        !server.state_mut().take_light_redraw(),
+        "hint is cleared once taken"
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}

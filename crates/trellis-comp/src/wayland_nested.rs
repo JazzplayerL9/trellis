@@ -31,7 +31,7 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker};
-use crate::gles_composite::composite_frame_gles;
+use crate::gles_composite::{composite_frame_gles, upload_base_texture};
 use crate::headless_render::render_desktop_snapshot;
 use crate::rules::WindowKind;
 use crate::runtime_config::format_local_clock;
@@ -287,11 +287,8 @@ fn render_nested_frame(
         // Fail closed: never show window titles/bar behind (or before) the lock surface.
         fb.blank_for_session_lock();
     }
-    if server.state().has_active_dmabuf_surfaces() {
-        server.state().composite_shm_windows_only(&mut fb);
-    } else {
-        server.state().composite_shm_overlays(&mut fb);
-    }
+    // The cursor is drawn on the GPU by `composite_frame_gles`, never into the base.
+    server.state().composite_shm_windows_only(&mut fb);
 
     let privacy_col = RgbaColor::parse_hex("privacy_indicator", &config.theme.privacy_indicator)
         .unwrap_or(RgbaColor {
@@ -309,12 +306,13 @@ fn render_nested_frame(
             .map_err(|err| NestedError::Render(err.to_string()))?;
         // OpenGL / EGL winit swapchains have origin at bottom-left, while Smithay and our
         // RGBA framebuffer use top-left origin (`Transform::Flipped180` inverts Y only).
+        let base_tex = upload_base_texture(renderer, &fb).map_err(NestedError::Render)?;
         let _ = composite_frame_gles(
             renderer,
             &mut target,
             win_size,
             Transform::Flipped180,
-            &fb,
+            &base_tex,
             server.state(),
             privacy.active,
             privacy_border,

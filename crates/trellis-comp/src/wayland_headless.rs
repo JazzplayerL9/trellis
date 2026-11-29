@@ -272,6 +272,8 @@ pub struct HeadlessWaylandState {
     start_time: Instant,
     /// Set whenever a client commits a new surface buffer or maps/unmaps a window.
     pub(crate) surface_dirty: bool,
+    /// Redraws that do NOT need the CPU base frame rebuilt (GPU buffer commits, cursor moves).
+    redraw_hints: RedrawHints,
     /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
     placeholder_ids: Vec<u64>,
     /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
@@ -394,6 +396,7 @@ impl HeadlessWaylandState {
             next_serial: 1,
             start_time: Instant::now(),
             surface_dirty: true,
+            redraw_hints: RedrawHints::default(),
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
             x11_windows: HashMap::new(),
@@ -439,6 +442,17 @@ impl HeadlessWaylandState {
         for id in ids {
             self.core.unmap_window(id);
         }
+    }
+
+    /// Returns and clears whether a cheap redraw is needed (GPU buffer commit or cursor
+    /// motion) that does not require rebuilding the CPU base frame.
+    pub const fn take_light_redraw(&mut self) -> bool {
+        let needed = self.redraw_hints.gpu || self.redraw_hints.cursor;
+        self.redraw_hints = RedrawHints {
+            gpu: false,
+            cursor: false,
+        };
+        needed
     }
 
     /// Returns `true` if a client committed a new surface buffer or mapped/unmapped a window
@@ -623,7 +637,8 @@ impl HeadlessWaylandState {
             self.pointer_pos.1
         };
         self.pointer_pos = (cx, cy);
-        self.surface_dirty = true;
+        // The cursor is a GPU sprite on live backends: moving it needs no CPU base rebuild.
+        self.redraw_hints.cursor = true;
 
         // Sloppy focus-follows-mouse: entering another window immediately focuses it while
         // drifting into gaps or the top status bar preserves the last focused window.
@@ -635,6 +650,8 @@ impl HeadlessWaylandState {
             self.core.focus_window(Some(win_id));
             self.sync_keyboard_focus();
             self.push_all_toplevel_configures();
+            // Focus borders live in the base frame.
+            self.surface_dirty = true;
         }
 
         let focus = self
@@ -2290,17 +2307,23 @@ impl HeadlessWaylandState {
                     if let Ok(dmabuf) = get_dmabuf(&buf) {
                         let dmabuf_clone = dmabuf.clone();
                         let _ = self.shm_buffers.remove(&surf_id);
-                        if let Some(old) = self.dmabuf_buffers.insert(
+                        let replaced = self.dmabuf_buffers.insert(
                             surf_id,
                             CommittedDmabuf {
                                 dmabuf: dmabuf_clone,
                                 buffer: buf,
                                 buffer_scale,
                             },
-                        ) {
+                        );
+                        if let Some(old) = replaced {
+                            // A new frame of an existing GPU surface: only the GPU passes need
+                            // to run again; the CPU base frame is unchanged.
                             self.retire_dmabuf(old.buffer);
+                            self.redraw_hints.gpu = true;
+                        } else {
+                            // First buffer of this surface: it may change what the base shows.
+                            self.surface_dirty = true;
                         }
-                        self.surface_dirty = true;
                     } else {
                         if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
                             self.retire_dmabuf(old.buffer);
@@ -2826,6 +2849,15 @@ struct ConfirmedSessionLock {
     /// Owning client, to tell a real `unlock_and_destroy` from the lock client crashing.
     client: Option<ClientId>,
     unlock_requested: bool,
+}
+
+/// Redraw reasons that only need the GPU passes (cached base texture reused).
+#[derive(Debug, Clone, Copy, Default)]
+struct RedrawHints {
+    /// A GPU (`dmabuf`) surface committed a new frame.
+    gpu: bool,
+    /// The pointer moved.
+    cursor: bool,
 }
 
 /// Who owns the Wayland socket file a server listens on.

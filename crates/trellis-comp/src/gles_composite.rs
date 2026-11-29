@@ -74,8 +74,33 @@ fn draw_solid_border(
     Ok(())
 }
 
-/// Composites a complete Trellis Desktop frame (base/SHM desktop + zero-copy GPU `dmabuf`
-/// windows + focus borders + Privacy Blackout border + software cursor) onto `target`.
+/// Uploads a CPU base frame (backdrop, bar, `wl_shm` windows; no cursor) as a GLES texture.
+///
+/// Live backends cache the result and re-upload only when the base actually changed, so
+/// pointer motion and GPU-client frames never pay for a full-screen CPU render + upload.
+///
+/// # Errors
+/// Returns a descriptive error string if the texture upload fails.
+pub fn upload_base_texture(
+    renderer: &mut GlesRenderer,
+    base_fb: &Framebuffer,
+) -> Result<GlesTexture, String> {
+    let fb_w = i32::try_from(base_fb.width()).unwrap_or(1);
+    let fb_h = i32::try_from(base_fb.height()).unwrap_or(1);
+    renderer
+        .import_memory(
+            base_fb.as_rgba(),
+            Fourcc::Abgr8888,
+            Size::from((fb_w, fb_h)),
+            false,
+        )
+        .map_err(|err| format!("import base framebuffer failed: {err}"))
+}
+
+/// Composites a complete frame onto `target` from a cached base texture.
+///
+/// Layers: base texture, zero-copy GPU `dmabuf` windows, focus borders, floating overlays,
+/// Privacy Blackout border, and the cursor (always drawn here, never baked into the base).
 ///
 /// # Errors
 /// Returns a descriptive error string if texture import or GLES frame submission fails.
@@ -85,47 +110,23 @@ pub fn composite_frame_gles(
     target: &mut GlesTarget<'_>,
     phys_size: Size<i32, Physical>,
     output_transform: Transform,
-    base_fb: &Framebuffer,
+    base_tex: &GlesTexture,
     state: &HeadlessWaylandState,
     privacy_active: bool,
     privacy_border: (u32, RgbaColor),
 ) -> Result<SyncPoint, String> {
-    let fb_w = i32::try_from(base_fb.width()).unwrap_or(1);
-    let fb_h = i32::try_from(base_fb.height()).unwrap_or(1);
+    let base_size = base_tex.size();
+    let (fb_w, fb_h) = (base_size.w, base_size.h);
     let full_rect: Rectangle<i32, Physical> = Rectangle::from_size(phys_size);
+    // Without GPU windows the base already contains every window and overlay; only the cursor
+    // and the privacy frame are drawn on top. (While locked, only the lock surface counts.)
+    let gpu_windows = state.has_active_dmabuf_surfaces();
 
-    let base_tex = renderer
-        .import_memory(
-            base_fb.as_rgba(),
-            Fourcc::Abgr8888,
-            Size::from((fb_w, fb_h)),
-            false,
-        )
-        .map_err(|err| format!("import base framebuffer failed: {err}"))?;
-
-    // `has_active_dmabuf_surfaces` / `collect_dmabuf_placements` only ever report the lock
-    // surface while the session is locked, so GPU lock screens render and windows never do.
-    if !state.has_active_dmabuf_surfaces() {
-        let mut frame = renderer
-            .render(target, phys_size, output_transform)
-            .map_err(|err| format!("render begin failed: {err}"))?;
-        Frame::render_texture_from_to(
-            &mut frame,
-            &base_tex,
-            Rectangle::from_size(Size::from((f64::from(fb_w), f64::from(fb_h)))),
-            full_rect,
-            &[full_rect],
-            &[full_rect],
-            Transform::Normal,
-            1.0,
-        )
-        .map_err(|err| format!("render base texture failed: {err}"))?;
-        return frame
-            .finish()
-            .map_err(|err| format!("frame finish failed: {err}"));
-    }
-
-    let (placements, borders) = state.collect_dmabuf_placements();
+    let (placements, borders) = if gpu_windows {
+        state.collect_dmabuf_placements()
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let imported: Vec<(DmabufSurfacePlacement, GlesTexture)> = placements
         .into_iter()
         .filter_map(|p| match renderer.import_dmabuf(&p.dmabuf, None) {
@@ -137,7 +138,11 @@ pub fn composite_frame_gles(
         })
         .collect();
 
-    let (floating_shm, floating_borders) = state.collect_floating_shm_overlays();
+    let (floating_shm, floating_borders) = if gpu_windows {
+        state.collect_floating_shm_overlays()
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let imported_floating = import_floating_shm_overlays(renderer, floating_shm);
 
     let (cursor_fb, cursor_x, cursor_y) = state.render_cursor_sprite();
@@ -159,7 +164,7 @@ pub fn composite_frame_gles(
     // Pass 1: Base backdrop, status bar, and SHM clients (`foot`, `trellis-shell`).
     Frame::render_texture_from_to(
         &mut frame,
-        &base_tex,
+        base_tex,
         Rectangle::from_size(Size::from((f64::from(fb_w), f64::from(fb_h)))),
         full_rect,
         &[full_rect],
