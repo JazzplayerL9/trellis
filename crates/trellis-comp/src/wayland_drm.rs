@@ -724,6 +724,9 @@ fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
     if reason == SessionExit::Logout {
         // Logging out ends the shells too; only a reload keeps them for reattachment.
         runtime.server.end_all_terminal_sessions();
+        // A reload requested in the same dispatch may have saved a checkpoint already; it must
+        // not resurrect this session's windows at the next login.
+        let _ = take_reload_checkpoint(&runtime.runtime_dir);
         info!("Trellis Desktop bare-metal DRM session exited cleanly");
     }
     reason

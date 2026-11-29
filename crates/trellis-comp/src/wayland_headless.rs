@@ -3898,8 +3898,10 @@ impl HeadlessWaylandServer {
                 let _ = self.state.pending_restores.remove(&pid_i32);
             }
             let was_mapped = self.terminal_mapped.remove(&pid);
+            // After a reload checkpoint is saved, sessions belong to the next compositor.
             if let Some(session) = self.terminal_sessions.remove(&pid)
                 && was_mapped
+                && !self.spawns_frozen
             {
                 self.kill_terminal_session(&session);
             }

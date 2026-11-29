@@ -360,7 +360,7 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, verifier: R
     let mut privacy_rx = broker.subscribe_privacy_active();
     // Blackout epoch at connect: any later blackout start severs blocked roles, even if it
     // already ended by the time this task looks (e.g. while it was stuck in a slow send).
-    let seen_epoch = *privacy_rx.borrow_and_update();
+    let mut seen_epoch = *privacy_rx.borrow_and_update();
 
     loop {
         tokio::select! {
@@ -404,11 +404,18 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, verifier: R
                 match read_res {
                     Ok(None) => break,
                     Ok(Some(line)) => {
+                        let was_identified = session.hello_done;
                         if matches!(
                             dispatch_incoming_line(&line, &mut session, &broker, &verifier, &mut write_half).await,
                             ClientControl::Disconnect
                         ) {
                             break;
+                        }
+                        if !was_identified && session.hello_done {
+                            // Re-baseline at Hello: a blackout that started AND ended before the
+                            // client identified itself must not sever it (one active at Hello
+                            // time was already rejected by the Hello handler).
+                            seen_epoch = *privacy_rx.borrow_and_update();
                         }
                     }
                     Err(err) => {
