@@ -4,7 +4,7 @@
 
 Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environment written in **Rust (2024 Edition)**. It explores a simple premise: what if a lean, `dwl`-inspired tiling compositor and an immediate-mode **`egui`** shell were architected from day one for safe human + AI co-development, composable MCP tooling, compositor-enforced privacy, and layered failure recovery?
 
-> **Status & Expectations:** Trellis runs as a **daily-driver experiment on bare metal** (`trellis-comp --drm` on Arch Linux): tiling, a live status bar, XWayland, a session lock protocol, and in-session reloads that keep terminals alive. It is still young and rough: there is no lock-screen client, no multi-monitor hotplug, and much of the long-term vision (voice co-creation, Craft & Graft app generation, AI/MCP integration) is planned rather than built. See [`STATUS.md`](./STATUS.md) for an honest, live view of what builds, what is tested, and what is next.
+> **Status & Expectations:** Trellis runs as a **daily-driver experiment on bare metal** (`trellis-comp --session` / `--drm` on Arch Linux): master-stack tiling with per-workspace layouts and focus memory, per-surface GPU-cached `wl_shm` + zero-copy `dmabuf` compositing, `XWayland`, `xdg_popup` menus, a live `wlr-layer-shell` status bar, `Super+R` app launcher, KDE Wallet / GNOME Keyring integration for Chromium/Brave, `ext-session-lock-v1`, and in-session `trellis-reload` upgrades that preserve `shpool` terminals, Qt6 apps, and browser sessions cleanly. It is still young: X11 ↔ Wayland clipboard, live multi-monitor hotplug, interactive bar widgets, a lock-screen client, and the long-term AI/voice/Living App vision are next up. See [`STATUS.md`](./STATUS.md) for an honest, live view of what builds, what is tested, and what is next.
 
 ---
 
@@ -41,15 +41,18 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 
 ---
 
-## Early Phase 1 Previews (Headless Compositor Renders)
+## Live Compositor Screenshots
 
-*Generated directly by `cargo run -p trellis-comp -- --render-preview docs/screenshots` from `CompositorCore`'s real `dwl` master-stack geometry solver, live TOML theme tokens, and Privacy Blackout pass (headless visual harness; the live `--drm` and `--nested` backends composite real client windows).*
+*Captured from an isolated `trellis-comp` Wayland session (`1440×900`) compositing real `foot` terminals and the real floating `trellis-shell --launcher` overlay using the default Forest palette.*
 
-### Default Forest Palette & Master-Stack Tiling (`[]=`)
-![Trellis Phase 1 Master-Stack Tiling Preview](./docs/screenshots/trellis-phase1-tiling.png)
+### Master-Stack Tiling (`[]=`) with Live `foot` Terminals
+![Trellis Desktop Master-Stack Tiling](./docs/screenshots/trellis-desktop-tiling.png)
 
-### Compositor-Enforced Privacy Blackout Mode
-![Trellis Phase 1 Privacy Blackout Preview](./docs/screenshots/trellis-phase1-privacy.png)
+### Floating Application Launcher Overlay (`Super+R`)
+![Trellis Desktop Floating Launcher Overlay](./docs/screenshots/trellis-launcher-overlay.png)
+
+### Compositor-Enforced Privacy Blackout Mode (`Super+Shift+P`)
+![Trellis Desktop Privacy Blackout Mode](./docs/screenshots/trellis-privacy-blackout.png)
 
 ---
 
@@ -58,13 +61,13 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 | Area | Phase | Status |
 | :--- | :--- | :--- |
 | `trellis-proto` (TOML config, JSON Schema, State Graph, IPC, private runtime dirs) | 1 | Working, tested |
-| `trellis-supervisor` (config hot-reload, State Graph broker, Privacy gate, logind/UPower/PipeWire bridges) | 1–2 | Working, tested |
-| `trellis-comp` (`dwl` tiling, rules, scratchpads, popups, XWayland, `ext-session-lock-v1`, bare-metal `--drm`) | 1–2 | Daily-driver experiment |
-| `trellis-comp --session` reloads (socket kept alive, shpool terminals, app relaunch) | 2 | Working; needs more live testing |
-| `trellis-shell` (`wlr-layer-shell` bar, `Super+R` launcher) | 1–2 | Working |
+| `trellis-supervisor` (config hot-reload, State Graph broker, Privacy gate, logind/UPower/PipeWire bridges) | 1–2 | Working, verified on hardware |
+| `trellis-comp` (`dwl` tiling, per-workspace layouts/focus, rules, scratchpads, popups, `XWayland`, `ext-session-lock-v1`, bare-metal `--drm`, `ShmTextureCache` + zero-copy `dmabuf`) | 1–2 | Daily-driver on bare metal |
+| `trellis-comp --session` live reloads (socket handover, `shpool` terminals, Qt6 reconnect, graceful browser close & relaunch) | 2 | Working, verified on hardware |
+| `trellis-shell` (`wlr-layer-shell` bar, `Super+R` launcher with automatic `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
 | `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |
-| `trellis-rhai-host` (sandboxed Rhai sprouts + SQLite tool archive) | 3 | Library only; not yet in the shell |
-| Lock-screen client, idle, multi-monitor hotplug, AI Console, MCP | 2–3 | Planned |
+| `trellis-rhai-host` (sandboxed Rhai sprouts + SQLite tool archive) | 3 | Library tested; shell integration next |
+| X11 ↔ Wayland clipboard, live DRM output hotplug, interactive bar widgets / Rhai drawer, PAM/`fprintd` lock-screen client, AI Console & MCP | 2–3 | Up next |
 | Voice Workshop, Craft & Graft, Living App SDK | 4 | Planned |
 
 See [`STATUS.md`](./STATUS.md) for the granular task checklist and [`docs/ROADMAP.md`](./docs/ROADMAP.md) for full phase criteria.

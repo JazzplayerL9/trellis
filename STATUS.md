@@ -8,8 +8,8 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- None in progress. Session 16 deliverables (Brave/Chromium keyring compatibility, graceful browser close before `trellis-reload`, and per-surface `wl_shm` GPU texture caching) are verified and ready on `dev`.
-- **Needs live verification on hardware** (headless tests pass): Brave login persistence across KDE Plasma ↔ Trellis switches (`--password-store=kwallet6` + `pam_kwallet_init`), clean Firefox reload without crash report, per-surface `wl_shm` smoothness while typing/scrolling in `foot`, and lock screen behavior.
+- None in progress. Session 16 deliverables verified live on bare-metal hardware (`foot` snappy with `ShmTextureCache`, Brave preserving KDE logins via `kwallet6` + `pam_kwallet_init`, Firefox reloading cleanly without crash report, and `trellis-supervisor`/`trellis-shell`/`ksecretd` all active with zero login coredumps), README updated with fresh live Wayland screenshots, and `dev` merged into `main`.
+- **Ordered next-up queue:** X11 ↔ Wayland clipboard → live DRM output hotplug → interactive `trellis-shell` bar widgets & Rhai slide-out drawer → PAM/`fprintd` Wayland screen locker client.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
