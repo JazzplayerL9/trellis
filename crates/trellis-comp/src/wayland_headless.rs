@@ -1152,20 +1152,95 @@ impl HeadlessWaylandState {
 
     /// Resizes the logical virtual output geometry and pushes updated tiled configures to all clients.
     pub fn resize_output(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 || self.output_size == (width, height) {
-            return;
+        let scale = self.output_scale.max(1);
+        let _ = self.resize_output_scaled(
+            width.saturating_mul(scale),
+            height.saturating_mul(scale),
+            scale,
+        );
+    }
+
+    /// Updates the primary output's physical resolution and integer `HiDPI` scale live.
+    ///
+    /// Propagates updated `wl_output` mode/scale, `xdg_toplevel` tiling geometry,
+    /// `wlr-layer-shell` bar width, and `ext-session-lock-v1` surface dimensions after a
+    /// bare-metal DRM monitor hotplug. Returns `true` if logical size or scale changed.
+    pub fn resize_output_scaled(
+        &mut self,
+        physical_width: u32,
+        physical_height: u32,
+        scale: u32,
+    ) -> bool {
+        if physical_width == 0 || physical_height == 0 {
+            return false;
         }
-        self.output_size = (width, height);
+        let scale = scale.clamp(1, 4);
+        let logical_w = (physical_width / scale).max(1);
+        let logical_h = (physical_height / scale).max(1);
+        if self.output_size == (logical_w, logical_h) && self.output_scale == scale {
+            return false;
+        }
+        self.output_size = (logical_w, logical_h);
+        self.output_scale = scale;
+
+        let mode_width = i32::try_from(physical_width).unwrap_or(1920).max(1);
+        let mode_height = i32::try_from(physical_height).unwrap_or(1080).max(1);
+        let scale_i32 = i32::try_from(scale).unwrap_or(1);
+        self.output.change_current_state(
+            Some(OutputMode {
+                size: (mode_width, mode_height).into(),
+                refresh: 60_000,
+            }),
+            None,
+            Some(OutputScale::Integer(scale_i32)),
+            None,
+        );
+
+        let max_x = f64::from(logical_w.saturating_sub(1));
+        let max_y = f64::from(logical_h.saturating_sub(1));
+        self.pointer_pos = (
+            self.pointer_pos.0.clamp(0.0, max_x),
+            self.pointer_pos.1.clamp(0.0, max_y),
+        );
+
         self.core.connect_output(
             DEFAULT_HEADLESS_OUTPUT,
             Rect {
                 x: 0,
                 y: 0,
-                width,
-                height,
+                width: logical_w,
+                height: logical_h,
             },
         );
         self.recompute_layer_insets();
+
+        let out_w_i32 = i32::try_from(logical_w).unwrap_or(1920);
+        for ls in &self.layer_surfaces {
+            let requested_h = with_states(ls.wl_surface(), |states| {
+                let mut guard = states.cached_state.get::<LayerSurfaceCachedState>();
+                let h = guard.current().size.h;
+                drop(guard);
+                h
+            });
+            let bar_h = if requested_h > 0 { requested_h } else { 28 };
+            let target_size = Size::from((out_w_i32, bar_h));
+            let changed = ls.with_pending_state(|s| {
+                let diff = s.size != Some(target_size);
+                s.size = Some(target_size);
+                diff
+            });
+            if changed {
+                ls.send_configure();
+            }
+        }
+        for lock in &self.lock_surfaces {
+            lock.with_pending_state(|s| {
+                s.size = Some(Size::from((logical_w, logical_h)));
+            });
+            lock.send_configure();
+        }
+        self.surface_dirty = true;
+        true
     }
 
     fn border_colors(&self) -> (RgbaColor, RgbaColor, RgbaColor) {

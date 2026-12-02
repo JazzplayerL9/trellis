@@ -1504,3 +1504,49 @@ fn pointer_motion_requests_a_light_redraw_not_a_base_rebuild()
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }
+
+#[test]
+fn output_hotplug_resize_updates_scale_and_relayouts_tiling()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("hotplug-resize");
+    let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
+        &runtime_dir,
+        "wayland-trellis-hotplug-0",
+        TrellisConfig::default(),
+        3000,
+        2000,
+        2,
+    )?;
+    assert_eq!(server.state().output_scale(), 2);
+    assert_eq!(
+        server
+            .wm_state()
+            .outputs
+            .first()
+            .map(|o| (o.geometry.width, o.geometry.height)),
+        Some((1500, 1000))
+    );
+
+    // Same physical dimensions + scale -> no-op.
+    assert!(!server.state_mut().resize_output_scaled(3000, 2000, 2));
+
+    // Hot-plug switch to a 1920x1080 1x external monitor -> scale & logical geometry update.
+    assert!(server.state_mut().resize_output_scaled(1920, 1080, 1));
+    assert_eq!(server.state().output_scale(), 1);
+    assert_eq!(
+        server
+            .wm_state()
+            .outputs
+            .first()
+            .map(|o| (o.geometry.width, o.geometry.height)),
+        Some((1920, 1080))
+    );
+    assert!(server.state_mut().take_surface_dirty());
+
+    // Zero dimensions are rejected safely without panicking.
+    assert!(!server.state_mut().resize_output_scaled(0, 1080, 1));
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}

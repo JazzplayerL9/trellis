@@ -31,7 +31,7 @@ use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{Bind as _, ImportDma as _};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session as _};
-use smithay::backend::udev;
+use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::drm::control::{Device as _, ModeTypeFlags, connector, crtc};
@@ -179,6 +179,7 @@ pub fn compute_auto_output_scale(phys_w: u32, phys_h: u32, mm_w: u32, mm_h: u32)
 
 struct ActiveDrmOutput {
     name: String,
+    connector: connector::Handle,
     width: u32,
     height: u32,
     mm_width: u32,
@@ -187,9 +188,62 @@ struct ActiveDrmOutput {
     flip_pending: bool,
 }
 
+/// Pure reconciliation plan between currently active outputs and a fresh DRM connector scan.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct HotplugPlan<C, K> {
+    remove_crtcs: Vec<C>,
+    add_connectors: Vec<K>,
+}
+
+impl<C, K> HotplugPlan<C, K> {
+    const fn changed(&self) -> bool {
+        !self.remove_crtcs.is_empty() || !self.add_connectors.is_empty()
+    }
+}
+
+/// Computes which active CRTCs must be torn down and which connected connectors must be
+/// initialized after a `udev` DRM change event or VT resume.
+///
+/// A connector whose preferred mode dimensions changed (e.g. a different monitor plugged into
+/// the same port) is scheduled for both removal and re-creation so its GBM scanout buffers
+/// match the new panel cleanly.
+fn plan_output_hotplug<C: Copy + Eq, K: Copy + Eq>(
+    current: &[(C, K, u32, u32)],
+    scanned: &[(K, u32, u32)],
+) -> HotplugPlan<C, K> {
+    let mut remove_crtcs = Vec::new();
+    let mut surviving_connectors = Vec::new();
+
+    for &(crtc_id, conn_id, cur_w, cur_h) in current {
+        let matches_scanned = scanned
+            .iter()
+            .any(|&(s_conn, s_w, s_h)| s_conn == conn_id && s_w == cur_w && s_h == cur_h);
+        if matches_scanned {
+            surviving_connectors.push(conn_id);
+        } else {
+            remove_crtcs.push(crtc_id);
+        }
+    }
+
+    let mut add_connectors = Vec::new();
+    for &(s_conn, _, _) in scanned {
+        if !surviving_connectors.contains(&s_conn) && !add_connectors.contains(&s_conn) {
+            add_connectors.push(s_conn);
+        }
+    }
+
+    HotplugPlan {
+        remove_crtcs,
+        add_connectors,
+    }
+}
+
 struct DrmRuntime {
     session: LibSeatSession,
     drm: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+    drm_dev_id: Option<u64>,
+    scale_override: Option<u32>,
     renderer: GlesRenderer,
     libinput: Libinput,
     server: HeadlessWaylandServer,
@@ -245,6 +299,110 @@ impl DrmRuntime {
     fn mark_scene_dirty(&mut self) {
         self.base_tex = None;
         self.dirty = true;
+    }
+
+    /// Reconciles active DRM CRTCs/surfaces against the kernel's current connected displays
+    /// (called on `udev` GPU change events and `ActivateSession` resume).
+    fn reconcile_drm_outputs(&mut self) {
+        if !self.active {
+            return;
+        }
+        let Ok(res) = self.drm.resource_handles() else {
+            warn!("DRM hotplug scan failed: could not read resource_handles");
+            return;
+        };
+
+        let scanned = scan_connected_drm_connectors(&self.drm, &res);
+        let current_summary: Vec<(crtc::Handle, connector::Handle, u32, u32)> = self
+            .outputs
+            .iter()
+            .map(|(&c, o)| (c, o.connector, o.width, o.height))
+            .collect();
+        let scanned_summary: Vec<(connector::Handle, u32, u32)> = scanned
+            .iter()
+            .map(|&(h, w, h_px, _, _)| (h, w, h_px))
+            .collect();
+        let plan = plan_output_hotplug(&current_summary, &scanned_summary);
+        if !plan.changed() {
+            return;
+        }
+
+        for crtc_handle in &plan.remove_crtcs {
+            if let Some(removed) = self.outputs.remove(crtc_handle) {
+                info!(output = %removed.name, "removed disconnected DRM output");
+            }
+        }
+        if !plan.remove_crtcs.is_empty() {
+            if let Err(err) = self.drm.reset_state() {
+                warn!(error = %err, "DRM reset_state after hot-unplug failed");
+            }
+            for out in self.outputs.values_mut() {
+                out.flip_pending = false;
+            }
+        }
+
+        let mut used_crtcs: HashSet<crtc::Handle> = self.outputs.keys().copied().collect();
+        let dmabuf_formats: Vec<_> = self
+            .renderer
+            .egl_context()
+            .dmabuf_render_formats()
+            .iter()
+            .copied()
+            .collect();
+        for (conn_handle, width, height, chosen_mode, conn) in scanned {
+            if !plan.add_connectors.contains(&conn_handle) {
+                continue;
+            }
+            if let Some((crtc_handle, output)) = create_drm_output_for_connector(
+                &mut self.drm,
+                &self.gbm,
+                &res,
+                &used_crtcs,
+                &dmabuf_formats,
+                (conn_handle, width, height, chosen_mode, &conn),
+            ) {
+                let _ = used_crtcs.insert(crtc_handle);
+                let _ = self.outputs.insert(crtc_handle, output);
+            }
+        }
+
+        self.sync_primary_output_to_wayland();
+        self.mark_scene_dirty();
+        self.render_all_outputs();
+    }
+
+    fn sync_primary_output_to_wayland(&mut self) {
+        let Some(primary) = primary_output(&self.outputs) else {
+            warn!("all physical DRM displays disconnected; waiting for next output");
+            return;
+        };
+        let new_scale = self
+            .scale_override
+            .or(self.config.display.scale)
+            .map_or_else(
+                || {
+                    compute_auto_output_scale(
+                        primary.width,
+                        primary.height,
+                        primary.mm_width,
+                        primary.mm_height,
+                    )
+                },
+                |s| s.clamp(1, 4),
+            );
+        if self
+            .server
+            .state_mut()
+            .resize_output_scaled(primary.width, primary.height, new_scale)
+        {
+            info!(
+                primary = %primary.name,
+                width = primary.width,
+                height = primary.height,
+                scale = new_scale,
+                "resized Wayland session after DRM output hotplug"
+            );
+        }
     }
 
     /// Saves the reload checkpoint *before* committing to a reload. If it cannot be saved at
@@ -410,6 +568,147 @@ fn render_one_output(
     Ok(())
 }
 
+fn scan_connected_drm_connectors(
+    drm: &DrmDevice,
+    res: &smithay::reexports::drm::control::ResourceHandles,
+) -> Vec<(
+    connector::Handle,
+    u32,
+    u32,
+    smithay::reexports::drm::control::Mode,
+    connector::Info,
+)> {
+    let mut scanned = Vec::new();
+    for &conn_handle in res.connectors() {
+        let Ok(conn) = drm.get_connector(conn_handle, true) else {
+            continue;
+        };
+        if conn.state() != connector::State::Connected {
+            continue;
+        }
+        let modes = conn.modes();
+        let mode_specs: Vec<(u32, u32, u32, bool)> = modes
+            .iter()
+            .map(|m| {
+                let (w, h) = m.size();
+                (
+                    u32::from(w),
+                    u32::from(h),
+                    m.vrefresh(),
+                    m.mode_type().contains(ModeTypeFlags::PREFERRED),
+                )
+            })
+            .collect();
+        let Some(mode_idx) = select_preferred_mode_index(&mode_specs) else {
+            continue;
+        };
+        let Some(&mode) = modes.get(mode_idx) else {
+            continue;
+        };
+        let (mw, mh) = mode.size();
+        scanned.push((conn_handle, u32::from(mw), u32::from(mh), mode, conn));
+    }
+    scanned
+}
+
+fn create_drm_output_for_connector(
+    drm: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    res: &smithay::reexports::drm::control::ResourceHandles,
+    used_crtcs: &HashSet<crtc::Handle>,
+    dmabuf_formats: &[smithay::backend::allocator::Format],
+    (conn_handle, width, height, chosen_mode, conn): (
+        connector::Handle,
+        u32,
+        u32,
+        smithay::reexports::drm::control::Mode,
+        &connector::Info,
+    ),
+) -> Option<(crtc::Handle, ActiveDrmOutput)> {
+    let Some(crtc_handle) = conn.encoders().iter().find_map(|&enc_handle| {
+        let enc = drm.get_encoder(enc_handle).ok()?;
+        res.filter_crtcs(enc.possible_crtcs())
+            .into_iter()
+            .find(|c| !used_crtcs.contains(c))
+    }) else {
+        warn!(
+            ?conn_handle,
+            "no free CRTC available for hot-plugged output"
+        );
+        return None;
+    };
+
+    let drm_surface = match drm.create_surface(crtc_handle, chosen_mode, &[conn_handle]) {
+        Ok(s) => s,
+        Err(err) => {
+            warn!(?conn_handle, error = %err, "failed creating hot-plugged DRM surface");
+            return None;
+        }
+    };
+    let allocator = GbmAllocator::new(
+        gbm.clone(),
+        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+    );
+    let gbm_surface = match GbmBufferedSurface::new(
+        drm_surface,
+        allocator,
+        SUPPORTED_SCANOUT_FORMATS,
+        dmabuf_formats.iter().copied(),
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            warn!(?conn_handle, error = %err, "failed creating hot-plugged GBM surface");
+            return None;
+        }
+    };
+    let (mm_width, mm_height) = conn.size().unwrap_or((0, 0));
+    let name = format!("{:?}-{}", conn.interface(), conn.interface_id());
+    info!(
+        output = %name,
+        width,
+        height,
+        mm_width,
+        mm_height,
+        refresh = chosen_mode.vrefresh(),
+        "hot-plugged physical DRM output"
+    );
+    Some((
+        crtc_handle,
+        ActiveDrmOutput {
+            name,
+            connector: conn_handle,
+            width,
+            height,
+            mm_width,
+            mm_height,
+            surface: gbm_surface,
+            flip_pending: false,
+        },
+    ))
+}
+
+fn resolve_main_render_device(gpu_path: &Path, drm: &DrmDevice) -> Option<u64> {
+    DrmNode::from_path(gpu_path)
+        .ok()
+        .and_then(|node| {
+            node.node_with_type(NodeType::Render)
+                .and_then(Result::ok)
+                .or(Some(node))
+        })
+        .map(|node| node.dev_id())
+        .or_else(|| drm.device_fd().dev_id().ok())
+}
+
+fn open_udev_hotplug_monitor(seat_name: &str) -> Option<UdevBackend> {
+    match UdevBackend::new(seat_name) {
+        Ok(backend) => Some(backend),
+        Err(err) => {
+            warn!(error = %err, "udev hotplug monitor unavailable; continuing without live output hotplug");
+            None
+        }
+    }
+}
+
 fn resolve_primary_gpu(seat: &str) -> Result<PathBuf, DrmBackendError> {
     if let Ok(Some(path)) = udev::primary_gpu(seat) {
         return Ok(path);
@@ -519,6 +818,7 @@ fn initialize_outputs(
             crtc_handle,
             ActiveDrmOutput {
                 name,
+                connector: conn_handle,
                 width: u32::from(mw),
                 height: u32::from(mh),
                 mm_width,
@@ -539,6 +839,7 @@ fn register_event_sources(
     handle: &smithay::reexports::calloop::LoopHandle<'_, DrmRuntime>,
     session_notifier: smithay::backend::session::libseat::LibSeatSessionNotifier,
     drm_notifier: smithay::backend::drm::DrmDeviceNotifier,
+    udev_backend: Option<UdevBackend>,
     libinput_backend: LibinputInputBackend,
 ) -> Result<(), DrmBackendError> {
     handle
@@ -561,10 +862,23 @@ fn register_event_sources(
                     out.flip_pending = false;
                 }
                 state.active = true;
+                state.reconcile_drm_outputs();
                 state.mark_scene_dirty();
             }
         })
         .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+
+    if let Some(udev_src) = udev_backend {
+        handle
+            .insert_source(udev_src, |event, (), state| {
+                if let UdevEvent::Changed { device_id } = event
+                    && state.drm_dev_id.is_none_or(|id| id == device_id)
+                {
+                    state.reconcile_drm_outputs();
+                }
+            })
+            .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+    }
 
     handle
         .insert_source(drm_notifier, |event, _meta, state| match event {
@@ -937,15 +1251,7 @@ pub fn run_drm_session(
     let renderer = unsafe { GlesRenderer::new(egl_context) }
         .map_err(|err| DrmBackendError::Graphics(format!("GlesRenderer::new failed: {err}")))?;
 
-    let main_device = DrmNode::from_path(&gpu_path)
-        .ok()
-        .and_then(|node| {
-            node.node_with_type(NodeType::Render)
-                .and_then(Result::ok)
-                .or(Some(node))
-        })
-        .map(|node| node.dev_id())
-        .or_else(|| drm.device_fd().dev_id().ok());
+    let main_device = resolve_main_render_device(&gpu_path, &drm);
 
     let (server, xwayland) = initialize_wayland_for_drm(
         DrmSocket {
@@ -966,18 +1272,25 @@ pub fn run_drm_session(
         .map_err(|()| DrmBackendError::Input(format!("failed assigning seat '{seat_name}'")))?;
     let libinput_backend = LibinputInputBackend::new(libinput.clone());
 
+    let udev_backend = open_udev_hotplug_monitor(&seat_name);
+    let drm_dev_id = drm.device_fd().dev_id().ok();
+
     let mut event_loop: EventLoop<'_, DrmRuntime> =
         EventLoop::try_new().map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
     register_event_sources(
         &event_loop.handle(),
         session_notifier,
         drm_notifier,
+        udev_backend,
         libinput_backend,
     )?;
 
     let mut runtime = DrmRuntime {
         session,
         drm,
+        gbm,
+        drm_dev_id,
+        scale_override,
         renderer,
         libinput,
         server,
@@ -1075,5 +1388,54 @@ mod tests {
         assert_eq!(compute_auto_output_scale(1920, 1080, 0, 0), 1);
         // Ultra-dense 13" 4K panel (~294mm x 165mm, ~331 DPI) -> 3x
         assert_eq!(compute_auto_output_scale(3840, 2160, 294, 165), 3);
+    }
+
+    #[test]
+    fn hotplug_plan_handles_noop_plug_unplug_mode_swap_and_all_disconnected() {
+        // Spurious udev event with identical outputs -> zero churn.
+        let noop = plan_output_hotplug(&[(10_u32, 100_u32, 3000, 2000)], &[(100_u32, 3000, 2000)]);
+        assert!(!noop.changed());
+
+        // Plugging a secondary 4K monitor keeps eDP untouched and adds only HDMI.
+        let plug = plan_output_hotplug(
+            &[(10_u32, 100_u32, 3000, 2000)],
+            &[(100_u32, 3000, 2000), (200_u32, 3840, 2160)],
+        );
+        assert_eq!(
+            plug,
+            HotplugPlan {
+                remove_crtcs: Vec::new(),
+                add_connectors: vec![200],
+            }
+        );
+
+        // Unplugging the secondary monitor removes only its CRTC.
+        let unplug = plan_output_hotplug(
+            &[(10_u32, 100_u32, 3000, 2000), (11, 200, 3840, 2160)],
+            &[(100_u32, 3000, 2000)],
+        );
+        assert_eq!(
+            unplug,
+            HotplugPlan {
+                remove_crtcs: vec![11],
+                add_connectors: Vec::new(),
+            }
+        );
+
+        // Swapping a different panel onto the same connector tears down and recreates it.
+        let swap = plan_output_hotplug(&[(10_u32, 100_u32, 1920, 1080)], &[(100_u32, 2560, 1440)]);
+        assert_eq!(
+            swap,
+            HotplugPlan {
+                remove_crtcs: vec![10],
+                add_connectors: vec![100],
+            }
+        );
+
+        // Unplugging every display schedules all CRTCs for removal without panicking.
+        let all_gone =
+            plan_output_hotplug(&[(10_u32, 100_u32, 3000, 2000), (11, 200, 1920, 1080)], &[]);
+        assert_eq!(all_gone.remove_crtcs, vec![10, 11]);
+        assert_eq!(all_gone.add_connectors, Vec::<u32>::new());
     }
 }
