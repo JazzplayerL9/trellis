@@ -285,3 +285,128 @@ fn compositor_survives_xwayland_crash_and_drops_dead_x11_tiles() -> TestResult {
     let _ = fx.pump_until(Duration::from_millis(300), |_| false)?;
     Ok(())
 }
+
+fn wait_child_stdout_while_pumping(
+    fx: &mut Fixture,
+    child: &mut Child,
+    timeout: Duration,
+) -> Result<String, Box<dyn Error>> {
+    use std::io::Read as _;
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let mut out = String::new();
+            if let Some(mut stdout) = child.stdout.take() {
+                let _ = stdout.read_to_string(&mut out);
+            }
+            if !status.success() {
+                let mut err = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = stderr.read_to_string(&mut err);
+                }
+                return Err(format!("clipboard child failed ({status}): {err}").into());
+            }
+            return Ok(out);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("timed out waiting for clipboard transfer child".into());
+        }
+        let (Some(server), Some(xwl)) = (fx.server.as_mut(), fx.xwl.as_mut()) else {
+            return Err("fixture already torn down".into());
+        };
+        server.pump_once()?;
+        server.pump_xwayland(xwl)?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
+    use std::io::Write as _;
+
+    if !x11_tools_available()
+        || !binary_available("xclip")
+        || !binary_available("wl-copy")
+        || !binary_available("wl-paste")
+    {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-clip")?;
+    let wayland_display = "wayland-trellis-xwl-0";
+
+    // 1. X11 -> Wayland: `xclip` owns X11 CLIPBOARD; native `wl-paste` reads it.
+    let mut x11_copy = Command::new("xclip")
+        .args([
+            "-selection",
+            "clipboard",
+            "-t",
+            "UTF8_STRING",
+            "-in",
+            "-loops",
+            "2",
+        ])
+        .env("DISPLAY", &fx.display)
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut stdin) = x11_copy.stdin.take() {
+        stdin.write_all(b"trellis-x11-to-wayland")?;
+    }
+    let _ = fx.pump_until(Duration::from_millis(400), |_| false)?;
+
+    let mut wl_paste = Command::new("wl-paste")
+        .args(["--no-newline"])
+        .env("XDG_RUNTIME_DIR", &fx.runtime_dir)
+        .env("WAYLAND_DISPLAY", wayland_display)
+        .env_remove("DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pasted_on_wayland =
+        wait_child_stdout_while_pumping(&mut fx, &mut wl_paste, Duration::from_secs(5))?;
+    let _ = x11_copy.kill();
+    let _ = x11_copy.wait();
+    assert_eq!(
+        pasted_on_wayland, "trellis-x11-to-wayland",
+        "native Wayland client must read X11 clipboard verbatim"
+    );
+
+    // 2. Wayland -> X11: `wl-copy` owns Wayland clipboard; focused X11 `xmessage` allows `xclip -o`.
+    let mut wl_copy = Command::new("wl-copy")
+        .args(["--foreground", "--type", "text/plain;charset=utf-8"])
+        .env("XDG_RUNTIME_DIR", &fx.runtime_dir)
+        .env("WAYLAND_DISPLAY", wayland_display)
+        .env_remove("DISPLAY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut stdin) = wl_copy.stdin.take() {
+        stdin.write_all(b"trellis-wayland-to-x11")?;
+    }
+    let _ = fx.pump_until(Duration::from_millis(500), |_| false)?;
+
+    let mut x11_paste = Command::new("xclip")
+        .args(["-selection", "clipboard", "-out"])
+        .env("DISPLAY", &fx.display)
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pasted_on_x11 =
+        wait_child_stdout_while_pumping(&mut fx, &mut x11_paste, Duration::from_secs(5))?;
+    let _ = wl_copy.kill();
+    let _ = wl_copy.wait();
+    assert_eq!(
+        pasted_on_x11, "trellis-wayland-to-x11",
+        "focused X11 client must read native Wayland clipboard verbatim"
+    );
+    Ok(())
+}

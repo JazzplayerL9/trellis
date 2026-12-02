@@ -68,8 +68,20 @@ impl std::fmt::Debug for XWaylandRuntime {
 }
 
 impl XWaylandRuntime {
-    /// Dispatches all pending `Xwayland` / `X11Wm` events without blocking.
+    /// Dispatches all pending `Xwayland` / `X11Wm` events without blocking, first handing off
+    /// any queued Wayland→X11 clipboard paste transfers onto the `XWayland` calloop handle.
     pub fn dispatch(&mut self, state: &mut HeadlessWaylandState) {
+        let pending = std::mem::take(&mut state.pending_x11_selection_sends);
+        if !pending.is_empty() && state.x11_display.is_some() {
+            let handle = self.event_loop.handle();
+            if let Some(ref mut xwm) = state.xwm {
+                for (ty, mime_type, fd) in pending {
+                    if let Err(err) = xwm.send_selection(ty, mime_type, fd, handle.clone()) {
+                        debug!(error = %err, "failed requesting selection transfer from X11");
+                    }
+                }
+            }
+        }
         if let Err(err) = self
             .event_loop
             .dispatch(Some(std::time::Duration::ZERO), state)
@@ -239,6 +251,7 @@ impl XwmHandler for HeadlessWaylandState {
             self.sync_pointer_focus();
             self.push_all_toplevel_configures();
         }
+        self.on_x11_disconnected_selection();
         self.surface_dirty = true;
     }
 
@@ -486,12 +499,31 @@ impl XwmHandler for HeadlessWaylandState {
 
     fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
 
+    fn allow_selection_access(&mut self, _xwm: XwmId, selection: SelectionTarget) -> bool {
+        selection == SelectionTarget::Clipboard && self.is_focused_window_x11()
+    }
+
+    fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        if selection == SelectionTarget::Clipboard {
+            self.on_x11_new_selection(mime_types);
+        }
+    }
+
+    fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
+        if selection == SelectionTarget::Clipboard {
+            self.on_x11_cleared_selection();
+        }
+    }
+
     fn send_selection(
         &mut self,
         _xwm: XwmId,
-        _selection: SelectionTarget,
-        _mime_type: String,
-        _fd: OwnedFd,
+        selection: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
     ) {
+        if selection == SelectionTarget::Clipboard {
+            self.on_x11_send_selection(mime_type, fd);
+        }
     }
 }

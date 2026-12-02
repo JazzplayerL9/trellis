@@ -9,6 +9,7 @@
 //! [`crate::CompositorCore`]—without ever touching the host user's live desktop session.
 
 use std::collections::HashMap;
+use std::os::unix::io::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -45,7 +46,8 @@ use smithay::wayland::dmabuf::{
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-    set_data_device_focus,
+    clear_data_device_selection, current_data_device_selection_userdata,
+    request_data_device_client_selection, set_data_device_focus, set_data_device_selection,
 };
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::session_lock::{
@@ -279,6 +281,10 @@ pub struct HeadlessWaylandState {
     /// dropped and would then call `XwmHandler::xwm_state` with nothing to return.
     pub(crate) xwm: Option<X11Wm>,
     pub(crate) x11_display: Option<String>,
+    /// Bounded queue of Wayland-client paste requests targeting an X11 clipboard owner,
+    /// drained on the `XWayland` calloop thread inside [`crate::XWaylandRuntime::dispatch`]
+    /// so [`HeadlessWaylandState`] stays `Send`.
+    pub(crate) pending_x11_selection_sends: Vec<(SelectionTarget, String, OwnedFd)>,
     /// Virtual `HEADLESS-0` output handle kept alive for clients.
     pub(crate) output: Output,
     /// Logical output dimensions `(width, height)` (`physical / output_scale`).
@@ -409,6 +415,7 @@ impl HeadlessWaylandState {
             xwayland_shell_state,
             xwm: None,
             x11_display: None,
+            pending_x11_selection_sends: Vec::new(),
             output,
             output_size: (logical_width, logical_height),
             output_scale: scale,
@@ -2999,6 +3006,56 @@ impl SeatHandler for HeadlessWaylandState {
     }
 }
 
+impl HeadlessWaylandState {
+    /// Returns `true` when the session is unlocked and the currently focused window is a
+    /// managed `XWayland` client (used to focus-gate X11 clipboard reads).
+    pub(crate) fn is_focused_window_x11(&self) -> bool {
+        if self.session_locked {
+            return false;
+        }
+        let Some(focused_id) = self.core.export_wm_state().focused_window_id else {
+            return false;
+        };
+        self.x11_windows
+            .values()
+            .any(|x| !x.override_redirect && x.window_id == Some(focused_id))
+    }
+
+    /// Publishes an X11 `CLIPBOARD` selection to native Wayland clients via `wl_data_device`.
+    pub(crate) fn on_x11_new_selection(&mut self, mime_types: Vec<String>) {
+        if self.session_locked {
+            return;
+        }
+        if !mime_types.is_empty() {
+            self.core.privacy_gate_mut().notify_user_clipboard_copy();
+        }
+        set_data_device_selection(&self.display_handle, &self.seat, mime_types, ());
+    }
+
+    /// Clears the Wayland clipboard only if it is currently owned by the `XWayland` bridge.
+    pub(crate) fn on_x11_cleared_selection(&self) {
+        if current_data_device_selection_userdata(&self.seat).is_some() {
+            clear_data_device_selection(&self.display_handle, &self.seat);
+        }
+    }
+
+    /// Streams the active native Wayland client's clipboard into an X11 requester's `fd`.
+    pub(crate) fn on_x11_send_selection(&self, mime_type: String, fd: OwnedFd) {
+        if !self.is_focused_window_x11() {
+            return;
+        }
+        if let Err(err) = request_data_device_client_selection(&self.seat, mime_type, fd) {
+            debug!(error = %err, "failed forwarding Wayland clipboard data to X11");
+        }
+    }
+
+    /// Drops any pending Wayland→X11 transfer FDs and clears any X11-owned Wayland clipboard.
+    pub(crate) fn on_x11_disconnected_selection(&mut self) {
+        self.pending_x11_selection_sends.clear();
+        self.on_x11_cleared_selection();
+    }
+}
+
 impl SelectionHandler for HeadlessWaylandState {
     type SelectionUserData = ();
 
@@ -3012,6 +3069,39 @@ impl SelectionHandler for HeadlessWaylandState {
         // the clipboard (`source == None`) must not.
         if ty == SelectionTarget::Clipboard && source.is_some() {
             self.core.privacy_gate_mut().notify_user_clipboard_copy();
+        }
+        if ty == SelectionTarget::Clipboard
+            && !self.session_locked
+            && self.x11_display.is_some()
+            && let Some(ref mut xwm) = self.xwm
+        {
+            let mimes = source.map(|s| s.mime_types());
+            if let Err(err) = xwm.new_selection(ty, mimes) {
+                debug!(error = %err, "failed forwarding Wayland clipboard to X11Wm");
+            }
+        }
+    }
+
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        _user_data: &Self::SelectionUserData,
+    ) {
+        const MAX_PENDING_X11_SENDS: usize = 64;
+        if ty != SelectionTarget::Clipboard
+            || self.session_locked
+            || self.x11_display.is_none()
+            || self.xwm.is_none()
+        {
+            return;
+        }
+        if self.pending_x11_selection_sends.len() < MAX_PENDING_X11_SENDS {
+            self.pending_x11_selection_sends.push((ty, mime_type, fd));
+        } else {
+            warn!("dropping Wayland->X11 clipboard request: pending queue full");
         }
     }
 }

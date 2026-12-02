@@ -8,8 +8,8 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- None in progress. Session 16 deliverables verified live on bare-metal hardware (`foot` snappy with `ShmTextureCache`, Brave preserving KDE logins via `kwallet6` + `pam_kwallet_init`, Firefox reloading cleanly without crash report, and `trellis-supervisor`/`trellis-shell`/`ksecretd` all active with zero login coredumps), README updated with fresh live Wayland screenshots, and `dev` merged into `main`.
-- **Ordered next-up queue:** X11 ↔ Wayland clipboard → live DRM output hotplug → interactive `trellis-shell` bar widgets & Rhai slide-out drawer → PAM/`fprintd` Wayland screen locker client.
+- **Milestone 2 complete on `dev`:** Bi-directional X11 ↔ Wayland clipboard (`XwmHandler` + `SelectionHandler`) implemented and E2E-verified via real `xclip` ↔ `wl-copy`/`wl-paste` transfers (`tests/xwayland_e2e.rs`).
+- **Ordered next-up queue:** Live DRM output hotplug → interactive `trellis-shell` bar widgets & Rhai slide-out drawer → PAM/`fprintd` Wayland screen locker client.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -60,9 +60,10 @@
 - [x] **`XWayland` support (Session 14):** rootless `Xwayland` + Smithay `X11Wm` bridge (`crates/trellis-comp/src/xwayland_bridge.rs`), X11 windows tiled/auto-floated by `CompositorCore`, override-redirect menus rendered on top, `DISPLAY` propagated to spawned apps, X11 apps restored across `trellis-reload` via `_NET_WM_PID`, and an isolated `tests/xwayland_e2e.rs`
 - [x] **Reload persistence & review round 1 (Session 15):** `trellis-comp --session` socket handover (Qt6 apps survive), `shpool` terminals reattach across reloads, PID-aware GUI relaunch, compositor restarts only on upgrade; `xdg_popup` menus; hardened `ext-session-lock-v1`; private runtime dirs; fail-closed reload checkpoints; consistent stacking/focus; `scripts/verify.sh`
 - [x] **Keyring compatibility, graceful reload close & per-surface `wl_shm` GPU cache (Session 16):** `pam_kwallet_init` in `systemd/trellis-session` + auto `--password-store=kwallet6`/`gnome-libsecret` for Chromium/Brave in `trellis-shell` launcher and `trellis-comp` reload relauncher; polite `close` + 3s drain for non-reconnecting browsers before `trellis-reload` (sparing `QT_WAYLAND_RECONNECT=1` Qt6 apps); `ShmTextureCache` per-surface GPU textures + cached cursor sprite in `gles_composite` so `wl_shm` commits never rebuild `base_tex`
+- [x] **Bi-directional X11 ↔ Wayland clipboard (Session 16):** wired `XwmHandler::{allow_selection_access, new_selection, cleared_selection, send_selection}` and `SelectionHandler::{new_selection, send_selection}` with focus-gating for X11 reads, session-lock protection, bounded Wayland→X11 send queue drained on the `XWayland` calloop thread, clean disconnect teardown, and real `xclip` ↔ `wl-copy`/`wl-paste` E2E test in `tests/xwayland_e2e.rs`
 
 ## Next Up (Ordered TODO)
-1. **Known gaps from review round 1 (deferred, feature-sized):** live DRM output hotplug; X11 ↔ Wayland clipboard (`send_selection`/`new_selection` no-ops); fractional/mismatched `wl_shm` buffer scale (integer-division blit); popup keyboard grabs; confirmation for destructive keybinds (`Super+Shift+E`); supervisor roles are verified by peer executable only (same-UID processes can still spoof).
+1. **Known gaps from review round 1 (deferred, feature-sized):** live DRM output hotplug; fractional/mismatched `wl_shm` buffer scale (integer-division blit); popup keyboard grabs; confirmation for destructive keybinds (`Super+Shift+E`); supervisor roles are verified by peer executable only (same-UID processes can still spoof).
 2. **`XWayland` follow-ups:** honor X11 `move_request`/`resize_request` (interactive moves), confirm HiDPI rendering of X11 surfaces on bare metal.
 3. **Rhai `UiNode` slide-out drawer & interactive bar widgets in `trellis-shell`:** Surface `trellis-rhai-host` ephemeral sprouts and clickable audio/power controls in the live shell.
 4. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
