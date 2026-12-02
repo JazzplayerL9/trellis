@@ -1,7 +1,8 @@
 [Unit]
 Description=Trellis Desktop Supervisor & State Graph Broker
 PartOf=trellis-session.target
-After=trellis-session.target
+After=graphical-session-pre.target
+Before=trellis-session.target
 
 [Service]
 Type=simple

@@ -191,6 +191,13 @@ fn snapshot_frame(
         .ok_or("toplevel not mapped")?;
     let mut fb = Framebuffer::new(1280, 800, rgb(0, 0, 0));
     s.state().composite_shm_overlays(&mut fb);
+    // Exercise the live GPU SHM placement collector too — guards against re-entrant
+    // `SurfaceData` mutex deadlocks inside `with_surface_tree_upward` on tiled/floating SHM.
+    let shm_scene = s.state().collect_shm_scene_placements();
+    assert!(
+        !shm_scene.tiled.is_empty() || !shm_scene.floating.is_empty(),
+        "GPU SHM placement collector must return mapped wl_shm surfaces"
+    );
     drop(s);
     Ok((x, y, fb))
 }
@@ -380,6 +387,12 @@ fn overlapping_floating_windows_paint_and_focus_the_same_topmost_window() -> Tes
         let cy = top.geometry.y + 20;
         let mut fb = Framebuffer::new(1280, 800, rgb(0, 0, 0));
         s.state().composite_shm_overlays(&mut fb);
+        let shm_scene = s.state().collect_shm_scene_placements();
+        assert_eq!(
+            shm_scene.floating.len(),
+            2,
+            "both floating wl_shm windows must be collected without deadlocking"
+        );
         let painted = fb.get_pixel(u32::try_from(cx)?, u32::try_from(cy)?);
         assert_eq!(
             painted,

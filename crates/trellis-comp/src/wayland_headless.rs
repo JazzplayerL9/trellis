@@ -36,8 +36,8 @@ use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle,
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
-    SubsurfaceCachedState, SurfaceAttributes, TraversalAction, send_surface_state, with_states,
-    with_surface_tree_upward,
+    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, send_surface_state,
+    with_states, with_surface_tree_upward,
 };
 use smithay::wayland::dmabuf::{
     DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
@@ -1843,7 +1843,8 @@ impl HeadlessWaylandState {
                 |surf, states, parent_loc| {
                     let loc = *parent_loc + subsurface_loc(states);
                     if let Some(buf) = self.shm_buffers.get(&surf.id()) {
-                        let (phys_w, phys_h) = shm_physical_size(surf, buf, out_scale);
+                        let (phys_w, phys_h) =
+                            shm_physical_size_from_states(states, buf, out_scale);
                         placements.push(FloatingShmPlacement {
                             surface_id: surf.id(),
                             buffer: buf,
@@ -2115,7 +2116,8 @@ impl HeadlessWaylandState {
                 |surf, states, parent_loc| {
                     let loc = *parent_loc + subsurface_loc(states);
                     if let Some(buf) = self.shm_buffers.get(&surf.id()) {
-                        let (phys_w, phys_h) = shm_physical_size(surf, buf, out_scale);
+                        let (phys_w, phys_h) =
+                            shm_physical_size_from_states(states, buf, out_scale);
                         placements.push(FloatingShmPlacement {
                             surface_id: surf.id(),
                             buffer: buf,
@@ -2378,13 +2380,14 @@ fn build_dmabuf_placement(
     }
 }
 
-/// On-screen physical size of a `wl_shm` surface: its `wp_viewport` destination if set (e.g.
-/// Firefox menu content: a 2x buffer at scale 1 with a logical destination), otherwise
-/// buffer size x (output scale / buffer scale). The GPU overlay pass scales to this size.
-fn shm_physical_size(surf: &WlSurface, buf: &CapturedShmBuffer, out_scale: u32) -> (u32, u32) {
-    let viewport = with_states(surf, |states| {
-        *states.cached_state.get::<ViewportCachedState>().current()
-    });
+/// On-screen physical size of a `wl_shm` surface when the caller already holds `states`
+/// (for example inside `with_surface_tree_upward`, where calling `with_states` would deadlock).
+fn shm_physical_size_from_states(
+    states: &SurfaceData,
+    buf: &CapturedShmBuffer,
+    out_scale: u32,
+) -> (u32, u32) {
+    let viewport = *states.cached_state.get::<ViewportCachedState>().current();
     if let Some(dst) = viewport.size()
         && dst.w > 0
         && dst.h > 0
@@ -2405,6 +2408,18 @@ fn shm_physical_size(surf: &WlSurface, buf: &CapturedShmBuffer, out_scale: u32) 
         buf.width.saturating_mul(blit_scale),
         buf.height.saturating_mul(blit_scale),
     )
+}
+
+/// On-screen physical size of a `wl_shm` surface: its `wp_viewport` destination if set (e.g.
+/// Firefox menu content: a 2x buffer at scale 1 with a logical destination), otherwise
+/// buffer size x (output scale / buffer scale). The GPU overlay pass scales to this size.
+///
+/// Must NOT be called from inside `with_surface_tree_upward` or `with_states` on `surf`
+/// (use [`shm_physical_size_from_states`] there instead to avoid a re-entrant mutex deadlock).
+fn shm_physical_size(surf: &WlSurface, buf: &CapturedShmBuffer, out_scale: u32) -> (u32, u32) {
+    with_states(surf, |states| {
+        shm_physical_size_from_states(states, buf, out_scale)
+    })
 }
 
 fn fire_surface_tree_frame_callbacks(root: &WlSurface, time_ms: u32) {

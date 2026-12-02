@@ -58,8 +58,10 @@ fi
 
 # Unlock KDE Wallet silently when logged in via SDDM/PAM (`pam_kwallet5`) so
 # Chromium/Brave share the exact same keyring between KDE Plasma and Trellis.
+# Use `QT_QPA_PLATFORM=offscreen` because `trellis-comp` has not created the Wayland
+# socket yet (otherwise `ksecretd` aborts trying to connect to `WAYLAND_DISPLAY`).
 if [ -x /usr/lib/pam_kwallet_init ]; then
-    /usr/lib/pam_kwallet_init >/dev/null 2>&1 || true
+    QT_QPA_PLATFORM=offscreen /usr/lib/pam_kwallet_init >/dev/null 2>&1 || true
 fi
 
 if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
