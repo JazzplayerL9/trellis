@@ -84,6 +84,10 @@ struct DrawerApp {
 impl eframe::App for DrawerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx: Context = ui.ctx().clone();
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         let (snapshot, connected) = self.shared.lock().map_or_else(
             |_| (trellis_proto::StateSnapshot::default(), false),
             |g| (g.snapshot.clone(), g.connected),
@@ -95,7 +99,16 @@ impl eframe::App for DrawerApp {
             self.last_theme = Some(theme);
         }
 
-        render_drawer_ui(ui, &mut self.drawer, &snapshot, &theme, connected);
+        let frame = egui::Frame::NONE
+            .fill(theme.background)
+            .inner_margin(egui::Margin::same(12));
+        let mut close_requested = false;
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            close_requested = render_drawer_ui(ui, &mut self.drawer, &snapshot, &theme, connected);
+        });
+        if close_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         ctx.request_repaint_after(Duration::from_secs(1));
     }
 }
@@ -138,6 +151,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let native_options = eframe::NativeOptions {
             viewport: ViewportBuilder::default()
                 .with_inner_size([380.0, 620.0])
+                .with_decorations(false)
                 .with_app_id("trellis-drawer")
                 .with_title("Trellis Drawer"),
             ..eframe::NativeOptions::default()

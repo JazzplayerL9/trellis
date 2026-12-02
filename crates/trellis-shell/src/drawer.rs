@@ -214,8 +214,8 @@ pub const fn next_power_profile_name(current: PowerProfile) -> &'static str {
     }
 }
 
-/// Spawns a detached control command (`wpctl`, `powerprofilesctl`, `trellis-shell`) without
-/// blocking the UI thread.
+/// Spawns a detached control command (`wpctl`, `busctl`, `trellis-shell`) without blocking the
+/// UI thread.
 pub fn spawn_detached(program: &str, args: &[&str]) {
     let _ = Command::new(program)
         .args(args)
@@ -225,15 +225,33 @@ pub fn spawn_detached(program: &str, args: &[&str]) {
         .spawn();
 }
 
+/// Requests a system power-profile change via `busctl` (`org.freedesktop.UPower.PowerProfiles`
+/// with fallback to `net.hadess.PowerProfiles` and `powerprofilesctl`) in a detached shell.
+pub fn set_power_profile_detached(profile: &'static str) {
+    let cmd = format!(
+        "busctl set-property org.freedesktop.UPower.PowerProfiles \
+         /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles \
+         ActiveProfile s {profile} 2>/dev/null \
+         || busctl set-property net.hadess.PowerProfiles \
+         /net/hadess/PowerProfiles net.hadess.PowerProfiles \
+         ActiveProfile s {profile} 2>/dev/null \
+         || powerprofilesctl set {profile} 2>/dev/null || true"
+    );
+    spawn_detached("sh", &["-c", &cmd]);
+}
+
 /// Renders the complete Rhai slide-out drawer UI in `egui`.
+///
+/// Returns `true` if the user clicked the drawer's Close (`X`) button.
 pub fn render_drawer_ui(
     ui: &mut Ui,
     drawer: &mut DrawerState,
     snapshot: &StateSnapshot,
     theme: &ResolvedTheme,
     connected: bool,
-) {
+) -> bool {
     drawer.record_telemetry(snapshot);
+    let mut close_requested = false;
 
     ui.horizontal(|ui| {
         ui.label(
@@ -243,6 +261,9 @@ pub fn render_drawer_ui(
                 .size(15.0),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Close").clicked() {
+                close_requested = true;
+            }
             if ui.small_button("Reload").clicked() {
                 drawer.reload_sprouts();
             }
@@ -273,7 +294,7 @@ pub fn render_drawer_ui(
             .small_button(format!("Power: {:?}", snapshot.power.profile))
             .clicked()
         {
-            spawn_detached("powerprofilesctl", &["set", next_prof]);
+            set_power_profile_detached(next_prof);
         }
     });
 
@@ -334,6 +355,7 @@ pub fn render_drawer_ui(
             );
         }
     });
+    close_requested
 }
 
 /// Recursively renders a validated [`UiNode`] AST inside `ui` using `theme`.

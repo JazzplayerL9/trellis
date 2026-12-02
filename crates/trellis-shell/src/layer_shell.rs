@@ -37,7 +37,7 @@ use wayland_client::protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surfac
 use wayland_client::{Connection, EventQueue, QueueHandle};
 
 use crate::bar::{TagVisual, tag_visual_state};
-use crate::drawer::{next_power_profile_name, spawn_detached};
+use crate::drawer::{next_power_profile_name, set_power_profile_detached, spawn_detached};
 use crate::ipc_client::LiveShellState;
 use crate::pixel_font::{GLYPH_H, GLYPH_W, draw_text_bgra, text_pixel_width, text_scale_from_pt};
 use crate::theme::ResolvedTheme;
@@ -722,10 +722,7 @@ impl PointerHandler for LayerBarState {
                                 .shared
                                 .lock()
                                 .map_or(PowerProfile::Balanced, |g| g.snapshot.power.profile);
-                            spawn_detached(
-                                "powerprofilesctl",
-                                &["set", next_power_profile_name(current)],
-                            );
+                            set_power_profile_detached(next_power_profile_name(current));
                         }
                         Some(BarWidgetHit::Tools) => {
                             spawn_detached("trellis-shell", &["--drawer"]);
