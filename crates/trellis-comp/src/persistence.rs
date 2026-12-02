@@ -172,21 +172,54 @@ pub fn terminal_args_for_session(terminal_bin: &str, session: &str) -> Vec<Strin
     args
 }
 
+/// Detects the user's existing desktop keyring backend for Chromium/Brave.
+///
+/// Returns `"kwallet6"` or `"gnome-libsecret"` when the corresponding wallet/keyring file
+/// and daemon exist so switching between KDE/GNOME and Trellis never causes Chromium to
+/// fall back to `--password-store=basic` and invalidate saved cookies/logins.
+#[must_use]
+pub fn detect_chromium_password_store() -> Option<&'static str> {
+    let home = std::env::var_os("HOME")?;
+    detect_chromium_password_store_in(Path::new(&home), &find_in_path)
+}
+
+/// Pure core of [`detect_chromium_password_store`] with `home` and `$PATH` lookup injected.
+fn detect_chromium_password_store_in(
+    home: &Path,
+    find: &impl Fn(&str) -> Option<PathBuf>,
+) -> Option<&'static str> {
+    let kwallet = home.join(".local/share/kwalletd/kdewallet.kwl");
+    if kwallet.is_file() && find("kwalletd6").is_some() {
+        return Some("kwallet6");
+    }
+    let keyrings = home.join(".local/share/keyrings");
+    if (keyrings.join("login.keyring").is_file() || keyrings.join("default").is_file())
+        && find("gnome-keyring-daemon").is_some()
+    {
+        return Some("gnome-libsecret");
+    }
+    None
+}
+
 /// Rewrites a saved `/proc/<pid>/cmdline` into the best command to relaunch it with.
 ///
 /// - Internal binaries (e.g. `/usr/lib/firefox/firefox`, `/opt/brave-bin/brave`) are replaced
 ///   by the launcher of the same name on `$PATH` when one exists, so wrapper scripts set up
 ///   their environment as they would for a normal launch.
-/// - Chromium-family browsers get `--restore-last-session` so tabs come back.
+/// - Chromium-family browsers get `--restore-last-session` so tabs come back, plus
+///   `--password-store=<store>` when a KDE Wallet or GNOME Keyring is detected so logins
+///   stay intact across desktop switches.
 #[must_use]
 pub fn normalize_relaunch_argv(argv: Vec<String>) -> Vec<String> {
-    normalize_relaunch_argv_with(argv, find_in_path)
+    let store = detect_chromium_password_store();
+    normalize_relaunch_argv_with(argv, find_in_path, store)
 }
 
-/// Pure core of [`normalize_relaunch_argv`] with the `$PATH` lookup injected as `find`.
+/// Pure core of [`normalize_relaunch_argv`] with the `$PATH` lookup and keyring store injected.
 fn normalize_relaunch_argv_with(
     mut argv: Vec<String>,
     find: impl Fn(&str) -> Option<PathBuf>,
+    password_store: Option<&str>,
 ) -> Vec<String> {
     let Some(first) = argv.first().cloned() else {
         return argv;
@@ -214,10 +247,46 @@ fn normalize_relaunch_argv_with(
             | "brave"
             | "brave-browser"
     );
-    if chromium_family && !argv.iter().any(|a| a == "--restore-last-session") {
-        argv.push("--restore-last-session".to_owned());
+    if chromium_family {
+        if !argv.iter().any(|a| a == "--restore-last-session") {
+            argv.push("--restore-last-session".to_owned());
+        }
+        if let Some(store) = password_store
+            && !argv.iter().any(|a| a.starts_with("--password-store"))
+        {
+            argv.push(format!("--password-store={store}"));
+        }
     }
     argv
+}
+
+/// Returns `true` for GUI apps that should receive a polite `close` before `trellis-reload`.
+///
+/// Browsers and similar session-saving apps flush state cleanly when closed politely
+/// (avoiding crash-recovery dialogs on relaunch), while `QT_WAYLAND_RECONNECT` apps (like
+/// KCalc/Dolphin) are left untouched so they survive the socket handover live.
+#[must_use]
+pub fn should_gracefully_close_on_reload(app_id: &str) -> bool {
+    let lower = app_id.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "firefox"
+            | "firefox-esr"
+            | "firefox-developer-edition"
+            | "org.mozilla.firefox"
+            | "librewolf"
+            | "zen"
+            | "brave"
+            | "brave-browser"
+            | "chromium"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "vivaldi-stable"
+            | "code"
+            | "obsidian"
+            | "discord"
+            | "vlc"
+    )
 }
 
 /// `true` while process `pid` still exists and is not a zombie.
@@ -363,6 +432,7 @@ mod tests {
         let internal = normalize_relaunch_argv_with(
             vec!["/opt/zzapp-internal/zzapp".into(), "-x".into()],
             find,
+            None,
         );
         assert_eq!(
             internal,
@@ -371,16 +441,78 @@ mod tests {
         );
 
         let launcher_str = launcher.to_str().ok_or("non-UTF-8 temp path")?.to_owned();
-        let same = normalize_relaunch_argv_with(vec![launcher_str.clone(), "-y".into()], find);
+        let same =
+            normalize_relaunch_argv_with(vec![launcher_str.clone(), "-y".into()], find, None);
         assert_eq!(
             same,
             vec![launcher_str, "-y".to_owned()],
             "argv already naming the launcher stays absolute"
         );
 
-        let relative = normalize_relaunch_argv_with(vec!["zzapp".into()], find);
+        let relative = normalize_relaunch_argv_with(vec!["zzapp".into()], find, None);
         assert_eq!(relative, vec!["zzapp"]);
+
+        let brave = normalize_relaunch_argv_with(vec!["brave".into()], find, Some("kwallet6"));
+        assert_eq!(
+            brave,
+            vec![
+                "brave",
+                "--restore-last-session",
+                "--password-store=kwallet6"
+            ]
+        );
+        // Existing explicit `--password-store` flag is preserved untouched.
+        let brave_explicit = normalize_relaunch_argv_with(
+            vec!["brave".into(), "--password-store=gnome-libsecret".into()],
+            find,
+            Some("kwallet6"),
+        );
+        assert_eq!(
+            brave_explicit,
+            vec![
+                "brave",
+                "--password-store=gnome-libsecret",
+                "--restore-last-session",
+            ]
+        );
         Ok(())
+    }
+
+    #[test]
+    fn detect_chromium_password_store_prefers_kwallet6_then_gnome_libsecret()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let home = ScratchDir::new("keyring-home")?;
+        let bin = ScratchDir::new("keyring-bin")?;
+        let path = path_var(&[&bin.0])?;
+        let find = |name: &str| find_in_path_in(name, &path);
+
+        assert_eq!(detect_chromium_password_store_in(&home.0, &find), None);
+
+        let _ = home.file(".local/share/keyrings/login.keyring", 0o600)?;
+        let _ = bin.file("gnome-keyring-daemon", 0o755)?;
+        assert_eq!(
+            detect_chromium_password_store_in(&home.0, &find),
+            Some("gnome-libsecret")
+        );
+
+        let _ = home.file(".local/share/kwalletd/kdewallet.kwl", 0o600)?;
+        let _ = bin.file("kwalletd6", 0o755)?;
+        assert_eq!(
+            detect_chromium_password_store_in(&home.0, &find),
+            Some("kwallet6")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn graceful_close_targets_browsers_and_spares_qt6_reconnect_apps() {
+        assert!(should_gracefully_close_on_reload("firefox"));
+        assert!(should_gracefully_close_on_reload("org.mozilla.firefox"));
+        assert!(should_gracefully_close_on_reload("brave-browser"));
+        assert!(should_gracefully_close_on_reload("vlc"));
+        assert!(!should_gracefully_close_on_reload("org.kde.kcalc"));
+        assert!(!should_gracefully_close_on_reload("org.kde.dolphin"));
+        assert!(!should_gracefully_close_on_reload("foot"));
     }
 
     #[test]
@@ -450,8 +582,18 @@ mod tests {
     #[test]
     fn relaunch_argv_adds_chromium_restore_once_and_keeps_args() {
         let argv = normalize_relaunch_argv(vec!["chromium".into(), "--foo".into()]);
-        assert_eq!(argv, vec!["chromium", "--foo", "--restore-last-session"]);
-        let again = normalize_relaunch_argv(argv);
+        assert_eq!(
+            argv.get(..3),
+            Some(
+                &[
+                    "chromium".to_owned(),
+                    "--foo".to_owned(),
+                    "--restore-last-session".to_owned()
+                ][..]
+            )
+        );
+        let again = normalize_relaunch_argv(argv.clone());
+        assert_eq!(again, argv);
         assert_eq!(
             again
                 .iter()

@@ -8,8 +8,8 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- None in progress. Six review rounds converged (Session 15); all fixes on `dev` and pushed.
-- **Needs live verification on hardware** (headless tests pass): VLC/XWayland, popups in Firefox/GTK, the `--session` wrapper + `trellis-reload` (shpool reattach, Qt6 reconnect, Firefox relaunch), lock screen behavior.
+- None in progress. Session 16 deliverables (Brave/Chromium keyring compatibility, graceful browser close before `trellis-reload`, and per-surface `wl_shm` GPU texture caching) are verified and ready on `dev`.
+- **Needs live verification on hardware** (headless tests pass): Brave login persistence across KDE Plasma ↔ Trellis switches (`--password-store=kwallet6` + `pam_kwallet_init`), clean Firefox reload without crash report, per-surface `wl_shm` smoothness while typing/scrolling in `foot`, and lock screen behavior.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -59,6 +59,7 @@
 - [x] **Daily-driver session persistence (Session 13):** per-tag focus memory, deterministic reload ordering, independent per-workspace layout/`mfact`/`nmaster`, and GUI app (Firefox/Brave/…) save & restore in exact slots/tags across `trellis-reload`
 - [x] **`XWayland` support (Session 14):** rootless `Xwayland` + Smithay `X11Wm` bridge (`crates/trellis-comp/src/xwayland_bridge.rs`), X11 windows tiled/auto-floated by `CompositorCore`, override-redirect menus rendered on top, `DISPLAY` propagated to spawned apps, X11 apps restored across `trellis-reload` via `_NET_WM_PID`, and an isolated `tests/xwayland_e2e.rs`
 - [x] **Reload persistence & review round 1 (Session 15):** `trellis-comp --session` socket handover (Qt6 apps survive), `shpool` terminals reattach across reloads, PID-aware GUI relaunch, compositor restarts only on upgrade; `xdg_popup` menus; hardened `ext-session-lock-v1`; private runtime dirs; fail-closed reload checkpoints; consistent stacking/focus; `scripts/verify.sh`
+- [x] **Keyring compatibility, graceful reload close & per-surface `wl_shm` GPU cache (Session 16):** `pam_kwallet_init` in `systemd/trellis-session` + auto `--password-store=kwallet6`/`gnome-libsecret` for Chromium/Brave in `trellis-shell` launcher and `trellis-comp` reload relauncher; polite `close` + 3s drain for non-reconnecting browsers before `trellis-reload` (sparing `QT_WAYLAND_RECONNECT=1` Qt6 apps); `ShmTextureCache` per-surface GPU textures + cached cursor sprite in `gles_composite` so `wl_shm` commits never rebuild `base_tex`
 
 ## Next Up (Ordered TODO)
 1. **Known gaps from review round 1 (deferred, feature-sized):** live DRM output hotplug; X11 ↔ Wayland clipboard (`send_selection`/`new_selection` no-ops); fractional/mismatched `wl_shm` buffer scale (integer-division blit); popup keyboard grabs; confirmation for destructive keybinds (`Super+Shift+E`); supervisor roles are verified by peer executable only (same-UID processes can still spoof).
@@ -78,6 +79,14 @@
 ## Session Handoff Log
 
 *Sessions 1–9: see [`docs/SESSION_LOG_ARCHIVE.md`](./docs/SESSION_LOG_ARCHIVE.md).*
+
+### 2026-12-01 — Session 16 (Branch `dev`: Keyring Compatibility, Graceful Browser Reload Close & Per-Surface `wl_shm` GPU Texture Cache)
+- **Author:** Antigravity + User (`zajones`).
+- **Delivered:**
+  1. **Brave/Chromium keyring compatibility across KDE Plasma ↔ Trellis:** added `/usr/lib/pam_kwallet_init` to `systemd/trellis-session`, and auto-detected existing `kwallet6` (`~/.local/share/kwalletd/kdewallet.kwl` + `kwalletd6`) or `gnome-libsecret` in both `trellis-shell` (`launcher.rs`) and `trellis-comp` (`persistence.rs`), injecting `--password-store=<store>` unless explicitly specified.
+  2. **Graceful GUI close before `trellis-reload`:** `should_gracefully_close_on_reload` + `HeadlessWaylandServer::gracefully_close_relaunch_apps` sends polite `xdg_toplevel.close` / `X11Surface::close` to saved browsers/non-reconnecting GUI apps after checkpointing & freezing spawns (waiting up to 3s for clean exit so Firefox flushes session state without crash dialogs, while sparing `QT_WAYLAND_RECONNECT=1` Qt6 apps).
+  3. **Per-surface `wl_shm` GPU texture cache (`ShmTextureCache`):** `gles_composite.rs`, `wayland_headless.rs`, `wayland_drm.rs`, and `wayland_nested.rs` now cache `GlesTexture` per `ObjectId` + monotonic `revision` and cache the software cursor sprite by `cursor_scale`; `wl_shm` commits mark only `redraw_hints.gpu = true` and never rebuild/re-upload `base_tex`.
+- **Verification:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings`, full workspace `cargo test` (including `xwayland_e2e` and new unit tests), `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline`, and `sh -n systemd/trellis-session` all passed cleanly.
 
 ### 2026-11-29 — Session 15 (Branch `dev`: Full Review Round 1, Session-Lock Security, Popups & Reload Persistence)
 - **Author:** Claude (Opus 5.5) + User (`zajones`).

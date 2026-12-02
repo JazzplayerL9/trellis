@@ -44,7 +44,7 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
-use crate::gles_composite::{composite_frame_gles, upload_base_texture};
+use crate::gles_composite::{ShmTextureCache, composite_frame_gles, upload_base_texture};
 use crate::headless_render::render_desktop_snapshot;
 use crate::reload::{
     consume_reload_trigger, save_reload_checkpoint_degrading, take_reload_checkpoint,
@@ -200,9 +200,12 @@ struct DrmRuntime {
     config: TrellisConfig,
     config_poller: ConfigFilePoller,
     last_clock_text: String,
-    /// Cached GPU upload of the CPU base frame. `None` means the scene changed and the base
-    /// must be re-rendered; cursor motion and GPU-client frames reuse it as is.
+    /// Cached GPU upload of the static CPU base frame (backdrop + fallback bar, or black when
+    /// locked). `None` means layout/theme/clock/lock changed and the base must be re-rendered;
+    /// cursor motion, `wl_shm` commits, and GPU-client frames reuse it as is.
     base_tex: Option<GlesTexture>,
+    /// Per-surface cached GPU textures for `wl_shm` windows and the software cursor.
+    shm_cache: ShmTextureCache,
     outputs: HashMap<crtc::Handle, ActiveDrmOutput>,
     input_devices: Vec<InputDevice>,
     keys: EvdevKeyTracker,
@@ -267,6 +270,10 @@ impl DrmRuntime {
                 self.exit_reason = Some(SessionExit::Reload);
                 // Anything spawned from now on would exist twice after the reload.
                 self.server.freeze_spawns();
+                // Politely close browsers (Firefox/Brave) so they save session state cleanly
+                // without showing a crash report on relaunch, while sparing Qt6 reconnect apps.
+                self.server
+                    .gracefully_close_relaunch_apps(&ckpt, Duration::from_secs(3));
             }
             Err(err) => {
                 warn!(error = %err, "refusing live reload: checkpoint could not be saved");
@@ -307,9 +314,9 @@ impl DrmRuntime {
                 // Fail closed: never show window titles/bar behind (or before) the lock surface.
                 logical_fb.blank_for_session_lock();
             }
-            let mut base_fb = logical_fb.upscale_integer(output_scale);
-            // Never bake the cursor into the cached base: it is drawn on the GPU every frame.
-            self.server.state().composite_shm_windows_only(&mut base_fb);
+            let base_fb = logical_fb.upscale_integer(output_scale);
+            // Static backdrop + fallback bar only: `wl_shm` windows and the cursor are
+            // composited on the GPU via `ShmTextureCache` so SHM commits never rebuild `base_tex`.
             match upload_base_texture(&mut self.renderer, &base_fb) {
                 Ok(tex) => self.base_tex = Some(tex),
                 Err(err) => {
@@ -347,6 +354,7 @@ impl DrmRuntime {
                 &mut self.renderer,
                 out,
                 &base_tex,
+                &mut self.shm_cache,
                 wayland_state,
                 privacy.active,
                 privacy_border,
@@ -364,6 +372,7 @@ fn render_one_output(
     renderer: &mut GlesRenderer,
     out: &mut ActiveDrmOutput,
     base_tex: &GlesTexture,
+    shm_cache: &mut ShmTextureCache,
     state: &HeadlessWaylandState,
     privacy_active: bool,
     privacy_border: (u32, RgbaColor),
@@ -387,6 +396,7 @@ fn render_one_output(
             phys_size,
             Transform::Normal,
             base_tex,
+            shm_cache,
             state,
             privacy_active,
             privacy_border,
@@ -978,6 +988,7 @@ pub fn run_drm_session(
         config_poller: ConfigFilePoller::new(default_user_config_path()),
         last_clock_text: format_local_clock_with(&config.bar.clock_format),
         base_tex: None,
+        shm_cache: ShmTextureCache::new(),
         outputs,
         input_devices: Vec::new(),
         keys: EvdevKeyTracker::default(),

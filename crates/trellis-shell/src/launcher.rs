@@ -308,6 +308,29 @@ pub fn filter_apps<'a>(apps: &'a [DesktopApp], query: &str) -> Vec<&'a DesktopAp
     scored.into_iter().map(|(_, app)| app).collect()
 }
 
+/// Detects the user's existing KDE Wallet or GNOME Keyring so Chromium/Brave launched from
+/// Trellis shares the same password/cookie store as KDE Plasma or GNOME instead of falling
+/// back to `--password-store=basic` and invalidating saved logins.
+fn detect_chromium_password_store() -> Option<&'static str> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let path_var = std::env::var_os("PATH")?;
+    let on_path = |bin: &str| {
+        std::env::split_paths(&path_var)
+            .map(|dir| dir.join(bin))
+            .any(|p| p.is_file())
+    };
+    if home.join(".local/share/kwalletd/kdewallet.kwl").is_file() && on_path("kwalletd6") {
+        return Some("kwallet6");
+    }
+    let keyrings = home.join(".local/share/keyrings");
+    if (keyrings.join("login.keyring").is_file() || keyrings.join("default").is_file())
+        && on_path("gnome-keyring-daemon")
+    {
+        return Some("gnome-libsecret");
+    }
+    None
+}
+
 /// Spawns `app` in a detached session with native Wayland environment variables.
 ///
 /// Uses `setsid --fork` so the launched app survives the launcher terminal closing its PTY
@@ -329,9 +352,15 @@ pub fn spawn_desktop_app(app: &DesktopApp) -> io::Result<()> {
     if matches!(
         bin_base.as_str(),
         "brave" | "brave-browser" | "chromium" | "google-chrome" | "google-chrome-stable"
-    ) && !args.iter().any(|a| a.contains("ozone-platform"))
-    {
-        args.push("--ozone-platform=wayland".to_owned());
+    ) {
+        if !args.iter().any(|a| a.contains("ozone-platform")) {
+            args.push("--ozone-platform=wayland".to_owned());
+        }
+        if !args.iter().any(|a| a.starts_with("--password-store"))
+            && let Some(store) = detect_chromium_password_store()
+        {
+            args.push(format!("--password-store={store}"));
+        }
     }
 
     let (target_bin, target_args): (&str, Vec<String>) = if app.terminal {

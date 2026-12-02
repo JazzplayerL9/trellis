@@ -31,7 +31,7 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker};
-use crate::gles_composite::{composite_frame_gles, upload_base_texture};
+use crate::gles_composite::{ShmTextureCache, composite_frame_gles, upload_base_texture};
 use crate::headless_render::render_desktop_snapshot;
 use crate::rules::WindowKind;
 use crate::runtime_config::format_local_clock;
@@ -144,6 +144,7 @@ pub fn run_nested_winit(
     );
 
     let mut keys = EvdevKeyTracker::default();
+    let mut shm_cache = ShmTextureCache::new();
     let mut should_exit = false;
     let mut dirty = true;
 
@@ -152,7 +153,7 @@ pub fn run_nested_winit(
         if let Some(ref mut xwl) = xwayland {
             server.pump_xwayland(xwl)?;
         }
-        if server.state_mut().take_surface_dirty() {
+        if server.state_mut().take_surface_dirty() | server.state_mut().take_light_redraw() {
             dirty = true;
         }
 
@@ -190,7 +191,7 @@ pub fn run_nested_winit(
         }
 
         if dirty {
-            render_nested_frame(&mut backend, &mut server, config)?;
+            render_nested_frame(&mut backend, &mut server, &mut shm_cache, config)?;
             dirty = false;
         } else {
             std::thread::sleep(Duration::from_millis(8));
@@ -261,6 +262,7 @@ fn handle_nested_input(
 fn render_nested_frame(
     backend: &mut winit::WinitGraphicsBackend<GlesRenderer>,
     server: &mut HeadlessWaylandServer,
+    shm_cache: &mut ShmTextureCache,
     config: &TrellisConfig,
 ) -> Result<(), NestedError> {
     let privacy = server.state().core.privacy_gate().state();
@@ -287,8 +289,6 @@ fn render_nested_frame(
         // Fail closed: never show window titles/bar behind (or before) the lock surface.
         fb.blank_for_session_lock();
     }
-    // The cursor is drawn on the GPU by `composite_frame_gles`, never into the base.
-    server.state().composite_shm_windows_only(&mut fb);
 
     let privacy_col = RgbaColor::parse_hex("privacy_indicator", &config.theme.privacy_indicator)
         .unwrap_or(RgbaColor {
@@ -313,6 +313,7 @@ fn render_nested_frame(
             win_size,
             Transform::Flipped180,
             &base_tex,
+            shm_cache,
             server.state(),
             privacy.active,
             privacy_border,

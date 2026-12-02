@@ -56,6 +56,12 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     dbus-update-activation-environment --systemd $SESSION_VARS >/dev/null 2>&1 || true
 fi
 
+# Unlock KDE Wallet silently when logged in via SDDM/PAM (`pam_kwallet5`) so
+# Chromium/Brave share the exact same keyring between KDE Plasma and Trellis.
+if [ -x /usr/lib/pam_kwallet_init ]; then
+    /usr/lib/pam_kwallet_init >/dev/null 2>&1 || true
+fi
+
 if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
     systemctl --user start --no-block trellis-session.target || true
 fi

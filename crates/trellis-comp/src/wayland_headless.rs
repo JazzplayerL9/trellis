@@ -126,6 +126,8 @@ pub struct CapturedShmBuffer {
     pub height: u32,
     /// `wl_surface.set_buffer_scale` reported by the client (`1` by default, `2` for `HiDPI` Retina).
     pub buffer_scale: u32,
+    /// Monotonic revision stamped on every capture so GPU texture caches upload only on change.
+    pub revision: u64,
     /// Tightly packed RGBA8 pixel bytes (`width * height * 4`).
     pub rgba: Vec<u8>,
 }
@@ -192,10 +194,11 @@ pub struct WindowBorderOverlay {
     pub color: RgbaColor,
 }
 
-/// Positioned floating `wl_shm` surface rendered above GPU `dmabuf` windows (for example the
-/// centered `Super+R` `trellis-launcher` overlay on top of Firefox/Brave).
+/// Positioned `wl_shm` surface rendered via the per-surface GPU texture cache.
 #[derive(Debug, Clone)]
 pub struct FloatingShmPlacement<'a> {
+    /// Owning Wayland surface ID (cache key for per-surface GPU texture reuse).
+    pub surface_id: ObjectId,
     /// Committed client `wl_shm` pixel snapshot.
     pub buffer: &'a CapturedShmBuffer,
     /// Destination physical X coordinate on the output.
@@ -208,6 +211,24 @@ pub struct FloatingShmPlacement<'a> {
     pub phys_h: u32,
     /// Owning window's physical clip bounds.
     pub clip_rect: Rectangle<i32, Physical>,
+}
+
+/// Visible `wl_shm` client surfaces grouped by paint layer.
+///
+/// Allows `gles_composite` to upload each surface into a per-surface GPU texture cache once
+/// per commit instead of rebuilding the full-screen CPU base framebuffer.
+#[derive(Debug, Default)]
+pub struct ShmScenePlacements<'a> {
+    /// Tiled `wl_shm` windows (Wayland + X11), or the lock surface while session-locked.
+    pub tiled: Vec<FloatingShmPlacement<'a>>,
+    /// Focus borders for tiled `wl_shm` windows.
+    pub tiled_borders: Vec<WindowBorderOverlay>,
+    /// Top-level `wlr-layer-shell` bar (`trellis-shell`), if mapped and unlocked.
+    pub layer_bar: Option<FloatingShmPlacement<'a>>,
+    /// Floating `wl_shm` windows, `xdg_popup` menus, and X11 override-redirect menus.
+    pub floating: Vec<FloatingShmPlacement<'a>>,
+    /// Focus borders for floating `wl_shm` windows.
+    pub floating_borders: Vec<WindowBorderOverlay>,
 }
 
 struct TrackedToplevel {
@@ -294,6 +315,8 @@ pub struct HeadlessWaylandState {
     lock_surface_committed: bool,
     /// Most recently committed `wl_shm` pixel snapshots keyed by unique surface [`ObjectId`].
     shm_buffers: HashMap<ObjectId, CapturedShmBuffer>,
+    /// Monotonic counter stamped onto newly captured `wl_shm` buffers for GPU texture caching.
+    next_shm_revision: u64,
     /// Most recently committed GPU `dmabuf` buffers keyed by unique surface [`ObjectId`].
     dmabuf_buffers: HashMap<ObjectId, CommittedDmabuf>,
     /// Superseded `dmabuf` `WlBuffer`s released right after the next GLES frame finishes.
@@ -407,6 +430,7 @@ impl HeadlessWaylandState {
             confirmed_lock: None,
             lock_surface_committed: false,
             shm_buffers: HashMap::new(),
+            next_shm_revision: 0,
             dmabuf_buffers: HashMap::new(),
             retired_dmabuf_buffers: Vec::new(),
             pending_restores: HashMap::new(),
@@ -1640,6 +1664,7 @@ impl HeadlessWaylandState {
             if let Some(buf) = self.shm_buffers.get(&surf.id()) {
                 let (phys_w, phys_h) = shm_physical_size(&surf, buf, out_scale);
                 placements.push(FloatingShmPlacement {
+                    surface_id: surf.id(),
                     buffer: buf,
                     phys_x: loc.x.saturating_mul(out_scale_i32),
                     phys_y: loc.y.saturating_mul(out_scale_i32),
@@ -1820,6 +1845,7 @@ impl HeadlessWaylandState {
                     if let Some(buf) = self.shm_buffers.get(&surf.id()) {
                         let (phys_w, phys_h) = shm_physical_size(surf, buf, out_scale);
                         placements.push(FloatingShmPlacement {
+                            surface_id: surf.id(),
                             buffer: buf,
                             phys_x: loc.x.saturating_mul(out_scale_i32),
                             phys_y: loc.y.saturating_mul(out_scale_i32),
@@ -1893,6 +1919,7 @@ impl HeadlessWaylandState {
                 let phys_w = buf.width.saturating_mul(blit_scale);
                 let phys_h = buf.height.saturating_mul(blit_scale);
                 placements.push(FloatingShmPlacement {
+                    surface_id: wl.id(),
                     buffer: buf,
                     phys_x,
                     phys_y,
@@ -1923,6 +1950,7 @@ impl HeadlessWaylandState {
                     )),
                 );
                 placements.push(FloatingShmPlacement {
+                    surface_id: wl.id(),
                     buffer: buf,
                     phys_x,
                     phys_y,
@@ -1948,6 +1976,247 @@ impl HeadlessWaylandState {
                     color: b_col,
                 });
             }
+        }
+    }
+
+    /// Returns `true` if `surface_id` currently owns a captured `wl_shm` buffer (used to prune
+    /// stale entries from the GPU SHM texture cache).
+    #[must_use]
+    pub fn has_shm_buffer(&self, surface_id: &ObjectId) -> bool {
+        self.shm_buffers.contains_key(surface_id)
+    }
+
+    /// Collects all visible `wl_shm` client surfaces (tiled windows, `wlr-layer-shell` bar,
+    /// floating windows, popups, X11 menus, or the lock surface while locked) for per-surface
+    /// cached GPU rendering in `gles_composite`.
+    #[must_use]
+    pub fn collect_shm_scene_placements(&self) -> ShmScenePlacements<'_> {
+        let mut scene = ShmScenePlacements::default();
+        let out_scale = self.output_scale.max(1);
+
+        if self.session_locked {
+            if let Some((ls, buf)) = self.lock_surfaces.iter().rev().find_map(|ls| {
+                self.shm_buffers
+                    .get(&ls.wl_surface().id())
+                    .map(|buf| (ls, buf))
+            }) {
+                let (phys_w, phys_h) = shm_physical_size(ls.wl_surface(), buf, out_scale);
+                scene.tiled.push(FloatingShmPlacement {
+                    surface_id: ls.wl_surface().id(),
+                    buffer: buf,
+                    phys_x: 0,
+                    phys_y: 0,
+                    phys_w,
+                    phys_h,
+                    clip_rect: self.output_clip_physical(),
+                });
+            }
+            return scene;
+        }
+
+        let wm = self.core.export_wm_state();
+        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
+        let border_cols = self.border_colors();
+
+        // Tiled Wayland `wl_shm` windows.
+        self.collect_wayland_tiled_shm_overlays(
+            &wm,
+            active_tags,
+            out_scale,
+            border_px,
+            border_cols,
+            &mut scene.tiled,
+            &mut scene.tiled_borders,
+        );
+
+        // Tiled X11 `wl_shm` windows.
+        self.collect_x11_tiled_shm_overlays(
+            &wm,
+            active_tags,
+            out_scale,
+            border_px,
+            border_cols,
+            &mut scene.tiled,
+            &mut scene.tiled_borders,
+        );
+
+        // `wlr-layer-shell` bar (`trellis-shell`).
+        if let Some((bar_id, bar_buf)) = self.layer_surfaces.iter().rev().find_map(|ls| {
+            let id = ls.wl_surface().id();
+            self.shm_buffers.get(&id).map(|b| (id, b))
+        }) {
+            let blit_scale = (out_scale / bar_buf.buffer_scale.max(1)).max(1);
+            let phys_w = bar_buf.width.saturating_mul(blit_scale);
+            let phys_h = bar_buf.height.saturating_mul(blit_scale);
+            let out_phys_h = self.output_size.1.saturating_mul(out_scale);
+            let bar_y = match self.core.config().bar.edge {
+                BarEdge::Top => 0,
+                BarEdge::Bottom => i32::try_from(out_phys_h.saturating_sub(phys_h)).unwrap_or(0),
+            };
+            scene.layer_bar = Some(FloatingShmPlacement {
+                surface_id: bar_id,
+                buffer: bar_buf,
+                phys_x: 0,
+                phys_y: bar_y,
+                phys_w,
+                phys_h,
+                clip_rect: self.output_clip_physical(),
+            });
+        }
+
+        // Floating `wl_shm` windows, `xdg_popup` menus, and X11 override-redirect menus.
+        let (floating, floating_borders) = self.collect_floating_shm_overlays();
+        scene.floating = floating;
+        scene.floating_borders = floating_borders;
+        scene
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_wayland_tiled_shm_overlays<'a>(
+        &'a self,
+        wm: &WmState,
+        active_tags: u16,
+        out_scale: u32,
+        border_px: u32,
+        (focused_col, unfocused_col, urgent_col): (RgbaColor, RgbaColor, RgbaColor),
+        placements: &mut Vec<FloatingShmPlacement<'a>>,
+        borders: &mut Vec<WindowBorderOverlay>,
+    ) {
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        for (tracked, summary) in self.toplevels_in_stack_order(wm) {
+            if summary.floating || (summary.tag_mask & active_tags) == 0 {
+                continue;
+            }
+            let win_x = summary.geometry.x;
+            let win_y = summary.geometry.y;
+            let geo_off = xdg_geometry_offset(&tracked.surface);
+            let surf_origin = Point::<i32, Logical>::from((
+                win_x.saturating_sub(geo_off.x),
+                win_y.saturating_sub(geo_off.y),
+            ));
+            let win_clip = Rectangle::new(
+                Point::from((
+                    win_x.saturating_mul(out_scale_i32),
+                    win_y.saturating_mul(out_scale_i32),
+                )),
+                Size::from((
+                    i32::try_from(summary.geometry.width.saturating_mul(out_scale)).unwrap_or(1),
+                    i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
+                )),
+            );
+            let mut drew_any = false;
+            with_surface_tree_upward(
+                tracked.surface.wl_surface(),
+                surf_origin,
+                |_surf, states, parent_loc| {
+                    TraversalAction::DoChildren(*parent_loc + subsurface_loc(states))
+                },
+                |surf, states, parent_loc| {
+                    let loc = *parent_loc + subsurface_loc(states);
+                    if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+                        let (phys_w, phys_h) = shm_physical_size(surf, buf, out_scale);
+                        placements.push(FloatingShmPlacement {
+                            surface_id: surf.id(),
+                            buffer: buf,
+                            phys_x: loc.x.saturating_mul(out_scale_i32),
+                            phys_y: loc.y.saturating_mul(out_scale_i32),
+                            phys_w,
+                            phys_h,
+                            clip_rect: win_clip,
+                        });
+                        drew_any = true;
+                    }
+                },
+                |_surf, _states, _loc| true,
+            );
+            if drew_any {
+                let b_col = if summary.urgent {
+                    urgent_col
+                } else if wm.focused_window_id == Some(summary.id) {
+                    focused_col
+                } else {
+                    unfocused_col
+                };
+                borders.push(WindowBorderOverlay {
+                    rect: Rect {
+                        x: win_x.saturating_mul(out_scale_i32),
+                        y: win_y.saturating_mul(out_scale_i32),
+                        width: summary.geometry.width.saturating_mul(out_scale),
+                        height: summary.geometry.height.saturating_mul(out_scale),
+                    },
+                    thickness: border_px,
+                    color: b_col,
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_x11_tiled_shm_overlays<'a>(
+        &'a self,
+        wm: &WmState,
+        active_tags: u16,
+        out_scale: u32,
+        border_px: u32,
+        border_cols: (RgbaColor, RgbaColor, RgbaColor),
+        placements: &mut Vec<FloatingShmPlacement<'a>>,
+        borders: &mut Vec<WindowBorderOverlay>,
+    ) {
+        let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        let (focused_col, unfocused_col, urgent_col) = border_cols;
+        for x11 in self.x11_windows.values() {
+            let Some(win_id) = x11.window_id else {
+                continue;
+            };
+            let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) else {
+                continue;
+            };
+            if summary.floating || (summary.tag_mask & active_tags) == 0 {
+                continue;
+            }
+            let Some(wl) = x11.surface.wl_surface() else {
+                continue;
+            };
+            let Some(buf) = self.shm_buffers.get(&wl.id()) else {
+                continue;
+            };
+            let phys_x = summary.geometry.x.saturating_mul(out_scale_i32);
+            let phys_y = summary.geometry.y.saturating_mul(out_scale_i32);
+            let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
+            let win_clip = Rectangle::new(
+                Point::from((phys_x, phys_y)),
+                Size::from((
+                    i32::try_from(summary.geometry.width.saturating_mul(out_scale)).unwrap_or(1),
+                    i32::try_from(summary.geometry.height.saturating_mul(out_scale)).unwrap_or(1),
+                )),
+            );
+            placements.push(FloatingShmPlacement {
+                surface_id: wl.id(),
+                buffer: buf,
+                phys_x,
+                phys_y,
+                phys_w: buf.width.saturating_mul(blit_scale),
+                phys_h: buf.height.saturating_mul(blit_scale),
+                clip_rect: win_clip,
+            });
+            let b_col = if summary.urgent {
+                urgent_col
+            } else if wm.focused_window_id == Some(summary.id) {
+                focused_col
+            } else {
+                unfocused_col
+            };
+            borders.push(WindowBorderOverlay {
+                rect: Rect {
+                    x: phys_x,
+                    y: phys_y,
+                    width: summary.geometry.width.saturating_mul(out_scale),
+                    height: summary.geometry.height.saturating_mul(out_scale),
+                },
+                thickness: border_px,
+                color: b_col,
+            });
         }
     }
 
@@ -2222,6 +2491,7 @@ fn capture_shm_buffer(buffer: &WlBuffer, buffer_scale: u32) -> Option<CapturedSh
             width: u32::try_from(width).ok()?,
             height: u32::try_from(height).ok()?,
             buffer_scale: buffer_scale.max(1),
+            revision: 0,
             rgba,
         })
     })
@@ -2328,9 +2598,13 @@ impl HeadlessWaylandState {
                         if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
                             self.retire_dmabuf(old.buffer);
                         }
-                        if let Some(captured) = capture_shm_buffer(&buf, buffer_scale) {
+                        if let Some(mut captured) = capture_shm_buffer(&buf, buffer_scale) {
+                            self.next_shm_revision = self.next_shm_revision.wrapping_add(1).max(1);
+                            captured.revision = self.next_shm_revision;
                             self.shm_buffers.insert(surf_id, captured);
-                            self.surface_dirty = true;
+                            // Per-surface GPU SHM texture cache uploads only this surface;
+                            // the static CPU backdrop base never needs rebuilding on SHM commits.
+                            self.redraw_hints.gpu = true;
                         }
                         buf.release();
                     }
@@ -2340,7 +2614,7 @@ impl HeadlessWaylandState {
                     if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
                         self.retire_dmabuf(old.buffer);
                     }
-                    self.surface_dirty = true;
+                    self.redraw_hints.gpu = true;
                 }
                 None => {}
             }
@@ -3236,6 +3510,89 @@ impl HeadlessWaylandServer {
         }
         self.display.flush_clients()?;
         Ok(Some(outcome))
+    }
+
+    /// Sends a polite `close` event to saved non-reconnecting GUI apps (such as Firefox and
+    /// Brave) and pumps Wayland briefly (up to `timeout`) so they flush session state cleanly
+    /// before compositor reload instead of showing a crash-recovery dialog.
+    ///
+    /// Apps that block on a confirmation dialog fall back cleanly once `timeout` expires.
+    pub fn gracefully_close_relaunch_apps(&mut self, ckpt: &ReloadCheckpoint, timeout: Duration) {
+        let saved_app_ids: Vec<&str> = ckpt
+            .apps
+            .iter()
+            .filter(|a| crate::persistence::should_gracefully_close_on_reload(&a.app_id))
+            .map(|a| a.app_id.as_str())
+            .collect();
+        if saved_app_ids.is_empty() {
+            return;
+        }
+
+        let wm = self.state.core.export_wm_state();
+        let matches_saved = |wid| -> bool {
+            wm.windows
+                .iter()
+                .find(|w| w.id == wid)
+                .is_some_and(|w| saved_app_ids.contains(&w.app_id.as_str()))
+        };
+
+        let mut target_pids: Vec<i32> = Vec::new();
+        let mut sent_any = false;
+        for tracked in self.state.toplevels.values() {
+            if !matches_saved(tracked.window_id) {
+                continue;
+            }
+            tracked.surface.send_close();
+            sent_any = true;
+            if let Some(pid) = self.client_pid_for_window(tracked.window_id)
+                && pid > 0
+                && !target_pids.contains(&pid)
+            {
+                target_pids.push(pid);
+            }
+        }
+        for x11 in self.state.x11_windows.values() {
+            if let Some(wid) = x11.window_id
+                && matches_saved(wid)
+            {
+                let _ = x11.surface.close();
+                sent_any = true;
+                if let Some(pid) = self.client_pid_for_window(wid)
+                    && pid > 0
+                    && !target_pids.contains(&pid)
+                {
+                    target_pids.push(pid);
+                }
+            }
+        }
+        if !sent_any {
+            return;
+        }
+        let _ = self.display.flush_clients();
+
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if target_pids
+                .iter()
+                .all(|&pid| !crate::persistence::process_alive(pid))
+            {
+                info!(
+                    count = target_pids.len(),
+                    "all graceful-close GUI apps exited cleanly before reload"
+                );
+                return;
+            }
+            let _ = self.pump_once();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let remaining = target_pids
+            .iter()
+            .filter(|&&pid| crate::persistence::process_alive(pid))
+            .count();
+        info!(
+            remaining,
+            "graceful-close wait timed out; proceeding with reload"
+        );
     }
 
     /// Captures a bounded [`ReloadCheckpoint`] of the active output view, fail-closed privacy
