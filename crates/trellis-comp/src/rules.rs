@@ -86,7 +86,7 @@ impl CompiledRuleSet {
     /// in order (later matching rules override earlier fields).
     #[must_use]
     pub fn evaluate(&self, app_id: &str, title: &str, kind: WindowKind) -> RuleDecision {
-        let mut decision = if app_id == "trellis-launcher" {
+        let mut decision = if matches!(app_id, "trellis-launcher" | "trellis-drawer") {
             RuleDecision {
                 tag_override: None,
                 floating: true,

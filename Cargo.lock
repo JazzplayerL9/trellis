@@ -3653,6 +3653,7 @@ dependencies = [
  "tracing-subscriber",
  "trellis-comp",
  "trellis-proto",
+ "trellis-rhai-host",
  "trellis-supervisor",
  "wayland-client",
 ]

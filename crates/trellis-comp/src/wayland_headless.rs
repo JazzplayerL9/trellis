@@ -979,7 +979,25 @@ impl HeadlessWaylandState {
             }
         }
 
-        // 2. Managed Wayland and XWayland windows (floating above tiled).
+        // 2. Top/bottom `wlr-layer-shell` status bar (`trellis-shell --layer-shell`) so
+        // clickable & scrollable right-side widgets (Audio, Power, Tools) receive `wl_pointer`.
+        if let Some(ls) = self.layer_surfaces.last() {
+            let bar_cfg = &self.core.config().bar;
+            if bar_cfg.enabled {
+                let bar_h = f64::from(u32::from(bar_cfg.height_px));
+                let out_w = f64::from(self.output_size.0);
+                let out_h = f64::from(self.output_size.1);
+                let bar_y = match bar_cfg.edge {
+                    BarEdge::Top => 0.0,
+                    BarEdge::Bottom => (out_h - bar_h).max(0.0),
+                };
+                if px >= 0.0 && px < out_w && py >= bar_y && py < bar_y + bar_h {
+                    return Some((None, ls.wl_surface().clone(), Point::from((0.0, bar_y))));
+                }
+            }
+        }
+
+        // 3. Managed Wayland and XWayland windows (floating above tiled).
         for want_floating in [true, false] {
             for (tracked, summary) in self.toplevels_in_stack_order(&wm).into_iter().rev() {
                 if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
@@ -3682,6 +3700,9 @@ impl HeadlessWaylandServer {
             ActionOutcome::SpawnLauncherRequested => {
                 self.spawn_launcher();
             }
+            ActionOutcome::SpawnDrawerRequested => {
+                self.spawn_drawer();
+            }
             ActionOutcome::PrivacyChanged(_)
             | ActionOutcome::ShellSignal(_)
             | ActionOutcome::ExitRequested
@@ -3795,7 +3816,10 @@ impl HeadlessWaylandServer {
         // so reloaded terminals and GUI apps keep their exact master/stack positions, tags, and focus.
         for (slot_index, summary) in wm.windows.iter().enumerate() {
             let app_lower = summary.app_id.to_ascii_lowercase();
-            if matches!(app_lower.as_str(), "trellis-launcher" | "trellis-shell") {
+            if matches!(
+                app_lower.as_str(),
+                "trellis-launcher" | "trellis-drawer" | "trellis-shell"
+            ) {
                 continue;
             }
             let Some(pid) = self.client_pid_for_window(summary.id) else {
@@ -4318,6 +4342,37 @@ impl HeadlessWaylandServer {
             }
             Err(err) => {
                 warn!(error = %err, "failed to launch Super+R application launcher (is `foot` installed?)");
+            }
+        }
+    }
+
+    /// Spawns the Rhai `UiNode` slide-out drawer (`Super+D`) via `trellis-shell --drawer`.
+    pub fn spawn_drawer(&mut self) {
+        if self.spawns_frozen {
+            return;
+        }
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let mut cmd = Command::new("trellis-shell");
+        cmd.arg("--drawer")
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(ref disp) = self.state.x11_display {
+            cmd.env("DISPLAY", disp);
+        }
+        match cmd.spawn() {
+            Ok(child) => {
+                info!(pid = child.id(), "spawned Super+D Trellis Rhai drawer");
+                self.spawned_children.push(child);
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to launch Super+D Trellis Rhai drawer");
             }
         }
     }

@@ -24,6 +24,16 @@ pub struct ResolvedTheme {
 }
 
 impl ResolvedTheme {
+    /// Slightly elevated surface color derived from `background` for cards and pills.
+    #[must_use]
+    pub const fn panel_surface(&self) -> Color32 {
+        Color32::from_rgb(
+            self.background.r().saturating_add(14),
+            self.background.g().saturating_add(16),
+            self.background.b().saturating_add(14),
+        )
+    }
+
     /// Resolves a [`ThemeConfig`] into `egui::Color32` values, falling back cleanly to
     /// readable defaults if any individual token fails parsing.
     #[must_use]

@@ -865,6 +865,7 @@ impl CompositorCore {
                 .map_or(ActionOutcome::NoOp, ActionOutcome::CloseWindowRequested),
             CompositorAction::SpawnTerminal => ActionOutcome::SpawnTerminalRequested,
             CompositorAction::SpawnLauncher => ActionOutcome::SpawnLauncherRequested,
+            CompositorAction::SpawnDrawer => ActionOutcome::SpawnDrawerRequested,
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired

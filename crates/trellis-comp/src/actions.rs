@@ -151,6 +151,8 @@ pub enum CompositorAction {
     SpawnTerminal,
     /// Launch the interactive desktop application launcher (`Super+R`).
     SpawnLauncher,
+    /// Launch the Rhai ephemeral-tool slide-out drawer (`Super+Shift+D`).
+    SpawnDrawer,
     /// Toggle a named scratchpad slot.
     ToggleScratchpad(String),
 }
@@ -168,6 +170,8 @@ pub enum ActionOutcome {
     SpawnTerminalRequested,
     /// Request the Wayland frontend to spawn the interactive application launcher (`Super+R`).
     SpawnLauncherRequested,
+    /// Request the Wayland frontend to spawn the Rhai slide-out drawer (`Super+Shift+D`).
+    SpawnDrawerRequested,
     /// Forward an immutable shell/supervisor escape hatch signal (safe mode, AI console, etc.).
     ShellSignal(&'static str),
     /// User requested a clean compositor/session logout (`Super+Shift+E`).
@@ -233,6 +237,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false | true, KeySymbol::Letter('c' | 'C'))
         | (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
         (false, false, KeySymbol::Letter('r' | 'R')) => Some(CompositorAction::SpawnLauncher),
+        (false, true, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::SpawnDrawer),
         (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
         (false, true, KeySymbol::Return) => {
             Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))

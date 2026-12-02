@@ -15,6 +15,7 @@
 //!   repaints only when desktop state actually changes.
 
 pub mod bar;
+pub mod drawer;
 pub mod ipc_client;
 pub mod launcher;
 pub mod layer_shell;

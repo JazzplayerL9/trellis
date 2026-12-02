@@ -14,6 +14,10 @@ use chrono::Local;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::pointer::{
+    BTN_LEFT, PointerEvent, PointerEventKind, PointerHandler,
+};
+use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
@@ -22,17 +26,18 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{
-    delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
-    registry_handlers,
+    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
+    delegate_seat, delegate_shm, registry_handlers,
 };
 use thiserror::Error;
 use trellis_proto::config::{BarEdge, BarModule};
 use trellis_proto::{AiProviderMode, BatteryStatus, PowerProfile, StateSnapshot, VoiceState};
 use wayland_client::globals::registry_queue_init;
-use wayland_client::protocol::{wl_output, wl_shm, wl_surface};
+use wayland_client::protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, EventQueue, QueueHandle};
 
 use crate::bar::{TagVisual, tag_visual_state};
+use crate::drawer::{next_power_profile_name, spawn_detached};
 use crate::ipc_client::LiveShellState;
 use crate::pixel_font::{GLYPH_H, GLYPH_W, draw_text_bgra, text_pixel_width, text_scale_from_pt};
 use crate::theme::ResolvedTheme;
@@ -57,13 +62,72 @@ pub enum LayerShellError {
     ShmPool(String),
 }
 
+/// Clickable / scrollable right-side widget horizontal spans `(x0, x1)` in bar pixels.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BarHitRegions {
+    /// Horizontal span of the `PipeWire` audio pill (`VOL xx%` / `MUTE`).
+    pub audio: Option<(u32, u32)>,
+    /// Horizontal span of the `UPower` battery / power-profile pill.
+    pub power: Option<(u32, u32)>,
+    /// Horizontal span of the `TOOLS` Rhai drawer launcher pill.
+    pub tools: Option<(u32, u32)>,
+}
+
+/// Interactive bar widget hit by a pointer click or scroll event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarWidgetHit {
+    /// Audio pill: click toggles mute, scroll adjusts volume ±5%.
+    Audio,
+    /// Power pill: click cycles `powerprofilesctl` (`balanced` / `performance` / `power-saver`).
+    Power,
+    /// Tools pill: click opens the Rhai `UiNode` slide-out drawer (`trellis-shell --drawer`).
+    Tools,
+}
+
+/// Hit-tests logical pointer `x` against the interactive right-side bar widget spans.
+#[must_use]
+pub fn hit_test_bar_widgets(x: f64, regions: &BarHitRegions) -> Option<BarWidgetHit> {
+    if !x.is_finite() || x < 0.0 {
+        return None;
+    }
+    let check = |span: Option<(u32, u32)>| {
+        span.is_some_and(|(x0, x1)| x >= f64::from(x0) && x < f64::from(x1))
+    };
+    if check(regions.audio) {
+        Some(BarWidgetHit::Audio)
+    } else if check(regions.power) {
+        Some(BarWidgetHit::Power)
+    } else if check(regions.tools) {
+        Some(BarWidgetHit::Tools)
+    } else {
+        None
+    }
+}
+
+/// Maps vertical pointer scroll delta on the Audio pill into a `wpctl` volume step argument.
+#[must_use]
+pub fn audio_scroll_arg(vertical_delta: f64) -> Option<&'static str> {
+    if !vertical_delta.is_finite() || vertical_delta.abs() < 0.01 {
+        return None;
+    }
+    // Negative vertical scroll = scroll up = volume increase on Wayland.
+    if vertical_delta < 0.0 {
+        Some("5%+")
+    } else {
+        Some("5%-")
+    }
+}
+
 struct LayerBarState {
     registry_state: RegistryState,
     output_state: OutputState,
+    seat_state: SeatState,
+    pointer: Option<wl_pointer::WlPointer>,
     shm: Shm,
     pool: SlotPool,
     layer: LayerSurface,
     shared: Arc<Mutex<LiveShellState>>,
+    hit_regions: BarHitRegions,
     width: u32,
     height: u32,
     configured: bool,
@@ -109,7 +173,8 @@ impl LayerBarState {
             *a = bg.a();
         }
 
-        render_layer_bar_contents(canvas, self.width, self.height, &snapshot, &theme);
+        self.hit_regions =
+            render_layer_bar_contents(canvas, self.width, self.height, &snapshot, &theme);
 
         self.layer.wl_surface().damage_buffer(0, 0, w_i32, h_i32);
         if buffer.attach_to(self.layer.wl_surface()).is_ok() {
@@ -125,7 +190,7 @@ fn render_layer_bar_contents(
     fb_h: u32,
     snapshot: &StateSnapshot,
     theme: &ResolvedTheme,
-) {
+) -> BarHitRegions {
     let text_scale = text_scale_from_pt(snapshot.config.bar.font_size_pt);
     let glyph_h = GLYPH_H.saturating_mul(text_scale);
     let text_y = fb_h.saturating_sub(glyph_h) / 2;
@@ -145,7 +210,7 @@ fn render_layer_bar_contents(
         12
     };
 
-    let right_start_x =
+    let (right_start_x, regions) =
         paint_right_telemetry(canvas, fb_w, fb_h, snapshot, theme, text_y, text_scale);
 
     if snapshot.config.bar.has_module(BarModule::WindowTitle) {
@@ -171,6 +236,7 @@ fn render_layer_bar_contents(
             );
         }
     }
+    regions
 }
 
 fn paint_tags_and_layout(
@@ -277,8 +343,9 @@ fn paint_right_telemetry(
     theme: &ResolvedTheme,
     text_y: u32,
     text_scale: u32,
-) -> u32 {
+) -> (u32, BarHitRegions) {
     let mut right_x = fb_w.saturating_sub(14);
+    let mut regions = BarHitRegions::default();
 
     if snapshot.config.bar.has_module(BarModule::Clock) {
         let clock = trellis_proto::format_clock(&Local::now(), &snapshot.config.bar.clock_format)
@@ -298,20 +365,24 @@ fn paint_right_telemetry(
         right_x = right_x.saturating_sub(18);
     }
 
-    // Live UPower battery & power-profile pill.
+    // Live UPower battery & power-profile pill (click cycles power profile).
     if let Some((bat_label, bat_col)) = format_power_pill(snapshot, theme) {
         let w = text_pixel_width(&bat_label, text_scale);
+        let x1 = right_x;
         right_x = right_x.saturating_sub(w);
+        regions.power = Some((right_x.saturating_sub(4), x1.saturating_add(4)));
         draw_text_bgra(
             canvas, fb_w, fb_h, right_x, text_y, &bat_label, text_scale, bat_col,
         );
         right_x = right_x.saturating_sub(16);
     }
 
-    // Live PipeWire audio & hot-mic pill.
+    // Live PipeWire audio & hot-mic pill (click toggles mute; scroll adjusts volume).
     if let Some((audio_label, audio_col)) = format_audio_pill(snapshot, theme) {
         let w = text_pixel_width(&audio_label, text_scale);
+        let x1 = right_x;
         right_x = right_x.saturating_sub(w);
+        regions.audio = Some((right_x.saturating_sub(4), x1.saturating_add(4)));
         draw_text_bgra(
             canvas,
             fb_w,
@@ -324,6 +395,19 @@ fn paint_right_telemetry(
         );
         right_x = right_x.saturating_sub(16);
     }
+
+    // Clickable `TOOLS` pill opening the Rhai `UiNode` slide-out drawer.
+    let (next_x, tools_span) = paint_right_pill(
+        canvas,
+        (fb_w, fb_h),
+        right_x,
+        text_y,
+        text_scale,
+        "TOOLS",
+        (5, 4, theme.panel_surface(), theme.accent),
+    );
+    regions.tools = Some(tools_span);
+    right_x = next_x.saturating_sub(14);
 
     if snapshot.config.bar.has_module(BarModule::AiStatus) {
         let ai_label = format_ai_pill(snapshot);
@@ -341,34 +425,54 @@ fn paint_right_telemetry(
     }
 
     if snapshot.privacy.active {
-        let badge = "PRIVACY BLACKOUT";
-        let w = text_pixel_width(badge, text_scale);
-        let pill_w = w.saturating_add(14);
-        right_x = right_x.saturating_sub(pill_w);
-        paint_rect_bgra(
+        let (next_x, _) = paint_right_pill(
             canvas,
-            fb_w,
-            fb_h,
+            (fb_w, fb_h),
             right_x,
-            3,
-            pill_w,
-            fb_h.saturating_sub(6),
-            theme.privacy_indicator,
-        );
-        draw_text_bgra(
-            canvas,
-            fb_w,
-            fb_h,
-            right_x.saturating_add(7),
             text_y,
-            badge,
             text_scale,
-            theme.background,
+            "PRIVACY BLACKOUT",
+            (7, 3, theme.privacy_indicator, theme.background),
         );
-        right_x = right_x.saturating_sub(14);
+        right_x = next_x.saturating_sub(14);
     }
 
-    right_x
+    (right_x, regions)
+}
+
+fn paint_right_pill(
+    canvas: &mut [u8],
+    (fb_w, fb_h): (u32, u32),
+    right_x: u32,
+    text_y: u32,
+    text_scale: u32,
+    label: &str,
+    (pad_x, pad_y, bg, fg): (u32, u32, egui::Color32, egui::Color32),
+) -> (u32, (u32, u32)) {
+    let w = text_pixel_width(label, text_scale);
+    let pill_w = w.saturating_add(pad_x.saturating_mul(2));
+    let x0 = right_x.saturating_sub(pill_w);
+    paint_rect_bgra(
+        canvas,
+        fb_w,
+        fb_h,
+        x0,
+        pad_y,
+        pill_w,
+        fb_h.saturating_sub(pad_y.saturating_mul(2)),
+        bg,
+    );
+    draw_text_bgra(
+        canvas,
+        fb_w,
+        fb_h,
+        x0.saturating_add(pad_x),
+        text_y,
+        label,
+        text_scale,
+        fg,
+    );
+    (x0, (x0, right_x))
 }
 
 fn format_power_pill(
@@ -556,16 +660,108 @@ impl ShmHandler for LayerBarState {
     }
 }
 
+impl SeatHandler for LayerBarState {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer
+            && self.pointer.is_none()
+            && let Ok(ptr) = self.seat_state.get_pointer(qh, &seat)
+        {
+            self.pointer = Some(ptr);
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer
+            && let Some(ptr) = self.pointer.take()
+        {
+            ptr.release();
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for LayerBarState {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for ev in events {
+            match ev.kind {
+                PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
+                    match hit_test_bar_widgets(ev.position.0, &self.hit_regions) {
+                        Some(BarWidgetHit::Audio) => {
+                            spawn_detached(
+                                "wpctl",
+                                &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+                            );
+                        }
+                        Some(BarWidgetHit::Power) => {
+                            let current = self
+                                .shared
+                                .lock()
+                                .map_or(PowerProfile::Balanced, |g| g.snapshot.power.profile);
+                            spawn_detached(
+                                "powerprofilesctl",
+                                &["set", next_power_profile_name(current)],
+                            );
+                        }
+                        Some(BarWidgetHit::Tools) => {
+                            spawn_detached("trellis-shell", &["--drawer"]);
+                        }
+                        None => {}
+                    }
+                }
+                PointerEventKind::Axis { vertical, .. } => {
+                    if hit_test_bar_widgets(ev.position.0, &self.hit_regions)
+                        == Some(BarWidgetHit::Audio)
+                        && let Some(step) = audio_scroll_arg(vertical.absolute)
+                    {
+                        spawn_detached(
+                            "wpctl",
+                            &["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", step],
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 impl ProvidesRegistryState for LayerBarState {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry_state
     }
 
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, SeatState];
 }
 
 delegate_compositor!(LayerBarState);
 delegate_output!(LayerBarState);
+delegate_seat!(LayerBarState);
+delegate_pointer!(LayerBarState);
 delegate_shm!(LayerBarState);
 delegate_layer!(LayerBarState);
 delegate_registry!(LayerBarState);
@@ -640,10 +836,13 @@ impl LayerShellClient {
         let state = LayerBarState {
             registry_state: RegistryState::new(&globals),
             output_state: OutputState::new(&globals, &qh),
+            seat_state: SeatState::new(&globals, &qh),
+            pointer: None,
             shm,
             pool,
             layer,
             shared,
+            hit_regions: BarHitRegions::default(),
             width: 0,
             height: bar_height,
             configured: false,
@@ -689,5 +888,42 @@ impl LayerShellClient {
     #[must_use]
     pub const fn frames_committed(&self) -> u64 {
         self.state.frames_committed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_widget_hit_test_distinguishes_audio_power_tools_and_gaps() {
+        let regions = BarHitRegions {
+            tools: Some((900, 960)),
+            audio: Some((980, 1060)),
+            power: Some((1080, 1170)),
+        };
+        assert_eq!(
+            hit_test_bar_widgets(925.0, &regions),
+            Some(BarWidgetHit::Tools)
+        );
+        assert_eq!(
+            hit_test_bar_widgets(1020.0, &regions),
+            Some(BarWidgetHit::Audio)
+        );
+        assert_eq!(
+            hit_test_bar_widgets(1100.0, &regions),
+            Some(BarWidgetHit::Power)
+        );
+        assert_eq!(hit_test_bar_widgets(970.0, &regions), None);
+        assert_eq!(hit_test_bar_widgets(-1.0, &regions), None);
+        assert_eq!(hit_test_bar_widgets(f64::NAN, &regions), None);
+    }
+
+    #[test]
+    fn audio_scroll_arg_maps_direction_and_ignores_tiny_or_nan_deltas() {
+        assert_eq!(audio_scroll_arg(-10.0), Some("5%+"));
+        assert_eq!(audio_scroll_arg(10.0), Some("5%-"));
+        assert_eq!(audio_scroll_arg(0.0), None);
+        assert_eq!(audio_scroll_arg(f64::NAN), None);
     }
 }

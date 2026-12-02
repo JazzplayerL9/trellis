@@ -8,6 +8,7 @@ use chrono::Local;
 use clap::Parser;
 use egui::{Context, ViewportBuilder};
 use trellis_shell::bar::render_status_bar;
+use trellis_shell::drawer::{DrawerState, render_drawer_ui};
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
 use trellis_shell::launcher::run_terminal_launcher;
 use trellis_shell::layer_shell::LayerShellClient;
@@ -31,6 +32,10 @@ struct Cli {
     /// Run the interactive `.desktop` application launcher (triggered by `Super+R`).
     #[arg(long)]
     launcher: bool,
+
+    /// Run the Rhai `UiNode` slide-out drawer (triggered by `Super+D` or clicking `TOOLS`).
+    #[arg(long)]
+    drawer: bool,
 
     /// Explicit Wayland socket path for `--layer-shell` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
@@ -70,6 +75,31 @@ impl eframe::App for ShellApp {
     }
 }
 
+struct DrawerApp {
+    shared: Arc<Mutex<LiveShellState>>,
+    drawer: DrawerState,
+    last_theme: Option<ResolvedTheme>,
+}
+
+impl eframe::App for DrawerApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx: Context = ui.ctx().clone();
+        let (snapshot, connected) = self.shared.lock().map_or_else(
+            |_| (trellis_proto::StateSnapshot::default(), false),
+            |g| (g.snapshot.clone(), g.connected),
+        );
+
+        let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        if self.last_theme != Some(theme) {
+            theme.apply_to_ctx(&ctx);
+            self.last_theme = Some(theme);
+        }
+
+        render_drawer_ui(ui, &mut self.drawer, &snapshot, &theme, connected);
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+}
+
 fn connect_layer_shell_with_retry(
     wayland_socket: Option<&std::path::Path>,
     shared: &Arc<Mutex<LiveShellState>>,
@@ -103,6 +133,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => trellis_proto::runtime_paths::default_supervisor_socket_path()?,
     };
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
+
+    if cli.drawer {
+        let native_options = eframe::NativeOptions {
+            viewport: ViewportBuilder::default()
+                .with_inner_size([380.0, 620.0])
+                .with_app_id("trellis-drawer")
+                .with_title("Trellis Drawer"),
+            ..eframe::NativeOptions::default()
+        };
+        let shared_for_app = Arc::clone(&shared);
+        eframe::run_native(
+            "Trellis Drawer",
+            native_options,
+            Box::new(move |cc| {
+                let ctx_clone = cc.egui_ctx.clone();
+                spawn_ipc_thread(socket_path, Arc::clone(&shared_for_app), move || {
+                    ctx_clone.request_repaint();
+                });
+                Ok(Box::new(DrawerApp {
+                    shared: shared_for_app,
+                    drawer: DrawerState::default(),
+                    last_theme: None,
+                }))
+            }),
+        )?;
+        return Ok(());
+    }
 
     if cli.layer_shell {
         let dirty = Arc::new(std::sync::atomic::AtomicBool::new(true));
