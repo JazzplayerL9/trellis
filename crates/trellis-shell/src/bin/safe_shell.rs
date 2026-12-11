@@ -38,6 +38,10 @@ struct Cli {
     /// Override `trellis.toml` configuration path.
     #[arg(long)]
     config: Option<PathBuf>,
+
+    /// Explicit Wayland socket path for `--lock` (defaults to `WAYLAND_DISPLAY` / auto-discovery).
+    #[arg(long)]
+    wayland_socket: Option<PathBuf>,
 }
 
 fn default_config_path() -> PathBuf {
@@ -91,11 +95,11 @@ fn rollback_config_file(path: &Path) -> io::Result<Option<PathBuf>> {
     Ok(backup_path)
 }
 
-fn run_fallback_locker() -> ExitCode {
+fn run_fallback_locker(wayland_socket: Option<&Path>) -> ExitCode {
     let mut err_out = io::stderr();
     let theme = ResolvedTheme::from_config(&ThemeConfig::default());
     let res = run_session_locker(SessionLockOptions {
-        wayland_socket: None,
+        wayland_socket: wayland_socket.map(|p| p.to_string_lossy().into_owned()),
         username: current_username(),
         theme,
         authenticator: Arc::new(PamAuthenticator::for_system()),
@@ -152,7 +156,7 @@ fn run_interactive_safe_mode(cfg_path: &Path) -> io::Result<()> {
                 Err(err) => writeln!(out, "Failed to run trellis-reload: {err}")?,
             },
             "4" => {
-                let _ = run_fallback_locker();
+                let _ = run_fallback_locker(None);
             }
             "5" => {
                 let shell = std::env::var("SHELL").unwrap_or_else(|_| String::from("/bin/sh"));
@@ -192,7 +196,7 @@ fn main() -> ExitCode {
     let cfg_path = cli.config.unwrap_or_else(default_config_path);
 
     if cli.lock {
-        return run_fallback_locker();
+        return run_fallback_locker(cli.wayland_socket.as_deref());
     }
 
     if cli.rollback_config {

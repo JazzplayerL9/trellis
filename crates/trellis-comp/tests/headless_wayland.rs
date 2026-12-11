@@ -1663,3 +1663,47 @@ fn ext_idle_notify_fires_idled_after_timeout_and_resumed_on_input()
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }
+
+#[test]
+fn apply_config_idle_lock_timeout_arms_latches_and_rearms_on_input()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("idle-autolock");
+    let mut cfg = TrellisConfig::default();
+    cfg.privacy.idle_lock_timeout_secs = 0;
+    let mut server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-autolock-0",
+        cfg.clone(),
+        800,
+        600,
+    )?;
+    assert!(!server.state_mut().tick_idle_notifications());
+
+    cfg.privacy.idle_lock_timeout_secs = 1;
+    server.state_mut().apply_config(cfg)?;
+    assert!(
+        !server.state_mut().tick_idle_notifications(),
+        "timer must start fresh after apply_config"
+    );
+
+    std::thread::sleep(Duration::from_millis(1050));
+    assert!(
+        server.state_mut().tick_idle_notifications(),
+        "idle lock must trigger once elapsed"
+    );
+    assert!(
+        !server.state_mut().tick_idle_notifications(),
+        "idle lock must stay latched during the same idle period"
+    );
+
+    server.state_mut().notify_input_activity();
+    std::thread::sleep(Duration::from_millis(1050));
+    assert!(
+        server.state_mut().tick_idle_notifications(),
+        "idle lock must re-arm after user activity"
+    );
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}

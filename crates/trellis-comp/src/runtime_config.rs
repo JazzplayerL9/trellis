@@ -88,30 +88,52 @@ pub fn format_local_clock() -> String {
 /// compositor event loops (never crashes on partial writes or invalid edits).
 #[derive(Debug, Clone)]
 pub struct ConfigFilePoller {
-    path: Option<PathBuf>,
-    last_mtime: Option<SystemTime>,
+    explicit_path: Option<PathBuf>,
+    dynamic_user_config: bool,
+    last_stamp: Option<(PathBuf, SystemTime, u64)>,
 }
 
 impl ConfigFilePoller {
-    /// Creates a new poller seeded with the current file modification timestamp (if present).
+    /// Creates a new poller seeded with the current file stamp (if present).
     #[must_use]
     pub fn new(path: Option<PathBuf>) -> Self {
-        let last_mtime = path
-            .as_deref()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .and_then(|m| m.modified().ok());
-        Self { path, last_mtime }
+        let last_stamp = path.as_deref().and_then(read_file_stamp);
+        Self {
+            explicit_path: path,
+            dynamic_user_config: false,
+            last_stamp,
+        }
+    }
+
+    /// Creates a poller that resolves [`default_user_config_path`] dynamically on each tick so
+    /// newly created `trellis.toml` overrides take effect immediately even if `config.toml`
+    /// already existed.
+    #[must_use]
+    pub fn for_user_config() -> Self {
+        let resolved = default_user_config_path();
+        let last_stamp = resolved.as_deref().and_then(read_file_stamp);
+        Self {
+            explicit_path: resolved,
+            dynamic_user_config: true,
+            last_stamp,
+        }
     }
 
     /// Checks whether the config file has been created or modified since the last check;
     /// returns `Some(TrellisConfig)` only when a new valid configuration is parsed.
     pub fn poll_changed(&mut self) -> Option<TrellisConfig> {
-        let path = self.path.as_deref()?;
-        let mtime = std::fs::metadata(path).ok()?.modified().ok()?;
-        if self.last_mtime == Some(mtime) {
+        let resolved_dyn;
+        let path = if self.dynamic_user_config {
+            resolved_dyn = default_user_config_path();
+            resolved_dyn.as_deref()?
+        } else {
+            self.explicit_path.as_deref()?
+        };
+        let stamp = read_file_stamp(path)?;
+        if self.last_stamp.as_ref() == Some(&stamp) {
             return None;
         }
-        self.last_mtime = Some(mtime);
+        self.last_stamp = Some(stamp);
         let raw = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) => {
@@ -134,6 +156,12 @@ impl ConfigFilePoller {
             }
         }
     }
+}
+
+fn read_file_stamp(path: &Path) -> Option<(PathBuf, SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?;
+    Some((path.to_path_buf(), mtime, meta.len()))
 }
 
 #[cfg(test)]
@@ -168,6 +196,17 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let _ = std::fs::write(&path, "[input]\nrepeat_delay_ms = 999999\n");
         assert!(poller.poll_changed().is_none());
+
+        // Same-second overwrite with changed file size still triggers hot-reload cleanly.
+        let _ = std::fs::write(
+            &path,
+            "[input]\nfocus_follows_mouse = false\nrepeat_delay_ms = 500\n\n[privacy]\nidle_lock_timeout_secs = 15\n",
+        );
+        let size_changed = poller.poll_changed();
+        assert_eq!(
+            size_changed.map(|c| c.privacy.idle_lock_timeout_secs),
+            Some(15)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

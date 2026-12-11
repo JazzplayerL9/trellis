@@ -16,9 +16,11 @@ use std::os::raw::{c_char, c_int, c_void};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 const PAM_SUCCESS: c_int = 0;
 const PAM_BUF_ERR: c_int = 5;
@@ -372,7 +374,7 @@ pub fn parse_fprintd_line(line: &str) -> Option<FprintEvent> {
         Some(FprintEvent::Matched)
     } else if lower.contains("verify-no-match") {
         Some(FprintEvent::Failed(String::from(
-            "Fingerprint did not match",
+            "Fingerprint did not match - try again",
         )))
     } else if lower.contains("verify-retry-scan")
         || lower.contains("verify-swipe-too-short")
@@ -397,92 +399,135 @@ pub fn parse_fprintd_line(line: &str) -> Option<FprintEvent> {
 #[derive(Debug)]
 pub struct FprintdWatcher {
     child: Arc<Mutex<Option<Child>>>,
+    stop: Arc<AtomicBool>,
     reader_thread: Option<JoinHandle<()>>,
 }
 
 impl FprintdWatcher {
     /// Spawns `fprintd-verify` for `username`, streaming [`FprintEvent`] updates onto `tx`.
     ///
-    /// Returns cleanly even when `fprintd-verify` is missing or no prints are enrolled, emitting
-    /// [`FprintEvent::Unavailable`] instead of failing lock startup.
+    /// Automatically re-arms `fprintd-verify` after a mismatch (`verify-no-match`) or reader
+    /// timeout so users can keep trying fingerprint unlock alongside password entry. Returns
+    /// cleanly when `fprintd-verify` is missing or no prints are enrolled, emitting
+    /// [`FprintEvent::Unavailable`].
     #[must_use]
     pub fn spawn(username: &str, tx: &Sender<FprintEvent>) -> Self {
-        let spawn_result = Command::new("fprintd-verify")
-            .arg("--")
-            .arg(username)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-
-        let Ok(mut child) = spawn_result else {
-            let _ = tx.send(FprintEvent::Unavailable);
-            return Self {
-                child: Arc::new(Mutex::new(None)),
-                reader_thread: None,
-            };
-        };
-
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = tx.send(FprintEvent::Unavailable);
-            return Self {
-                child: Arc::new(Mutex::new(None)),
-                reader_thread: None,
-            };
-        };
-
-        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let stop = Arc::new(AtomicBool::new(false));
         let worker_child = Arc::clone(&child_slot);
+        let worker_stop = Arc::clone(&stop);
         let worker_tx = tx.clone();
+        let user = username.to_owned();
 
         let handle = thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            let mut matched = false;
-            let mut reported_terminal = false;
+            while !worker_stop.load(Ordering::Acquire) {
+                let started = Instant::now();
+                let spawn_result = Command::new("fprintd-verify")
+                    .arg("--")
+                    .arg(&user)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn();
 
-            for line in reader.lines().map_while(Result::ok) {
-                if let Some(event) = parse_fprintd_line(&line) {
-                    match &event {
-                        FprintEvent::Matched => {
-                            matched = true;
-                            reported_terminal = true;
-                        }
-                        FprintEvent::Unavailable | FprintEvent::Failed(_) => {
-                            reported_terminal = true;
-                        }
-                        FprintEvent::Prompt(_) | FprintEvent::Retry(_) => {}
-                    }
-                    if worker_tx.send(event).is_err() {
-                        break;
-                    }
-                    if matched {
-                        break;
-                    }
+                let Ok(mut child) = spawn_result else {
+                    let _ = worker_tx.send(FprintEvent::Unavailable);
+                    break;
+                };
+
+                let Some(stdout) = child.stdout.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = worker_tx.send(FprintEvent::Unavailable);
+                    break;
+                };
+
+                if let Ok(mut guard) = worker_child.lock() {
+                    *guard = Some(child);
+                } else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
                 }
-            }
 
-            let exit_ok = worker_child
-                .lock()
-                .ok()
-                .and_then(|mut guard| guard.take().and_then(|mut proc| proc.wait().ok()))
-                .is_some_and(|status| status.success());
+                let (matched, saw_any_event, saw_unavailable, channel_open) =
+                    stream_fprintd_attempt(stdout, &worker_tx, &worker_stop);
 
-            if !matched && !reported_terminal && !exit_ok {
-                let _ = worker_tx.send(FprintEvent::Unavailable);
+                let exit_ok = worker_child
+                    .lock()
+                    .ok()
+                    .and_then(|mut guard| guard.take().and_then(|mut proc| proc.wait().ok()))
+                    .is_some_and(|status| status.success());
+
+                if matched
+                    || saw_unavailable
+                    || !channel_open
+                    || worker_stop.load(Ordering::Acquire)
+                {
+                    break;
+                }
+
+                if !saw_any_event && !exit_ok && started.elapsed() < Duration::from_secs(2) {
+                    let _ = worker_tx.send(FprintEvent::Unavailable);
+                    break;
+                }
+
+                // Wait briefly before re-arming `fprintd-verify` so transient errors stay visible.
+                for _ in 0..13 {
+                    if worker_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
             }
         });
 
         Self {
             child: child_slot,
+            stop,
             reader_thread: Some(handle),
         }
     }
 }
 
+fn stream_fprintd_attempt(
+    stdout: std::process::ChildStdout,
+    worker_tx: &Sender<FprintEvent>,
+    worker_stop: &AtomicBool,
+) -> (bool, bool, bool, bool) {
+    let reader = BufReader::new(stdout);
+    let mut matched = false;
+    let mut saw_any_event = false;
+    let mut saw_unavailable = false;
+    let mut channel_open = true;
+
+    for line in reader.lines().map_while(Result::ok) {
+        if worker_stop.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(event) = parse_fprintd_line(&line) {
+            saw_any_event = true;
+            match &event {
+                FprintEvent::Matched => matched = true,
+                FprintEvent::Unavailable => saw_unavailable = true,
+                FprintEvent::Prompt(_) | FprintEvent::Retry(_) | FprintEvent::Failed(_) => {}
+            }
+            if worker_tx.send(event).is_err() {
+                channel_open = false;
+                break;
+            }
+            if matched || saw_unavailable {
+                break;
+            }
+        }
+    }
+
+    (matched, saw_any_event, saw_unavailable, channel_open)
+}
+
 impl Drop for FprintdWatcher {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
         if let Ok(mut guard) = self.child.lock()
             && let Some(mut child) = guard.take()
         {
@@ -548,7 +593,7 @@ mod tests {
         assert_eq!(
             parse_fprintd_line("Verify result: verify-no-match (done)"),
             Some(FprintEvent::Failed(String::from(
-                "Fingerprint did not match"
+                "Fingerprint did not match - try again"
             )))
         );
         assert_eq!(

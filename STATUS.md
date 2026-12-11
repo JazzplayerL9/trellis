@@ -83,6 +83,14 @@
 
 *Sessions 1–9: see [`docs/SESSION_LOG_ARCHIVE.md`](./docs/SESSION_LOG_ARCHIVE.md).*
 
+### 2026-12-11 — Session 17c (Branch `dev`: Bare-Metal Screen-Lock, Socket Discovery & Idle Hot-Reload Hotfixes)
+- **Author:** Antigravity + User (`zajones`).
+- **Delivered:**
+  1. **Continuous `fprintd` retry (`crates/trellis-shell/src/pam.rs`):** updated `FprintdWatcher` to re-arm `fprintd-verify` after `verify-no-match` or sensor timeout (650 ms cadence, cleanly stopped in `Drop`, while keeping instant `Unavailable` bailout when no reader/prints exist).
+  2. **Lock focus & Wayland socket discovery (`crates/trellis-shell/src/lock_screen.rs`, `src/bin/safe_shell.rs`):** bound keyboard/seat state via an initial `roundtrip` before claiming `ext-session-lock-v1`, seeded a default XKB `Keymap::new_from_names` state fallback + `SeekFrom::Start(0)` on compositor keymap fds, added an active vertical caret inside the password field, added `--wayland-socket` to `trellis-safe-shell`, and added `discover_wayland_socket_in_dirs` fallback across `$XDG_RUNTIME_DIR` / `/run/user/<uid>` / `/tmp/trellis-<uid>`.
+  3. **Compositor focus & idle hot-reload hardening (`crates/trellis-comp`):** released held modifier keys (`Super+Shift+L`) on `SessionLockHandler::lock()`, re-synced keyboard/pointer focus on first `LockSurface` commit, re-armed `idle_tracker` on unlock and `apply_config()`, ignored `0,0` pointer deltas, updated `ConfigFilePoller::for_user_config()` to detect file creation + size changes, and added `apply_config_idle_lock_timeout_arms_latches_and_rearms_on_input`.
+- **Verification:** `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings`, `cargo test -p trellis-shell --test session_lock_e2e --offline` (5/5 consecutive runs), `cargo test -p trellis-comp --lib --test headless_wayland --test popup_e2e --offline` (111 passed), `cargo test --workspace --exclude trellis-comp --offline` (113 passed), and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` all passed cleanly.
+
 ### 2026-12-11 — Session 17b (Branch `dev`: Milestone 6 `ext-idle-notify-v1`, `trellis-safe-shell`, & `trellis-rescue-tui`)
 - **Author:** Antigravity + User (`zajones`).
 - **Delivered:**

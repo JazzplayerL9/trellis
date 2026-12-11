@@ -519,6 +519,9 @@ impl HeadlessWaylandState {
         // Clears only the ScreenLock trigger; any independent UserHotkey blackout & clipboard
         // mask remain strictly preserved inside PrivacyGate.
         let _ = self.core.privacy_gate_mut().set_screen_locked(false);
+        // Re-arm inactivity tracking on unlock (e.g., after fingerprint unlock with no keyboard events).
+        self.idle_tracker.last_input_activity = Instant::now();
+        self.idle_tracker.lock_triggered = false;
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
         self.surface_dirty = true;
@@ -582,6 +585,8 @@ impl HeadlessWaylandState {
         let repeat_delay = i32::from(config.input.repeat_delay_ms);
         self.core.apply_config(config)?;
         self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
+        self.idle_tracker.lock_triggered = false;
+        self.idle_tracker.last_input_activity = Instant::now();
         self.push_all_toplevel_configures();
         self.surface_dirty = true;
         Ok(())
@@ -706,6 +711,9 @@ impl HeadlessWaylandState {
     /// Applies relative pointer motion `(dx, dy)` (e.g., from `libinput` on `--drm`) and
     /// forwards `wl_pointer::motion` to the surface under the cursor.
     pub fn handle_pointer_delta(&mut self, dx: f64, dy: f64) {
+        if dx.abs() <= f64::EPSILON && dy.abs() <= f64::EPSILON {
+            return;
+        }
         let next_x = self.pointer_pos.0 + dx;
         let next_y = self.pointer_pos.1 + dy;
         self.handle_pointer_absolute(next_x, next_y);
@@ -2982,7 +2990,12 @@ impl CompositorHandler for HeadlessWaylandState {
                 .iter()
                 .any(|ls| ls.wl_surface().id() == surf_id)
         {
+            let first_commit = !self.lock_surface_committed;
             self.lock_surface_committed = true;
+            if first_commit {
+                self.sync_keyboard_focus();
+                self.sync_pointer_focus();
+            }
         }
     }
 }
@@ -3298,8 +3311,9 @@ impl SessionLockHandler for HeadlessWaylandState {
             unlock_requested: false,
         });
         confirmation.lock();
-        // Pull keyboard/pointer/clipboard focus off the desktop immediately so keystrokes
-        // (e.g. the password) can never reach the previously focused app.
+        // Release any held keys (e.g. Super+Shift from Super+Shift+L) and pull keyboard, pointer,
+        // and clipboard focus off the desktop immediately before the lock surface maps.
+        self.release_all_pressed_keys();
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
         self.surface_dirty = true;

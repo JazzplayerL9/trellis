@@ -50,7 +50,7 @@ use crate::reload::{
     consume_reload_trigger, save_reload_checkpoint_degrading, take_reload_checkpoint,
 };
 use crate::rules::WindowKind;
-use crate::runtime_config::{ConfigFilePoller, default_user_config_path, format_local_clock_with};
+use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 use crate::workspace::NewWindowSpec;
@@ -917,37 +917,45 @@ fn register_event_sources(
         .insert_source(
             Timer::from_duration(Duration::from_secs(1)),
             |_, (), state| {
-                let now_clock = format_local_clock_with(&state.config.bar.clock_format);
-                if now_clock != state.last_clock_text {
-                    state.last_clock_text = now_clock;
-                    state.mark_scene_dirty();
-                }
-                if let Some(updated_cfg) = state.config_poller.poll_changed() {
-                    if let Err(err) = state.server.state_mut().apply_config(updated_cfg.clone()) {
-                        warn!(error = %err, "failed applying hot-reloaded trellis.toml");
-                    } else {
-                        state.config = updated_cfg;
-                        for dev in &mut state.input_devices {
-                            configure_input_device(dev, &state.config.input);
-                        }
-                        state.mark_scene_dirty();
-                    }
-                }
-                if consume_reload_trigger(&state.runtime_dir) {
-                    if state.server.state().is_session_locked() {
-                        // A reload restarts the compositor unlocked, so any process touching the
-                        // trigger file could otherwise defeat the lock screen.
-                        warn!("ignoring trellis-reload trigger while the session is locked");
-                    } else {
-                        state.request_reload();
-                    }
-                }
+                state.handle_one_second_tick();
                 TimeoutAction::ToDuration(Duration::from_secs(1))
             },
         )
         .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
 
     Ok(())
+}
+
+impl DrmRuntime {
+    fn handle_one_second_tick(&mut self) {
+        let now_clock = format_local_clock_with(&self.config.bar.clock_format);
+        if now_clock != self.last_clock_text {
+            self.last_clock_text = now_clock;
+            self.mark_scene_dirty();
+        }
+        if let Some(updated_cfg) = self.config_poller.poll_changed() {
+            if let Err(err) = self.server.state_mut().apply_config(updated_cfg.clone()) {
+                warn!(error = %err, "failed applying hot-reloaded trellis.toml");
+            } else {
+                self.config = updated_cfg;
+                info!(
+                    idle_lock_timeout_secs = self.config.privacy.idle_lock_timeout_secs,
+                    "applied hot-reloaded trellis.toml settings"
+                );
+                for dev in &mut self.input_devices {
+                    configure_input_device(dev, &self.config.input);
+                }
+                self.mark_scene_dirty();
+            }
+        }
+        if consume_reload_trigger(&self.runtime_dir) {
+            if self.server.state().is_session_locked() {
+                warn!("ignoring trellis-reload trigger while the session is locked");
+            } else {
+                self.request_reload();
+            }
+        }
+    }
 }
 
 fn configure_input_device(
@@ -1298,7 +1306,7 @@ pub fn run_drm_session(
         supervisor: SupervisorBridge::spawn(runtime_dir.join("trellis").join("supervisor.sock")),
         runtime_dir: runtime_dir.to_path_buf(),
         config: config.clone(),
-        config_poller: ConfigFilePoller::new(default_user_config_path()),
+        config_poller: ConfigFilePoller::for_user_config(),
         last_clock_text: format_local_clock_with(&config.bar.clock_format),
         base_tex: None,
         shm_cache: ShmTextureCache::new(),
