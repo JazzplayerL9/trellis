@@ -52,12 +52,12 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] Phase 2 Research-First survey (`docs/RESEARCH_PHASE2.md`: `systemd-boot` UAPI.1 boot counting, GRUB `grub-reboot`, `pstore`/`ramoops`, `systemd-logind` zero-flash sleep-lock across GNOME/KDE/COSMIC/Hyprland, PipeWire & `UPower`)
 - [x] `trellis-boot-guard` core library & CLI (UAPI.1 boot-counting, GRUB one-shot fallback planner, `RebootCheckpoint` without Tier-2 grant persistence, bounded `pstore`/`ramoops` forensics, `BootGuardBackend` trait + `FsSystemdBootBackend`, 100% mutation kill rate)
 - [x] `AudioState`, `PowerState`, and zero-flash `SleepLockMachine` contracts in `trellis-proto` wired into `trellis-supervisor` & `trellis-shell` (100% mutation kill rate)
-- [ ] `trellis-rescue-tui` minimal TTY recovery console + optional Btrfs/ZFS snapshot pairing for `trellis-boot-guard`
+- [x] `trellis-rescue-tui` minimal TTY recovery console (optional Btrfs/ZFS snapshot pairing still deferred)
 - [x] Live `PipeWire` audio graph bridge (`pw-dump --monitor` bounded JSON framer, incremental graph tracker, cubic volume & hot-mic detection wired into `trellis-supervisor`)
 - [x] Live `zbus 5.19` system bus bridge (`systemd-logind` `Inhibit("sleep", ..., "delay")` + `PrepareForSleep` zero-flash sleep-lock, `UPower`, `power-profiles-daemon`) wired into `trellis-supervisor`
 - [ ] Remaining `zbus` integrations: NetworkManager, BlueZ, AT-SPI semantic UI bridge, backlight, `wlr-gamma-control` night light, keyring
 - [x] `ext-session-lock-v1` compositor protocol in `trellis-comp` (auto-Privacy Blackout + lock-surface commit tracking + isolated Wayland E2E)
-- [ ] `ext-idle-notify-v1` + PAM/`fprintd` screen locker client + `trellis-safe-shell` fallback locker & recovery UI
+- [x] `ext-idle-notify-v1` + PAM/`fprintd` screen locker client + `trellis-safe-shell` fallback locker & recovery UI
 - [ ] End-to-end Privacy Blackout: compositor protocol gating + AT-SPI cutoff + PipeWire mic teardown + cgroup v2 freezer + clipboard masking + lock-screen auto-blackout
 - [ ] Daily-driver shell surfaces: Unified Launcher & Running Switcher (`systemd --user` cgroup scopes), Notifications, Quick Settings, SNI System Tray, Polkit dialog, Clipboard Manager, Screenshot/Recorder, Wallpaper daemon, XDG Portals
 - [x] In-session reload (`trellis-comp --session`): Wayland socket held across compositor restarts (Qt6 apps reconnect), `shpool`-backed terminals reattach with their shells still running, GUI apps relaunched once their old instance exits, fail-closed checkpoint, `trellis-reload` restarts only what changed
@@ -75,7 +75,7 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 ---
 
 ## Phase 4 — Workshop Voice Mode, Craft & Graft Engine & Living Application Set
-- [ ] `trellis-voice`: local PipeWire wake-word + AEC/VAD/barge-in + `whisper.cpp` STT + Piper/Kokoro TTS wired into Workshop Mode & Privacy Blackout
+- [ ] `trellis-voice`: local PipeWire wake-word + AEC/VAD/barge-in + `whisper.cpp` STT + native Rust TTS (`cadenzia` on crates.io) / Piper/Kokoro TTS wired into Workshop Mode & Privacy Blackout
 - [ ] `trellis-app-sdk`: live theme sync, built-in `AccessKit`/`egui_mcp` endpoint, inter-app `pipe.*`, contextual Modify/Graft hotkey, `app.toml` Bubblewrap/Landlock manifest sandbox, Living Apps & MCP Manager UI
 - [ ] `trellis-craft`: REA-style inspection, `MECHANICS.md`/`mechanics.json`, SPDX license & `ATTRIBUTION.md` generator, automated `build` + headless compositor `app-screenshot` + AccessKit `mechanics` verification rounds
 - [ ] Optional `trellis-greeter` (`egui` greeter for `greetd`)

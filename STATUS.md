@@ -69,7 +69,7 @@
 ## Next Up (Ordered TODO)
 1. **Known gaps from review round 1 (deferred, feature-sized):** fractional/mismatched `wl_shm` buffer scale (integer-division blit); popup keyboard grabs; confirmation for destructive keybinds (`Super+Shift+E`); supervisor roles are verified by peer executable only (same-UID processes can still spoof).
 2. **`XWayland` follow-ups:** honor X11 `move_request`/`resize_request` (interactive moves), confirm HiDPI rendering of X11 surfaces on bare metal.
-3. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
+3. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate` (plus Phase 4 Workshop Voice evaluation of the `cadenzia` Rust TTS crate from crates.io).
 
 ## Known Blockers / Environment Notes
 - **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` with `miri` + `rust-src` installed and sysroot cached (`~/.cache/miri`), Arch Linux.
@@ -90,6 +90,8 @@
   2. **Lock focus & Wayland socket discovery (`crates/trellis-shell/src/lock_screen.rs`, `src/bin/safe_shell.rs`):** bound keyboard/seat state via an initial `roundtrip` before claiming `ext-session-lock-v1`, seeded a default XKB `Keymap::new_from_names` state fallback + `SeekFrom::Start(0)` on compositor keymap fds, added an active vertical caret inside the password field, added `--wayland-socket` to `trellis-safe-shell`, and added `discover_wayland_socket_in_dirs` fallback across `$XDG_RUNTIME_DIR` / `/run/user/<uid>` / `/tmp/trellis-<uid>`.
   3. **Compositor focus & idle hot-reload hardening (`crates/trellis-comp`):** released held modifier keys (`Super+Shift+L`) on `SessionLockHandler::lock()`, re-synced keyboard/pointer focus on first `LockSurface` commit, re-armed `idle_tracker` on unlock and `apply_config()`, ignored `0,0` pointer deltas, updated `ConfigFilePoller::for_user_config()` to detect file creation + size changes, and added `apply_config_idle_lock_timeout_arms_latches_and_rearms_on_input`.
 - **Verification:** `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings`, `cargo test -p trellis-shell --test session_lock_e2e --offline` (5/5 consecutive runs), `cargo test -p trellis-comp --lib --test headless_wayland --test popup_e2e --offline` (111 passed), `cargo test --workspace --exclude trellis-comp --offline` (113 passed), and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` all passed cleanly.
+- **Live Bare-Metal Confirmation:** Verified on Arch Linux `--drm` (`trellis-desktop-local-0.1.0.r91.gb8bb97e-1`): continuous `fprintd` fingerprint retries after mismatches, reliable password entry/focus, `trellis-safe-shell --lock` socket discovery, and live hot-reloaded `idle_lock_timeout_secs` auto-lock all confirmed working by `zajones`.
+- **Voice/AI Note:** Noted `cadenzia` (user-authored Rust text-to-speech crate on crates.io) as a native-Rust TTS candidate for the upcoming Voice Workshop / AI phase (`VoiceState` / `Super+Shift+Space`, gated by `PrivacyGate`).
 
 ### 2026-12-11 — Session 17b (Branch `dev`: Milestone 6 `ext-idle-notify-v1`, `trellis-safe-shell`, & `trellis-rescue-tui`)
 - **Author:** Antigravity + User (`zajones`).
