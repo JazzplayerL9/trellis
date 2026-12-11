@@ -1,0 +1,572 @@
+//! Linux-PAM (`libpam`) password verification and concurrent `fprintd` fingerprint watcher.
+//!
+//! # Architecture
+//!
+//! Arch's default `/etc/pam.d/system-auth` stack runs `pam_fprintd.so` sequentially *before*
+//! `pam_unix.so`, which blocks password entry for 30+ seconds waiting for a finger swipe when
+//! no finger is presented. To let users unlock immediately with **either** a password or a
+//! fingerprint on the same screen, Trellis uses a dedicated `pam_unix.so` PAM service
+//! (`trellis-lock`, falling back to `vlock` or `login`) on a background thread while
+//! [`FprintdWatcher`] drives `fprintd-verify` concurrently.
+
+use std::ffi::{CStr, CString};
+use std::io::{BufRead, BufReader};
+use std::marker::{PhantomData, PhantomPinned};
+use std::os::raw::{c_char, c_int, c_void};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::ptr;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+const PAM_SUCCESS: c_int = 0;
+const PAM_BUF_ERR: c_int = 5;
+const PAM_CONV_ERR: c_int = 19;
+const PAM_PROMPT_ECHO_OFF: c_int = 1;
+const PAM_PROMPT_ECHO_ON: c_int = 2;
+const PAM_ERROR_MSG: c_int = 3;
+const PAM_TEXT_INFO: c_int = 4;
+
+#[repr(C)]
+struct PamHandle {
+    _data: [u8; 0],
+    _marker: PhantomData<(*mut u8, PhantomPinned)>,
+}
+
+#[repr(C)]
+struct PamMessage {
+    msg_style: c_int,
+    msg: *const c_char,
+}
+
+#[repr(C)]
+struct PamResponse {
+    resp: *mut c_char,
+    resp_retcode: c_int,
+}
+
+#[repr(C)]
+struct PamConv {
+    conv: Option<
+        unsafe extern "C" fn(
+            num_msg: c_int,
+            msg: *mut *const PamMessage,
+            resp: *mut *mut PamResponse,
+            appdata_ptr: *mut c_void,
+        ) -> c_int,
+    >,
+    appdata_ptr: *mut c_void,
+}
+
+#[link(name = "pam")]
+unsafe extern "C" {
+    fn pam_start(
+        service_name: *const c_char,
+        user: *const c_char,
+        pam_conversation: *const PamConv,
+        pamh: *mut *mut PamHandle,
+    ) -> c_int;
+    fn pam_authenticate(pamh: *mut PamHandle, flags: c_int) -> c_int;
+    fn pam_acct_mgmt(pamh: *mut PamHandle, flags: c_int) -> c_int;
+    fn pam_end(pamh: *mut PamHandle, pam_status: c_int) -> c_int;
+    fn pam_strerror(pamh: *mut PamHandle, errnum: c_int) -> *const c_char;
+}
+
+/// Overwrites all allocated buffer bytes of `secret` with zeros using volatile writes, then clears it.
+pub fn zeroize_string(secret: &mut String) {
+    // SAFETY: `as_mut_vec` exposes the underlying UTF-8 byte storage, which we zeroize before
+    // `clear()` sets length to 0, preserving the UTF-8 invariant.
+    let bytes = unsafe { secret.as_mut_vec() };
+    zeroize_bytes(bytes);
+    bytes.clear();
+}
+
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid aligned `&mut u8` derived from an exclusive slice.
+        unsafe {
+            ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Selects the PAM service stack to authenticate against.
+///
+/// Prefers `trellis-lock` (installed by the Trellis package), then `vlock`, then `login`.
+#[must_use]
+pub fn select_pam_service() -> &'static str {
+    select_pam_service_in(Path::new("/etc/pam.d"))
+}
+
+/// Selects the PAM service name present inside `pam_dir`, preferring `trellis-lock` -> `vlock` -> `login`.
+#[must_use]
+pub fn select_pam_service_in(pam_dir: &Path) -> &'static str {
+    if pam_dir.join("trellis-lock").is_file() {
+        "trellis-lock"
+    } else if pam_dir.join("vlock").is_file() {
+        "vlock"
+    } else {
+        "login"
+    }
+}
+
+/// Resolves the current session username from `$USER`, `$LOGNAME`, or `getpwuid(geteuid())`.
+#[must_use]
+pub fn current_username() -> String {
+    for key in ["USER", "LOGNAME"] {
+        if let Ok(val) = std::env::var(key)
+            && !val.trim().is_empty()
+        {
+            return val;
+        }
+    }
+
+    // SAFETY: `geteuid()` and `getpwuid()` are standard POSIX calls returning either NULL or a
+    // static passwd entry pointer valid until the next `getpw*` call on this thread.
+    unsafe {
+        let pw = libc::getpwuid(libc::geteuid());
+        if !pw.is_null() && !(*pw).pw_name.is_null() {
+            let name = CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned();
+            if !name.trim().is_empty() {
+                return name;
+            }
+        }
+    }
+
+    String::from("user")
+}
+
+/// Password authentication backend used by the session lock screen.
+pub trait Authenticator: Send + Sync {
+    /// Verifies `password` for `username`, returning `Ok(())` when unlocked.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable authentication failure message if verification fails.
+    fn authenticate(&self, username: &str, password: &str) -> Result<(), String>;
+}
+
+/// Production [`Authenticator`] backed by `libpam`.
+#[derive(Debug, Clone)]
+pub struct PamAuthenticator {
+    service: String,
+}
+
+impl PamAuthenticator {
+    /// Creates a `PamAuthenticator` bound to `service` (e.g. `"trellis-lock"`).
+    #[must_use]
+    pub fn new(service: impl Into<String>) -> Self {
+        Self {
+            service: service.into(),
+        }
+    }
+
+    /// Creates a `PamAuthenticator` using [`select_pam_service()`].
+    #[must_use]
+    pub fn for_system() -> Self {
+        Self::new(select_pam_service())
+    }
+}
+
+struct PamSessionGuard {
+    handle: *mut PamHandle,
+    last_status: c_int,
+}
+
+impl Drop for PamSessionGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `self.handle` was initialized by `pam_start` and has not yet been closed.
+            unsafe {
+                let _ = pam_end(self.handle, self.last_status);
+            }
+        }
+    }
+}
+
+/// PAM conversation callback called by `libpam` to answer echo-off password prompts.
+unsafe extern "C" fn pam_conv_callback(
+    num_msg: c_int,
+    msg: *mut *const PamMessage,
+    resp: *mut *mut PamResponse,
+    appdata_ptr: *mut c_void,
+) -> c_int {
+    let Ok(count) = usize::try_from(num_msg) else {
+        return PAM_CONV_ERR;
+    };
+    if count == 0 || msg.is_null() || resp.is_null() || appdata_ptr.is_null() {
+        return PAM_CONV_ERR;
+    }
+
+    // SAFETY: `appdata_ptr` points to the caller's live `CString` for the duration of PAM calls.
+    let secret = unsafe { &*appdata_ptr.cast::<CString>() };
+
+    // SAFETY: `libc::calloc` allocates an array of `count` zero-initialized `PamResponse` items
+    // compatible with `libpam`'s C `free()` contract.
+    let responses =
+        unsafe { libc::calloc(count, std::mem::size_of::<PamResponse>()) }.cast::<PamResponse>();
+    if responses.is_null() {
+        return PAM_BUF_ERR;
+    }
+
+    let secret_bytes = secret.as_bytes_with_nul();
+
+    for idx in 0..count {
+        // SAFETY: `msg` holds `count` readable pointers according to the PAM conversation ABI.
+        let msg_ptr = unsafe { *msg.add(idx) };
+        if msg_ptr.is_null() {
+            // SAFETY: `responses` holds `idx` entries initialized so far.
+            unsafe { free_partial_responses(responses, idx) };
+            return PAM_CONV_ERR;
+        }
+        // SAFETY: `msg_ptr` is non-null and points to a valid `PamMessage`.
+        let style = unsafe { (*msg_ptr).msg_style };
+        match style {
+            PAM_PROMPT_ECHO_OFF => {
+                // SAFETY: `libc::malloc` + `copy_nonoverlapping` yields a C-heap NUL-terminated
+                // copy that PAM itself frees via `free()`.
+                let copy = unsafe { libc::malloc(secret_bytes.len()) }.cast::<u8>();
+                if copy.is_null() {
+                    // SAFETY: `responses` holds `idx` initialized entries.
+                    unsafe { free_partial_responses(responses, idx) };
+                    return PAM_BUF_ERR;
+                }
+                // SAFETY: Both pointers are valid for `secret_bytes.len()` non-overlapping bytes.
+                unsafe {
+                    ptr::copy_nonoverlapping(secret_bytes.as_ptr(), copy, secret_bytes.len());
+                    (*responses.add(idx)).resp = copy.cast::<c_char>();
+                }
+            }
+            PAM_PROMPT_ECHO_ON | PAM_ERROR_MSG | PAM_TEXT_INFO => {}
+            _ => {
+                // SAFETY: `responses` holds `idx` initialized entries.
+                unsafe { free_partial_responses(responses, idx) };
+                return PAM_CONV_ERR;
+            }
+        }
+    }
+
+    // SAFETY: `resp` is non-null and receives ownership of `responses` on `PAM_SUCCESS`.
+    unsafe {
+        *resp = responses;
+    }
+    PAM_SUCCESS
+}
+
+unsafe fn free_partial_responses(responses: *mut PamResponse, initialized: usize) {
+    for idx in 0..initialized {
+        // SAFETY: Entries `< initialized` belong to the aborted allocation above.
+        unsafe {
+            let ptr = (*responses.add(idx)).resp;
+            if !ptr.is_null() {
+                libc::free(ptr.cast::<c_void>());
+            }
+        }
+    }
+    // SAFETY: `responses` was allocated via `libc::calloc`.
+    unsafe {
+        libc::free(responses.cast::<c_void>());
+    }
+}
+
+fn format_pam_error(handle: *mut PamHandle, status: c_int) -> String {
+    // SAFETY: `pam_strerror` accepts either a live `PamHandle` or null and returns a static string.
+    let raw = unsafe { pam_strerror(handle, status) };
+    if raw.is_null() {
+        format!("PAM error ({status})")
+    } else {
+        // SAFETY: `pam_strerror` returns a NUL-terminated C string.
+        unsafe { CStr::from_ptr(raw) }
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+impl Authenticator for PamAuthenticator {
+    fn authenticate(&self, username: &str, password: &str) -> Result<(), String> {
+        let c_service = CString::new(self.service.as_str())
+            .map_err(|err| format!("invalid PAM service name: {err}"))?;
+        let c_user =
+            CString::new(username).map_err(|err| format!("invalid username for PAM: {err}"))?;
+        let c_secret =
+            CString::new(password).map_err(|err| format!("password contains NUL byte: {err}"))?;
+
+        let secret_ptr: *const CString = &raw const c_secret;
+        let conv = PamConv {
+            conv: Some(pam_conv_callback),
+            appdata_ptr: secret_ptr.cast_mut().cast::<c_void>(),
+        };
+
+        let mut pam_handle: *mut PamHandle = ptr::null_mut();
+        // SAFETY: All pointers passed to `pam_start` are valid C strings / structs on the stack.
+        let start_rc = unsafe {
+            pam_start(
+                c_service.as_ptr(),
+                c_user.as_ptr(),
+                &raw const conv,
+                &raw mut pam_handle,
+            )
+        };
+        let mut guard = PamSessionGuard {
+            handle: pam_handle,
+            last_status: start_rc,
+        };
+
+        let outcome = if start_rc == PAM_SUCCESS {
+            // SAFETY: `guard.handle` was initialized with `PAM_SUCCESS` by `pam_start`.
+            let auth_rc = unsafe { pam_authenticate(guard.handle, 0) };
+            guard.last_status = auth_rc;
+            if auth_rc == PAM_SUCCESS {
+                // SAFETY: Authentication succeeded; check account validity (expiry/lockout).
+                let acct_rc = unsafe { pam_acct_mgmt(guard.handle, 0) };
+                guard.last_status = acct_rc;
+                if acct_rc == PAM_SUCCESS {
+                    Ok(())
+                } else {
+                    Err(format_pam_error(guard.handle, acct_rc))
+                }
+            } else {
+                Err(format_pam_error(guard.handle, auth_rc))
+            }
+        } else {
+            Err(format!(
+                "PAM init failed: {}",
+                format_pam_error(guard.handle, start_rc)
+            ))
+        };
+
+        drop(guard);
+        let mut raw_secret = c_secret.into_bytes_with_nul();
+        zeroize_bytes(&mut raw_secret);
+        outcome
+    }
+}
+
+/// Incremental status emitted by the concurrent `fprintd-verify` fingerprint watcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FprintEvent {
+    /// Device is ready for a finger touch or swipe.
+    Prompt(String),
+    /// Scan was unclear and the user should retry.
+    Retry(String),
+    /// Fingerprint matched the session user (`verify-match`).
+    Matched,
+    /// Fingerprint scan did not match (`verify-no-match` or hard error).
+    Failed(String),
+    /// No fingerprint hardware or enrolled prints are available.
+    Unavailable,
+}
+
+/// Parses one stdout/stderr line from `fprintd-verify` into an [`FprintEvent`].
+#[must_use]
+pub fn parse_fprintd_line(line: &str) -> Option<FprintEvent> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+
+    if lower.contains("verify-match") {
+        Some(FprintEvent::Matched)
+    } else if lower.contains("verify-no-match") {
+        Some(FprintEvent::Failed(String::from(
+            "Fingerprint did not match",
+        )))
+    } else if lower.contains("verify-retry-scan")
+        || lower.contains("verify-swipe-too-short")
+        || lower.contains("verify-finger-not-centered")
+        || lower.contains("verify-remove-and-retry")
+    {
+        Some(FprintEvent::Retry(String::from("Retry fingerprint scan")))
+    } else if lower.contains("noenrolledprints")
+        || lower.contains("no devices")
+        || lower.contains("no enrolled")
+        || lower.contains("command not found")
+    {
+        Some(FprintEvent::Unavailable)
+    } else if lower.contains("place your ") || lower.contains("swipe your ") {
+        Some(FprintEvent::Prompt(trimmed.to_owned()))
+    } else {
+        None
+    }
+}
+
+/// Background `fprintd-verify` monitor killed automatically when the lock screen exits.
+#[derive(Debug)]
+pub struct FprintdWatcher {
+    child: Arc<Mutex<Option<Child>>>,
+    reader_thread: Option<JoinHandle<()>>,
+}
+
+impl FprintdWatcher {
+    /// Spawns `fprintd-verify` for `username`, streaming [`FprintEvent`] updates onto `tx`.
+    ///
+    /// Returns cleanly even when `fprintd-verify` is missing or no prints are enrolled, emitting
+    /// [`FprintEvent::Unavailable`] instead of failing lock startup.
+    #[must_use]
+    pub fn spawn(username: &str, tx: &Sender<FprintEvent>) -> Self {
+        let spawn_result = Command::new("fprintd-verify")
+            .arg("--")
+            .arg(username)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+
+        let Ok(mut child) = spawn_result else {
+            let _ = tx.send(FprintEvent::Unavailable);
+            return Self {
+                child: Arc::new(Mutex::new(None)),
+                reader_thread: None,
+            };
+        };
+
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = tx.send(FprintEvent::Unavailable);
+            return Self {
+                child: Arc::new(Mutex::new(None)),
+                reader_thread: None,
+            };
+        };
+
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let worker_child = Arc::clone(&child_slot);
+        let worker_tx = tx.clone();
+
+        let handle = thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            let mut matched = false;
+            let mut reported_terminal = false;
+
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(event) = parse_fprintd_line(&line) {
+                    match &event {
+                        FprintEvent::Matched => {
+                            matched = true;
+                            reported_terminal = true;
+                        }
+                        FprintEvent::Unavailable | FprintEvent::Failed(_) => {
+                            reported_terminal = true;
+                        }
+                        FprintEvent::Prompt(_) | FprintEvent::Retry(_) => {}
+                    }
+                    if worker_tx.send(event).is_err() {
+                        break;
+                    }
+                    if matched {
+                        break;
+                    }
+                }
+            }
+
+            let exit_ok = worker_child
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take().and_then(|mut proc| proc.wait().ok()))
+                .is_some_and(|status| status.success());
+
+            if !matched && !reported_terminal && !exit_ok {
+                let _ = worker_tx.send(FprintEvent::Unavailable);
+            }
+        });
+
+        Self {
+            child: child_slot,
+            reader_thread: Some(handle),
+        }
+    }
+}
+
+impl Drop for FprintdWatcher {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(mut child) = guard.take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::{FprintEvent, parse_fprintd_line, select_pam_service_in, zeroize_string};
+
+    #[test]
+    fn zeroize_string_clears_all_bytes_and_empties_length() {
+        let mut secret = String::from("correct-horse-battery-staple");
+        let cap = secret.capacity();
+        assert!(cap >= secret.len());
+
+        zeroize_string(&mut secret);
+
+        assert_eq!(secret, "");
+        assert_eq!(secret.capacity(), cap);
+        // SAFETY: Reading `0..cap` bytes inside the existing allocation verifies zeroization.
+        unsafe {
+            let raw = std::slice::from_raw_parts(secret.as_ptr(), cap);
+            assert!(raw.iter().all(|&byte| byte == 0));
+        }
+    }
+
+    #[test]
+    fn select_pam_service_in_prefers_trellis_lock_then_vlock_then_login() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |dur| dur.as_nanos());
+        let dir = std::env::temp_dir().join(format!("trellis-pam-test-{unique}"));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        assert_eq!(select_pam_service_in(&dir), "login");
+
+        assert!(fs::write(dir.join("vlock"), "#%PAM-1.0\n").is_ok());
+        assert_eq!(select_pam_service_in(&dir), "vlock");
+
+        assert!(fs::write(dir.join("trellis-lock"), "#%PAM-1.0\n").is_ok());
+        assert_eq!(select_pam_service_in(&dir), "trellis-lock");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_fprintd_line_classifies_match_retry_failure_and_unavailable() {
+        assert_eq!(
+            parse_fprintd_line("Verify result: verify-match (done)"),
+            Some(FprintEvent::Matched)
+        );
+        assert_eq!(
+            parse_fprintd_line("Verify result: verify-no-match (done)"),
+            Some(FprintEvent::Failed(String::from(
+                "Fingerprint did not match"
+            )))
+        );
+        assert_eq!(
+            parse_fprintd_line("Verify result: verify-retry-scan (not done)"),
+            Some(FprintEvent::Retry(String::from("Retry fingerprint scan")))
+        );
+        assert_eq!(
+            parse_fprintd_line("Place your right index finger on the sensor"),
+            Some(FprintEvent::Prompt(String::from(
+                "Place your right index finger on the sensor"
+            )))
+        );
+        assert_eq!(
+            parse_fprintd_line(
+                "Impossible to verify: net.reactivated.Fprint.Error.NoEnrolledPrints"
+            ),
+            Some(FprintEvent::Unavailable)
+        );
+        assert_eq!(parse_fprintd_line("   "), None);
+    }
+}

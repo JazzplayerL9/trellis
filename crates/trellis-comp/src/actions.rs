@@ -153,6 +153,8 @@ pub enum CompositorAction {
     SpawnLauncher,
     /// Launch the Rhai ephemeral-tool slide-out drawer (`Super+Shift+D`).
     SpawnDrawer,
+    /// Lock the active Wayland session via `trellis-shell --lock` (`Super+Shift+L`).
+    LockSession,
     /// Toggle a named scratchpad slot.
     ToggleScratchpad(String),
 }
@@ -172,6 +174,8 @@ pub enum ActionOutcome {
     SpawnLauncherRequested,
     /// Request the Wayland frontend to spawn the Rhai slide-out drawer (`Super+Shift+D`).
     SpawnDrawerRequested,
+    /// Request the Wayland frontend to lock the session via `trellis-shell --lock`.
+    LockSessionRequested,
     /// Forward an immutable shell/supervisor escape hatch signal (safe mode, AI console, etc.).
     ShellSignal(&'static str),
     /// User requested a clean compositor/session logout (`Super+Shift+E`).
@@ -210,6 +214,9 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         }
         (true, false, KeySymbol::Letter('r' | 'R')) => {
             return Some(CompositorAction::ReloadSession);
+        }
+        (false, true, KeySymbol::Letter('l' | 'L')) => {
+            return Some(CompositorAction::LockSession);
         }
         _ => {}
     }
@@ -427,6 +434,10 @@ mod tests {
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('e')),
             Some(CompositorAction::ExitSession)
+        );
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('l')),
+            Some(CompositorAction::LockSession)
         );
     }
 

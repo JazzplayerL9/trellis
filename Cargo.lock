@@ -3646,6 +3646,7 @@ dependencies = [
  "clap",
  "eframe",
  "egui",
+ "libc",
  "smithay-client-toolkit",
  "thiserror 2.0.21",
  "tokio",
@@ -3656,6 +3657,7 @@ dependencies = [
  "trellis-rhai-host",
  "trellis-supervisor",
  "wayland-client",
+ "xkbcommon",
 ]
 
 [[package]]

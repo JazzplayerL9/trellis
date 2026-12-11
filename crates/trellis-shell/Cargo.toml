@@ -24,6 +24,8 @@ tracing-subscriber.workspace = true
 trellis-proto.workspace = true
 trellis-rhai-host = { path = "../trellis-rhai-host" }
 wayland-client.workspace = true
+libc = "0.2"
+xkbcommon = { version = "0.8", default-features = false }
 
 [dev-dependencies]
 trellis-comp = { path = "../trellis-comp" }

@@ -19,8 +19,14 @@ pub mod drawer;
 pub mod ipc_client;
 pub mod launcher;
 pub mod layer_shell;
+pub mod lock_screen;
+pub mod pam;
 pub mod pixel_font;
 pub mod theme;
 
 pub use layer_shell::{LayerShellClient, LayerShellError};
+pub use lock_screen::{
+    AuthVisualState, LockScreenError, SessionLockOptions, run_default_screen_locker,
+    run_session_locker,
+};
 pub use theme::ResolvedTheme;

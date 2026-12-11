@@ -12,9 +12,11 @@ use trellis_shell::drawer::{DrawerState, render_drawer_ui};
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
 use trellis_shell::launcher::run_terminal_launcher;
 use trellis_shell::layer_shell::LayerShellClient;
+use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::theme::ResolvedTheme;
 
 /// Command-line flags for `trellis-shell`.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Parser)]
 #[command(
     name = "trellis-shell",
@@ -36,6 +38,10 @@ struct Cli {
     /// Run the Rhai `UiNode` slide-out drawer (triggered by `Super+D` or clicking `TOOLS`).
     #[arg(long)]
     drawer: bool,
+
+    /// Lock the active Wayland session via `ext-session-lock-v1` (PAM + optional `fprintd`).
+    #[arg(long)]
+    lock: bool,
 
     /// Explicit Wayland socket path for `--layer-shell` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
@@ -138,6 +144,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if cli.launcher {
         run_terminal_launcher()?;
+        return Ok(());
+    }
+
+    if cli.lock {
+        run_default_screen_locker()?;
         return Ok(());
     }
 

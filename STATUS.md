@@ -8,8 +8,8 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- **Milestone 4 complete on `dev`:** Interactive `trellis-shell` bar widgets (layer-bar `wl_pointer` routing in `trellis-comp`, clickable Audio mute / scroll ±5% volume, clickable Power Profile cycle, clickable `TOOLS` pill) and the sandboxed `trellis-rhai-host` `UiNode` slide-out drawer (`trellis-shell --drawer` / `Super+Shift+D`, built-in live System Sprout + `~/.config/trellis/sprouts/*.rhai` loader + Privacy Blackout suspension) implemented and verified.
-- **Ordered next-up queue:** PAM/`fprintd` Wayland screen locker client (`ext-session-lock-v1`).
+- **Milestone 5 complete on `dev`:** PAM (`libpam`) + `fprintd` Wayland `ext-session-lock-v1` screen locker client (`trellis-shell --lock`, `Super+Shift+L` escape hatch in `trellis-comp`, `PrepareForSleep` session-lock launch in `trellis-supervisor`, `/etc/pam.d/trellis-lock`, and isolated Wayland `tests/session_lock_e2e.rs`) implemented and verified.
+- **Ordered next-up queue:** Milestone 6 — **`ext-idle-notify-v1` idle timeout daemon wiring & `trellis-safe-shell` / `trellis-rescue-tui`**, followed by fractional/mismatched `wl_shm` scale, popup keyboard grabs, destructive-keybind confirmation, `XWayland` move/resize requests, and bidirectional `trellis-mcp` + remaining `zbus` integrations.
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -63,11 +63,12 @@
 - [x] **Bi-directional X11 ↔ Wayland clipboard (Session 16):** wired `XwmHandler::{allow_selection_access, new_selection, cleared_selection, send_selection}` and `SelectionHandler::{new_selection, send_selection}` with focus-gating for X11 reads, session-lock protection, bounded Wayland→X11 send queue drained on the `XWayland` calloop thread, clean disconnect teardown, and real `xclip` ↔ `wl-copy`/`wl-paste` E2E test in `tests/xwayland_e2e.rs`
 - [x] **Live DRM output hotplug (Session 16):** `UdevBackend` monitor + pure `plan_output_hotplug` reconciliation in `wayland_drm.rs` (plug/unplug/mode-swap/all-disconnected without crashing, plus `ActivateSession` re-scan) and live `HeadlessWaylandState::resize_output_scaled` propagating `wl_output` mode/scale, `xdg_toplevel` tiling, `wlr-layer-shell` bar width, and `ext-session-lock-v1` lock surface sizes
 - [x] **Interactive `trellis-shell` bar widgets & Rhai `UiNode` slide-out drawer (Session 16):** layer-bar `wl_pointer` routing in `trellis-comp`; `SeatHandler`/`PointerHandler` + hit-tested clickable/scrollable Audio, Power Profile, and `TOOLS` pills in `trellis-shell --layer-shell`; sandboxed `trellis-rhai-host` `UiNode` drawer (`trellis-shell --drawer` / `Super+Shift+D`) with built-in live System Sprout, `~/.config/trellis/sprouts/*.rhai` loader, quick controls, and Privacy Blackout suspension
+- [x] **PAM / `fprintd` `ext-session-lock-v1` screen locker client (Session 17 / Milestone 5):** `crates/trellis-shell/src/pam.rs` (volatile zeroization, `trellis-lock` -> `vlock` -> `login` PAM service selection, `libpam` FFI + conversation callback, concurrent `fprintd-verify` `FprintdWatcher`), `crates/trellis-shell/src/lock_screen.rs` (`--lock` `ext-session-lock-v1` multi-output `wl_shm` UI + direct `wl_keyboard`/`xkbcommon 0.8`), `Super+Shift+L` immutable keybind + `HeadlessWaylandServer::spawn_screen_locker` in `trellis-comp`, `SleepInhibitor::activate_session_lock` in `trellis-supervisor`, `systemd/trellis-lock.pam` + PKGBUILD packaging, and isolated Wayland `crates/trellis-shell/tests/session_lock_e2e.rs`
 
 ## Next Up (Ordered TODO)
-1. **Known gaps from review round 1 (deferred, feature-sized):** fractional/mismatched `wl_shm` buffer scale (integer-division blit); popup keyboard grabs; confirmation for destructive keybinds (`Super+Shift+E`); supervisor roles are verified by peer executable only (same-UID processes can still spoof).
-2. **`XWayland` follow-ups:** honor X11 `move_request`/`resize_request` (interactive moves), confirm HiDPI rendering of X11 surfaces on bare metal.
-3. **PAM/`fprintd` screen locker client + `ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`:** Pair a real Wayland `ext-session-lock-v1` client with `trellis-comp` and build the minimal TTY rescue console paired with `trellis-boot-guard`.
+1. **Milestone 6 (`ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`):** Wire compositor idle timers into `trellis-shell --lock` / DPMS and build the minimal TTY rescue console paired with `trellis-boot-guard`.
+2. **Known gaps from review round 1 (deferred, feature-sized):** fractional/mismatched `wl_shm` buffer scale (integer-division blit); popup keyboard grabs; confirmation for destructive keybinds (`Super+Shift+E`); supervisor roles are verified by peer executable only (same-UID processes can still spoof).
+3. **`XWayland` follow-ups:** honor X11 `move_request`/`resize_request` (interactive moves), confirm HiDPI rendering of X11 surfaces on bare metal.
 4. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
 
 ## Known Blockers / Environment Notes
@@ -81,6 +82,15 @@
 ## Session Handoff Log
 
 *Sessions 1–9: see [`docs/SESSION_LOG_ARCHIVE.md`](./docs/SESSION_LOG_ARCHIVE.md).*
+
+### 2026-12-11 — Session 17 (Branch `dev`: Milestone 5 PAM / `fprintd` `ext-session-lock-v1` Screen Locker Client)
+- **Author:** Antigravity + User (`zajones`).
+- **Delivered:**
+  1. **PAM + `fprintd` Auth Backend (`crates/trellis-shell/src/pam.rs` & `systemd/trellis-lock.pam`):** volatile byte zeroization (`zeroize_string`), PAM service fallback (`trellis-lock` -> `vlock` -> `login`), direct `libpam` FFI + C-heap conversation callback with `pam_acct_mgmt` validation and RAII `pam_end`, and non-blocking `fprintd-verify` `FprintdWatcher` killed cleanly on `Drop`.
+  2. **Wayland Session-Lock Client (`crates/trellis-shell/src/lock_screen.rs`, `main.rs --lock`):** multi-output `ext-session-lock-v1` surface creation via SCTK `SessionLockState`, direct `wl_keyboard` + `xkbcommon 0.8` key/UTF-8 handling, `LockUiState` password zeroization on submit/unlock/drop, themed BGRA lock card (`TRELLIS LOCKED`, clock, masked dots, denial highlights, `fprintd` status), `event_queue.roundtrip` unlock sync, and PAM verification on a worker thread.
+  3. **Compositor & `logind` Plumbing:** `Super+Shift+L` escape hatch (`CompositorAction::LockSession` -> `ActionOutcome::LockSessionRequested` -> `HeadlessWaylandServer::spawn_screen_locker`) in `trellis-comp`, `HeadlessWaylandServer::inject_evdev_key` test helper, and `SleepInhibitor::activate_session_lock` launching `trellis-shell --lock` on `PrepareForSleep(true)` in `trellis-supervisor`.
+  4. **Packaging & E2E Tests:** added `pam` dep, `fprintd` optdep, and `/etc/pam.d/trellis-lock` install to both `trellis-desktop-local` and `trellis-desktop-git` `PKGBUILD`s; added `crates/trellis-shell/tests/session_lock_e2e.rs` verifying real Wayland lock + Privacy Blackout + rejected password + accepted unlock across 5 consecutive runs.
+- **Verification:** `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings`, `cargo test -p trellis-comp --lib --test headless_wayland --test popup_e2e --offline` (109 passed), `cargo test --workspace --exclude trellis-comp --offline` (107 passed, including `session_lock_e2e` passing 5/5 consecutive runs), and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` all passed cleanly.
 
 ### 2026-12-01 — Session 16 (Branch `dev`: Keyring Compatibility, Graceful Browser Reload Close & Per-Surface `wl_shm` GPU Texture Cache)
 - **Author:** Antigravity + User (`zajones`).

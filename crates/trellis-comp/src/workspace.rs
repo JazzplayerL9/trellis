@@ -866,6 +866,7 @@ impl CompositorCore {
             CompositorAction::SpawnTerminal => ActionOutcome::SpawnTerminalRequested,
             CompositorAction::SpawnLauncher => ActionOutcome::SpawnLauncherRequested,
             CompositorAction::SpawnDrawer => ActionOutcome::SpawnDrawerRequested,
+            CompositorAction::LockSession => ActionOutcome::LockSessionRequested,
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired

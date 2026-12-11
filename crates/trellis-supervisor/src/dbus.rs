@@ -198,6 +198,8 @@ pub trait SleepInhibitor {
     fn release(&mut self) -> bool;
     /// Returns `true` if an inhibitor is currently held.
     fn is_held(&self) -> bool;
+    /// Launches the Wayland session locker before system suspend (`trellis-shell --lock`).
+    fn activate_session_lock(&mut self) {}
 }
 
 /// Production [`SleepInhibitor`] backed by `org.freedesktop.login1.Manager.Inhibit`.
@@ -220,6 +222,33 @@ impl SleepInhibitor for LogindInhibitor {
 
     fn is_held(&self) -> bool {
         self.fd.is_some()
+    }
+
+    fn activate_session_lock(&mut self) {
+        let exe = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(|dir| dir.join("trellis-shell")))
+            .filter(|candidate| candidate.is_file());
+        let mut cmd = exe.map_or_else(
+            || std::process::Command::new("trellis-shell"),
+            std::process::Command::new,
+        );
+        cmd.arg("--lock")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let pid = child.id();
+                tracing::info!(pid, "launched trellis-shell --lock before suspend");
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to spawn trellis-shell --lock on PrepareForSleep");
+            }
+        }
     }
 }
 
@@ -447,8 +476,10 @@ async fn apply_inhibitor_directives<I: SleepInhibitor>(
             }
             SleepLockDirective::EngageScreenLockPrivacy
             | SleepLockDirective::ReleaseScreenLockPrivacy
-            | SleepLockDirective::ActivateSessionLock
             | SleepLockDirective::DeactivateSessionLock => {}
+            SleepLockDirective::ActivateSessionLock => {
+                inhibitor.activate_session_lock();
+            }
         }
     }
 }

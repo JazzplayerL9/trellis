@@ -3703,6 +3703,9 @@ impl HeadlessWaylandServer {
             ActionOutcome::SpawnDrawerRequested => {
                 self.spawn_drawer();
             }
+            ActionOutcome::LockSessionRequested => {
+                self.spawn_screen_locker();
+            }
             ActionOutcome::PrivacyChanged(_)
             | ActionOutcome::ShellSignal(_)
             | ActionOutcome::ExitRequested
@@ -4376,6 +4379,34 @@ impl HeadlessWaylandServer {
             }
         }
     }
+
+    /// Spawns the PAM + `fprintd` `ext-session-lock-v1` locker (`Super+Shift+L`).
+    pub fn spawn_screen_locker(&mut self) {
+        if self.spawns_frozen || self.state.is_session_locked() {
+            return;
+        }
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let mut cmd = Command::new("trellis-shell");
+        cmd.arg("--lock")
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match cmd.spawn() {
+            Ok(child) => {
+                info!(pid = child.id(), "spawned Super+Shift+L session locker");
+                self.spawned_children.push(child);
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to launch Super+Shift+L session locker");
+            }
+        }
+    }
     /// Spawns a terminal in `cwd` (see [`Self::spawn_terminal_session`]).
     pub fn spawn_terminal_in_dir(&mut self, cwd: Option<&Path>) -> Option<u32> {
         self.spawn_terminal_session(cwd, None)
@@ -4473,6 +4504,24 @@ impl HeadlessWaylandServer {
         self.state.forward_key_event(xkb_keycode, state);
         self.display.flush_clients()?;
         Ok(())
+    }
+
+    /// Injects a hardware evdev key press or release (`evdev_code + 8` XKB keycode) to the
+    /// currently focused Wayland client and flushes immediately.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
+    pub fn inject_evdev_key(
+        &mut self,
+        evdev_code: u32,
+        pressed: bool,
+    ) -> Result<(), HeadlessError> {
+        let state = if pressed {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
+        self.forward_key_event(evdev_code.saturating_add(8), state)
     }
 
     /// Applies relative pointer motion `(dx, dy)` and flushes outgoing `wl_pointer` events.
