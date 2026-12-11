@@ -23,6 +23,9 @@ use wayland_client::protocol::{
     wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1, ext_idle_notifier_v1,
+};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1, ext_session_lock_surface_v1, ext_session_lock_v1,
 };
@@ -39,6 +42,9 @@ struct TestClientState {
     decoration_mgr: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     lock_manager: Option<ext_session_lock_manager_v1::ExtSessionLockManagerV1>,
+    idle_notifier: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
+    idle_idled_count: usize,
+    idle_resumed_count: usize,
     seat: Option<wl_seat::WlSeat>,
     bound_output: Option<wl_output::WlOutput>,
     outputs_seen: usize,
@@ -88,6 +94,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for TestClientState {
                 }
                 "ext_session_lock_manager_v1" => {
                     state.lock_manager = Some(registry.bind(name, version.min(1), qh, ()));
+                }
+                "ext_idle_notifier_v1" => {
+                    state.idle_notifier = Some(registry.bind(name, version.min(2), qh, ()));
                 }
                 "wl_seat" => {
                     state.seat = Some(registry.bind(name, version.min(7), qh, ()));
@@ -298,6 +307,35 @@ impl Dispatch<ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ()> for Test
         {
             surface.ack_configure(serial);
             state.lock_surface_sizes.push((width, height));
+        }
+    }
+}
+
+impl Dispatch<ext_idle_notifier_v1::ExtIdleNotifierV1, ()> for TestClientState {
+    fn event(
+        _: &mut Self,
+        _: &ext_idle_notifier_v1::ExtIdleNotifierV1,
+        _: ext_idle_notifier_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ext_idle_notification_v1::ExtIdleNotificationV1, ()> for TestClientState {
+    fn event(
+        state: &mut Self,
+        _: &ext_idle_notification_v1::ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => state.idle_idled_count += 1,
+            ext_idle_notification_v1::Event::Resumed => state.idle_resumed_count += 1,
+            _ => {}
         }
     }
 }
@@ -1547,6 +1585,81 @@ fn output_hotplug_resize_updates_scale_and_relayouts_tiling()
     assert!(!server.state_mut().resize_output_scaled(0, 1080, 1));
 
     drop(server);
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}
+
+#[test]
+fn ext_idle_notify_fires_idled_after_timeout_and_resumed_on_input()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("idle-notify");
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-idle-0",
+        TrellisConfig::default(),
+        1280,
+        720,
+    )?;
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let srv_bg = Arc::clone(&shared_srv);
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let conn = Connection::from_socket(UnixStream::connect(&socket_path)?)?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = TestClientState::default();
+    let _reg = conn.display().get_registry(&qh, ());
+    queue.roundtrip(&mut state)?;
+
+    let notifier = state
+        .idle_notifier
+        .clone()
+        .ok_or("compositor did not advertise ext_idle_notifier_v1")?;
+    let seat = state
+        .seat
+        .clone()
+        .ok_or("compositor did not advertise wl_seat")?;
+    let notification = notifier.get_idle_notification(60, &seat, &qh, ());
+    queue.roundtrip(&mut state)?;
+
+    let idled_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < idled_deadline && state.idle_idled_count == 0 {
+        std::thread::sleep(Duration::from_millis(15));
+        queue.roundtrip(&mut state)?;
+    }
+    assert_eq!(state.idle_idled_count, 1, "idled must fire after timeout");
+    assert_eq!(state.idle_resumed_count, 0);
+
+    {
+        let mut guard = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
+        guard.inject_evdev_key(30, true)?;
+        guard.inject_evdev_key(30, false)?;
+    }
+
+    let resumed_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < resumed_deadline && state.idle_resumed_count == 0 {
+        std::thread::sleep(Duration::from_millis(15));
+        queue.roundtrip(&mut state)?;
+    }
+    assert_eq!(state.idle_resumed_count, 1, "resumed must fire after input");
+
+    notification.destroy();
+    notifier.destroy();
+    queue.roundtrip(&mut state)?;
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }

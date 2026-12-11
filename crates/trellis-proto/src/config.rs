@@ -171,6 +171,15 @@ impl Default for TrellisConfig {
                     sticky: None,
                     scratchpad: None,
                 },
+                WindowRuleConfig {
+                    name: "trellis-safe-shell".to_owned(),
+                    app_id_regex: Some("^trellis-safe-shell$".to_owned()),
+                    title_regex: None,
+                    tag: None,
+                    floating: Some(true),
+                    sticky: None,
+                    scratchpad: None,
+                },
             ],
             autostart: Vec::new(),
         }
@@ -644,6 +653,8 @@ pub struct PrivacyConfig {
     pub mask_clipboard_after_blackout: bool,
     /// Thickness of the compositor-rendered privacy frame border in pixels (`1..=16`).
     pub indicator_border_px: u16,
+    /// Seconds of user inactivity before automatic `ext-session-lock-v1` engagement (`0..=86_400`; `0` disables).
+    pub idle_lock_timeout_secs: u64,
 }
 
 impl Default for PrivacyConfig {
@@ -652,15 +663,17 @@ impl Default for PrivacyConfig {
             blackout_on_screen_lock: true,
             mask_clipboard_after_blackout: true,
             indicator_border_px: 3,
+            idle_lock_timeout_secs: 300,
         }
     }
 }
 
 impl PrivacyConfig {
-    /// Validates privacy indicator border thickness.
+    /// Validates privacy indicator border thickness and idle auto-lock timeout bounds.
     ///
     /// # Errors
-    /// Returns [`ProtoError::Validation`] if `indicator_border_px` is `0` or exceeds `16`.
+    /// Returns [`ProtoError::Validation`] if `indicator_border_px` is `0` or exceeds `16`, or
+    /// if `idle_lock_timeout_secs` exceeds `86_400`.
     pub fn validate(&self) -> Result<(), ProtoError> {
         if self.indicator_border_px == 0 || self.indicator_border_px > 16 {
             return Err(ProtoError::Validation {
@@ -668,6 +681,15 @@ impl PrivacyConfig {
                 reason: format!(
                     "indicator_border_px {} must be within 1..=16",
                     self.indicator_border_px
+                ),
+            });
+        }
+        if self.idle_lock_timeout_secs > 86_400 {
+            return Err(ProtoError::Validation {
+                field: "privacy.idle_lock_timeout_secs".to_owned(),
+                reason: format!(
+                    "idle_lock_timeout_secs {} must not exceed 86400 seconds",
+                    self.idle_lock_timeout_secs
                 ),
             });
         }
@@ -1102,5 +1124,24 @@ mod tests {
             assert!(json.contains(section), "schema missing `{section}`");
         }
         Ok(())
+    }
+
+    #[test]
+    fn privacy_idle_lock_timeout_validation_accepts_bounds_and_rejects_excessive() {
+        let mut cfg = PrivacyConfig::default();
+        assert_eq!(cfg.idle_lock_timeout_secs, 300);
+        assert!(cfg.validate().is_ok());
+
+        cfg.idle_lock_timeout_secs = 0;
+        assert!(cfg.validate().is_ok());
+
+        cfg.idle_lock_timeout_secs = 86_400;
+        assert!(cfg.validate().is_ok());
+
+        cfg.idle_lock_timeout_secs = 86_401;
+        assert!(matches!(
+            cfg.validate(),
+            Err(ProtoError::Validation { field, .. }) if field == "privacy.idle_lock_timeout_secs"
+        ));
     }
 }

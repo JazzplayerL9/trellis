@@ -22,3 +22,4 @@ pub mod checkpoint;
 pub mod durable;
 pub mod error;
 pub mod forensics;
+pub mod rescue;

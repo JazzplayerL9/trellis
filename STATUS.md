@@ -8,8 +8,8 @@
 **Phase 2 + Phase 3 Live Self-Hosting** *(Running bare-metal on Arch Linux `--drm` with auto-`HiDPI`, multi-client tiling, clickable workspace bar, and `trellis-rhai-host`)*
 
 ## Active Work in Progress
-- **Milestone 5 complete on `dev`:** PAM (`libpam`) + `fprintd` Wayland `ext-session-lock-v1` screen locker client (`trellis-shell --lock`, `Super+Shift+L` escape hatch in `trellis-comp`, `PrepareForSleep` session-lock launch in `trellis-supervisor`, `/etc/pam.d/trellis-lock`, and isolated Wayland `tests/session_lock_e2e.rs`) implemented and verified.
-- **Ordered next-up queue:** Milestone 6 — **`ext-idle-notify-v1` idle timeout daemon wiring & `trellis-safe-shell` / `trellis-rescue-tui`**, followed by fractional/mismatched `wl_shm` scale, popup keyboard grabs, destructive-keybind confirmation, `XWayland` move/resize requests, and bidirectional `trellis-mcp` + remaining `zbus` integrations.
+- **Milestone 6 complete on `dev`:** Wayland `ext-idle-notify-v1` inactivity timers & automatic idle screen locking (`PrivacyConfig::idle_lock_timeout_secs`), `trellis-safe-shell` fallback screen locker (`--lock`) & interactive safe-mode recovery (`Super+Ctrl+Shift+R`), and `trellis-rescue-tui` minimal TTY recovery console (`crates/trellis-boot-guard/src/rescue.rs`) implemented and verified.
+- **Ordered next-up queue:** Milestone 7 — **Remaining review gaps & `XWayland` / `zbus` / `trellis-mcp` items** (fractional `wl_shm` scale, popup keyboard grabs, destructive keybind confirmation, X11 move/resize requests, NetworkManager/BlueZ/backlight/`wlr-gamma-control`, and gated `trellis-mcp`).
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -64,12 +64,12 @@
 - [x] **Live DRM output hotplug (Session 16):** `UdevBackend` monitor + pure `plan_output_hotplug` reconciliation in `wayland_drm.rs` (plug/unplug/mode-swap/all-disconnected without crashing, plus `ActivateSession` re-scan) and live `HeadlessWaylandState::resize_output_scaled` propagating `wl_output` mode/scale, `xdg_toplevel` tiling, `wlr-layer-shell` bar width, and `ext-session-lock-v1` lock surface sizes
 - [x] **Interactive `trellis-shell` bar widgets & Rhai `UiNode` slide-out drawer (Session 16):** layer-bar `wl_pointer` routing in `trellis-comp`; `SeatHandler`/`PointerHandler` + hit-tested clickable/scrollable Audio, Power Profile, and `TOOLS` pills in `trellis-shell --layer-shell`; sandboxed `trellis-rhai-host` `UiNode` drawer (`trellis-shell --drawer` / `Super+Shift+D`) with built-in live System Sprout, `~/.config/trellis/sprouts/*.rhai` loader, quick controls, and Privacy Blackout suspension
 - [x] **PAM / `fprintd` `ext-session-lock-v1` screen locker client (Session 17 / Milestone 5):** `crates/trellis-shell/src/pam.rs` (volatile zeroization, `trellis-lock` -> `vlock` -> `login` PAM service selection, `libpam` FFI + conversation callback, concurrent `fprintd-verify` `FprintdWatcher`), `crates/trellis-shell/src/lock_screen.rs` (`--lock` `ext-session-lock-v1` multi-output `wl_shm` UI + direct `wl_keyboard`/`xkbcommon 0.8`), `Super+Shift+L` immutable keybind + `HeadlessWaylandServer::spawn_screen_locker` in `trellis-comp`, `SleepInhibitor::activate_session_lock` in `trellis-supervisor`, `systemd/trellis-lock.pam` + PKGBUILD packaging, and isolated Wayland `crates/trellis-shell/tests/session_lock_e2e.rs`
+- [x] **`ext-idle-notify-v1`, `trellis-safe-shell`, & `trellis-rescue-tui` (Session 17 / Milestone 6):** `PrivacyConfig::idle_lock_timeout_secs` + `trellis-safe-shell` floating rule in `trellis-proto`; `Send`-safe `IdleTracker` + `ExtIdleNotifierV1` global, `pump_once()` auto-lock, `spawn_screen_locker` fallback to `trellis-safe-shell --lock`, `Super+Ctrl+Shift+R` (`safe_mode`) launcher, and `ext_idle_notify_fires_idled_after_timeout_and_resumed_on_input` E2E test in `trellis-comp`; `crates/trellis-boot-guard/src/rescue.rs`, `trellis-rescue-tui`, and `tests/rescue_tui_cli.rs`; minimal no-GPU `trellis-safe-shell` binary + updated PKGBUILDs
 
 ## Next Up (Ordered TODO)
-1. **Milestone 6 (`ext-idle-notify-v1` + `trellis-safe-shell` / `trellis-rescue-tui`):** Wire compositor idle timers into `trellis-shell --lock` / DPMS and build the minimal TTY rescue console paired with `trellis-boot-guard`.
-2. **Known gaps from review round 1 (deferred, feature-sized):** fractional/mismatched `wl_shm` buffer scale (integer-division blit); popup keyboard grabs; confirmation for destructive keybinds (`Super+Shift+E`); supervisor roles are verified by peer executable only (same-UID processes can still spoof).
-3. **`XWayland` follow-ups:** honor X11 `move_request`/`resize_request` (interactive moves), confirm HiDPI rendering of X11 surfaces on bare metal.
-4. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
+1. **Known gaps from review round 1 (deferred, feature-sized):** fractional/mismatched `wl_shm` buffer scale (integer-division blit); popup keyboard grabs; confirmation for destructive keybinds (`Super+Shift+E`); supervisor roles are verified by peer executable only (same-UID processes can still spoof).
+2. **`XWayland` follow-ups:** honor X11 `move_request`/`resize_request` (interactive moves), confirm HiDPI rendering of X11 surfaces on bare metal.
+3. **Bidirectional `trellis-mcp` & remaining `zbus` integrations:** NetworkManager / BlueZ / backlight / `wlr-gamma-control` + MCP server gated by `PrivacyGate`.
 
 ## Known Blockers / Environment Notes
 - **Host toolchain:** `rustc 1.100.1` (Edition 2024), `cargo-mutants 27.1.0`, `nightly-x86_64-unknown-linux-gnu` with `miri` + `rust-src` installed and sysroot cached (`~/.cache/miri`), Arch Linux.
@@ -82,6 +82,15 @@
 ## Session Handoff Log
 
 *Sessions 1–9: see [`docs/SESSION_LOG_ARCHIVE.md`](./docs/SESSION_LOG_ARCHIVE.md).*
+
+### 2026-12-11 — Session 17b (Branch `dev`: Milestone 6 `ext-idle-notify-v1`, `trellis-safe-shell`, & `trellis-rescue-tui`)
+- **Author:** Antigravity + User (`zajones`).
+- **Delivered:**
+  1. **Idle Configuration & Safe-Shell Rule (`crates/trellis-proto/src/config.rs`):** added `PrivacyConfig::idle_lock_timeout_secs` (default `300`, validated `0..=86_400`, backwards-compatible TOML) and floating rule for `^trellis-safe-shell$`.
+  2. **Wayland `ext-idle-notify-v1` & Safe-Mode Wiring (`crates/trellis-comp/src/wayland_headless.rs`, `tests/headless_wayland.rs`):** implemented `Send`-safe `IdleTracker` + `ExtIdleNotifierV1` global (`v2`), activity resets on keyboard/pointer input, `pump_once()` idle auto-lock trigger, automatic `trellis-safe-shell --lock` fallback in `spawn_screen_locker`, `Super+Ctrl+Shift+R` (`safe_mode`) floating terminal launcher (`spawn_safe_shell`), and isolated E2E test `ext_idle_notify_fires_idled_after_timeout_and_resumed_on_input`.
+  3. **`trellis-rescue-tui` Minimal TTY Console (`crates/trellis-boot-guard`):** added `src/rescue.rs` (`RescueContext`, `ConfigHealth`, `inspect_system`, `rollback_config_to_default`, `render_rescue_report`, `execute_rescue_action`), binary `src/bin/rescue_tui.rs`, and CLI integration test `tests/rescue_tui_cli.rs`.
+  4. **`trellis-safe-shell` Fallback Binary & Packaging (`crates/trellis-shell/src/bin/safe_shell.rs`, PKGBUILDs):** built zero-GPU/`egui`-free `trellis-safe-shell` (`--lock`, `--check`, `--rollback-config`, interactive menu) and updated both `trellis-desktop-local` and `trellis-desktop-git` `PKGBUILD`s to install `trellis-safe-shell` and `trellis-rescue-tui`.
+- **Verification:** `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings`, `cargo test -p trellis-comp --lib --test headless_wayland --test popup_e2e --offline` (110 passed), `cargo test --workspace --exclude trellis-comp --offline` (112 passed), and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` all passed cleanly.
 
 ### 2026-12-11 — Session 17 (Branch `dev`: Milestone 5 PAM / `fprintd` `ext-session-lock-v1` Screen Locker Client)
 - **Author:** Antigravity + User (`zajones`).

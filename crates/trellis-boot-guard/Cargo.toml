@@ -8,6 +8,14 @@ repository.workspace = true
 authors.workspace = true
 description = "Boot-level A/B safety, UAPI.1 boot counting, GRUB one-shot fallback, Reboot Checkpoints, and bounded pstore forensics for Trellis Desktop."
 
+[[bin]]
+name = "trellis-boot-guard"
+path = "src/main.rs"
+
+[[bin]]
+name = "trellis-rescue-tui"
+path = "src/bin/rescue_tui.rs"
+
 [lints]
 workspace = true
 

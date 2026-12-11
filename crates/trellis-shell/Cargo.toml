@@ -8,6 +8,14 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[[bin]]
+name = "trellis-shell"
+path = "src/main.rs"
+
+[[bin]]
+name = "trellis-safe-shell"
+path = "src/bin/safe_shell.rs"
+
 [lints]
 workspace = true
 

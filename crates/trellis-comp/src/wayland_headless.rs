@@ -25,14 +25,20 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
+use smithay::reexports::wayland_protocols::ext::idle_notify::v1::server::{
+    ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+    ext_idle_notifier_v1::{self, ExtIdleNotifierV1},
+};
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
+use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
+};
 use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
@@ -319,6 +325,8 @@ pub struct HeadlessWaylandState {
     confirmed_lock: Option<ConfirmedSessionLock>,
     /// Whether at least one lock surface has committed a frame during the active lock.
     lock_surface_committed: bool,
+    /// Tracks `ext-idle-notify-v1` subscriptions and inactivity auto-lock state (`Send`-safe).
+    idle_tracker: IdleTracker,
     /// Most recently committed `wl_shm` pixel snapshots keyed by unique surface [`ObjectId`].
     shm_buffers: HashMap<ObjectId, CapturedShmBuffer>,
     /// Monotonic counter stamped onto newly captured `wl_shm` buffers for GPU texture caching.
@@ -367,32 +375,9 @@ impl HeadlessWaylandState {
         let layer_shell_state = WlrLayerShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let xwayland_shell_state = XWaylandShellState::new::<Self>(dh);
+        let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
 
-        let output = Output::new(
-            DEFAULT_HEADLESS_OUTPUT.to_owned(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Trellis".to_owned(),
-                model: "Headless Virtual Output".to_owned(),
-            },
-        );
-        let mode = OutputMode {
-            size: (
-                i32::try_from(phys_width).unwrap_or(1920),
-                i32::try_from(phys_height).unwrap_or(1080),
-            )
-                .into(),
-            refresh: 60_000,
-        };
-        output.change_current_state(
-            Some(mode),
-            Some(Transform::Normal),
-            Some(OutputScale::Integer(i32::try_from(scale).unwrap_or(1))),
-            Some(Point::from((0, 0))),
-        );
-        output.set_preferred(mode);
-        let _global = output.create_global::<Self>(dh);
+        let output = create_headless_output(dh, phys_width, phys_height, scale);
 
         Ok(Self {
             core,
@@ -436,6 +421,7 @@ impl HeadlessWaylandState {
             session_locked: false,
             confirmed_lock: None,
             lock_surface_committed: false,
+            idle_tracker: IdleTracker::new(),
             shm_buffers: HashMap::new(),
             next_shm_revision: 0,
             dmabuf_buffers: HashMap::new(),
@@ -633,9 +619,82 @@ impl HeadlessWaylandState {
         }
     }
 
+    /// Records fresh user input activity, waking any idled `ext_idle_notification_v1` timers.
+    pub fn notify_input_activity(&mut self) {
+        let now = Instant::now();
+        self.idle_tracker.last_input_activity = now;
+        self.idle_tracker.lock_triggered = false;
+        self.idle_tracker
+            .notifications
+            .retain(|entry| entry.resource.is_alive());
+        for entry in &mut self.idle_tracker.notifications {
+            entry.since = now;
+            if entry.is_idle {
+                entry.resource.resumed();
+                entry.is_idle = false;
+            }
+        }
+    }
+
+    /// Updates idle inhibition state (respecting `ignore_inhibit` input-only notifications).
+    pub fn set_idle_inhibited(&mut self, inhibited: bool) {
+        if self.idle_tracker.inhibited == inhibited {
+            return;
+        }
+        self.idle_tracker.inhibited = inhibited;
+        let now = Instant::now();
+        self.idle_tracker
+            .notifications
+            .retain(|entry| entry.resource.is_alive());
+        for entry in &mut self.idle_tracker.notifications {
+            if entry.ignore_inhibit {
+                continue;
+            }
+            if inhibited {
+                if entry.is_idle {
+                    entry.resource.resumed();
+                    entry.is_idle = false;
+                }
+            } else {
+                entry.since = now;
+            }
+        }
+    }
+
+    /// Evaluates idle timers and returns `true` when automatic idle screen locking should trigger.
+    pub fn tick_idle_notifications(&mut self) -> bool {
+        self.idle_tracker
+            .notifications
+            .retain(|entry| entry.resource.is_alive());
+        let inhibited = self.idle_tracker.inhibited;
+        for entry in &mut self.idle_tracker.notifications {
+            if !entry.is_idle
+                && (!inhibited || entry.ignore_inhibit)
+                && entry.since.elapsed() >= entry.timeout
+            {
+                entry.resource.idled();
+                entry.is_idle = true;
+            }
+        }
+
+        let idle_secs = self.core.config().privacy.idle_lock_timeout_secs;
+        if idle_secs > 0
+            && !self.session_locked
+            && !self.idle_tracker.inhibited
+            && !self.idle_tracker.lock_triggered
+            && self.idle_tracker.last_input_activity.elapsed() >= Duration::from_secs(idle_secs)
+        {
+            self.idle_tracker.lock_triggered = true;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Forwards a physical/nested XKB keycode (`evdev + 8`) to the currently focused Wayland
     /// client via `wl_keyboard`.
     pub fn forward_key_event(&mut self, xkb_keycode: u32, state: KeyState) {
+        self.notify_input_activity();
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let keyboard = self.keyboard.clone();
@@ -655,6 +714,7 @@ impl HeadlessWaylandState {
     /// Moves the pointer to absolute output coordinates `(x, y)` (clamped to output bounds)
     /// and forwards `wl_pointer::motion` to the surface under the cursor.
     pub fn handle_pointer_absolute(&mut self, x: f64, y: f64) {
+        self.notify_input_activity();
         let max_x = f64::from(self.output_size.0.saturating_sub(1));
         let max_y = f64::from(self.output_size.1.saturating_sub(1));
         let cx = if x.is_finite() {
@@ -872,6 +932,7 @@ impl HeadlessWaylandState {
     /// the clicked window on press) and forwards `wl_pointer::button` to the Wayland surface
     /// under the cursor.
     pub fn handle_pointer_button(&mut self, button_code: u32, state: ButtonState) {
+        self.notify_input_activity();
         if state == ButtonState::Pressed && self.popup_under_pointer().is_none() {
             // A press outside every open menu closes them (xdg_popup.popup_done).
             self.dismiss_all_popups();
@@ -933,6 +994,7 @@ impl HeadlessWaylandState {
 
     /// Forwards a pointer scroll/axis event to the Wayland surface under the cursor.
     pub fn handle_pointer_axis(&mut self, horiz: f64, vert: f64, source: AxisSource) {
+        self.notify_input_activity();
         let time = self.elapsed_ms();
         let mut frame = AxisFrame::new(time).source(source);
         if horiz.abs() > f64::EPSILON {
@@ -3290,6 +3352,143 @@ delegate_layer_shell!(HeadlessWaylandState);
 delegate_session_lock!(HeadlessWaylandState);
 delegate_xwayland_shell!(HeadlessWaylandState);
 
+impl GlobalDispatch<ExtIdleNotifierV1, ()> for HeadlessWaylandState {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<ExtIdleNotifierV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let _ = data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ExtIdleNotifierV1, ()> for HeadlessWaylandState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _resource: &ExtIdleNotifierV1,
+        request: ext_idle_notifier_v1::Request,
+        (): &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            ext_idle_notifier_v1::Request::GetIdleNotification { id, timeout, .. } => {
+                let resource = data_init.init(id, ());
+                state
+                    .idle_tracker
+                    .notifications
+                    .push(IdleNotificationEntry {
+                        resource,
+                        timeout: Duration::from_millis(u64::from(timeout)),
+                        since: Instant::now(),
+                        is_idle: false,
+                        ignore_inhibit: false,
+                    });
+            }
+            ext_idle_notifier_v1::Request::GetInputIdleNotification { id, timeout, .. } => {
+                let resource = data_init.init(id, ());
+                state
+                    .idle_tracker
+                    .notifications
+                    .push(IdleNotificationEntry {
+                        resource,
+                        timeout: Duration::from_millis(u64::from(timeout)),
+                        since: Instant::now(),
+                        is_idle: false,
+                        ignore_inhibit: true,
+                    });
+            }
+            ext_idle_notifier_v1::Request::Destroy | _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtIdleNotificationV1, ()> for HeadlessWaylandState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        resource: &ExtIdleNotificationV1,
+        request: ext_idle_notification_v1::Request,
+        (): &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        if matches!(request, ext_idle_notification_v1::Request::Destroy) {
+            let target = resource.id();
+            state
+                .idle_tracker
+                .notifications
+                .retain(|entry| entry.resource.id() != target && entry.resource.is_alive());
+        }
+    }
+}
+
+fn create_headless_output(
+    dh: &DisplayHandle,
+    phys_width: u32,
+    phys_height: u32,
+    scale: u32,
+) -> Output {
+    let output = Output::new(
+        DEFAULT_HEADLESS_OUTPUT.to_owned(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Trellis".to_owned(),
+            model: "Headless Virtual Output".to_owned(),
+        },
+    );
+    let mode = OutputMode {
+        size: (
+            i32::try_from(phys_width).unwrap_or(1920),
+            i32::try_from(phys_height).unwrap_or(1080),
+        )
+            .into(),
+        refresh: 60_000,
+    };
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Normal),
+        Some(OutputScale::Integer(i32::try_from(scale).unwrap_or(1))),
+        Some(Point::from((0, 0))),
+    );
+    output.set_preferred(mode);
+    let _global = output.create_global::<HeadlessWaylandState>(dh);
+    output
+}
+
+#[derive(Debug)]
+struct IdleTracker {
+    notifications: Vec<IdleNotificationEntry>,
+    last_input_activity: Instant,
+    inhibited: bool,
+    lock_triggered: bool,
+}
+
+impl IdleTracker {
+    fn new() -> Self {
+        Self {
+            notifications: Vec::new(),
+            last_input_activity: Instant::now(),
+            inhibited: false,
+            lock_triggered: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct IdleNotificationEntry {
+    resource: ExtIdleNotificationV1,
+    timeout: Duration,
+    since: Instant,
+    is_idle: bool,
+    ignore_inhibit: bool,
+}
+
 /// Builds the tiling core with its single logical output.
 fn new_headless_core(
     config: TrellisConfig,
@@ -3661,6 +3860,7 @@ impl HeadlessWaylandServer {
         mods: KeyModifiers,
         key: KeySymbol,
     ) -> Result<Option<ActionOutcome>, HeadlessError> {
+        self.state.notify_input_activity();
         if self.state.session_locked {
             // While locked no compositor keybind may run (no reload, logout, close, privacy
             // toggle, launcher…); keys fall through to the lock surface instead.
@@ -3705,6 +3905,9 @@ impl HeadlessWaylandServer {
             }
             ActionOutcome::LockSessionRequested => {
                 self.spawn_screen_locker();
+            }
+            ActionOutcome::ShellSignal("safe_mode") => {
+                self.spawn_safe_shell();
             }
             ActionOutcome::PrivacyChanged(_)
             | ActionOutcome::ShellSignal(_)
@@ -4380,16 +4583,24 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Spawns the PAM + `fprintd` `ext-session-lock-v1` locker (`Super+Shift+L`).
+    /// Spawns the PAM + `fprintd` `ext-session-lock-v1` locker (`Super+Shift+L`), falling back
+    /// automatically to `trellis-safe-shell --lock` if `trellis-shell` fails to spawn.
     pub fn spawn_screen_locker(&mut self) {
         if self.spawns_frozen || self.state.is_session_locked() {
             return;
         }
+        if !self.spawn_locker_binary("trellis-shell") {
+            warn!("falling back to trellis-safe-shell --lock after primary locker spawn failure");
+            let _ = self.spawn_locker_binary("trellis-safe-shell");
+        }
+    }
+
+    fn spawn_locker_binary(&mut self, bin: &str) -> bool {
         let runtime_dir = self
             .socket_path
             .parent()
             .unwrap_or_else(|| Path::new("/tmp"));
-        let mut cmd = Command::new("trellis-shell");
+        let mut cmd = Command::new(bin);
         cmd.arg("--lock")
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_RUNTIME_DIR", runtime_dir)
@@ -4399,11 +4610,56 @@ impl HeadlessWaylandServer {
             .stderr(Stdio::null());
         match cmd.spawn() {
             Ok(child) => {
-                info!(pid = child.id(), "spawned Super+Shift+L session locker");
+                info!(pid = child.id(), locker = bin, "spawned session locker");
+                self.spawned_children.push(child);
+                true
+            }
+            Err(err) => {
+                warn!(error = %err, locker = bin, "failed to launch session locker");
+                false
+            }
+        }
+    }
+
+    /// Spawns the safe-mode recovery shell (`Super+Ctrl+Shift+R`) inside a floating terminal.
+    pub fn spawn_safe_shell(&mut self) {
+        if self.spawns_frozen {
+            return;
+        }
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let mut cmd = Command::new("foot");
+        cmd.args([
+            "-a",
+            "trellis-safe-shell",
+            "-T",
+            "Trellis Safe Mode",
+            "-w",
+            "760x480",
+            "-e",
+            "trellis-safe-shell",
+        ])
+        .env("WAYLAND_DISPLAY", &self.socket_name)
+        .env("XDG_RUNTIME_DIR", runtime_dir)
+        .env("XDG_SESSION_TYPE", "wayland")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        if let Some(ref disp) = self.state.x11_display {
+            cmd.env("DISPLAY", disp);
+        }
+        match cmd.spawn() {
+            Ok(child) => {
+                info!(
+                    pid = child.id(),
+                    "spawned Super+Ctrl+Shift+R safe-mode shell"
+                );
                 self.spawned_children.push(child);
             }
             Err(err) => {
-                warn!(error = %err, "failed to launch Super+Shift+L session locker");
+                warn!(error = %err, "failed to launch Super+Ctrl+Shift+R safe-mode shell");
             }
         }
     }
@@ -4643,6 +4899,9 @@ impl HeadlessWaylandServer {
         }
         let _ = self.display.dispatch_clients(&mut self.state)?;
         self.state.resolve_pending_unlock();
+        if self.state.tick_idle_notifications() {
+            self.spawn_screen_locker();
+        }
         self.display.flush_clients()?;
         Ok(())
     }
