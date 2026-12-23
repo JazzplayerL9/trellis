@@ -706,7 +706,26 @@ pub struct PrivacyConfig {
     /// Seconds without input before the displays power off while unlocked (`0..=86_400`;
     /// `0`, the default, disables: an idle desktop locks first, then goes dark).
     pub screen_off_idle_secs: u64,
+    /// The finger the lock screen checks for fingerprint unlock (an fprintd name such as
+    /// `"right-index-finger"`). Unset: fprintd's "any finger", which readers that cannot
+    /// search every stored print (Match-on-Chip sensors such as ELAN `04f3:0c4c`) silently
+    /// narrow to the first enrolled finger.
+    pub fingerprint_finger: Option<String>,
 }
+
+/// The finger names fprintd accepts (`fprintd-verify -f`, `net.reactivated.Fprint`).
+pub const FPRINT_FINGERS: [&str; 10] = [
+    "left-thumb",
+    "left-index-finger",
+    "left-middle-finger",
+    "left-ring-finger",
+    "left-little-finger",
+    "right-thumb",
+    "right-index-finger",
+    "right-middle-finger",
+    "right-ring-finger",
+    "right-little-finger",
+];
 
 impl Default for PrivacyConfig {
     fn default() -> Self {
@@ -717,6 +736,7 @@ impl Default for PrivacyConfig {
             idle_lock_timeout_secs: 300,
             screen_off_locked_secs: 30,
             screen_off_idle_secs: 0,
+            fingerprint_finger: None,
         }
     }
 }
@@ -734,6 +754,17 @@ impl PrivacyConfig {
                 reason: format!(
                     "indicator_border_px {} must be within 1..=16",
                     self.indicator_border_px
+                ),
+            });
+        }
+        if let Some(finger) = &self.fingerprint_finger
+            && !FPRINT_FINGERS.contains(&finger.as_str())
+        {
+            return Err(ProtoError::Validation {
+                field: "privacy.fingerprint_finger".to_owned(),
+                reason: format!(
+                    "{finger:?} is not a finger name; use one of {}",
+                    FPRINT_FINGERS.join(", ")
                 ),
             });
         }
@@ -1279,6 +1310,19 @@ mod tests {
             assert!(json.contains(section), "schema missing `{section}`");
         }
         Ok(())
+    }
+
+    #[test]
+    fn fingerprint_finger_must_be_an_fprintd_name() {
+        let mut cfg = PrivacyConfig::default();
+        assert_eq!(cfg.fingerprint_finger, None);
+        cfg.fingerprint_finger = Some("right-index-finger".to_owned());
+        assert!(cfg.validate().is_ok());
+        cfg.fingerprint_finger = Some("right index".to_owned());
+        assert!(matches!(
+            cfg.validate(),
+            Err(ProtoError::Validation { field, .. }) if field == "privacy.fingerprint_finger"
+        ));
     }
 
     #[test]

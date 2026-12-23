@@ -98,6 +98,9 @@ fn run_fallback_locker(wayland_socket: Option<&Path>) -> ExitCode {
         text: Arc::new(TextRenderer::pixel_fallback()),
         authenticator: Arc::new(PamAuthenticator::for_system()),
         enable_fprintd: true,
+        // No config is read in safe mode, so fprintd's default finger applies; the password
+        // always works.
+        fingerprint_finger: None,
         ready_tx: None,
         status_tx: None,
     });

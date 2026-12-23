@@ -12,7 +12,8 @@
 //! use:
 //! * `wpctl` (`WirePlumber`) for the default sink and source: 5% steps, capped at 100%;
 //! * `brightnessctl`, which goes through `systemd-logind`'s `SetBrightness` when the user
-//!   cannot write the backlight directly, and keeps at least 1% so the panel never goes dark;
+//!   cannot write the backlight directly, and keeps at least 1% (`--min-value=1%`, attached,
+//!   because the value is optional) so the panel never goes dark;
 //! * `playerctl` (MPRIS) for the active media player.
 
 /// A key the compositor handles itself.
@@ -75,7 +76,7 @@ impl MediaKey {
             Self::Mute => &["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
             Self::MicMute => &["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"],
             Self::BrightnessUp => &["brightnessctl", "-q", "set", "5%+"],
-            Self::BrightnessDown => &["brightnessctl", "-q", "-n", "1%", "set", "5%-"],
+            Self::BrightnessDown => &["brightnessctl", "-q", "--min-value=1%", "set", "5%-"],
             Self::PlayPause => &["playerctl", "play-pause"],
             Self::Next => &["playerctl", "next"],
             Self::Previous => &["playerctl", "previous"],
@@ -122,11 +123,11 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["-l", "1.0"])
         );
-        assert!(
-            MediaKey::BrightnessDown
-                .command()
-                .windows(2)
-                .any(|w| w == ["-n", "1%"])
+        // `--min-value` takes an optional argument, so it must be attached: with a space
+        // (`-n 1%`), brightnessctl reads `1%` as the command and changes nothing.
+        assert_eq!(
+            MediaKey::BrightnessDown.command(),
+            ["brightnessctl", "-q", "--min-value=1%", "set", "5%-"]
         );
         assert_eq!(MediaKey::Mute.command().last(), Some(&"toggle"));
         assert_eq!(

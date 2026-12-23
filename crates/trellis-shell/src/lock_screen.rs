@@ -488,6 +488,8 @@ pub struct SessionLockOptions {
     pub authenticator: Arc<dyn Authenticator>,
     /// Whether to start concurrent `fprintd-verify` scanning.
     pub enable_fprintd: bool,
+    /// The finger `fprintd-verify` checks (`None`: fprintd's "any finger").
+    pub fingerprint_finger: Option<String>,
     /// Optional channel notified once the lock is confirmed and the first surface frame committed.
     pub ready_tx: Option<Sender<()>>,
     /// Optional channel notified whenever [`AuthVisualState`] transitions (`Verifying`, `Denied`, `Unlocked`).
@@ -509,6 +511,7 @@ pub fn run_default_screen_locker() -> Result<(), LockScreenError> {
         text: TextRenderer::system(&config.theme.font_family),
         authenticator: Arc::new(PamAuthenticator::for_system()),
         enable_fprintd: true,
+        fingerprint_finger: config.privacy.fingerprint_finger.clone(),
         ready_tx: None,
         status_tx: None,
     })
@@ -778,7 +781,7 @@ pub fn run_session_locker(opts: SessionLockOptions) -> Result<(), LockScreenErro
         .then(|| String::from("Place finger or enter password"));
     let _fprint_watcher = opts
         .enable_fprintd
-        .then(|| FprintdWatcher::spawn(&opts.username, &fp_tx));
+        .then(|| FprintdWatcher::spawn(&opts.username, opts.fingerprint_finger.as_deref(), &fp_tx));
 
     let xkb_ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
     let fallback_xkb =

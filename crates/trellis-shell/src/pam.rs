@@ -395,6 +395,18 @@ pub fn parse_fprintd_line(line: &str) -> Option<FprintEvent> {
     }
 }
 
+/// Arguments for `fprintd-verify`: `-f FINGER` when one is chosen, then `--` and the user, so
+/// a user name can never be read as an option.
+#[must_use]
+pub fn fprintd_verify_args(username: &str, finger: Option<&str>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(finger) = finger {
+        args.extend(["-f".to_owned(), finger.to_owned()]);
+    }
+    args.extend(["--".to_owned(), username.to_owned()]);
+    args
+}
+
 /// What one `fprintd-verify` run amounted to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
@@ -474,21 +486,20 @@ impl FprintdWatcher {
     /// cleanly when `fprintd-verify` is missing or no prints are enrolled, emitting
     /// [`FprintEvent::Unavailable`].
     #[must_use]
-    pub fn spawn(username: &str, tx: &Sender<FprintEvent>) -> Self {
+    pub fn spawn(username: &str, finger: Option<&str>, tx: &Sender<FprintEvent>) -> Self {
         let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let worker_child = Arc::clone(&child_slot);
         let worker_stop = Arc::clone(&stop);
         let worker_tx = tx.clone();
-        let user = username.to_owned();
+        let args = fprintd_verify_args(username, finger);
 
         let handle = thread::spawn(move || {
             let mut lost_in_row = 0_u32;
             while !worker_stop.load(Ordering::Acquire) {
                 let started = Instant::now();
                 let spawn_result = Command::new("fprintd-verify")
-                    .arg("--")
-                    .arg(&user)
+                    .args(&args)
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -623,8 +634,8 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{
-        FprintAttempt, FprintEvent, FprintNext, REARM_PAUSE, fprint_next, parse_fprintd_line,
-        select_pam_service_in, zeroize_string,
+        FprintAttempt, FprintEvent, FprintNext, REARM_PAUSE, fprint_next, fprintd_verify_args,
+        parse_fprintd_line, select_pam_service_in, zeroize_string,
     };
 
     #[test]
@@ -662,6 +673,16 @@ mod tests {
         assert_eq!(select_pam_service_in(&dir), "trellis-lock");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_chosen_finger_is_passed_to_fprintd_verify() {
+        assert_eq!(fprintd_verify_args("zj", None), ["--", "zj"]);
+        assert_eq!(
+            fprintd_verify_args("zj", Some("right-index-finger")),
+            ["-f", "right-index-finger", "--", "zj"]
+        );
+        assert_eq!(fprintd_verify_args("-f", None), ["--", "-f"]);
     }
 
     #[test]

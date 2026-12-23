@@ -117,6 +117,24 @@ fn wait_for_denied(status_rx: &mpsc::Receiver<AuthVisualState>) -> bool {
     false
 }
 
+/// Pumps the shared compositor every 2 ms until the returned flag is set.
+fn spawn_pump(
+    server: &Arc<Mutex<HeadlessWaylandServer>>,
+) -> (Arc<AtomicBool>, thread::JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let pump_stop = Arc::clone(&stop);
+    let pump_srv = Arc::clone(server);
+    let handle = thread::spawn(move || {
+        while !pump_stop.load(Ordering::Acquire) {
+            if let Ok(mut guard) = pump_srv.lock() {
+                let _ = guard.pump_once();
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+    (stop, handle)
+}
+
 #[test]
 fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -134,17 +152,7 @@ fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
     let socket_path = server.socket_path().to_string_lossy().into_owned();
     let comp_shared = Arc::new(Mutex::new(server));
 
-    let stop_pump = Arc::new(AtomicBool::new(false));
-    let pump_stop = Arc::clone(&stop_pump);
-    let pump_srv = Arc::clone(&comp_shared);
-    let pump_handle = thread::spawn(move || {
-        while !pump_stop.load(Ordering::Acquire) {
-            if let Ok(mut guard) = pump_srv.lock() {
-                let _ = guard.pump_once();
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-    });
+    let (stop_pump, pump_handle) = spawn_pump(&comp_shared);
 
     let attempts = Arc::new(Mutex::new(Vec::<String>::new()));
     let (ready_tx, ready_rx) = mpsc::channel();
@@ -162,6 +170,7 @@ fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
             text,
             authenticator: auth,
             enable_fprintd: false,
+            fingerprint_finger: None,
             ready_tx: Some(ready_tx),
             status_tx: Some(status_tx),
         });
