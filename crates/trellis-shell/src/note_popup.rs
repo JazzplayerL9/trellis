@@ -6,8 +6,8 @@
 //!    focused window's id and title, and spawns
 //!    `trellis-shell --note --workshop-command=<cmd> --window-id=<ID> --window-title=<T>`.
 //! 2. This module maps a small `xdg_toplevel` (`app_id` `trellis-note`, auto-floated and
-//!    centred by a default window rule), drawn into `wl_shm` with the shell's pixel font and
-//!    [`ResolvedTheme`] colours, with keys read straight from `wl_keyboard` + `xkbcommon`
+//!    centred by a default window rule), drawn into `wl_shm` at the output's buffer scale with
+//!    the shared [`crate::text`] engine (`theme.font_family`) and [`ResolvedTheme`] colours, with keys read straight from `wl_keyboard` + `xkbcommon`
 //!    (the same stack as [`crate::lock_screen`], so it runs and is tested headlessly).
 //! 3. Enter runs `<cmd> note [--window-id <ID>] -- <TEXT>` (see [`workshop_note_args`] and
 //!    [`run_workshop_note`]) and waits briefly for its verdict. Accepted: the popup closes.
@@ -49,6 +49,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -80,8 +81,10 @@ use tracing::{info, warn};
 use trellis_proto::DEFAULT_WORKSHOP_NOTE_COMMAND;
 use xkbcommon::xkb;
 
-use crate::lock_screen::{fill_rect_bgra, load_user_config_or_default};
-use crate::pixel_font::{GLYPH_H, GLYPH_W, draw_text_bgra, text_pixel_width, text_scale_from_pt};
+use crate::canvas::Canvas;
+use crate::layer_shell::MAX_BUFFER_SCALE;
+use crate::lock_screen::load_user_config_or_default;
+use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
 
 /// Wayland `app_id` of the popup; must match `trellis_comp::NOTE_POPUP_APP_ID` so the default
@@ -400,163 +403,139 @@ impl NoteUiState {
     }
 }
 
-/// Keeps the tail of `text` that fits in `max_chars` glyphs.
-fn visible_tail(text: &str, max_chars: usize) -> &str {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text;
-    }
-    let skip = count.saturating_sub(max_chars);
-    text.char_indices()
-        .nth(skip)
-        .map_or("", |(i, _)| text.get(i..).unwrap_or(""))
-}
-
-/// Cuts `text` to `max_chars` glyphs, ending in `...` when shortened.
-fn ellipsize(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_owned();
-    }
-    let keep = max_chars.saturating_sub(3);
-    let mut out: String = text.chars().take(keep).collect();
-    out.push_str("...");
-    out
-}
-
-fn glyphs_fitting(width_px: u32, scale: u32) -> usize {
-    let advance = GLYPH_W.saturating_add(1).saturating_mul(scale.max(1));
-    usize::try_from(width_px / advance.max(1)).unwrap_or(0)
-}
-
 /// Canvas plus the geometry every draw call needs.
-struct Painter<'a> {
-    canvas: &'a mut [u8],
-    width: u32,
-    height: u32,
+struct Painter<'c, 'a> {
+    canvas: Canvas<'a>,
+    text: &'c TextRenderer,
     scale: u32,
+    size_px: f32,
 }
 
-impl Painter<'_> {
+impl Painter<'_, '_> {
+    /// A logical length in buffer pixels.
+    const fn px(&self, logical: u32) -> u32 {
+        logical.saturating_mul(self.scale)
+    }
+
     fn rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: Color32) {
-        fill_rect_bgra(self.canvas, self.width, self.height, x, y, w, h, color);
+        self.canvas.fill_rect(x, y, w, h, color);
     }
 
-    fn text(&mut self, x: u32, y: u32, text: &str, color: Color32) {
-        draw_text_bgra(
-            self.canvas,
-            self.width,
-            self.height,
-            x,
-            y,
-            text,
-            self.scale,
-            color,
-        );
+    fn rounded(&mut self, (x, y, w, h): (u32, u32, u32, u32), radius: u32, color: Color32) {
+        #[allow(clippy::cast_precision_loss)]
+        let radius_px = self.px(radius) as f32;
+        self.canvas.fill_rounded_rect(x, y, w, h, radius_px, color);
+    }
+
+    /// Draws one line of text whose line box starts at `top`.
+    fn line(&mut self, x: u32, top: u32, text: &str, color: Color32) -> u32 {
+        let baseline = top.saturating_add(self.text.metrics(self.size_px).ascent);
+        self.text
+            .draw(&mut self.canvas, x, baseline, text, self.size_px, color)
+    }
+
+    fn fit(&self, text: &str, max_w: u32) -> String {
+        self.text.ellipsize(text, self.size_px, max_w)
     }
 }
 
-/// Renders the popup into an `Argb8888` (`[B, G, R, A]`) buffer of `width × height`.
+/// Renders the popup into an `Argb8888` (`[B, G, R, A]`) buffer of `width × height` buffer
+/// pixels, laid out for integer buffer `scale` (logical sizes are multiplied by it).
 ///
-/// Draws a faint "note about" hint with the target title, the text field with a cursor (or a
+/// Draws a faint "Note about" hint with the target title, the text field with a cursor (or a
 /// muted placeholder), and a footer with the key hints and the character count (or the last
 /// error, in the urgent colour, which also tints the border).
 pub fn render_note_bgra(
     canvas: &mut [u8],
-    width: u32,
-    height: u32,
+    (width, height, scale): (u32, u32, u32),
     theme: &ResolvedTheme,
     ui: &NoteUiState,
+    text: &TextRenderer,
 ) {
     if width == 0 || height == 0 {
         return;
     }
-    let scale = text_scale_from_pt(theme.font_size_pt());
+    let scale = scale.clamp(1, MAX_BUFFER_SCALE);
     let mut p = Painter {
-        canvas,
-        width,
-        height,
+        canvas: Canvas::new(canvas, width, height),
+        text,
         scale,
+        size_px: font_px(theme.font_size_pt(), scale),
     };
     let border = if ui.error.is_some() {
         theme.urgent
     } else {
         theme.accent
     };
+    let bw = p.px(2);
     p.rect(0, 0, width, height, border);
     p.rect(
-        2,
-        2,
-        width.saturating_sub(4),
-        height.saturating_sub(4),
+        bw,
+        bw,
+        width.saturating_sub(bw.saturating_mul(2)),
+        height.saturating_sub(bw.saturating_mul(2)),
         theme.background,
     );
 
-    let line_h = GLYPH_H.saturating_mul(scale);
-    let pad = 14_u32;
+    let line_h = text.metrics(p.size_px).height();
+    let pad = p.px(14);
     let inner_w = width.saturating_sub(pad.saturating_mul(2));
 
     let hint = ui.target_title.as_deref().map_or_else(
-        || "NOTE - NO WINDOW WAS FOCUSED".to_owned(),
-        |title| format!("NOTE ABOUT: {title}"),
+        || "Note \u{2014} no window was focused".to_owned(),
+        |title| format!("Note about: {title}"),
     );
-    p.text(
-        pad,
-        pad,
-        &ellipsize(&hint, glyphs_fitting(inner_w, scale)),
-        theme.muted,
-    );
+    let hint = p.fit(&hint, inner_w);
+    p.line(pad, pad, &hint, theme.muted);
 
     // Text field.
-    let box_y = pad.saturating_add(line_h).saturating_add(10);
-    let box_h = line_h.saturating_add(16);
-    p.rect(pad, box_y, inner_w, box_h, theme.panel_surface());
-    let text_x = pad.saturating_add(8);
-    let text_y = box_y.saturating_add(8);
-    let shown = visible_tail(&ui.text, glyphs_fitting(inner_w.saturating_sub(20), scale));
+    let field_pad = p.px(8);
+    let box_y = pad.saturating_add(line_h).saturating_add(p.px(8));
+    let box_h = line_h.saturating_add(field_pad.saturating_mul(2));
+    p.rounded((pad, box_y, inner_w, box_h), 6, theme.panel_surface());
+    let text_x = pad.saturating_add(p.px(10));
+    let text_y = box_y.saturating_add(field_pad);
+    let field_w = inner_w.saturating_sub(p.px(24));
+    let shown = text.tail_fitting(&ui.text, p.size_px, field_w);
     if shown.is_empty() {
-        p.text(text_x, text_y, "TYPE A REMARK...", theme.muted);
+        p.line(text_x, text_y, "Type a remark\u{2026}", theme.muted);
     }
-    p.text(text_x, text_y, shown, theme.foreground);
+    let typed_w = p.line(text_x, text_y, shown, theme.foreground);
     let cursor_x = if shown.is_empty() {
         text_x
     } else {
-        text_x
-            .saturating_add(text_pixel_width(shown, scale))
-            .saturating_add(scale)
+        text_x.saturating_add(typed_w).saturating_add(p.px(1))
     };
-    p.rect(cursor_x, text_y, 2, line_h, theme.accent);
+    p.rect(cursor_x, text_y, p.px(2), line_h, theme.accent);
 
     // Footer: key hints and count, or the last error.
-    let footer_y = box_y.saturating_add(box_h).saturating_add(10);
+    let footer_y = box_y.saturating_add(box_h).saturating_add(p.px(8));
     if let Some(err) = &ui.error {
-        p.text(
-            pad,
-            footer_y,
-            &ellipsize(err, glyphs_fitting(inner_w, scale)),
-            theme.urgent,
-        );
+        let err = p.fit(err, inner_w);
+        p.line(pad, footer_y, &err, theme.urgent);
         return;
     }
     if let Some(notice) = &ui.notice {
-        p.text(
-            pad,
-            footer_y,
-            &ellipsize(notice, glyphs_fitting(inner_w, scale)),
-            theme.accent,
-        );
+        let notice = p.fit(notice, inner_w);
+        p.line(pad, footer_y, &notice, theme.accent);
         return;
     }
-    p.text(pad, footer_y, "ENTER SEND   ESC CANCEL", theme.muted);
+    p.line(
+        pad,
+        footer_y,
+        "Enter to send \u{b7} Esc to cancel",
+        theme.muted,
+    );
     let count = format!("{}/{MAX_NOTE_CHARS}", ui.char_count());
     let count_x = width
         .saturating_sub(pad)
-        .saturating_sub(text_pixel_width(&count, scale));
+        .saturating_sub(text.measure(&count, p.size_px));
     let count_color = if ui.char_count() >= MAX_NOTE_CHARS {
         theme.urgent
     } else {
         theme.muted
     };
-    p.text(count_x, footer_y, &count, count_color);
+    p.line(count_x, footer_y, &count, count_color);
 }
 
 /// Options for [`run_note_popup`].
@@ -572,6 +551,8 @@ pub struct NotePopupOptions {
     pub workshop_command: String,
     /// Colours and font size.
     pub theme: ResolvedTheme,
+    /// Font engine for the popup's text (production: `theme.font_family` via fontconfig).
+    pub text: Arc<TextRenderer>,
     /// Notified once the first frame is committed and the keymap is loaded.
     pub ready_tx: Option<Sender<()>>,
 }
@@ -597,6 +578,7 @@ pub fn run_default_note_popup(
         window_title,
         workshop_command: resolve_workshop_command(env_value.as_deref(), Some(configured)),
         theme: ResolvedTheme::from_config(&config.theme),
+        text: TextRenderer::system(&config.theme.font_family),
         ready_tx: None,
     })
 }
@@ -611,10 +593,13 @@ struct NoteApp {
     window: Option<Window>,
     width: u32,
     height: u32,
+    /// Integer buffer scale from the compositor; the buffer is `width·scale × height·scale`.
+    scale: u32,
     configured: bool,
     dirty: bool,
     first_commit_sent: bool,
     theme: ResolvedTheme,
+    text: Arc<TextRenderer>,
     ui: NoteUiState,
     window_id: Option<u64>,
     workshop_command: String,
@@ -635,15 +620,20 @@ impl NoteApp {
         let Some(window) = self.window.as_ref() else {
             return Ok(());
         };
-        let (Ok(w), Ok(h), Ok(stride)) = (
-            i32::try_from(self.width),
-            i32::try_from(self.height),
-            i32::try_from(self.width.saturating_mul(4)),
+        let scale = self.scale.clamp(1, MAX_BUFFER_SCALE);
+        let (buf_w, buf_h) = (
+            self.width.saturating_mul(scale),
+            self.height.saturating_mul(scale),
+        );
+        let (Ok(w), Ok(h), Ok(stride), Ok(scale_i32)) = (
+            i32::try_from(buf_w),
+            i32::try_from(buf_h),
+            i32::try_from(buf_w.saturating_mul(4)),
+            i32::try_from(scale),
         ) else {
             return Ok(());
         };
-        let needed =
-            usize::try_from(self.width.saturating_mul(self.height).saturating_mul(4)).unwrap_or(0);
+        let needed = usize::try_from(u64::from(buf_w) * u64::from(buf_h) * 4).unwrap_or(0);
         if needed > self.pool.len() {
             self.pool
                 .resize(needed)
@@ -653,8 +643,15 @@ impl NoteApp {
             .pool
             .create_buffer(w, h, stride, wl_shm::Format::Argb8888)
             .map_err(|err| NotePopupError::Shm(err.to_string()))?;
-        render_note_bgra(canvas, self.width, self.height, &self.theme, &self.ui);
+        render_note_bgra(
+            canvas,
+            (buf_w, buf_h, scale),
+            &self.theme,
+            &self.ui,
+            &self.text,
+        );
         let surface = window.wl_surface();
+        surface.set_buffer_scale(scale_i32);
         buffer
             .attach_to(surface)
             .map_err(|err| NotePopupError::Shm(err.to_string()))?;
@@ -690,7 +687,7 @@ impl NoteApp {
             }
             Ok(NoteVerdict::Unsorted) => {
                 info!(program = %self.workshop_command, window_id = ?self.window_id, "the workshop kept the quick note as unsorted");
-                self.ui.notice = Some("NO PROJECT FOUND: KEPT AS UNSORTED".to_owned());
+                self.ui.notice = Some("No project found: kept as unsorted".to_owned());
                 self.dirty = true;
                 self.close_at = Some(std::time::Instant::now() + NOTICE_DURATION);
             }
@@ -700,12 +697,12 @@ impl NoteApp {
             }
             Ok(NoteVerdict::Refused(reason)) => {
                 warn!(program = %self.workshop_command, %reason, "the workshop refused the quick note");
-                self.ui.error = Some(reason.to_uppercase());
+                self.ui.error = Some(reason);
                 self.dirty = true;
             }
             Err(err) => {
                 warn!(program = %self.workshop_command, error = %err, "failed to run the workshop note command");
-                self.ui.error = Some(format!("COULD NOT RUN {}: {err}", self.workshop_command));
+                self.ui.error = Some(format!("Could not run {}: {err}", self.workshop_command));
                 self.dirty = true;
             }
         }
@@ -794,10 +791,12 @@ pub fn run_note_popup(opts: NotePopupOptions) -> Result<NoteOutcome, NotePopupEr
         window: None,
         width: DEFAULT_WIDTH,
         height: DEFAULT_HEIGHT,
+        scale: 1,
         configured: false,
         dirty: true,
         first_commit_sent: false,
         theme: opts.theme,
+        text: opts.text,
         ui: NoteUiState::new(opts.window_title),
         window_id: opts.window_id,
         workshop_command: opts.workshop_command,
@@ -872,8 +871,15 @@ impl CompositorHandler for NoteApp {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_surface::WlSurface,
-        _: i32,
+        new_factor: i32,
     ) {
+        let scale = u32::try_from(new_factor)
+            .unwrap_or(1)
+            .clamp(1, MAX_BUFFER_SCALE);
+        if scale != self.scale {
+            self.scale = scale;
+            self.dirty = true;
+        }
     }
 
     fn transform_changed(
@@ -1269,16 +1275,8 @@ mod tests {
     }
 
     #[test]
-    fn visible_tail_and_ellipsize_respect_char_boundaries() {
-        assert_eq!(visible_tail("héllo", 10), "héllo");
-        assert_eq!(visible_tail("héllo", 3), "llo");
-        assert_eq!(visible_tail("héllo", 0), "");
-        assert_eq!(ellipsize("short", 10), "short");
-        assert_eq!(ellipsize("a long title", 8), "a lon...");
-    }
-
-    #[test]
-    fn render_uses_theme_colours_and_flags_errors() {
+    fn render_uses_theme_colours_and_flags_errors() -> Result<(), crate::text::TextError> {
+        let text = crate::text::test_renderer()?;
         let theme = ResolvedTheme::from_config(&TrellisConfig::default().theme);
         let (w, h) = (DEFAULT_WIDTH, DEFAULT_HEIGHT);
         let len = usize::try_from(w * h * 4).unwrap_or(0);
@@ -1294,7 +1292,7 @@ mod tests {
         };
         let mut canvas = vec![0_u8; len];
         let mut ui = NoteUiState::new(Some("Game".to_owned()));
-        render_note_bgra(&mut canvas, w, h, &theme, &ui);
+        render_note_bgra(&mut canvas, (w, h, 1), &theme, &ui, &text);
         assert_eq!(pixel(&canvas, 0, 0), Some(theme.accent), "accent border");
         assert_eq!(pixel(&canvas, w / 2, 6), Some(theme.background));
         assert!(
@@ -1324,8 +1322,8 @@ mod tests {
                 .count()
         };
         let before = accent_px(&canvas);
-        ui.notice = Some("NO PROJECT FOUND: KEPT AS UNSORTED".to_owned());
-        render_note_bgra(&mut canvas, w, h, &theme, &ui);
+        ui.notice = Some("No project found: kept as unsorted".to_owned());
+        render_note_bgra(&mut canvas, (w, h, 1), &theme, &ui, &text);
         assert_eq!(
             pixel(&canvas, 0, 0),
             Some(theme.accent),
@@ -1338,13 +1336,114 @@ mod tests {
         ui.notice = None;
 
         ui.error = Some("could not run".to_owned());
-        render_note_bgra(&mut canvas, w, h, &theme, &ui);
+        render_note_bgra(&mut canvas, (w, h, 1), &theme, &ui, &text);
         assert_eq!(pixel(&canvas, 0, 0), Some(theme.urgent), "error border");
 
         // Degenerate sizes never panic or write out of bounds.
-        render_note_bgra(&mut [], 0, 0, &theme, &ui);
-        render_note_bgra(&mut [0_u8; 16], 2, 2, &theme, &ui);
-        render_note_bgra(&mut [0_u8; 3], 64, 64, &theme, &ui);
+        render_note_bgra(&mut [], (0, 0, 1), &theme, &ui, &text);
+        render_note_bgra(&mut [0_u8; 16], (2, 2, 2), &theme, &ui, &text);
+        render_note_bgra(&mut [0_u8; 3], (64, 64, u32::MAX), &theme, &ui, &text);
+        Ok(())
+    }
+
+    /// Fraction of rows (top to bottom) that contain any non-background pixel.
+    fn inked_rows(canvas: &[u8], w: u32, bg: Color32) -> Vec<bool> {
+        let row_bytes = usize::try_from(w * 4).unwrap_or(4).max(4);
+        canvas
+            .chunks(row_bytes)
+            .map(|row| {
+                row.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| *p != [bg.b(), bg.g(), bg.r(), bg.a()])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn render_at_scale_two_is_drawn_at_full_resolution() -> Result<(), crate::text::TextError> {
+        let text = crate::text::test_renderer()?;
+        let theme = ResolvedTheme::from_config(&TrellisConfig::default().theme);
+        let ui = NoteUiState::new(Some("Game".to_owned()));
+        let (w, h) = (DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        let mut one = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
+        let mut two = vec![0_u8; usize::try_from(w * h * 16).unwrap_or(0)];
+        render_note_bgra(&mut one, (w, h, 1), &theme, &ui, &text);
+        render_note_bgra(&mut two, (w * 2, h * 2, 2), &theme, &ui, &text);
+        // The 2px border scales with the buffer: 4 buffer pixels at scale 2.
+        let px = |c: &[u8], i: usize| c.get(i * 4..i * 4 + 4).map(<[u8]>::to_vec);
+        let accent = Some(vec![
+            theme.accent.b(),
+            theme.accent.g(),
+            theme.accent.r(),
+            255,
+        ]);
+        assert_eq!(
+            px(&two, usize::try_from(w * 2 * 3 + 40).unwrap_or(0)),
+            accent
+        );
+        assert_ne!(px(&one, usize::try_from(w * 3 + 40).unwrap_or(0)), accent);
+        // Same layout, twice the rows inked (text and field are drawn, not stretched).
+        let rows1 = inked_rows(&one, w, theme.background)
+            .iter()
+            .filter(|r| **r)
+            .count();
+        let rows2 = inked_rows(&two, w * 2, theme.background)
+            .iter()
+            .filter(|r| **r)
+            .count();
+        assert!(
+            rows2 >= rows1 * 2 - 4 && rows2 <= rows1 * 2 + 4,
+            "{rows1} vs {rows2}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn typed_text_keeps_its_case_and_long_text_scrolls() -> Result<(), crate::text::TextError> {
+        let text = crate::text::test_renderer()?;
+        let theme = ResolvedTheme::from_config(&TrellisConfig::default().theme);
+        let (w, h) = (DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        let len = usize::try_from(w * h * 4).unwrap_or(0);
+        let render = |typed: &str| {
+            let mut ui = NoteUiState::new(None);
+            ui.push_text(typed);
+            let mut c = vec![0_u8; len];
+            render_note_bgra(&mut c, (w, h, 1), &theme, &ui, &text);
+            c
+        };
+        assert_ne!(
+            render("jump"),
+            render("JUMP"),
+            "lowercase is not shown as uppercase"
+        );
+        // A note far wider than the field still renders (the visible tail), never panics.
+        let long = render(&"word ".repeat(300));
+        assert!(long.as_chunks::<4>().0.contains(&[
+            theme.foreground.b(),
+            theme.foreground.g(),
+            theme.foreground.r(),
+            255
+        ]));
+        Ok(())
+    }
+
+    #[test]
+    fn pixel_fallback_still_renders_the_popup() {
+        let text = crate::text::TextRenderer::pixel_fallback();
+        let theme = ResolvedTheme::from_config(&TrellisConfig::default().theme);
+        let (w, h) = (DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        let mut c = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
+        render_note_bgra(&mut c, (w, h, 1), &theme, &NoteUiState::new(None), &text);
+        assert!(
+            c.as_chunks::<4>().0.contains(&[
+                theme.muted.b(),
+                theme.muted.g(),
+                theme.muted.r(),
+                255
+            ]),
+            "hint and placeholder are drawn with the fallback font"
+        );
     }
 
     #[test]

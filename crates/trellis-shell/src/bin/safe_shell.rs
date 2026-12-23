@@ -14,6 +14,7 @@ use clap::Parser;
 use trellis_proto::TrellisConfig;
 use trellis_proto::config::ThemeConfig;
 use trellis_shell::pam::{PamAuthenticator, current_username};
+use trellis_shell::text::TextRenderer;
 use trellis_shell::{ResolvedTheme, SessionLockOptions, run_session_locker};
 
 #[derive(Debug, Parser)]
@@ -92,6 +93,9 @@ fn run_fallback_locker(wayland_socket: Option<&Path>) -> ExitCode {
         wayland_socket: wayland_socket.map(|p| p.to_string_lossy().into_owned()),
         username: current_username(),
         theme,
+        // The safe locker must work even when fonts or fontconfig are broken, so it skips the
+        // font lookup entirely and draws with the built-in pixel font.
+        text: Arc::new(TextRenderer::pixel_fallback()),
         authenticator: Arc::new(PamAuthenticator::for_system()),
         enable_fprintd: true,
         ready_tx: None,

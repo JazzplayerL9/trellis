@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use trellis_comp::HeadlessWaylandServer;
 use trellis_proto::TrellisConfig;
 use trellis_shell::pam::Authenticator;
+use trellis_shell::text::TextRenderer;
 use trellis_shell::{AuthVisualState, ResolvedTheme, SessionLockOptions, run_session_locker};
 
 struct MockAuthenticator {
@@ -34,6 +35,19 @@ impl Authenticator for MockAuthenticator {
             Err(String::from("Authentication failure"))
         }
     }
+}
+
+/// The bundled test font, so the lock card never depends on the host's fonts.
+fn bundled_test_font() -> Result<Arc<TextRenderer>, Box<dyn std::error::Error>> {
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fonts/NotoSans-TestSubset.ttf"
+    ))?;
+    Ok(Arc::new(TextRenderer::from_font_data(vec![(
+        Arc::from(font),
+        0,
+        "test subset".to_owned(),
+    )])?))
 }
 
 fn isolated_dir(label: &str) -> PathBuf {
@@ -139,11 +153,13 @@ fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
     let auth = Arc::new(MockAuthenticator {
         attempts: Arc::clone(&attempts),
     });
+    let text = bundled_test_font()?;
     let locker_handle = thread::spawn(move || {
         let res = run_session_locker(SessionLockOptions {
             wayland_socket: Some(socket_path),
             username: String::from("testuser"),
             theme: ResolvedTheme::from_config(&TrellisConfig::default().theme),
+            text,
             authenticator: auth,
             enable_fprintd: false,
             ready_tx: Some(ready_tx),

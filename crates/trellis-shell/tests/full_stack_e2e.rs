@@ -21,6 +21,7 @@ use trellis_proto::TrellisConfig;
 use trellis_proto::config::RgbaColor;
 use trellis_shell::LayerShellClient;
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
+use trellis_shell::text::TextRenderer;
 use trellis_supervisor::broker::SupervisorBroker;
 use trellis_supervisor::role_verify::RoleVerifier;
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
@@ -128,7 +129,17 @@ async fn supervisor_hot_reload_repaints_live_layer_shell_shm_buffer_in_headless_
         "trellis-shell must receive initial 36px bar config from trellis-supervisor"
     );
 
-    let mut layer_client = LayerShellClient::connect(Some(&wl_sock), Arc::clone(&shell_state))?;
+    // Draw with the bundled test font so the bar never depends on the host's fonts.
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fonts/NotoSans-TestSubset.ttf"
+    ))?;
+    let text = TextRenderer::from_font_data(vec![(Arc::from(font), 0, "test".to_owned())])?;
+    let mut layer_client = LayerShellClient::connect_with_text(
+        Some(&wl_sock),
+        Arc::clone(&shell_state),
+        Some(Arc::new(text)),
+    )?;
     layer_client.roundtrip()?;
     layer_client.roundtrip()?;
     assert!(layer_client.frames_committed() >= 1);

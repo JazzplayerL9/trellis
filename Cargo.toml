@@ -79,6 +79,11 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging", "uns
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 png = "0.18.1"
 
+# Shell text: the same pure-Rust font stack egui/epaint 0.37 already builds (no new crates)
+skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
+harfrust = "0.12.0"
+vello_cpu = { version = "0.2.0", default-features = false, features = ["std", "u8_pipeline"] }
+
 # Phase 3 Living Shell: sandboxed Rhai scripting & SQLite Tool Archive
 rhai = { version = "1.27.0", default-features = false, features = ["std", "sync", "serde"] }
 rusqlite = "0.34.0"
