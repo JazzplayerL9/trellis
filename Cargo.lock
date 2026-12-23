@@ -3773,8 +3773,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trellis-client",
+ "trellis-comp",
  "trellis-proto",
+ "trellis-shot",
  "trellis-test-support",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

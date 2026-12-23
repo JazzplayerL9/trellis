@@ -176,8 +176,10 @@ pub fn workshop_note_args(window_id: Option<u64>, text: &str) -> Option<Vec<Stri
 }
 
 /// How long the popup waits for the workshop's verdict before assuming it was accepted.
-/// `trellis-workshop note` only queries the supervisor and `/proc`, so it answers in well under
-/// a second.
+///
+/// `trellis-workshop note` queries the supervisor and `/proc`, and gives the window's picture at
+/// most two seconds (`trellis_workshop::capture::PICTURE_TIMEOUT`), so it answers well within
+/// this.
 pub const WORKSHOP_VERDICT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// At most this much of the workshop's stderr (or stdout) is read.

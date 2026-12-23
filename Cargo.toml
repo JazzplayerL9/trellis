@@ -50,6 +50,7 @@ trellis-sandbox = { path = "crates/trellis-sandbox" }
 trellis-client = { path = "crates/trellis-client" }
 trellis-test-support = { path = "crates/trellis-test-support" }
 trellis-shot = { path = "crates/trellis-shot" }
+trellis-comp = { path = "crates/trellis-comp" }
 
 # Serialization, configuration, and JSON Schema
 serde = { version = "1.0.229", features = ["derive"] }

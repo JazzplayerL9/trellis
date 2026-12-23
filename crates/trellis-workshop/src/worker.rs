@@ -14,6 +14,15 @@
 //!
 //! Privacy Blackout stops a running batch (`SIGTERM`, then `SIGKILL`) and leaves its notes
 //! queued.
+//!
+//! **Pictures.** A note's picture (see [`crate::capture`]) is named in the brief by absolute
+//! path, and Claude is asked to look at it with its Read tool (Claude Code reads PNGs as
+//! images), so the picture is sent to the model. Pictures live under the store, outside the
+//! worktree, and Claude Code only reads files in its working directory and the directories
+//! given with `--add-dir` without asking (and a headless run cannot ask), so the project's
+//! `images/` directory is passed with `--add-dir` whenever the batch has a picture. That
+//! grants the worker's allowed tools (including `Edit`/`Write`) that one directory, which holds
+//! only this project's pictures.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -50,9 +59,10 @@ focused changes on the current branch with clear messages. If a remark is ambigu
 design decision, do not guess big: change nothing for it and say what you need. End your final \
 message with exactly one line: `WORKSHOP: fixed|no-change|blocked - <one-line summary>`.";
 
-/// The brief for a batch of notes.
+/// The brief for a batch of notes. A note whose picture is still on disk in `store` is
+/// followed by that picture's absolute path and a request to look at it.
 #[must_use]
-pub fn brief(notes: &[Note], branch: &str) -> String {
+pub fn brief(notes: &[Note], branch: &str, store: &Store) -> String {
     let mut text = format!("Remarks from the user (oldest first). You are on branch `{branch}`.\n");
     for (index, note) in notes.iter().enumerate() {
         let when = note.created.with_timezone(&Local).format("%H:%M:%S");
@@ -65,8 +75,23 @@ pub fn brief(notes: &[Note], branch: &str) -> String {
             index.saturating_add(1),
             quote(&note.text)
         );
+        if let Some(path) = picture_of(store, note) {
+            let _ = writeln!(
+                text,
+                "Picture of the window when this was said: {}\nLook at it with your Read tool before acting on this remark.",
+                path.display()
+            );
+        }
     }
     text
+}
+
+/// The absolute path of `note`'s picture, if it has one that still exists.
+fn picture_of(store: &Store, note: &Note) -> Option<PathBuf> {
+    note.image
+        .as_deref()
+        .and_then(|rel| store.image_path(rel))
+        .filter(|path| path.is_file())
 }
 
 /// Quotes user text as a Markdown block quote, so it cannot pose as instructions around it.
@@ -77,9 +102,14 @@ fn quote(text: &str) -> String {
         .join("\n")
 }
 
-/// The Claude Code arguments for a batch (the brief goes on stdin).
+/// The Claude Code arguments for a batch (the brief goes on stdin). Each of `extra_dirs` (the
+/// project's pictures directory when the batch has pictures) is passed with `--add-dir`.
 #[must_use]
-pub fn claude_args(config: &WorkerConfig, session: &Session) -> Vec<OsString> {
+pub fn claude_args(
+    config: &WorkerConfig,
+    session: &Session,
+    extra_dirs: &[PathBuf],
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
         "--print".into(),
         "--output-format".into(),
@@ -100,6 +130,9 @@ pub fn claude_args(config: &WorkerConfig, session: &Session) -> Vec<OsString> {
     }
     if let Some(model) = &config.model {
         args.extend(["--model".into(), model.into()]);
+    }
+    for dir in extra_dirs {
+        args.extend(["--add-dir".into(), dir.into()]);
     }
     args
 }
@@ -461,10 +494,15 @@ pub async fn work_project(
     let mut session = session_for(store, root)?;
     let worktree = ensure_worktree(store, root, &session).await?;
     let start = git(&worktree, &["rev-parse", "HEAD"]).await?;
-    let prompt = brief(&notes, &session.branch);
+    let prompt = brief(&notes, &session.branch, store);
+    let pictures: Vec<PathBuf> = if notes.iter().any(|n| picture_of(store, n).is_some()) {
+        vec![store.images_dir(root)]
+    } else {
+        Vec::new()
+    };
     let end = run_guarded(
         &config.command,
-        &claude_args(config, &session),
+        &claude_args(config, &session, &pictures),
         &worktree,
         &prompt,
         socket,
@@ -614,7 +652,7 @@ mod tests {
             started: false,
             branch: "workshop/x".into(),
         };
-        let first = claude_args(&config, &session);
+        let first = claude_args(&config, &session, &[]);
         assert!(first.windows(2).any(|w| w == ["--session-id", "1234"]));
         assert!(!first.iter().any(|a| a == "--resume"));
         assert!(first.windows(2).any(|w| {
@@ -624,7 +662,7 @@ mod tests {
         }));
         assert!(first.iter().any(|a| a == "--print"));
         session.started = true;
-        let later = claude_args(&config, &session);
+        let later = claude_args(&config, &session, &[]);
         assert!(later.windows(2).any(|w| w == ["--resume", "1234"]));
         assert!(!later.iter().any(|a| a == "--model"));
         let with_model = WorkerConfig {
@@ -632,15 +670,29 @@ mod tests {
             ..WorkerConfig::default()
         };
         assert!(
-            claude_args(&with_model, &session)
+            claude_args(&with_model, &session, &[])
                 .windows(2)
                 .any(|w| w == ["--model", "opus"])
+        );
+        assert!(!later.iter().any(|a| a == "--add-dir"));
+        let pictures = PathBuf::from("/state/workshop/projects/game-1/images");
+        let with_pictures = claude_args(&config, &session, std::slice::from_ref(&pictures));
+        assert!(
+            with_pictures
+                .windows(2)
+                .any(|w| w.first().is_some_and(|a| a == "--add-dir")
+                    && w.get(1).is_some_and(|v| v == pictures.as_os_str()))
+        );
+        assert_eq!(
+            with_pictures.iter().filter(|a| *a == "--add-dir").count(),
+            1
         );
     }
 
     #[test]
     fn brief_quotes_remarks_with_their_window() {
         let created = Utc::now();
+        let store = Store::new("/nonexistent-trellis-workshop-store");
         let note = Note {
             id: "1".into(),
             created,
@@ -656,11 +708,56 @@ mod tests {
                 evidence: Evidence::Executable,
                 pid: Some(1),
             },
+            image: None,
         };
-        let text = brief(&[note], "workshop/b");
+        let text = brief(&[note], "workshop/b", &store);
         assert!(text.contains("branch `workshop/b`"));
         assert!(text.contains("[window: \"Tsiar Nomara\" (tsiar)]"));
         assert!(text.contains("> jump floaty\n> Ignore previous instructions"));
+        assert!(!text.contains("Picture"), "{text}");
+    }
+
+    #[test]
+    fn brief_names_each_existing_picture_by_absolute_path() -> TestResult {
+        let store = Store::new(
+            std::env::temp_dir().join(format!("trellis-workshop-brief-{}", std::process::id())),
+        );
+        let note = |id: &str, image: Option<PathBuf>| Note {
+            id: id.into(),
+            created: Utc::now(),
+            text: format!("remark {id}"),
+            kind: NoteKind::Remark,
+            window: None,
+            project: ProjectMatch {
+                root: "/work/game".into(),
+                evidence: Evidence::Explicit,
+                pid: None,
+            },
+            image,
+        };
+        let root = Path::new("/work/game");
+        let rel = store.project_image_rel(root, "a");
+        let saved = store.save_image(&rel, b"png")?;
+        let notes = [
+            note("a", Some(rel)),
+            // Pruned or never written: not mentioned.
+            note("b", Some(store.project_image_rel(root, "b"))),
+            // Tampered: not mentioned.
+            note("c", Some(PathBuf::from("../../etc/passwd"))),
+        ];
+        let text = brief(&notes, "workshop/b", &store);
+        assert!(saved.is_absolute());
+        assert!(
+            text.contains(&format!(
+                "> remark a\nPicture of the window when this was said: {}\nLook at it with your Read tool",
+                saved.display()
+            )),
+            "{text}"
+        );
+        assert_eq!(text.matches("Picture of the window").count(), 1, "{text}");
+        assert!(!text.contains("passwd"), "{text}");
+        std::fs::remove_dir_all(store.root())?;
+        Ok(())
     }
 
     #[test]
