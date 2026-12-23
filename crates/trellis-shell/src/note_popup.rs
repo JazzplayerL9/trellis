@@ -45,7 +45,6 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
@@ -638,16 +637,8 @@ impl NoteApp {
 }
 
 fn connect(socket: Option<&str>) -> Result<Connection, NotePopupError> {
-    match socket {
-        Some(path) => {
-            let stream = UnixStream::connect(path)
-                .map_err(|err| NotePopupError::WaylandConnect(err.to_string()))?;
-            Connection::from_socket(stream)
-                .map_err(|err| NotePopupError::WaylandConnect(err.to_string()))
-        }
-        None => Connection::connect_to_env()
-            .map_err(|err| NotePopupError::WaylandConnect(err.to_string())),
-    }
+    crate::wayland_connect::connect(socket.map(std::path::Path::new))
+        .map_err(NotePopupError::WaylandConnect)
 }
 
 /// Shows the popup until the note is submitted, cancelled, or closed by the compositor.

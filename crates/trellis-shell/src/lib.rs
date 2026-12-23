@@ -26,6 +26,7 @@ pub mod note_popup;
 pub mod pam;
 pub mod pixel_font;
 pub mod theme;
+pub mod wayland_connect;
 
 pub use layer_shell::{LayerShellClient, LayerShellError};
 pub use lock_screen::{

@@ -6,7 +6,6 @@
 //! and renders live theme-synced frames into a `wl_shm` shared-memory buffer whenever
 //! `trellis-supervisor` pushes a configuration or state delta.
 
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -781,17 +780,8 @@ impl LayerShellClient {
         wayland_socket: Option<&Path>,
         shared: Arc<Mutex<LiveShellState>>,
     ) -> Result<Self, LayerShellError> {
-        let conn = match wayland_socket {
-            Some(path) => {
-                let stream = UnixStream::connect(path)
-                    .map_err(|e| LayerShellError::Connect(e.to_string()))?;
-                Connection::from_socket(stream)
-                    .map_err(|e| LayerShellError::Connect(e.to_string()))?
-            }
-            None => {
-                Connection::connect_to_env().map_err(|e| LayerShellError::Connect(e.to_string()))?
-            }
-        };
+        let conn =
+            crate::wayland_connect::connect(wayland_socket).map_err(LayerShellError::Connect)?;
 
         let (globals, queue) = registry_queue_init::<LayerBarState>(&conn)
             .map_err(|e| LayerShellError::Dispatch(e.to_string()))?;
