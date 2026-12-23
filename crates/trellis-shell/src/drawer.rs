@@ -151,17 +151,7 @@ impl DrawerState {
 /// Default directory for user-authored Rhai drawer sprouts (`~/.config/trellis/sprouts`).
 #[must_use]
 pub fn default_sprouts_dir() -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return Some(PathBuf::from(xdg).join("trellis").join("sprouts"));
-    }
-    std::env::var_os("HOME").map(|h| {
-        PathBuf::from(h)
-            .join(".config")
-            .join("trellis")
-            .join("sprouts")
-    })
+    trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::Config, "sprouts")
 }
 
 /// Loads sorted, bounded `.rhai` sprout scripts from `dir` (silently skipping missing dirs,

@@ -1,0 +1,73 @@
+# Runs the same gate as local development (scripts/verify.sh) on every push and pull request,
+# so routine verification does not have to run on a developer's machine.
+#
+# Runs directly on the Ubuntu runner rather than in a container: Docker's default seccomp
+# profile can block the Landlock and seccomp syscalls that trellis-sandbox's escape tests use.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  verify:
+    name: verify.sh (fmt, clippy, tests, docs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libinput-dev libxkbcommon-dev libdrm-dev libgbm-dev \
+            libseat-dev libudev-dev libsqlite3-dev libpam0g-dev libdbus-1-dev \
+            libegl-dev libgles-dev xwayland
+
+      - name: Kernel sandbox features
+        run: |
+          uname -r
+          if [ -r /sys/kernel/security/lsm ]; then cat /sys/kernel/security/lsm; echo; fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify
+        run: |
+          set -o pipefail
+          ./scripts/verify.sh --online 2>&1 | tee verify.log
+
+      # Turn failures into annotations and a job summary, so they can be read on the run page
+      # (and through the public API) without downloading logs.
+      - name: Report failures
+        if: failure()
+        run: |
+          {
+            echo '## verify.sh failures'
+            echo '```'
+            grep -E '^(==>|error(\[|:)|test .* FAILED|thread .* panicked|---- .* stdout ----)|^\s+(left|right):|^failures:' verify.log | head -200 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^error(\[|:)|test .* FAILED|panicked at" verify.log | head -40 | while IFS= read -r line; do
+            echo "::error title=verify.sh::${line}"
+          done
+          grep -E "panicked at" -A4 verify.log | head -120 | while IFS= read -r line; do
+            echo "::notice title=panic context::${line}"
+          done

@@ -23,3 +23,6 @@ tracing-subscriber.workspace = true
 trellis-proto.workspace = true
 trellis-sandbox.workspace = true
 zbus.workspace = true
+
+[dev-dependencies]
+trellis-test-support.workspace = true

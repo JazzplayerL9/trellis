@@ -162,10 +162,12 @@ impl HostLayout {
             .ok_or_else(|| SandboxError::HostLayout("HOME is unset or not absolute".to_owned()))?;
         let runtime_dir = trellis_proto::runtime_paths::runtime_base_dir()
             .map_err(|err| SandboxError::HostLayout(format!("runtime directory: {err}")))?;
-        let state_home = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(".local/state"));
+        let state_home = trellis_proto::xdg::base_dir_from(
+            trellis_proto::xdg::BaseDir::State,
+            std::env::var_os("XDG_STATE_HOME"),
+            Some(home.clone().into_os_string()),
+        )
+        .unwrap_or_else(|| home.join(".local/state"));
         Ok(Self {
             home,
             runtime_dir,

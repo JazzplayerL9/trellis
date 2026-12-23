@@ -84,7 +84,7 @@ use tracing::{debug, info, warn};
 use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
-use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, resolve_keybind};
+use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, resolve_keybind};
 use crate::headless_render::hit_test_bar_tag;
 use crate::reload::{
     ReloadCheckpoint, SavedGuiApp, SavedTerminal, resolve_client_cmdline, resolve_client_cwd,
@@ -3631,6 +3631,9 @@ pub struct HeadlessWaylandServer {
     capture_listener: Option<(UnixListener, PathBuf)>,
     /// Who renders screen captures.
     capture_rendering: CaptureRendering,
+    /// Program run for the `Super+N` quick-note popup (`trellis-shell` on `PATH` by default;
+    /// tests point it at the freshly built binary).
+    note_popup_program: PathBuf,
 }
 
 /// A saved GUI app whose relaunch waits for the old instance (`old_pid`) to exit, or until
@@ -3754,6 +3757,7 @@ impl HeadlessWaylandServer {
             socket_ownership: SocketOwnership::Inherited,
             capture_listener: None,
             capture_rendering: CaptureRendering::Cpu,
+            note_popup_program: PathBuf::from("trellis-shell"),
         })
     }
 
@@ -3963,6 +3967,13 @@ impl HeadlessWaylandServer {
             ActionOutcome::SpawnLauncherRequested => {
                 self.spawn_launcher();
             }
+            ActionOutcome::NotePopupRequested(ref target) => {
+                self.spawn_note_popup(target.as_ref());
+            }
+            ActionOutcome::PrivacyChanged(ref privacy) if privacy.active => {
+                // A note typed into an open popup would reach the AI after blackout began.
+                self.close_note_popups();
+            }
             ActionOutcome::SpawnDrawerRequested => {
                 self.spawn_drawer();
             }
@@ -4087,7 +4098,7 @@ impl HeadlessWaylandServer {
             let app_lower = summary.app_id.to_ascii_lowercase();
             if matches!(
                 app_lower.as_str(),
-                "trellis-launcher" | "trellis-drawer" | "trellis-shell"
+                "trellis-launcher" | "trellis-drawer" | "trellis-shell" | NOTE_POPUP_APP_ID
             ) {
                 continue;
             }
@@ -4611,6 +4622,65 @@ impl HeadlessWaylandServer {
             }
             Err(err) => {
                 warn!(error = %err, "failed to launch Super+R application launcher (is `foot` installed?)");
+            }
+        }
+    }
+
+    /// Overrides the program spawned for the `Super+N` quick-note popup (default:
+    /// `trellis-shell` from `PATH`). Tests use it to run the binary under test.
+    pub fn set_note_popup_program(&mut self, program: impl Into<PathBuf>) {
+        self.note_popup_program = program.into();
+    }
+
+    /// Spawns the `Super+N` quick-note popup (`trellis-shell --note`, see
+    /// [`crate::actions::note_popup_args`]) about `target`, the window focused when the chord
+    /// was pressed. The configured `workshop.note_command` is handed over so the popup runs
+    /// the same program the live config names.
+    pub fn spawn_note_popup(&mut self, target: Option<&crate::actions::NoteTarget>) {
+        if self.spawns_frozen || self.state.core.privacy_gate().is_active() {
+            return;
+        }
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let args = crate::actions::note_popup_args(
+            target,
+            &self.state.core.config().workshop.note_command,
+        );
+        let mut cmd = Command::new(&self.note_popup_program);
+        cmd.args(&args)
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match cmd.spawn() {
+            Ok(child) => {
+                info!(
+                    pid = child.id(),
+                    target = ?target.map(|t| t.window_id),
+                    "spawned Super+N quick-note popup"
+                );
+                self.spawned_children.push(child);
+            }
+            Err(err) => {
+                warn!(error = %err, program = %self.note_popup_program.display(), "failed to launch Super+N quick-note popup");
+            }
+        }
+    }
+
+    /// Sends `xdg_toplevel::close` to every open quick-note popup (on Privacy Blackout).
+    fn close_note_popups(&self) {
+        let wm = self.state.core.export_wm_state();
+        for tracked in self.state.toplevels.values() {
+            if wm
+                .windows
+                .iter()
+                .any(|w| w.id == tracked.window_id && w.app_id == NOTE_POPUP_APP_ID)
+            {
+                tracked.surface.send_close();
             }
         }
     }

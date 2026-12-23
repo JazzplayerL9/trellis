@@ -15,17 +15,8 @@ use crate::error::SupervisorError;
 /// using `config.toml`.
 #[must_use]
 pub fn default_config_path() -> PathBuf {
-    let dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.trim().is_empty()
-    {
-        Some(PathBuf::from(xdg).join("trellis"))
-    } else if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        Some(PathBuf::from(home).join(".config").join("trellis"))
-    } else {
-        None
-    };
+    let dir = trellis_proto::xdg::base_dir(trellis_proto::xdg::BaseDir::Config)
+        .map(|base| base.join("trellis"));
     if let Some(cfg_dir) = dir {
         let trellis_toml = cfg_dir.join("trellis.toml");
         if trellis_toml.exists() {

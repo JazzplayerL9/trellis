@@ -3657,6 +3657,7 @@ dependencies = [
  "trellis-client",
  "trellis-proto",
  "trellis-sandbox",
+ "trellis-test-support",
 ]
 
 [[package]]
@@ -3749,7 +3750,30 @@ dependencies = [
  "tracing-subscriber",
  "trellis-proto",
  "trellis-sandbox",
+ "trellis-test-support",
  "zbus",
+]
+
+[[package]]
+name = "trellis-test-support"
+version = "0.1.0"
+
+[[package]]
+name = "trellis-workshop"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "trellis-client",
+ "trellis-proto",
+ "trellis-test-support",
 ]
 
 [[package]]

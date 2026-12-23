@@ -81,6 +81,22 @@ Surveyed 2026-12-23 per Rule #5 before writing `crates/trellis-mcp`. No code was
 | **Claude Code / Claude Desktop MCP permission model** | Proprietary (behavior only) | Treating `readOnlyHint` and other tool annotations as untrusted hints: they only pick a default, and the user's per-tool `allow` / `confirm` / `deny` in `mcp.toml` always wins. |
 | **Flatpak** (per-app grants) | LGPL-2.1-or-later (concept only) | Each MCP server runs with only the filesystem and network grants its `mcp.toml` entry declares, inside `trellis-sandbox`, with a private scratch `HOME`. |
 
+## Architectural Inspirations & References (Milestone 7: `trellis-workshop` Co-Developer Loop)
+
+Surveyed 2026-12-23 per Rule #5 before writing `crates/trellis-workshop`. No code was copied.
+
+| Project / Source | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **KWin / GNOME Shell application matching** | GPL-2.0-or-later (concept only) | Matching windows to applications by their process and `.desktop` metadata rather than their title. Trellis goes one step further, from process to *project*: the git repository holding the window's executable, working directory, open files or command-line paths, including those of its descendants (a terminal's shell). |
+| **VS Code, `JetBrains` IDEs, Helix** (project root detection) | MIT / Apache-2.0 / MPL-2.0 (concept only) | "The project is the nearest ancestor with `.git`", including `.git` *files* for worktrees and submodules. |
+| **Claude Code** (`--print`, `--output-format json`, `--session-id` / `--resume`, `--worktree`, `--allowedTools` / `--disallowedTools`) | Proprietary (CLI behavior only) | The worker drives Claude Code headless. Each project gets one resumable session, so context carries across remarks, and its own git worktree and branch, so the user's checkout is never touched while it runs. |
+
+## Architectural Inspirations & References (Milestone 7: `Super+N` Quick-Note Popup)
+
+| Project / Source | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **GNOME Shell (`Main.pushModal`), KDE KRunner + KWin focus chain, Hyprland layer-surface focus, COSMIC `cosmic-launcher` / `cosmic-comp` focus stack** | GPL-2.0-or-later / GPL-2.0-or-later / BSD-3-Clause / GPL-3.0-only *(behavior read from upstream source; zero code copied)* | `Super+N` quick-note popup focus: all four keep (or restore) the window the user was looking at, and KWin/Hyprland/COSMIC hand focus back to the most recently focused window when the overlay closes. Trellis captures the target window id in the compositor at the chord (the popup is a real toplevel, as in KWin) and returns focus via a `dwl`-style focus history on close (`crates/trellis-shell/src/note_popup.rs`, `CompositorCore::unmap_window`). |
+
 ---
 
 ## Architectural Inspirations & References (Screen Capture: `ext-image-copy-capture-v1` & `trellis-shot`)

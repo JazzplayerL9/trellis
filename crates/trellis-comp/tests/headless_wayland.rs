@@ -1707,3 +1707,85 @@ fn apply_config_idle_lock_timeout_arms_latches_and_rearms_on_input()
     let _ = std::fs::remove_dir_all(&runtime_dir);
     Ok(())
 }
+
+/// `Super+N` relies on this: a `wlr-layer-shell` surface (bar, overlay) never becomes a managed
+/// window, so mapping one leaves `focused_window_id` on the app the user was looking at, and
+/// the note target captured afterwards is still that app.
+#[test]
+fn layer_shell_surface_never_changes_focused_window_or_note_target()
+-> Result<(), Box<dyn std::error::Error>> {
+    let runtime_dir = isolated_runtime_dir("layerfocus");
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-layerfocus-0",
+        TrellisConfig::default(),
+        1280,
+        720,
+    )?;
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (stop_bg, srv_bg) = (Arc::clone(&stop), Arc::clone(&shared_srv));
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    let conn = Connection::from_socket(UnixStream::connect(&socket_path)?)?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let mut state = TestClientState::default();
+    let _registry = conn.display().get_registry(&qh, ());
+    queue.roundtrip(&mut state)?;
+    let comp = state.compositor.clone().ok_or("wl_compositor")?;
+    let wm_base = state.wm_base.clone().ok_or("xdg_wm_base")?;
+    let layer_shell = state.layer_shell.clone().ok_or("zwlr_layer_shell_v1")?;
+
+    let s1 = comp.create_surface(&qh, ());
+    let x1 = wm_base.get_xdg_surface(&s1, &qh, 1);
+    let t1 = x1.get_toplevel(&qh, 1);
+    t1.set_title("Floaty Jumper".to_owned());
+    s1.commit();
+    queue.roundtrip(&mut state)?;
+    let wm_state = |srv: &Arc<Mutex<HeadlessWaylandServer>>| {
+        srv.lock()
+            .map(|g| g.wm_state())
+            .map_err(|_| "server mutex poisoned")
+    };
+    let before = wm_state(&shared_srv)?;
+    let app_id = before.focused_window_id.ok_or("toplevel focused on map")?;
+
+    for (ns, layer) in [
+        ("trellis-bar", zwlr_layer_shell_v1::Layer::Top),
+        ("overlay", zwlr_layer_shell_v1::Layer::Overlay),
+    ] {
+        let wl = comp.create_surface(&qh, ());
+        let ls = layer_shell.get_layer_surface(&wl, None, layer, ns.to_owned(), &qh, ());
+        ls.set_anchor(zwlr_layer_surface_v1::Anchor::Top);
+        ls.set_size(400, 28);
+        ls.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive);
+        wl.commit();
+        queue.roundtrip(&mut state)?;
+    }
+    let after = wm_state(&shared_srv)?;
+    assert_eq!(after.focused_window_id, Some(app_id));
+    assert_eq!(after.windows.len(), before.windows.len());
+    assert_eq!(
+        press_key(&shared_srv, KeyModifiers::SUPER, KeySymbol::Letter('n'))?,
+        Some(ActionOutcome::NotePopupRequested(Some(
+            trellis_comp::NoteTarget {
+                window_id: app_id,
+                title: "Floaty Jumper".to_owned(),
+            }
+        )))
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
+}

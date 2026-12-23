@@ -14,16 +14,7 @@ use trellis_proto::TrellisConfig;
 /// `trellis.toml` when present and falling back to `config.toml` if present.
 #[must_use]
 pub fn default_user_config_path() -> Option<PathBuf> {
-    let dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.trim().is_empty()
-    {
-        PathBuf::from(xdg).join("trellis")
-    } else {
-        std::env::var("HOME")
-            .ok()
-            .filter(|h| !h.trim().is_empty())
-            .map(|home| PathBuf::from(home).join(".config").join("trellis"))?
-    };
+    let dir = trellis_proto::xdg::base_dir(trellis_proto::xdg::BaseDir::Config)?.join("trellis");
     let primary = dir.join("trellis.toml");
     if primary.exists() {
         return Some(primary);

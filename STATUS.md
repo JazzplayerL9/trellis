@@ -79,6 +79,7 @@
 - **Branching policy:** Develop on `dev`; merge into `main` only after an adequately tested milestone.
 - **Installed system libs:** `wayland-server 1.26.0`, `wayland-client 1.26.0`, `xkbcommon 1.13.2`, `libinput 1.32.0`, `libudev 262`, `gbm 26.3.1`, `libdrm 2.4.134`, `libseat 0.9.3`, `libpipewire-0.3 1.6.12`, `dbus-1 1.16.4`, `vulkan 1.4.363`.
 - **`/tmp` quota:** `/tmp` is a RAM-backed tmpfs and systemd's `tmp.mount` adds `usrquota`; `cargo mutants` copies the workspace there and hit "Disk quota exceeded" in Session 18. A drop-in removing `usrquota` was installed at `/etc/systemd/system/tmp.mount.d/no-quota.conf` (effective after reboot). For big mutant runs prefer `TMPDIR=$HOME/.cache/trellis-mutants cargo mutants ...`.
+- **CI:** GitHub Actions runs the verify gate on every push (`.github/workflows/ci.yml`); results are at github.com/JazzplayerL9/trellis/actions. `gh` is installed. Reading run status works unauthenticated (the repo is public); downloading job logs needs `gh auth login`.
 - **Cargo build-dir layout:** this Cargo puts test binaries under `target/debug/build/<pkg>/<hash>/out/`, not `target/debug/deps/`; tests that look for workspace binaries must search ancestors (see `crates/trellis-supervisor/tests/helpers.rs::real_launcher`).
 - **Sandbox note:** `~/.cargo/registry/src` is read-only inside standard sandbox mode; adding *new* crates from crates.io requires a one-time unsandboxed `cargo fetch`, after which `cargo clippy --offline`, `cargo test --offline`, `cargo doc --offline`, and `cargo mutants -- --offline` all run cleanly sandboxed.
 
@@ -102,6 +103,33 @@
   4. **`trellis-sandbox`:** a new escape test showing that another process's `/proc/<pid>/{environ,maps}` and its `fd/*`, `cwd` and `exe` links are denied, while `/proc/self` stays readable.
 - **Verification:** `./scripts/verify.sh` exit 0. Deliberate breakage of sampling refusal, the no-fallback-after-`-32022` rule, the blackout gate and network grants each failed the suite. `cargo mutants` on `trellis-mcp` before the test rework: 93 caught, 34 missed. Most misses came from CLI tests that skipped when the real launcher was absent; they now use a pass-through launcher and always run.
 - **Commits:** `d024524` trellis-mcp + trellis-client + protocol 0.1.1 window PIDs + `/proc` escape test.
+- **`crates/trellis-workshop` (co-developer loop, part 1):**
+  - `note` files a remark against the project found from the window's process tree. The evidence, in order: executable, working directory, open files, command-line paths, then learned per-`app_id` answers. No titles and no per-project configuration.
+  - `run` batches remarks into Claude Code headless (`--print --output-format json`, resumable `--session-id`/`--resume`) in a per-project worktree on `workshop/<date>-<time>`. Git commits decide "fixed".
+  - Privacy Blackout blocks capture and stops a running batch, keeping its notes queued.
+  - Verification:
+    - End-to-end tests with a real running process, a fake supervisor and a fake `claude`.
+    - Four deliberate breaks were each caught: always-fixed, working in the user's checkout, ignoring blackout, ignoring the executable.
+    - A real Claude Code smoke run (Haiku, scratch repo) turned "teh should be the" into a commit on the workshop branch.
+- **CI:** `.github/workflows/ci.yml` runs `./scripts/verify.sh --online` on every push and pull request (ubuntu-24.04 runner, not containerized, because Docker's seccomp profile can block the Landlock syscalls).
+- **Commits:** `bd944ba` trellis-workshop; `0fd340c` GitHub Actions CI.
+- **`Super+N` quick-note popup** (agent branch, merged):
+  - `Super+N` opens a small `trellis-note` window (`wl_shm` + SCTK, like the lock screen) that runs `trellis-workshop note --window-id <ID> -- <TEXT>`. The window id and title are captured at the keypress, before the popup takes focus.
+  - The popup is refused during Privacy Blackout, and an open one closes when blackout begins.
+  - Closing any focused window now returns focus to the most recently focused one (dwl-style focus stack), so the game regains focus.
+  - Override with `$TRELLIS_WORKSHOP_CMD` or `[workshop] note_command`.
+  - Verification: headless end-to-end tests run the real shell binary; seven deliberate breaks were each caught; `resolve_keybind` mutants 34/34.
+  - Known gaps: no key repeat or paste, uppercase-only pixel font.
+- **Health loop: shared XDG paths.**
+  - New `trellis_proto::xdg` (`BaseDir`, `base_dir`, `trellis_path`, plus pure `*_from` variants for tests) replaces hand-rolled copies in `trellis-mcp`, `trellis-workshop` (config and store), `trellis-sandbox`, `trellis-supervisor` and `trellis-rescue-tui`.
+  - The copies disagreed. Now a relative or empty `XDG_*` value is always ignored, as the spec requires (the supervisor and rescue TUI used to accept one), and `HOME` must be absolute.
+  - Follow-up: the compositor (`runtime_config.rs`) and shell (`drawer.rs`, `lock_screen.rs`, `safe_shell.rs`) copies now use it too. No hand-rolled `XDG_*_HOME` lookups remain.
+- **First CI run found two real test bugs:**
+  1. Ubuntu's `dash` `echo` expands `\n`, which split the fake Claude's JSON. Fake replies now use `printf '%s\n'`.
+  2. A latent `ETXTBSY` race when a test writes and then runs a script while other test threads fork.
+  - The fix for (2) is the new dev-only crate `crates/trellis-test-support` (`install_executable`, `install_file`). The bytes are piped to `install(1)`, so the test process never opens the file for writing. A first version that wrote a staging file in-process still raced (about 7 failures in 8 stress runs); the piped version passed 20 of 20. The stress test reproduces the race with a plain in-process write.
+  - It is now used by the `trellis-mcp`, `trellis-supervisor` and `trellis-workshop` tests.
+  - The runner kernel reports Landlock ABI 8 (`fully_enforced=false resolve_unix=false`), and the sandbox suite passes there.
 
 ### 2026-12-23 — Session 18 (Branch `dev`: Milestone 7 part 1 — AI/MCP Helper Sandbox & Role-by-Connection)
 - **Author:** Claude (Opus 5.5) + User (`zajones`).
