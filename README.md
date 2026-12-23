@@ -43,13 +43,24 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 
 ## Live Compositor Screenshots
 
-*Captured from an isolated `trellis-comp` Wayland session (`1440×900`) compositing real `foot` terminals and the real floating `trellis-shell --launcher` overlay using the default Forest palette.*
+*Captured from isolated `trellis-comp` Wayland sessions compositing real `foot` terminals and the real `Super+R` bemenu launcher using the default Forest palette.*
 
 ### Master-Stack Tiling (`[]=`) with Live `foot` Terminals
 ![Trellis Desktop Master-Stack Tiling](./docs/screenshots/trellis-desktop-tiling.png)
 
-### Floating Application Launcher Overlay (`Super+R`)
-![Trellis Desktop Floating Launcher Overlay](./docs/screenshots/trellis-launcher-overlay.png)
+### Application Launcher (`Super+R`)
+![Trellis Desktop bemenu Launcher](./docs/screenshots/trellis-launcher-bemenu.png)
+
+`Super+R` opens **bemenu** fed by **`j4-dmenu-desktop`** (your installed `.desktop` apps, most used first), styled from `[bar]` (font, line height) and `[theme]` (colors) so it matches the bar. It appears as a `wlr-layer-shell` overlay that takes the keyboard and hands it back to your window when it closes. Configure it in `~/.config/trellis/trellis.toml`:
+
+```toml
+[launcher]
+lines = 12              # rows in the list (1..=50)
+position = "center"     # "center", "top" or "bottom"
+# command = ["fuzzel"]  # run any other launcher instead (argv, no shell)
+```
+
+Without `bemenu` or `j4-dmenu-desktop` on `PATH`, `Super+R` falls back to the older terminal launcher (`foot` running `trellis-shell --launcher`).
 
 ### Compositor-Enforced Privacy Blackout Mode (`Super+Shift+P`)
 ![Trellis Desktop Privacy Blackout Mode](./docs/screenshots/trellis-privacy-blackout.png)
@@ -64,7 +75,8 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 | `trellis-supervisor` (config hot-reload, State Graph broker, Privacy gate, logind/UPower/PipeWire bridges) | 1–2 | Working, verified on hardware |
 | `trellis-comp` (`dwl` tiling, per-workspace layouts/focus, rules, scratchpads, popups, `XWayland`, `ext-session-lock-v1`, bare-metal `--drm`, `ShmTextureCache` + zero-copy `dmabuf`) | 1–2 | Daily-driver on bare metal |
 | `trellis-comp --session` live reloads (socket handover, `shpool` terminals, Qt6 reconnect, graceful browser close & relaunch) | 2 | Working, verified on hardware |
-| `trellis-shell` (`wlr-layer-shell` bar, `Super+R` launcher with automatic `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
+| `trellis-shell` (`wlr-layer-shell` bar, `Super+R` terminal launcher fallback, `--exec-app` Chromium/Brave `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
+| `Super+R` themed bemenu launcher (`j4-dmenu-desktop` + `bemenu`, `[launcher]` config; general `wlr-layer-shell` placement and exclusive keyboard focus) | 2 | Headless E2E-tested; not yet verified on hardware |
 | `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
 | Stay awake: app idle inhibitors (`zwp_idle_inhibit_manager_v1`), `trellis-awake on\|sleep\|off\|toggle\|status`, `Super+Shift+A` (no idle lock/screen-off) / `Super+Ctrl+A` (also a logind block on sleep and lid close), bar indicator, `privacy.stay_awake_default` | 2 | Headless E2E-tested with a fake logind; not yet verified on hardware |
 | `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |
@@ -86,7 +98,7 @@ See [`STATUS.md`](./STATUS.md) for the granular task checklist and [`docs/ROADMA
 - Rust toolchain supporting **Edition 2024** (`rustc >= 1.85`)
 - Wayland & graphics development libraries (`wayland-server`, `wayland-client`, `xkbcommon`, `libinput`, `libudev`, `gbm`, `libdrm`, `vulkan` / `egl`)
 - `libseat` (`seatd`) for the bare-metal `--drm` session
-- Optional: `xorg-xwayland` (X11 apps), `shpool` (terminals survive reloads), `foot` (default terminal)
+- Optional: `xorg-xwayland` (X11 apps), `shpool` (terminals survive reloads), `foot` (default terminal), `bemenu-wayland` + `j4-dmenu-desktop` (the themed `Super+R` launcher)
 - Optional for mutation testing: `cargo install cargo-mutants`
 
 ### Build, Lint, Test & Read the Manual

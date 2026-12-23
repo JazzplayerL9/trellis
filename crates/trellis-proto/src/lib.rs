@@ -29,6 +29,7 @@ pub mod config;
 pub mod contracts;
 pub mod error;
 pub mod ipc;
+pub mod launcher_config;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
 pub mod power;

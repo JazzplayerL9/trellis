@@ -331,6 +331,66 @@ fn detect_chromium_password_store() -> Option<&'static str> {
     None
 }
 
+/// Adds Chromium/Brave's Wayland and keyring flags to `args` when `bin` is one of them.
+///
+/// `--ozone-platform=wayland` and `--password-store=<store()>` are added only when not already
+/// there (`store` is called only then). Other programs are left alone.
+pub fn add_chromium_wayland_flags(
+    bin: &str,
+    args: &mut Vec<String>,
+    store: impl FnOnce() -> Option<&'static str>,
+) {
+    let bin_base = Path::new(bin)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(bin)
+        .to_ascii_lowercase();
+    if !matches!(
+        bin_base.as_str(),
+        "brave" | "brave-browser" | "chromium" | "google-chrome" | "google-chrome-stable"
+    ) {
+        return;
+    }
+    if !args.iter().any(|a| a.contains("ozone-platform")) {
+        args.push("--ozone-platform=wayland".to_owned());
+    }
+    if !args.iter().any(|a| a.starts_with("--password-store"))
+        && let Some(store) = store()
+    {
+        args.push(format!("--password-store={store}"));
+    }
+}
+
+/// `trellis-shell --exec-app <PROGRAM> [ARGS...]`: becomes the app `Super+R` picked.
+///
+/// Replaces this process with the app the bemenu launcher picked (`j4-dmenu-desktop --wrapper` hands over the app's argv
+/// after `--exec-app`), first adding the Chromium/Brave flags of
+/// [`add_chromium_wayland_flags`]. `argv` is everything after `--exec-app`, passed through
+/// unchanged otherwise (no shell). Non-UTF-8 arguments disable the Chromium flags but still
+/// run.
+///
+/// Only returns on failure.
+#[must_use]
+pub fn exec_app(argv: Vec<std::ffi::OsString>) -> io::Error {
+    let mut parts = argv.into_iter();
+    let Some(program) = parts.next() else {
+        return io::Error::new(io::ErrorKind::InvalidInput, "--exec-app needs a program");
+    };
+    let rest: Vec<std::ffi::OsString> = parts.collect();
+    let mut cmd = Command::new(&program);
+    let utf8: Option<Vec<String>> = rest.iter().map(|a| a.to_str().map(str::to_owned)).collect();
+    match (program.to_str(), utf8) {
+        (Some(bin), Some(mut app_args)) => {
+            add_chromium_wayland_flags(bin, &mut app_args, detect_chromium_password_store);
+            cmd.args(app_args);
+        }
+        _ => {
+            cmd.args(rest);
+        }
+    }
+    cmd.exec()
+}
+
 /// Spawns `app` in a detached session with native Wayland environment variables.
 ///
 /// Uses `setsid --fork` so the launched app survives the launcher terminal closing its PTY
@@ -344,24 +404,7 @@ pub fn spawn_desktop_app(app: &DesktopApp) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty argv"));
     };
     let mut args: Vec<String> = app.argv.iter().skip(1).cloned().collect();
-    let bin_base = Path::new(bin)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(bin)
-        .to_ascii_lowercase();
-    if matches!(
-        bin_base.as_str(),
-        "brave" | "brave-browser" | "chromium" | "google-chrome" | "google-chrome-stable"
-    ) {
-        if !args.iter().any(|a| a.contains("ozone-platform")) {
-            args.push("--ozone-platform=wayland".to_owned());
-        }
-        if !args.iter().any(|a| a.starts_with("--password-store"))
-            && let Some(store) = detect_chromium_password_store()
-        {
-            args.push(format!("--password-store={store}"));
-        }
-    }
+    add_chromium_wayland_flags(bin, &mut args, detect_chromium_password_store);
 
     let (target_bin, target_args): (&str, Vec<String>) = if app.terminal {
         let mut full = Vec::with_capacity(args.len().saturating_add(2));
@@ -558,6 +601,63 @@ pub fn run_terminal_launcher() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn chromium_family_gets_wayland_and_password_store_flags_once() {
+        for bin in [
+            "brave",
+            "/usr/bin/chromium",
+            "Google-Chrome-Stable",
+            "brave-browser",
+        ] {
+            let mut args = strings(&["%U"]);
+            add_chromium_wayland_flags(bin, &mut args, || Some("kwallet6"));
+            assert_eq!(
+                args,
+                strings(&[
+                    "%U",
+                    "--ozone-platform=wayland",
+                    "--password-store=kwallet6"
+                ]),
+                "{bin}"
+            );
+        }
+        // Flags the user already chose are kept, and nothing is duplicated.
+        let mut chosen = strings(&["--ozone-platform=x11", "--password-store=basic"]);
+        add_chromium_wayland_flags("brave", &mut chosen, || Some("kwallet6"));
+        assert_eq!(
+            chosen,
+            strings(&["--ozone-platform=x11", "--password-store=basic"])
+        );
+        // No keyring detected: only the Wayland flag.
+        let mut no_store = Vec::new();
+        add_chromium_wayland_flags("chromium", &mut no_store, || None);
+        assert_eq!(no_store, strings(&["--ozone-platform=wayland"]));
+    }
+
+    #[test]
+    fn other_programs_are_left_alone_and_never_probe_the_keyring() {
+        for bin in ["firefox", "foot", "brave-wrapper.sh", ""] {
+            let mut args = strings(&["--new-window"]);
+            add_chromium_wayland_flags(bin, &mut args, || Some("must-not-be-called"));
+            assert_eq!(args, strings(&["--new-window"]), "{bin}");
+        }
+    }
+
+    #[test]
+    fn exec_app_reports_missing_programs_instead_of_replacing_the_process() {
+        let empty = exec_app(Vec::new());
+        assert_eq!(empty.kind(), io::ErrorKind::InvalidInput);
+        let missing = exec_app(vec![
+            "/nonexistent/trellis-test-program".into(),
+            "--flag".into(),
+        ]);
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn parses_desktop_entry_strips_field_codes_and_skips_hidden() {

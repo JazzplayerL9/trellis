@@ -1,0 +1,382 @@
+//! Layer surfaces other than the Trellis bar ("free" layer surfaces): where they go, how
+//! they are drawn, and exclusive keyboard focus.
+//!
+//! Trellis's own bar (`trellis-shell --layer-shell`, namespace [`TRELLIS_BAR_NAMESPACE`]) keeps
+//! its long-standing path in `wayland_headless.rs`: stretched across the output at the
+//! configured `bar.edge`, drawn between tiled and floating windows. Every other
+//! `zwlr_layer_surface_v1` (the `Super+R` `bemenu` menu, `fuzzel`, a notification daemon, a
+//! third-party bar) is handled here:
+//! - **Placement**: configured and positioned by [`crate::layer_geometry`] from its anchors,
+//!   size, margins and exclusive zone, inside the area the other surfaces' zones leave free.
+//! - **Drawing**: `wl_shm` content only. `background`/`bottom` surfaces are drawn under the
+//!   windows, `top`/`overlay` above every window and popup (overlay above top, newest last).
+//!   Nothing of them is drawn while the session is locked.
+//! - **Keyboard**: the newest mapped (buffer attached) `top`/`overlay` surface asking for
+//!   `exclusive` keyboard interactivity takes the keyboard from the focused window, which
+//!   gets it back as soon as that surface unmaps or is destroyed. The window-management focus
+//!   (`focused_window_id`, the `Super+N` note target) never moves. Compositor keybinds still
+//!   run first. The session lock always wins.
+//! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar.
+//!
+//! ## Research notes (Rule #5)
+//! - The protocol (`wlr-layer-shell-unstable-v1.xml` v4): "For the top and overlay layers, the
+//!   seat will always give exclusive keyboard focus to the top-most layer which has keyboard
+//!   interactivity set to exclusive"; for `bottom`/`background`, normal focus semantics may be
+//!   used.
+//! - sway (`sway/desktop/layer_shell.c`, MIT) and `dwl` (`dwl.c` `arrangelayers`, GPL;
+//!   behavior only) both give exclusive focus on map, keep the previously focused window
+//!   recorded, and refocus it when the layer unmaps; niri does the same and additionally
+//!   lets `on_demand` surfaces take focus on click. Trellis does exclusive only for now:
+//!   an `on_demand` surface gets no keyboard (known limit, recorded in STATUS.md's open
+//!   items when it matters).
+//! - Hyprland and `KWin` render `overlay` above fullscreen windows and `top` below them;
+//!   Trellis has no separate fullscreen layer yet, so both go above all windows.
+
+use smithay::reexports::wayland_server::Resource as _;
+use smithay::reexports::wayland_server::backend::ObjectId;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::shell::wlr_layer::{
+    Anchor, ExclusiveZone, KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceCachedState,
+    LayerSurfaceData,
+};
+use smithay::wayland::viewporter::ViewportCachedState;
+use trellis_proto::Rect;
+
+use super::{CapturedShmBuffer, FloatingShmPlacement, HeadlessWaylandState};
+use crate::layer_geometry::{
+    LayerAnchor, LayerMargins, LayerRequest, LayerZone, bounds_for, configure_size,
+    exclusive_inset, position, usable_area,
+};
+use crate::workspace::OutputInsets;
+
+/// Namespace of the Trellis status bar (`trellis-shell --layer-shell`), which keeps its own
+/// bar-specific placement.
+pub const TRELLIS_BAR_NAMESPACE: &str = "trellis-bar";
+
+/// The namespace a layer surface was created with, kept in its surface data.
+struct LayerNamespace(String);
+
+/// Records `namespace` on `surface` (call from `new_layer_surface`).
+pub(super) fn record_layer_namespace(surface: &LayerSurface, namespace: &str) {
+    with_states(surface.wl_surface(), |states| {
+        let _ = states.data_map.insert_if_missing_threadsafe(|| {
+            std::sync::Mutex::new(LayerNamespace(namespace.to_owned()))
+        });
+    });
+}
+
+/// Whether `surface` is the Trellis bar (namespace [`TRELLIS_BAR_NAMESPACE`]).
+pub(super) fn is_trellis_bar(surface: &LayerSurface) -> bool {
+    with_states(surface.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<std::sync::Mutex<LayerNamespace>>()
+            .and_then(|ns| ns.lock().ok().map(|ns| ns.0 == TRELLIS_BAR_NAMESPACE))
+            .unwrap_or(false)
+    })
+}
+
+/// The committed (current) layer state of `surface`.
+fn cached_state(surface: &LayerSurface) -> LayerSurfaceCachedState {
+    with_states(surface.wl_surface(), |states| {
+        *states
+            .cached_state
+            .get::<LayerSurfaceCachedState>()
+            .current()
+    })
+}
+
+/// [`LayerRequest`] for the pure geometry functions.
+fn layer_request(state: &LayerSurfaceCachedState) -> LayerRequest {
+    LayerRequest {
+        anchor: LayerAnchor {
+            top: state.anchor.contains(Anchor::TOP),
+            bottom: state.anchor.contains(Anchor::BOTTOM),
+            left: state.anchor.contains(Anchor::LEFT),
+            right: state.anchor.contains(Anchor::RIGHT),
+        },
+        size: (
+            u32::try_from(state.size.w).unwrap_or(0),
+            u32::try_from(state.size.h).unwrap_or(0),
+        ),
+        margins: LayerMargins {
+            top: state.margin.top,
+            right: state.margin.right,
+            bottom: state.margin.bottom,
+            left: state.margin.left,
+        },
+        zone: match state.exclusive_zone {
+            ExclusiveZone::Exclusive(px) => LayerZone::Exclusive(px),
+            ExclusiveZone::Neutral => LayerZone::Neutral,
+            ExclusiveZone::DontCare => LayerZone::DontCare,
+        },
+    }
+}
+
+/// Edge space reserved by `surface`'s exclusive zone.
+pub(super) fn surface_inset(surface: &LayerSurface) -> OutputInsets {
+    let req = layer_request(&cached_state(surface));
+    exclusive_inset(req.anchor, req.zone)
+}
+
+/// Whether `surface` has been sent its first `configure` (after its initial commit).
+fn initial_configure_sent(surface: &LayerSurface) -> bool {
+    with_states(surface.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<LayerSurfaceData>()
+            .and_then(|attrs| attrs.lock().ok().map(|a| a.initial_configure_sent))
+            .unwrap_or(false)
+    })
+}
+
+/// Whether `layer` is drawn above the windows.
+const fn above_windows(layer: Layer) -> bool {
+    matches!(layer, Layer::Top | Layer::Overlay)
+}
+
+/// Logical size of a committed `wl_shm` buffer: its viewport destination, else buffer size
+/// divided by its buffer scale.
+fn logical_shm_size(surface: &WlSurface, buf: &CapturedShmBuffer) -> (u32, u32) {
+    let viewport = with_states(surface, |states| {
+        *states.cached_state.get::<ViewportCachedState>().current()
+    });
+    if let Some(dst) = viewport.size()
+        && dst.w > 0
+        && dst.h > 0
+    {
+        return (
+            u32::try_from(dst.w).unwrap_or(1),
+            u32::try_from(dst.h).unwrap_or(1),
+        );
+    }
+    let scale = buf.buffer_scale.max(1);
+    ((buf.width / scale).max(1), (buf.height / scale).max(1))
+}
+
+impl HeadlessWaylandState {
+    /// The output as a logical rectangle at the origin.
+    const fn output_rect(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width: self.output_size.0,
+            height: self.output_size.1,
+        }
+    }
+
+    /// Sum of the exclusive zones of every layer surface except `skip`.
+    fn layer_insets_except(&self, skip: Option<&ObjectId>) -> OutputInsets {
+        self.layer_surfaces
+            .iter()
+            .filter(|ls| skip != Some(&ls.wl_surface().id()))
+            .map(surface_inset)
+            .fold(OutputInsets::default(), |acc, i| OutputInsets {
+                top: acc.top.saturating_add(i.top),
+                bottom: acc.bottom.saturating_add(i.bottom),
+                left: acc.left.saturating_add(i.left),
+                right: acc.right.saturating_add(i.right),
+            })
+    }
+
+    /// The rectangle `surface` is laid out in (see [`bounds_for`]).
+    fn free_layer_bounds(&self, surface: &LayerSurface, req: &LayerRequest) -> Rect {
+        let output = self.output_rect();
+        let usable = usable_area(
+            output,
+            self.layer_insets_except(Some(&surface.wl_surface().id())),
+        );
+        bounds_for(req.zone, output, usable)
+    }
+
+    /// Sends `surface` a `configure` with the size [`configure_size`] gives it, if that differs
+    /// from what it was last sent (or it has had none yet).
+    pub(super) fn configure_free_layer(&self, surface: &LayerSurface) {
+        let req = layer_request(&cached_state(surface));
+        let bounds = self.free_layer_bounds(surface, &req);
+        let (w, h) = configure_size(&req, bounds);
+        let target = Size::from((
+            i32::try_from(w).unwrap_or(i32::MAX),
+            i32::try_from(h).unwrap_or(i32::MAX),
+        ));
+        let changed = surface.with_pending_state(|s| {
+            let changed = s.size != Some(target);
+            s.size = Some(target);
+            changed
+        });
+        if changed || !initial_configure_sent(surface) {
+            surface.send_configure();
+        }
+    }
+
+    /// [`Self::configure_free_layer`], but only for a surface that already had its initial
+    /// commit: a `configure` before that would break the protocol's initial handshake.
+    pub(super) fn reconfigure_free_layer(&self, surface: &LayerSurface) {
+        if initial_configure_sent(surface) {
+            self.configure_free_layer(surface);
+        }
+    }
+
+    /// Logical on-screen rectangle of a free layer surface's committed `wl_shm` buffer.
+    fn free_layer_rect(&self, surface: &LayerSurface, buf: &CapturedShmBuffer) -> Rect {
+        let req = layer_request(&cached_state(surface));
+        let bounds = self.free_layer_bounds(surface, &req);
+        position(&req, logical_shm_size(surface.wl_surface(), buf), bounds)
+    }
+
+    /// Mapped free layer surfaces on the requested side of the windows, in paint order
+    /// (background before bottom, top before overlay, older before newer).
+    fn free_layers_in_paint_order(
+        &self,
+        above: bool,
+    ) -> Vec<(&LayerSurface, &CapturedShmBuffer, Layer)> {
+        let mut found: Vec<(&LayerSurface, &CapturedShmBuffer, Layer)> = self
+            .layer_surfaces
+            .iter()
+            .filter(|ls| !is_trellis_bar(ls))
+            .filter_map(|ls| {
+                let layer = cached_state(ls).layer;
+                let buf = self.shm_for(&ls.wl_surface().id())?;
+                (above_windows(layer) == above).then_some((ls, buf, layer))
+            })
+            .collect();
+        let rank = |layer: Layer| match layer {
+            Layer::Background => 0_u8,
+            Layer::Bottom => 1,
+            Layer::Top => 2,
+            Layer::Overlay => 3,
+        };
+        // Stable: surfaces on the same layer keep creation order.
+        found.sort_by_key(|(_, _, layer)| rank(*layer));
+        found
+    }
+
+    /// GPU-pass placements of the free layer surfaces above (`above = true`) or below the
+    /// windows. Empty while the session is locked.
+    pub(super) fn free_layer_placements(&self, above: bool) -> Vec<FloatingShmPlacement<'_>> {
+        if self.session_locked {
+            return Vec::new();
+        }
+        let out_scale = self.output_scale.max(1);
+        let scale_i32 = i32::try_from(out_scale).unwrap_or(1);
+        self.free_layers_in_paint_order(above)
+            .into_iter()
+            .map(|(ls, buf, _)| {
+                let rect = self.free_layer_rect(ls, buf);
+                let phys_x = rect.x.saturating_mul(scale_i32);
+                let phys_y = rect.y.saturating_mul(scale_i32);
+                let phys_w = rect.width.saturating_mul(out_scale);
+                let phys_h = rect.height.saturating_mul(out_scale);
+                FloatingShmPlacement {
+                    surface_id: ls.wl_surface().id(),
+                    buffer: buf,
+                    phys_x,
+                    phys_y,
+                    phys_w,
+                    phys_h,
+                    clip_rect: Rectangle::<i32, Physical>::new(
+                        Point::from((phys_x, phys_y)),
+                        Size::from((
+                            i32::try_from(phys_w).unwrap_or(i32::MAX),
+                            i32::try_from(phys_h).unwrap_or(i32::MAX),
+                        )),
+                    ),
+                }
+            })
+            .collect()
+    }
+
+    /// CPU path: blits the free layer surfaces above or below the windows onto `fb`.
+    pub(super) fn blit_free_layers(
+        &self,
+        fb: &mut crate::headless_render::Framebuffer,
+        above: bool,
+    ) {
+        for p in self.free_layer_placements(above) {
+            let blit_scale = (self.output_scale.max(1) / p.buffer.buffer_scale.max(1)).max(1);
+            fb.blit_rgba_scaled_clipped(
+                p.phys_x,
+                p.phys_y,
+                p.buffer.width,
+                p.buffer.height,
+                &p.buffer.rgba,
+                blit_scale,
+                Rect {
+                    x: p.phys_x,
+                    y: p.phys_y,
+                    width: p.phys_w,
+                    height: p.phys_h,
+                },
+            );
+        }
+    }
+
+    /// The surface that holds exclusive keyboard focus: the newest mapped free layer surface
+    /// on `overlay` (else `top`) with `exclusive` keyboard interactivity.
+    pub(super) fn exclusive_keyboard_layer(&self) -> Option<WlSurface> {
+        let mapped = |ls: &&LayerSurface| {
+            let id = ls.wl_surface().id();
+            self.shm_buffers.contains_key(&id) || self.dmabuf_buffers.contains_key(&id)
+        };
+        [Layer::Overlay, Layer::Top].into_iter().find_map(|wanted| {
+            self.layer_surfaces
+                .iter()
+                .rev()
+                .filter(mapped)
+                .find(|ls| {
+                    let state = cached_state(ls);
+                    state.layer == wanted
+                        && state.keyboard_interactivity == KeyboardInteractivity::Exclusive
+                })
+                .map(|ls| ls.wl_surface().clone())
+        })
+    }
+
+    /// Re-syncs keyboard focus if the exclusive layer surface changed (one just mapped,
+    /// unmapped, or changed its interactivity).
+    pub(super) fn refresh_exclusive_layer_focus(&mut self) {
+        if self.session_locked {
+            return;
+        }
+        let wanted = self.exclusive_keyboard_layer();
+        let current = self.keyboard.current_focus();
+        let holds = |s: &Option<WlSurface>| {
+            s.as_ref()
+                .is_some_and(|s| self.layer_surfaces.iter().any(|ls| ls.wl_surface() == s))
+        };
+        if wanted != current && (wanted.is_some() || holds(&current)) {
+            self.sync_keyboard_focus();
+        }
+    }
+
+    /// The free `top`/`overlay` layer surface under logical point `(px, py)`, topmost first,
+    /// with its surface origin.
+    pub(super) fn free_layer_under_pointer(
+        &self,
+        px: f64,
+        py: f64,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        self.free_layers_in_paint_order(true)
+            .into_iter()
+            .rev()
+            .find_map(|(ls, buf, _)| {
+                let r = self.free_layer_rect(ls, buf);
+                let (x0, y0) = (f64::from(r.x), f64::from(r.y));
+                let inside = px >= x0
+                    && py >= y0
+                    && px < x0 + f64::from(r.width)
+                    && py < y0 + f64::from(r.height);
+                inside.then(|| (ls.wl_surface().clone(), Point::from((x0, y0))))
+            })
+    }
+
+    /// The newest Trellis bar layer surface.
+    pub(super) fn trellis_bar_layer(&self) -> Option<&LayerSurface> {
+        self.layer_surfaces
+            .iter()
+            .rev()
+            .find(|ls| is_trellis_bar(ls))
+    }
+}

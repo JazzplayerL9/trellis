@@ -197,7 +197,8 @@ pub enum CompositorAction {
     CloseFocused,
     /// Launch the user's Wayland terminal emulator (`Super+Return`).
     SpawnTerminal,
-    /// Launch the interactive desktop application launcher (`Super+R`).
+    /// Launch the application launcher (`Super+R`): `[launcher] command` if set, else the
+    /// themed `j4-dmenu-desktop` + `bemenu` menu (see [`crate::launcher`]).
     SpawnLauncher,
     /// Open the quick-note popup about the focused window (`Super+N`); refused during
     /// Privacy Blackout because notes go to the AI workshop.
@@ -225,7 +226,8 @@ pub enum ActionOutcome {
     CloseWindowRequested(u64),
     /// Request the Wayland frontend to spawn the configured terminal (`foot` / `$TERMINAL`).
     SpawnTerminalRequested,
-    /// Request the Wayland frontend to spawn the interactive application launcher (`Super+R`).
+    /// Request the Wayland frontend to spawn the application launcher (`Super+R`, see
+    /// [`crate::launcher`]).
     SpawnLauncherRequested,
     /// Request the Wayland frontend to spawn the `Super+N` quick-note popup about the given
     /// window (`None`: no window was focused). Never produced during Privacy Blackout.

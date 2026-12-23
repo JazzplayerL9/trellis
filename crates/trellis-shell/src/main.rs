@@ -10,7 +10,7 @@ use egui::{Context, ViewportBuilder};
 use trellis_shell::bar::render_status_bar;
 use trellis_shell::drawer::{DrawerState, render_drawer_ui};
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
-use trellis_shell::launcher::run_terminal_launcher;
+use trellis_shell::launcher::{exec_app, run_terminal_launcher};
 use trellis_shell::layer_shell::LayerShellClient;
 use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
@@ -32,7 +32,8 @@ struct Cli {
     #[arg(long)]
     layer_shell: bool,
 
-    /// Run the interactive `.desktop` application launcher (triggered by `Super+R`).
+    /// Run the terminal `.desktop` application launcher (the `Super+R` fallback when
+    /// `j4-dmenu-desktop` or `bemenu` is missing).
     #[arg(long)]
     launcher: bool,
 
@@ -205,7 +206,56 @@ impl StayAwakePoll {
     }
 }
 
+/// `trellis-shell --exec-app <argv>` (run by `j4-dmenu-desktop --wrapper`): takes the app's
+/// argv verbatim, so any `--flag` in it belongs to the app. Handled before clap parses
+/// anything; returns only if exec failed, `None` when this is not an `--exec-app` call.
+fn exec_app_if_requested() -> Option<std::io::Error> {
+    let mut raw = std::env::args_os().skip(1);
+    raw.next()
+        .is_some_and(|first| first == "--exec-app")
+        .then(|| exec_app(raw.collect()))
+}
+
+/// The `--layer-shell` bar: redraws when the supervisor state, the clock or the stay-awake
+/// label changes, until the compositor closes the connection.
+fn run_layer_shell_bar(
+    socket_path: PathBuf,
+    wayland_socket: Option<&std::path::Path>,
+    shared: &Arc<Mutex<LiveShellState>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dirty = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let dirty_cb = Arc::clone(&dirty);
+    spawn_ipc_thread(socket_path, Arc::clone(shared), move || {
+        dirty_cb.store(true, std::sync::atomic::Ordering::Release);
+    });
+    let mut client = connect_layer_shell_with_retry(wayland_socket, shared)?;
+    client.roundtrip()?;
+    let mut last_clock = String::new();
+    let mut awake = StayAwakePoll::new();
+    while !client.is_closed() {
+        awake.poll(shared, &dirty);
+        let clock_fmt = shared.lock().map_or_else(
+            |_| "%H:%M".to_owned(),
+            |g| g.snapshot.config.bar.clock_format.clone(),
+        );
+        let now_clock = trellis_proto::format_clock(&Local::now(), &clock_fmt);
+        if now_clock != last_clock {
+            last_clock = now_clock;
+            dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            client.redraw_and_flush()?;
+        }
+        client.roundtrip()?;
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(err) = exec_app_if_requested() {
+        return Err(Box::new(err));
+    }
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
 
@@ -258,33 +308,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if cli.layer_shell {
-        let dirty = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let dirty_cb = Arc::clone(&dirty);
-        spawn_ipc_thread(socket_path, Arc::clone(&shared), move || {
-            dirty_cb.store(true, std::sync::atomic::Ordering::Release);
-        });
-        let mut client = connect_layer_shell_with_retry(cli.wayland_socket.as_deref(), &shared)?;
-        client.roundtrip()?;
-        let mut last_clock = String::new();
-        let mut awake = StayAwakePoll::new();
-        while !client.is_closed() {
-            awake.poll(&shared, &dirty);
-            let clock_fmt = shared.lock().map_or_else(
-                |_| "%H:%M".to_owned(),
-                |g| g.snapshot.config.bar.clock_format.clone(),
-            );
-            let now_clock = trellis_proto::format_clock(&Local::now(), &clock_fmt);
-            if now_clock != last_clock {
-                last_clock = now_clock;
-                dirty.store(true, std::sync::atomic::Ordering::Release);
-            }
-            if dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                client.redraw_and_flush()?;
-            }
-            client.roundtrip()?;
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        return Ok(());
+        return run_layer_shell_bar(socket_path, cli.wayland_socket.as_deref(), &shared);
     }
 
     let initial_height = f32::from(trellis_proto::TrellisConfig::default().bar.height_px);
