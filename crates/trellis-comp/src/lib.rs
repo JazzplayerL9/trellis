@@ -14,15 +14,19 @@
 //! - [`rules`]: Compiled regex TOML window rules + automatic dialog/modal/PiP floating.
 //! - [`privacy`]: Compositor-authoritative [`privacy::PrivacyGate`]: independent user-hotkey
 //!   and (latched) screen-lock triggers, post-blackout clipboard masking, and a per-protocol
-//!   policy for gated protocols (none of which are exposed yet).
+//!   policy for gated protocols (screen capture and the window list are exposed; the rest
+//!   are not yet).
 //! - [`workspace`]: Multi-output [`workspace::CompositorCore`] state machine: per-tag focus
 //!   memory and layouts, dock/undock recall, scratchpads, swallowing, urgency, restore
 //!   placement, and [`trellis_proto::WmState`] export.
 //! - [`actions`]: Hardcoded keybind table and [`CompositorAction`] dispatch.
+//! - [`capture`]: Screen-capture policy (blackout/lock refusal), frame request rules, and
+//!   `wl_shm` pixel encoding, with the research notes behind the trusted-socket design.
 //!
 //! **Wayland frontend and backends:**
 //! - [`wayland_headless`]: Smithay frontend shared by every backend (`--headless` tests,
-//!   `--nested`, `--drm`): protocols, focus/input, popups, session lock, reload checkpoints.
+//!   `--nested`, `--drm`): protocols, focus/input, popups, session lock, reload checkpoints,
+//!   and the screen-capture protocols served on the trusted capture socket.
 //! - `xwayland_bridge` (exported as [`XWaylandRuntime`]): rootless `Xwayland` + `X11Wm`.
 //! - `wayland_drm` (`--drm`), `wayland_nested` (`--nested`), `gles_composite` (GPU passes),
 //!   and [`headless_render`] (CPU frames, bar, previews).
@@ -39,6 +43,7 @@
 //! `STATUS.md` for what has been verified on real hardware.
 //!
 pub mod actions;
+pub mod capture;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;
 pub mod headless_render;
@@ -68,7 +73,8 @@ pub use privacy::{GatedProtocol, PrivacyGate};
 pub use rules::WindowKind;
 pub use tags::TagMask;
 pub use wayland_headless::{
-    CapturedShmBuffer, HeadlessError, HeadlessWaylandServer, HeadlessWaylandState,
+    CaptureRendering, CaptureTarget, CapturedShmBuffer, HeadlessError, HeadlessWaylandServer,
+    HeadlessWaylandState,
 };
 pub use workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 pub use xwayland_bridge::XWaylandRuntime;

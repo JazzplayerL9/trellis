@@ -14,12 +14,15 @@
 //!   structured diagnostics.
 //! - **Bounded IPC Framing ([`ipc`]):** Client role identification and size-capped
 //!   newline-delimited JSON encoding/decoding used over local Unix domain sockets.
+//! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
+//!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
 //!
 //! ## What This Crate Intentionally Does NOT Own
 //! - No I/O, sockets, threads, or Wayland protocol bindings. Keeping `trellis-proto` pure
 //!   and deterministic makes it trivial to unit-test, fuzz, and mutation-test with
 //!   `cargo mutants`.
 
+pub mod capture;
 pub mod config;
 pub mod contracts;
 pub mod error;

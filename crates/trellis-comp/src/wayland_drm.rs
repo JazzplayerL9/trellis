@@ -44,7 +44,10 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
-use crate::gles_composite::{ShmTextureCache, composite_frame_gles, upload_base_texture};
+use crate::gles_composite::{
+    ShmTextureCache, composite_frame_gles, render_output_capture_gles, render_window_capture_gles,
+    upload_base_texture,
+};
 use crate::headless_render::render_desktop_snapshot;
 use crate::reload::{
     consume_reload_trigger, save_reload_checkpoint_degrading, take_reload_checkpoint,
@@ -52,7 +55,10 @@ use crate::reload::{
 use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::supervisor_bridge::SupervisorBridge;
-use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
+use crate::wayland_headless::{
+    CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError, HeadlessWaylandServer,
+    HeadlessWaylandState,
+};
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
@@ -291,6 +297,7 @@ impl DrmRuntime {
         if self.server.state_mut().take_light_redraw() {
             self.dirty = true;
         }
+        self.fulfill_captures();
         self.render_all_outputs();
     }
 
@@ -439,16 +446,16 @@ impl DrmRuntime {
         }
     }
 
-    fn render_all_outputs(&mut self) {
-        if !self.active || !self.dirty {
-            return;
+    /// The cached GPU base frame (backdrop + fallback bar, or black while locked), rendering
+    /// and uploading it first if the scene changed. `None` if the upload failed.
+    fn base_texture(&mut self) -> Option<GlesTexture> {
+        if let Some(tex) = &self.base_tex {
+            return Some(tex.clone());
         }
         let privacy = self.server.state().core.privacy_gate().state();
-        let wm = self.server.wm_state();
-        self.supervisor.publish_if_changed(&wm, &privacy);
         let snapshot = StateSnapshot {
             config: self.config.clone(),
-            wm,
+            wm: self.server.wm_state(),
             privacy: privacy.clone(),
             ai: AiStatusState {
                 provider_mode: AiProviderMode::Local,
@@ -462,30 +469,93 @@ impl DrmRuntime {
             },
             ..StateSnapshot::default()
         };
-
         let output_scale = self.server.state().output_scale();
-        if self.base_tex.is_none() {
-            let clock_text = format_local_clock_with(&self.config.bar.clock_format);
-            self.last_clock_text.clone_from(&clock_text);
-            let mut logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
-            if self.server.state().is_session_locked() {
-                // Fail closed: never show window titles/bar behind (or before) the lock surface.
-                logical_fb.blank_for_session_lock();
+        let clock_text = format_local_clock_with(&self.config.bar.clock_format);
+        self.last_clock_text.clone_from(&clock_text);
+        let mut logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
+        if self.server.state().is_session_locked() {
+            // Fail closed: never show window titles/bar behind (or before) the lock surface.
+            logical_fb.blank_for_session_lock();
+        }
+        let base_fb = logical_fb.upscale_integer(output_scale);
+        // Static backdrop + fallback bar only: `wl_shm` windows and the cursor are
+        // composited on the GPU via `ShmTextureCache` so SHM commits never rebuild `base_tex`.
+        match upload_base_texture(&mut self.renderer, &base_fb) {
+            Ok(tex) => {
+                self.base_tex = Some(tex.clone());
+                Some(tex)
             }
-            let base_fb = logical_fb.upscale_integer(output_scale);
-            // Static backdrop + fallback bar only: `wl_shm` windows and the cursor are
-            // composited on the GPU via `ShmTextureCache` so SHM commits never rebuild `base_tex`.
-            match upload_base_texture(&mut self.renderer, &base_fb) {
-                Ok(tex) => self.base_tex = Some(tex),
-                Err(err) => {
-                    warn!(error = %err, "base frame upload failed");
-                    return;
-                }
+            Err(err) => {
+                warn!(error = %err, "base frame upload failed");
+                None
             }
         }
-        let Some(base_tex) = self.base_tex.clone() else {
+    }
+
+    /// Renders queued screen captures on the GPU (so `dmabuf` windows such as games are
+    /// included) and delivers them. Privacy and lock checks happen inside
+    /// `take_pending_captures` / `complete_capture`, before and after rendering.
+    fn fulfill_captures(&mut self) {
+        let jobs = self.server.state_mut().take_pending_captures();
+        if jobs.is_empty() {
+            return;
+        }
+        for job in jobs {
+            let rendered = match job.target() {
+                CaptureTarget::Window(id) => {
+                    let state = self.server.state();
+                    match state.window_capture_scene(id) {
+                        Some(scene) => render_window_capture_gles(
+                            &mut self.renderer,
+                            &mut self.shm_cache,
+                            &scene,
+                        )
+                        .map_err(CaptureRenderError::Gpu),
+                        None => Err(CaptureRenderError::SourceGone),
+                    }
+                }
+                CaptureTarget::Output => match self.base_texture() {
+                    Some(base_tex) => {
+                        let state = self.server.state();
+                        let (w, h) = state.output_size();
+                        let scale = state.output_scale();
+                        let phys = Size::from((
+                            i32::try_from(w.saturating_mul(scale)).unwrap_or(1),
+                            i32::try_from(h.saturating_mul(scale)).unwrap_or(1),
+                        ));
+                        render_output_capture_gles(
+                            &mut self.renderer,
+                            phys,
+                            &base_tex,
+                            &mut self.shm_cache,
+                            state,
+                            job.paint_cursors(),
+                        )
+                        .map_err(CaptureRenderError::Gpu)
+                    }
+                    None => Err(CaptureRenderError::Gpu(
+                        "base frame upload failed".to_owned(),
+                    )),
+                },
+            };
+            self.server.state_mut().complete_capture(&job, rendered);
+        }
+        if let Err(err) = self.server.flush_clients() {
+            warn!(error = %err, "flushing capture results failed");
+        }
+    }
+
+    fn render_all_outputs(&mut self) {
+        if !self.active || !self.dirty {
+            return;
+        }
+        let privacy = self.server.state().core.privacy_gate().state();
+        let wm = self.server.wm_state();
+        self.supervisor.publish_if_changed(&wm, &privacy);
+        let Some(base_tex) = self.base_texture() else {
             return;
         };
+        let output_scale = self.server.state().output_scale();
 
         let privacy_col =
             RgbaColor::parse_hex("privacy_indicator", &self.config.theme.privacy_indicator)
@@ -558,6 +628,7 @@ fn render_one_output(
             state,
             privacy_active,
             privacy_border,
+            true,
         )?
     };
 
@@ -1192,6 +1263,12 @@ fn initialize_wayland_for_drm(
 
     let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
     server.enable_dmabuf(main_device, &dmabuf_formats);
+    // Screen capture for trusted desktop tools (`trellis-shot`), rendered on the GPU so
+    // `dmabuf` windows are included. A failure only disables capture.
+    server.set_capture_rendering(CaptureRendering::Backend);
+    if let Err(err) = server.enable_capture_socket() {
+        warn!(error = %err, "screen capture socket unavailable");
+    }
     let xwayland = server.start_xwayland(true, Duration::from_millis(600));
 
     // Terminals live in shpool sessions so their shells survive `trellis-reload`.
