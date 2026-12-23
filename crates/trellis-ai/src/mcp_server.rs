@@ -1,7 +1,7 @@
 //! The desktop as an MCP server: what Claude can see of Trellis, and later what it can do.
 //!
-//! `trellis-desktop-mcp` speaks MCP over stdio to the model's client (Claude Code, run by
-//! `trellis-ai`). This module is its pure core: [`McpServer::handle_line`] takes one JSON-RPC
+//! `trellis-desktop-mcp` speaks MCP over stdio to the model's client (Claude Code or `agy` run
+//! by `trellis-ai`, or `trellis-ai`'s local loop). This module is its pure core: [`McpServer::handle_line`] takes one JSON-RPC
 //! line and returns the reply line, with the live desktop behind the [`Desktop`] trait so tests
 //! use a fake.
 //!

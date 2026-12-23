@@ -1,20 +1,34 @@
 //! `trellis-ai`: talk to the desktop's brain.
 //!
-//! `trellis-ai ask what am I looking at?` streams Claude's reply to stdout, with a short line
-//! on stderr for each thing it looks at. The conversation continues across asks until
-//! `trellis-ai new` (or `ask --new`). Nothing runs during Privacy Blackout.
+//! `trellis-ai ask what am I looking at?` streams the reply to stdout, with a short line on
+//! stderr for each thing the model looks at. Providers are tried in the `[ai] providers`
+//! order of the Trellis config (default: claude, gemini, local); one that is unavailable
+//! before it says anything is skipped with a line on stderr saying why, and the last stderr
+//! line names the provider that answered. `--provider NAME` asks only that one. Each provider
+//! continues its own conversation until `trellis-ai new` (or `ask --new`) forgets them all.
+//! Nothing runs during Privacy Blackout.
+//!
+//! Exit status: 0 answered, 1 failed, 3 Privacy Blackout, 4 no provider available.
 
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use trellis_ai::brain::{BrainConfig, BrainEvent, describe_tool};
-use trellis_ai::run::{SessionStore, ask};
+use trellis_ai::chain::{ChainError, ChainObserver, ask_chain};
+use trellis_ai::claude::ClaudeProvider;
+use trellis_ai::gemini::GeminiProvider;
+use trellis_ai::local::LocalProvider;
+use trellis_ai::provider::{AiProvider, BrainEvent, DesktopServer, Provider, describe_tool};
+use trellis_ai::run::SessionStore;
 use trellis_client::Answer;
+use trellis_proto::config::AiConfig;
 
 /// Exit status when Privacy Blackout refuses the request.
 const EXIT_BLACKOUT: u8 = 3;
+
+/// Exit status when every provider was unavailable.
+const EXIT_UNAVAILABLE: u8 = 4;
 
 /// Talk to the Trellis desktop's AI.
 #[derive(Debug, Parser)]
@@ -28,15 +42,21 @@ struct Cli {
 enum Command {
     /// Ask something; the reply streams to stdout. With no words (or `-`), reads stdin.
     Ask {
-        /// Start a new conversation instead of continuing the last one.
+        /// Start new conversations instead of continuing the last ones.
         #[arg(long)]
         new: bool,
-        /// Model alias or id (default: Claude Code's).
+        /// Ask only this provider (claude, gemini or local), ignoring the configured chain.
         #[arg(long)]
+        provider: Option<AiProvider>,
+        /// Model for `--provider` (default: the configured one, else the provider's own).
+        #[arg(long, requires = "provider")]
         model: Option<String>,
         /// The `claude` executable.
         #[arg(long, default_value = "claude")]
         claude: PathBuf,
+        /// The `agy` (Antigravity CLI) executable.
+        #[arg(long, default_value = "agy")]
+        agy: PathBuf,
         /// The supervisor's socket (default: the session's).
         #[arg(long)]
         supervisor_socket: Option<PathBuf>,
@@ -46,7 +66,7 @@ enum Command {
         /// What to ask.
         words: Vec<String>,
     },
-    /// Forget the conversation; the next ask starts fresh.
+    /// Forget every provider's conversation; the next ask starts fresh.
     New,
 }
 
@@ -82,16 +102,32 @@ fn desktop_mcp_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("trellis-desktop-mcp"))
 }
 
+/// The configured `[ai]` section; on a bad section, a warning and the defaults.
+fn ai_config() -> AiConfig {
+    let Some(path) = trellis_ai::settings::user_config_path() else {
+        return AiConfig::default();
+    };
+    trellis_ai::settings::load_ai_config(&path).unwrap_or_else(|error| {
+        let _ = writeln!(
+            std::io::stderr(),
+            "trellis-ai: ignoring the [ai] config: {error}"
+        );
+        AiConfig::default()
+    })
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
         Command::New => {
-            store()?.forget().map_err(|e| e.to_string())?;
+            store()?.forget_all().map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Ask {
             new,
+            provider,
             model,
             claude,
+            agy,
             supervisor_socket,
             capture_socket,
             words,
@@ -108,74 +144,167 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if prompt.trim().is_empty() {
                 return Err("nothing to ask".to_owned());
             }
+            if let Some(model) = &model {
+                trellis_proto::config::validate_ai_model(model)
+                    .map_err(|e| format!("--model: {e}"))?;
+            }
             let supervisor = match supervisor_socket {
                 Some(path) => path,
                 None => trellis_proto::runtime_paths::default_supervisor_socket_path()
                     .map_err(|e| e.to_string())?,
             };
-            if blacked_out(&supervisor)? {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "trellis-ai: Privacy Blackout is on; the AI is paused."
-                );
-                return Ok(ExitCode::from(EXIT_BLACKOUT));
-            }
-            let store = store()?;
-            if new {
-                store.forget().map_err(|e| e.to_string())?;
-            }
-            let mut config = BrainConfig::new(claude, desktop_mcp_path());
-            config.model = model;
-            config.desktop_mcp_args = vec![
-                "--supervisor-socket".to_owned(),
-                supervisor.display().to_string(),
-            ];
+            let mut desktop = DesktopServer {
+                program: desktop_mcp_path(),
+                args: vec![
+                    "--supervisor-socket".to_owned(),
+                    supervisor.display().to_string(),
+                ],
+            };
             if let Some(socket) =
                 capture_socket.or_else(|| trellis_shot::default_capture_socket().ok())
             {
-                config
-                    .desktop_mcp_args
+                desktop
+                    .args
                     .extend(["--capture-socket".to_owned(), socket.display().to_string()]);
             }
-            converse(&config, &store, &prompt)
+            let mut config = ai_config();
+            let chain = provider.map_or_else(|| config.providers.clone(), |p| vec![p]);
+            if let (Some(p), Some(m)) = (provider, model) {
+                match p {
+                    AiProvider::Claude => config.claude.model = Some(m),
+                    AiProvider::Gemini => config.gemini.model = Some(m),
+                    AiProvider::Local => config.local.model = Some(m),
+                }
+            }
+            let providers = Providers::new(&config, &desktop, claude, agy);
+            let chain: Vec<&dyn Provider> = chain.iter().map(|p| providers.get(*p)).collect();
+
+            let store = store()?;
+            if new {
+                store.forget_all().map_err(|e| e.to_string())?;
+            }
+            converse(&chain, &store, &prompt, supervisor)
         }
     }
 }
 
-fn blacked_out(supervisor: &std::path::Path) -> Result<bool, String> {
+/// One of each provider, configured.
+struct Providers {
+    claude: ClaudeProvider,
+    gemini: GeminiProvider,
+    local: LocalProvider,
+}
+
+impl Providers {
+    fn new(config: &AiConfig, desktop: &DesktopServer, claude: PathBuf, agy: PathBuf) -> Self {
+        let mut claude = ClaudeProvider::new(claude, desktop.clone());
+        claude.model.clone_from(&config.claude.model);
+        let mut gemini = GeminiProvider::new(agy, desktop.clone());
+        gemini.model.clone_from(&config.gemini.model);
+        let mut local = LocalProvider::new(config.local.endpoint.clone(), desktop.clone());
+        local.model.clone_from(&config.local.model);
+        local.max_tool_rounds = config.local.max_tool_rounds;
+        Self {
+            claude,
+            gemini,
+            local,
+        }
+    }
+
+    fn get(&self, provider: AiProvider) -> &dyn Provider {
+        match provider {
+            AiProvider::Claude => &self.claude,
+            AiProvider::Gemini => &self.gemini,
+            AiProvider::Local => &self.local,
+        }
+    }
+}
+
+/// Prints events as they come and asks the supervisor about blackout before each provider.
+struct Terminal {
+    supervisor: PathBuf,
+    runtime: tokio::runtime::Runtime,
+    /// Whether any text reached stdout, so a reply that came only as the final result is
+    /// still printed once.
+    printed: bool,
+}
+
+impl ChainObserver for Terminal {
+    fn blacked_out(&mut self) -> bool {
+        // An unreachable supervisor is not blackout: the AI also works outside a session.
+        matches!(
+            self.runtime
+                .block_on(trellis_client::query(&self.supervisor)),
+            Ok(Answer::Blackout)
+        )
+    }
+
+    fn skipped(&mut self, provider: AiProvider, reason: &str) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "trellis-ai: skipped {provider}: {reason}"
+        );
+    }
+
+    fn event(&mut self, event: &BrainEvent) {
+        match event {
+            BrainEvent::Text(text) => {
+                self.printed = true;
+                let mut out = std::io::stdout();
+                let _ = writeln!(out, "{text}");
+                let _ = out.flush();
+            }
+            BrainEvent::ToolUse { name, input } => {
+                let _ = writeln!(std::io::stderr(), "  · {}", describe_tool(name, input));
+            }
+            BrainEvent::Started { .. } | BrainEvent::Done { .. } => {}
+        }
+    }
+}
+
+fn converse(
+    chain: &[&dyn Provider],
+    store: &SessionStore,
+    prompt: &str,
+    supervisor: PathBuf,
+) -> Result<ExitCode, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    // An unreachable supervisor is not blackout: the AI also works outside a session.
-    Ok(matches!(
-        runtime.block_on(trellis_client::query(supervisor)),
-        Ok(Answer::Blackout)
-    ))
-}
-
-fn converse(config: &BrainConfig, store: &SessionStore, prompt: &str) -> Result<ExitCode, String> {
-    let mut out = std::io::stdout();
+    let mut terminal = Terminal {
+        supervisor,
+        runtime,
+        printed: false,
+    };
     let mut err = std::io::stderr();
-    let mut printed_text = false;
-    let outcome = ask(config, store, prompt, |event| match event {
-        BrainEvent::Text(text) => {
-            let _ = writeln!(out, "{text}");
-            let _ = out.flush();
-            printed_text = true;
+    match ask_chain(chain, store, prompt, &mut terminal) {
+        Ok(outcome) if outcome.is_error => {
+            let _ = writeln!(
+                err,
+                "trellis-ai: {} failed: {}",
+                outcome.provider, outcome.result
+            );
+            Ok(ExitCode::FAILURE)
         }
-        BrainEvent::ToolUse { name, input } => {
-            let _ = writeln!(err, "  · {}", describe_tool(name, input));
+        Ok(outcome) => {
+            if !terminal.printed && !outcome.result.is_empty() {
+                let _ = writeln!(std::io::stdout(), "{}", outcome.result);
+            }
+            let _ = writeln!(err, "trellis-ai: answered by {}", outcome.provider);
+            Ok(ExitCode::SUCCESS)
         }
-        BrainEvent::Started { .. } | BrainEvent::Done { .. } => {}
-    })
-    .map_err(|e| e.to_string())?;
-    if outcome.is_error {
-        let _ = writeln!(err, "trellis-ai: the brain failed: {}", outcome.result);
-        return Ok(ExitCode::FAILURE);
+        Err(ChainError::Blackout) => {
+            let _ = writeln!(err, "trellis-ai: Privacy Blackout is on; the AI is paused.");
+            Ok(ExitCode::from(EXIT_BLACKOUT))
+        }
+        Err(error @ ChainError::NoneAvailable(_)) => {
+            let _ = writeln!(err, "trellis-ai: {error}");
+            Ok(ExitCode::from(EXIT_UNAVAILABLE))
+        }
+        Err(error @ ChainError::Failed { .. }) => {
+            let _ = writeln!(err, "trellis-ai: {error}");
+            Ok(ExitCode::FAILURE)
+        }
     }
-    if !printed_text && !outcome.result.is_empty() {
-        let _ = writeln!(out, "{}", outcome.result);
-    }
-    Ok(ExitCode::SUCCESS)
 }

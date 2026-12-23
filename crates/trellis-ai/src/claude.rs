@@ -1,4 +1,4 @@
-//! The brain: Claude Code, run headless, with the desktop attached as an MCP server.
+//! The Claude provider: Claude Code, run headless, with the desktop attached as an MCP server.
 //!
 //! # Why Claude Code and not the Messages API directly
 //! The user's machine has a Claude subscription through Claude Code and no API key, and
@@ -7,8 +7,7 @@
 //! worker does (`trellis-workshop`'s `worker.rs`), with `--output-format stream-json` so text
 //! and tool calls arrive as they happen (Claude Code CLI reference: `--print`,
 //! `--output-format stream-json` needs `--verbose`, `--mcp-config`, `--strict-mcp-config`,
-//! `--resume`). A direct API provider and a local llama.cpp fallback can sit behind the same
-//! [`BrainEvent`] stream later.
+//! `--resume`).
 //!
 //! # What the brain may do
 //! Only the `trellis` MCP server is loaded (`--strict-mcp-config` ignores the user's other
@@ -16,6 +15,11 @@
 //! Shell and file-editing tools are disallowed outright: in `--print` mode anything not
 //! allowed is denied rather than prompted, and naming them in `--disallowedTools` makes that
 //! explicit and robust to future defaults.
+//!
+//! # Unavailable vs failed
+//! A missing `claude` program, or a run that ends before saying anything with a sign-in or
+//! usage-limit message ("Invalid API key · Please run /login", "usage limit reached"), is
+//! unavailable, so the chain may try the next provider; see [`crate::chain`].
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -23,6 +27,11 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::mcp_server::SERVER_NAME;
+use crate::provider::{
+    AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SYSTEM_PROMPT,
+    SessionStore,
+};
+use crate::run::{ProcessRun, no_result, remember, stream_process};
 
 /// Tools the brain may use without asking: the desktop's read-only tools and read-only file
 /// and web tools.
@@ -39,43 +48,92 @@ pub const DEFAULT_ALLOWED_TOOLS: &[&str] = &[
 /// Tools the brain never gets, whatever the allow list says.
 pub const DISALLOWED_TOOLS: &[&str] = &["Bash", "Edit", "Write", "NotebookEdit"];
 
-/// Appended to Claude Code's system prompt.
-pub const SYSTEM_PROMPT: &str = "You are the brain of the user's Trellis desktop (a Wayland \
-desktop they are building), talking to them through `trellis-ai`. When a question is about \
-what they are doing or looking at, call the trellis desktop_state tool and, if it helps, the \
-screenshot tool, instead of guessing. Keep replies short and plain: they appear in a small \
-panel and may be read aloud. You can see the desktop but cannot act on it yet (focus, \
-launch, type, move windows); if asked to, say so plainly and say what you would do.";
-
-/// How to run the brain.
+/// How to run Claude Code.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BrainConfig {
+pub struct ClaudeProvider {
     /// The `claude` executable.
     pub claude: PathBuf,
-    /// The `trellis-desktop-mcp` executable.
-    pub desktop_mcp: PathBuf,
-    /// Arguments for `trellis-desktop-mcp` (its sockets).
-    pub desktop_mcp_args: Vec<String>,
+    /// The desktop server it attaches.
+    pub desktop: DesktopServer,
     /// Model alias or id, or `None` for Claude Code's default.
     pub model: Option<String>,
     /// Tools allowed without asking.
     pub allowed_tools: Vec<String>,
 }
 
-impl BrainConfig {
+impl ClaudeProvider {
     /// The defaults with these executables.
     #[must_use]
-    pub fn new(claude: PathBuf, desktop_mcp: PathBuf) -> Self {
+    pub fn new(claude: PathBuf, desktop: DesktopServer) -> Self {
         Self {
             claude,
-            desktop_mcp,
-            desktop_mcp_args: Vec::new(),
+            desktop,
             model: None,
             allowed_tools: DEFAULT_ALLOWED_TOOLS
                 .iter()
                 .map(|t| (*t).to_owned())
                 .collect(),
         }
+    }
+
+    /// Arguments for `claude`. The prompt goes on stdin, so no user text is ever parsed as a
+    /// flag.
+    #[must_use]
+    pub fn args(&self, resume: Option<&str>) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec![
+            "--print".into(),
+            "--output-format".into(),
+            "stream-json".into(),
+            "--verbose".into(),
+            "--mcp-config".into(),
+            mcp_config(&self.desktop.program, &self.desktop.args).into(),
+            "--strict-mcp-config".into(),
+            "--allowedTools".into(),
+            self.allowed_tools.join(",").into(),
+            "--disallowedTools".into(),
+            DISALLOWED_TOOLS.join(",").into(),
+            "--append-system-prompt".into(),
+            SYSTEM_PROMPT.into(),
+        ];
+        if let Some(session) = resume {
+            args.extend(["--resume".into(), session.into()]);
+        }
+        if let Some(model) = &self.model {
+            args.extend(["--model".into(), model.into()]);
+        }
+        args
+    }
+}
+
+impl Provider for ClaudeProvider {
+    fn kind(&self) -> AiProvider {
+        AiProvider::Claude
+    }
+
+    fn ask(
+        &self,
+        store: &SessionStore,
+        prompt: &str,
+        on_event: &mut dyn FnMut(&BrainEvent),
+    ) -> Result<Outcome, ProviderError> {
+        let resume = store.current(AiProvider::Claude);
+        let mut outcome = None;
+        let end = stream_process(
+            &ProcessRun {
+                program: &self.claude,
+                args: self.args(resume.as_deref()),
+                cwd: store.dir(),
+                stdin: prompt.as_bytes(),
+            },
+            |line| {
+                for event in parse_line(line) {
+                    remember(store, &event, &mut outcome)?;
+                    on_event(&event);
+                }
+                Ok(())
+            },
+        )?;
+        outcome.ok_or_else(|| no_result("claude", &end))
     }
 }
 
@@ -94,65 +152,8 @@ pub fn mcp_config(desktop_mcp: &Path, args: &[String]) -> String {
     .to_string()
 }
 
-/// Arguments for `claude`. The prompt goes on stdin, so no user text is ever parsed as a flag.
-#[must_use]
-pub fn claude_args(config: &BrainConfig, resume: Option<&str>) -> Vec<OsString> {
-    let mut args: Vec<OsString> = vec![
-        "--print".into(),
-        "--output-format".into(),
-        "stream-json".into(),
-        "--verbose".into(),
-        "--mcp-config".into(),
-        mcp_config(&config.desktop_mcp, &config.desktop_mcp_args).into(),
-        "--strict-mcp-config".into(),
-        "--allowedTools".into(),
-        config.allowed_tools.join(",").into(),
-        "--disallowedTools".into(),
-        DISALLOWED_TOOLS.join(",").into(),
-        "--append-system-prompt".into(),
-        SYSTEM_PROMPT.into(),
-    ];
-    if let Some(session) = resume {
-        args.extend(["--resume".into(), session.into()]);
-    }
-    if let Some(model) = &config.model {
-        args.extend(["--model".into(), model.into()]);
-    }
-    args
-}
-
-/// Something the brain did, in order.
-#[derive(Debug, Clone, PartialEq)]
-pub enum BrainEvent {
-    /// The session started (or resumed) with this id.
-    Started {
-        /// Claude Code's session id, for `--resume` next time.
-        session_id: String,
-    },
-    /// Reply text.
-    Text(String),
-    /// It called a tool.
-    ToolUse {
-        /// The tool's name (`mcp__trellis__screenshot`).
-        name: String,
-        /// Its arguments.
-        input: Value,
-    },
-    /// It finished.
-    Done {
-        /// The session id, for `--resume`.
-        session_id: Option<String>,
-        /// Whether the run failed.
-        is_error: bool,
-        /// The final reply, or the failure.
-        result: String,
-        /// What the run cost, when reported.
-        cost_usd: Option<f64>,
-    },
-}
-
-/// The events in one line of `stream-json` output. Lines it does not understand (hooks,
-/// partial messages, tool results, rate-limit notices) yield nothing.
+/// The events in one line of Claude Code's `stream-json` output. Lines it does not
+/// understand (hooks, partial messages, tool results, rate-limit notices) yield nothing.
 #[must_use]
 pub fn parse_line(line: &str) -> Vec<BrainEvent> {
     let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
@@ -166,7 +167,10 @@ pub fn parse_line(line: &str) -> Vec<BrainEvent> {
     };
     match value.get("type").and_then(Value::as_str) {
         Some("system") if str_at("/subtype").as_deref() == Some("init") => str_at("/session_id")
-            .map(|session_id| BrainEvent::Started { session_id })
+            .map(|session_id| BrainEvent::Started {
+                provider: AiProvider::Claude,
+                session_id,
+            })
             .into_iter()
             .collect(),
         Some("assistant") => value
@@ -175,6 +179,7 @@ pub fn parse_line(line: &str) -> Vec<BrainEvent> {
             .map(|blocks| blocks.iter().filter_map(content_event).collect())
             .unwrap_or_default(),
         Some("result") => vec![BrainEvent::Done {
+            provider: AiProvider::Claude,
             session_id: str_at("/session_id"),
             is_error: value
                 .get("is_error")
@@ -202,26 +207,13 @@ fn content_event(block: &Value) -> Option<BrainEvent> {
     }
 }
 
-/// A short human label for a tool call (`screenshot of window 4`).
-#[must_use]
-pub fn describe_tool(name: &str, input: &Value) -> String {
-    let short = name
-        .strip_prefix(&format!("mcp__{SERVER_NAME}__"))
-        .unwrap_or(name);
-    match (short, input.get("window_id").and_then(Value::as_u64)) {
-        ("screenshot", Some(id)) => format!("screenshot of window {id}"),
-        ("screenshot", None) => "screenshot of the screen".to_owned(),
-        ("desktop_state", _) => "looking at the desktop".to_owned(),
-        _ => short.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn args_of(config: &BrainConfig, resume: Option<&str>) -> Vec<String> {
-        claude_args(config, resume)
+    fn args_of(provider: &ClaudeProvider, resume: Option<&str>) -> Vec<String> {
+        provider
+            .args(resume)
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
@@ -234,9 +226,14 @@ mod tests {
 
     #[test]
     fn claude_gets_only_the_desktop_server_and_read_only_tools() -> Result<(), String> {
-        let mut config = BrainConfig::new("claude".into(), "/usr/bin/trellis-desktop-mcp".into());
-        config.desktop_mcp_args = vec!["--capture-socket".into(), "/run/x".into()];
-        let args = args_of(&config, None);
+        let mut provider = ClaudeProvider::new(
+            "claude".into(),
+            DesktopServer {
+                program: "/usr/bin/trellis-desktop-mcp".into(),
+                args: vec!["--capture-socket".into(), "/run/x".into()],
+            },
+        );
+        let args = args_of(&provider, None);
         assert!(args.contains(&"--strict-mcp-config".to_owned()));
         assert_eq!(after(&args, "--output-format"), Some("stream-json"));
         assert!(
@@ -263,8 +260,8 @@ mod tests {
         assert_eq!(after(&args, "--resume"), None);
         assert_eq!(after(&args, "--model"), None);
 
-        config.model = Some("opus".into());
-        let args = args_of(&config, Some("abc"));
+        provider.model = Some("opus".into());
+        let args = args_of(&provider, Some("abc"));
         assert_eq!(after(&args, "--resume"), Some("abc"));
         assert_eq!(after(&args, "--model"), Some("opus"));
         Ok(())
@@ -275,6 +272,7 @@ mod tests {
         assert_eq!(
             parse_line(r#"{"type":"system","subtype":"init","session_id":"s1","tools":[]}"#),
             [BrainEvent::Started {
+                provider: AiProvider::Claude,
                 session_id: "s1".into()
             }]
         );
@@ -295,6 +293,7 @@ mod tests {
                 r#"{"type":"result","subtype":"success","is_error":false,"result":"Done.","session_id":"s1","total_cost_usd":0.01}"#
             ),
             [BrainEvent::Done {
+                provider: AiProvider::Claude,
                 session_id: Some("s1".into()),
                 is_error: false,
                 result: "Done.".into(),
@@ -304,6 +303,7 @@ mod tests {
         assert_eq!(
             parse_line(r#"{"type":"result","subtype":"error_max_turns","session_id":"s1"}"#),
             [BrainEvent::Done {
+                provider: AiProvider::Claude,
                 session_id: Some("s1".into()),
                 is_error: true,
                 result: String::new(),
@@ -315,18 +315,5 @@ mod tests {
             []
         );
         assert_eq!(parse_line("not json"), []);
-    }
-
-    #[test]
-    fn tool_calls_get_human_labels() {
-        assert_eq!(
-            describe_tool("mcp__trellis__screenshot", &json!({ "window_id": 4 })),
-            "screenshot of window 4"
-        );
-        assert_eq!(
-            describe_tool("mcp__trellis__desktop_state", &json!({})),
-            "looking at the desktop"
-        );
-        assert_eq!(describe_tool("WebSearch", &json!({})), "WebSearch");
     }
 }
