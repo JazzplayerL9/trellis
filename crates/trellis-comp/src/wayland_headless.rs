@@ -76,7 +76,7 @@ use smithay::wayland::session_lock::{
     LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
 };
 use smithay::wayland::shell::wlr_layer::{
-    Anchor, ExclusiveZone, Layer, LayerSurface, LayerSurfaceCachedState, WlrLayerShellHandler,
+    Layer, LayerSurface, LayerSurfaceCachedState, WlrLayerShellHandler,
     WlrLayerShellState,
 };
 use smithay::desktop::{PopupKind, PopupManager};
@@ -113,6 +113,7 @@ use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
 mod capture_protocol;
+mod layer_shell;
 mod layout_txn;
 
 pub use capture_protocol::{
@@ -611,17 +612,22 @@ impl HeadlessWaylandState {
                     let _ = x11.surface.set_activated(active);
                 }
             }
-            focused_id.and_then(|wid| {
-                self.toplevels
-                    .values()
-                    .find(|t| t.window_id == wid)
-                    .map(|t| t.surface.wl_surface().clone())
-                    .or_else(|| {
-                        self.x11_windows
-                            .values()
-                            .find(|x| x.window_id == Some(wid))
-                            .and_then(|x| x.surface.wl_surface())
-                    })
+            // A mapped `exclusive` top/overlay layer surface (the `Super+R` menu) holds the
+            // keyboard over any window; see `layer_shell`.
+            let exclusive_layer = self.exclusive_keyboard_layer();
+            exclusive_layer.or_else(|| {
+                focused_id.and_then(|wid| {
+                    self.toplevels
+                        .values()
+                        .find(|t| t.window_id == wid)
+                        .map(|t| t.surface.wl_surface().clone())
+                        .or_else(|| {
+                            self.x11_windows
+                                .values()
+                                .find(|x| x.window_id == Some(wid))
+                                .and_then(|x| x.surface.wl_surface())
+                        })
+                })
             })
         };
         let focused_client = focused_surface
@@ -1120,9 +1126,14 @@ impl HeadlessWaylandState {
             }
         }
 
-        // 2. Top/bottom `wlr-layer-shell` status bar (`trellis-shell --layer-shell`) so
+        // 2a. Other `top`/`overlay` layer surfaces (the `Super+R` menu) sit above everything.
+        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py) {
+            return Some((None, surface, origin));
+        }
+
+        // 2b. Top/bottom `wlr-layer-shell` status bar (`trellis-shell --layer-shell`) so
         // clickable & scrollable right-side widgets (Audio, Power, Tools) receive `wl_pointer`.
-        if let Some(ls) = self.layer_surfaces.last() {
+        if let Some(ls) = self.trellis_bar_layer() {
             let bar_cfg = &self.core.config().bar;
             if bar_cfg.enabled {
                 let bar_h = f64::from(u32::from(bar_cfg.height_px));
@@ -1336,13 +1347,15 @@ impl HeadlessWaylandState {
         self.lock_surfaces.len()
     }
 
-    /// Returns the latest committed `wl_shm` pixel snapshot from any mapped `wlr-layer-shell`
-    /// surface (for example `trellis-shell --layer-shell`), if one has committed a buffer.
+    /// Returns the latest committed `wl_shm` pixel snapshot of the Trellis bar
+    /// (`trellis-shell --layer-shell`, namespace `trellis-bar`), if it has committed a buffer.
+    /// Other layer surfaces (launcher menus, notifications) are never returned.
     #[must_use]
     pub fn latest_layer_shm_buffer(&self) -> Option<&CapturedShmBuffer> {
         self.layer_surfaces
             .iter()
             .rev()
+            .filter(|ls| layer_shell::is_trellis_bar(ls))
             .find_map(|ls| self.shm_buffers.get(&ls.wl_surface().id()))
     }
 
@@ -1424,6 +1437,10 @@ impl HeadlessWaylandState {
 
         let out_w_i32 = i32::try_from(logical_w).unwrap_or(1920);
         for ls in &self.layer_surfaces {
+            if !layer_shell::is_trellis_bar(ls) {
+                self.reconfigure_free_layer(ls);
+                continue;
+            }
             let requested_h = with_states(ls.wl_surface(), |states| {
                 let mut guard = states.cached_state.get::<LayerSurfaceCachedState>();
                 let h = guard.current().size.h;
@@ -1611,6 +1628,7 @@ impl HeadlessWaylandState {
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
         let (focused_col, unfocused_col, urgent_col) = self.border_colors();
+        self.blit_free_layers(fb, false);
         self.composite_ghosts_cpu(fb, active_tags, out_scale, (border_px, unfocused_col));
 
         for want_floating in [false, true] {
@@ -1685,6 +1703,7 @@ impl HeadlessWaylandState {
         );
         self.blit_layer_bar(fb, out_scale);
         self.composite_popups_shm(fb, out_scale);
+        self.blit_free_layers(fb, true);
 
         if draw_cursor {
             let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
@@ -2192,6 +2211,8 @@ impl HeadlessWaylandState {
             &mut borders,
         );
         self.collect_popup_shm_overlays(out_scale, &mut placements);
+        // `top`/`overlay` layer surfaces other than the bar (the `Super+R` menu) go on top.
+        placements.extend(self.free_layer_placements(true));
         (placements, borders)
     }
 
@@ -2323,6 +2344,9 @@ impl HeadlessWaylandState {
         let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
         let border_cols = self.border_colors();
 
+        // `background`/`bottom` layer surfaces other than the bar, under every window.
+        scene.tiled.extend(self.free_layer_placements(false));
+
         // Closed windows' last frames while a layout transaction is pending.
         self.ghost_shm_placements(
             active_tags,
@@ -2355,10 +2379,16 @@ impl HeadlessWaylandState {
         );
 
         // `wlr-layer-shell` bar (`trellis-shell`).
-        if let Some((bar_id, bar_buf)) = self.layer_surfaces.iter().rev().find_map(|ls| {
-            let id = ls.wl_surface().id();
-            self.shm_buffers.get(&id).map(|b| (id, b))
-        }) {
+        if let Some((bar_id, bar_buf)) = self
+            .layer_surfaces
+            .iter()
+            .rev()
+            .filter(|ls| layer_shell::is_trellis_bar(ls))
+            .find_map(|ls| {
+                let id = ls.wl_surface().id();
+                self.shm_buffers.get(&id).map(|b| (id, b))
+            })
+        {
             let blit_scale = (out_scale / bar_buf.buffer_scale.max(1)).max(1);
             let phys_w = bar_buf.width.saturating_mul(blit_scale);
             let phys_h = bar_buf.height.saturating_mul(blit_scale);
@@ -2582,29 +2612,22 @@ impl HeadlessWaylandState {
 
         let mut insets = OutputInsets::default();
         for ls in &self.layer_surfaces {
-            let (anchor, zone) = with_states(ls.wl_surface(), |states| {
-                let mut guard = states.cached_state.get::<LayerSurfaceCachedState>();
-                let current = guard.current();
-                let res = (current.anchor, current.exclusive_zone);
-                drop(guard);
-                res
-            });
-            if let ExclusiveZone::Exclusive(px) = zone {
-                if anchor.contains(Anchor::TOP) && !anchor.contains(Anchor::BOTTOM) {
-                    insets.top = insets.top.saturating_add(px);
-                } else if anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::TOP) {
-                    insets.bottom = insets.bottom.saturating_add(px);
-                } else if anchor.contains(Anchor::LEFT) && !anchor.contains(Anchor::RIGHT) {
-                    insets.left = insets.left.saturating_add(px);
-                } else if anchor.contains(Anchor::RIGHT) && !anchor.contains(Anchor::LEFT) {
-                    insets.right = insets.right.saturating_add(px);
-                }
-            }
+            let inset = layer_shell::surface_inset(ls);
+            insets.top = insets.top.saturating_add(inset.top);
+            insets.bottom = insets.bottom.saturating_add(inset.bottom);
+            insets.left = insets.left.saturating_add(inset.left);
+            insets.right = insets.right.saturating_add(inset.right);
         }
 
         self.core
             .set_output_insets(DEFAULT_HEADLESS_OUTPUT, Some(insets));
         self.push_all_toplevel_configures();
+        // A changed zone moves the area the other layer surfaces are laid out in.
+        for ls in &self.layer_surfaces {
+            if !layer_shell::is_trellis_bar(ls) {
+                self.reconfigure_free_layer(ls);
+            }
+        }
     }
 }
 
@@ -3282,6 +3305,17 @@ impl CompositorHandler for HeadlessWaylandState {
             .iter()
             .find(|ls| ls.wl_surface().id() == surf_id)
             .cloned()
+            .filter(|ls| !layer_shell::is_trellis_bar(ls))
+        {
+            self.configure_free_layer(&ls);
+            self.recompute_layer_insets();
+            self.refresh_exclusive_layer_focus();
+            self.surface_dirty = true;
+        } else if let Some(ls) = self
+            .layer_surfaces
+            .iter()
+            .find(|ls| ls.wl_surface().id() == surf_id)
+            .cloned()
         {
             let requested_h = with_states(ls.wl_surface(), |states| {
                 let mut guard = states.cached_state.get::<LayerSurfaceCachedState>();
@@ -3419,14 +3453,21 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
         // Per the wlr-layer-shell-v1 specification, wait for the client's initial `commit()`
         // (after `set_anchor`, `set_size`, and `set_exclusive_zone`) before sending configure.
         self.output.enter(surface.wl_surface());
+        layer_shell::record_layer_namespace(&surface, &namespace);
         debug!(%namespace, "registered wlr-layer-shell surface (awaiting initial commit)");
         self.layer_surfaces.push(surface);
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
+        let had_keyboard = self.keyboard.current_focus().as_ref() == Some(surface.wl_surface());
         self.purge_surface_tree_buffers(surface.wl_surface());
         self.layer_surfaces.retain(|s| s != &surface);
         self.recompute_layer_insets();
+        if had_keyboard {
+            // Give the keyboard back to the focused window (or the next exclusive layer).
+            self.sync_keyboard_focus();
+        }
+        self.surface_dirty = true;
     }
 }
 
@@ -4825,8 +4866,11 @@ impl HeadlessWaylandServer {
         let _ = self.spawn_terminal_in_dir(None);
     }
 
-    /// Spawns the interactive `.desktop` application launcher (`Super+R`) inside a centered
-    /// floating terminal (`foot -a trellis-launcher -w 680x440 -e trellis-shell --launcher`).
+    /// Spawns the `Super+R` application launcher chosen by [`crate::launcher::plan_launcher`]:
+    /// `[launcher] command` if set, else the themed `j4-dmenu-desktop` + `bemenu` menu, else
+    /// (either tool missing from `PATH`, logged once) the `foot` + `trellis-shell --launcher`
+    /// window. It gets the same Wayland/X11 environment as terminals, plus
+    /// `BEMENU_BACKEND=wayland`, and is reaped like every spawned child.
     pub fn spawn_launcher(&mut self) {
         if self.spawns_frozen {
             return;
@@ -4835,30 +4879,46 @@ impl HeadlessWaylandServer {
             .socket_path
             .parent()
             .unwrap_or_else(|| Path::new("/tmp"));
-        let mut cmd = Command::new("foot");
-        cmd.args([
-            "-a",
-            "trellis-launcher",
-            "-T",
-            "Trellis Launcher",
-            "-w",
-            "680x440",
-            "-e",
-            "trellis-shell",
-            "--launcher",
-        ])
-        .env("WAYLAND_DISPLAY", &self.socket_name)
-        .env("XDG_RUNTIME_DIR", runtime_dir)
-        .env("XDG_SESSION_TYPE", "wayland")
-        .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
-        .env("MOZ_ENABLE_WAYLAND", "1")
-        .env("QT_QPA_PLATFORM", "wayland;xcb")
-        .env("QT_WAYLAND_RECONNECT", "1")
-        .env("GDK_BACKEND", "wayland,x11")
-        .env("SDL_VIDEODRIVER", "wayland")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        let path_var = std::env::var_os("PATH");
+        let usage_log = crate::launcher::usage_log_path(
+            std::env::var_os("XDG_STATE_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+        .filter(|log| {
+            log.parent()
+                .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        });
+        let plan = crate::launcher::plan_launcher(
+            self.state.core.config(),
+            usage_log.as_deref(),
+            |program| crate::launcher::program_on_path(program, path_var.as_deref()),
+        );
+        if let crate::launcher::LauncherKind::TerminalFallback { ref missing } = plan.kind
+            && crate::launcher::first_fallback_warning()
+        {
+            warn!(
+                ?missing,
+                "Super+R: bemenu launcher unavailable; using the foot + trellis-shell --launcher fallback (install bemenu-wayland and j4-dmenu-desktop)"
+            );
+        }
+        let Some(program) = plan.argv.first() else {
+            return;
+        };
+        let mut cmd = Command::new(program);
+        cmd.args(plan.argv.iter().skip(1))
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+            .env("MOZ_ENABLE_WAYLAND", "1")
+            .env("QT_QPA_PLATFORM", "wayland;xcb")
+            .env("QT_WAYLAND_RECONNECT", "1")
+            .env("GDK_BACKEND", "wayland,x11")
+            .env("SDL_VIDEODRIVER", "wayland")
+            .env("BEMENU_BACKEND", "wayland")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         if let Some(ref disp) = self.state.x11_display {
             cmd.env("DISPLAY", disp);
         }
@@ -4866,12 +4926,14 @@ impl HeadlessWaylandServer {
             Ok(child) => {
                 info!(
                     pid = child.id(),
-                    "spawned Super+R Trellis application launcher"
+                    kind = ?plan.kind,
+                    program = %program,
+                    "spawned Super+R application launcher"
                 );
                 self.spawned_children.push(child);
             }
             Err(err) => {
-                warn!(error = %err, "failed to launch Super+R application launcher (is `foot` installed?)");
+                warn!(error = %err, program = %program, "failed to launch Super+R application launcher");
             }
         }
     }

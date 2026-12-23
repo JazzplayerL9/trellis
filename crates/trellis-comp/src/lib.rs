@@ -22,6 +22,10 @@
 //! - [`transaction`]: Layout transactions: tiled windows change geometry on screen together,
 //!   once every resized client has answered or after a 200 ms timeout (sway-style).
 //! - [`actions`]: Hardcoded keybind table and [`CompositorAction`] dispatch.
+//! - [`layer_geometry`]: Pure `wlr-layer-shell` sizing, placement and exclusive zones for
+//!   layer surfaces other than the Trellis bar (launcher menus, popups, other bars).
+//! - [`launcher`]: What `Super+R` runs (themed `j4-dmenu-desktop` + `bemenu`, a custom
+//!   `[launcher] command`, or the terminal fallback), built purely from the config.
 //! - [`capture`]: Screen-capture policy (blackout/lock refusal), frame request rules, and
 //!   `wl_shm` pixel encoding, with the research notes behind the trusted-socket design.
 //!
@@ -49,6 +53,8 @@ pub mod capture;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;
 pub mod headless_render;
+pub mod launcher;
+pub mod layer_geometry;
 pub mod layout;
 pub mod media_keys;
 pub mod persistence;

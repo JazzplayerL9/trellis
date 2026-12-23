@@ -1,0 +1,607 @@
+//! `wlr-layer-shell` surfaces other than the Trellis bar, end to end against an isolated
+//! headless compositor (the `Super+R` bemenu menu is one).
+//!
+//! A real `wayland-client` maps a tiled window and the Trellis bar, then opens an `overlay`
+//! layer surface the way `bemenu -c` does (anchored to all four edges, fixed size, exclusive
+//! keyboard interactivity) and checks that:
+//! 1. it is configured with its requested size and drawn centered in the area below the bar,
+//!    above the window, while the bar stays where it was (it used to replace the bar);
+//! 2. it takes the keyboard once it has a buffer (keys reach it, not the window), keeps it
+//!    when a new window maps, and gives it back to the focused window when destroyed or
+//!    unmapped, without ever moving the window-management focus;
+//! 3. the pointer over it targets it;
+//! 4. a layer surface that does not ask for the keyboard never gets it.
+//!
+//! Never touches the host desktop: the server binds in a fresh temporary directory.
+
+use std::io::Write as _;
+use std::os::fd::AsFd as _;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use smithay::backend::input::KeyState;
+use trellis_comp::HeadlessWaylandServer;
+use trellis_comp::headless_render::Framebuffer;
+use trellis_proto::TrellisConfig;
+use trellis_proto::config::RgbaColor;
+use wayland_client::protocol::{
+    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_surface,
+};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle};
+use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const OUT_W: u32 = 1280;
+const OUT_H: u32 = 800;
+
+#[derive(Default)]
+struct Client {
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    wm_base: Option<xdg_wm_base::XdgWmBase>,
+    layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    seat: Option<wl_seat::WlSeat>,
+    keyboard_focus: Option<wayland_client::backend::ObjectId>,
+    keys: Vec<(Option<wayland_client::backend::ObjectId>, u32)>,
+    pointer_focus: Option<wayland_client::backend::ObjectId>,
+    layer_configures: Vec<(wayland_client::backend::ObjectId, u32, u32)>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for Client {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        (): &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name, interface, ..
+        } = event
+        {
+            match interface.as_str() {
+                "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
+                "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+                "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
+                "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 4, qh, ())),
+                "wl_seat" => state.seat = Some(registry.bind(name, 7, qh, ())),
+                _ => {}
+            }
+        }
+    }
+}
+
+macro_rules! ignore_events {
+    ($($ty:ty),* $(,)?) => {$(
+        impl Dispatch<$ty, ()> for Client {
+            fn event(_: &mut Self, _: &$ty, _: <$ty as wayland_client::Proxy>::Event, (): &(),
+                     _: &Connection, _: &QueueHandle<Self>) {}
+        }
+    )*};
+}
+ignore_events!(
+    wl_compositor::WlCompositor,
+    wl_surface::WlSurface,
+    wl_shm::WlShm,
+    wl_shm_pool::WlShmPool,
+    wl_buffer::WlBuffer,
+    wl_seat::WlSeat,
+    xdg_toplevel::XdgToplevel,
+    zwlr_layer_shell_v1::ZwlrLayerShellV1,
+);
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Client {
+    fn event(
+        _: &mut Self,
+        base: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, ()> for Client {
+    fn event(
+        _: &mut Self,
+        surface: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+        }
+    }
+}
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        layer: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_layer_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            layer.ack_configure(serial);
+            state.layer_configures.push((layer.id(), width, height));
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface.id()),
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            wl_keyboard::Event::Key {
+                key,
+                state: wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ..
+            } => state.keys.push((state.keyboard_focus.clone(), key)),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => state.pointer_focus = Some(surface.id()),
+            wl_pointer::Event::Leave { .. } => state.pointer_focus = None,
+            _ => {}
+        }
+    }
+}
+
+fn runtime_dir() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    std::env::temp_dir().join(format!("trellis-wl-layer-{}-{nanos}", std::process::id()))
+}
+
+/// Creates a solid-color ARGB8888 `wl_buffer` backed by a temporary file.
+fn solid_buffer(
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<Client>,
+    dir: &Path,
+    (w, h): (i32, i32),
+    argb: u32,
+) -> Result<wl_buffer::WlBuffer, Box<dyn std::error::Error>> {
+    let path = dir.join(format!("buf-{argb:08x}-{w}x{h}"));
+    let mut file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)?;
+    let pixels = usize::try_from(w * h)?;
+    let mut bytes = Vec::with_capacity(pixels * 4);
+    for _ in 0..pixels {
+        bytes.extend_from_slice(&argb.to_le_bytes());
+    }
+    file.write_all(&bytes)?;
+    file.flush()?;
+    let pool = shm.create_pool(file.as_fd(), w * h * 4, qh, ());
+    let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
+    pool.destroy();
+    let _ = std::fs::remove_file(&path);
+    Ok(buffer)
+}
+
+const RED: u32 = 0xffff_0000;
+const GREEN: u32 = 0xff00_ff00;
+const BLUE: u32 = 0xff00_00ff;
+const GREY: u32 = 0xff80_8080;
+
+const fn rgb(r: u8, g: u8, b: u8) -> RgbaColor {
+    RgbaColor { r, g, b, a: 255 }
+}
+
+fn spawn_pump(
+    srv: &Arc<Mutex<HeadlessWaylandServer>>,
+) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (srv_bg, stop_bg) = (Arc::clone(srv), Arc::clone(&stop));
+    let handle = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut s) = srv_bg.lock() {
+                let _ = s.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    (stop, handle)
+}
+
+fn with_server<T>(
+    srv: &Arc<Mutex<HeadlessWaylandServer>>,
+    f: impl FnOnce(&mut HeadlessWaylandServer) -> T,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let mut guard = srv.lock().map_err(|_| "server mutex poisoned")?;
+    Ok(f(&mut guard))
+}
+
+/// CPU-composited frame of the current scene.
+fn frame(
+    srv: &Arc<Mutex<HeadlessWaylandServer>>,
+) -> Result<Framebuffer, Box<dyn std::error::Error>> {
+    with_server(srv, |s| {
+        let mut fb = Framebuffer::new(OUT_W, OUT_H, rgb(0, 0, 0));
+        s.state().composite_shm_overlays(&mut fb);
+        fb
+    })
+}
+
+/// Presses and releases evdev key `code` through the compositor's keyboard.
+fn tap_key(srv: &Arc<Mutex<HeadlessWaylandServer>>, code: u32) -> TestResult {
+    with_server(srv, |s| {
+        s.forward_key_event(code + 8, KeyState::Pressed)?;
+        s.forward_key_event(code + 8, KeyState::Released)
+    })??;
+    Ok(())
+}
+
+/// Maps a toplevel with a 200x200 `argb` buffer; returns its surface.
+fn map_window(
+    client: &mut Client,
+    queue: &mut EventQueue<Client>,
+    dir: &Path,
+    argb: u32,
+) -> Result<(wl_surface::WlSurface, xdg_toplevel::XdgToplevel), Box<dyn std::error::Error>> {
+    let qh = queue.handle();
+    let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+    let shm = client.shm.clone().ok_or("no wl_shm")?;
+    let wm_base = client.wm_base.clone().ok_or("no xdg_wm_base")?;
+    let surface = compositor.create_surface(&qh, ());
+    let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    queue.roundtrip(client)?;
+    let buffer = solid_buffer(&shm, &qh, dir, (200, 200), argb)?;
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    queue.roundtrip(client)?;
+    Ok((surface, toplevel))
+}
+
+/// A layer surface plus its `wl_surface`.
+struct Layer {
+    surface: wl_surface::WlSurface,
+    layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+}
+
+/// Creates a layer surface, sends its initial commit and waits for the configure.
+#[allow(clippy::too_many_arguments)]
+fn create_layer(
+    client: &mut Client,
+    queue: &mut EventQueue<Client>,
+    namespace: &str,
+    layer: zwlr_layer_shell_v1::Layer,
+    anchor: zwlr_layer_surface_v1::Anchor,
+    size: (u32, u32),
+    zone: i32,
+    keyboard: zwlr_layer_surface_v1::KeyboardInteractivity,
+) -> Result<Layer, Box<dyn std::error::Error>> {
+    let qh = queue.handle();
+    let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+    let shell = client.layer_shell.clone().ok_or("no zwlr_layer_shell_v1")?;
+    let surface = compositor.create_surface(&qh, ());
+    let ls = shell.get_layer_surface(&surface, None, layer, namespace.to_owned(), &qh, ());
+    ls.set_anchor(anchor);
+    ls.set_size(size.0, size.1);
+    ls.set_exclusive_zone(zone);
+    ls.set_keyboard_interactivity(keyboard);
+    surface.commit();
+    queue.roundtrip(client)?;
+    Ok(Layer { surface, layer: ls })
+}
+
+/// Attaches a `size` buffer of `argb` to `layer` and commits.
+fn fill_layer(
+    client: &mut Client,
+    queue: &mut EventQueue<Client>,
+    dir: &Path,
+    layer: &Layer,
+    size: (i32, i32),
+    argb: u32,
+) -> TestResult {
+    let qh = queue.handle();
+    let shm = client.shm.clone().ok_or("no wl_shm")?;
+    let buffer = solid_buffer(&shm, &qh, dir, size, argb)?;
+    layer.surface.attach(Some(&buffer), 0, 0);
+    layer.surface.commit();
+    queue.roundtrip(client)?;
+    Ok(())
+}
+
+fn last_configure(client: &Client, layer: &Layer) -> Option<(u32, u32)> {
+    client
+        .layer_configures
+        .iter()
+        .rev()
+        .find(|(id, _, _)| *id == layer.layer.id())
+        .map(|(_, w, h)| (*w, *h))
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn exclusive_overlay_menu_is_centered_takes_and_returns_the_keyboard() -> TestResult {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let dir = runtime_dir();
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &dir,
+        "wayland-trellis-layer-0",
+        TrellisConfig::default(),
+        OUT_W,
+        OUT_H,
+    )?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let seat = client.seat.clone().ok_or("no wl_seat")?;
+        let _keyboard = seat.get_keyboard(&qh, ());
+        let _pointer = seat.get_pointer(&qh, ());
+        queue.roundtrip(&mut client)?;
+
+        // The Trellis bar, and a tiled window that gets the keyboard.
+        let bar = create_layer(
+            &mut client,
+            &mut queue,
+            "trellis-bar",
+            zwlr_layer_shell_v1::Layer::Top,
+            Anchor::Top | Anchor::Left | Anchor::Right,
+            (0, 28),
+            28,
+            KeyboardInteractivity::None,
+        )?;
+        assert_eq!(last_configure(&client, &bar), Some((OUT_W, 28)));
+        fill_layer(&mut client, &mut queue, &dir, &bar, (1280, 28), BLUE)?;
+        let (window, _window_toplevel) = map_window(&mut client, &mut queue, &dir, RED)?;
+        assert_eq!(client.keyboard_focus, Some(window.id()));
+        let focused_window = with_server(&srv, |s| s.wm_state().focused_window_id)?;
+        assert!(focused_window.is_some());
+
+        // `bemenu -c`: overlay, all four anchors, fixed size, exclusive keyboard, zone 0.
+        let menu = create_layer(
+            &mut client,
+            &mut queue,
+            "menu",
+            zwlr_layer_shell_v1::Layer::Overlay,
+            Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+            (400, 100),
+            0,
+            KeyboardInteractivity::Exclusive,
+        )?;
+        assert_eq!(last_configure(&client, &menu), Some((400, 100)));
+        // No buffer yet: not mapped, so the window keeps the keyboard.
+        assert_eq!(client.keyboard_focus, Some(window.id()));
+
+        fill_layer(&mut client, &mut queue, &dir, &menu, (400, 100), GREEN)?;
+        assert_eq!(
+            client.keyboard_focus,
+            Some(menu.surface.id()),
+            "menu must take the keyboard"
+        );
+        tap_key(&srv, 30)?; // KEY_A
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keys.last(), Some(&(Some(menu.surface.id()), 30)));
+        // The window-management focus (the `Super+N` target) never moves to a layer surface.
+        assert_eq!(
+            with_server(&srv, |s| s.wm_state().focused_window_id)?,
+            focused_window
+        );
+
+        // Drawn centered in the 1280x772 area below the bar, above the window; the bar stays.
+        let fb = frame(&srv)?;
+        let (menu_x, menu_y) = (440_u32, 28 + 336);
+        assert_eq!(fb.get_pixel(menu_x, menu_y), Some(rgb(0, 255, 0)));
+        assert_eq!(
+            fb.get_pixel(menu_x + 399, menu_y + 99),
+            Some(rgb(0, 255, 0))
+        );
+        assert_ne!(fb.get_pixel(menu_x - 1, menu_y), Some(rgb(0, 255, 0)));
+        assert_ne!(fb.get_pixel(menu_x, menu_y + 100), Some(rgb(0, 255, 0)));
+        assert_eq!(
+            fb.get_pixel(5, 5),
+            Some(rgb(0, 0, 255)),
+            "bar must stay at the top"
+        );
+        assert_eq!(fb.get_pixel(640, 5), Some(rgb(0, 0, 255)));
+        let gpu = with_server(&srv, |s| {
+            let scene = s.state().collect_shm_scene_placements();
+            let topmost = scene
+                .floating
+                .last()
+                .map(|p| (p.phys_x, p.phys_y, p.phys_w, p.phys_h));
+            (
+                topmost,
+                scene
+                    .layer_bar
+                    .map(|b| (b.phys_x, b.phys_y, b.phys_w, b.phys_h)),
+            )
+        })?;
+        assert_eq!(
+            gpu.0,
+            Some((440, 364, 400, 100)),
+            "GPU pass draws the menu on top"
+        );
+        assert_eq!(
+            gpu.1,
+            Some((0, 0, 1280, 28)),
+            "GPU bar pass still shows the bar"
+        );
+
+        // The pointer over the menu targets the menu.
+        with_server(&srv, |s| s.handle_pointer_absolute(640.0, 400.0))??;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.pointer_focus, Some(menu.surface.id()));
+
+        // A window mapping while the menu is open does not steal the keyboard.
+        let (second, _second_toplevel) = map_window(&mut client, &mut queue, &dir, GREY)?;
+        assert_eq!(client.keyboard_focus, Some(menu.surface.id()));
+
+        // Destroying the menu hands the keyboard to the focused window.
+        menu.layer.destroy();
+        menu.surface.destroy();
+        queue.roundtrip(&mut client)?;
+        let focused_now = with_server(&srv, |s| s.wm_state().focused_window_id)?;
+        assert!(focused_now.is_some());
+        assert_eq!(client.keyboard_focus, Some(second.id()));
+        tap_key(&srv, 48)?; // KEY_B
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keys.last(), Some(&(Some(second.id()), 48)));
+        let fb = frame(&srv)?;
+        assert_ne!(
+            fb.get_pixel(menu_x, menu_y),
+            Some(rgb(0, 255, 0)),
+            "menu gone"
+        );
+
+        // A menu that unmaps (null buffer) instead of being destroyed also gives it back.
+        let menu2 = create_layer(
+            &mut client,
+            &mut queue,
+            "menu",
+            zwlr_layer_shell_v1::Layer::Top,
+            Anchor::Top | Anchor::Left | Anchor::Right,
+            (0, 40),
+            0,
+            KeyboardInteractivity::Exclusive,
+        )?;
+        // Stretched between left and right, laid out below the bar.
+        assert_eq!(last_configure(&client, &menu2), Some((OUT_W, 40)));
+        fill_layer(&mut client, &mut queue, &dir, &menu2, (1280, 40), GREEN)?;
+        assert_eq!(client.keyboard_focus, Some(menu2.surface.id()));
+        let fb = frame(&srv)?;
+        assert_eq!(
+            fb.get_pixel(5, 28),
+            Some(rgb(0, 255, 0)),
+            "top menu sits under the bar"
+        );
+        assert_eq!(fb.get_pixel(5, 5), Some(rgb(0, 0, 255)));
+        menu2.surface.attach(None, 0, 0);
+        menu2.surface.commit();
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keyboard_focus, Some(second.id()));
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+#[test]
+fn layer_surfaces_without_keyboard_interactivity_never_take_the_keyboard() -> TestResult {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let dir = runtime_dir();
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &dir,
+        "wayland-trellis-layer-1",
+        TrellisConfig::default(),
+        OUT_W,
+        OUT_H,
+    )?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let seat = client.seat.clone().ok_or("no wl_seat")?;
+        let _keyboard = seat.get_keyboard(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let (window, _toplevel) = map_window(&mut client, &mut queue, &dir, RED)?;
+        assert_eq!(client.keyboard_focus, Some(window.id()));
+
+        // A notification-style overlay in the top-right corner; and an exclusive surface on
+        // the bottom layer, where the protocol does not demand exclusive focus.
+        let note = create_layer(
+            &mut client,
+            &mut queue,
+            "notifications",
+            zwlr_layer_shell_v1::Layer::Overlay,
+            Anchor::Top | Anchor::Right,
+            (300, 80),
+            0,
+            KeyboardInteractivity::None,
+        )?;
+        fill_layer(&mut client, &mut queue, &dir, &note, (300, 80), GREEN)?;
+        let low = create_layer(
+            &mut client,
+            &mut queue,
+            "desktop-widget",
+            zwlr_layer_shell_v1::Layer::Bottom,
+            Anchor::Bottom,
+            (100, 50),
+            0,
+            KeyboardInteractivity::Exclusive,
+        )?;
+        fill_layer(&mut client, &mut queue, &dir, &low, (100, 50), BLUE)?;
+        assert_eq!(client.keyboard_focus, Some(window.id()));
+        tap_key(&srv, 30)?;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keys.last(), Some(&(Some(window.id()), 30)));
+
+        // The corner overlay is drawn in the corner, above the window.
+        let fb = frame(&srv)?;
+        assert_eq!(fb.get_pixel(OUT_W - 1, 0), Some(rgb(0, 255, 0)));
+        assert_eq!(fb.get_pixel(OUT_W - 300, 79), Some(rgb(0, 255, 0)));
+        assert_ne!(fb.get_pixel(OUT_W - 301, 0), Some(rgb(0, 255, 0)));
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}

@@ -11,6 +11,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ProtoError;
+pub use crate::launcher_config::{
+    DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
+    MAX_LAUNCHER_ARGS, MAX_LAUNCHER_LINES,
+};
 
 /// Minimum supported master-area fraction in master-stack tiling.
 pub const MIN_MFACT: f32 = 0.1;
@@ -147,6 +151,8 @@ pub struct TrellisConfig {
     pub workshop: WorkshopConfig,
     /// The AI loop's providers and their fallback order (`[ai]`), read by `trellis-ai`.
     pub ai: AiConfig,
+    /// What `Super+R` runs (`[launcher]`): the themed bemenu launcher or a custom command.
+    pub launcher: LauncherConfig,
 }
 
 impl Default for TrellisConfig {
@@ -199,6 +205,7 @@ impl Default for TrellisConfig {
             autostart: Vec::new(),
             workshop: WorkshopConfig::default(),
             ai: AiConfig::default(),
+            launcher: LauncherConfig::default(),
         }
     }
 }
@@ -235,6 +242,7 @@ impl TrellisConfig {
         }
         self.workshop.validate()?;
         self.ai.validate()?;
+        self.launcher.validate()?;
         Ok(())
     }
 
@@ -1568,6 +1576,8 @@ mod tests {
             "ai",
             "providers",
             "endpoint",
+            "launcher",
+            "position",
         ] {
             assert!(json.contains(section), "schema missing `{section}`");
         }

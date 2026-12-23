@@ -10,7 +10,7 @@ use egui::{Context, ViewportBuilder};
 use trellis_shell::bar::render_status_bar;
 use trellis_shell::drawer::{DrawerState, render_drawer_ui};
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
-use trellis_shell::launcher::run_terminal_launcher;
+use trellis_shell::launcher::{exec_app, run_terminal_launcher};
 use trellis_shell::layer_shell::LayerShellClient;
 use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
@@ -32,7 +32,8 @@ struct Cli {
     #[arg(long)]
     layer_shell: bool,
 
-    /// Run the interactive `.desktop` application launcher (triggered by `Super+R`).
+    /// Run the terminal `.desktop` application launcher (the `Super+R` fallback when
+    /// `j4-dmenu-desktop` or `bemenu` is missing).
     #[arg(long)]
     launcher: bool,
 
@@ -168,7 +169,20 @@ fn run_note(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// `trellis-shell --exec-app <argv>` (run by `j4-dmenu-desktop --wrapper`): takes the app's
+/// argv verbatim, so any `--flag` in it belongs to the app. Handled before clap parses
+/// anything; returns only if exec failed, `None` when this is not an `--exec-app` call.
+fn exec_app_if_requested() -> Option<std::io::Error> {
+    let mut raw = std::env::args_os().skip(1);
+    raw.next()
+        .is_some_and(|first| first == "--exec-app")
+        .then(|| exec_app(raw.collect()))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(err) = exec_app_if_requested() {
+        return Err(Box::new(err));
+    }
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
 
