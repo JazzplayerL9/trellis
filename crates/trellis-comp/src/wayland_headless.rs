@@ -95,6 +95,13 @@ use crate::tags::TagMask;
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
+mod capture_protocol;
+
+pub use capture_protocol::{
+    CaptureGlobal, CaptureLayer, CaptureObjectCounts, CaptureRenderError, CaptureSourceData,
+    CaptureTarget, PendingCapture, ToplevelHandleData, WindowCaptureScene,
+};
+
 /// Default virtual output name matching Hyprland's headless convention.
 pub const DEFAULT_HEADLESS_OUTPUT: &str = "HEADLESS-0";
 
@@ -118,6 +125,20 @@ pub enum HeadlessError {
 #[derive(Debug, Default)]
 pub struct TrellisClientData {
     compositor_state: CompositorClientState,
+    /// Set only for clients accepted on the trusted capture socket
+    /// ([`HeadlessWaylandServer::enable_capture_socket`]); the capture globals' `can_view`
+    /// filters check it. It is fixed when the connection is accepted and never changes.
+    capture_trusted: bool,
+}
+
+impl TrellisClientData {
+    /// Client data for a connection accepted on the trusted capture socket.
+    fn capture_trusted() -> Self {
+        Self {
+            capture_trusted: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl ClientData for TrellisClientData {
@@ -340,6 +361,8 @@ pub struct HeadlessWaylandState {
     /// Reload-restored GUI apps matched by `app_id` (handles apps like Firefox/Brave that fork
     /// through wrapper scripts and connect under a child PID).
     pending_app_restores: Vec<PendingAppRestore>,
+    /// Screen-capture sessions, frames and the published window list.
+    capture: capture_protocol::CaptureProtocolState,
 }
 
 impl HeadlessWaylandState {
@@ -376,6 +399,7 @@ impl HeadlessWaylandState {
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let xwayland_shell_state = XWaylandShellState::new::<Self>(dh);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
+        let capture = capture_protocol::CaptureProtocolState::new(dh);
 
         let output = create_headless_output(dh, phys_width, phys_height, scale);
 
@@ -428,6 +452,7 @@ impl HeadlessWaylandState {
             retired_dmabuf_buffers: Vec::new(),
             pending_restores: HashMap::new(),
             pending_app_restores: Vec::new(),
+            capture,
         })
     }
 
@@ -3554,6 +3579,17 @@ enum SocketOwnership {
     Inherited,
 }
 
+/// Who renders screen captures for a [`HeadlessWaylandServer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureRendering {
+    /// [`HeadlessWaylandServer::pump_once`] renders them from cached `wl_shm` buffers. Windows
+    /// showing `dmabuf` content then fail to capture (headless tests, `--nested`).
+    Cpu,
+    /// The backend takes them with [`HeadlessWaylandState::take_pending_captures`] and
+    /// renders them on the GPU (`--drm`).
+    Backend,
+}
+
 /// Longest a GUI relaunch waits for its pre-reload instance to exit.
 const RELAUNCH_MAX_WAIT: Duration = Duration::from_secs(8);
 
@@ -3591,6 +3627,10 @@ pub struct HeadlessWaylandServer {
     /// Whether the socket file is ours to delete on drop (not when inherited from
     /// `trellis-comp --session`, whose socket must outlive this compositor instance).
     socket_ownership: SocketOwnership,
+    /// Trusted capture socket, once [`Self::enable_capture_socket`] bound it.
+    capture_listener: Option<(UnixListener, PathBuf)>,
+    /// Who renders screen captures.
+    capture_rendering: CaptureRendering,
     /// Program run for the `Super+N` quick-note popup (`trellis-shell` on `PATH` by default;
     /// tests point it at the freshly built binary).
     note_popup_program: PathBuf,
@@ -3715,6 +3755,8 @@ impl HeadlessWaylandServer {
             spawns_frozen: false,
             relaunched_apps: HashMap::new(),
             socket_ownership: SocketOwnership::Inherited,
+            capture_listener: None,
+            capture_rendering: CaptureRendering::Cpu,
             note_popup_program: PathBuf::from("trellis-shell"),
         })
     }
@@ -4988,11 +5030,90 @@ impl HeadlessWaylandServer {
                 Err(err) => return Err(HeadlessError::Io(err)),
             }
         }
+        if let Some((listener, _)) = &self.capture_listener {
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = self.display.handle().insert_client(
+                            stream,
+                            Arc::new(TrellisClientData::capture_trusted()),
+                        )?;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(err) => return Err(HeadlessError::Io(err)),
+                }
+            }
+        }
         let _ = self.display.dispatch_clients(&mut self.state)?;
         self.state.resolve_pending_unlock();
         if self.state.tick_idle_notifications() {
             self.spawn_screen_locker();
         }
+        self.state.enforce_capture_policy();
+        if self.capture_rendering == CaptureRendering::Cpu {
+            self.state.fulfill_pending_captures_cpu();
+        }
+        self.display.flush_clients()?;
+        Ok(())
+    }
+
+    /// Binds the trusted capture socket next to the Wayland socket (named by
+    /// [`trellis_proto::capture::capture_socket_name`], mode `0600`) and returns its path.
+    ///
+    /// Only clients that connect through it can see the screen-capture globals; see
+    /// [`crate::capture`] for what that does and does not protect. Calling it again returns
+    /// the existing path. A stale file at the path is replaced. The directory should be
+    /// private (`0700`), as [`trellis_proto::runtime_paths::ensure_private_dir`] makes it, so
+    /// nobody else can reach the socket in the moment before its mode is tightened.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if the path cannot be derived or the socket cannot be
+    /// bound.
+    pub fn enable_capture_socket(&mut self) -> Result<PathBuf, HeadlessError> {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Some((_, path)) = &self.capture_listener {
+            return Ok(path.clone());
+        }
+        let dir = self.socket_path.parent().unwrap_or_else(|| Path::new("."));
+        let path = trellis_proto::capture::capture_socket_path(dir, &self.socket_name).ok_or_else(
+            || {
+                HeadlessError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "no capture socket name for this Wayland display",
+                ))
+            },
+        )?;
+        if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+        let listener = UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        info!(socket = %path.display(), "serving screen capture to trusted tools");
+        self.capture_listener = Some((listener, path.clone()));
+        Ok(path)
+    }
+
+    /// The trusted capture socket's path, if [`Self::enable_capture_socket`] was called.
+    #[must_use]
+    pub fn capture_socket_path(&self) -> Option<&Path> {
+        self.capture_listener
+            .as_ref()
+            .map(|(_, path)| path.as_path())
+    }
+
+    /// Chooses who renders captures: [`CaptureRendering::Cpu`] in [`Self::pump_once`] (the
+    /// default), or [`CaptureRendering::Backend`]: a GPU backend that calls [`HeadlessWaylandState::take_pending_captures`] after each pump and
+    /// then [`Self::flush_clients`].
+    pub const fn set_capture_rendering(&mut self, rendering: CaptureRendering) {
+        self.capture_rendering = rendering;
+    }
+
+    /// Sends queued Wayland events to clients.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing fails.
+    pub fn flush_clients(&mut self) -> Result<(), HeadlessError> {
         self.display.flush_clients()?;
         Ok(())
     }
@@ -5019,6 +5140,9 @@ impl Drop for HeadlessWaylandServer {
     fn drop(&mut self) {
         if self.socket_ownership == SocketOwnership::Owned {
             let _ = std::fs::remove_file(&self.socket_path);
+        }
+        if let Some((_, path)) = &self.capture_listener {
+            let _ = std::fs::remove_file(path);
         }
     }
 }

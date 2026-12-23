@@ -3635,6 +3635,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trellis-proto",
+ "trellis-shot",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
@@ -3718,6 +3719,21 @@ dependencies = [
  "trellis-supervisor",
  "wayland-client",
  "xkbcommon",
+]
+
+[[package]]
+name = "trellis-shot"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "png",
+ "rustix 1.1.6",
+ "thiserror 2.0.21",
+ "tokio",
+ "trellis-client",
+ "trellis-proto",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

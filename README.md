@@ -70,6 +70,7 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 | `trellis-sandbox` (Landlock + seccomp launcher for AI/MCP helpers) + supervisor-assigned helper roles | 3 | Built and adversarially tested; no helpers wired to start yet |
 | `trellis-workshop` (remarks while playing/working → background fixes on a workshop branch; project found from the window's process) | 3 | Built and tested end to end with a fake Claude Code and supervisor; the `Super+N` popup and screen capture are in progress |
 | `trellis-mcp` (sandboxed stdio MCP client, `mcp.toml`, per-tool allow/confirm/deny, `trellis-mcp` CLI) | 3 | Built and tested against modern (`2026-07-28`) and legacy servers; no Streamable HTTP or keyring secrets yet |
+| Screen capture for trusted tools (`ext-image-copy-capture-v1` on a private capture socket, refused during blackout/lock) + `trellis-shot` PNG CLI | 3 | Pixel-exact headless tests; GPU (`--drm`) readback path compiles but is not yet verified on hardware |
 | `trellis-rhai-host` (sandboxed Rhai sprouts + SQLite tool archive) | 3 | Library tested; shell integration next |
 | X11 ↔ Wayland clipboard, live DRM output hotplug, interactive bar widgets / Rhai drawer, PAM/`fprintd` lock-screen client, AI Console & MCP | 2–3 | Up next |
 | Voice Workshop, Craft & Graft, Living App SDK | 4 | Planned |

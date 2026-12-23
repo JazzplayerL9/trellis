@@ -1,0 +1,27 @@
+[package]
+name = "trellis-shot"
+description = "Trusted screenshot tool for Trellis Desktop: captures a window or an output as PNG over ext-image-copy-capture-v1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trellis-shot"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+png.workspace = true
+rustix = { workspace = true, features = ["event", "fs"] }
+thiserror.workspace = true
+tokio.workspace = true
+trellis-client.workspace = true
+trellis-proto.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true

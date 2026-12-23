@@ -120,7 +120,16 @@
   - Override with `$TRELLIS_WORKSHOP_CMD` or `[workshop] note_command`.
   - Verification: headless end-to-end tests run the real shell binary; seven deliberate breaks were each caught; `resolve_keybind` mutants 34/34.
   - Known gaps: no key repeat or paste, uppercase-only pixel font.
-- **Health loop: shared XDG paths.**
+- **Screen capture, the assistant's "eyes"** (agent branch, merged):
+  - `ext-image-copy-capture-v1` + `ext-image-capture-source-v1` + `ext-foreign-toplevel-list-v1`, hand-written on `wayland-protocols` because Smithay 0.7 lacks them.
+  - The globals are visible only to clients of a separate `0600` socket, `$XDG_RUNTIME_DIR/trellis-capture-$WAYLAND_DISPLAY`. That keeps out Flatpak apps, XWayland and sandboxed helpers; any unsandboxed process of the same user can still capture, as on niri, sway and COSMIC.
+  - Refused during Privacy Blackout and while locked; running sessions stop when either begins.
+  - `trellis-shot` CLI: focused window by default, or `--window <id>` / `--output <name>`, PNG output.
+  - Verification:
+    - 17 headless end-to-end tests with exact pixel checks; five deliberate breaks were each caught.
+    - Mutants: `capture.rs` 62/62 after follow-ups, `proto::capture` 28/28. In `capture_protocol.rs`, 4 survivors remain: the XWayland branch, and a bit-shift that only matters after 136 years of uptime.
+  - **The DRM/GPU capture path is untested on hardware.**
+
   - New `trellis_proto::xdg` (`BaseDir`, `base_dir`, `trellis_path`, plus pure `*_from` variants for tests) replaces hand-rolled copies in `trellis-mcp`, `trellis-workshop` (config and store), `trellis-sandbox`, `trellis-supervisor` and `trellis-rescue-tui`.
   - The copies disagreed. Now a relative or empty `XDG_*` value is always ignored, as the spec requires (the supervisor and rescue TUI used to accept one), and `HOME` must be absolute.
   - Follow-up: the compositor (`runtime_config.rs`) and shell (`drawer.rs`, `lock_screen.rs`, `safe_shell.rs`) copies now use it too. No hand-rolled `XDG_*_HOME` lookups remain.

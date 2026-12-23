@@ -12,6 +12,7 @@ members = [
     "crates/trellis-client",
     "crates/trellis-workshop",
     "crates/trellis-test-support",
+    "crates/trellis-shot",
 ]
 
 [workspace.package]
@@ -48,6 +49,7 @@ trellis-proto = { path = "crates/trellis-proto" }
 trellis-sandbox = { path = "crates/trellis-sandbox" }
 trellis-client = { path = "crates/trellis-client" }
 trellis-test-support = { path = "crates/trellis-test-support" }
+trellis-shot = { path = "crates/trellis-shot" }
 
 # Serialization, configuration, and JSON Schema
 serde = { version = "1.0.229", features = ["derive"] }

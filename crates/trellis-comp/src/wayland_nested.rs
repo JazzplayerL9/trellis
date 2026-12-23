@@ -317,6 +317,7 @@ fn render_nested_frame(
             server.state(),
             privacy.active,
             privacy_border,
+            true,
         )
         .map_err(NestedError::Render)?;
     }

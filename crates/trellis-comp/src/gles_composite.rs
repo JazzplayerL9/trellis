@@ -13,7 +13,8 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::{GlesFrame, GlesRenderer, GlesTarget, GlesTexture};
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{
-    Color32F, Frame, ImportDma as _, ImportMem as _, Renderer as _, Texture as _,
+    Bind as _, Color32F, ExportMem as _, Frame, ImportDma as _, ImportMem as _, Offscreen as _,
+    Renderer as _, Texture as _, TextureMapping as _,
 };
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::utils::{Physical, Point, Rectangle, Size, Transform};
@@ -21,10 +22,11 @@ use tracing::warn;
 use trellis_proto::Rect;
 use trellis_proto::config::RgbaColor;
 
+use crate::capture::CapturedImage;
 use crate::headless_render::Framebuffer;
 use crate::wayland_headless::{
-    CapturedShmBuffer, DmabufSurfacePlacement, FloatingShmPlacement, HeadlessWaylandState,
-    WindowBorderOverlay,
+    CaptureLayer, CapturedShmBuffer, DmabufSurfacePlacement, FloatingShmPlacement,
+    HeadlessWaylandState, WindowBorderOverlay, WindowCaptureScene,
 };
 
 /// Per-surface GPU texture cache for `wl_shm` windows and the software pointer cursor.
@@ -182,7 +184,8 @@ pub fn upload_base_texture(
 /// Layers (painter's order): static base texture (backdrop + fallback bar, or black when
 /// session-locked), tiled `wl_shm` windows + borders (or the lock surface when locked),
 /// zero-copy GPU `dmabuf` windows + borders, `trellis-shell` layer bar, floating `wl_shm`
-/// windows/popups + borders, Privacy Blackout border, and the cached software cursor.
+/// windows/popups + borders, Privacy Blackout border, and (if `draw_cursor`) the cached
+/// software cursor.
 ///
 /// # Errors
 /// Returns a descriptive error string if texture import or GLES frame submission fails.
@@ -197,6 +200,7 @@ pub fn composite_frame_gles(
     state: &HeadlessWaylandState,
     privacy_active: bool,
     privacy_border: (u32, RgbaColor),
+    draw_cursor: bool,
 ) -> Result<SyncPoint, String> {
     let base_size = base_tex.size();
     let (fb_w, fb_h) = (base_size.w, base_size.h);
@@ -269,7 +273,7 @@ pub fn composite_frame_gles(
         &shm_scene.floating_borders,
         privacy_active && !locked,
         privacy_border,
-        &cursor_tex,
+        draw_cursor.then_some(&cursor_tex),
         (cursor_x, cursor_y, cur_size.w, cur_size.h),
         full_rect,
     )?;
@@ -384,7 +388,7 @@ fn render_gpu_overlays(
     borders: &[WindowBorderOverlay],
     privacy_active: bool,
     privacy_border: (u32, RgbaColor),
-    cursor_tex: &GlesTexture,
+    cursor_tex: Option<&GlesTexture>,
     cursor: (i32, i32, i32, i32),
     full_rect: Rectangle<i32, Physical>,
 ) -> Result<(), String> {
@@ -408,7 +412,9 @@ fn render_gpu_overlays(
         Point::from((cursor_x, cursor_y)),
         Size::from((cur_w, cur_h)),
     );
-    if cursor_dst.intersection(full_rect).is_some() {
+    if let Some(cursor_tex) = cursor_tex
+        && cursor_dst.intersection(full_rect).is_some()
+    {
         let local_damage = Rectangle::from_size(cursor_dst.size);
         Frame::render_texture_from_to(
             frame,
@@ -423,4 +429,161 @@ fn render_gpu_overlays(
         .map_err(|err| format!("render cursor sprite failed: {err}"))?;
     }
     Ok(())
+}
+
+/// Reads `size` pixels back from the bound offscreen `target` as top-row-first RGBA8.
+fn read_back(
+    renderer: &mut GlesRenderer,
+    target: GlesTarget<'_>,
+    size: Size<i32, Physical>,
+) -> Result<CapturedImage, String> {
+    let region = Rectangle::from_size(Size::from((size.w, size.h)));
+    let mapping = renderer
+        .copy_framebuffer(&target, region, Fourcc::Abgr8888)
+        .map_err(|err| format!("capture readback failed: {err}"))?;
+    drop(target);
+    let flipped = mapping.flipped();
+    let bytes = renderer
+        .map_texture(&mapping)
+        .map_err(|err| format!("capture mapping failed: {err}"))?;
+    let width = u32::try_from(size.w).map_err(|_| "capture width".to_owned())?;
+    let height = u32::try_from(size.h).map_err(|_| "capture height".to_owned())?;
+    let row_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|w| w.checked_mul(4))
+        .ok_or_else(|| "capture row size".to_owned())?;
+    let mut rgba: Vec<u8> = Vec::with_capacity(bytes.len());
+    let rows: Vec<&[u8]> = bytes.chunks_exact(row_bytes).collect();
+    if flipped {
+        for row in rows.iter().rev() {
+            rgba.extend_from_slice(row);
+        }
+    } else {
+        for row in &rows {
+            rgba.extend_from_slice(row);
+        }
+    }
+    CapturedImage::new(width, height, rgba)
+        .ok_or_else(|| "capture readback returned the wrong number of bytes".to_owned())
+}
+
+/// Creates an offscreen `size` texture to render a capture into.
+fn capture_texture(
+    renderer: &mut GlesRenderer,
+    size: Size<i32, Physical>,
+) -> Result<GlesTexture, String> {
+    renderer
+        .create_buffer(Fourcc::Abgr8888, Size::from((size.w, size.h)))
+        .map_err(|err| format!("capture buffer allocation failed: {err}"))
+}
+
+/// Renders the whole output as it is on screen (same passes as [`composite_frame_gles`],
+/// without the Privacy Blackout frame) into an offscreen texture and reads it back.
+///
+/// Callers must have checked that capture is allowed; this function only draws.
+///
+/// # Errors
+/// Returns a description if allocation, rendering or readback fails.
+pub fn render_output_capture_gles(
+    renderer: &mut GlesRenderer,
+    phys_size: Size<i32, Physical>,
+    base_tex: &GlesTexture,
+    shm_cache: &mut ShmTextureCache,
+    state: &HeadlessWaylandState,
+    draw_cursor: bool,
+) -> Result<CapturedImage, String> {
+    let mut tex = capture_texture(renderer, phys_size)?;
+    let mut target = renderer
+        .bind(&mut tex)
+        .map_err(|err| format!("capture bind failed: {err}"))?;
+    let no_border = (
+        0,
+        RgbaColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        },
+    );
+    let sync = composite_frame_gles(
+        renderer,
+        &mut target,
+        phys_size,
+        Transform::Normal,
+        base_tex,
+        shm_cache,
+        state,
+        false,
+        no_border,
+        draw_cursor,
+    )?;
+    sync.wait()
+        .map_err(|err| format!("capture render did not finish: {err:?}"))?;
+    read_back(renderer, target, phys_size)
+}
+
+/// One imported window layer, ready to draw.
+enum ImportedLayer<'a> {
+    Shm(FloatingShmPlacement<'a>, GlesTexture),
+    Dmabuf(DmabufSurfacePlacement, GlesTexture),
+}
+
+/// Renders one window's surfaces (`wl_shm` and `dmabuf`) into an offscreen texture of the
+/// window's size and reads it back. Pixels the window does not cover are transparent.
+///
+/// # Errors
+/// Returns a description if import, allocation, rendering or readback fails.
+pub fn render_window_capture_gles(
+    renderer: &mut GlesRenderer,
+    shm_cache: &mut ShmTextureCache,
+    scene: &WindowCaptureScene<'_>,
+) -> Result<CapturedImage, String> {
+    let size: Size<i32, Physical> = Size::from((
+        i32::try_from(scene.width).map_err(|_| "capture width".to_owned())?,
+        i32::try_from(scene.height).map_err(|_| "capture height".to_owned())?,
+    ));
+    let mut imported = Vec::with_capacity(scene.layers.len());
+    for layer in &scene.layers {
+        match layer {
+            CaptureLayer::Shm(p) => {
+                let tex = shm_cache
+                    .get_or_upload(renderer, &p.surface_id, p.buffer)
+                    .ok_or_else(|| "capture: wl_shm upload failed".to_owned())?;
+                imported.push(ImportedLayer::Shm(p.clone(), tex));
+            }
+            CaptureLayer::Dmabuf(p) => {
+                let tex = renderer
+                    .import_dmabuf(&p.dmabuf, None)
+                    .map_err(|err| format!("capture: dmabuf import failed: {err}"))?;
+                imported.push(ImportedLayer::Dmabuf(p.clone(), tex));
+            }
+        }
+    }
+    let full_rect: Rectangle<i32, Physical> = Rectangle::from_size(size);
+    let mut tex = capture_texture(renderer, size)?;
+    let mut target = renderer
+        .bind(&mut tex)
+        .map_err(|err| format!("capture bind failed: {err}"))?;
+    let sync = {
+        let mut frame = renderer
+            .render(&mut target, size, Transform::Normal)
+            .map_err(|err| format!("capture render begin failed: {err}"))?;
+        frame
+            .clear(Color32F::new(0.0, 0.0, 0.0, 0.0), &[full_rect])
+            .map_err(|err| format!("capture clear failed: {err}"))?;
+        for layer in imported {
+            match layer {
+                ImportedLayer::Shm(p, tex) => render_shm_pass(&mut frame, &[(p, tex)], full_rect)?,
+                ImportedLayer::Dmabuf(p, tex) => {
+                    render_dmabuf_pass(&mut frame, &[(p, tex)], full_rect)?;
+                }
+            }
+        }
+        frame
+            .finish()
+            .map_err(|err| format!("capture frame finish failed: {err}"))?
+    };
+    sync.wait()
+        .map_err(|err| format!("capture render did not finish: {err:?}"))?;
+    read_back(renderer, target, size)
 }
