@@ -422,6 +422,7 @@ mod tests {
         assert_eq!(capture_size((16_384, 1), 1), Some((16_384, 1)));
         assert_eq!(capture_size((16_385, 1), 1), None);
         assert_eq!(capture_size((1, 16_385), 1), None);
+        assert_eq!(capture_size((1, 16_384), 1), Some((1, 16_384)));
         assert_eq!(capture_size((8_192, 1), 2), Some((16_384, 2)));
         assert_eq!(capture_size((u32::MAX, 1), 2), None);
         assert_eq!(capture_size((1, u32::MAX), 2), None);
@@ -436,9 +437,10 @@ mod tests {
         assert!(CapturedImage::new(2, 1, vec![0; 7]).is_none());
         assert!(CapturedImage::new(2, 1, vec![0; 9]).is_none());
         assert!(CapturedImage::new(0, 0, Vec::new()).is_some());
-        let image = CapturedImage::new(1, 2, vec![1, 2, 3, 4, 5, 6, 7, 8]).ok_or("image")?;
-        assert_eq!((image.width(), image.height()), (1, 2));
-        assert_eq!(image.rgba(), &[1, 2, 3, 4, 5, 6, 7, 8]);
+        let bytes: Vec<u8> = (0..24).collect();
+        let image = CapturedImage::new(3, 2, bytes.clone()).ok_or("image")?;
+        assert_eq!((image.width(), image.height()), (3, 2));
+        assert_eq!(image.rgba(), bytes.as_slice());
         Ok(())
     }
 
