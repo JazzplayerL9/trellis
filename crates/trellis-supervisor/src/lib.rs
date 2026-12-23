@@ -19,10 +19,16 @@
 //! - **Role-claim verification ([`role_verify`]):** Checks privileged `Hello` role claims
 //!   against the peer executable (`SO_PEERCRED` + `/proc/<pid>/exe`). This raises the bar
 //!   for casual spoofing but is not a security boundary against same-UID processes.
+//! - **Sandboxed helpers ([`helpers`]):** Starts AI/MCP helpers through
+//!   `trellis-sandbox-exec` (Landlock + seccomp) and hands each one a pre-connected socket
+//!   whose role the supervisor fixes ([`server::ConnectionBinding::Assigned`]). This, not
+//!   the role check above, is the boundary for model-written code: a helper cannot reach the
+//!   public socket at all, so it can never claim a role.
 
 pub mod broker;
 pub mod dbus;
 pub mod error;
+pub mod helpers;
 pub mod pipewire;
 pub mod role_verify;
 pub mod server;

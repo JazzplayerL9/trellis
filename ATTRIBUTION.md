@@ -51,3 +51,20 @@ status, and credit here (and inside each individual Living App's `ATTRIBUTION.md
 | **Qt Wayland compositor-restart support** (`QT_WAYLAND_RECONNECT`, Qt ≥ 6.6; D. Edmundson's write-up) | LGPL-3.0 / GPL *(environment-variable interface only)* | Qt6 apps reconnect to the new compositor after `trellis-reload`; Trellis exports the variable and skips relaunching apps whose old process reconnected. |
 | **`shpool`** (`github.com/shell-pool/shpool`) | Apache-2.0 *(used as an external program via its CLI; no code included)* | Terminal sessions that outlive the compositor: Trellis terminals run `shpool attach`, and reloads reattach them (`crates/trellis-comp/src/persistence.rs`). |
 | **niri / Hyprland / sway** live config reload | GPL-3.0-or-later / BSD-3-Clause / MIT *(behavioral reference only)* | Apply configuration in-process instead of restarting; `trellis-reload` restarts the compositor only when its binary was upgraded. |
+
+---
+
+## Architectural Inspirations & References (Milestone 7: AI/MCP Helper Sandbox & Role-by-Connection)
+
+Surveyed 2026-12-23 per Rule #5 before writing `crates/trellis-sandbox` and `trellis-supervisor::helpers`.
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **GNOME Mutter** (`meta-wayland-client.c` subprocess clients, `meta-service-channel.c`) | GPL-2.0-or-later *(design idea only; zero code copied)* | Spawning a trusted client with a pre-connected `socketpair` (`WAYLAND_SOCKET`) whose capabilities the server fixes, instead of letting the client claim them. Trellis's `ConnectionBinding::Assigned` is an independent MIT implementation of that idea for the supervisor socket. |
+| **Flatpak** + **`wp_security_context_v1`** (`wayland-protocols`) | LGPL-2.1-or-later / MIT *(protocol semantics only)* | Metadata attached by the trusted launcher to a listener bind-mounted into the sandbox, never self-declared by the client. Planned model for giving helpers restricted Wayland access. |
+| **wlroots / sway** (`wlr_security_context_v1`, `filter_global`) | MIT | Hiding privileged globals from security-context clients; reference for the future restricted Wayland listener. |
+| **KDE KWin**, **COSMIC**, **Niri** (`client_is_unrestricted`, `-restricted` socket) | GPL-2.0+ / GPL-3.0 *(design ideas only; zero code copied)* | All three fully trust unsandboxed same-UID clients and restrict only sandbox-tagged ones (Niri also exposes a separate restricted socket), which confirmed that isolation must come from a sandbox, not from identifying the peer. |
+| **Hyprland** (`DynamicPermissionManager`) | BSD-3-Clause *(cautionary reference; zero code copied)* | Identifies clients by `/proc/<pid>/exe`, as Trellis's old role check did; its own docs note an external sandbox is needed. This is the pattern `trellis-sandbox` replaces as the trust boundary. |
+| **Linux Landlock LSM** (`docs.kernel.org/userspace-api/landlock.html`) | GPL-2.0 *(kernel ABI only)* | Filesystem, `RESOLVE_UNIX` (ABI 9), TCP, abstract-socket and signal scoping used by `trellis-sandbox::enforce`. |
+| **`landlock`** crate (`github.com/landlock-lsm/rust-landlock`) | MIT OR Apache-2.0 *(dependency)* | Safe Landlock ruleset API with best-effort ABI compatibility. |
+| **`seccompiler`** crate (`github.com/rust-vmm/seccompiler`) | Apache-2.0 OR BSD-3-Clause *(dependency)* | seccomp-bpf compilation and installation; Trellis splices an x32 guard after its architecture check. |

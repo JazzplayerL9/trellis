@@ -18,6 +18,11 @@
 //! Unprivileged roles ([`ClientRole::AiAgent`], [`ClientRole::ExternalMcp`],
 //! [`ClientRole::Cli`]) are accepted without verification because claiming them grants no
 //! additional capability.
+//!
+//! The real boundary for AI/MCP code is [`crate::helpers`]: such helpers run in
+//! `trellis-sandbox` (Landlock + seccomp), cannot reach the public socket this module guards,
+//! and receive a connection whose role the supervisor assigned. This check only matters for
+//! the desktop's own components, which connect to the public socket.
 
 use std::ffi::OsStr;
 use std::fmt;

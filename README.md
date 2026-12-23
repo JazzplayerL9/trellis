@@ -35,7 +35,7 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 
 1. **Software Is Just a Tool (On-Demand Tooling):** Most everyday computing tasks don't need a permanent 400 MB application suite. Trellis treats software as lightweight, on-demand tooling: spin up a bespoke tool for today's task, adapt it to a new role tomorrow, discard/prune it cleanly when done, and solidify only the tools that genuinely earn a permanent home.
 2. **Boring Compositor, Malleable Shell:** Keep the Wayland compositor (`trellis-comp`, Smithay) small and `dwl`-minimal so UI experiments in the shell (`trellis-shell`, `egui` + `wgpu`) cannot bring down your open windows.
-3. **Process-Boundary Privacy Blackout:** Isolate AI, voice, craft, and local MCP services behind a single broker (`trellis-supervisor`). Toggling Privacy Blackout via a hardcoded compositor chord severs AI/MCP IPC connections today; severing Wayland/AT-SPI/PipeWire handles and freezing AI cgroups is planned.
+3. **Process-Boundary Privacy Blackout:** Isolate AI, voice, craft, and local MCP services behind a single broker (`trellis-supervisor`). Toggling Privacy Blackout via a hardcoded compositor chord severs AI/MCP IPC connections today. AI/MCP helpers run in a Landlock + seccomp sandbox (`trellis-sandbox`) with no path to the desktop's sockets, config, or dotfiles, and get a supervisor-assigned connection instead of claiming a role. Severing Wayland/AT-SPI/PipeWire handles and freezing AI cgroups is planned.
 4. **Rule #2 — If There Is a Way to Break It, Someone Will:** Harsh Clippy lints (`pedantic`, `nursery`, no `unwrap`/`expect`/`panic`/unchecked indexing in production paths), adversarial unit & integration tests, `cargo mutants`, Miri UB checks, schema-validated hot-reload, Git/SQLite rollback ledgers, and planned boot-level A/B fallbacks.
 5. **Living Desktop & Application Set (Phases 3–4):** Start with instant TOML hot-reload and sandboxed Rhai `egui` widgets/ephemeral tools, promote keepers into manifest-sandboxed native Rust + `egui` apps sharing live themes and AccessKit/MCP introspection, and explore evidence-driven "Craft & Graft" tooling with explicit SPDX attribution.
 
@@ -66,6 +66,7 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 | `trellis-comp --session` live reloads (socket handover, `shpool` terminals, Qt6 reconnect, graceful browser close & relaunch) | 2 | Working, verified on hardware |
 | `trellis-shell` (`wlr-layer-shell` bar, `Super+R` launcher with automatic `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
 | `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |
+| `trellis-sandbox` (Landlock + seccomp launcher for AI/MCP helpers) + supervisor-assigned helper roles | 3 | Built and adversarially tested; no helpers wired to start yet |
 | `trellis-rhai-host` (sandboxed Rhai sprouts + SQLite tool archive) | 3 | Library tested; shell integration next |
 | X11 ↔ Wayland clipboard, live DRM output hotplug, interactive bar widgets / Rhai drawer, PAM/`fprintd` lock-screen client, AI Console & MCP | 2–3 | Up next |
 | Voice Workshop, Craft & Graft, Living App SDK | 4 | Planned |

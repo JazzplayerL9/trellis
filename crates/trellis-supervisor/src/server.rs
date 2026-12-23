@@ -83,11 +83,67 @@ pub async fn serve_with_verifier(
                 source,
             })?;
         let client_broker = broker.clone();
-        let client_verifier = verifier.clone();
+        let binding = ConnectionBinding::Public(verifier.clone());
         tokio::spawn(async move {
-            handle_client(stream, client_broker, client_verifier).await;
+            handle_client(stream, client_broker, binding).await;
         });
     }
+}
+
+/// An unprivileged role the supervisor may assign to a connection it created itself.
+///
+/// This is deliberately a separate type from [`ClientRole`]: privileged roles
+/// (`Compositor`, `Shell`, `SystemDaemon`) cannot be expressed, so no code path can hand a
+/// helper a socket that carries them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignedRole {
+    /// A local AI agent helper.
+    AiAgent,
+    /// An MCP server or client helper.
+    ExternalMcp,
+}
+
+impl AssignedRole {
+    /// The wire role this assignment fixes for the connection.
+    #[must_use]
+    pub const fn client_role(self) -> ClientRole {
+        match self {
+            Self::AiAgent => ClientRole::AiAgent,
+            Self::ExternalMcp => ClientRole::ExternalMcp,
+        }
+    }
+}
+
+/// How a connection's role is established.
+///
+/// - **`Public`**: the client connected to the supervisor's listening socket and claims a role
+///   in `Hello`; privileged claims are checked by the [`RoleVerifier`] (a best-effort check,
+///   see [`crate::role_verify`]).
+/// - **`Assigned`**: the supervisor created the connection itself (a `socketpair` handed to a
+///   sandboxed helper, see [`crate::helpers`]) and fixed its role before the peer could send
+///   anything. The peer never claims a role; a `Hello` naming a different one is refused.
+///   This is the trust boundary: the helper runs in a sandbox that cannot reach the public
+///   socket, so this connection is the only one it has.
+#[derive(Debug, Clone)]
+pub enum ConnectionBinding {
+    /// Connected to the public socket; the role is claimed and verified.
+    Public(RoleVerifier),
+    /// Created by the supervisor with a fixed role.
+    Assigned(AssignedRole),
+}
+
+/// Serves a connection the supervisor created itself, with its role fixed to `role`.
+///
+/// The role is in force from the first byte: before `Hello` (and even if `Hello` never
+/// comes), the connection is treated as `role`, including Privacy Blackout severance.
+pub fn serve_assigned_connection(
+    stream: UnixStream,
+    broker: SupervisorBroker,
+    role: AssignedRole,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        handle_client(stream, broker, ConnectionBinding::Assigned(role)).await;
+    })
 }
 
 /// Cancel-safe, size-bounded reader of newline-delimited frames.
@@ -223,6 +279,39 @@ pub const fn must_sever_before_delta(delta: &StateDelta, seen_epoch: u64, epoch_
 /// Longest a single event write may block on a slow/stalled client before it is dropped.
 pub const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Decides whether a `Hello` may claim `claimed` on a connection with `binding`.
+///
+/// On an assigned connection the only acceptable claim is the assigned role itself
+/// (`role_mismatch` otherwise); no verifier is consulted, because the binding is the proof. On
+/// the public socket, privileged claims go through the [`RoleVerifier`] (`role_unverified`).
+///
+/// # Errors
+/// Returns the wire error code and a human-readable message for a refused claim.
+pub fn check_role_claim(
+    binding: &ConnectionBinding,
+    claimed: ClientRole,
+    peer_pid: Option<i32>,
+) -> Result<(), (&'static str, String)> {
+    match binding {
+        ConnectionBinding::Assigned(assigned) if claimed != assigned.client_role() => Err((
+            "role_mismatch",
+            format!(
+                "this connection is assigned role `{:?}`; it cannot claim `{claimed:?}`",
+                assigned.client_role()
+            ),
+        )),
+        ConnectionBinding::Assigned(_) => Ok(()),
+        ConnectionBinding::Public(verifier) => {
+            verifier.verify(claimed, peer_pid).map_err(|rejection| {
+                (
+                    "role_unverified",
+                    format!("role `{claimed:?}` rejected: {rejection}"),
+                )
+            })
+        }
+    }
+}
+
 struct ClientSession {
     role: ClientRole,
     subscribed: bool,
@@ -230,6 +319,8 @@ struct ClientSession {
     hello_done: bool,
     /// Peer PID captured from `SO_PEERCRED` at accept time.
     peer_pid: Option<i32>,
+    /// How the role is established (claimed on the public socket, or fixed by us).
+    binding: ConnectionBinding,
 }
 
 enum ClientControl {
@@ -241,7 +332,6 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
     line: &str,
     session: &mut ClientSession,
     broker: &SupervisorBroker,
-    verifier: &RoleVerifier,
     write_half: &mut W,
 ) -> ClientControl {
     let req = match decode_frame::<IpcRequest>(line) {
@@ -291,18 +381,15 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
             let _ = send_event(write_half, &SupervisorEvent::Response(resp)).await;
             return ClientControl::Disconnect;
         }
-        if let Err(rejection) = verifier.verify(claimed, session.peer_pid) {
-            warn!(role = ?claimed, %rejection, "rejected unverified privileged role claim");
+        if let Err((code, message)) = check_role_claim(&session.binding, claimed, session.peer_pid)
+        {
+            warn!(role = ?claimed, %code, %message, "rejected role claim");
             let _ = broker
-                .record_health(
-                    "ipc",
-                    HealthSeverity::Warning,
-                    format!("rejected unverified `{claimed:?}` role claim: {rejection}"),
-                )
+                .record_health("ipc", HealthSeverity::Warning, format!("{code}: {message}"))
                 .await;
             let resp = IpcResponse::Error {
-                code: "role_unverified".to_owned(),
-                message: format!("role `{claimed:?}` rejected: {rejection}"),
+                code: code.to_owned(),
+                message,
             };
             let _ = send_event(write_half, &SupervisorEvent::Response(resp)).await;
             return ClientControl::Disconnect;
@@ -342,25 +429,41 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
     }
 }
 
-async fn handle_client(stream: UnixStream, broker: SupervisorBroker, verifier: RoleVerifier) {
+async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: ConnectionBinding) {
     let peer_pid = stream.peer_cred().ok().and_then(|cred| cred.pid());
     let (read_half, mut write_half) = stream.into_split();
     // Partial frames persist across `select!` iterations (cancel-safe), see
     // `BoundedLineReader`.
     let mut reader = BoundedLineReader::new(read_half, MAX_IPC_FRAME_BYTES);
 
-    // Default unauthenticated role is least-privileged CLI until `Hello` is received.
+    // A public connection starts as least-privileged CLI until `Hello`; an assigned one has
+    // its fixed role from the first byte.
+    let role = match &binding {
+        ConnectionBinding::Public(_) => ClientRole::Cli,
+        ConnectionBinding::Assigned(assigned) => assigned.client_role(),
+    };
     let mut session = ClientSession {
-        role: ClientRole::Cli,
+        role,
         subscribed: false,
         hello_done: false,
         peer_pid,
+        binding,
     };
     let mut delta_rx = broker.subscribe_deltas();
     let mut privacy_rx = broker.subscribe_privacy_active();
     // Blackout epoch at connect: any later blackout start severs blocked roles, even if it
     // already ended by the time this task looks (e.g. while it was stuck in a slow send).
     let mut seen_epoch = *privacy_rx.borrow_and_update();
+
+    // An assigned helper's role is in force before `Hello`, so a blackout that began between
+    // the spawn check and this task starting must cut it now. (Public connections are `Cli`
+    // only until `Hello`, and a lock screen legitimately connects during a blackout, so they
+    // are handled by the `Hello`/`Subscribe` checks instead.)
+    if matches!(session.binding, ConnectionBinding::Assigned(_)) && broker.is_privacy_active().await
+    {
+        let _ = send_event(&mut write_half, &SupervisorEvent::PrivacyBlackoutDisconnect).await;
+        return;
+    }
 
     loop {
         tokio::select! {
@@ -406,7 +509,7 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, verifier: R
                     Ok(Some(line)) => {
                         let was_identified = session.hello_done;
                         if matches!(
-                            dispatch_incoming_line(&line, &mut session, &broker, &verifier, &mut write_half).await,
+                            dispatch_incoming_line(&line, &mut session, &broker, &mut write_half).await,
                             ClientControl::Disconnect
                         ) {
                             break;

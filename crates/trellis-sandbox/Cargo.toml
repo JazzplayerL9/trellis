@@ -1,0 +1,24 @@
+[package]
+name = "trellis-sandbox"
+description = "Landlock + seccomp sandbox policy and launcher for Trellis AI/MCP helper processes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trellis-sandbox-exec"
+path = "src/bin/sandbox_exec.rs"
+
+[dependencies]
+landlock.workspace = true
+libc.workspace = true
+rustix.workspace = true
+seccompiler.workspace = true
+thiserror.workspace = true
+trellis-proto.workspace = true

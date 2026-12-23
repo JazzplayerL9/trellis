@@ -3,6 +3,87 @@
 Older Session Handoff Log entries moved out of [`STATUS.md`](../STATUS.md) to keep it cheap to
 read (see AGENTS.md §3). Newest first.
 
+### 2026-11-29 — Session 15 (Branch `dev`: Full Review Round 1, Session-Lock Security, Popups & Reload Persistence)
+- **Author:** Claude (Opus 5.5) + User (`zajones`).
+- **Process:** five parallel read-only reviewers (Wayland frontend; backends/session/packaging; core logic + proto; supervisor/shell/boot-guard/rhai; docs/directives) → verified fixes with regression tests, most mutation-checked by breaking the fix once.
+- **Commits (one line each, Rule #9):**
+  - `fa10d12` session lock: only the confirmed locker can unlock (deferred, post-dispatch check), second lock refused, focus pulled off the desktop, keybinds + reload trigger blocked while locked, black base + GPU lock surfaces; privacy lock blackout latched against config hot-reload; `clock_format` validated (a typo used to crash every login).
+  - `1261f0a` focus invariants (hidden tags/scratchpads/swallow), private `/tmp/trellis-<uid>` runtime dirs (`trellis_proto::runtime_paths`), O_EXCL/O_NOFOLLOW checkpoint I/O, reload fail-closed (checkpoint saved before committing to reload), Rhai has no filesystem imports, supervisor bridge drains replies + reconnects.
+  - `a928f23` terminals run in `shpool` sessions and reattach after reload; GUI relaunch waits for the old PID, uses `$PATH` launchers, `--restore-last-session` for Chromium-family.
+  - `4c8d5d4` `scripts/verify.sh` canonical gate.
+  - `a5d231f` `trellis-comp --session` holds the Wayland socket across reloads (`--wayland-fd`), `QT_WAYLAND_RECONNECT=1`, no duplicate relaunch of reconnected apps, new binary after upgrade, reload-loop cap.
+  - `aa33e90` `trellis-reload` restarts the compositor only if its binary was upgraded (`--force` to override).
+  - `4f57754` `xdg_popup` menus rendered/hit-tested/dismissed; `CompositorHandler::destroyed` frees buffers of every surface kind.
+  - `f37e31b` no `unreachable!` in client data path, shm/framebuffer size caps, VT-switch key release, mount-namespace check before trusting `/proc` cmdline, libseat retry, deterministic primary output.
+  - `c54ece0` E2E suite free of `unwrap`/`expect`.
+  - `e036380` one stacking order for paint + hit-test; click focus = click target.
+  - `f207970` floating X11 move/resize requests update core geometry.
+  - `f31870f`, `673a91a` docs/directives (README, ARCHITECTURE *(planned)* markers, ROADMAP, ATTRIBUTION, AGENTS Rule #9 + mandatory mutants, module map).
+  - `a009cdc`..`d2f75c5` (worktree agent) supervisor: cancel-safe bounded frames, duplicate Hello rejected, peer-exe role verification (not a security boundary), pw-dump bounded + respawn, non-blocking sleep-lock loop + logind reconnect; shell: bounded frames, backoff, spec Exec codes; boot-guard: durable writes, per-path pstore errors, dash GRUB entries rejected, counted-stem collisions; rhai: scaffold injection fixed.
+  - `d80cebe` unverified `Cli` / no-`Hello` clients severed on blackout; `cd71455` + `019cf3c` no `unwrap`/`expect`/`panic!`/`unreachable!` in any test, `clippy::unreachable` lint.
+  - **Review round 2:** `115819f` only the confirmed locker may show a lock surface (fake-lock-screen password capture); `4ef2cd4` lock during pending reload cancels it; `d757ff1` second quick reload keeps unmapped work; `b1b8900` atomic privacy check+write, privacy-before-titles, `InhibitorLost`, stuck-suspend recovery, parent-dir swap check; `e3b7115` shpool only for foot/kitty/alacritty, kill session only if its terminal mapped, PID in session names, orphan sessions reattached at startup, clamp panic, focus after unplug.
+  - `15a1fac`, `f24ddec`, `c9c785f` (worktree agent) tests killing surviving mutants.
+- **Mutants** (`workspace.rs`, `privacy.rs`, `persistence.rs`, lib tests): before 142 caught / 66 missed / 31 unviable; after **216 caught / 1 missed / 31 unviable**. Remaining: `persistence.rs` `shpool_available -> true` (thin `$PATH` wrapper; the logic is covered via `shpool_available_in`; killing it would require mutating the process environment).
+- **Deliberately not changed:** after resume, the supervisor's logind ScreenLock blackout is lifted by the compositor's next state update. With no lock client the user is at an unlocked desktop; with a real locker the compositor keeps reporting the lock until unlock.
+- **Verification:** `./scripts/verify.sh` exit 0 at every commit from `4c8d5d4` on; 199 tests.
+- **Review rounds 3–6** (each by fresh reviewers; critical/important counts per round: R1 many, R2 1 critical, R3 0/4, R4 0/1, R5 0/1 (a regression from R4's fix), **R6 0/0 — converged**):
+  - `f722f3f` privacy written+broadcast under one guard, GetSnapshot gated under the same guard, 5s send timeout, StrictModes-style ancestor walk for runtime dirs.
+  - `c378c68` no duplicate relaunches (X11 `_NET_WM_PID` counted as mapped), one shpool session per terminal process, reattach only via session-capable terminals, wait for pending kills before reload, exited PIDs drop restore slots, bridge holds window state behind an unqueued privacy change.
+  - `fa9aa1e` supervisor blackout **epoch** (a blackout that started and ended while a connection was stalled still severs it; Lagged severs blocked roles), shell subscribes before snapshot, spawns frozen after a reload checkpoint, closing terminals not resurrected, per-tick publish retry, bounded logout kills.
+  - `e04c447` cancelled reload unfreezes spawning (R5 regression), bounded `shpool list`, closing terminals' sessions ended before reload.
+  - latest commit: logout removes a same-dispatch checkpoint, Hello re-baselines the epoch, `shpool list` drains via `output()` on a helper thread, no kills after a committed reload.
+- **Known remaining minors (accepted):** a lagging trusted subscriber (shell) is not re-sent a snapshot (self-heals on the next change of that category); duplicate health-event line possible in the shell around connect; `export_wm_state` cloned every 16 ms tick; a lagging blocked client gets `PrivacyBlackoutDisconnect` even without a blackout (fail-closed, reconnects).
+- **Live hardware feedback (same day):** VLC/XWayland works. Firefox right-click menus missing → root cause: Trellis forced libinput *clickfinger*, turning corner presses into left clicks (`d6344ae`: device default + `[input] touchpad_click_method`; HiDPI popup content size via `wp_viewport`; `info` logging by default). Found by running real Firefox against an isolated headless compositor with GPU dmabuf on the render node (probe kept at `~/.cache/trellis-probes/popup_probe.rs`, not committed).
+  - `bac4702` popups shown only once mapped (Firefox commits menu content to a subsurface before acking configure → one-frame flash at the window's top-left).
+  - `73987ba` pointer sluggishness: cursor motion / GPU-client frames reuse a cached base texture (GPU passes only) instead of a ~20–30 ms CPU re-render + 16 MB upload per motion at 2x; cursor always GPU-drawn.
+- **Merged `dev` → `main` at `d6344ae`** (fast-forward, user request). Rule #8: mutants run on changed core files this session (216/1); **Miri afterwards: clean** — `trellis-proto` 33/33, `trellis-comp` core (`workspace`, `tags`, `layout`, `privacy`) 53/53, no UB (`-Zmiri-disable-isolation`).
+- **Hardware re-test (user):** pointer much better; right-click menus OK; reloads keep shpool terminals; kcalc (Qt6) survives reloads via socket handover; Firefox reopens after reload but shows a crash report (it exits on lost Wayland connection).
+- **Next Step:** (1) before a reload, send `xdg_toplevel.close` to GUI apps and give them a few seconds to exit cleanly (Firefox saves its session; no crash report), falling back to the current path for apps that block on a dialog; (2) per-surface cached GPU textures for `wl_shm` windows (terminal output still rebuilds the CPU base). Known remaining perf cost: every `wl_shm` commit (e.g. foot output) still rebuilds the CPU base; fix = per-surface cached GPU textures for shm windows.
+
+### 2026-11-29 — Session 14 (Branch `dev`: `XWayland` Bridge Completed, `Send`-Safe Server & X11 Reload Restore)
+- **Author:** Claude (Opus 5.5) + User (`zajones`), continuing Antigravity's unfinished Session 14 XWayland work.
+- **What Changed:**
+  - Finished the uncommitted Smithay `XWayland` + `X11Wm` bridge. The `!Send` `calloop` loop no longer lives inside `HeadlessWaylandServer` (that had broken all threaded E2E tests); it is now a public `XWaylandRuntime` owned by the `--drm`/`--nested` backends and pumped via `HeadlessWaylandServer::pump_xwayland`. `enable_xwayland(export_display_to_systemd)` returns `Option<XWaylandRuntime>`.
+  - `systemctl --user set-environment DISPLAY=…` is now opt-in (`--drm` only); `--nested` and tests previously clobbered the host session's `DISPLAY`.
+  - Fixed an `Rc` cycle (the `Xwayland` source callback captured its own `LoopHandle`) that leaked `/tmp/.X<n>-lock` + `/tmp/.X11-unix/X<n>` on every exit/reload; `XWaylandRuntime::drop` removes the source explicitly.
+  - Added `XwmHandler::disconnected`: if `Xwayland` dies, dead X11 tiles are removed and `DISPLAY` cleared (before, they lingered in the layout forever). `state.xwm` is never cleared once set, so Smithay's `xwm_state` callback always has a WM to return.
+  - X11 apps (e.g. VLC) are now saved/restored across `trellis-reload` using `_NET_WM_PID` (never the `Xwayland` client PID); restored X11 windows no longer steal focus on map.
+  - New `crates/trellis-comp/tests/xwayland_e2e.rs` (no `unwrap`/`expect`): real `xmessage` maps tiled, unmaps on exit, display lock released on drop, and compositor survives `SIGKILL` of its `Xwayland` child. Mutation-checked: disabling `disconnected` fails the crash test.
+- **Verification:** `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings` (0 warnings), `cargo test --workspace --offline` (**107/107 passing**), `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` (0 warnings).
+- **Next Step:** Rebuild the `trellis-desktop-local` package, then live-test VLC 3.0 on bare metal (tiling, menus, HiDPI, `Super+Ctrl+R` restore).
+
+### 2026-11-29 — Session 13 (Branch `dev`: Daily-Driver Persistence — Per-Tag Focus, Per-Workspace Layouts & GUI App Reload Restore) *(back-filled in Session 14; Antigravity ran out of tokens before logging it)*
+- **What Changed (commits `3001c3c`..`b837915`):** live-reloadable `touchpad_natural_scroll`/`touchpad_tap_to_click`; launcher detached via `setsid --fork` with built-in auto-float and child zombie reaping; subsurface offset fix (Firefox alignment) and `Super+C` close; SHM CSD shadows clipped to tiles, per-tag focus memory and deterministic reload order; independent per-workspace layout/`mfact`/`nmaster` persisted across reload; GUI apps (Firefox, Brave, …) saved via `/proc/<pid>/cmdline` and restored into exact slots/tags across `trellis-reload`.
+- **Verification:** not recorded at the time; re-verified as part of Session 14's green run.
+
+### 2026-11-29 — Session 12 (Branch `dev`: Full Live `trellis-shell --layer-shell` Telemetry Bar, `SupervisorBridge`, `Super+R` App Launcher & Floating-Over-GPU Compositing)
+- **Author:** AI Assistant + User (`zajones`) — *developed live from inside bare-metal Trellis Desktop!*
+- **What Changed:**
+  - Upgraded `crates/trellis-shell/src/layer_shell.rs` + added `crates/trellis-shell/src/pixel_font.rs`: replaced the Phase-1 empty-square bar with a crisp numbered `1..=9` tag bar (pixel-aligned with `trellis-comp::headless_render::hit_test_bar_tag`), layout symbol, width-truncated focused window title, live **PipeWire audio/hot-mic** pill (`VOL %` / `MUTE` / `MIC`), live **UPower battery & power-profile** pill (`BAT`/`CHG`/`FULL` + `PERF`/`SAVE`), **AI status** pill, **Privacy Blackout** badge, and live ticking wall-clock honoring `bar.clock_format` & `bar.font_size_pt` (plus 7.5s startup retry loop in `trellis-shell/src/main.rs` so it never races `trellis-comp` on boot or hot-reload).
+  - Created `crates/trellis-comp/src/supervisor_bridge.rs` (`SupervisorBridge`): non-blocking bounded-channel background thread connecting to `$XDG_RUNTIME_DIR/trellis/supervisor.sock` as `ClientRole::Compositor`, coalescing and streaming live `PublishWmState` + `SetPrivacyState` updates from `trellis-comp --drm` to `trellis-supervisor` and `trellis-shell`.
+  - Added **`Super+R`** interactive `.desktop` application launcher (`crates/trellis-shell/src/launcher.rs`, `trellis-shell --launcher`, `CompositorAction::SpawnLauncher` launching centered floating `foot -a trellis-launcher` with automatic `--ozone-platform=wayland` for Chromium/Brave, default `^trellis-launcher$` auto-float rule, and live `app_id` rule re-evaluation in `CompositorCore::update_window_metadata`).
+  - Improved z-order & multi-pass GLES compositing (`wayland_headless.rs`, `gles_composite.rs`): floating windows always hit-test and render above tiled windows—including floating `wl_shm` overlays (`Super+R` launcher) rendered on top of GPU `dmabuf` windows (Firefox/Brave)—and `bar_buf` honors `BarEdge::Bottom`.
+  - Unified config file discovery across `trellis-comp` and `trellis-supervisor` (preferring `~/.config/trellis/trellis.toml` when present, falling back to `~/.config/trellis/config.toml`).
+  - **Verification:** `cargo clippy --workspace --all-targets --offline -- -D warnings` (0 warnings), `cargo test --workspace --offline` (**100/100 passing**), `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` (0 warnings).
+
+### 2026-11-29 — Session 11 (Branch `dev`: Live Environment Hot-Reload — `trellis-reload`, `Super+Ctrl+R`, Atomic Reload Checkpoint & Crash-Safe `trellis-session` Loop)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Created `crates/trellis-comp/src/reload.rs`: atomic `0600` `ReloadCheckpoint` (`selected_tags`, `layout`, `mfact`, `nmaster`, fail-closed `user_privacy_blackout` & `clipboard_masked`, and terminal working directories via `/proc/<pid>/task/<pid>/children` + `/proc/<pid>/cwd`), 30-second staleness expiry, 64 KiB cap, and atomic `reload.trigger` consumption.
+  - Added `CompositorAction::ReloadSession` (`Super+Ctrl+R`), `ActionOutcome::ReloadRequested`, `SessionExit::{Logout, Reload}`, and dedicated `EXIT_CODE_RELOAD = 42` in `trellis-comp`.
+  - Updated `systemd/trellis-session` to catch exit code `42`, restart `trellis-supervisor.service` & `trellis-shell.service`, and immediately relaunch the upgraded `/usr/bin/trellis-comp` in-session without dropping back to SDDM/GDM (while exiting safely on `0` or any crash code).
+  - Created `/usr/bin/trellis-reload` (`systemd/trellis-reload`, installed by both Arch `PKGBUILD`s): `trellis-reload` for full live in-session binary reload and `trellis-reload --shell` for zero-disruption supervisor/shell restart.
+  - Added 3 unit tests for reload checkpoint roundtrip, staleness/corruption rejection, and one-shot trigger consumption (**98/98 passing**, 0 Clippy warnings, 0 rustdoc warnings).
+
+### 2026-11-29 — Session 10 (Branch `dev`: Daily-Driver Ergonomics — Sloppy Focus-Follows-Mouse, Cross-App Clipboard, Live Bar Clock, Real Window Titles & Live `trellis.toml` Hot-Reload)
+- **Author:** AI Assistant + User (`zajones`)
+- **What Changed:**
+  - Added configurable `input.focus_follows_mouse` (default `true`) in `trellis-proto::InputConfig` and implemented sloppy focus-follows-mouse in `HeadlessWaylandState::handle_pointer_absolute` (entering another window shifts focus & green border automatically while drifting onto gaps/status bar preserves last focus).
+  - Wired `set_data_device_focus` inside `sync_keyboard_focus()` so Wayland `wl_data_device` cross-app clipboard copy/paste works natively between `foot`, Firefox, Brave, and Qt6 apps (still gated by `PrivacyGate::notify_user_clipboard_copy()`).
+  - Implemented `XdgShellHandler::title_changed` / `app_id_changed` + `CompositorCore::update_window_metadata` and width-aware title truncation in `headless_render.rs` so real app/tab titles appear cleanly in the top status bar.
+  - Added `crates/trellis-comp/src/runtime_config.rs` (`format_local_clock()`, `default_user_config_path()`, `load_config_or_default()`, and `ConfigFilePoller`) wiring a live ticking wall-clock and live `~/.config/trellis/trellis.toml` hot-reload (including live repeat-rate/delay & FFM toggling) into `trellis-comp --drm` and `--nested`.
+  - Added 3 new unit & real multi-client Wayland E2E tests (**95/95 passing**, 0 Clippy warnings, 0 rustdoc warnings).
+
 ### 2026-11-29 — Session 9 (Branch `dev`: `zwp_linux_dmabuf_v1` v4 GPU Compositing, Subsurfaces, `wp_viewporter`, Stale DRM Cursor Fix & Repeat Tuning)
 - **Author:** AI Assistant + User (`zajones`) — *developed live from inside bare-metal Trellis Desktop!*
 - **What Changed:**
