@@ -19,7 +19,7 @@ use trellis_proto::state::WindowSummary;
 
 use crate::WorkshopError;
 use crate::discover::{self, Evidence, ProjectMatch};
-use crate::store::{Note, NoteKind, Store, WindowContext, note_id};
+use crate::store::{LooseNote, Note, NoteKind, Store, WindowContext, note_id};
 
 /// Longest remark accepted, in characters.
 pub const MAX_NOTE_CHARS: usize = 2000;
@@ -129,6 +129,20 @@ where
     })
 }
 
+/// Where a captured remark went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Captured {
+    /// Queued for its project.
+    Queued(Note),
+    /// No project could be found; kept until `trellis-workshop assign` files it.
+    Unsorted {
+        /// The remark.
+        note: LooseNote,
+        /// A description of the window it was about.
+        window: String,
+    },
+}
+
 /// Captures a remark: asks the supervisor (refusing during Privacy Blackout), resolves the
 /// window and project, queues the note, and remembers an explicit project for the window's
 /// application.
@@ -136,13 +150,14 @@ where
 /// # Errors
 /// Returns [`WorkshopError::PrivacyBlackout`], [`WorkshopError::Privacy`] (fail closed),
 /// [`WorkshopError::BadNote`], [`WorkshopError::UnknownWindow`],
-/// [`WorkshopError::NotADirectory`], [`WorkshopError::NoProject`], or a store error.
+/// [`WorkshopError::NotADirectory`], or a store error. A remark no project can be found for is
+/// not an error: it is kept as [`Captured::Unsorted`].
 pub async fn capture(
     store: &Store,
     socket: &Path,
     request: CaptureRequest,
     home: Option<&Path>,
-) -> Result<Note, WorkshopError> {
+) -> Result<Captured, WorkshopError> {
     let text = clean_text(&request.text)?;
     let answer = trellis_client::query(socket).await?;
     trellis_client::require_clear(&answer)?;
@@ -164,30 +179,45 @@ pub async fn capture(
         .as_deref()
         .map(|p| explicit_root(p, home))
         .transpose()?;
-    let project = choose_project(explicit, window, &store.learned(), |pid| {
+    let created = Utc::now();
+    let context = window.map(|w| WindowContext {
+        app_id: w.app_id.clone(),
+        title: w.title.clone(),
+        pid: w.pid,
+    });
+    let project = match choose_project(explicit, window, &store.learned(), |pid| {
         discover::project_of_process(pid, home)
-    })?;
+    }) {
+        Ok(project) => project,
+        Err(WorkshopError::NoProject { window }) => {
+            let note = LooseNote {
+                id: note_id(created),
+                created,
+                text,
+                kind: NoteKind::Remark,
+                window: context,
+            };
+            store.add_unsorted(&note)?;
+            return Ok(Captured::Unsorted { note, window });
+        }
+        Err(other) => return Err(other),
+    };
     if project.evidence == Evidence::Explicit
         && let Some(window) = window
         && !window.app_id.is_empty()
     {
         store.learn(&window.app_id, &project.root)?;
     }
-    let created = Utc::now();
     let note = Note {
         id: note_id(created),
         created,
         text,
         kind: NoteKind::Remark,
-        window: window.map(|w| WindowContext {
-            app_id: w.app_id.clone(),
-            title: w.title.clone(),
-            pid: w.pid,
-        }),
+        window: context,
         project,
     };
     store.add(&note)?;
-    Ok(note)
+    Ok(Captured::Queued(note))
 }
 
 #[cfg(test)]

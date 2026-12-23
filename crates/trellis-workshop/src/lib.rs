@@ -58,9 +58,7 @@ pub enum WorkshopError {
     #[error("cannot confirm Privacy Blackout is off: {0}")]
     Privacy(#[from] trellis_client::ClientError),
     /// No project could be found for the window.
-    #[error(
-        "cannot tell which project {window} belongs to; run once with --project <path> and it will be remembered"
-    )]
+    #[error("cannot tell which project {window} belongs to")]
     NoProject {
         /// A description of the window.
         window: String,

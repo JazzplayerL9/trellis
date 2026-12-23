@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::WorkshopError;
-use crate::discover::ProjectMatch;
+use crate::discover::{Evidence, ProjectMatch};
 
 /// What kind of remark this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +56,42 @@ pub struct Note {
     pub window: Option<WindowContext>,
     /// The project it belongs to, and why.
     pub project: ProjectMatch,
+}
+
+/// A remark no project could be found for. It waits in the store's `unsorted/` folder until
+/// [`Store::assign`] files it, so a remark is never lost and never guessed into a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LooseNote {
+    /// Unique, time-ordered id.
+    pub id: String,
+    /// When it was made.
+    pub created: DateTime<Utc>,
+    /// What the user said.
+    pub text: String,
+    /// Its kind.
+    pub kind: NoteKind,
+    /// The focused window, if a desktop was running.
+    pub window: Option<WindowContext>,
+}
+
+impl LooseNote {
+    /// The note filed under `root` because the user said so.
+    #[must_use]
+    pub fn into_note(self, root: PathBuf) -> Note {
+        let pid = self.window.as_ref().and_then(|w| w.pid);
+        Note {
+            id: self.id,
+            created: self.created,
+            text: self.text,
+            kind: self.kind,
+            window: self.window,
+            project: ProjectMatch {
+                root,
+                evidence: Evidence::Explicit,
+                pid,
+            },
+        }
+    }
 }
 
 /// How working on a batch of remarks ended.
@@ -157,6 +193,52 @@ impl Store {
         let path = dir.join("inbox").join(format!("{}.json", note.id));
         write_json(&path, note)?;
         Ok(path)
+    }
+
+    /// Keeps `note` in `unsorted/` until it is assigned to a project.
+    ///
+    /// # Errors
+    /// Returns [`WorkshopError::Store`] if the file cannot be written.
+    pub fn add_unsorted(&self, note: &LooseNote) -> Result<PathBuf, WorkshopError> {
+        let path = self.root.join("unsorted").join(format!("{}.json", note.id));
+        write_json(&path, note)?;
+        Ok(path)
+    }
+
+    /// Remarks waiting for a project, oldest first.
+    ///
+    /// # Errors
+    /// Returns [`WorkshopError::Store`] if the directory exists but cannot be listed.
+    pub fn unsorted(&self) -> Result<Vec<LooseNote>, WorkshopError> {
+        list_json(&self.root.join("unsorted"))
+    }
+
+    /// Files the unsorted remarks with the given ids (all of them when `ids` is empty) under
+    /// the project at `root`, and returns them as queued. Each note is queued before its
+    /// unsorted copy is removed, so a crash can duplicate a remark but never lose one.
+    ///
+    /// # Errors
+    /// Returns [`WorkshopError::BadNote`] if an id is not an unsorted remark, or
+    /// [`WorkshopError::Store`] if the files cannot be written or removed.
+    pub fn assign(&self, ids: &[String], root: &Path) -> Result<Vec<Note>, WorkshopError> {
+        let loose = self.unsorted()?;
+        if let Some(missing) = ids.iter().find(|id| !loose.iter().any(|n| &n.id == *id)) {
+            return Err(WorkshopError::BadNote(format!(
+                "no unsorted remark with id {missing}"
+            )));
+        }
+        let mut assigned = Vec::new();
+        for note in loose
+            .into_iter()
+            .filter(|n| ids.is_empty() || ids.contains(&n.id))
+        {
+            let file = self.root.join("unsorted").join(format!("{}.json", note.id));
+            let note = note.into_note(root.to_path_buf());
+            self.add(&note)?;
+            std::fs::remove_file(&file).map_err(|e| store_err(&file, &e))?;
+            assigned.push(note);
+        }
+        Ok(assigned)
     }
 
     /// Every project the store knows, by root.

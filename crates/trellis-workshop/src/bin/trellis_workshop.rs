@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use trellis_workshop::capture::{self, CaptureRequest};
+use trellis_workshop::capture::{self, CaptureRequest, Captured};
 use trellis_workshop::config::{self, WorkshopConfig};
 use trellis_workshop::store::Store;
 use trellis_workshop::{WorkshopError, worker};
@@ -62,8 +62,19 @@ enum Command {
         #[arg(long)]
         once: bool,
     },
-    /// Show queued and finished remarks per project.
+    /// Show unsorted remarks, then queued and finished remarks per project.
     Status,
+    /// File unsorted remarks (those no project could be found for) under a project.
+    Assign {
+        /// The project directory.
+        project: PathBuf,
+        /// Which unsorted remarks (default: all of them).
+        ids: Vec<String>,
+        /// Also remember the project for these remarks' applications, so their next remarks
+        /// go there directly. Leave it off for shared tools such as terminals.
+        #[arg(long)]
+        remember: bool,
+    },
     /// End a project's session: the next remark starts a new branch and conversation.
     End {
         /// The project directory.
@@ -105,7 +116,7 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
             project,
             text,
         } => {
-            let note = capture::capture(
+            let captured = capture::capture(
                 &store,
                 &socket,
                 CaptureRequest {
@@ -116,14 +127,26 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
                 home.as_deref(),
             )
             .await?;
-            writeln!(
-                out,
-                "queued for {} ({:?})",
-                note.project.root.display(),
-                note.project.evidence
-            )
+            match captured {
+                Captured::Queued(note) => writeln!(
+                    out,
+                    "queued for {} ({:?})",
+                    note.project.root.display(),
+                    note.project.evidence
+                ),
+                Captured::Unsorted { note, window } => writeln!(
+                    out,
+                    "kept as unsorted: no project found for {window}\nfile it with: trellis-workshop assign <PROJECT> {}",
+                    note.id
+                ),
+            }
             .map_err(io)
         }
+        Command::Assign {
+            project,
+            ids,
+            remember,
+        } => assign(&store, &project, &ids, remember, home.as_deref(), &mut out),
         Command::Run { once } => {
             let config_path = cli.config.or_else(config::default_config_path);
             let config = config_path
@@ -131,36 +154,7 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
                 .map_or_else(|| Ok(WorkshopConfig::default()), WorkshopConfig::load)?;
             work_loop(&store, &config, &socket, once).await
         }
-        Command::Status => {
-            for root in store.projects()? {
-                let pending = store.pending(&root)?;
-                let done = store.done(&root)?;
-                let branch = store
-                    .session(&root)
-                    .map_or_else(|| "no session".to_owned(), |s| s.branch);
-                writeln!(
-                    out,
-                    "{}  [{branch}]  {} queued",
-                    root.display(),
-                    pending.len()
-                )
-                .map_err(io)?;
-                for note in &pending {
-                    writeln!(out, "  queued  {}", first_line(&note.text)).map_err(io)?;
-                }
-                for finished in done.iter().rev().take(5) {
-                    writeln!(
-                        out,
-                        "  {:<9} {}  ({})",
-                        format!("{:?}", finished.outcome.status).to_lowercase(),
-                        finished.outcome.summary,
-                        first_line(&finished.note.text)
-                    )
-                    .map_err(io)?;
-                }
-            }
-            Ok(())
-        }
+        Command::Status => status(&store, &mut out),
         Command::End { project } => {
             let root = capture::explicit_root(&project, home.as_deref())?;
             store.end_session(&root)?;
@@ -214,6 +208,85 @@ async fn notify(line: &str) {
         .args(["--app-name=Trellis Workshop", "Workshop", line])
         .status()
         .await;
+}
+
+/// `trellis-workshop status`.
+fn status(store: &Store, out: &mut impl Write) -> Result<(), WorkshopError> {
+    let io = |e: std::io::Error| WorkshopError::Store(e.to_string());
+    let unsorted = store.unsorted()?;
+    if !unsorted.is_empty() {
+        writeln!(
+            out,
+            "unsorted  {} remark(s) with no project (trellis-workshop assign <PROJECT> [ID...])",
+            unsorted.len()
+        )
+        .map_err(io)?;
+        for note in &unsorted {
+            let from = note
+                .window
+                .as_ref()
+                .map_or_else(String::new, |w| format!("  [{}]", w.app_id));
+            writeln!(out, "  {}  {}{from}", note.id, first_line(&note.text)).map_err(io)?;
+        }
+    }
+    for root in store.projects()? {
+        let pending = store.pending(&root)?;
+        let done = store.done(&root)?;
+        let branch = store
+            .session(&root)
+            .map_or_else(|| "no session".to_owned(), |s| s.branch);
+        writeln!(
+            out,
+            "{}  [{branch}]  {} queued",
+            root.display(),
+            pending.len()
+        )
+        .map_err(io)?;
+        for note in &pending {
+            writeln!(out, "  queued  {}", first_line(&note.text)).map_err(io)?;
+        }
+        for finished in done.iter().rev().take(5) {
+            writeln!(
+                out,
+                "  {:<9} {}  ({})",
+                format!("{:?}", finished.outcome.status).to_lowercase(),
+                finished.outcome.summary,
+                first_line(&finished.note.text)
+            )
+            .map_err(io)?;
+        }
+    }
+    Ok(())
+}
+
+/// `trellis-workshop assign`.
+fn assign(
+    store: &Store,
+    project: &Path,
+    ids: &[String],
+    remember: bool,
+    home: Option<&Path>,
+    out: &mut impl Write,
+) -> Result<(), WorkshopError> {
+    let io = |e: std::io::Error| WorkshopError::Store(e.to_string());
+    let root = capture::explicit_root(project, home)?;
+    let assigned = store.assign(ids, &root)?;
+    if remember {
+        for app_id in assigned
+            .iter()
+            .filter_map(|n| n.window.as_ref().map(|w| w.app_id.as_str()))
+            .filter(|a| !a.is_empty())
+        {
+            store.learn(app_id, &root)?;
+        }
+    }
+    writeln!(
+        out,
+        "filed {} remark(s) under {}",
+        assigned.len(),
+        root.display()
+    )
+    .map_err(io)
 }
 
 fn first_line(text: &str) -> &str {

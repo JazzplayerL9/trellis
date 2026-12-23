@@ -361,7 +361,7 @@ async fn privacy_blackout_stops_capture_and_a_running_batch() -> TestResult {
 }
 
 #[tokio::test]
-async fn an_unknown_application_is_asked_about_once_then_remembered() -> TestResult {
+async fn an_unknown_applications_remark_waits_unsorted_until_assigned() -> TestResult {
     let fx = Fixture::new("learn")?;
     // A process whose binary, directory and files say nothing about any project.
     let stranger = Killer(
@@ -375,29 +375,67 @@ async fn an_unknown_application_is_asked_about_once_then_remembered() -> TestRes
         stranger.0.id(),
         Arc::new(AtomicBool::new(false)),
     )?;
-
-    let unknown = fx.workshop(&["note", "--", "bass", "is", "muddy"]).await?;
-    assert!(!unknown.status.success());
-    assert!(String::from_utf8_lossy(&unknown.stderr).contains("--project"));
-
+    let out = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).into_owned();
     let repo = fx.repo.display().to_string();
+
+    // 1. Nothing identifies the project: the remark is kept, not refused or guessed.
+    let unknown = fx.workshop(&["note", "--", "bass", "is", "muddy"]).await?;
+    assert!(
+        unknown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unknown.stderr)
+    );
+    assert!(
+        out(&unknown).contains("kept as unsorted"),
+        "{}",
+        out(&unknown)
+    );
+    let status = out(&fx.workshop(&["status"]).await?);
+    assert!(
+        status.contains("unsorted  1 remark(s)") && status.contains("bass is muddy"),
+        "{status}"
+    );
+
+    // 2. Assigning files it without teaching the application anything.
+    let filed = fx.workshop(&["assign", &repo]).await?;
+    assert!(
+        filed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&filed.stderr)
+    );
+    assert!(out(&filed).contains("filed 1 remark(s)"), "{}", out(&filed));
+    let status = out(&fx.workshop(&["status"]).await?);
+    assert!(!status.contains("unsorted"), "{status}");
+    assert!(
+        status.contains("1 queued") && status.contains("bass is muddy"),
+        "{status}"
+    );
+    let again = fx.workshop(&["note", "--", "kick", "too", "loud"]).await?;
+    assert!(out(&again).contains("kept as unsorted"), "{}", out(&again));
+
+    // 3. `--remember` teaches it; unknown ids are refused.
+    let bogus = fx.workshop(&["assign", &repo, "no-such-id"]).await?;
+    assert!(!bogus.status.success());
+    let remembered = fx.workshop(&["assign", "--remember", &repo]).await?;
+    assert!(
+        remembered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remembered.stderr)
+    );
+    let learned = fx
+        .workshop(&["note", "--", "vocals", "too", "quiet"])
+        .await?;
+    assert!(out(&learned).contains("Learned"), "{}", out(&learned));
+
+    // 4. Naming the project on a note still works and still teaches.
     let named = fx
-        .workshop(&["note", "--project", &repo, "--", "bass", "is", "muddy"])
+        .workshop(&["note", "--project", &repo, "--", "hats", "are", "harsh"])
         .await?;
     assert!(
         named.status.success(),
         "{}",
         String::from_utf8_lossy(&named.stderr)
     );
-
-    let remembered = fx
-        .workshop(&["note", "--", "vocals", "too", "quiet"])
-        .await?;
-    assert!(
-        remembered.status.success(),
-        "{}",
-        String::from_utf8_lossy(&remembered.stderr)
-    );
-    assert!(String::from_utf8_lossy(&remembered.stdout).contains("Learned"));
+    assert!(out(&named).contains("Explicit"), "{}", out(&named));
     Ok(())
 }

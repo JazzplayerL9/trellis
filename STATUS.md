@@ -133,7 +133,9 @@
 - **First live Trellis session (hardware), 2026-12-23:** session, supervisor, shell, capture socket and `Super+N` all came up on `r114`. Two bugs found:
   1. **GPU captures were upside down.** Smithay's `GlesMapping::flipped()` is always `true` ("already flipped compared to a lower-left origin"), but `read_back` reversed rows when it was `true`. Now a pure `rows_top_first` helper with tests pins the meaning; the old condition is caught. Headless capture tests never hit the GPU path.
   2. **A refused note vanished silently.** The popup fired `trellis-workshop note` and closed. In a terminal sitting in `~` the workshop refused ("cannot tell which project"), and the error went to `/dev/null`. Now `run_workshop_note` waits up to 5 s for the verdict; on refusal the popup stays open with the reason and the text. Treating a refusal as accepted is caught by the tests.
-  - Still open: a terminal in `~` has no project. Learning per `app_id` would route every `foot` window to one project.
+  - Follow-up, **unsorted remarks**: a remark with no identifiable project is kept in `unsorted/` instead of refused.
+    - `trellis-workshop assign <PROJECT> [IDs] [--remember]` files it; remembering the app is opt-in, so terminals are never misfiled. `status` lists unsorted remarks first.
+    - The end-to-end test covers kept, assigned, opt-in learning and refused ids. Two deliberate breaks were each caught: the unsorted copy left behind, and always remembering.
 - **Health loop: one line reader.** `trellis_proto::line_reader::BoundedLineReader` (feature `tokio`), the supervisor's cancel-safe, size-capped reader, replaces the shell's and `trellis-mcp`'s copies (`7a9a79e`).
   - The MCP client is now cancel-safe under its request timeouts.
   - Helper stderr no longer buffers the rest of an oversized line without limit, and a long line is reported once instead of once per chunk.
