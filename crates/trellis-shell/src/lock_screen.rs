@@ -497,7 +497,7 @@ fn render_password_dots(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fill_rect_bgra(
+pub(crate) fn fill_rect_bgra(
     canvas: &mut [u8],
     fb_w: u32,
     fb_h: u32,
@@ -564,7 +564,7 @@ pub fn run_default_screen_locker() -> Result<(), LockScreenError> {
     })
 }
 
-fn load_user_config_or_default() -> TrellisConfig {
+pub(crate) fn load_user_config_or_default() -> TrellisConfig {
     let base_dir = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)

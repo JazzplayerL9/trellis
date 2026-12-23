@@ -61,7 +61,8 @@ pub mod workspace;
 mod xwayland_bridge;
 
 pub use actions::{
-    ActionOutcome, CompositorAction, EvdevKeyTracker, KeyModifiers, KeySymbol, evdev_to_key_symbol,
+    ActionOutcome, CompositorAction, EvdevKeyTracker, KeyModifiers, KeySymbol,
+    MAX_NOTE_TITLE_CHARS, NOTE_POPUP_APP_ID, NoteTarget, evdev_to_key_symbol, note_popup_args,
     resolve_keybind,
 };
 pub use privacy::{GatedProtocol, PrivacyGate};

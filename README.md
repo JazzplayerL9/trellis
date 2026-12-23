@@ -65,6 +65,7 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 | `trellis-comp` (`dwl` tiling, per-workspace layouts/focus, rules, scratchpads, popups, `XWayland`, `ext-session-lock-v1`, bare-metal `--drm`, `ShmTextureCache` + zero-copy `dmabuf`) | 1–2 | Daily-driver on bare metal |
 | `trellis-comp --session` live reloads (socket handover, `shpool` terminals, Qt6 reconnect, graceful browser close & relaunch) | 2 | Working, verified on hardware |
 | `trellis-shell` (`wlr-layer-shell` bar, `Super+R` launcher with automatic `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
+| `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
 | `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |
 | `trellis-rhai-host` (sandboxed Rhai sprouts + SQLite tool archive) | 3 | Library tested; shell integration next |
 | X11 ↔ Wayland clipboard, live DRM output hotplug, interactive bar widgets / Rhai drawer, PAM/`fprintd` lock-screen client, AI Console & MCP | 2–3 | Up next |

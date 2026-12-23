@@ -7,6 +7,53 @@
 
 use trellis_proto::{LayoutKind, PrivacyState};
 
+/// Wayland `app_id` of the `Super+N` quick-note popup (`trellis-shell --note`).
+///
+/// The compositor uses it to recognise the popup: never file a note about the popup itself,
+/// close it when Privacy Blackout engages, and skip it in reload checkpoints.
+pub const NOTE_POPUP_APP_ID: &str = "trellis-note";
+
+/// Longest window title (in characters) passed to the note popup as its hint.
+pub const MAX_NOTE_TITLE_CHARS: usize = 256;
+
+/// The window a `Super+N` quick note is about, captured when the chord is pressed.
+///
+/// Captured in the compositor *before* the popup maps, because the popup is itself a
+/// window: once it maps it takes keyboard focus and becomes `focused_window_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteTarget {
+    /// Compositor window id ([`trellis_proto::WindowSummary::id`]) focused at the chord.
+    pub window_id: u64,
+    /// That window's title at the time, shown as a faint hint in the popup.
+    pub title: String,
+}
+
+/// Builds the argv (after the program name) for `trellis-shell --note`.
+///
+/// Every value travels as one `--flag=value` element, so a title or command starting with
+/// `-` can never be parsed as another option, and nothing passes through a shell. Control
+/// characters in the title (a newline in a browser tab title, say) become spaces, and the
+/// title is cut to [`MAX_NOTE_TITLE_CHARS`]; it is only a display hint. With no `target`
+/// the window flags are omitted and the popup files a note about no particular window.
+#[must_use]
+pub fn note_popup_args(target: Option<&NoteTarget>, workshop_command: &str) -> Vec<String> {
+    let mut args = vec![
+        "--note".to_owned(),
+        format!("--workshop-command={workshop_command}"),
+    ];
+    if let Some(t) = target {
+        let title: String = t
+            .title
+            .chars()
+            .take(MAX_NOTE_TITLE_CHARS)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        args.push(format!("--window-id={}", t.window_id));
+        args.push(format!("--window-title={title}"));
+    }
+    args
+}
+
 /// Bitmask of logical modifier keys held during a key press.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct KeyModifiers(u8);
@@ -151,6 +198,9 @@ pub enum CompositorAction {
     SpawnTerminal,
     /// Launch the interactive desktop application launcher (`Super+R`).
     SpawnLauncher,
+    /// Open the quick-note popup about the focused window (`Super+N`); refused during
+    /// Privacy Blackout because notes go to the AI workshop.
+    OpenNotePopup,
     /// Launch the Rhai ephemeral-tool slide-out drawer (`Super+Shift+D`).
     SpawnDrawer,
     /// Lock the active Wayland session via `trellis-shell --lock` (`Super+Shift+L`).
@@ -172,6 +222,9 @@ pub enum ActionOutcome {
     SpawnTerminalRequested,
     /// Request the Wayland frontend to spawn the interactive application launcher (`Super+R`).
     SpawnLauncherRequested,
+    /// Request the Wayland frontend to spawn the `Super+N` quick-note popup about the given
+    /// window (`None`: no window was focused). Never produced during Privacy Blackout.
+    NotePopupRequested(Option<NoteTarget>),
     /// Request the Wayland frontend to spawn the Rhai slide-out drawer (`Super+Shift+D`).
     SpawnDrawerRequested,
     /// Request the Wayland frontend to lock the session via `trellis-shell --lock`.
@@ -244,6 +297,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false | true, KeySymbol::Letter('c' | 'C'))
         | (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
         (false, false, KeySymbol::Letter('r' | 'R')) => Some(CompositorAction::SpawnLauncher),
+        (false, false, KeySymbol::Letter('n' | 'N')) => Some(CompositorAction::OpenNotePopup),
         (false, true, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::SpawnDrawer),
         (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
         (false, true, KeySymbol::Return) => {
@@ -438,6 +492,104 @@ mod tests {
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('l')),
             Some(CompositorAction::LockSession)
+        );
+    }
+
+    #[test]
+    fn super_n_opens_the_note_popup_and_no_other_modifier_combination_does() {
+        for key in [KeySymbol::Letter('n'), KeySymbol::Letter('N')] {
+            assert_eq!(
+                resolve_keybind(KeyModifiers::SUPER, key),
+                Some(CompositorAction::OpenNotePopup)
+            );
+        }
+        for mods in [
+            KeyModifiers::NONE,
+            KeyModifiers::SUPER_SHIFT,
+            KeyModifiers::SUPER_CTRL,
+            KeyModifiers::SUPER_CTRL_SHIFT,
+            KeyModifiers::SUPER.with_alt(),
+        ] {
+            assert_ne!(
+                resolve_keybind(mods, KeySymbol::Letter('n')),
+                Some(CompositorAction::OpenNotePopup),
+                "{mods:?}+N must not open the note popup"
+            );
+        }
+        // Neighbouring bindings are untouched by the new chord.
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER, KeySymbol::Letter('r')),
+            Some(CompositorAction::SpawnLauncher)
+        );
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER, KeySymbol::Letter('m')),
+            Some(CompositorAction::SetLayout(LayoutKind::Monocle))
+        );
+        // The evdev path reaches the same action: LeftSuper (125) + N (49).
+        let mut tracker = EvdevKeyTracker::default();
+        assert_eq!(tracker.handle_evdev(125, true), None);
+        let chord = tracker.handle_evdev(49, true);
+        assert_eq!(chord, Some((KeyModifiers::SUPER, KeySymbol::Letter('n'))));
+        assert_eq!(
+            chord.and_then(|(m, k)| resolve_keybind(m, k)),
+            Some(CompositorAction::OpenNotePopup)
+        );
+    }
+
+    #[test]
+    fn note_popup_args_pass_each_value_as_one_flag_element() {
+        let target = NoteTarget {
+            window_id: 42,
+            title: "-rf \"Floaty\" Jumper\nbeta".to_owned(),
+        };
+        assert_eq!(
+            note_popup_args(Some(&target), "/opt/ws bin/trellis-workshop"),
+            vec![
+                "--note".to_owned(),
+                "--workshop-command=/opt/ws bin/trellis-workshop".to_owned(),
+                "--window-id=42".to_owned(),
+                "--window-title=-rf \"Floaty\" Jumper beta".to_owned(),
+            ]
+        );
+        assert_eq!(
+            note_popup_args(None, "trellis-workshop"),
+            vec![
+                "--note".to_owned(),
+                "--workshop-command=trellis-workshop".to_owned()
+            ]
+        );
+        let max_id = NoteTarget {
+            window_id: u64::MAX,
+            title: String::new(),
+        };
+        assert_eq!(
+            note_popup_args(Some(&max_id), "w")
+                .get(2)
+                .map(String::as_str),
+            Some("--window-id=18446744073709551615")
+        );
+    }
+
+    #[test]
+    fn note_popup_title_hint_is_capped_at_the_char_limit() {
+        let target = NoteTarget {
+            window_id: 7,
+            title: "é".repeat(MAX_NOTE_TITLE_CHARS + 50),
+        };
+        let args = note_popup_args(Some(&target), "w");
+        let title = args
+            .last()
+            .and_then(|a| a.strip_prefix("--window-title="))
+            .map(|t| t.chars().count());
+        assert_eq!(title, Some(MAX_NOTE_TITLE_CHARS));
+        let exact = NoteTarget {
+            window_id: 7,
+            title: "a".repeat(MAX_NOTE_TITLE_CHARS),
+        };
+        let args = note_popup_args(Some(&exact), "w");
+        assert_eq!(
+            args.last().map(String::len),
+            Some("--window-title=".len() + MAX_NOTE_TITLE_CHARS)
         );
     }
 

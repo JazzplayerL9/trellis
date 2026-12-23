@@ -11,7 +11,7 @@ use trellis_proto::{
     LayoutKind, OutputState, ProtoError, Rect, TrellisConfig, WindowSummary, WmState,
 };
 
-use crate::actions::{ActionOutcome, CompositorAction};
+use crate::actions::{ActionOutcome, CompositorAction, NOTE_POPUP_APP_ID, NoteTarget};
 use crate::headless_render::Framebuffer;
 use crate::layout::{LayoutParams, center_rect, solve_layout};
 use crate::privacy::PrivacyGate;
@@ -147,6 +147,19 @@ impl ManagedWindow {
     }
 }
 
+/// Size given to a window that a rule floats only once its `app_id` arrives (after map).
+///
+/// `xdg_toplevel::set_app_id` always follows `get_toplevel`, so Trellis's own floating
+/// helpers are first mapped tiled and re-floated here. The `Super+N` quick-note popup is a
+/// single text line, so it gets a short strip instead of the launcher-sized default.
+fn late_float_size(app_id: &str) -> (u32, u32) {
+    if app_id == NOTE_POPUP_APP_ID {
+        (640, 140)
+    } else {
+        (680, 440)
+    }
+}
+
 /// Pure-Rust `dwl`-modeled window manager core.
 #[derive(Debug, Clone)]
 pub struct CompositorCore {
@@ -159,6 +172,10 @@ pub struct CompositorCore {
     /// Deterministic stacking/tiling insertion order per window ID.
     window_order: Vec<u64>,
     focused_window: Option<u64>,
+    /// Focus history, least recent first (`dwl`'s focus stack). Closing the focused window
+    /// hands focus to the most recent still-visible entry, so a transient popup (the
+    /// `Super+N` quick note, a launcher) returns focus to the window it was opened over.
+    focus_history: Vec<u64>,
     next_window_id: u64,
 }
 
@@ -182,6 +199,7 @@ impl CompositorCore {
             windows: HashMap::new(),
             window_order: Vec::new(),
             focused_window: None,
+            focus_history: Vec::new(),
             next_window_id: 1,
         })
     }
@@ -400,6 +418,7 @@ impl CompositorCore {
             return;
         };
         self.window_order.retain(|&w| w != id);
+        self.focus_history.retain(|&w| w != id);
         for out in self.outputs.values_mut() {
             out.last_focused_by_tag.retain(|_, &mut v| v != id);
         }
@@ -412,7 +431,9 @@ impl CompositorCore {
                 self.focus_window(Some(term_id));
             }
         } else if self.focused_window == Some(id) {
-            let next = self.preferred_visible_window_on(&removed.output);
+            let next = self
+                .most_recent_visible_window_on(&removed.output)
+                .or_else(|| self.preferred_visible_window_on(&removed.output));
             self.focus_window(next);
         }
 
@@ -473,7 +494,8 @@ impl CompositorCore {
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.floating = true;
                     if let Some(area) = work {
-                        win.geometry = center_rect(area, 680, 440);
+                        let (float_w, float_h) = late_float_size(&cur_app_id);
+                        win.geometry = center_rect(area, float_w, float_h);
                     }
                     needs_relayout = true;
                 }
@@ -496,6 +518,8 @@ impl CompositorCore {
         {
             self.focused_output = Some(out_name.clone());
             self.focused_window = Some(id);
+            self.focus_history.retain(|&w| w != id);
+            self.focus_history.push(id);
             if let Some(out) = self.outputs.get_mut(&out_name) {
                 if win_tags.intersects(out.selected_tags) {
                     out.last_focused_by_tag.insert(out.selected_tags.bits(), id);
@@ -865,6 +889,7 @@ impl CompositorCore {
                 .map_or(ActionOutcome::NoOp, ActionOutcome::CloseWindowRequested),
             CompositorAction::SpawnTerminal => ActionOutcome::SpawnTerminalRequested,
             CompositorAction::SpawnLauncher => ActionOutcome::SpawnLauncherRequested,
+            CompositorAction::OpenNotePopup => self.note_popup_outcome(),
             CompositorAction::SpawnDrawer => ActionOutcome::SpawnDrawerRequested,
             CompositorAction::LockSession => ActionOutcome::LockSessionRequested,
             CompositorAction::ToggleScratchpad(name) => {
@@ -1127,6 +1152,38 @@ impl CompositorCore {
         }
         let next = self.preferred_visible_window_on(&out_name);
         self.focus_window(next);
+    }
+
+    /// Most recently focused window still visible on `output_name` (top of the focus stack).
+    fn most_recent_visible_window_on(&self, output_name: &str) -> Option<u64> {
+        self.focus_history
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| self.is_window_visible_on(id, output_name))
+    }
+
+    /// Resolves `Super+N`: which window a quick note is about, or why nothing should open.
+    ///
+    /// - Privacy Blackout active: [`ActionOutcome::NoOp`]. A note is sent to the AI
+    ///   workshop, and blackout means the AI gets nothing, so the popup never opens.
+    /// - The focused window is already a note popup: [`ActionOutcome::NoOp`] (pressing
+    ///   `Super+N` twice must not file a note about the popup itself).
+    /// - Otherwise [`ActionOutcome::NotePopupRequested`] carrying the focused window's id
+    ///   and title, captured *now*, before the popup maps and takes focus; `None` when no
+    ///   window is focused.
+    fn note_popup_outcome(&self) -> ActionOutcome {
+        if self.privacy.is_active() {
+            return ActionOutcome::NoOp;
+        }
+        let focused = self.focused_window.and_then(|id| self.windows.get(&id));
+        if focused.is_some_and(|w| w.app_id == NOTE_POPUP_APP_ID) {
+            return ActionOutcome::NoOp;
+        }
+        ActionOutcome::NotePopupRequested(focused.map(|w| NoteTarget {
+            window_id: w.id,
+            title: w.title.clone(),
+        }))
     }
 
     fn preferred_visible_window_on(&self, output_name: &str) -> Option<u64> {
@@ -2079,6 +2136,111 @@ mod tests {
         assert_eq!(
             geometry_of(&core, dialog),
             Some(center_rect(rect(0, 28, 1920, 1052), 800, 600))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn note_popup_captures_the_focused_window_before_the_popup_maps() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        assert_eq!(
+            core.execute_action(CompositorAction::OpenNotePopup),
+            ActionOutcome::NotePopupRequested(None),
+            "no focused window: popup opens without a target"
+        );
+        let _editor = core.map_window(spec("editor"));
+        let game = core.map_window(NewWindowSpec {
+            title: "Floaty Jumper".to_owned(),
+            ..spec("game")
+        });
+        assert_eq!(
+            core.execute_action(CompositorAction::OpenNotePopup),
+            ActionOutcome::NotePopupRequested(Some(NoteTarget {
+                window_id: game,
+                title: "Floaty Jumper".to_owned(),
+            }))
+        );
+        // The popup is a normal toplevel: mapping it moves focus onto it...
+        let popup = core.map_window(spec(NOTE_POPUP_APP_ID));
+        assert_eq!(core.export_wm_state().focused_window_id, Some(popup));
+        // ...so a second Super+N must not file a note about the popup itself.
+        assert_eq!(
+            core.execute_action(CompositorAction::OpenNotePopup),
+            ActionOutcome::NoOp
+        );
+        // Closing the popup returns focus to the game, not to the first tiled window.
+        core.unmap_window(popup);
+        assert_eq!(core.export_wm_state().focused_window_id, Some(game));
+        Ok(())
+    }
+
+    #[test]
+    fn note_popup_is_refused_during_privacy_blackout() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let game = core.map_window(spec("game"));
+        let on = core.execute_action(CompositorAction::TogglePrivacyBlackout);
+        assert!(matches!(on, ActionOutcome::PrivacyChanged(p) if p.active));
+        assert_eq!(
+            core.execute_action(CompositorAction::OpenNotePopup),
+            ActionOutcome::NoOp,
+            "blackout means the AI workshop gets nothing"
+        );
+        // Screen-lock blackout refuses too, independently of the hotkey.
+        let _ = core.execute_action(CompositorAction::TogglePrivacyBlackout);
+        let _ = core.privacy_gate_mut().set_screen_locked(true);
+        assert!(core.privacy_gate().is_active());
+        assert_eq!(
+            core.execute_action(CompositorAction::OpenNotePopup),
+            ActionOutcome::NoOp
+        );
+        let _ = core.privacy_gate_mut().set_screen_locked(false);
+        assert!(matches!(
+            core.execute_action(CompositorAction::OpenNotePopup),
+            ActionOutcome::NotePopupRequested(Some(NoteTarget { window_id, .. })) if window_id == game
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn closing_the_focused_window_returns_focus_to_the_most_recent_one() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let a = core.map_window(spec("a"));
+        let b = core.map_window(spec("b"));
+        let c = core.map_window(spec("c"));
+        core.focus_window(Some(b));
+        core.focus_window(Some(c));
+        core.focus_window(Some(a));
+        // History is b, c, a (most recent last). Closing a goes to c, then to b.
+        core.unmap_window(a);
+        assert_eq!(core.focused_window, Some(c));
+        core.unmap_window(c);
+        assert_eq!(core.focused_window, Some(b));
+        core.unmap_window(b);
+        assert_eq!(core.focused_window, None);
+        assert!(
+            core.focus_history.is_empty(),
+            "history never outlives windows"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn late_floated_note_popup_gets_a_compact_strip() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let mut cfg = core.config().clone();
+        cfg.rules = TrellisConfig::default().rules;
+        core.apply_config(cfg)?;
+        let note = core.map_window(spec(""));
+        let _ = core.update_window_metadata(note, None, Some(NOTE_POPUP_APP_ID.to_owned()));
+        assert_eq!(
+            geometry_of(&core, note),
+            Some(center_rect(rect(0, 28, 1920, 1052), 640, 140))
+        );
+        let launcher = core.map_window(spec(""));
+        let _ = core.update_window_metadata(launcher, None, Some("trellis-launcher".to_owned()));
+        assert_eq!(
+            geometry_of(&core, launcher),
+            Some(center_rect(rect(0, 28, 1920, 1052), 680, 440))
         );
         Ok(())
     }
