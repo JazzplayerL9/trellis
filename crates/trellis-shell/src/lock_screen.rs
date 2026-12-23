@@ -4,6 +4,10 @@
 //! `xkbcommon`), blanks every connected output behind an `ext_session_lock_v1` lock surface,
 //! collects password input in memory that is zeroized immediately after verification and on drop,
 //! and concurrently listens for fingerprint matches via [`crate::pam::FprintdWatcher`].
+//!
+//! Each lock surface is drawn at its output's integer buffer scale with the shared
+//! [`crate::text`] engine (`theme.font_family`), falling back to the built-in pixel font if no
+//! font loads, so the prompt is always legible.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -40,10 +44,12 @@ use thiserror::Error;
 use trellis_proto::config::TrellisConfig;
 use xkbcommon::xkb;
 
+use crate::canvas::Canvas;
+use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::pam::{
     Authenticator, FprintEvent, FprintdWatcher, PamAuthenticator, current_username, zeroize_string,
 };
-use crate::pixel_font::{GLYPH_H, draw_text_bgra, text_pixel_width, text_scale_from_pt};
+use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
 
 const MAX_PASSWORD_BYTES: usize = 512;
@@ -238,21 +244,79 @@ fn current_clock_label() -> String {
     Local::now().format("%H:%M  %Y-%m-%d").to_string()
 }
 
-/// Renders the lock screen card into an `Argb8888` (`[B, G, R, A]`) buffer of `width × height`.
+/// Lock card drawing state: the canvas, text engine and scale.
+struct LockPainter<'c, 'a> {
+    canvas: Canvas<'a>,
+    text: &'c TextRenderer,
+    scale: u32,
+}
+
+impl LockPainter<'_, '_> {
+    /// A logical length in buffer pixels.
+    const fn px(&self, logical: u32) -> u32 {
+        logical.saturating_mul(self.scale)
+    }
+
+    fn rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: Color32) {
+        self.canvas.fill_rect(x, y, w, h, color);
+    }
+
+    /// Draws `text` centred horizontally in `[box_x, box_x + box_w)` with its line box at `top`.
+    /// Returns the line height.
+    #[allow(clippy::too_many_arguments)]
+    fn centered(
+        &mut self,
+        box_x: u32,
+        box_w: u32,
+        top: u32,
+        text: &str,
+        size_px: f32,
+        color: Color32,
+    ) -> u32 {
+        let shown = self.text.ellipsize(text, size_px, box_w);
+        let w = self.text.measure(&shown, size_px);
+        let x = box_x.saturating_add(box_w.saturating_sub(w) / 2);
+        let m = self.text.metrics(size_px);
+        self.text.draw(
+            &mut self.canvas,
+            x,
+            top.saturating_add(m.ascent),
+            &shown,
+            size_px,
+            color,
+        );
+        m.height()
+    }
+}
+
+/// Renders the lock screen card into an `Argb8888` (`[B, G, R, A]`) buffer of
+/// `width × height` buffer pixels, laid out for integer buffer `scale`.
 pub fn render_lock_surface_bgra(
     canvas: &mut [u8],
-    width: u32,
-    height: u32,
+    (width, height, scale): (u32, u32, u32),
     theme: &ResolvedTheme,
     ui: &LockUiState,
+    text: &TextRenderer,
 ) {
     if width == 0 || height == 0 {
         return;
     }
-    fill_rect_bgra(canvas, width, height, 0, 0, width, height, theme.background);
+    let scale = scale.clamp(1, MAX_BUFFER_SCALE);
+    let mut p = LockPainter {
+        canvas: Canvas::new(canvas, width, height),
+        text,
+        scale,
+    };
+    p.rect(0, 0, width, height, theme.background);
 
-    let card_w = width.saturating_sub(32).min(520).max(200.min(width));
-    let card_h = height.saturating_sub(32).min(240).max(160.min(height));
+    let card_w = width
+        .saturating_sub(p.px(32))
+        .min(p.px(520))
+        .max(p.px(200).min(width));
+    let card_h = height
+        .saturating_sub(p.px(32))
+        .min(p.px(260))
+        .max(p.px(160).min(height));
     let card_x = width.saturating_sub(card_w) / 2;
     let card_y = height.saturating_sub(card_h) / 2;
 
@@ -263,129 +327,73 @@ pub fn render_lock_surface_bgra(
         }
     };
 
-    fill_rect_bgra(
-        canvas,
-        width,
-        height,
-        card_x,
-        card_y,
-        card_w,
-        card_h,
-        border_color,
-    );
-    fill_rect_bgra(
-        canvas,
-        width,
-        height,
-        card_x.saturating_add(2),
-        card_y.saturating_add(2),
-        card_w.saturating_sub(4),
-        card_h.saturating_sub(4),
+    let bw = p.px(2);
+    p.rect(card_x, card_y, card_w, card_h, border_color);
+    p.rect(
+        card_x.saturating_add(bw),
+        card_y.saturating_add(bw),
+        card_w.saturating_sub(bw.saturating_mul(2)),
+        card_h.saturating_sub(bw.saturating_mul(2)),
         theme.panel_surface(),
     );
 
-    render_lock_card_contents(
-        canvas,
-        width,
-        height,
-        card_x,
-        card_y,
-        card_w,
-        border_color,
-        theme,
-        ui,
-    );
+    render_lock_card_contents(&mut p, (card_x, card_y, card_w), border_color, theme, ui);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_lock_card_contents(
-    canvas: &mut [u8],
-    width: u32,
-    height: u32,
-    card_x: u32,
-    card_y: u32,
-    card_w: u32,
+    p: &mut LockPainter<'_, '_>,
+    (card_x, card_y, card_w): (u32, u32, u32),
     border_color: Color32,
     theme: &ResolvedTheme,
     ui: &LockUiState,
 ) {
-    let scale = text_scale_from_pt(f32::from(theme.font_size_pt_tenths) / 10.0);
-    let line_h = GLYPH_H.saturating_mul(scale);
+    let size = font_px(theme.font_size_pt(), p.scale);
+    let small = font_px((theme.font_size_pt() * 0.9).max(8.0), p.scale);
+    let inner_x = card_x.saturating_add(p.px(16));
+    let inner_w = card_w.saturating_sub(p.px(32));
 
-    let header_y = card_y.saturating_add(22);
-    draw_centered_text(
-        canvas,
-        width,
-        height,
-        card_x,
-        card_w,
+    let header_y = card_y.saturating_add(p.px(20));
+    let line_h = p.centered(
+        inner_x,
+        inner_w,
         header_y,
-        "TRELLIS LOCKED",
-        scale,
+        "Trellis is locked",
+        size,
         theme.accent,
     );
 
-    let clock_y = header_y.saturating_add(line_h).saturating_add(12);
-    draw_centered_text(
-        canvas,
-        width,
-        height,
-        card_x,
-        card_w,
+    let clock_y = header_y.saturating_add(line_h).saturating_add(p.px(8));
+    let line_h = p.centered(
+        inner_x,
+        inner_w,
         clock_y,
         &ui.clock_label,
-        scale,
+        size,
         theme.foreground,
     );
 
-    let user_line = format!("USER: {}", ui.username);
-    let user_y = clock_y.saturating_add(line_h).saturating_add(16);
-    draw_centered_text(
-        canvas,
-        width,
-        height,
-        card_x,
-        card_w,
-        user_y,
-        &user_line,
-        scale,
-        theme.muted,
-    );
+    let user_y = clock_y.saturating_add(line_h).saturating_add(p.px(10));
+    let user_line = ui.username.clone();
+    let line_h = p.centered(inner_x, inner_w, user_y, &user_line, size, theme.muted);
 
-    let box_w = card_w.saturating_sub(64).max(120.min(card_w));
-    let box_h = line_h.saturating_add(16);
+    let box_w = card_w.saturating_sub(p.px(64)).max(p.px(120).min(card_w));
+    let box_h = p.text.metrics(size).height().saturating_add(p.px(16));
     let box_x = card_x.saturating_add(card_w.saturating_sub(box_w) / 2);
-    let box_y = user_y.saturating_add(line_h).saturating_add(16);
+    let box_y = user_y.saturating_add(line_h).saturating_add(p.px(12));
 
-    fill_rect_bgra(
-        canvas,
-        width,
-        height,
-        box_x,
-        box_y,
-        box_w,
-        box_h,
-        border_color,
-    );
-    fill_rect_bgra(
-        canvas,
-        width,
-        height,
-        box_x.saturating_add(2),
-        box_y.saturating_add(2),
-        box_w.saturating_sub(4),
-        box_h.saturating_sub(4),
+    let bw = p.px(2);
+    p.rect(box_x, box_y, box_w, box_h, border_color);
+    p.rect(
+        box_x.saturating_add(bw),
+        box_y.saturating_add(bw),
+        box_w.saturating_sub(bw.saturating_mul(2)),
+        box_h.saturating_sub(bw.saturating_mul(2)),
         theme.background,
     );
 
     render_password_dots(
-        canvas,
-        width,
-        height,
-        box_x,
-        box_y,
-        box_w,
-        box_h,
+        p,
+        (box_x, box_y, box_w, box_h),
         ui.password_len(),
         theme.foreground,
         theme.accent,
@@ -393,135 +401,75 @@ fn render_lock_card_contents(
     );
 
     let (status_text, status_color) = status_line_text_and_color(ui, theme);
-    let status_y = box_y.saturating_add(box_h).saturating_add(18);
-    draw_centered_text(
-        canvas,
-        width,
-        height,
-        card_x,
-        card_w,
+    let status_y = box_y.saturating_add(box_h).saturating_add(p.px(12));
+    p.centered(
+        inner_x,
+        inner_w,
         status_y,
         &status_text,
-        1.max(scale.min(2)),
+        small,
         status_color,
     );
 }
 
 fn status_line_text_and_color(ui: &LockUiState, theme: &ResolvedTheme) -> (String, Color32) {
     match &ui.auth_state {
-        AuthVisualState::Verifying => (String::from("VERIFYING PASSWORD..."), theme.accent),
-        AuthVisualState::Unlocked => (String::from("UNLOCKED"), theme.accent),
+        AuthVisualState::Verifying => (String::from("Verifying password\u{2026}"), theme.accent),
+        AuthVisualState::Unlocked => (String::from("Unlocked"), theme.accent),
         AuthVisualState::Denied(reason) => {
             let trimmed = reason.trim();
             if trimmed.is_empty() {
-                (String::from("AUTHENTICATION FAILED"), theme.urgent)
+                (String::from("Authentication failed"), theme.urgent)
             } else {
                 (trimmed.to_owned(), theme.urgent)
             }
         }
         AuthVisualState::Idle => ui.fprint_status.as_ref().map_or_else(
-            || (String::from("ENTER PASSWORD + PRESS ENTER"), theme.muted),
+            || {
+                (
+                    String::from("Enter your password and press Enter"),
+                    theme.muted,
+                )
+            },
             |fp| (fp.clone(), theme.muted),
         ),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_centered_text(
-    canvas: &mut [u8],
-    fb_w: u32,
-    fb_h: u32,
-    box_x: u32,
-    box_w: u32,
-    y: u32,
-    text: &str,
-    scale: u32,
-    color: Color32,
-) {
-    let text_w = text_pixel_width(text, scale);
-    let x = box_x.saturating_add(box_w.saturating_sub(text_w) / 2);
-    draw_text_bgra(canvas, fb_w, fb_h, x, y, text, scale, color);
-}
-
-#[allow(clippy::too_many_arguments)]
 fn render_password_dots(
-    canvas: &mut [u8],
-    fb_w: u32,
-    fb_h: u32,
-    box_x: u32,
-    box_y: u32,
-    box_w: u32,
-    box_h: u32,
+    p: &mut LockPainter<'_, '_>,
+    (box_x, box_y, box_w, box_h): (u32, u32, u32, u32),
     count: usize,
     dot_color: Color32,
     cursor_color: Color32,
     show_cursor: bool,
 ) {
-    let dot_size = 8_u32;
-    let gap = 6_u32;
-    let step = dot_size.saturating_add(gap);
-    let max_dots = usize::try_from(box_w.saturating_sub(24) / step).unwrap_or(0);
+    let dot_size = p.px(8);
+    let gap = p.px(6);
+    let step = dot_size.saturating_add(gap).max(1);
+    let max_dots = usize::try_from(box_w.saturating_sub(p.px(24)) / step).unwrap_or(0);
     let visible = count.min(max_dots);
     let dot_y = box_y.saturating_add(box_h.saturating_sub(dot_size) / 2);
-    let start_x = box_x.saturating_add(12);
+    let start_x = box_x.saturating_add(p.px(12));
+    #[allow(clippy::cast_precision_loss)]
+    let radius = dot_size as f32 / 2.0;
 
     for idx in 0..visible {
         let Ok(idx_u32) = u32::try_from(idx) else {
             break;
         };
         let dot_x = start_x.saturating_add(idx_u32.saturating_mul(step));
-        fill_rect_bgra(
-            canvas, fb_w, fb_h, dot_x, dot_y, dot_size, dot_size, dot_color,
-        );
+        p.canvas
+            .fill_rounded_rect(dot_x, dot_y, dot_size, dot_size, radius, dot_color);
     }
 
     if show_cursor {
         let vis_u32 = u32::try_from(visible).unwrap_or(0);
         let cursor_x = start_x.saturating_add(vis_u32.saturating_mul(step));
-        let cursor_h = box_h.saturating_sub(10).max(4);
+        let cursor_h = box_h.saturating_sub(p.px(10)).max(4);
         let cursor_y = box_y.saturating_add(box_h.saturating_sub(cursor_h) / 2);
-        if cursor_x.saturating_add(2) < box_x.saturating_add(box_w.saturating_sub(4)) {
-            fill_rect_bgra(
-                canvas,
-                fb_w,
-                fb_h,
-                cursor_x,
-                cursor_y,
-                2,
-                cursor_h,
-                cursor_color,
-            );
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn fill_rect_bgra(
-    canvas: &mut [u8],
-    fb_w: u32,
-    fb_h: u32,
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-    color: Color32,
-) {
-    let x_end = x.saturating_add(w).min(fb_w);
-    let y_end = y.saturating_add(h).min(fb_h);
-    let pixel = [color.b(), color.g(), color.r(), color.a()];
-
-    for py in y..y_end {
-        let Ok(row_start) = usize::try_from(py.saturating_mul(fb_w)) else {
-            continue;
-        };
-        for px in x..x_end {
-            let Ok(col) = usize::try_from(px) else {
-                continue;
-            };
-            let idx = row_start.saturating_add(col).saturating_mul(4);
-            if let Some(dst) = canvas.get_mut(idx..idx + 4) {
-                dst.copy_from_slice(&pixel);
-            }
+        if cursor_x.saturating_add(p.px(2)) < box_x.saturating_add(box_w.saturating_sub(p.px(4))) {
+            p.rect(cursor_x, cursor_y, p.px(2), cursor_h, cursor_color);
         }
     }
 }
@@ -534,10 +482,14 @@ pub struct SessionLockOptions {
     pub username: String,
     /// Visual theme colors and font sizing.
     pub theme: ResolvedTheme,
+    /// Font engine for the lock card (production: `theme.font_family` via fontconfig).
+    pub text: Arc<TextRenderer>,
     /// Authentication backend (production uses [`PamAuthenticator`]).
     pub authenticator: Arc<dyn Authenticator>,
     /// Whether to start concurrent `fprintd-verify` scanning.
     pub enable_fprintd: bool,
+    /// The finger `fprintd-verify` checks (`None`: fprintd's "any finger").
+    pub fingerprint_finger: Option<String>,
     /// Optional channel notified once the lock is confirmed and the first surface frame committed.
     pub ready_tx: Option<Sender<()>>,
     /// Optional channel notified whenever [`AuthVisualState`] transitions (`Verifying`, `Denied`, `Unlocked`).
@@ -556,8 +508,10 @@ pub fn run_default_screen_locker() -> Result<(), LockScreenError> {
         wayland_socket: None,
         username: current_username(),
         theme,
+        text: TextRenderer::system(&config.theme.font_family),
         authenticator: Arc::new(PamAuthenticator::for_system()),
         enable_fprintd: true,
+        fingerprint_finger: config.privacy.fingerprint_finger.clone(),
         ready_tx: None,
         status_tx: None,
     })
@@ -584,6 +538,8 @@ struct LockSurfaceEntry {
     lock_surface: SessionLockSurface,
     width: u32,
     height: u32,
+    /// Integer buffer scale of this output; the buffer is `width·scale × height·scale`.
+    scale: u32,
     configured: bool,
     dirty: bool,
 }
@@ -598,6 +554,7 @@ struct LockApp {
     surfaces: Vec<LockSurfaceEntry>,
     pool: SlotPool,
     theme: ResolvedTheme,
+    text: Arc<TextRenderer>,
     ui: LockUiState,
     authenticator: Arc<dyn Authenticator>,
     auth_tx: Sender<Result<(), String>>,
@@ -632,6 +589,7 @@ impl LockApp {
                 lock_surface,
                 width: DEFAULT_LOCK_WIDTH,
                 height: DEFAULT_LOCK_HEIGHT,
+                scale: 1,
                 configured: false,
                 dirty: true,
             });
@@ -655,18 +613,20 @@ impl LockApp {
             if !entry.configured || !entry.dirty || entry.width == 0 || entry.height == 0 {
                 continue;
             }
-            let Ok(stride_i32) = i32::try_from(entry.width.saturating_mul(4)) else {
+            let scale = entry.scale.clamp(1, MAX_BUFFER_SCALE);
+            let (buf_w, buf_h) = (
+                entry.width.saturating_mul(scale),
+                entry.height.saturating_mul(scale),
+            );
+            let (Ok(stride_i32), Ok(width_i32), Ok(height_i32), Ok(scale_i32)) = (
+                i32::try_from(buf_w.saturating_mul(4)),
+                i32::try_from(buf_w),
+                i32::try_from(buf_h),
+                i32::try_from(scale),
+            ) else {
                 continue;
             };
-            let Ok(width_i32) = i32::try_from(entry.width) else {
-                continue;
-            };
-            let Ok(height_i32) = i32::try_from(entry.height) else {
-                continue;
-            };
-            let needed =
-                usize::try_from(entry.width.saturating_mul(entry.height).saturating_mul(4))
-                    .unwrap_or(0);
+            let needed = usize::try_from(u64::from(buf_w) * u64::from(buf_h) * 4).unwrap_or(0);
             if needed > self.pool.len() {
                 self.pool
                     .resize(needed)
@@ -677,8 +637,16 @@ impl LockApp {
                 .create_buffer(width_i32, height_i32, stride_i32, wl_shm::Format::Argb8888)
                 .map_err(|err| LockScreenError::Shm(err.to_string()))?;
 
-            render_lock_surface_bgra(canvas, entry.width, entry.height, &self.theme, &self.ui);
+            render_lock_surface_bgra(
+                canvas,
+                (buf_w, buf_h, scale),
+                &self.theme,
+                &self.ui,
+                &self.text,
+            );
             let wl_surface = entry.lock_surface.wl_surface();
+            // Double-buffered with the attach below, so size and scale always change together.
+            wl_surface.set_buffer_scale(scale_i32);
             buffer
                 .attach_to(wl_surface)
                 .map_err(|err| LockScreenError::Shm(err.to_string()))?;
@@ -813,7 +781,7 @@ pub fn run_session_locker(opts: SessionLockOptions) -> Result<(), LockScreenErro
         .then(|| String::from("Place finger or enter password"));
     let _fprint_watcher = opts
         .enable_fprintd
-        .then(|| FprintdWatcher::spawn(&opts.username, &fp_tx));
+        .then(|| FprintdWatcher::spawn(&opts.username, opts.fingerprint_finger.as_deref(), &fp_tx));
 
     let xkb_ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
     let fallback_xkb =
@@ -830,6 +798,7 @@ pub fn run_session_locker(opts: SessionLockOptions) -> Result<(), LockScreenErro
         surfaces: Vec::new(),
         pool,
         theme: opts.theme,
+        text: opts.text,
         ui: LockUiState::new(opts.username, fprint_hint),
         authenticator: opts.authenticator,
         auth_tx,
@@ -928,9 +897,22 @@ impl CompositorHandler for LockApp {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _new_factor: i32,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
     ) {
+        let scale = u32::try_from(new_factor)
+            .unwrap_or(1)
+            .clamp(1, MAX_BUFFER_SCALE);
+        let id = surface.id();
+        if let Some(entry) = self
+            .surfaces
+            .iter_mut()
+            .find(|entry| entry.lock_surface.wl_surface().id() == id)
+            && entry.scale != scale
+        {
+            entry.scale = scale;
+            entry.dirty = true;
+        }
     }
 
     fn transform_changed(
@@ -1178,7 +1160,9 @@ mod tests {
     }
 
     #[test]
-    fn render_lock_surface_bgra_draws_card_border_and_password_dots() {
+    fn render_lock_surface_bgra_draws_card_border_and_password_dots()
+    -> Result<(), crate::text::TextError> {
+        let text = crate::text::test_renderer()?;
         let theme = sample_theme();
         let mut ui = LockUiState::new("alice", None);
         ui.push_text("secret");
@@ -1186,7 +1170,7 @@ mod tests {
         let w = 640_u32;
         let h = 480_u32;
         let mut fb = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
-        render_lock_surface_bgra(&mut fb, w, h, &theme, &ui);
+        render_lock_surface_bgra(&mut fb, (w, h, 1), &theme, &ui, &text);
 
         // Corner pixel uses background color.
         assert_eq!(
@@ -1216,10 +1200,42 @@ mod tests {
             theme.foreground.r(),
             theme.foreground.a(),
         ]));
+        Ok(())
     }
 
     #[test]
-    fn denied_state_renders_urgent_border_pixels() {
+    fn lock_card_scales_and_survives_the_pixel_fallback() -> Result<(), crate::text::TextError> {
+        let text = crate::text::test_renderer()?;
+        let theme = sample_theme();
+        let ui = LockUiState::new("alice", None);
+        let (w, h) = (640_u32, 480_u32);
+        let fg = [theme.accent.b(), theme.accent.g(), theme.accent.r(), 255];
+        let count = |fb: &[u8]| fb.as_chunks::<4>().0.iter().filter(|p| **p == fg).count();
+
+        let mut one = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
+        render_lock_surface_bgra(&mut one, (w, h, 1), &theme, &ui, &text);
+        let mut two = vec![0_u8; usize::try_from(w * h * 16).unwrap_or(0)];
+        render_lock_surface_bgra(&mut two, (w * 2, h * 2, 2), &theme, &ui, &text);
+        // Accent border and heading cover about four times the pixels at scale 2.
+        let (a, b) = (count(&one), count(&two));
+        assert!(b > a * 3 && b < a * 5, "{a} accent pixels at 1x, {b} at 2x");
+
+        // With no usable font the card still draws legible text.
+        let pixel = crate::text::TextRenderer::pixel_fallback();
+        let mut fb = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
+        render_lock_surface_bgra(&mut fb, (w, h, 1), &theme, &ui, &pixel);
+        assert!(fb.as_chunks::<4>().0.contains(&[
+            theme.foreground.b(),
+            theme.foreground.g(),
+            theme.foreground.r(),
+            255
+        ]));
+        Ok(())
+    }
+
+    #[test]
+    fn denied_state_renders_urgent_border_pixels() -> Result<(), crate::text::TextError> {
+        let text = crate::text::test_renderer()?;
         let mut theme = sample_theme();
         theme.urgent = Color32::from_rgb(243, 139, 168);
         let mut ui = LockUiState::new("alice", None);
@@ -1228,7 +1244,7 @@ mod tests {
         let w = 480_u32;
         let h = 360_u32;
         let mut fb = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
-        render_lock_surface_bgra(&mut fb, w, h, &theme, &ui);
+        render_lock_surface_bgra(&mut fb, (w, h, 1), &theme, &ui, &text);
 
         let urgent = [
             theme.urgent.b(),
@@ -1237,5 +1253,6 @@ mod tests {
             theme.urgent.a(),
         ];
         assert!(fb.as_chunks::<4>().0.contains(&urgent));
+        Ok(())
     }
 }

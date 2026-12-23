@@ -13,10 +13,15 @@
 //! - [`ipc_client`]: Reconnecting asynchronous client for `trellis-supervisor` that merges
 //!   [`trellis_proto::StateDelta`] updates into shared state and triggers event-driven
 //!   repaints only when desktop state actually changes.
+//! - [`text`]: the shared font engine (fontconfig lookup, `harfrust` shaping, `skrifa` +
+//!   `vello_cpu` anti-aliased glyphs) every `wl_shm` surface draws its text with, falling
+//!   back to [`pixel_font`] when no font loads; [`canvas`] holds the bounds-checked pixel
+//!   primitives (opaque fills, blended pixels, anti-aliased rounded pills) it draws into.
 //! - [`note_popup`]: `Super+N` quick-note popup (`--note`) that hands a one-line remark about
 //!   the previously focused window to `trellis-workshop`.
 
 pub mod bar;
+pub mod canvas;
 pub mod drawer;
 pub mod ipc_client;
 pub mod launcher;
@@ -25,6 +30,7 @@ pub mod lock_screen;
 pub mod note_popup;
 pub mod pam;
 pub mod pixel_font;
+pub mod text;
 pub mod theme;
 pub mod wayland_connect;
 

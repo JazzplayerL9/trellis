@@ -6,21 +6,53 @@
 //!   projects/<slug>/project.json      { "root": "/home/u/Projects/game" }
 //!   projects/<slug>/inbox/<id>.json   remarks not yet worked on
 //!   projects/<slug>/done/<id>.json    remarks with their outcome
+//!   projects/<slug>/images/<id>.png   what the window showed when a remark was made
 //!   projects/<slug>/session.json      the Claude Code session and branch in use
 //!   projects/<slug>/worktree/         the git worktree the worker edits
+//!   unsorted/<id>.json                remarks no project was found for
+//!   unsorted/images/<id>.png          their pictures
 //! ```
 //!
 //! Every file is written to a temporary name and renamed into place, so a crash never leaves a
 //! half-written note for the worker to choke on.
+//!
+//! ## Pictures and how long they are kept
+//! A note may carry a PNG of the window it is about ([`Note::image`], a path relative to the
+//! store root). A picture is never larger than [`MAX_IMAGE_BYTES`]. It lives exactly as long as
+//! its note does, and no longer:
+//! * a queued or unsorted note keeps its picture until it is worked on;
+//! * a finished (done or failed) note keeps it only while it is among the newest
+//!   [`KEEP_DONE_IMAGES`] finished notes of its project; older finished notes lose the picture
+//!   (the note itself stays, with `image` cleared);
+//! * a picture that no note refers to (for example after a crash between writing the picture
+//!   and writing its note) is deleted once it is older than [`ORPHAN_GRACE`].
+//!
+//! [`Store::prune_images`] applies these rules; it runs after every finished batch and every
+//! `assign`. So a project's `images/` folder holds at most the queued notes' pictures plus
+//! [`KEEP_DONE_IMAGES`] more.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::WorkshopError;
 use crate::discover::{Evidence, ProjectMatch};
+
+/// The largest picture kept with a note, in bytes (20 MiB). A larger capture is dropped and the
+/// note is filed without it.
+pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// How many of a project's finished notes keep their pictures (the newest ones).
+pub const KEEP_DONE_IMAGES: usize = 20;
+
+/// How old a picture no note refers to must be before [`Store::prune_images`] deletes it.
+///
+/// A `note` writes its picture a moment before its note, so a fresh unreferenced picture is
+/// probably about to be referenced.
+pub const ORPHAN_GRACE: Duration = Duration::from_mins(10);
 
 /// What kind of remark this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +88,10 @@ pub struct Note {
     pub window: Option<WindowContext>,
     /// The project it belongs to, and why.
     pub project: ProjectMatch,
+    /// A PNG of the window when the remark was made, relative to the store root (see
+    /// [`Store::image_path`]). `None` when no picture was taken or it has been pruned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<PathBuf>,
 }
 
 /// A remark no project could be found for. It waits in the store's `unsorted/` folder until
@@ -72,10 +108,14 @@ pub struct LooseNote {
     pub kind: NoteKind,
     /// The focused window, if a desktop was running.
     pub window: Option<WindowContext>,
+    /// A PNG of the window, relative to the store root (under `unsorted/images/`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<PathBuf>,
 }
 
 impl LooseNote {
-    /// The note filed under `root` because the user said so.
+    /// The note filed under `root` because the user said so. Its picture path is carried over
+    /// unchanged; [`Store::assign`] moves the picture and updates the path.
     #[must_use]
     pub fn into_note(self, root: PathBuf) -> Note {
         let pid = self.window.as_ref().and_then(|w| w.pid);
@@ -90,6 +130,7 @@ impl LooseNote {
                 evidence: Evidence::Explicit,
                 pid,
             },
+            image: self.image,
         }
     }
 }
@@ -215,7 +256,10 @@ impl Store {
 
     /// Files the unsorted remarks with the given ids (all of them when `ids` is empty) under
     /// the project at `root`, and returns them as queued. Each note is queued before its
-    /// unsorted copy is removed, so a crash can duplicate a remark but never lose one.
+    /// unsorted copy is removed, so a crash can duplicate a remark but never lose one. A note's
+    /// picture moves with it into the project's `images/` folder: it is linked (or copied)
+    /// there first and its unsorted copy removed last, so a crash never leaves a note pointing
+    /// at a missing picture. A picture that cannot be moved is dropped (the note is still filed).
     ///
     /// # Errors
     /// Returns [`WorkshopError::BadNote`] if an id is not an unsorted remark, or
@@ -233,12 +277,162 @@ impl Store {
             .filter(|n| ids.is_empty() || ids.contains(&n.id))
         {
             let file = self.root.join("unsorted").join(format!("{}.json", note.id));
-            let note = note.into_note(root.to_path_buf());
+            let old_image = note.image.as_deref().and_then(|rel| self.image_path(rel));
+            let mut note = note.into_note(root.to_path_buf());
+            note.image = old_image
+                .as_deref()
+                .and_then(|from| self.move_in_image(from, &note));
             self.add(&note)?;
             std::fs::remove_file(&file).map_err(|e| store_err(&file, &e))?;
+            if let Some(old) = old_image {
+                let _ = std::fs::remove_file(old);
+            }
             assigned.push(note);
         }
+        self.prune_logged(root);
         Ok(assigned)
+    }
+
+    /// Links (or copies) `from` to `note`'s picture path in its project and returns that
+    /// relative path, or `None` (logged) if it cannot.
+    fn move_in_image(&self, from: &Path, note: &Note) -> Option<PathBuf> {
+        let rel = image_rel(&project_dir_rel(&note.project.root), &note.id);
+        let to = self.root.join(&rel);
+        let linked = to
+            .parent()
+            .map(std::fs::create_dir_all)
+            .transpose()
+            .and_then(|_| match std::fs::hard_link(from, &to) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(_) => std::fs::copy(from, &to).map(|_| ()),
+            });
+        match linked {
+            Ok(()) => Some(rel),
+            Err(e) => {
+                tracing::warn!("dropping the picture of {}: {e}", note.id);
+                None
+            }
+        }
+    }
+
+    /// Where a queued note's picture goes, relative to the store root.
+    #[must_use]
+    pub fn project_image_rel(&self, project_root: &Path, id: &str) -> PathBuf {
+        image_rel(&project_dir_rel(project_root), id)
+    }
+
+    /// Where an unsorted note's picture goes, relative to the store root.
+    #[must_use]
+    pub fn unsorted_image_rel(&self, id: &str) -> PathBuf {
+        image_rel(Path::new("unsorted"), id)
+    }
+
+    /// The project's pictures directory (what the worker is allowed to read besides its
+    /// worktree).
+    #[must_use]
+    pub fn images_dir(&self, project_root: &Path) -> PathBuf {
+        self.project_dir(project_root).join("images")
+    }
+
+    /// The absolute path of a note's picture. `None` unless `rel` is a plain relative path
+    /// (no `..`, no root) to a `.png` directly inside an `images` folder, so a tampered note
+    /// cannot point the worker (or pruning) at any other file.
+    #[must_use]
+    pub fn image_path(&self, rel: &Path) -> Option<PathBuf> {
+        let plain = rel.components().all(|c| matches!(c, Component::Normal(_)));
+        let png = rel.extension().is_some_and(|x| x == "png");
+        let in_images = rel
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|d| d == "images");
+        (plain && png && in_images).then(|| self.root.join(rel))
+    }
+
+    /// Saves `png` as the picture at `rel` (from [`Self::project_image_rel`] or
+    /// [`Self::unsorted_image_rel`]) and returns its absolute path.
+    ///
+    /// # Errors
+    /// Returns [`WorkshopError::BadNote`] if `png` is larger than [`MAX_IMAGE_BYTES`] or `rel`
+    /// is not a plain relative path, or [`WorkshopError::Store`] if it cannot be written.
+    pub fn save_image(&self, rel: &Path, png: &[u8]) -> Result<PathBuf, WorkshopError> {
+        if png.len() > MAX_IMAGE_BYTES {
+            return Err(WorkshopError::BadNote(format!(
+                "the picture is {} bytes; the limit is {MAX_IMAGE_BYTES}",
+                png.len()
+            )));
+        }
+        let path = self
+            .image_path(rel)
+            .ok_or_else(|| WorkshopError::BadNote(format!("bad picture path {}", rel.display())))?;
+        write_bytes(&path, png)?;
+        Ok(path)
+    }
+
+    /// Applies the retention rules in the module docs to the project at `project_root` and to
+    /// `unsorted/images`: finished notes beyond the newest [`KEEP_DONE_IMAGES`] lose their
+    /// pictures, and pictures no note refers to are deleted once older than [`ORPHAN_GRACE`].
+    ///
+    /// # Errors
+    /// Returns [`WorkshopError::Store`] if a finished note cannot be rewritten.
+    pub fn prune_images(&self, project_root: &Path) -> Result<(), WorkshopError> {
+        let dir = self.project_dir(project_root);
+        let mut keep: BTreeSet<PathBuf> = self
+            .pending(project_root)?
+            .into_iter()
+            .filter_map(|n| n.image)
+            .collect();
+        let done = self.done(project_root)?;
+        let cutoff = done.len().saturating_sub(KEEP_DONE_IMAGES);
+        for (index, mut finished) in done.into_iter().enumerate() {
+            let Some(image) = finished.note.image.take() else {
+                continue;
+            };
+            if index < cutoff {
+                // The note forgets its picture first, so it never points at a deleted file.
+                write_json(
+                    &dir.join("done").join(format!("{}.json", finished.note.id)),
+                    &finished,
+                )?;
+                if let Some(path) = self.image_path(&image) {
+                    let _ = std::fs::remove_file(path);
+                }
+            } else {
+                keep.insert(image);
+            }
+        }
+        self.remove_orphans(&dir.join("images"), &keep);
+        let loose: BTreeSet<PathBuf> = self
+            .unsorted()?
+            .into_iter()
+            .filter_map(|n| n.image)
+            .collect();
+        self.remove_orphans(&self.root.join("unsorted").join("images"), &loose);
+        Ok(())
+    }
+
+    /// Deletes files in `dir` that no path in `keep` (store-relative) names and that are older
+    /// than [`ORPHAN_GRACE`]. Failures are logged, not fatal.
+    fn remove_orphans(&self, dir: &Path, keep: &BTreeSet<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+            let referenced = path
+                .strip_prefix(&self.root)
+                .is_ok_and(|rel| keep.contains(rel));
+            let old = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= ORPHAN_GRACE);
+            if !referenced
+                && old
+                && let Err(e) = std::fs::remove_file(&path)
+            {
+                tracing::warn!("cannot remove old picture {}: {e}", path.display());
+            }
+        }
     }
 
     /// Every project the store knows, by root.
@@ -276,7 +470,8 @@ impl Store {
         list_json(&self.project_dir(project_root).join("done"))
     }
 
-    /// Records `outcome` for `notes` and removes them from the inbox.
+    /// Records `outcome` for `notes`, removes them from the inbox, and prunes their projects'
+    /// pictures ([`Self::prune_images`]).
     ///
     /// # Errors
     /// Returns [`WorkshopError::Store`] if a file cannot be written or removed.
@@ -293,7 +488,19 @@ impl Store {
             let inbox = dir.join("inbox").join(format!("{}.json", note.id));
             std::fs::remove_file(&inbox).map_err(|e| store_err(&inbox, &e))?;
         }
+        let roots: BTreeSet<&Path> = notes.iter().map(|n| n.project.root.as_path()).collect();
+        for root in roots {
+            self.prune_logged(root);
+        }
         Ok(())
+    }
+
+    /// [`Self::prune_images`], logging instead of failing: the notes are already safely
+    /// filed, and the next prune tries again.
+    fn prune_logged(&self, project_root: &Path) {
+        if let Err(e) = self.prune_images(project_root) {
+            tracing::warn!("cannot prune pictures of {}: {e}", project_root.display());
+        }
     }
 
     /// The project's session, if one was started.
@@ -395,14 +602,29 @@ fn store_err(path: &Path, e: &dyn std::fmt::Display) -> WorkshopError {
     WorkshopError::Store(format!("{}: {e}", path.display()))
 }
 
+/// The store-relative directory of a project (`projects/<slug>`).
+fn project_dir_rel(project_root: &Path) -> PathBuf {
+    Path::new("projects").join(project_slug(project_root))
+}
+
+/// `<dir>/images/<id>.png`.
+fn image_rel(dir: &Path, id: &str) -> PathBuf {
+    dir.join("images").join(format!("{id}.png"))
+}
+
 fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), WorkshopError> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| store_err(path, &e))?;
+    write_bytes(path, text.as_bytes())
+}
+
+/// Writes `bytes` to a temporary name next to `path`, then renames it into place.
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), WorkshopError> {
     let dir = path
         .parent()
         .ok_or_else(|| store_err(path, &"no parent directory"))?;
     std::fs::create_dir_all(dir).map_err(|e| store_err(dir, &e))?;
-    let text = serde_json::to_string_pretty(value).map_err(|e| store_err(path, &e))?;
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| store_err(&tmp, &e))?;
+    std::fs::write(&tmp, bytes).map_err(|e| store_err(&tmp, &e))?;
     std::fs::rename(&tmp, path).map_err(|e| store_err(path, &e))
 }
 
@@ -462,7 +684,166 @@ mod tests {
                 evidence: Evidence::Explicit,
                 pid: None,
             },
+            image: None,
         }
+    }
+
+    fn outcome() -> Outcome {
+        Outcome {
+            status: OutcomeStatus::Failed,
+            summary: "x".into(),
+            detail: String::new(),
+            branch: None,
+            finished: Utc::now(),
+        }
+    }
+
+    /// Makes `path` look `age` old.
+    fn age_file(path: &Path, age: Duration) -> TestResult {
+        let then = std::time::SystemTime::now()
+            .checked_sub(age)
+            .ok_or("clock too early")?;
+        std::fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(then)?;
+        Ok(())
+    }
+
+    #[test]
+    fn pictures_are_bounded_and_confined_to_images_folders() -> TestResult {
+        let store = temp_store("pictures");
+        let root = Path::new("/work/game");
+        let rel = store.project_image_rel(root, "n1");
+        assert_eq!(
+            rel,
+            Path::new("projects")
+                .join(project_slug(root))
+                .join("images/n1.png")
+        );
+        assert_eq!(
+            store.unsorted_image_rel("n2"),
+            Path::new("unsorted/images/n2.png")
+        );
+        assert_eq!(store.image_path(&rel), Some(store.root().join(&rel)));
+        for bad in [
+            "../images/x.png",
+            "/etc/images/x.png",
+            "projects/p/images/../inbox/x.png",
+            "projects/p/inbox/x.json",
+            "projects/p/images/x.json",
+            "x.png",
+            "",
+        ] {
+            assert_eq!(store.image_path(Path::new(bad)), None, "accepted {bad:?}");
+        }
+        // Exactly the limit is kept; one byte more is refused and nothing is written.
+        let big = vec![7_u8; MAX_IMAGE_BYTES];
+        let path = store.save_image(&rel, &big)?;
+        assert_eq!(
+            std::fs::metadata(&path)?.len(),
+            u64::try_from(MAX_IMAGE_BYTES)?
+        );
+        let over = store.project_image_rel(root, "n3");
+        let mut bigger = big;
+        bigger.push(0);
+        assert!(matches!(
+            store.save_image(&over, &bigger),
+            Err(WorkshopError::BadNote(_))
+        ));
+        assert!(!store.root().join(&over).exists());
+        assert!(store.save_image(Path::new("../x.png"), b"png").is_err());
+        // Notes written before pictures existed still load.
+        let old = r#"{"id":"1","created":"2026-12-23T00:00:00Z","text":"t","kind":"remark","window":null,"project":{"root":"/work/game","evidence":"explicit","pid":null}}"#;
+        assert_eq!(serde_json::from_str::<Note>(old)?.image, None);
+        let without = serde_json::to_string(&note("/work/game", "t"))?;
+        assert!(!without.contains("image"), "{without}");
+        std::fs::remove_dir_all(store.root())?;
+        Ok(())
+    }
+
+    #[test]
+    fn assign_moves_the_picture_with_its_note() -> TestResult {
+        let store = temp_store("assign-picture");
+        let created = Utc::now();
+        let id = note_id(created);
+        let rel = store.unsorted_image_rel(&id);
+        let old = store.save_image(&rel, b"png bytes")?;
+        store.add_unsorted(&LooseNote {
+            id: id.clone(),
+            created,
+            text: "muddy".into(),
+            kind: NoteKind::Remark,
+            window: None,
+            image: Some(rel),
+        })?;
+        let root = Path::new("/work/song");
+        let assigned = store.assign(&[], root)?;
+        let moved = store.project_image_rel(root, &id);
+        assert_eq!(
+            assigned.first().and_then(|n| n.image.clone()),
+            Some(moved.clone())
+        );
+        assert_eq!(std::fs::read(store.root().join(&moved))?, b"png bytes");
+        assert!(!old.exists(), "the unsorted copy is removed");
+        assert_eq!(
+            store.pending(root)?.first().and_then(|n| n.image.clone()),
+            Some(moved)
+        );
+        std::fs::remove_dir_all(store.root())?;
+        Ok(())
+    }
+
+    #[test]
+    fn finished_notes_keep_pictures_only_while_among_the_newest() -> TestResult {
+        let store = temp_store("prune");
+        let root = Path::new("/work/game");
+        let mut notes = Vec::new();
+        for i in 0..KEEP_DONE_IMAGES + 2 {
+            let mut n = note("/work/game", &format!("remark {i}"));
+            let rel = store.project_image_rel(root, &n.id);
+            store.save_image(&rel, b"png")?;
+            n.image = Some(rel);
+            store.add(&n)?;
+            notes.push(n);
+        }
+        // One still queued: it keeps its picture whatever its age.
+        let queued = notes.pop().ok_or("no notes")?;
+        let queued_file = store.root().join(queued.image.ok_or("no image")?);
+        age_file(&queued_file, ORPHAN_GRACE * 2)?;
+        // Orphans: a fresh one survives (its note may be on the way), an old one goes.
+        let fresh = store.save_image(&store.project_image_rel(root, "fresh"), b"png")?;
+        let stale = store.save_image(&store.project_image_rel(root, "stale"), b"png")?;
+        age_file(&stale, ORPHAN_GRACE + Duration::from_secs(5))?;
+        let loose_orphan = store.save_image(&store.unsorted_image_rel("gone"), b"png")?;
+        age_file(&loose_orphan, ORPHAN_GRACE * 2)?;
+
+        store.complete(&notes, &outcome())?;
+        let done = store.done(root)?;
+        assert_eq!(done.len(), KEEP_DONE_IMAGES + 1);
+        let (old, new) = done.split_at(1);
+        for finished in old {
+            assert_eq!(finished.note.image, None, "the oldest lost its picture");
+        }
+        let first = notes
+            .first()
+            .and_then(|n| n.image.clone())
+            .ok_or("no image")?;
+        assert!(!store.root().join(first).exists());
+        for finished in new {
+            let rel = finished
+                .note
+                .image
+                .clone()
+                .ok_or("a newest note lost its picture")?;
+            assert!(store.root().join(rel).exists());
+        }
+        assert!(queued_file.exists());
+        assert!(fresh.exists());
+        assert!(!stale.exists());
+        assert!(!loose_orphan.exists());
+        std::fs::remove_dir_all(store.root())?;
+        Ok(())
     }
 
     #[test]

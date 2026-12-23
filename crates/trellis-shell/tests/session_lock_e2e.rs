@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use trellis_comp::HeadlessWaylandServer;
 use trellis_proto::TrellisConfig;
 use trellis_shell::pam::Authenticator;
+use trellis_shell::text::TextRenderer;
 use trellis_shell::{AuthVisualState, ResolvedTheme, SessionLockOptions, run_session_locker};
 
 struct MockAuthenticator {
@@ -34,6 +35,19 @@ impl Authenticator for MockAuthenticator {
             Err(String::from("Authentication failure"))
         }
     }
+}
+
+/// The bundled test font, so the lock card never depends on the host's fonts.
+fn bundled_test_font() -> Result<Arc<TextRenderer>, Box<dyn std::error::Error>> {
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fonts/NotoSans-TestSubset.ttf"
+    ))?;
+    Ok(Arc::new(TextRenderer::from_font_data(vec![(
+        Arc::from(font),
+        0,
+        "test subset".to_owned(),
+    )])?))
 }
 
 fn isolated_dir(label: &str) -> PathBuf {
@@ -103,6 +117,24 @@ fn wait_for_denied(status_rx: &mpsc::Receiver<AuthVisualState>) -> bool {
     false
 }
 
+/// Pumps the shared compositor every 2 ms until the returned flag is set.
+fn spawn_pump(
+    server: &Arc<Mutex<HeadlessWaylandServer>>,
+) -> (Arc<AtomicBool>, thread::JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let pump_stop = Arc::clone(&stop);
+    let pump_srv = Arc::clone(server);
+    let handle = thread::spawn(move || {
+        while !pump_stop.load(Ordering::Acquire) {
+            if let Ok(mut guard) = pump_srv.lock() {
+                let _ = guard.pump_once();
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+    (stop, handle)
+}
+
 #[test]
 fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -120,17 +152,7 @@ fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
     let socket_path = server.socket_path().to_string_lossy().into_owned();
     let comp_shared = Arc::new(Mutex::new(server));
 
-    let stop_pump = Arc::new(AtomicBool::new(false));
-    let pump_stop = Arc::clone(&stop_pump);
-    let pump_srv = Arc::clone(&comp_shared);
-    let pump_handle = thread::spawn(move || {
-        while !pump_stop.load(Ordering::Acquire) {
-            if let Ok(mut guard) = pump_srv.lock() {
-                let _ = guard.pump_once();
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-    });
+    let (stop_pump, pump_handle) = spawn_pump(&comp_shared);
 
     let attempts = Arc::new(Mutex::new(Vec::<String>::new()));
     let (ready_tx, ready_rx) = mpsc::channel();
@@ -139,13 +161,16 @@ fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
     let auth = Arc::new(MockAuthenticator {
         attempts: Arc::clone(&attempts),
     });
+    let text = bundled_test_font()?;
     let locker_handle = thread::spawn(move || {
         let res = run_session_locker(SessionLockOptions {
             wayland_socket: Some(socket_path),
             username: String::from("testuser"),
             theme: ResolvedTheme::from_config(&TrellisConfig::default().theme),
+            text,
             authenticator: auth,
             enable_fprintd: false,
+            fingerprint_finger: None,
             ready_tx: Some(ready_tx),
             status_tx: Some(status_tx),
         });

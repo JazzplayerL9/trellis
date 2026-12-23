@@ -58,6 +58,13 @@ impl Fixture {
             ("HOME", self.home.clone()),
             ("XDG_STATE_HOME", self.home.join(".local/state")),
             ("XDG_CONFIG_HOME", self.home.join(".config")),
+            // Pictures: a private runtime directory with no capture socket, so `note` can never
+            // reach the live desktop's compositor.
+            ("XDG_RUNTIME_DIR", self.root.join("run")),
+            (
+                "WAYLAND_DISPLAY",
+                PathBuf::from("wayland-workshop-loop-none"),
+            ),
             ("GIT_CONFIG_GLOBAL", PathBuf::from("/dev/null")),
             ("GIT_CONFIG_NOSYSTEM", PathBuf::from("1")),
             ("GIT_AUTHOR_NAME", PathBuf::from("Workshop Test")),
@@ -221,6 +228,17 @@ async fn a_remark_becomes_a_commit_on_the_workshop_branch_and_the_users_checkout
     let said = String::from_utf8_lossy(&note.stdout);
     assert!(
         said.contains("Projects/game") && said.contains("Executable"),
+        "{said}"
+    );
+    // Without a capture socket the note is filed with words only, and says so after the
+    // first line (which the popup reads).
+    let lines: Vec<&str> = said.lines().collect();
+    assert!(
+        lines.first().is_some_and(|l| l.starts_with("queued for ")),
+        "{said}"
+    );
+    assert!(
+        lines.get(1).is_some_and(|l| l.starts_with("no picture: ")),
         "{said}"
     );
 

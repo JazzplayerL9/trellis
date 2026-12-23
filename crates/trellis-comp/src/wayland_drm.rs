@@ -271,6 +271,9 @@ struct DrmRuntime {
     keys: EvdevKeyTracker,
     active: bool,
     dirty: bool,
+    /// The displays are powered off (DPMS) by [`crate::screen_power`]; nothing renders until
+    /// input wakes them.
+    screens_off: bool,
     exit_reason: Option<SessionExit>,
 }
 
@@ -298,7 +301,43 @@ impl DrmRuntime {
             self.dirty = true;
         }
         self.fulfill_captures();
+        self.apply_screen_power();
         self.render_all_outputs();
+    }
+
+    /// Powers the displays off or back on to match [`crate::screen_power`]'s policy.
+    fn apply_screen_power(&mut self) {
+        if !self.active {
+            return;
+        }
+        let policy = crate::screen_power::ScreenPowerPolicy::from_config(&self.config.privacy);
+        let state = self.server.state();
+        let want_off = policy.screens_off(state.session_locked(), state.input_idle_for());
+        if want_off == self.screens_off {
+            return;
+        }
+        self.screens_off = want_off;
+        if want_off {
+            for out in self.outputs.values_mut() {
+                if let Err(err) = out.surface.surface().clear() {
+                    warn!(output = %out.name, error = %err, "powering the display off failed");
+                }
+                // No flip completes on a cleared CRTC.
+                out.flip_pending = false;
+            }
+            info!("displays powered off after inactivity");
+        } else {
+            for out in self.outputs.values_mut() {
+                if let Err(err) = out.surface.surface().reset_state() {
+                    warn!(output = %out.name, error = %err, "resetting the display state failed");
+                }
+                out.surface.reset_buffers();
+                out.flip_pending = false;
+            }
+            info!("displays powered on by input");
+            // The next frame re-enables each CRTC.
+            self.mark_scene_dirty();
+        }
     }
 
     /// Something the CPU base frame shows changed (layout, focus, bar, clock, privacy, a
@@ -546,7 +585,7 @@ impl DrmRuntime {
     }
 
     fn render_all_outputs(&mut self) {
-        if !self.active || !self.dirty {
+        if !self.active || !self.dirty || self.screens_off {
             return;
         }
         let privacy = self.server.state().core.privacy_gate().state();
@@ -933,6 +972,8 @@ fn register_event_sources(
                     out.flip_pending = false;
                 }
                 state.active = true;
+                // A VT switch reprograms the CRTCs; start lit and let the policy decide again.
+                state.screens_off = false;
                 state.reconcile_drm_outputs();
                 state.mark_scene_dirty();
             }
@@ -1081,6 +1122,15 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 info!(vt, "switching virtual terminal via Ctrl+Alt+Fn");
                 if let Err(err) = state.session.change_vt(vt) {
                     warn!(vt, error = %err, "VT switch failed");
+                }
+                return;
+            }
+
+            // Volume, brightness and media keys: handled here, before chords and clients,
+            // and swallowed on release too. They work while locked.
+            if let Some(key) = crate::media_keys::MediaKey::from_evdev(evdev) {
+                if pressed {
+                    state.server.run_media_key(key);
                 }
                 return;
             }
@@ -1391,6 +1441,7 @@ pub fn run_drm_session(
         input_devices: Vec::new(),
         keys: EvdevKeyTracker::default(),
         active: true,
+        screens_off: false,
         dirty: true,
         exit_reason: None,
     };

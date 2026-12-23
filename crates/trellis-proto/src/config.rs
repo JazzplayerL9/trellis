@@ -28,6 +28,8 @@ pub const MAX_BAR_HEIGHT_PX: u16 = 128;
 pub const MAX_BORDER_PX: u16 = 32;
 /// Maximum supported inner or outer tiling gap in logical pixels.
 pub const MAX_GAP_PX: u16 = 128;
+/// Longest accepted font family name, in characters (`theme.font_family`, `bar.font_family`).
+pub const MAX_FONT_FAMILY_CHARS: usize = 128;
 /// Minimum 1-based tag number (`dwl` uses tags `1..=9`).
 pub const MIN_TAG_NUMBER: u8 = 1;
 /// Maximum 1-based tag number (`dwl` uses tags `1..=9`).
@@ -276,7 +278,11 @@ pub struct ThemeConfig {
     pub privacy_indicator: String,
     /// Window border thickness in logical pixels (`0..=32`).
     pub border_px: u16,
-    /// Base UI font family name (e.g., `"Inter"`, `"Noto Sans"`, `"sans-serif"`).
+    /// Base UI font family for shell surfaces (note popup, lock screen), resolved through
+    /// fontconfig: a family name (`"Inter"`, `"Noto Sans"`) or a generic alias
+    /// (`"sans-serif"`, the default, which follows the system's own default sans). Must be
+    /// non-blank, at most [`MAX_FONT_FAMILY_CHARS`] characters, with no control characters.
+    /// If nothing can be loaded the shell falls back to its built-in pixel font.
     pub font_family: String,
     /// Base UI font size in points (`8.0..=36.0`).
     pub font_size_pt: f32,
@@ -325,6 +331,7 @@ impl ThemeConfig {
                 ),
             });
         }
+        validate_font_family("theme.font_family", &self.font_family)?;
         if !self.font_size_pt.is_finite() || self.font_size_pt < 8.0 || self.font_size_pt > 36.0 {
             return Err(ProtoError::Validation {
                 field: "theme.font_size_pt".to_owned(),
@@ -336,6 +343,34 @@ impl ThemeConfig {
         }
         Ok(())
     }
+}
+
+/// Checks a font family name before it reaches fontconfig.
+///
+/// Rejects blank names, names longer than [`MAX_FONT_FAMILY_CHARS`] characters, and any
+/// control character (a NUL or newline could otherwise split the lookup). Fontconfig pattern
+/// syntax (`:`, `,`, `-`) is allowed here because the shell escapes it before matching.
+///
+/// # Errors
+/// Returns [`ProtoError::Validation`] naming `field` when the name is unusable.
+pub fn validate_font_family(field: &str, family: &str) -> Result<(), ProtoError> {
+    let reason = if family.trim().is_empty() {
+        Some("font_family must not be empty".to_owned())
+    } else if family.chars().count() > MAX_FONT_FAMILY_CHARS {
+        Some(format!(
+            "font_family must be at most {MAX_FONT_FAMILY_CHARS} characters"
+        ))
+    } else if family.chars().any(char::is_control) {
+        Some("font_family must not contain control characters".to_owned())
+    } else {
+        None
+    };
+    reason.map_or(Ok(()), |reason| {
+        Err(ProtoError::Validation {
+            field: field.to_owned(),
+            reason,
+        })
+    })
 }
 
 /// Screen edge where the status bar anchors via `wlr-layer-shell-v1`.
@@ -398,7 +433,9 @@ pub struct BarConfig {
     pub edge: BarEdge,
     /// Status bar height in logical pixels (`16..=128`).
     pub height_px: u16,
-    /// Font family name for status bar text (e.g., `"JetBrains Mono"`, `"monospace"`).
+    /// Font family for status bar text, resolved through fontconfig like
+    /// [`ThemeConfig::font_family`] (e.g., `"Inter"`, `"JetBrains Mono"`, `"monospace"`).
+    /// Defaults to `"sans-serif"`; same validation rules as the theme family.
     pub font_family: String,
     /// Font size in points for status bar text (`6.0..=36.0`; defaults to `11.0`).
     pub font_size_pt: f32,
@@ -414,7 +451,7 @@ impl Default for BarConfig {
             enabled: true,
             edge: BarEdge::Top,
             height_px: 28,
-            font_family: "monospace".to_owned(),
+            font_family: "sans-serif".to_owned(),
             font_size_pt: 11.0,
             modules: vec![
                 BarModule::Tags,
@@ -449,12 +486,7 @@ impl BarConfig {
                 ),
             });
         }
-        if self.font_family.trim().is_empty() {
-            return Err(ProtoError::Validation {
-                field: "bar.font_family".to_owned(),
-                reason: "font_family must not be empty".to_owned(),
-            });
-        }
+        validate_font_family("bar.font_family", &self.font_family)?;
         if !self.font_size_pt.is_finite() || self.font_size_pt < 6.0 || self.font_size_pt > 36.0 {
             return Err(ProtoError::Validation {
                 field: "bar.font_size_pt".to_owned(),
@@ -672,7 +704,32 @@ pub struct PrivacyConfig {
     pub indicator_border_px: u16,
     /// Seconds of user inactivity before automatic `ext-session-lock-v1` engagement (`0..=86_400`; `0` disables).
     pub idle_lock_timeout_secs: u64,
+    /// Seconds without input on the lock screen before the displays power off (`0..=86_400`;
+    /// `0` disables). Any input wakes them.
+    pub screen_off_locked_secs: u64,
+    /// Seconds without input before the displays power off while unlocked (`0..=86_400`;
+    /// `0`, the default, disables: an idle desktop locks first, then goes dark).
+    pub screen_off_idle_secs: u64,
+    /// The finger the lock screen checks for fingerprint unlock (an fprintd name such as
+    /// `"right-index-finger"`). Unset: fprintd's "any finger", which readers that cannot
+    /// search every stored print (Match-on-Chip sensors such as ELAN `04f3:0c4c`) silently
+    /// narrow to the first enrolled finger.
+    pub fingerprint_finger: Option<String>,
 }
+
+/// The finger names fprintd accepts (`fprintd-verify -f`, `net.reactivated.Fprint`).
+pub const FPRINT_FINGERS: [&str; 10] = [
+    "left-thumb",
+    "left-index-finger",
+    "left-middle-finger",
+    "left-ring-finger",
+    "left-little-finger",
+    "right-thumb",
+    "right-index-finger",
+    "right-middle-finger",
+    "right-ring-finger",
+    "right-little-finger",
+];
 
 impl Default for PrivacyConfig {
     fn default() -> Self {
@@ -681,6 +738,9 @@ impl Default for PrivacyConfig {
             mask_clipboard_after_blackout: true,
             indicator_border_px: 3,
             idle_lock_timeout_secs: 300,
+            screen_off_locked_secs: 30,
+            screen_off_idle_secs: 0,
+            fingerprint_finger: None,
         }
     }
 }
@@ -700,6 +760,31 @@ impl PrivacyConfig {
                     self.indicator_border_px
                 ),
             });
+        }
+        if let Some(finger) = &self.fingerprint_finger
+            && !FPRINT_FINGERS.contains(&finger.as_str())
+        {
+            return Err(ProtoError::Validation {
+                field: "privacy.fingerprint_finger".to_owned(),
+                reason: format!(
+                    "{finger:?} is not a finger name; use one of {}",
+                    FPRINT_FINGERS.join(", ")
+                ),
+            });
+        }
+        for (field, secs) in [
+            (
+                "privacy.screen_off_locked_secs",
+                self.screen_off_locked_secs,
+            ),
+            ("privacy.screen_off_idle_secs", self.screen_off_idle_secs),
+        ] {
+            if secs > 86_400 {
+                return Err(ProtoError::Validation {
+                    field: field.to_owned(),
+                    reason: format!("{secs} must not exceed 86400 seconds"),
+                });
+            }
         }
         if self.idle_lock_timeout_secs > 86_400 {
             return Err(ProtoError::Validation {
@@ -1356,6 +1441,26 @@ mod tests {
         assert!(c.validate().is_err());
 
         let mut c = TrellisConfig::default();
+        c.theme.font_family = "  ".to_owned();
+        assert!(c.validate().is_err(), "blank theme family");
+        c.theme.font_family = "Noto\nSans".to_owned();
+        assert!(c.validate().is_err(), "control character in theme family");
+        c.theme.font_family = "x".repeat(MAX_FONT_FAMILY_CHARS + 1);
+        assert!(c.validate().is_err(), "overlong theme family");
+        c.theme.font_family = "é".repeat(MAX_FONT_FAMILY_CHARS);
+        assert!(c.validate().is_ok(), "the cap counts characters, not bytes");
+        c.theme.font_family = "Noto Sans:bold, DejaVu-Sans".to_owned();
+        assert!(c.validate().is_ok(), "pattern punctuation is escaped later");
+
+        let mut c = TrellisConfig::default();
+        c.bar.font_family = String::new();
+        assert!(c.validate().is_err(), "empty bar family");
+        c.bar.font_family = "Inter\0".to_owned();
+        assert!(c.validate().is_err(), "NUL in bar family");
+        c.bar.font_family = "x".repeat(MAX_FONT_FAMILY_CHARS);
+        assert!(c.validate().is_ok());
+
+        let mut c = TrellisConfig::default();
         c.bar.height_px = MIN_BAR_HEIGHT_PX - 1;
         assert!(c.validate().is_err());
         c.bar.height_px = MAX_BAR_HEIGHT_PX + 1;
@@ -1467,6 +1572,41 @@ mod tests {
             assert!(json.contains(section), "schema missing `{section}`");
         }
         Ok(())
+    }
+
+    #[test]
+    fn fingerprint_finger_must_be_an_fprintd_name() {
+        let mut cfg = PrivacyConfig::default();
+        assert_eq!(cfg.fingerprint_finger, None);
+        cfg.fingerprint_finger = Some("right-index-finger".to_owned());
+        assert!(cfg.validate().is_ok());
+        cfg.fingerprint_finger = Some("right index".to_owned());
+        assert!(matches!(
+            cfg.validate(),
+            Err(ProtoError::Validation { field, .. }) if field == "privacy.fingerprint_finger"
+        ));
+    }
+
+    #[test]
+    fn screen_off_timeouts_default_sensibly_and_are_bounded() {
+        let mut cfg = PrivacyConfig::default();
+        assert_eq!(
+            (cfg.screen_off_locked_secs, cfg.screen_off_idle_secs),
+            (30, 0)
+        );
+        cfg.screen_off_idle_secs = 86_400;
+        assert!(cfg.validate().is_ok());
+        cfg.screen_off_locked_secs = 86_401;
+        assert!(matches!(
+            cfg.validate(),
+            Err(ProtoError::Validation { field, .. }) if field == "privacy.screen_off_locked_secs"
+        ));
+        cfg.screen_off_locked_secs = 0;
+        cfg.screen_off_idle_secs = 86_401;
+        assert!(matches!(
+            cfg.validate(),
+            Err(ProtoError::Validation { field, .. }) if field == "privacy.screen_off_idle_secs"
+        ));
     }
 
     #[test]

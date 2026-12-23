@@ -7,9 +7,12 @@
 //! trellis-workshop end PROJECT                                        finish a session
 //! ```
 //!
-//! `note` is what the `Super+N` popup calls. `run` is the long-running worker: it polls every
-//! few seconds, works on one project batch at a time, and sends a desktop notification
-//! (`notify-send`) when a batch finishes.
+//! `note` is what the `Super+N` popup calls. Its first stdout line is `queued for ...` or
+//! `kept as unsorted ...` (the popup reads only that line). When pictures are on
+//! (`[worker] attach_screenshots`, the default) a later line says `picture attached` or
+//! `no picture: <why>`. `run` is the long-running worker: it polls every few seconds, works on
+//! one project batch at a time, and sends a desktop notification (`notify-send`) when a batch
+//! finishes. `status` marks notes that carry a picture with `[picture]`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -38,6 +41,10 @@ struct Cli {
     /// Path to `workshop.toml` (default: `$XDG_CONFIG_HOME/trellis/workshop.toml`).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// The compositor's trusted capture socket, for notes' pictures (default: the one for
+    /// `$WAYLAND_DISPLAY` in `$XDG_RUNTIME_DIR`).
+    #[arg(long, global = true)]
+    capture_socket: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -110,13 +117,20 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut out = std::io::stdout();
     let io = |e: std::io::Error| WorkshopError::Store(e.to_string());
+    let config_path = cli.config.clone().or_else(config::default_config_path);
+    let load_config = || {
+        config_path
+            .as_deref()
+            .map_or_else(|| Ok(WorkshopConfig::default()), WorkshopConfig::load)
+    };
     match cli.command {
         Command::Note {
             window_id,
             project,
             text,
         } => {
-            let captured = capture::capture(
+            let pictures = picture_source(load_config(), cli.capture_socket);
+            let (captured, picture) = capture::capture(
                 &store,
                 &socket,
                 CaptureRequest {
@@ -125,8 +139,10 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
                     project,
                 },
                 home.as_deref(),
+                &pictures,
             )
             .await?;
+            // The first line is the popup's contract; the picture line always comes later.
             match captured {
                 Captured::Queued(note) => writeln!(
                     out,
@@ -140,20 +156,18 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
                     note.id
                 ),
             }
-            .map_err(io)
+            .map_err(io)?;
+            picture
+                .line()
+                .map_or(Ok(()), |line| writeln!(out, "{line}"))
+                .map_err(io)
         }
         Command::Assign {
             project,
             ids,
             remember,
         } => assign(&store, &project, &ids, remember, home.as_deref(), &mut out),
-        Command::Run { once } => {
-            let config_path = cli.config.or_else(config::default_config_path);
-            let config = config_path
-                .as_deref()
-                .map_or_else(|| Ok(WorkshopConfig::default()), WorkshopConfig::load)?;
-            work_loop(&store, &config, &socket, once).await
-        }
+        Command::Run { once } => work_loop(&store, &load_config()?, &socket, once).await,
         Command::Status => status(&store, &mut out),
         Command::End { project } => {
             let root = capture::explicit_root(&project, home.as_deref())?;
@@ -166,6 +180,33 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
             .map_err(io)
         }
     }
+}
+
+/// Where `note` takes its picture from. An unreadable `workshop.toml` means no picture: it is
+/// not known whether the user turned pictures off, so none is taken.
+fn picture_source(
+    config: Result<WorkshopConfig, WorkshopError>,
+    explicit: Option<PathBuf>,
+) -> capture::PictureSource {
+    use capture::PictureSource;
+    match config {
+        Err(error) => PictureSource::Unavailable(error.to_string()),
+        Ok(config) if !config.worker.attach_screenshots => PictureSource::Off,
+        Ok(_) => explicit.map_or_else(
+            || {
+                trellis_shot::default_capture_socket().map_or_else(
+                    |e| PictureSource::Unavailable(e.to_string()),
+                    PictureSource::Socket,
+                )
+            },
+            PictureSource::Socket,
+        ),
+    }
+}
+
+/// `  [picture]` for a note that carries one, else nothing.
+const fn picture_mark(image: Option<&Path>) -> &'static str {
+    if image.is_some() { "  [picture]" } else { "" }
 }
 
 async fn work_loop(
@@ -226,7 +267,14 @@ fn status(store: &Store, out: &mut impl Write) -> Result<(), WorkshopError> {
                 .window
                 .as_ref()
                 .map_or_else(String::new, |w| format!("  [{}]", w.app_id));
-            writeln!(out, "  {}  {}{from}", note.id, first_line(&note.text)).map_err(io)?;
+            writeln!(
+                out,
+                "  {}  {}{from}{}",
+                note.id,
+                first_line(&note.text),
+                picture_mark(note.image.as_deref())
+            )
+            .map_err(io)?;
         }
     }
     for root in store.projects()? {
@@ -243,15 +291,22 @@ fn status(store: &Store, out: &mut impl Write) -> Result<(), WorkshopError> {
         )
         .map_err(io)?;
         for note in &pending {
-            writeln!(out, "  queued  {}", first_line(&note.text)).map_err(io)?;
+            writeln!(
+                out,
+                "  queued  {}{}",
+                first_line(&note.text),
+                picture_mark(note.image.as_deref())
+            )
+            .map_err(io)?;
         }
         for finished in done.iter().rev().take(5) {
             writeln!(
                 out,
-                "  {:<9} {}  ({})",
+                "  {:<9} {}  ({}){}",
                 format!("{:?}", finished.outcome.status).to_lowercase(),
                 finished.outcome.summary,
-                first_line(&finished.note.text)
+                first_line(&finished.note.text),
+                picture_mark(finished.note.image.as_deref())
             )
             .map_err(io)?;
         }
