@@ -19,6 +19,8 @@
 //! - [`workspace`]: Multi-output [`workspace::CompositorCore`] state machine: per-tag focus
 //!   memory and layouts, dock/undock recall, scratchpads, swallowing, urgency, restore
 //!   placement, and [`trellis_proto::WmState`] export.
+//! - [`transaction`]: Layout transactions: tiled windows change geometry on screen together,
+//!   once every resized client has answered or after a 200 ms timeout (sway-style).
 //! - [`actions`]: Hardcoded keybind table and [`CompositorAction`] dispatch.
 //! - [`capture`]: Screen-capture policy (blackout/lock refusal), frame request rules, and
 //!   `wl_shm` pixel encoding, with the research notes behind the trusted-socket design.
@@ -59,6 +61,7 @@ pub mod screen_power;
 pub mod session_wrapper;
 pub mod supervisor_bridge;
 pub mod tags;
+pub mod transaction;
 #[cfg(feature = "drm-libseat")]
 pub mod wayland_drm;
 pub mod wayland_headless;

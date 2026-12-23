@@ -494,7 +494,9 @@ impl DrmRuntime {
         let privacy = self.server.state().core.privacy_gate().state();
         let snapshot = StateSnapshot {
             config: self.config.clone(),
-            wm: self.server.wm_state(),
+            // What is on screen: a pending layout transaction keeps resized tiles (and
+            // their window cards in this base frame) at their previous geometry.
+            wm: self.server.state().presented_wm_state(),
             privacy: privacy.clone(),
             ai: AiStatusState {
                 provider_mode: AiProviderMode::Local,

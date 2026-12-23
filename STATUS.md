@@ -137,6 +137,14 @@
     - `trellis-workshop assign <PROJECT> [IDs] [--remember]` files it; remembering the app is opt-in, so terminals are never misfiled. `status` lists unsorted remarks first.
     - The end-to-end test covers kept, assigned, opt-in learning and refused ids. Two deliberate breaks were each caught: the unsorted copy left behind, and always remembering.
 - **Real fonts in the shell** (agent, 1298bb2): the bar, note popup and lock screen draw anti-aliased, kerned, normal-case text at the output's scale (`text.rs`: skrifa + harfrust + vello_cpu, already in the tree via egui), fonts from fontconfig, pixel font only as a fallback. Bar: rounded focused-tag pill, padding, muted secondary segments. Bundled OFL Noto subset for tests; 18 breaks caught. The user's `bar.font_family = "monospace"` keeps a mono bar until changed.
+- **Layout transactions for tiled windows** (agent, 74924a8 + 42f13e9), sway-style:
+  - Resized tiles keep drawing their previous buffer at the previous geometry, and a closed tile leaves a snapshot.
+  - Everything changes in one frame once each window acks its configure serial (X11: commits the new size when growing), or after `LAYOUT_TRANSACTION_TIMEOUT` = 200 ms.
+  - Fails closed: commits at once on lock, blackout or output resize.
+  - Code: pure `transaction.rs`, plus `layout_txn.rs` glue.
+  - Tests: real-client exact-pixel e2e (close, open, timeout, lock, blackout, floating) and an X11 ghost test; mutants 34/36 viable caught, both missed now covered.
+  - Not verified until a live session: the DRM/dmabuf path.
+  - Merge fix: the e2e timeout test's "before the deadline" check flaked under full-suite load (the 1 s window had already passed). It now asserts only when observed inside the window; the exact deadline stays pinned by the pure unit test.
 - **Fingerprint: choose the unlock finger; brightness down fixed** (hardware report):
   - The ELAN Match-on-Chip reader cannot search all stored prints, so fprintd's "any finger" checked only the first enrolled one (left ring) and every other finger was "not recognized". New `[privacy] fingerprint_finger` (validated against fprintd's ten names) is passed as `fprintd-verify -f`; verified live, right index matched.
   - Brightness down did nothing: `brightnessctl -n 1%` reads `1%` as the command because `-n` takes an optional, attached value. Now `--min-value=1%`, pinned exactly in the test.

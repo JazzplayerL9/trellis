@@ -15,6 +15,14 @@
 //! popup, which terminals forwarded to their programs as two `SIGWINCH`s (flicker, lag, and
 //! terminal UIs losing the content behind the popup). Research (`dwl`, niri) is recorded on
 //! `HeadlessWaylandState::map_toplevel_on_initial_commit` and in `ATTRIBUTION.md`.
+//!
+//! # Layout transactions
+//! A relayout that resizes tiled windows does not reach the screen until every resized window
+//! has answered its `configure` (or 200 ms pass): until then each one is drawn at its previous
+//! geometry with its previous buffer, and a tiled window that closed keeps its last frame in
+//! its tile. Decisions live in [`crate::transaction`]; the Wayland side (saved buffers, closed
+//! window snapshots, the presented layout every frame is drawn from) is the `layout_txn`
+//! submodule.
 
 use std::collections::HashMap;
 use std::os::unix::io::OwnedFd;
@@ -100,10 +108,12 @@ use crate::reload::{
 };
 use crate::rules::WindowKind;
 use crate::tags::TagMask;
+use crate::transaction::{LayoutTransactions, ReadyWhen};
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
 mod capture_protocol;
+mod layout_txn;
 
 pub use capture_protocol::{
     CaptureGlobal, CaptureLayer, CaptureObjectCounts, CaptureRenderError, CaptureSourceData,
@@ -378,6 +388,12 @@ pub struct HeadlessWaylandState {
     pending_app_restores: Vec<PendingAppRestore>,
     /// Screen-capture sessions, frames and the published window list.
     capture: capture_protocol::CaptureProtocolState,
+    /// Layout transactions: tiled geometry changes reach the screen together (see
+    /// [`crate::transaction`] and the `layout_txn` submodule).
+    layout_txn: LayoutTransactions<layout_txn::ClosingSnapshot>,
+    /// What each surface of a transaction member showed when the transaction started; drawn
+    /// instead of its live buffer until the transaction commits.
+    saved_buffers: HashMap<ObjectId, layout_txn::SavedBuffer>,
 }
 
 impl HeadlessWaylandState {
@@ -469,6 +485,8 @@ impl HeadlessWaylandState {
             pending_restores: HashMap::new(),
             pending_app_restores: Vec::new(),
             capture,
+            layout_txn: LayoutTransactions::new(),
+            saved_buffers: HashMap::new(),
         })
     }
 
@@ -1195,8 +1213,13 @@ impl HeadlessWaylandState {
     ///
     /// A Wayland toplevel gets a `configure` only if its size or states (activated, tiled
     /// edges) differ from what it was last sent, or if it has not had its first configure yet.
+    ///
+    /// Every call also reports the layout to the layout transaction (see
+    /// [`crate::transaction`]): resized tiled windows keep being drawn at their previous
+    /// geometry until they answer these configures or the transaction times out.
     pub(crate) fn push_all_toplevel_configures(&mut self) {
         let wm = self.core.export_wm_state();
+        let mut waits: HashMap<u64, ReadyWhen> = HashMap::new();
         for tracked in self.toplevels.values() {
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
                 let w = i32::try_from(summary.geometry.width).unwrap_or(0);
@@ -1226,10 +1249,13 @@ impl HeadlessWaylandState {
                 // Only windows whose size or states actually changed hear about it: an
                 // unconditional configure to every window on every focus change made each
                 // client re-commit (and some redraw) once per window per focus change.
-                if tracked.surface.is_initial_configure_sent() {
-                    let _ = tracked.surface.send_pending_configure();
+                let serial = if tracked.surface.is_initial_configure_sent() {
+                    tracked.surface.send_pending_configure()
                 } else {
-                    tracked.surface.send_configure();
+                    Some(tracked.surface.send_configure())
+                };
+                if let Some(serial) = serial {
+                    waits.insert(tracked.window_id, ReadyWhen::AckedSerial(u32::from(serial)));
                 }
             }
         }
@@ -1246,6 +1272,36 @@ impl HeadlessWaylandState {
                     )),
                 );
                 let is_focused = wm.focused_window_id == Some(win_id);
+                // X11 has no configure serials: a window that grows is ready once it commits a
+                // buffer of its new size. One that only shrinks need not redraw (X11 gets no
+                // `Expose` for a shrink) and its old buffer, clipped, already fills the smaller
+                // tile, so nothing waits for it. `Xwayland` may also have committed the right
+                // buffer before the window mapped.
+                let target = (
+                    summary.geometry.width.max(1),
+                    summary.geometry.height.max(1),
+                );
+                let grows = self
+                    .layout_txn
+                    .shown_tiled_rect(win_id)
+                    .is_none_or(|shown| {
+                        summary.geometry.width > shown.width
+                            || summary.geometry.height > shown.height
+                    });
+                let has_target_buffer = x11
+                    .surface
+                    .wl_surface()
+                    .and_then(|wl| self.committed_logical_size(&wl.id()))
+                    == Some(target);
+                if grows && !has_target_buffer {
+                    waits.insert(
+                        win_id,
+                        ReadyWhen::BufferSize {
+                            width: target.0,
+                            height: target.1,
+                        },
+                    );
+                }
                 let _ = x11.surface.configure(rect);
                 let _ = x11.surface.set_activated(is_focused);
                 if is_focused && let Some(ref mut xwm) = self.xwm {
@@ -1253,6 +1309,7 @@ impl HeadlessWaylandState {
                 }
             }
         }
+        self.record_layout(&waits);
     }
 
     /// Returns the number of currently mapped `wlr-layer-shell` surfaces.
@@ -1390,6 +1447,8 @@ impl HeadlessWaylandState {
             });
             lock.send_configure();
         }
+        // Saved frames were sized for the old output; show the new layout at once.
+        self.finish_layout_transaction();
         self.surface_dirty = true;
         true
     }
@@ -1423,6 +1482,9 @@ impl HeadlessWaylandState {
     /// the active tag holds a live GPU `dmabuf` buffer.
     #[must_use]
     pub fn has_active_dmabuf_surfaces(&self) -> bool {
+        if !self.session_locked && self.transaction_holds_dmabuf() {
+            return true;
+        }
         if self.dmabuf_buffers.is_empty() {
             return false;
         }
@@ -1443,7 +1505,7 @@ impl HeadlessWaylandState {
                     .is_some_and(|b| b.buffer.is_alive())
             });
         }
-        let wm = self.core.export_wm_state();
+        let wm = self.presented_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         let has_live_dmabuf = |root: &WlSurface| -> bool {
             let mut found = false;
@@ -1545,10 +1607,11 @@ impl HeadlessWaylandState {
             return;
         }
 
-        let wm = self.core.export_wm_state();
+        let wm = self.presented_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
         let (focused_col, unfocused_col, urgent_col) = self.border_colors();
+        self.composite_ghosts_cpu(fb, active_tags, out_scale, (border_px, unfocused_col));
 
         for want_floating in [false, true] {
             for (tracked, summary) in self.toplevels_in_stack_order(&wm) {
@@ -1577,7 +1640,7 @@ impl HeadlessWaylandState {
                     },
                     |surf, states, parent_loc| {
                         let loc = *parent_loc + subsurface_loc(states);
-                        if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+                        if let Some(buf) = self.shm_for(&surf.id()) {
                             let phys_x = loc.x.saturating_mul(out_scale_i32);
                             let phys_y = loc.y.saturating_mul(out_scale_i32);
                             let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
@@ -1639,7 +1702,7 @@ impl HeadlessWaylandState {
             height: self.output_size.1.saturating_mul(out_scale),
         };
         for (surf, loc) in self.popup_surface_tree_locs() {
-            if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+            if let Some(buf) = self.shm_for(&surf.id()) {
                 let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
                 fb.blit_rgba_scaled_clipped(
                     loc.x.saturating_mul(out_scale_i32),
@@ -1679,7 +1742,7 @@ impl HeadlessWaylandState {
                 let Some(wl) = x11.surface.wl_surface() else {
                     continue;
                 };
-                let Some(buf) = self.shm_buffers.get(&wl.id()) else {
+                let Some(buf) = self.shm_for(&wl.id()) else {
                     continue;
                 };
                 let phys_x = summary.geometry.x.saturating_mul(out_scale_i32);
@@ -1711,7 +1774,7 @@ impl HeadlessWaylandState {
             let Some(wl) = x11.surface.wl_surface() else {
                 continue;
             };
-            let Some(buf) = self.shm_buffers.get(&wl.id()) else {
+            let Some(buf) = self.shm_for(&wl.id()) else {
                 continue;
             };
             let geo = x11.surface.geometry();
@@ -1786,7 +1849,7 @@ impl HeadlessWaylandState {
     pub fn collect_dmabuf_placements(
         &self,
     ) -> (Vec<DmabufSurfacePlacement>, Vec<WindowBorderOverlay>) {
-        if self.dmabuf_buffers.is_empty() {
+        if self.dmabuf_buffers.is_empty() && !self.transaction_holds_dmabuf() {
             return (Vec::new(), Vec::new());
         }
 
@@ -1796,13 +1859,20 @@ impl HeadlessWaylandState {
         if self.session_locked {
             return (self.collect_lock_surface_dmabuf(out_scale), Vec::new());
         }
-        let wm = self.core.export_wm_state();
+        let wm = self.presented_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
         let (focused_col, unfocused_col, urgent_col) = self.border_colors();
 
         let mut placements = Vec::new();
         let mut borders = Vec::new();
+        self.ghost_dmabuf_placements(
+            active_tags,
+            out_scale,
+            (border_px, unfocused_col),
+            &mut placements,
+            &mut borders,
+        );
 
         for want_floating in [false, true] {
             for (tracked, summary) in self.toplevels_in_stack_order(&wm) {
@@ -1838,7 +1908,7 @@ impl HeadlessWaylandState {
                     },
                     |surf, states, parent_loc| {
                         let loc = *parent_loc + subsurface_loc(states);
-                        if let Some(committed) = self.dmabuf_buffers.get(&surf.id()) {
+                        if let Some(committed) = self.dmabuf_for(&surf.id()) {
                             let viewport =
                                 *states.cached_state.get::<ViewportCachedState>().current();
                             placements.push(build_dmabuf_placement(
@@ -1894,7 +1964,7 @@ impl HeadlessWaylandState {
         let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
         let clip = self.output_clip_physical();
         for (surf, loc) in self.popup_surface_tree_locs() {
-            if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+            if let Some(buf) = self.shm_for(&surf.id()) {
                 let (phys_w, phys_h) = shm_physical_size(&surf, buf, out_scale);
                 placements.push(FloatingShmPlacement {
                     surface_id: surf.id(),
@@ -1913,7 +1983,7 @@ impl HeadlessWaylandState {
     fn collect_popup_dmabufs(&self, out_scale: u32, placements: &mut Vec<DmabufSurfacePlacement>) {
         let clip = self.output_clip_physical();
         for (surf, loc) in self.popup_surface_tree_locs() {
-            if let Some(committed) = self.dmabuf_buffers.get(&surf.id()) {
+            if let Some(committed) = self.dmabuf_for(&surf.id()) {
                 let viewport = with_states(&surf, |states| {
                     *states.cached_state.get::<ViewportCachedState>().current()
                 });
@@ -1951,7 +2021,7 @@ impl HeadlessWaylandState {
                 let Some(wl) = x11.surface.wl_surface() else {
                     continue;
                 };
-                let Some(committed) = self.dmabuf_buffers.get(&wl.id()) else {
+                let Some(committed) = self.dmabuf_for(&wl.id()) else {
                     continue;
                 };
                 let win_clip = Rectangle::new(
@@ -2002,7 +2072,7 @@ impl HeadlessWaylandState {
             let Some(wl) = x11.surface.wl_surface() else {
                 continue;
             };
-            let Some(committed) = self.dmabuf_buffers.get(&wl.id()) else {
+            let Some(committed) = self.dmabuf_for(&wl.id()) else {
                 continue;
             };
             let geo = x11.surface.geometry();
@@ -2037,7 +2107,7 @@ impl HeadlessWaylandState {
         }
         let out_scale = self.output_scale.max(1);
         let out_scale_i32 = i32::try_from(out_scale).unwrap_or(1);
-        let wm = self.core.export_wm_state();
+        let wm = self.presented_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
         let (focused_col, unfocused_col, urgent_col) = self.border_colors();
@@ -2075,7 +2145,7 @@ impl HeadlessWaylandState {
                 },
                 |surf, states, parent_loc| {
                     let loc = *parent_loc + subsurface_loc(states);
-                    if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+                    if let Some(buf) = self.shm_for(&surf.id()) {
                         let (phys_w, phys_h) =
                             shm_physical_size_from_states(states, buf, out_scale);
                         placements.push(FloatingShmPlacement {
@@ -2142,7 +2212,7 @@ impl HeadlessWaylandState {
             let Some(wl) = x11.surface.wl_surface() else {
                 continue;
             };
-            let Some(buf) = self.shm_buffers.get(&wl.id()) else {
+            let Some(buf) = self.shm_for(&wl.id()) else {
                 continue;
             };
             let blit_scale = (out_scale / buf.buffer_scale.max(1)).max(1);
@@ -2217,7 +2287,7 @@ impl HeadlessWaylandState {
     /// stale entries from the GPU SHM texture cache).
     #[must_use]
     pub fn has_shm_buffer(&self, surface_id: &ObjectId) -> bool {
-        self.shm_buffers.contains_key(surface_id)
+        self.shm_buffers.contains_key(surface_id) || self.transaction_keeps_surface(surface_id)
     }
 
     /// Collects all visible `wl_shm` client surfaces (tiled windows, `wlr-layer-shell` bar,
@@ -2248,10 +2318,19 @@ impl HeadlessWaylandState {
             return scene;
         }
 
-        let wm = self.core.export_wm_state();
+        let wm = self.presented_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         let border_px = u32::from(self.core.config().theme.border_px).saturating_mul(out_scale);
         let border_cols = self.border_colors();
+
+        // Closed windows' last frames while a layout transaction is pending.
+        self.ghost_shm_placements(
+            active_tags,
+            out_scale,
+            (border_px, border_cols.1),
+            &mut scene.tiled,
+            &mut scene.tiled_borders,
+        );
 
         // Tiled Wayland `wl_shm` windows.
         self.collect_wayland_tiled_shm_overlays(
@@ -2348,7 +2427,7 @@ impl HeadlessWaylandState {
                 },
                 |surf, states, parent_loc| {
                     let loc = *parent_loc + subsurface_loc(states);
-                    if let Some(buf) = self.shm_buffers.get(&surf.id()) {
+                    if let Some(buf) = self.shm_for(&surf.id()) {
                         let (phys_w, phys_h) =
                             shm_physical_size_from_states(states, buf, out_scale);
                         placements.push(FloatingShmPlacement {
@@ -2413,7 +2492,7 @@ impl HeadlessWaylandState {
             let Some(wl) = x11.surface.wl_surface() else {
                 continue;
             };
-            let Some(buf) = self.shm_buffers.get(&wl.id()) else {
+            let Some(buf) = self.shm_for(&wl.id()) else {
                 continue;
             };
             let phys_x = summary.geometry.x.saturating_mul(out_scale_i32);
@@ -2819,7 +2898,16 @@ impl HeadlessWaylandState {
             |_surf, _states, ()| true,
         );
 
+        // A transaction member keeps showing what it had when the transaction started.
+        let member = !updates.is_empty()
+            && self.layout_txn.is_pending()
+            && self
+                .window_id_for_surface_tree(root)
+                .is_some_and(|id| self.layout_txn.is_member(id));
         for (surf_id, attached, buffer_scale) in updates {
+            if member {
+                self.save_member_buffer(&surf_id);
+            }
             match attached {
                 Some(BufferAssignment::NewBuffer(buf)) => {
                     if let Ok(dmabuf) = get_dmabuf(&buf) {
@@ -2969,6 +3057,10 @@ impl HeadlessWaylandState {
         for id in ids {
             let _ = self.shm_buffers.remove(&id);
             let _ = self.dmabuf_buffers.remove(&id);
+            if let Some(layout_txn::SavedBuffer::Dmabuf(committed)) = self.saved_buffers.remove(&id)
+            {
+                self.retire_dmabuf(committed.buffer);
+            }
         }
     }
 
@@ -3076,6 +3168,11 @@ impl CompositorHandler for HeadlessWaylandState {
         // Every surface kind (popups, cursors, subsurfaces, lock surfaces...) drops its
         // captured pixels / held GPU buffer here, so nothing accumulates over a session.
         let id = surface.id();
+        // A client that disconnects may lose its wl_surface before its xdg_toplevel; keep
+        // the window's last frame either way.
+        if let Some(window_id) = self.toplevels.get(&id).map(|t| t.window_id) {
+            self.ghost_closing_window(window_id, surface);
+        }
         let _ = self.shm_buffers.remove(&id);
         let _ = self.unmapped_toplevels.remove(&id);
         if let Some(committed) = self.dmabuf_buffers.remove(&id)
@@ -3109,6 +3206,7 @@ impl CompositorHandler for HeadlessWaylandState {
         if let Some(toplevel) = self.unmapped_toplevels.remove(&surf_id) {
             self.map_toplevel_on_initial_commit(toplevel);
         }
+        self.note_window_commit(surface);
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self
@@ -3209,6 +3307,9 @@ impl XdgShellHandler for HeadlessWaylandState {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let surf_id = surface.wl_surface().id();
         let _ = self.unmapped_toplevels.remove(&surf_id);
+        if let Some(window_id) = self.toplevels.get(&surf_id).map(|t| t.window_id) {
+            self.ghost_closing_window(window_id, surface.wl_surface());
+        }
         self.purge_surface_tree_buffers(surface.wl_surface());
         if let Some(removed) = self.toplevels.remove(&surf_id) {
             self.core.unmap_window(removed.window_id);
@@ -3407,6 +3508,8 @@ impl SessionLockHandler for HeadlessWaylandState {
         let _ = self.core.privacy_gate_mut().set_screen_locked(true);
         self.session_locked = true;
         self.lock_surface_committed = false;
+        // Fail closed: no saved frame or closed window's snapshot outlives the lock.
+        self.finish_layout_transaction();
         let object = confirmation.ext_session_lock().clone();
         // Surfaces from a previous (dead) locker must never be shown or focused again.
         for stale in std::mem::take(&mut self.lock_surfaces) {
@@ -3983,6 +4086,13 @@ impl HeadlessWaylandServer {
     #[must_use]
     pub const fn state_mut(&mut self) -> &mut HeadlessWaylandState {
         &mut self.state
+    }
+
+    /// Sets how long a layout transaction waits for clients before showing the new layout
+    /// (default [`crate::transaction::LAYOUT_TRANSACTION_TIMEOUT`]). Applies to transactions
+    /// started afterwards. Tests use a long timeout to hold a transaction open on purpose.
+    pub const fn set_layout_transaction_timeout(&mut self, timeout: Duration) {
+        self.state.layout_txn.set_timeout(timeout);
     }
 
     /// Exports the current [`WmState`] snapshot, with each window's client process id.
@@ -5151,6 +5261,7 @@ impl HeadlessWaylandServer {
             }
         }
         let _ = self.display.dispatch_clients(&mut self.state)?;
+        self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
         if self.state.tick_idle_notifications() {
             self.spawn_screen_locker();
