@@ -496,6 +496,37 @@ mod tests {
     }
 
     #[test]
+    fn every_default_binding_resolves_to_its_action() {
+        use CompositorAction as A;
+        use KeySymbol::{Letter, Return};
+        let s = KeyModifiers::SUPER;
+        let ss = KeyModifiers::SUPER_SHIFT;
+        let sc = KeyModifiers::SUPER_CTRL;
+        let table = [
+            (ss, Letter('g'), A::ModifyOrGraftFocusedApp),
+            (sc, Letter('r'), A::ReloadSession),
+            (s, Letter('j'), A::FocusNext),
+            (s, Letter('k'), A::FocusPrev),
+            (s, Letter('h'), A::AdjustMfact(-0.05)),
+            (s, Letter('l'), A::AdjustMfact(0.05)),
+            (s, Letter('i'), A::IncNmaster(1)),
+            (s, Letter('d'), A::IncNmaster(-1)),
+            (s, Letter('t'), A::SetLayout(LayoutKind::Tile)),
+            (s, Letter('m'), A::SetLayout(LayoutKind::Monocle)),
+            (s, Letter('f'), A::SetLayout(LayoutKind::Floating)),
+            (ss, Letter('q'), A::CloseFocused),
+            (s, Letter('r'), A::SpawnLauncher),
+            (s, Letter('n'), A::OpenNotePopup),
+            (ss, Letter('d'), A::SpawnDrawer),
+            (s, Return, A::SpawnTerminal),
+            (ss, Return, A::ToggleScratchpad("terminal".to_owned())),
+        ];
+        for (mods, key, want) in table {
+            assert_eq!(resolve_keybind(mods, key), Some(want), "{mods:?}+{key:?}");
+        }
+    }
+
+    #[test]
     fn super_n_opens_the_note_popup_and_no_other_modifier_combination_does() {
         for key in [KeySymbol::Letter('n'), KeySymbol::Letter('N')] {
             assert_eq!(
