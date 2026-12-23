@@ -565,14 +565,7 @@ pub fn run_default_screen_locker() -> Result<(), LockScreenError> {
 }
 
 pub(crate) fn load_user_config_or_default() -> TrellisConfig {
-    let base_dir = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|home| std::path::PathBuf::from(home).join(".config"))
-        });
+    let base_dir = trellis_proto::xdg::base_dir(trellis_proto::xdg::BaseDir::Config);
     let Some(cfg_dir) = base_dir.map(|d| d.join("trellis")) else {
         return TrellisConfig::default();
     };

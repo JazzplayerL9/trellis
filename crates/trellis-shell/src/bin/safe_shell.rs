@@ -45,18 +45,8 @@ struct Cli {
 }
 
 fn default_config_path() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
-        })
-        .map_or_else(
-            || PathBuf::from("/etc/trellis/trellis.toml"),
-            |base| base.join("trellis/trellis.toml"),
-        )
+    trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::Config, "trellis.toml")
+        .unwrap_or_else(|| PathBuf::from("/etc/trellis/trellis.toml"))
 }
 
 fn validate_config_file(path: &Path) -> Result<(), String> {
