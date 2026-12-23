@@ -3064,6 +3064,70 @@ impl HeadlessWaylandState {
         }
     }
 
+    /// Takes a mapped toplevel out of the layout: its last frame becomes a closing snapshot
+    /// if it was shown tiled, its buffers are freed, and the core unmaps it and relayouts.
+    /// Returns its tracking entry, or `None` if `root` was not a mapped toplevel.
+    fn remove_tracked_toplevel(&mut self, root: &WlSurface) -> Option<TrackedToplevel> {
+        let id = root.id();
+        if let Some(window_id) = self.toplevels.get(&id).map(|t| t.window_id) {
+            self.ghost_closing_window(window_id, root);
+        }
+        self.purge_surface_tree_buffers(root);
+        let removed = self.toplevels.remove(&id)?;
+        self.core.unmap_window(removed.window_id);
+        self.sync_keyboard_focus();
+        self.sync_pointer_focus();
+        self.push_all_toplevel_configures();
+        self.surface_dirty = true;
+        Some(removed)
+    }
+
+    /// Unmaps a mapped toplevel whose root surface commits a null buffer (xdg-shell: "attaching
+    /// a null buffer to a toplevel unmaps the surface"). Call before the commit's buffers are
+    /// ingested. Returns `true` if it unmapped one.
+    ///
+    /// The window leaves the layout like a closed one (its last frame stays in its tile until
+    /// the layout transaction commits) and goes back to the unmapped toplevels, so its next
+    /// commit is a fresh initial commit that maps it again with a new configure.
+    ///
+    /// # Why (found on hardware, 2026-12-23; Rule #5 research)
+    /// `foot` closes a window by attaching a null buffer to its main surface, committing and
+    /// doing a roundtrip, and only then destroying the `xdg_toplevel`
+    /// (`wayland.c`, `wayl_win_destroy`). Trellis used to drop the buffer but keep the window
+    /// tiled, so the DRM base frame's window card showed in its tile until the destroy, and
+    /// by then there was no frame left for the closing snapshot, so the tile showed backdrop
+    /// until the neighbour answered: a visible "flash to the default window" on every close.
+    /// sway (`sway/desktop/xdg_shell.c`, `handle_unmap` → `view_unmap`, MIT) and niri
+    /// (`src/handlers/compositor.rs`, unmap on a null-buffer commit, which starts its
+    /// closing-window animation from a snapshot) both treat this commit as the window
+    /// leaving the layout, and both keep its last frame on screen while the rest of the
+    /// layout catches up; Trellis now does the same.
+    fn unmap_toplevel_on_null_buffer(&mut self, root: &WlSurface) -> bool {
+        let id = root.id();
+        if !self.toplevels.contains_key(&id) {
+            return false;
+        }
+        let removes_buffer = with_states(root, |states| {
+            let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+            matches!(attrs.current().buffer, Some(BufferAssignment::Removed))
+        });
+        // A null buffer before the first one (Trellis maps at the initial commit, before
+        // any buffer) unmaps nothing.
+        let shows_buffer = self.shm_buffers.contains_key(&id)
+            || self.dmabuf_buffers.contains_key(&id)
+            || self.shm_for(&id).is_some()
+            || self.dmabuf_for(&id).is_some();
+        if !removes_buffer || !shows_buffer {
+            return false;
+        }
+        let Some(tracked) = self.remove_tracked_toplevel(root) else {
+            return false;
+        };
+        tracked.surface.reset_initial_configure_sent();
+        self.unmapped_toplevels.insert(id, tracked.surface);
+        true
+    }
+
     /// Maps a new window into [`CompositorCore`], first consuming any pending post-reload
     /// restore matched by client `pid` (exact) or `app_id` (fallback), and placing the window
     /// back into its saved slot/tags. Used by the `XWayland` map path.
@@ -3201,9 +3265,13 @@ impl CompositorHandler for HeadlessWaylandState {
     fn commit(&mut self, surface: &WlSurface) {
         let surf_id = surface.id();
         debug!(surface_id = %surf_id, "wl_surface commit");
+        // Before the buffers are ingested: a null buffer on a shown toplevel unmaps it, and
+        // its last frame must still be there to become the closing snapshot.
+        let unmapped_now = self.unmap_toplevel_on_null_buffer(surface);
         self.ingest_surface_tree_buffers(surface);
         self.popups.commit(surface);
-        if let Some(toplevel) = self.unmapped_toplevels.remove(&surf_id) {
+        // The commit that unmapped a toplevel is not its next initial commit.
+        if !unmapped_now && let Some(toplevel) = self.unmapped_toplevels.remove(&surf_id) {
             self.map_toplevel_on_initial_commit(toplevel);
         }
         self.note_window_commit(surface);
@@ -3307,17 +3375,7 @@ impl XdgShellHandler for HeadlessWaylandState {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let surf_id = surface.wl_surface().id();
         let _ = self.unmapped_toplevels.remove(&surf_id);
-        if let Some(window_id) = self.toplevels.get(&surf_id).map(|t| t.window_id) {
-            self.ghost_closing_window(window_id, surface.wl_surface());
-        }
-        self.purge_surface_tree_buffers(surface.wl_surface());
-        if let Some(removed) = self.toplevels.remove(&surf_id) {
-            self.core.unmap_window(removed.window_id);
-            self.sync_keyboard_focus();
-            self.sync_pointer_focus();
-            self.push_all_toplevel_configures();
-            self.surface_dirty = true;
-        }
+        let _ = self.remove_tracked_toplevel(surface.wl_surface());
     }
 }
 

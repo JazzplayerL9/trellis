@@ -11,6 +11,9 @@
 //! - (b) A tiled window opens: nothing moves until both windows have answered, and the frame
 //!   after the last answer shows the whole new layout at once.
 //! - (c) A client that never answers: the timeout shows the new layout anyway.
+//! - (a2) A window closes like `foot` does (null buffer, roundtrip, then destroy): the same
+//!   as (a), and the layout that the DRM base frame's window cards come from never lists the
+//!   unmapped window, so no card shows through. A hidden window that maps again tiles again.
 //! - (d) The session locks, or Privacy Blackout starts, while a transaction holds a closed
 //!   window's snapshot: the transaction ends at once and the snapshot is never shown again.
 
@@ -433,6 +436,26 @@ impl Scene {
         self.draw(win, (w, h), argb)
     }
 
+    /// Unmaps `win` the way `foot` does before it closes: a null buffer on the main
+    /// surface, a commit, and a roundtrip. The toplevel still exists afterwards.
+    fn unmap(&mut self, win: &Window) -> TestResult {
+        win.surface.attach(None, 0, 0);
+        win.surface.commit();
+        self.roundtrip()
+    }
+
+    /// `true` if the layout that frames are drawn from (the DRM base frame draws a window
+    /// card for each entry) still lists window `app_id`.
+    fn presented_lists(&self, app_id: &str) -> Result<bool, Box<dyn std::error::Error>> {
+        Ok(self
+            .server()?
+            .state()
+            .presented_wm_state()
+            .windows
+            .iter()
+            .any(|w| w.app_id == app_id))
+    }
+
     fn close(&mut self, win: &Window) -> TestResult {
         win.toplevel.destroy();
         win.xdg.destroy();
@@ -515,6 +538,97 @@ fn closed_window_keeps_its_tile_until_the_neighbour_answers() -> TestResult {
     let fb = scene.frame()?;
     expect_fill(&fb, left_new, GREEN, "committed: left fills the output")?;
     expect_absent(&fb, BLUE, "committed: the closed window's snapshot")?;
+    Ok(())
+}
+
+/// (a2) `foot` unmaps its window (null buffer + roundtrip) before destroying it. From the
+/// unmap on, its tile shows its last frame (never backdrop or a window card) until the
+/// neighbour answers.
+#[test]
+fn window_unmapped_before_close_keeps_its_tile() -> TestResult {
+    let mut scene = Scene::start("unmap-close")?;
+    let (left, right) = scene.two_tiled()?;
+    let left_old = scene.geometry("left")?;
+    let right_old = scene.geometry("right")?;
+
+    scene.unmap(&right)?;
+    check(
+        !scene.presented_lists("right")?,
+        "unmapped: the window must leave the drawn layout (no window card in the base frame)",
+    )?;
+    check(
+        scene.pending()?,
+        "unmapping a tiled window must start a transaction",
+    )?;
+    let fb = scene.frame()?;
+    expect_fill(&fb, left_old, RED, "unmapped: left keeps its old tile")?;
+    expect_fill(&fb, right_old, BLUE, "unmapped: the window's last frame")?;
+
+    scene.close(&right)?;
+    check(scene.pending()?, "the destroy must not end the transaction")?;
+    let fb = scene.frame()?;
+    expect_fill(&fb, left_old, RED, "destroyed: left keeps its old tile")?;
+    expect_fill(
+        &fb,
+        right_old,
+        BLUE,
+        "destroyed: the closed window's last frame",
+    )?;
+
+    scene.answer(&left, GREEN)?;
+    check(!scene.pending()?, "the answer must commit the transaction")?;
+    let fb = scene.frame()?;
+    expect_fill(
+        &fb,
+        scene.geometry("left")?,
+        GREEN,
+        "committed: left fills the output",
+    )?;
+    expect_absent(&fb, BLUE, "committed: the closed window's snapshot")?;
+    Ok(())
+}
+
+/// A window that hides (null buffer) and shows again (a new initial commit, then a buffer)
+/// leaves the tiled layout and comes back into it.
+#[test]
+fn hidden_window_maps_again_on_its_next_initial_commit() -> TestResult {
+    let mut scene = Scene::start("unmap-remap")?;
+    let (left, right) = scene.two_tiled()?;
+    scene.unmap(&right)?;
+    scene.answer(&left, GREEN)?;
+    check(!scene.pending()?, "the hide transaction must commit")?;
+    check(
+        scene.geometry("right").is_err(),
+        "a hidden window must not keep a tile",
+    )?;
+
+    // Show again: the initial commit (no buffer) maps it and gets a configure.
+    right.surface.commit();
+    scene.roundtrip()?;
+    let right_new = scene.geometry("right")?;
+    scene.answer(&right, YELLOW)?;
+    scene.answer(&left, RED)?;
+    check(!scene.pending()?, "the show transaction must commit")?;
+    let fb = scene.frame()?;
+    expect_fill(&fb, right_new, YELLOW, "shown again in its tile")?;
+    expect_fill(&fb, scene.geometry("left")?, RED, "left shrank back")?;
+    Ok(())
+}
+
+/// A null buffer before a window's first buffer unmaps nothing: the window keeps its tile
+/// and its configure, and its first real frame shows in it.
+#[test]
+fn null_buffer_before_the_first_frame_keeps_the_window() -> TestResult {
+    let mut scene = Scene::start("unmap-early")?;
+    let only = scene.open("only")?;
+    let tile = scene.geometry("only")?;
+    scene.unmap(&only)?;
+    check(
+        scene.geometry("only")? == tile,
+        "the window must keep its tile",
+    )?;
+    scene.answer(&only, RED)?;
+    expect_fill(&scene.frame()?, tile, RED, "the first frame")?;
     Ok(())
 }
 
