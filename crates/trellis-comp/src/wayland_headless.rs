@@ -7,6 +7,14 @@
 //! Wayland clients can connect, negotiate `ServerSide` decorations, map `xdg_toplevel` and
 //! `wlr-layer-shell` surfaces, and receive exact `dwl` tiled geometry from
 //! [`crate::CompositorCore`]—without ever touching the host user's live desktop session.
+//!
+//! # Mapping toplevels at their initial commit
+//! An `xdg_toplevel` joins the layout at its initial commit, not at `get_toplevel`, so
+//! window rules see its `app_id` and a rule-floated window (the `Super+N` note, the launcher)
+//! never takes a tile for an instant. Mapping earlier resized every tiled neighbour twice per
+//! popup, which terminals forwarded to their programs as two `SIGWINCH`s (flicker, lag, and
+//! terminal UIs losing the content behind the popup). Research (`dwl`, niri) is recorded on
+//! `HeadlessWaylandState::map_toplevel_on_initial_commit` and in `ATTRIBUTION.md`.
 
 use std::collections::HashMap;
 use std::os::unix::io::OwnedFd;
@@ -332,6 +340,13 @@ pub struct HeadlessWaylandState {
     placeholder_ids: Vec<u64>,
     /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
     toplevels: HashMap<ObjectId, TrackedToplevel>,
+    /// `xdg_toplevel`s created but not yet initially committed, so not yet in the layout.
+    ///
+    /// Window rules need the `app_id`, which clients send after `get_toplevel` and before their
+    /// initial commit. Mapping at `get_toplevel` tiled every rule-floated window (the `Super+N`
+    /// note, the launcher) for an instant and resized every tiled neighbour twice. See
+    /// [`Self::map_toplevel_on_initial_commit`].
+    unmapped_toplevels: HashMap<ObjectId, ToplevelSurface>,
     /// Maps X11 window IDs to tracked `XWayland` windows (normal + override-redirect menus).
     pub(crate) x11_windows: HashMap<u32, TrackedX11Window>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
@@ -438,6 +453,7 @@ impl HeadlessWaylandState {
             redraw_hints: RedrawHints::default(),
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
+            unmapped_toplevels: HashMap::new(),
             x11_windows: HashMap::new(),
             layer_surfaces: Vec::new(),
             popups: PopupManager::default(),
@@ -2831,6 +2847,92 @@ impl HeadlessWaylandState {
         }
     }
 
+    /// Maps a toplevel into [`CompositorCore`] at its initial commit, when its `app_id` and
+    /// title are known, and sends its first configure.
+    ///
+    /// # Why at the initial commit (Rule #5 research; see `ATTRIBUTION.md`)
+    /// xdg-shell asks clients to set up the role (title, `app_id`, size limits) and then make
+    /// an initial commit with no buffer; the compositor answers that commit with the first
+    /// `configure`. Mature compositors evaluate window rules there or later, never at
+    /// `get_toplevel` (read in upstream source, 2026-12-23):
+    /// - **`dwl`** (`dwl.c`): `createnotify` only attaches listeners; `commitnotify` runs
+    ///   `applyrules` on the `initial_commit` and answers it with the first size; `mapnotify`
+    ///   re-applies rules when the first buffer maps.
+    /// - **niri** (`src/handlers/xdg_shell.rs`): `new_toplevel` stores the window in
+    ///   `unmapped_windows`, outside the layout; `send_initial_configure` resolves the window
+    ///   rules (deferred to an idle callback "in case the client sent some more info after the
+    ///   initial commit") and sends the first configure.
+    ///
+    /// Trellis used to map at `get_toplevel`, before `set_app_id` arrived, so a rule-floated
+    /// window (the `Super+N` note, the launcher) was first *tiled*: every tiled neighbour was
+    /// configured to a smaller size and, one request later, back again. Terminals passed both
+    /// sizes to their programs (`SIGWINCH` twice), so full-screen terminal UIs redrew at the
+    /// wrong width and lost content behind the popup. Trellis now maps here, once, with the
+    /// final floating decision, like niri; it still maps before the first buffer (unlike
+    /// `dwl`/sway) because the layout has to exist to size the first configure.
+    fn map_toplevel_on_initial_commit(&mut self, surface: ToplevelSurface) {
+        self.clear_placeholders_if_present();
+        let surf_id = surface.wl_surface().id();
+        let (title, app_id) = read_toplevel_metadata(&surface);
+        let pending_by_pid = self
+            .display_handle
+            .get_client(surf_id.clone())
+            .ok()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .and_then(|creds| self.pending_restores.remove(&creds.pid));
+        let pending_restore = pending_by_pid.or_else(|| {
+            app_id
+                .as_deref()
+                .and_then(|aid| self.take_pending_app_restore(aid))
+        });
+        let restored_now = pending_restore.is_some();
+
+        let window_id = self.core.map_window_with_focus(
+            NewWindowSpec {
+                app_id: app_id.unwrap_or_default(),
+                title: title.unwrap_or_default(),
+                initial_size: (640, 480),
+                kind: WindowKind::Normal,
+                parent_terminal_id: None,
+            },
+            !restored_now,
+        );
+        self.toplevels.insert(
+            surf_id,
+            TrackedToplevel {
+                window_id,
+                surface,
+                restored: restored_now,
+            },
+        );
+
+        if let Some(restore) = pending_restore {
+            self.core.apply_restored_window_placement(
+                window_id,
+                TagMask::from_raw(restore.tag_mask),
+                restore.slot_index,
+                restore.floating,
+                restore.focused,
+                restore.has_focused_peer,
+            );
+        } else {
+            let _ = self.core.center_rule_floated_window(window_id);
+            self.core.focus_window(Some(window_id));
+        }
+        self.sync_keyboard_focus();
+        self.sync_pointer_focus();
+        self.push_all_toplevel_configures();
+        self.surface_dirty = true;
+    }
+
+    /// Sends `toplevel` a configure now only if it is already mapped; an unmapped toplevel
+    /// gets its pending state with the first configure at its initial commit.
+    fn send_configure_if_mapped(&self, toplevel: &ToplevelSurface) {
+        if self.toplevels.contains_key(&toplevel.wl_surface().id()) {
+            toplevel.send_configure();
+        }
+    }
+
     pub(crate) fn purge_surface_tree_buffers(&mut self, root: &WlSurface) {
         let mut ids: Vec<ObjectId> = Vec::new();
         with_surface_tree_upward(
@@ -2953,6 +3055,7 @@ impl CompositorHandler for HeadlessWaylandState {
         // captured pixels / held GPU buffer here, so nothing accumulates over a session.
         let id = surface.id();
         let _ = self.shm_buffers.remove(&id);
+        let _ = self.unmapped_toplevels.remove(&id);
         if let Some(committed) = self.dmabuf_buffers.remove(&id)
             && committed.buffer.is_alive()
         {
@@ -2981,6 +3084,9 @@ impl CompositorHandler for HeadlessWaylandState {
         debug!(surface_id = %surf_id, "wl_surface commit");
         self.ingest_surface_tree_buffers(surface);
         self.popups.commit(surface);
+        if let Some(toplevel) = self.unmapped_toplevels.remove(&surf_id) {
+            self.map_toplevel_on_initial_commit(toplevel);
+        }
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self
@@ -3031,58 +3137,11 @@ impl XdgShellHandler for HeadlessWaylandState {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        self.clear_placeholders_if_present();
-        let surf_id = surface.wl_surface().id();
+        // Not mapped yet: `app_id`/title usually arrive after `get_toplevel`, and window rules
+        // need them. The window joins the layout at its initial commit (see `commit`).
         self.output.enter(surface.wl_surface());
-        let (title, app_id) = read_toplevel_metadata(&surface);
-        let pending_by_pid = self
-            .display_handle
-            .get_client(surf_id.clone())
-            .ok()
-            .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .and_then(|creds| self.pending_restores.remove(&creds.pid));
-        let pending_restore = pending_by_pid.or_else(|| {
-            app_id
-                .as_deref()
-                .and_then(|aid| self.take_pending_app_restore(aid))
-        });
-        let restored_now = pending_restore.is_some();
-
-        let window_id = self.core.map_window_with_focus(
-            NewWindowSpec {
-                app_id: app_id.unwrap_or_default(),
-                title: title.unwrap_or_default(),
-                initial_size: (640, 480),
-                kind: WindowKind::Normal,
-                parent_terminal_id: None,
-            },
-            !restored_now,
-        );
-        self.toplevels.insert(
-            surf_id,
-            TrackedToplevel {
-                window_id,
-                surface,
-                restored: restored_now,
-            },
-        );
-
-        if let Some(restore) = pending_restore {
-            self.core.apply_restored_window_placement(
-                window_id,
-                TagMask::from_raw(restore.tag_mask),
-                restore.slot_index,
-                restore.floating,
-                restore.focused,
-                restore.has_focused_peer,
-            );
-        } else {
-            self.core.focus_window(Some(window_id));
-        }
-        self.sync_keyboard_focus();
-        self.sync_pointer_focus();
-        self.push_all_toplevel_configures();
-        self.surface_dirty = true;
+        self.unmapped_toplevels
+            .insert(surface.wl_surface().id(), surface);
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
@@ -3127,6 +3186,7 @@ impl XdgShellHandler for HeadlessWaylandState {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let surf_id = surface.wl_surface().id();
+        let _ = self.unmapped_toplevels.remove(&surf_id);
         self.purge_surface_tree_buffers(surface.wl_surface());
         if let Some(removed) = self.toplevels.remove(&surf_id) {
             self.core.unmap_window(removed.window_id);
@@ -3144,7 +3204,7 @@ impl XdgDecorationHandler for HeadlessWaylandState {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
-        toplevel.send_configure();
+        self.send_configure_if_mapped(&toplevel);
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
@@ -3152,14 +3212,14 @@ impl XdgDecorationHandler for HeadlessWaylandState {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
-        toplevel.send_configure();
+        self.send_configure_if_mapped(&toplevel);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
         });
-        toplevel.send_configure();
+        self.send_configure_if_mapped(&toplevel);
     }
 }
 

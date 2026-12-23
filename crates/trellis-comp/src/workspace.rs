@@ -149,9 +149,11 @@ impl ManagedWindow {
 
 /// Size given to a window that a rule floats only once its `app_id` arrives (after map).
 ///
-/// `xdg_toplevel::set_app_id` always follows `get_toplevel`, so Trellis's own floating
-/// helpers are first mapped tiled and re-floated here. The `Super+N` quick-note popup is a
-/// single text line, so it gets a short strip instead of the launcher-sized default.
+/// Wayland toplevels map at their initial commit, after `set_app_id`, so a rule usually
+/// floats them at map time. This late path covers clients that set (or change) their
+/// `app_id` after mapping, and callers that map with an empty `app_id` first. The `Super+N`
+/// quick-note popup is a single text line, so it gets a short strip instead of the
+/// launcher-sized default.
 fn late_float_size(app_id: &str) -> (u32, u32) {
     if app_id == NOTE_POPUP_APP_ID {
         (640, 140)
@@ -409,6 +411,34 @@ impl CompositorCore {
         self.ensure_focus_visible();
         self.relayout_all();
         id
+    }
+
+    /// Gives a window that a rule floated *at map* the same centered size a late float gets.
+    ///
+    /// Wayland toplevels map at their initial commit with their `app_id` already set, so
+    /// rules float them in [`Self::map_window`] rather than in
+    /// [`Self::update_window_metadata`]. This keeps their geometry exactly what the late path
+    /// gave them (the compact note strip, the launcher-sized box, centered on the work area)
+    /// instead of the generic map size. Tiled and fullscreen windows are left alone.
+    ///
+    /// Returns `true` if the geometry changed.
+    pub fn center_rule_floated_window(&mut self, id: u64) -> bool {
+        let work = self.windows.get(&id).and_then(|win| {
+            self.outputs
+                .get(&win.output)
+                .map(|o| self.work_area_for(o.geometry, o.insets))
+        });
+        let (Some(win), Some(area)) = (self.windows.get_mut(&id), work) else {
+            return false;
+        };
+        if !win.floating || win.fullscreen {
+            return false;
+        }
+        let (float_w, float_h) = late_float_size(&win.app_id);
+        let centered = center_rect(area, float_w, float_h);
+        let changed = win.geometry != centered;
+        win.geometry = centered;
+        changed
     }
 
     /// Unmaps (closes) a window, automatically unswallowing any parent terminal it swallowed
@@ -2244,6 +2274,39 @@ mod tests {
             geometry_of(&core, launcher),
             Some(center_rect(rect(0, 28, 1920, 1052), 680, 440))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn map_time_rule_floats_are_centered_like_late_floats() -> Result<(), ProtoError> {
+        let mut core = test_core()?;
+        let mut cfg = core.config().clone();
+        cfg.rules = TrellisConfig::default().rules;
+        core.apply_config(cfg)?;
+        let work = rect(0, 28, 1920, 1052);
+        let tiled = core.map_window(spec("foot"));
+        let tiled_before = geometry_of(&core, tiled);
+        let note = core.map_window(spec(NOTE_POPUP_APP_ID));
+        assert_eq!(
+            geometry_of(&core, tiled),
+            tiled_before,
+            "a rule-floated window never takes a tile"
+        );
+        assert!(core.center_rule_floated_window(note));
+        assert_eq!(geometry_of(&core, note), Some(center_rect(work, 640, 140)));
+        assert!(
+            !core.center_rule_floated_window(note),
+            "already centered: nothing changes"
+        );
+        let shell = core.map_window(spec("trellis-safe-shell"));
+        assert!(core.center_rule_floated_window(shell));
+        assert_eq!(geometry_of(&core, shell), Some(center_rect(work, 680, 440)));
+        assert!(
+            !core.center_rule_floated_window(tiled),
+            "tiled windows keep their tile"
+        );
+        assert_eq!(geometry_of(&core, tiled), tiled_before);
+        assert!(!core.center_rule_floated_window(9_999), "unknown id");
         Ok(())
     }
 

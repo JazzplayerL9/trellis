@@ -113,3 +113,10 @@ Surveyed 2026-12-23 per Rule #5 from the upstream sources before writing `crates
 | **KDE KWin** (commit `0ea31ae7`, Plasma 6.8: removal of `X-KDE-DBUS-Restricted-Interfaces` checks) | GPL-2.0-or-later *(design reference only)* | KWin dropped desktop-file caller checks as pointless because users can override desktop files. This is evidence against an executable allowlist for `trellis-shot`. |
 | **GNOME Shell / Mutter** (`DBusSenderChecker`, `inhibit_remote_access()` on the unlock dialog) | GPL-2.0-or-later *(behavior reference only)* | Its screenshot allowlist is self-described as an "artificial barrier". On the lock screen it stops running screencasts and refuses new ones, the behavior Trellis copies for blackout and lock. |
 | **Smithay** (`image_capture_source` / `image_copy_capture`, PR #1902, unreleased after 0.7) | MIT | Confirmed that 0.7.0 has no capture handlers (and that 0.7's `foreign_toplevel_list` uses random identifiers), so Trellis implements the protocols on the `wayland-protocols` bindings Smithay re-exports. They could move to Smithay's modules once those are released. |
+
+## Mapping `xdg_toplevel`s at the initial commit (`trellis-comp`, 2026-12-23)
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **`dwl`** (`dwl.c`: `createnotify`, `commitnotify`, `mapnotify`) | GPL-3.0-only *(behavior reference only; zero code copied)* | Window rules (`applyrules`) run on the toplevel's `initial_commit`, when `app_id` is known, and again at map; creation only attaches listeners. Trellis now maps a toplevel into `CompositorCore` at its initial commit, so rule-floated popups never briefly tile and resize their neighbours. |
+| **Niri** (`src/handlers/xdg_shell.rs`: `unmapped_windows`, `send_initial_configure`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | New toplevels wait outside the layout as "unmapped"; window rules are resolved and the first configure sent only after the initial commit. Trellis follows the same order (and, like niri, sizes the first configure from the real layout). |
