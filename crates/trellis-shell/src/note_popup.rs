@@ -9,9 +9,11 @@
 //!    centred by a default window rule), drawn into `wl_shm` with the shell's pixel font and
 //!    [`ResolvedTheme`] colours, with keys read straight from `wl_keyboard` + `xkbcommon`
 //!    (the same stack as [`crate::lock_screen`], so it runs and is tested headlessly).
-//! 3. Enter runs `<cmd> note [--window-id <ID>] -- <TEXT>` detached (see
-//!    [`workshop_note_args`] and [`spawn_workshop_note`]) and closes; Escape or a compositor
-//!    `close` cancels; blank text does nothing.
+//! 3. Enter runs `<cmd> note [--window-id <ID>] -- <TEXT>` (see [`workshop_note_args`] and
+//!    [`run_workshop_note`]) and waits briefly for its verdict. Accepted: the popup closes.
+//!    Refused (for example "cannot tell which project"): the popup stays open with the reason
+//!    and the text intact, so a note is never silently lost. Escape or a compositor `close`
+//!    cancels; blank text does nothing.
 //!
 //! # Why the id is captured by the compositor
 //! The popup is a regular toplevel, so once it maps it *is* the focused window
@@ -48,6 +50,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use egui::Color32;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
@@ -117,11 +120,8 @@ pub enum NotePopupError {
 /// How a popup session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoteOutcome {
-    /// The note was handed to the workshop program, running detached as `pid`.
-    Submitted {
-        /// Process id of the spawned workshop program.
-        pid: u32,
-    },
+    /// The workshop accepted the note (or was still running when the popup stopped waiting).
+    Submitted,
     /// The user pressed Escape.
     Cancelled,
     /// The compositor sent `xdg_toplevel::close` (for example on Privacy Blackout).
@@ -175,20 +175,87 @@ pub fn workshop_note_args(window_id: Option<u64>, text: &str) -> Option<Vec<Stri
     Some(args)
 }
 
-/// Starts `program args…` detached and returns its pid without waiting for it.
-///
-/// The child gets its own process group (so it outlives the popup and any signal aimed at the
-/// popup's group) and `/dev/null` as stdin; stdout/stderr are inherited.
+/// How long the popup waits for the workshop's verdict before assuming it was accepted.
+/// `trellis-workshop note` only queries the supervisor and `/proc`, so it answers in well under
+/// a second.
+pub const WORKSHOP_VERDICT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// At most this much of the workshop's stderr is read for the refusal message.
+const MAX_REFUSAL_BYTES: u64 = 4096;
+
+/// What the workshop said about a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteVerdict {
+    /// It exited successfully: the note is queued.
+    Accepted,
+    /// It is still running after the timeout (left running in its own process group).
+    Pending {
+        /// Its process id.
+        pid: u32,
+    },
+    /// It exited with a failure; the message is its first stderr line, without the program
+    /// name prefix.
+    Refused(String),
+}
+
+/// Runs `program args…` in its own process group and waits up to `timeout` for its verdict.
 ///
 /// # Errors
 /// Returns the I/O error from `spawn` (for example `NotFound` when the program is missing).
-pub fn spawn_workshop_note(program: &str, args: &[String]) -> io::Result<u32> {
-    let child = Command::new(program)
+pub fn run_workshop_note(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> io::Result<NoteVerdict> {
+    use std::io::Read as _;
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .process_group(0)
         .spawn()?;
-    Ok(child.id())
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(NoteVerdict::Pending { pid: child.id() });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if status.success() {
+        return Ok(NoteVerdict::Accepted);
+    }
+    let mut stderr = String::new();
+    if let Some(pipe) = child.stderr.take() {
+        let _ = pipe.take(MAX_REFUSAL_BYTES).read_to_string(&mut stderr);
+    }
+    Ok(NoteVerdict::Refused(refusal_message(
+        program, &stderr, status,
+    )))
+}
+
+/// The first non-blank stderr line without a leading `<program name>: `, or a generic message.
+fn refusal_message(program: &str, stderr: &str, status: std::process::ExitStatus) -> String {
+    let name = std::path::Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(program);
+    stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map_or_else(
+            || format!("{name} failed ({status})"),
+            |line| {
+                line.strip_prefix(name)
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .map_or(line, str::trim_start)
+                    .to_owned()
+            },
+        )
 }
 
 /// What a key press did to the popup.
@@ -579,10 +646,19 @@ impl NoteApp {
         let Some(args) = workshop_note_args(self.window_id, self.ui.text()) else {
             return;
         };
-        match spawn_workshop_note(&self.workshop_command, &args) {
-            Ok(pid) => {
-                info!(pid, program = %self.workshop_command, window_id = ?self.window_id, "handed quick note to the workshop");
-                self.outcome = Some(NoteOutcome::Submitted { pid });
+        match run_workshop_note(&self.workshop_command, &args, WORKSHOP_VERDICT_TIMEOUT) {
+            Ok(NoteVerdict::Accepted) => {
+                info!(program = %self.workshop_command, window_id = ?self.window_id, "the workshop queued the quick note");
+                self.outcome = Some(NoteOutcome::Submitted);
+            }
+            Ok(NoteVerdict::Pending { pid }) => {
+                info!(pid, program = %self.workshop_command, "the workshop is still running; assuming the note is queued");
+                self.outcome = Some(NoteOutcome::Submitted);
+            }
+            Ok(NoteVerdict::Refused(reason)) => {
+                warn!(program = %self.workshop_command, %reason, "the workshop refused the quick note");
+                self.ui.error = Some(reason.to_uppercase());
+                self.dirty = true;
             }
             Err(err) => {
                 warn!(program = %self.workshop_command, error = %err, "failed to run the workshop note command");
@@ -912,6 +988,61 @@ mod tests {
     use trellis_proto::TrellisConfig;
 
     use super::*;
+
+    fn sh(script: &str) -> Vec<String> {
+        vec!["-c".to_owned(), script.to_owned()]
+    }
+
+    #[test]
+    fn workshop_verdicts_follow_exit_status_and_stderr() -> io::Result<()> {
+        let quick = Duration::from_secs(5);
+        assert_eq!(
+            run_workshop_note("/bin/sh", &sh("exit 0"), quick)?,
+            NoteVerdict::Accepted
+        );
+        assert_eq!(
+            run_workshop_note(
+                "/bin/sh",
+                &sh("echo >&2; echo 'sh: cannot tell which project' >&2; exit 1"),
+                quick
+            )?,
+            NoteVerdict::Refused("cannot tell which project".to_owned())
+        );
+        assert!(matches!(
+            run_workshop_note("/bin/sh", &sh("exit 3"), quick)?,
+            NoteVerdict::Refused(msg) if msg.starts_with("sh failed")
+        ));
+        assert!(matches!(
+            run_workshop_note("/bin/sh", &sh("sleep 5"), Duration::from_millis(100))?,
+            NoteVerdict::Pending { .. }
+        ));
+        assert!(run_workshop_note("/nonexistent/trellis-workshop", &[], quick).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refusal_messages_drop_only_the_program_prefix() -> io::Result<()> {
+        let failed = Command::new("/bin/sh").args(["-c", "exit 1"]).status()?;
+        let prog = "/usr/bin/trellis-workshop";
+        assert_eq!(
+            refusal_message(
+                prog,
+                "trellis-workshop: no project; run once with --project\n",
+                failed
+            ),
+            "no project; run once with --project"
+        );
+        assert_eq!(
+            refusal_message(prog, "plain failure\n", failed),
+            "plain failure"
+        );
+        assert_eq!(
+            refusal_message(prog, "trellis-workshopper: other\n", failed),
+            "trellis-workshopper: other"
+        );
+        assert!(refusal_message(prog, "  \n", failed).starts_with("trellis-workshop failed"));
+        Ok(())
+    }
 
     #[test]
     fn workshop_args_carry_id_and_text_as_one_element_after_double_dash() {

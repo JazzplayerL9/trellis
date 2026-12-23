@@ -130,6 +130,10 @@
     - Mutants: `capture.rs` 62/62 after follow-ups, `proto::capture` 28/28. In `capture_protocol.rs`, 4 survivors remain: the XWayland branch, and a bit-shift that only matters after 136 years of uptime.
   - **The DRM/GPU capture path is untested on hardware.**
   - `trellis-comp --headless --capture-socket` turns the capture socket on outside a real session. With it, the binaries built for the package took a full 1920x1080 PNG of a private headless desktop. The normal Wayland socket was refused with "not offered screen capture".
+- **First live Trellis session (hardware), 2026-12-23:** session, supervisor, shell, capture socket and `Super+N` all came up on `r114`. Two bugs found:
+  1. **GPU captures were upside down.** Smithay's `GlesMapping::flipped()` is always `true` ("already flipped compared to a lower-left origin"), but `read_back` reversed rows when it was `true`. Now a pure `rows_top_first` helper with tests pins the meaning; the old condition is caught. Headless capture tests never hit the GPU path.
+  2. **A refused note vanished silently.** The popup fired `trellis-workshop note` and closed. In a terminal sitting in `~` the workshop refused ("cannot tell which project"), and the error went to `/dev/null`. Now `run_workshop_note` waits up to 5 s for the verdict; on refusal the popup stays open with the reason and the text. Treating a refusal as accepted is caught by the tests.
+  - Still open: a terminal in `~` has no project. Learning per `app_id` would route every `foot` window to one project.
 - **Health loop: one line reader.** `trellis_proto::line_reader::BoundedLineReader` (feature `tokio`), the supervisor's cancel-safe, size-capped reader, replaces the shell's and `trellis-mcp`'s copies (`7a9a79e`).
   - The MCP client is now cancel-safe under its request timeouts.
   - Helper stderr no longer buffers the rest of an oversized line without limit, and a long line is reported once instead of once per chunk.

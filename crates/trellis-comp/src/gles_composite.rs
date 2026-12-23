@@ -452,19 +452,27 @@ fn read_back(
         .ok()
         .and_then(|w| w.checked_mul(4))
         .ok_or_else(|| "capture row size".to_owned())?;
-    let mut rgba: Vec<u8> = Vec::with_capacity(bytes.len());
-    let rows: Vec<&[u8]> = bytes.chunks_exact(row_bytes).collect();
-    if flipped {
-        for row in rows.iter().rev() {
-            rgba.extend_from_slice(row);
-        }
-    } else {
-        for row in &rows {
-            rgba.extend_from_slice(row);
-        }
-    }
+    let rgba = rows_top_first(bytes, row_bytes, flipped);
     CapturedImage::new(width, height, rgba)
         .ok_or_else(|| "capture readback returned the wrong number of bytes".to_owned())
+}
+
+/// Reorders a `glReadPixels` download so the image's top row comes first.
+///
+/// Smithay's `TextureMapping::flipped` means "flipped compared to a lower-left origin": `true`
+/// says the rows are *already* top-row-first. Smithay's GLES `render` always applies a y-flip to
+/// its projection, so `GlesMapping::flipped()` is always `true` and the bytes need no
+/// reordering. Only an unflipped (GL-native, bottom-row-first) download is reversed. Reading
+/// this backwards made every GPU capture upside down (found on hardware, 2026-12-23).
+fn rows_top_first(bytes: &[u8], row_bytes: usize, flipped: bool) -> Vec<u8> {
+    if flipped || row_bytes == 0 {
+        return bytes.to_vec();
+    }
+    let mut rgba = Vec::with_capacity(bytes.len());
+    for row in bytes.chunks_exact(row_bytes).rev() {
+        rgba.extend_from_slice(row);
+    }
+    rgba
 }
 
 /// Creates an offscreen `size` texture to render a capture into.
@@ -586,4 +594,27 @@ pub fn render_window_capture_gles(
     sync.wait()
         .map_err(|err| format!("capture render did not finish: {err:?}"))?;
     read_back(renderer, target, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rows_top_first;
+
+    // Three one-pixel rows: top (1), middle (2), bottom (3).
+    const TOP_FIRST: [u8; 12] = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
+    const BOTTOM_FIRST: [u8; 12] = [3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1];
+
+    #[test]
+    fn flipped_downloads_are_already_top_first() {
+        // Smithay's GLES renderer always y-flips, so its mappings report `flipped() == true`
+        // and must be kept as they are. Reversing them made hardware captures upside down.
+        assert_eq!(rows_top_first(&TOP_FIRST, 4, true), TOP_FIRST.to_vec());
+    }
+
+    #[test]
+    fn unflipped_gl_downloads_are_reversed() {
+        assert_eq!(rows_top_first(&BOTTOM_FIRST, 4, false), TOP_FIRST.to_vec());
+        assert_eq!(rows_top_first(&[], 4, false), Vec::<u8>::new());
+        assert_eq!(rows_top_first(&TOP_FIRST, 0, false), TOP_FIRST.to_vec());
+    }
 }
