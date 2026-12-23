@@ -180,14 +180,24 @@ pub fn workshop_note_args(window_id: Option<u64>, text: &str) -> Option<Vec<Stri
 /// a second.
 pub const WORKSHOP_VERDICT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// At most this much of the workshop's stderr is read for the refusal message.
+/// At most this much of the workshop's stderr (or stdout) is read.
 const MAX_REFUSAL_BYTES: u64 = 4096;
+
+/// How `trellis-workshop note` starts its stdout when it kept a note as unsorted. This is the
+/// contract between the two programs; `trellis-workshop`'s loop test pins its side.
+pub const UNSORTED_MARKER: &str = "kept as unsorted";
+
+/// How long the "kept as unsorted" notice stays up before the popup closes.
+pub const NOTICE_DURATION: Duration = Duration::from_millis(1500);
 
 /// What the workshop said about a note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoteVerdict {
-    /// It exited successfully: the note is queued.
+    /// It exited successfully: the note is queued for a project.
     Accepted,
+    /// It exited successfully but found no project, so the note waits in the workshop's
+    /// unsorted list (its first stdout line starts with [`UNSORTED_MARKER`]).
+    Unsorted,
     /// It is still running after the timeout (left running in its own process group).
     Pending {
         /// Its process id.
@@ -211,7 +221,7 @@ pub fn run_workshop_note(
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()?;
@@ -226,7 +236,15 @@ pub fn run_workshop_note(
         std::thread::sleep(Duration::from_millis(20));
     };
     if status.success() {
-        return Ok(NoteVerdict::Accepted);
+        let mut stdout = String::new();
+        if let Some(pipe) = child.stdout.take() {
+            let _ = pipe.take(MAX_REFUSAL_BYTES).read_to_string(&mut stdout);
+        }
+        return Ok(if stdout.trim_start().starts_with(UNSORTED_MARKER) {
+            NoteVerdict::Unsorted
+        } else {
+            NoteVerdict::Accepted
+        });
     }
     let mut stderr = String::new();
     if let Some(pipe) = child.stderr.take() {
@@ -279,6 +297,9 @@ pub struct NoteUiState {
     pub target_title: Option<String>,
     /// Last submit error, shown in the urgent colour until the next edit.
     pub error: Option<String>,
+    /// A brief notice after a successful submit (for example "kept as unsorted"), shown in
+    /// the accent colour just before the popup closes.
+    pub notice: Option<String>,
 }
 
 impl NoteUiState {
@@ -289,6 +310,7 @@ impl NoteUiState {
             text: String::new(),
             target_title,
             error: None,
+            notice: None,
         }
     }
 
@@ -515,6 +537,15 @@ pub fn render_note_bgra(
         );
         return;
     }
+    if let Some(notice) = &ui.notice {
+        p.text(
+            pad,
+            footer_y,
+            &ellipsize(notice, glyphs_fitting(inner_w, scale)),
+            theme.accent,
+        );
+        return;
+    }
     p.text(pad, footer_y, "ENTER SEND   ESC CANCEL", theme.muted);
     let count = format!("{}/{MAX_NOTE_CHARS}", ui.char_count());
     let count_x = width
@@ -592,6 +623,8 @@ struct NoteApp {
     xkb_state: Option<xkb::State>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     outcome: Option<NoteOutcome>,
+    /// When to close after showing a notice.
+    close_at: Option<std::time::Instant>,
 }
 
 impl NoteApp {
@@ -643,6 +676,10 @@ impl NoteApp {
     }
 
     fn submit(&mut self) {
+        // Already sent and showing its notice: a second Enter must not send it twice.
+        if self.close_at.is_some() {
+            return;
+        }
         let Some(args) = workshop_note_args(self.window_id, self.ui.text()) else {
             return;
         };
@@ -650,6 +687,12 @@ impl NoteApp {
             Ok(NoteVerdict::Accepted) => {
                 info!(program = %self.workshop_command, window_id = ?self.window_id, "the workshop queued the quick note");
                 self.outcome = Some(NoteOutcome::Submitted);
+            }
+            Ok(NoteVerdict::Unsorted) => {
+                info!(program = %self.workshop_command, window_id = ?self.window_id, "the workshop kept the quick note as unsorted");
+                self.ui.notice = Some("NO PROJECT FOUND: KEPT AS UNSORTED".to_owned());
+                self.dirty = true;
+                self.close_at = Some(std::time::Instant::now() + NOTICE_DURATION);
             }
             Ok(NoteVerdict::Pending { pid }) => {
                 info!(pid, program = %self.workshop_command, "the workshop is still running; assuming the note is queued");
@@ -763,6 +806,7 @@ pub fn run_note_popup(opts: NotePopupOptions) -> Result<NoteOutcome, NotePopupEr
         xkb_state: None,
         keyboard: None,
         outcome: None,
+        close_at: None,
     };
     // Bind the keyboard before the window maps so focus and the keymap arrive with it.
     queue
@@ -795,6 +839,12 @@ fn run_event_loop(
             .map_err(|err| NotePopupError::Dispatch(err.to_string()))?;
         if let Some(outcome) = app.outcome.take() {
             return Ok(outcome);
+        }
+        if app
+            .close_at
+            .is_some_and(|at| std::time::Instant::now() >= at)
+        {
+            return Ok(NoteOutcome::Submitted);
         }
         app.redraw()?;
         conn.flush()
@@ -1007,6 +1057,20 @@ mod tests {
                 quick
             )?,
             NoteVerdict::Refused("cannot tell which project".to_owned())
+        );
+        assert_eq!(
+            run_workshop_note(
+                "/bin/sh",
+                &sh(
+                    "echo 'kept as unsorted: no project found for x (foot)'; echo 'file it with: ...'"
+                ),
+                quick
+            )?,
+            NoteVerdict::Unsorted
+        );
+        assert_eq!(
+            run_workshop_note("/bin/sh", &sh("echo 'queued for /p (Executable)'"), quick)?,
+            NoteVerdict::Accepted
         );
         assert!(matches!(
             run_workshop_note("/bin/sh", &sh("exit 3"), quick)?,
@@ -1243,6 +1307,35 @@ mod tests {
                 ]),
             "faint hint drawn in the muted colour"
         );
+
+        // A notice is drawn in the accent colour (with the accent border), not as an error.
+        let accent_px = |c: &[u8]| {
+            c.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| {
+                    **p == [
+                        theme.accent.b(),
+                        theme.accent.g(),
+                        theme.accent.r(),
+                        theme.accent.a(),
+                    ]
+                })
+                .count()
+        };
+        let before = accent_px(&canvas);
+        ui.notice = Some("NO PROJECT FOUND: KEPT AS UNSORTED".to_owned());
+        render_note_bgra(&mut canvas, w, h, &theme, &ui);
+        assert_eq!(
+            pixel(&canvas, 0, 0),
+            Some(theme.accent),
+            "notice keeps the accent border"
+        );
+        assert!(
+            accent_px(&canvas) > before,
+            "notice text drawn in the accent colour"
+        );
+        ui.notice = None;
 
         ui.error = Some("could not run".to_owned());
         render_note_bgra(&mut canvas, w, h, &theme, &ui);
