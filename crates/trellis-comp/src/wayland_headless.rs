@@ -1180,6 +1180,9 @@ impl HeadlessWaylandState {
 
     /// Pushes every tiled/floating window's authoritative [`Rect`] from [`CompositorCore`]
     /// back to its Wayland `xdg_toplevel` or `XWayland` `X11Surface`.
+    ///
+    /// A Wayland toplevel gets a `configure` only if its size or states (activated, tiled
+    /// edges) differ from what it was last sent, or if it has not had its first configure yet.
     pub(crate) fn push_all_toplevel_configures(&mut self) {
         let wm = self.core.export_wm_state();
         for tracked in self.toplevels.values() {
@@ -1208,7 +1211,14 @@ impl HeadlessWaylandState {
                         }
                     }
                 });
-                tracked.surface.send_configure();
+                // Only windows whose size or states actually changed hear about it: an
+                // unconditional configure to every window on every focus change made each
+                // client re-commit (and some redraw) once per window per focus change.
+                if tracked.surface.is_initial_configure_sent() {
+                    let _ = tracked.surface.send_pending_configure();
+                } else {
+                    tracked.surface.send_configure();
+                }
             }
         }
         for x11 in self.x11_windows.values() {

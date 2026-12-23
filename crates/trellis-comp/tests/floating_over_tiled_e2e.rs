@@ -18,6 +18,9 @@
 //!    redraw. No pixel of the tile may show anything but the terminal's latest frame (or the
 //!    note, where it covers the terminal).
 //!
+//! 3. Windows the note does not concern (neither focused before nor after) get no `configure`
+//!    at all while it opens and closes.
+//!
 //! Pixels come from the CPU compositor (`composite_shm_windows_only`), which builds the same
 //! scene as the GPU path; the GLES passes themselves need a GPU and are not run here.
 
@@ -743,6 +746,102 @@ fn floating_note_over_a_tiled_terminal_never_resizes_it_or_loses_its_pixels() ->
             }
         }
         assert_eq!(holes, 0, "no hole anywhere in the terminal's tile");
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// Maps a bufferless tiled toplevel tagged `tag` (`app_id` `app`) with its initial commit.
+fn map_tiled(
+    client: &mut Client,
+    queue: &mut EventQueue<Client>,
+    tag: u32,
+    app: &str,
+) -> Result<
+    (
+        wl_surface::WlSurface,
+        xdg_surface::XdgSurface,
+        xdg_toplevel::XdgToplevel,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let qh = queue.handle();
+    let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+    let wm_base = client.wm_base.clone().ok_or("no xdg_wm_base")?;
+    let surface = compositor.create_surface(&qh, ());
+    let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, tag);
+    toplevel.set_app_id(app.to_owned());
+    surface.commit();
+    queue.roundtrip(client)?;
+    Ok((surface, xdg, toplevel))
+}
+
+#[test]
+fn floating_note_sends_no_configure_to_windows_it_does_not_concern() -> TestResult {
+    const BYSTANDER: u32 = 3;
+    const FOCUSED: u32 = 4;
+    let dir = runtime_dir();
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &dir,
+        "wayland-trellis-float-1",
+        TrellisConfig::default(),
+        OUT_W,
+        OUT_H,
+    )?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&queue.handle(), ());
+        queue.roundtrip(&mut client)?;
+        let _bystander = map_tiled(&mut client, &mut queue, BYSTANDER, "bystander")?;
+        let _focused = map_tiled(&mut client, &mut queue, FOCUSED, "focused")?;
+        let count = |client: &Client, tag: u32| {
+            client
+                .configures
+                .iter()
+                .filter(|(t, _, _)| *t == tag)
+                .count()
+        };
+        let (bystander_before, focused_before) =
+            (count(&client, BYSTANDER), count(&client, FOCUSED));
+
+        let note = open_note(&mut client, &mut queue)?;
+        note.show(&mut client, &mut queue, &dir, (640, 140))?;
+        note.toplevel.destroy();
+        note.xdg.destroy();
+        note.surface.destroy();
+        queue.roundtrip(&mut client)?;
+        let wm = srv.lock().map_err(|_| "server mutex poisoned")?.wm_state();
+        let focused_id = wm
+            .windows
+            .iter()
+            .find(|w| w.app_id == "focused")
+            .map(|w| w.id);
+        assert_eq!(
+            wm.focused_window_id, focused_id,
+            "focus returns after the note"
+        );
+
+        assert_eq!(
+            count(&client, BYSTANDER) - bystander_before,
+            0,
+            "a window that is neither resized nor (de)activated gets no configure"
+        );
+        assert_eq!(
+            count(&client, FOCUSED) - focused_before,
+            2,
+            "the previously focused window hears exactly: deactivated, then activated"
+        );
         Ok(())
     })();
 
