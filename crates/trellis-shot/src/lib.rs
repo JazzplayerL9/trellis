@@ -381,9 +381,15 @@ impl Client {
                 }
             };
             if ready {
-                guard
-                    .read()
-                    .map_err(|e| ShotError::Wayland(e.to_string()))?;
+                // `WouldBlock` after a ready poll means the read queued nothing for this
+                // queue (say, only a `delete_id`): poll again, as wayland-client's own
+                // `blocking_read` does. It is not a failure.
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(wayland_client::backend::WaylandError::Io(e))
+                        if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(ShotError::Wayland(e.to_string())),
+                }
             }
         }
     }

@@ -858,8 +858,7 @@ fn run_event_loop(
             // SAFETY: `pfd` points to a single valid `pollfd` on the stack.
             let ready = unsafe { libc::poll(&raw mut pfd, 1, 100) };
             if ready > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                guard
-                    .read()
+                crate::wayland_connect::read_ready(guard)
                     .map_err(|err| NotePopupError::Dispatch(err.to_string()))?;
             }
         }

@@ -129,7 +129,8 @@ Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repa
 
 ---
 
-### 3.4 Workshop Voice Mode, AI Brain & Local Memory (`trellis-ai` + `trellis-voice`)
+### 3.4 Workshop Voice Mode, AI Brain & Local Memory (`trellis-ai` + `trellis-voice`) *(part implemented)*
+* **Implemented first slice (`crates/trellis-ai`):** `trellis-ai ask` runs Claude Code headless (`--print`, `stream-json`) with only `trellis-desktop-mcp` loaded (`--strict-mcp-config`). That server exposes the desktop to the model over MCP on stdio: read-only `desktop_state` (windows, focus, outputs from the supervisor) and `screenshot` (a window or the screen through the compositor's trusted capture socket, scaled to 1568 px). Shell and file-editing tools are disallowed. The conversation continues across asks (`$XDG_STATE_HOME/trellis/ai/session`), and nothing runs during Privacy Blackout. Output is a provider-neutral `BrainEvent` stream, which the chat panel, voice (the user's `cadenzia` TTS) and other providers plug into next.
 * **Provider-Agnostic LLM Layer:** Cloud adapters (Anthropic, Gemini, OpenAI-compatible streaming) + local **`ollama` / `llama.cpp`** fallback for offline operation and Safe Mode.
 * **Voice + Text UX:**
   * **Text:** Hotkey triggers a slide-out `egui` console window so you can watch the desktop and crafted apps change live alongside the conversation.

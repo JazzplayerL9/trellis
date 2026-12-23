@@ -8,6 +8,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use smithay_client_toolkit::reexports::client::Connection;
+use smithay_client_toolkit::reexports::client::backend::ReadEventsGuard;
+use smithay_client_toolkit::reexports::client::backend::WaylandError;
 
 /// Connects to `socket` if given, else to `$WAYLAND_DISPLAY`.
 ///
@@ -111,6 +113,23 @@ pub fn discover_wayland_socket_in_dirs(dirs: &[PathBuf]) -> Option<PathBuf> {
 
 fn is_connectable_wayland_socket(path: &Path) -> bool {
     path.exists() && UnixStream::connect(path).is_ok()
+}
+
+/// Reads what the compositor sent after `poll` said the socket is readable. Returns how many
+/// events were queued.
+///
+/// A read that queues no events for this queue (for example only a `wl_display.delete_id`,
+/// which the library handles itself) reports `WouldBlock`. That means "nothing yet, poll
+/// again", exactly as wayland-client's own `blocking_read` treats it, not a failure; treating
+/// it as fatal killed screen captures and could close the lock screen at random.
+///
+/// # Errors
+/// Any other read error.
+pub fn read_ready(guard: ReadEventsGuard) -> Result<usize, WaylandError> {
+    match guard.read() {
+        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+        other => other,
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,39 @@
+[package]
+name = "trellis-ai"
+description = "Trellis's AI loop: Claude as the desktop's brain, with the desktop served to it over MCP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trellis-ai"
+path = "src/bin/trellis_ai.rs"
+
+[[bin]]
+name = "trellis-desktop-mcp"
+path = "src/bin/trellis_desktop_mcp.rs"
+
+[dependencies]
+base64.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+trellis-client.workspace = true
+trellis-mcp.workspace = true
+trellis-proto.workspace = true
+trellis-shot.workspace = true
+
+[dev-dependencies]
+trellis-comp.workspace = true
+png.workspace = true
+trellis-test-support.workspace = true

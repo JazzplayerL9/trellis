@@ -136,6 +136,13 @@
   - Follow-up, **unsorted remarks**: a remark with no identifiable project is kept in `unsorted/` instead of refused.
     - `trellis-workshop assign <PROJECT> [IDs] [--remember]` files it; remembering the app is opt-in, so terminals are never misfiled. `status` lists unsorted remarks first.
     - The end-to-end test covers kept, assigned, opt-in learning and refused ids. Two deliberate breaks were each caught: the unsorted copy left behind, and always remembering.
+- **AI loop, first slice (`crates/trellis-ai`):**
+  - `trellis-ai ask …` streams a reply from Claude Code run headless; `trellis-ai new` starts a fresh conversation.
+  - `trellis-desktop-mcp` serves the desktop over MCP: read-only `desktop_state` and `screenshot`, answering both protocol eras.
+  - Verified live: Claude listed the open windows and saw the screen.
+  - Tests: 16 unit tests, plus a real-compositor e2e (screen capture scaled 2560x1600 to 1568x980, a missing window, blackout refusal without a supervisor). Three breaks were caught: no scaling, user MCP servers not excluded, a missing supervisor blocking screenshots.
+  - Fixed along the way: `trellis-shot`, the note popup and the lock screen treated `WouldBlock` after a ready poll as fatal. Live window captures failed 3/3 before and passed 3/3 after; the lock screen could have closed at random. Shared helper: `trellis_shell::wayland_connect::read_ready`.
+  - Next: provider choice with fallback (Claude, Gemini, local llama.cpp), a chat panel, voice, action tools.
 - **Popup says when a note went to unsorted:** `trellis-workshop note` starts its stdout with `kept as unsorted` (the `UNSORTED_MARKER` contract). The popup shows "NO PROJECT FOUND: KEPT AS UNSORTED" in the accent colour for 1.5 s, then closes; Enter during the notice does not resend. The break "unsorted treated as queued" is caught.
 - **Flicker and missing content with `Super+N` over foot** (agent, hardware report): every new `xdg_toplevel` was mapped at `get_toplevel`, before its `app_id`, so the floating note popup was tiled for one request. Each tiled window got a shrink then a restore `configure`, and foot passed both to its pty: two `SIGWINCH`s, so full-screen TUIs like Claude Code redrew at the wrong width and lost content.
   - Fix `66225f2`: windows are mapped at their initial commit, as in dwl and niri, so rules see the `app_id`. Rule-floated windows are centred at map.

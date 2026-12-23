@@ -1,0 +1,214 @@
+//! The live desktop behind [`crate::mcp_server::Desktop`]: state from the supervisor, pixels
+//! from the compositor's trusted capture socket.
+//!
+//! Both sources already enforce Privacy Blackout: the supervisor answers a snapshot request
+//! during blackout with a disconnect ([`trellis_client::Answer::Blackout`]), and the compositor
+//! refuses captures while blacked out or locked. This module turns those into sentences the
+//! model can act on, and shapes the snapshot into the small view the model needs (the full
+//! snapshot carries the whole configuration, which is noise for a model).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use trellis_client::Answer;
+use trellis_proto::state::{StateSnapshot, WindowSummary};
+
+use crate::image::Rgba;
+use crate::mcp_server::{Desktop, ShotTarget};
+
+/// How long a capture may take before the tool gives up.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Said when the desktop refuses because of Privacy Blackout.
+pub const BLACKOUT_REASON: &str =
+    "Privacy Blackout is on: the desktop is hidden from AI until the user turns it off.";
+
+/// Said when no Trellis session is running.
+pub const NO_SESSION_REASON: &str = "No Trellis session is running.";
+
+/// The real desktop.
+#[derive(Debug)]
+pub struct LiveDesktop {
+    supervisor_socket: PathBuf,
+    capture_socket: Option<PathBuf>,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl LiveDesktop {
+    /// A desktop reached through these sockets. `capture_socket` is `None` when the session
+    /// has none (screenshots then say so).
+    ///
+    /// # Errors
+    /// Returns the I/O error if the async runtime cannot start.
+    pub fn new(
+        supervisor_socket: PathBuf,
+        capture_socket: Option<PathBuf>,
+    ) -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        Ok(Self {
+            supervisor_socket,
+            capture_socket,
+            runtime,
+        })
+    }
+
+    /// The supervisor's snapshot, `None` when no supervisor runs. Blackout and an unreachable
+    /// supervisor are refusals.
+    fn snapshot(&self) -> Result<Option<StateSnapshot>, String> {
+        match self
+            .runtime
+            .block_on(trellis_client::query(&self.supervisor_socket))
+        {
+            Ok(Answer::Snapshot(snapshot)) => Ok(Some(*snapshot)),
+            Ok(Answer::Blackout) => Err(BLACKOUT_REASON.to_owned()),
+            Ok(Answer::NoSession) => Ok(None),
+            Err(err) => Err(format!("Could not reach the Trellis supervisor: {err}")),
+        }
+    }
+}
+
+impl Desktop for LiveDesktop {
+    fn state(&mut self) -> Result<Value, String> {
+        self.snapshot()?
+            .map(|snapshot| view(&snapshot))
+            .ok_or_else(|| NO_SESSION_REASON.to_owned())
+    }
+
+    fn screenshot(&mut self, target: &ShotTarget) -> Result<Rgba, String> {
+        // Ask the supervisor first: it is the authority on blackout, and it knows which output
+        // has focus. Without a supervisor the compositor still refuses captures during
+        // blackout and while locked, so capturing stays safe.
+        let focused_output = self.snapshot()?.and_then(|s| s.wm.focused_output);
+        let Some(socket) = &self.capture_socket else {
+            return Err("This session has no screen capture socket.".to_owned());
+        };
+        let target = match target {
+            ShotTarget::Window(id) => trellis_shot::Target::Window(*id),
+            ShotTarget::Output(Some(name)) => trellis_shot::Target::Output(Some(name.clone())),
+            ShotTarget::Output(None) => trellis_shot::Target::Output(focused_output),
+        };
+        let options = trellis_shot::CaptureOptions {
+            paint_cursor: false,
+            timeout: CAPTURE_TIMEOUT,
+        };
+        trellis_shot::capture(socket, &target, options)
+            .map(Rgba::from)
+            .map_err(|err| capture_reason(&err))
+    }
+}
+
+fn capture_reason(err: &trellis_shot::ShotError) -> String {
+    use trellis_shot::ShotError;
+    match err {
+        ShotError::NoSuchWindow(id) => {
+            format!("There is no window {id}; call desktop_state for current ids.")
+        }
+        ShotError::NoSuchOutput(name) => format!("There is no output named {name}."),
+        other => format!("The compositor did not capture it: {other}"),
+    }
+}
+
+/// Workspace numbers (1-based) in a tag mask.
+fn workspaces(tag_mask: u16) -> Vec<u32> {
+    (0..16_u32)
+        .filter(|bit| tag_mask & (1 << bit) != 0)
+        .map(|bit| bit + 1)
+        .collect()
+}
+
+fn window_view(window: &WindowSummary, focused: Option<u64>) -> Value {
+    json!({
+        "id": window.id,
+        "title": window.title,
+        "app_id": window.app_id,
+        "output": window.output,
+        "workspaces": workspaces(window.tag_mask),
+        "focused": focused == Some(window.id),
+        "floating": window.floating,
+        "fullscreen": window.fullscreen,
+        "urgent": window.urgent,
+        "geometry": {
+            "x": window.geometry.x, "y": window.geometry.y,
+            "width": window.geometry.width, "height": window.geometry.height,
+        },
+    })
+}
+
+/// The part of a snapshot the model needs.
+#[must_use]
+pub fn view(snapshot: &StateSnapshot) -> Value {
+    let focused = snapshot.wm.focused_window_id;
+    json!({
+        "focused_window_id": focused,
+        "focused_output": snapshot.wm.focused_output,
+        "outputs": snapshot.wm.outputs,
+        "windows": snapshot
+            .wm
+            .windows
+            .iter()
+            .map(|w| window_view(w, focused))
+            .collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trellis_proto::state::Rect;
+
+    #[test]
+    fn tag_masks_become_workspace_numbers() {
+        assert_eq!(workspaces(0), Vec::<u32>::new());
+        assert_eq!(workspaces(0b1), [1]);
+        assert_eq!(workspaces(0b1_0000_0101), [1, 3, 9]);
+    }
+
+    #[test]
+    fn the_view_marks_focus_and_leaves_out_the_config() {
+        let mut snapshot = StateSnapshot::default();
+        for (id, title) in [(4, "foot"), (9, "Tsiar Nomara")] {
+            snapshot.wm.windows.push(WindowSummary {
+                id,
+                title: title.to_owned(),
+                app_id: "app".to_owned(),
+                tag_mask: 0b10,
+                output: "eDP-1".to_owned(),
+                floating: false,
+                fullscreen: false,
+                urgent: false,
+                geometry: Rect {
+                    x: 1,
+                    y: 2,
+                    width: 3,
+                    height: 4,
+                },
+                pid: None,
+            });
+        }
+        snapshot.wm.focused_window_id = Some(9);
+        let v = view(&snapshot);
+        assert_eq!(v.get("config"), None);
+        assert_eq!(v.pointer("/focused_window_id"), Some(&json!(9)));
+        assert_eq!(v.pointer("/windows/0/focused"), Some(&json!(false)));
+        assert_eq!(v.pointer("/windows/1/focused"), Some(&json!(true)));
+        assert_eq!(v.pointer("/windows/1/title"), Some(&json!("Tsiar Nomara")));
+        assert_eq!(v.pointer("/windows/1/workspaces"), Some(&json!([2])));
+        assert_eq!(v.pointer("/windows/1/geometry/height"), Some(&json!(4)));
+    }
+
+    #[test]
+    fn a_missing_session_is_a_sentence_not_a_crash() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("trellis-ai-nosession-{}", std::process::id()));
+        let mut desktop =
+            LiveDesktop::new(dir.join("supervisor.sock"), None).map_err(|e| e.to_string())?;
+        assert_eq!(desktop.state(), Err(NO_SESSION_REASON.to_owned()));
+        assert_eq!(
+            desktop.screenshot(&ShotTarget::Output(None)),
+            Err("This session has no screen capture socket.".to_owned())
+        );
+        Ok(())
+    }
+}

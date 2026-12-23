@@ -1,0 +1,564 @@
+//! The desktop as an MCP server: what Claude can see of Trellis, and later what it can do.
+//!
+//! `trellis-desktop-mcp` speaks MCP over stdio to the model's client (Claude Code, run by
+//! `trellis-ai`). This module is its pure core: [`McpServer::handle_line`] takes one JSON-RPC
+//! line and returns the reply line, with the live desktop behind the [`Desktop`] trait so tests
+//! use a fake.
+//!
+//! # Both protocol eras
+//! A server cannot choose its client's era, so it answers both (MCP 2026-07-28, *Lifecycle*):
+//! * **modern** clients probe with `server/discover` and send `_meta` on every request;
+//! * **legacy** clients open with `initialize` and `notifications/initialized`.
+//!
+//! `initialize` echoes the client's requested version when this server knows it, otherwise
+//! offers the newest legacy version, as the legacy lifecycle requires. Requests arriving before
+//! `initialize` are served anyway: the server holds no per-session state, so refusing them
+//! would only break modern clients.
+//!
+//! # Tools
+//! Read-only for now, so all are annotated `readOnlyHint` (Tier 0 under the architecture's
+//! permission tiers):
+//! * `desktop_state`: outputs, windows (id, title, `app_id`, workspace, flags, geometry) and
+//!   which window has focus;
+//! * `screenshot`: a PNG of one window, or of a whole output, scaled so its long edge is at
+//!   most [`MAX_IMAGE_EDGE`] pixels (the size the model sees anyway, so the rest is wasted
+//!   bytes).
+//!
+//! A tool failure (blackout, no session, no such window) is a tool *result* with `isError`,
+//! not a JSON-RPC error, so the model reads the reason and can adapt; JSON-RPC errors are kept
+//! for malformed requests (MCP *Server → Tools → Error Handling*).
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+use trellis_mcp::jsonrpc::{
+    INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, PARSE_ERROR, RequestId, RpcError, decode_line,
+    encode_response,
+};
+use trellis_mcp::protocol::{LEGACY_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSION};
+
+use crate::image::{Png, scale_to_fit};
+
+/// The name this server reports, and the key Claude Code prefixes its tools with
+/// (`mcp__trellis__desktop_state`).
+pub const SERVER_NAME: &str = "trellis";
+
+/// Longest image edge sent to the model, in pixels. Claude scales anything larger down to
+/// about this size before looking at it, so sending more only costs bandwidth.
+pub const MAX_IMAGE_EDGE: u32 = 1568;
+
+/// What to show in a screenshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShotTarget {
+    /// The window with this id (from `desktop_state`).
+    Window(u64),
+    /// The whole output with this name, or the focused output for `None`.
+    Output(Option<String>),
+}
+
+/// The live desktop, as the server needs it. Errors are plain sentences for the model.
+pub trait Desktop {
+    /// The desktop's state as JSON for the model.
+    ///
+    /// # Errors
+    /// A sentence saying why the state is unavailable (blackout, no session).
+    fn state(&mut self) -> Result<Value, String>;
+
+    /// A capture of `target` as RGBA rows.
+    ///
+    /// # Errors
+    /// A sentence saying why nothing was captured.
+    fn screenshot(&mut self, target: &ShotTarget) -> Result<crate::image::Rgba, String>;
+}
+
+/// The MCP server's state across lines.
+#[derive(Debug, Default)]
+pub struct McpServer {
+    /// Set once a legacy client has sent `initialize`.
+    initialized: bool,
+}
+
+impl McpServer {
+    /// A server that has not seen `initialize` yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { initialized: false }
+    }
+
+    /// Whether a legacy client has completed `initialize`.
+    #[must_use]
+    pub const fn initialized(&self) -> bool {
+        self.initialized
+    }
+
+    /// Handles one line from the client and returns the reply line (newline included), or
+    /// `None` when nothing is owed (notifications and stray responses).
+    pub fn handle_line(&mut self, line: &str, desktop: &mut dyn Desktop) -> Option<String> {
+        if line.trim().is_empty() {
+            return None;
+        }
+        match decode_line(line) {
+            Ok(Incoming::Request { id, method, params }) => {
+                let outcome = self.dispatch(&method, &params, desktop);
+                reply(&id, outcome)
+            }
+            Ok(Incoming::Notification { .. } | Incoming::Response { .. }) => None,
+            // The id is unknown when the line doesn't parse; JSON-RPC answers with a null id,
+            // which `RequestId` cannot express, so the error goes out with id 0... no: stay
+            // silent instead of inventing an id, and let the client time out.
+            Err(err) => {
+                tracing::warn!(error = %err, "ignoring an undecodable line");
+                let _ = PARSE_ERROR;
+                None
+            }
+        }
+    }
+
+    fn dispatch(
+        &mut self,
+        method: &str,
+        params: &Value,
+        desktop: &mut dyn Desktop,
+    ) -> Result<Value, RpcError> {
+        match method {
+            "server/discover" => Ok(discover()),
+            "initialize" => {
+                self.initialized = true;
+                Ok(initialize(params))
+            }
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": tool_list() })),
+            "tools/call" => call_tool(params, desktop),
+            other => Err(RpcError {
+                code: METHOD_NOT_FOUND,
+                message: format!("method not found: {other}"),
+                data: None,
+            }),
+        }
+    }
+}
+
+fn reply(id: &RequestId, outcome: Result<Value, RpcError>) -> Option<String> {
+    match encode_response(id, outcome) {
+        Ok(line) => Some(line),
+        Err(err) => {
+            tracing::error!(error = %err, "could not encode a reply");
+            None
+        }
+    }
+}
+
+fn server_info() -> Value {
+    json!({ "name": SERVER_NAME, "title": "Trellis desktop", "version": env!("CARGO_PKG_VERSION") })
+}
+
+fn capabilities() -> Value {
+    json!({ "tools": { "listChanged": false } })
+}
+
+fn discover() -> Value {
+    json!({
+        "supportedVersions": [MODERN_PROTOCOL_VERSION],
+        "capabilities": capabilities(),
+        "serverInfo": server_info(),
+        "instructions": INSTRUCTIONS,
+    })
+}
+
+/// Versions a legacy client may ask for and get, newest first: the client's list plus the
+/// oldest revision still in use.
+fn legacy_versions() -> impl Iterator<Item = &'static str> {
+    LEGACY_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .chain(std::iter::once("2024-11-05"))
+}
+
+fn initialize(params: &Value) -> Value {
+    let requested = params.get("protocolVersion").and_then(Value::as_str);
+    let version = requested
+        .and_then(|asked| legacy_versions().find(|v| *v == asked))
+        .or_else(|| legacy_versions().next())
+        .unwrap_or("2025-06-18");
+    json!({
+        "protocolVersion": version,
+        "capabilities": capabilities(),
+        "serverInfo": server_info(),
+        "instructions": INSTRUCTIONS,
+    })
+}
+
+/// How the server describes itself to the model.
+const INSTRUCTIONS: &str = "The user's Trellis desktop. Call desktop_state to learn which \
+windows are open and which has focus, and screenshot to see a window or the whole screen. \
+Window ids come from desktop_state.";
+
+fn tool_list() -> Value {
+    let read_only =
+        json!({ "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false });
+    json!([
+        {
+            "name": "desktop_state",
+            "title": "Desktop state",
+            "description": "The desktop right now: outputs, every window (id, title, app_id, \
+    workspace numbers, floating/fullscreen/urgent, geometry in logical pixels) and the focused \
+    window's id.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": read_only,
+        },
+        {
+            "name": "screenshot",
+            "title": "Screenshot",
+            "description": "A picture of one window (window_id from desktop_state) or, \
+    without window_id, of the whole screen. Refused while the desktop is locked or in Privacy \
+    Blackout.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window_id": { "type": "integer", "minimum": 0,
+                                   "description": "Window to capture; omit for the screen." },
+                    "output": { "type": "string",
+                                "description": "Output name for a screen capture; omit for the focused one." }
+                },
+                "additionalProperties": false
+            },
+            "annotations": read_only,
+        }
+    ])
+}
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError {
+        code: INVALID_PARAMS,
+        message: message.into(),
+        data: None,
+    }
+}
+
+fn tool_error(message: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": message }], "isError": true })
+}
+
+fn call_tool(params: &Value, desktop: &mut dyn Desktop) -> Result<Value, RpcError> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("tools/call needs a tool name"))?;
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !args.is_object() {
+        return Err(invalid("tool arguments must be an object"));
+    }
+    match name {
+        "desktop_state" => Ok(match desktop.state() {
+            Ok(state) => {
+                let text =
+                    serde_json::to_string_pretty(&state).unwrap_or_else(|_| state.to_string());
+                json!({ "content": [{ "type": "text", "text": text }], "structuredContent": state })
+            }
+            Err(reason) => tool_error(&reason),
+        }),
+        "screenshot" => Ok(screenshot(&args, desktop)),
+        other => Err(invalid(format!("unknown tool: {other}"))),
+    }
+}
+
+fn screenshot(args: &Value, desktop: &mut dyn Desktop) -> Value {
+    let target = match args.get("window_id") {
+        None | Some(Value::Null) => ShotTarget::Output(
+            args.get("output")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        ),
+        Some(id) => match id.as_u64() {
+            Some(id) => ShotTarget::Window(id),
+            None => return tool_error("window_id must be a non-negative integer"),
+        },
+    };
+    let image = match desktop.screenshot(&target) {
+        Ok(image) => image,
+        Err(reason) => return tool_error(&reason),
+    };
+    let (width, height) = (image.width, image.height);
+    let shown = scale_to_fit(&image, MAX_IMAGE_EDGE);
+    let png = match Png::encode(&shown) {
+        Ok(png) => png,
+        Err(reason) => return tool_error(&format!("could not encode the screenshot: {reason}")),
+    };
+    let what = match &target {
+        ShotTarget::Window(id) => format!("window {id}"),
+        ShotTarget::Output(Some(name)) => format!("output {name}"),
+        ShotTarget::Output(None) => "the screen".to_owned(),
+    };
+    let size = if (shown.width, shown.height) == (width, height) {
+        format!("{width}x{height}")
+    } else {
+        format!(
+            "{}x{} (scaled from {width}x{height})",
+            shown.width, shown.height
+        )
+    };
+    json!({
+        "content": [
+            { "type": "text", "text": format!("Screenshot of {what}, {size}.") },
+            {
+                "type": "image",
+                "mimeType": "image/png",
+                "data": base64::engine::general_purpose::STANDARD.encode(png.bytes()),
+            }
+        ]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::Rgba;
+
+    /// A desktop with two windows, or one that refuses everything.
+    struct Fake {
+        refuse: Option<&'static str>,
+        shots: Vec<ShotTarget>,
+    }
+
+    impl Fake {
+        const fn open() -> Self {
+            Self {
+                refuse: None,
+                shots: Vec::new(),
+            }
+        }
+    }
+
+    impl Desktop for Fake {
+        fn state(&mut self) -> Result<Value, String> {
+            self.refuse.map_or_else(
+                || Ok(json!({ "focused_window_id": 7, "windows": [{ "id": 7 }] })),
+                |reason| Err(reason.to_owned()),
+            )
+        }
+
+        fn screenshot(&mut self, target: &ShotTarget) -> Result<Rgba, String> {
+            self.shots.push(target.clone());
+            if let Some(reason) = self.refuse {
+                return Err(reason.to_owned());
+            }
+            Ok(Rgba::filled(3200, 100, [10, 20, 30, 255]))
+        }
+    }
+
+    fn call(server: &mut McpServer, desktop: &mut Fake, request: &Value) -> Result<Value, String> {
+        let line = format!("{request}\n");
+        let reply = server.handle_line(&line, desktop).ok_or("no reply")?;
+        serde_json::from_str(&reply).map_err(|e| e.to_string())
+    }
+
+    fn request(id: i64, method: &str, params: &Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    }
+
+    #[test]
+    fn answers_both_protocol_eras() -> Result<(), String> {
+        let mut server = McpServer::new();
+        let mut desk = Fake::open();
+
+        let discover = call(
+            &mut server,
+            &mut desk,
+            &request(1, "server/discover", &json!({})),
+        )?;
+        assert_eq!(
+            discover.pointer("/result/supportedVersions/0"),
+            Some(&json!(MODERN_PROTOCOL_VERSION))
+        );
+        assert_eq!(
+            discover.pointer("/result/serverInfo/name"),
+            Some(&json!(SERVER_NAME))
+        );
+
+        // A legacy client gets the version it asked for when known, else the newest legacy one.
+        let init = call(
+            &mut server,
+            &mut desk,
+            &request(2, "initialize", &json!({ "protocolVersion": "2025-06-18" })),
+        )?;
+        assert_eq!(
+            init.pointer("/result/protocolVersion"),
+            Some(&json!("2025-06-18"))
+        );
+        assert!(server.initialized());
+        let init = call(
+            &mut server,
+            &mut desk,
+            &request(3, "initialize", &json!({ "protocolVersion": "1999-01-01" })),
+        )?;
+        assert_eq!(
+            init.pointer("/result/protocolVersion"),
+            LEGACY_PROTOCOL_VERSIONS.first().map(|v| json!(v)).as_ref()
+        );
+        assert!(init.pointer("/result/capabilities/tools").is_some());
+
+        // Notifications get no reply; unknown methods get a JSON-RPC error.
+        let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert_eq!(server.handle_line(&note.to_string(), &mut desk), None);
+        let unknown = call(
+            &mut server,
+            &mut desk,
+            &request(4, "resources/list", &json!({})),
+        )?;
+        assert_eq!(
+            unknown.pointer("/error/code"),
+            Some(&json!(METHOD_NOT_FOUND))
+        );
+        assert_eq!(server.handle_line("not json\n", &mut desk), None);
+        Ok(())
+    }
+
+    #[test]
+    fn lists_read_only_tools() -> Result<(), String> {
+        let mut server = McpServer::new();
+        let mut desk = Fake::open();
+        let list = call(
+            &mut server,
+            &mut desk,
+            &request(1, "tools/list", &json!({})),
+        )?;
+        let tools = list
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .ok_or("no tools")?;
+        let names: Vec<_> = tools.iter().filter_map(|t| t.get("name")).collect();
+        assert_eq!(names, [&json!("desktop_state"), &json!("screenshot")]);
+        assert!(
+            tools
+                .iter()
+                .all(|t| t.pointer("/annotations/readOnlyHint") == Some(&json!(true)))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_state_is_text_and_structured() -> Result<(), String> {
+        let mut server = McpServer::new();
+        let mut desk = Fake::open();
+        let reply = call(
+            &mut server,
+            &mut desk,
+            &request(1, "tools/call", &json!({ "name": "desktop_state" })),
+        )?;
+        assert_eq!(
+            reply.pointer("/result/structuredContent/focused_window_id"),
+            Some(&json!(7))
+        );
+        let text = reply
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or("no text")?;
+        assert!(text.contains("\"focused_window_id\": 7"), "{text}");
+        assert_eq!(reply.pointer("/result/isError"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn screenshots_are_scaled_pngs_of_the_asked_target() -> Result<(), String> {
+        let mut server = McpServer::new();
+        let mut desk = Fake::open();
+        let reply = call(
+            &mut server,
+            &mut desk,
+            &request(
+                1,
+                "tools/call",
+                &json!({ "name": "screenshot", "arguments": { "window_id": 7 } }),
+            ),
+        )?;
+        let caption = reply
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or("no caption")?;
+        assert_eq!(
+            caption,
+            "Screenshot of window 7, 1568x49 (scaled from 3200x100)."
+        );
+        assert_eq!(
+            reply.pointer("/result/content/1/mimeType"),
+            Some(&json!("image/png"))
+        );
+        let data = reply
+            .pointer("/result/content/1/data")
+            .and_then(Value::as_str)
+            .ok_or("no data")?;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(png.get(..8), Some(&b"\x89PNG\r\n\x1a\n"[..]));
+
+        let _ = call(
+            &mut server,
+            &mut desk,
+            &request(
+                2,
+                "tools/call",
+                &json!({ "name": "screenshot", "arguments": { "output": "DP-1" } }),
+            ),
+        )?;
+        let _ = call(
+            &mut server,
+            &mut desk,
+            &request(3, "tools/call", &json!({ "name": "screenshot" })),
+        )?;
+        assert_eq!(
+            desk.shots,
+            [
+                ShotTarget::Window(7),
+                ShotTarget::Output(Some("DP-1".to_owned())),
+                ShotTarget::Output(None)
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn refusals_are_tool_errors_the_model_can_read() -> Result<(), String> {
+        let mut server = McpServer::new();
+        let mut desk = Fake {
+            refuse: Some("Privacy Blackout is on."),
+            shots: Vec::new(),
+        };
+        for (id, name) in [(1, "desktop_state"), (2, "screenshot")] {
+            let reply = call(
+                &mut server,
+                &mut desk,
+                &request(id, "tools/call", &json!({ "name": name })),
+            )?;
+            assert_eq!(
+                reply.pointer("/result/isError"),
+                Some(&json!(true)),
+                "{name}"
+            );
+            assert_eq!(
+                reply.pointer("/result/content/0/text"),
+                Some(&json!("Privacy Blackout is on.")),
+                "{name}"
+            );
+        }
+        let bad = call(
+            &mut server,
+            &mut desk,
+            &request(
+                3,
+                "tools/call",
+                &json!({ "name": "screenshot", "arguments": { "window_id": -1 } }),
+            ),
+        )?;
+        assert_eq!(bad.pointer("/result/isError"), Some(&json!(true)));
+        let unknown = call(
+            &mut server,
+            &mut desk,
+            &request(4, "tools/call", &json!({ "name": "rm_rf" })),
+        )?;
+        assert_eq!(unknown.pointer("/error/code"), Some(&json!(INVALID_PARAMS)));
+        Ok(())
+    }
+}

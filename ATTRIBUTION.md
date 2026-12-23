@@ -120,3 +120,11 @@ Surveyed 2026-12-23 per Rule #5 from the upstream sources before writing `crates
 | :--- | :--- | :--- |
 | **`dwl`** (`dwl.c`: `createnotify`, `commitnotify`, `mapnotify`) | GPL-3.0-only *(behavior reference only; zero code copied)* | Window rules (`applyrules`) run on the toplevel's `initial_commit`, when `app_id` is known, and again at map; creation only attaches listeners. Trellis now maps a toplevel into `CompositorCore` at its initial commit, so rule-floated popups never briefly tile and resize their neighbours. |
 | **Niri** (`src/handlers/xdg_shell.rs`: `unmapped_windows`, `send_initial_configure`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | New toplevels wait outside the layout as "unmapped"; window rules are resolved and the first configure sent only after the initial commit. Trellis follows the same order (and, like niri, sizes the first configure from the real layout). |
+
+## The AI loop: `trellis-ai` and `trellis-desktop-mcp` (2026-12-23)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Model Context Protocol** (2026-07-28 *Lifecycle*, *Server → Tools*, *Transports → stdio*) | MIT (specification) | The desktop is served as an MCP server on stdio that answers both eras (`server/discover` and legacy `initialize`), annotates read-only tools with `readOnlyHint`, and reports tool failures as results with `isError` so the model can read them, keeping JSON-RPC errors for malformed requests. |
+| **Claude Code CLI** (`--print`, `--output-format stream-json` with `--verbose`, `--mcp-config`, `--strict-mcp-config`, `--allowedTools`/`--disallowedTools`, `--resume`) | Proprietary *(used as an external program; zero code copied)* | The brain runs headless with only the desktop server loaded and a read-only allow list; its `stream-json` events (`system/init`, `assistant` content blocks, `result`) become Trellis's provider-neutral `BrainEvent` stream. |
+| **wayland-client** (`conn.rs`: `blocking_read`) | MIT | After a ready `poll`, a read that queues no events for this queue reports `WouldBlock`; wayland-client's own loop treats that as "0 events, retry". `trellis-shot`, the note popup and the lock screen now do the same instead of failing. |
