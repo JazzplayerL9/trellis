@@ -125,14 +125,11 @@ impl Store {
     /// # Errors
     /// Returns [`WorkshopError::Store`] when neither variable is set.
     pub fn from_env() -> Result<Self, WorkshopError> {
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::State, "workshop")
+            .map(Self::new)
             .ok_or_else(|| {
-                WorkshopError::Store("neither $XDG_STATE_HOME nor $HOME is set".into())
-            })?;
-        Ok(Self::new(base.join("trellis/workshop")))
+                WorkshopError::Store("neither $XDG_STATE_HOME nor $HOME is set and absolute".into())
+            })
     }
 
     /// The store's root.

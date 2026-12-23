@@ -113,6 +113,10 @@
     - A real Claude Code smoke run (Haiku, scratch repo) turned "teh should be the" into a commit on the workshop branch.
 - **CI:** `.github/workflows/ci.yml` runs `./scripts/verify.sh --online` on every push and pull request (ubuntu-24.04 runner, not containerized, because Docker's seccomp profile can block the Landlock syscalls).
 - **Commits:** `bd944ba` trellis-workshop; `0fd340c` GitHub Actions CI.
+- **Health loop: shared XDG paths.**
+  - New `trellis_proto::xdg` (`BaseDir`, `base_dir`, `trellis_path`, plus pure `*_from` variants for tests) replaces hand-rolled copies in `trellis-mcp`, `trellis-workshop` (config and store), `trellis-sandbox`, `trellis-supervisor` and `trellis-rescue-tui`.
+  - The copies disagreed. Now a relative or empty `XDG_*` value is always ignored, as the spec requires (the supervisor and rescue TUI used to accept one), and `HOME` must be absolute.
+  - Pending, to avoid conflicts with in-flight agent branches: the compositor (`runtime_config.rs`) and shell (`drawer.rs`, `lock_screen.rs`, `safe_shell.rs`) copies.
 - **First CI run found two real test bugs:**
   1. Ubuntu's `dash` `echo` expands `\n`, which split the fake Claude's JSON. Fake replies now use `printf '%s\n'`.
   2. A latent `ETXTBSY` race when a test writes and then runs a script while other test threads fork.

@@ -28,6 +28,7 @@ pub mod power;
 pub mod runtime_paths;
 pub mod state;
 pub mod tool_lifecycle;
+pub mod xdg;
 
 pub use config::{
     DEFAULT_CLOCK_FORMAT, DisplayConfig, TrellisConfig, format_clock, is_valid_clock_format,

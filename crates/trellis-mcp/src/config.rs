@@ -195,27 +195,11 @@ impl McpConfig {
     }
 }
 
-/// `$XDG_CONFIG_HOME/trellis/mcp.toml`, else `$HOME/.config/trellis/mcp.toml`.
+/// `$XDG_CONFIG_HOME/trellis/mcp.toml`, else `$HOME/.config/trellis/mcp.toml` (see
+/// [`trellis_proto::xdg`]).
 #[must_use]
 pub fn default_config_path() -> Option<PathBuf> {
-    config_path_from(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
-}
-
-/// [`default_config_path`] from explicit values: a relative `XDG_CONFIG_HOME` is ignored, as
-/// the XDG Base Directory specification requires.
-#[must_use]
-pub fn config_path_from(
-    xdg_config_home: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-) -> Option<PathBuf> {
-    let base = xdg_config_home
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("trellis").join(CONFIG_FILE_NAME))
+    trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::Config, CONFIG_FILE_NAME)
 }
 
 /// Whether `name` is a valid server name.
@@ -377,26 +361,6 @@ mod tests {
             ToolDecision::Confirm
         );
         Ok(())
-    }
-
-    #[test]
-    fn config_path_follows_xdg() {
-        let p = |x: Option<&str>, h: Option<&str>| {
-            config_path_from(x.map(Into::into), h.map(Into::into))
-        };
-        assert_eq!(
-            p(Some("/x"), Some("/h")),
-            Some(PathBuf::from("/x/trellis/mcp.toml"))
-        );
-        assert_eq!(
-            p(Some("rel"), Some("/h")),
-            Some(PathBuf::from("/h/.config/trellis/mcp.toml"))
-        );
-        assert_eq!(
-            p(None, Some("/h")),
-            Some(PathBuf::from("/h/.config/trellis/mcp.toml"))
-        );
-        assert_eq!(p(None, None), None);
     }
 
     #[test]

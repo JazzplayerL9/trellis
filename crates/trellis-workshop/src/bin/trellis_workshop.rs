@@ -125,12 +125,7 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
             .map_err(io)
         }
         Command::Run { once } => {
-            let config_path = cli.config.or_else(|| {
-                config::config_path_from(
-                    std::env::var_os("XDG_CONFIG_HOME"),
-                    std::env::var_os("HOME"),
-                )
-            });
+            let config_path = cli.config.or_else(config::default_config_path);
             let config = config_path
                 .as_deref()
                 .map_or_else(|| Ok(WorkshopConfig::default()), WorkshopConfig::load)?;

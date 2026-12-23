@@ -47,33 +47,13 @@ struct Cli {
 }
 
 fn default_config_path() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
-        })
-        .map_or_else(
-            || PathBuf::from("/etc/trellis/trellis.toml"),
-            |base| base.join("trellis/trellis.toml"),
-        )
+    trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::Config, "trellis.toml")
+        .unwrap_or_else(|| PathBuf::from("/etc/trellis/trellis.toml"))
 }
 
 fn default_checkpoint_path() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|home| PathBuf::from(home).join(".local/state"))
-        })
-        .map_or_else(
-            || PathBuf::from("/var/lib/trellis/pending_reboot.json"),
-            |base| base.join("trellis/pending_reboot.json"),
-        )
+    trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::State, "pending_reboot.json")
+        .unwrap_or_else(|| PathBuf::from("/var/lib/trellis/pending_reboot.json"))
 }
 
 fn run_interactive(ctx: &RescueContext) -> io::Result<()> {

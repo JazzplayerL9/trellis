@@ -134,18 +134,11 @@ impl WorkshopConfig {
     }
 }
 
-/// `$XDG_CONFIG_HOME/trellis/workshop.toml`, else `$HOME/.config/trellis/workshop.toml`, from
-/// explicit values (a relative `XDG_CONFIG_HOME` is ignored, per the XDG specification).
+/// `$XDG_CONFIG_HOME/trellis/workshop.toml`, else `$HOME/.config/trellis/workshop.toml` (see
+/// [`trellis_proto::xdg`]).
 #[must_use]
-pub fn config_path_from(
-    xdg_config_home: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
-) -> Option<PathBuf> {
-    let base = xdg_config_home
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("trellis/workshop.toml"))
+pub fn default_config_path() -> Option<PathBuf> {
+    trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::Config, "workshop.toml")
 }
 
 #[cfg(test)]
@@ -195,21 +188,5 @@ mod tests {
         ] {
             assert!(WorkshopConfig::parse(bad).is_err(), "accepted {bad:?}");
         }
-    }
-
-    #[test]
-    fn config_path_follows_xdg() {
-        let p = |x: Option<&str>, h: Option<&str>| {
-            config_path_from(x.map(Into::into), h.map(Into::into))
-        };
-        assert_eq!(
-            p(Some("/x"), None),
-            Some(PathBuf::from("/x/trellis/workshop.toml"))
-        );
-        assert_eq!(
-            p(Some("rel"), Some("/h")),
-            Some(PathBuf::from("/h/.config/trellis/workshop.toml"))
-        );
-        assert_eq!(p(None, None), None);
     }
 }
