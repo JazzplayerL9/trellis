@@ -668,6 +668,12 @@ pub struct PrivacyConfig {
     pub indicator_border_px: u16,
     /// Seconds of user inactivity before automatic `ext-session-lock-v1` engagement (`0..=86_400`; `0` disables).
     pub idle_lock_timeout_secs: u64,
+    /// Seconds without input on the lock screen before the displays power off (`0..=86_400`;
+    /// `0` disables). Any input wakes them.
+    pub screen_off_locked_secs: u64,
+    /// Seconds without input before the displays power off while unlocked (`0..=86_400`;
+    /// `0`, the default, disables: an idle desktop locks first, then goes dark).
+    pub screen_off_idle_secs: u64,
 }
 
 impl Default for PrivacyConfig {
@@ -677,6 +683,8 @@ impl Default for PrivacyConfig {
             mask_clipboard_after_blackout: true,
             indicator_border_px: 3,
             idle_lock_timeout_secs: 300,
+            screen_off_locked_secs: 30,
+            screen_off_idle_secs: 0,
         }
     }
 }
@@ -696,6 +704,20 @@ impl PrivacyConfig {
                     self.indicator_border_px
                 ),
             });
+        }
+        for (field, secs) in [
+            (
+                "privacy.screen_off_locked_secs",
+                self.screen_off_locked_secs,
+            ),
+            ("privacy.screen_off_idle_secs", self.screen_off_idle_secs),
+        ] {
+            if secs > 86_400 {
+                return Err(ProtoError::Validation {
+                    field: field.to_owned(),
+                    reason: format!("{secs} must not exceed 86400 seconds"),
+                });
+            }
         }
         if self.idle_lock_timeout_secs > 86_400 {
             return Err(ProtoError::Validation {
@@ -1205,6 +1227,28 @@ mod tests {
             assert!(json.contains(section), "schema missing `{section}`");
         }
         Ok(())
+    }
+
+    #[test]
+    fn screen_off_timeouts_default_sensibly_and_are_bounded() {
+        let mut cfg = PrivacyConfig::default();
+        assert_eq!(
+            (cfg.screen_off_locked_secs, cfg.screen_off_idle_secs),
+            (30, 0)
+        );
+        cfg.screen_off_idle_secs = 86_400;
+        assert!(cfg.validate().is_ok());
+        cfg.screen_off_locked_secs = 86_401;
+        assert!(matches!(
+            cfg.validate(),
+            Err(ProtoError::Validation { field, .. }) if field == "privacy.screen_off_locked_secs"
+        ));
+        cfg.screen_off_locked_secs = 0;
+        cfg.screen_off_idle_secs = 86_401;
+        assert!(matches!(
+            cfg.validate(),
+            Err(ProtoError::Validation { field, .. }) if field == "privacy.screen_off_idle_secs"
+        ));
     }
 
     #[test]

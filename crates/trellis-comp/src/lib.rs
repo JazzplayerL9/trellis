@@ -48,11 +48,13 @@ pub mod capture;
 pub mod gles_composite;
 pub mod headless_render;
 pub mod layout;
+pub mod media_keys;
 pub mod persistence;
 pub mod privacy;
 pub mod reload;
 pub mod rules;
 pub mod runtime_config;
+pub mod screen_power;
 #[cfg(feature = "drm-libseat")]
 pub mod session_wrapper;
 pub mod supervisor_bridge;

@@ -665,6 +665,18 @@ impl HeadlessWaylandState {
         }
     }
 
+    /// How long since the last user input.
+    #[must_use]
+    pub fn input_idle_for(&self) -> Duration {
+        self.idle_tracker.last_input_activity.elapsed()
+    }
+
+    /// Whether an `ext-session-lock-v1` lock is active.
+    #[must_use]
+    pub const fn session_locked(&self) -> bool {
+        self.session_locked
+    }
+
     /// Records fresh user input activity, waking any idled `ext_idle_notification_v1` timers.
     pub fn notify_input_activity(&mut self) {
         let now = Instant::now();
@@ -4821,6 +4833,30 @@ impl HeadlessWaylandServer {
                 warn!(error = %err, locker = bin, "failed to launch session locker");
                 false
             }
+        }
+    }
+
+    /// Runs the tool behind a volume, brightness or media key (see [`crate::media_keys`]).
+    /// The child is reaped by [`Self::pump_once`]; a missing tool is logged, not fatal.
+    pub fn run_media_key(&mut self, key: crate::media_keys::MediaKey) {
+        // A media key is input: it wakes dark screens like any other key.
+        self.state.notify_input_activity();
+        let Some((program, args)) = key.command().split_first() else {
+            return;
+        };
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match cmd.spawn() {
+            Ok(child) => self.spawned_children.push(child),
+            Err(err) => warn!(error = %err, program, ?key, "media key tool is not available"),
         }
     }
 
