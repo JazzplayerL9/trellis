@@ -395,6 +395,69 @@ pub fn parse_fprintd_line(line: &str) -> Option<FprintEvent> {
     }
 }
 
+/// What one `fprintd-verify` run amounted to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one finished process, not a state machine"
+)]
+pub struct FprintAttempt {
+    /// It reported a match.
+    pub matched: bool,
+    /// It printed anything this module understands.
+    pub saw_any_event: bool,
+    /// It said fingerprint unlock cannot work (no reader, nothing enrolled).
+    pub saw_unavailable: bool,
+    /// The lock screen still listens.
+    pub channel_open: bool,
+    /// It exited with success.
+    pub exit_ok: bool,
+    /// It ended within [`FAST_FAILURE`] of starting.
+    pub fast: bool,
+}
+
+/// What the watcher does after an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FprintNext {
+    /// Stop watching.
+    Stop,
+    /// Start `fprintd-verify` again after this pause.
+    RetryAfter(Duration),
+    /// The reader went away (fprintd crashed or restarts): say so, then retry after this
+    /// pause.
+    ReaderLostRetryAfter(Duration),
+}
+
+/// An attempt that ends this soon without output means the daemon failed, not the finger.
+pub const FAST_FAILURE: Duration = Duration::from_secs(2);
+
+/// Pause before re-arming after an ordinary end (a timeout or a mismatch), short enough to
+/// feel continuous and long enough for the "try again" message to be read.
+pub const REARM_PAUSE: Duration = Duration::from_millis(650);
+
+/// Longest pause between attempts while the reader is gone.
+pub const MAX_READER_BACKOFF: Duration = Duration::from_secs(10);
+
+/// Decides what follows an attempt. `lost_in_row` counts earlier consecutive fast failures.
+///
+/// A fast failure with no output used to be read as "no fingerprint support" and stopped the
+/// watcher for the rest of the lock. On hardware whose libfprint driver crashes `fprintd` on
+/// a mismatch (seen with the ELAN `04f3:0c4c` Match-on-Chip reader), that disabled
+/// fingerprint unlock after the first bad read. fprintd is D-Bus activated and comes back on
+/// the next call, so the watcher now backs off (1, 2, 4, 8, then every 10 seconds) and keeps
+/// trying; only a definite "unavailable" answer or a missing `fprintd-verify` stops it.
+#[must_use]
+pub fn fprint_next(attempt: FprintAttempt, lost_in_row: u32) -> FprintNext {
+    if attempt.matched || attempt.saw_unavailable || !attempt.channel_open {
+        return FprintNext::Stop;
+    }
+    if !attempt.saw_any_event && !attempt.exit_ok && attempt.fast {
+        let backoff = Duration::from_secs(1_u64 << lost_in_row.min(4));
+        return FprintNext::ReaderLostRetryAfter(backoff.min(MAX_READER_BACKOFF));
+    }
+    FprintNext::RetryAfter(REARM_PAUSE)
+}
+
 /// Background `fprintd-verify` monitor killed automatically when the lock screen exits.
 #[derive(Debug)]
 pub struct FprintdWatcher {
@@ -420,6 +483,7 @@ impl FprintdWatcher {
         let user = username.to_owned();
 
         let handle = thread::spawn(move || {
+            let mut lost_in_row = 0_u32;
             while !worker_stop.load(Ordering::Acquire) {
                 let started = Instant::now();
                 let spawn_result = Command::new("fprintd-verify")
@@ -459,24 +523,37 @@ impl FprintdWatcher {
                     .and_then(|mut guard| guard.take().and_then(|mut proc| proc.wait().ok()))
                     .is_some_and(|status| status.success());
 
-                if matched
-                    || saw_unavailable
-                    || !channel_open
-                    || worker_stop.load(Ordering::Acquire)
-                {
+                if worker_stop.load(Ordering::Acquire) {
                     break;
                 }
-
-                if !saw_any_event && !exit_ok && started.elapsed() < Duration::from_secs(2) {
-                    let _ = worker_tx.send(FprintEvent::Unavailable);
-                    break;
-                }
-
-                // Wait briefly before re-arming `fprintd-verify` so transient errors stay visible.
-                for _ in 0..13 {
-                    if worker_stop.load(Ordering::Acquire) {
-                        break;
+                let attempt = FprintAttempt {
+                    matched,
+                    saw_any_event,
+                    saw_unavailable,
+                    channel_open,
+                    exit_ok,
+                    fast: started.elapsed() < FAST_FAILURE,
+                };
+                let pause = match fprint_next(attempt, lost_in_row) {
+                    FprintNext::Stop => break,
+                    FprintNext::RetryAfter(pause) => {
+                        lost_in_row = 0;
+                        pause
                     }
+                    FprintNext::ReaderLostRetryAfter(pause) => {
+                        lost_in_row = lost_in_row.saturating_add(1);
+                        let notice =
+                            FprintEvent::Retry(String::from("Fingerprint reader restarting..."));
+                        if worker_tx.send(notice).is_err() {
+                            break;
+                        }
+                        pause
+                    }
+                };
+
+                // Pause before re-arming, waking early to stop.
+                let wake = Instant::now() + pause;
+                while Instant::now() < wake && !worker_stop.load(Ordering::Acquire) {
                     thread::sleep(Duration::from_millis(50));
                 }
             }
@@ -543,9 +620,12 @@ impl Drop for FprintdWatcher {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use super::{FprintEvent, parse_fprintd_line, select_pam_service_in, zeroize_string};
+    use super::{
+        FprintAttempt, FprintEvent, FprintNext, REARM_PAUSE, fprint_next, parse_fprintd_line,
+        select_pam_service_in, zeroize_string,
+    };
 
     #[test]
     fn zeroize_string_clears_all_bytes_and_empties_length() {
@@ -582,6 +662,64 @@ mod tests {
         assert_eq!(select_pam_service_in(&dir), "trellis-lock");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crashed_reader_is_retried_with_backoff_not_abandoned() {
+        let ordinary = FprintAttempt {
+            matched: false,
+            saw_any_event: true,
+            saw_unavailable: false,
+            channel_open: true,
+            exit_ok: false,
+            fast: false,
+        };
+        assert_eq!(
+            fprint_next(ordinary, 3),
+            FprintNext::RetryAfter(REARM_PAUSE)
+        );
+
+        // fprintd crashed: the next verify fails at once with no output.
+        let lost = FprintAttempt {
+            saw_any_event: false,
+            fast: true,
+            ..ordinary
+        };
+        let pauses: Vec<_> = (0..7).map(|n| fprint_next(lost, n)).collect();
+        assert_eq!(
+            pauses,
+            [1, 2, 4, 8, 10, 10, 10]
+                .map(|s| FprintNext::ReaderLostRetryAfter(Duration::from_secs(s)))
+        );
+
+        // Definite answers still stop it.
+        for stop in [
+            FprintAttempt {
+                matched: true,
+                ..lost
+            },
+            FprintAttempt {
+                saw_unavailable: true,
+                ..ordinary
+            },
+            FprintAttempt {
+                channel_open: false,
+                ..ordinary
+            },
+        ] {
+            assert_eq!(fprint_next(stop, 0), FprintNext::Stop, "{stop:?}");
+        }
+        // A slow failure without output is an ordinary end (say, the reader timed out).
+        assert_eq!(
+            fprint_next(
+                FprintAttempt {
+                    fast: false,
+                    ..lost
+                },
+                0
+            ),
+            FprintNext::RetryAfter(REARM_PAUSE)
+        );
     }
 
     #[test]
