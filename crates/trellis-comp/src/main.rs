@@ -88,6 +88,12 @@ struct Cli {
     #[arg(long, default_value = "wayland-trellis-0")]
     wayland_display: String,
 
+    /// With `--headless`: also serve screen capture on the trusted capture socket next to the
+    /// Wayland socket, so `trellis-shot` can be checked without a real session. The same
+    /// privacy gate applies as on `--drm`, where the socket is always on.
+    #[arg(long, requires = "headless")]
+    capture_socket: bool,
+
     /// Render Phase 1 PNG screenshots into the given directory and exit.
     #[arg(long)]
     render_preview: Option<PathBuf>,
@@ -346,6 +352,9 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
             1920,
             1080,
         )?;
+        if cli.capture_socket {
+            server.enable_capture_socket()?;
+        }
         info!(
             socket = %server.socket_path().display(),
             "running headless Smithay Wayland server (Ctrl-C to stop)"

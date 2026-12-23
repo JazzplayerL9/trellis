@@ -129,6 +129,7 @@
     - 17 headless end-to-end tests with exact pixel checks; five deliberate breaks were each caught.
     - Mutants: `capture.rs` 62/62 after follow-ups, `proto::capture` 28/28. In `capture_protocol.rs`, 4 survivors remain: the XWayland branch, and a bit-shift that only matters after 136 years of uptime.
   - **The DRM/GPU capture path is untested on hardware.**
+  - `trellis-comp --headless --capture-socket` turns the capture socket on outside a real session. With it, the binaries built for the package took a full 1920x1080 PNG of a private headless desktop. The normal Wayland socket was refused with "not offered screen capture".
 
   - New `trellis_proto::xdg` (`BaseDir`, `base_dir`, `trellis_path`, plus pure `*_from` variants for tests) replaces hand-rolled copies in `trellis-mcp`, `trellis-workshop` (config and store), `trellis-sandbox`, `trellis-supervisor` and `trellis-rescue-tui`.
   - The copies disagreed. Now a relative or empty `XDG_*` value is always ignored, as the spec requires (the supervisor and rescue TUI used to accept one), and `HOME` must be absolute.
