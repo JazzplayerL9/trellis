@@ -130,7 +130,12 @@
     - Mutants: `capture.rs` 62/62 after follow-ups, `proto::capture` 28/28. In `capture_protocol.rs`, 4 survivors remain: the XWayland branch, and a bit-shift that only matters after 136 years of uptime.
   - **The DRM/GPU capture path is untested on hardware.**
   - `trellis-comp --headless --capture-socket` turns the capture socket on outside a real session. With it, the binaries built for the package took a full 1920x1080 PNG of a private headless desktop. The normal Wayland socket was refused with "not offered screen capture".
-
+- **Health loop: one line reader.** `trellis_proto::line_reader::BoundedLineReader` (feature `tokio`), the supervisor's cancel-safe, size-capped reader, replaces the shell's and `trellis-mcp`'s copies (`7a9a79e`).
+  - The MCP client is now cancel-safe under its request timeouts.
+  - Helper stderr no longer buffers the rest of an oversized line without limit, and a long line is reported once instead of once per chunk.
+  - Two deliberate breaks were each caught: one byte over the cap, and dropping partial data between reads.
+- **Health loop: one Wayland connect.** `trellis_shell::wayland_connect` serves the bar, lock screen and note popup (`bad31da`).
+- **Health loop: shared XDG paths.**
   - New `trellis_proto::xdg` (`BaseDir`, `base_dir`, `trellis_path`, plus pure `*_from` variants for tests) replaces hand-rolled copies in `trellis-mcp`, `trellis-workshop` (config and store), `trellis-sandbox`, `trellis-supervisor` and `trellis-rescue-tui`.
   - The copies disagreed. Now a relative or empty `XDG_*` value is always ignored, as the spec requires (the supervisor and rescue TUI used to accept one), and `HOME` must be absolute.
   - Follow-up: the compositor (`runtime_config.rs`) and shell (`drawer.rs`, `lock_screen.rs`, `safe_shell.rs`) copies now use it too. No hand-rolled `XDG_*_HOME` lookups remain.
