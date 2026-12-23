@@ -18,6 +18,8 @@
 //!   shared by the compositor, `trellis-awake` and the bar.
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
+//! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
+//!   expander for every launcher (`Super+R`, session autostart).
 //!
 //! ## What This Crate Intentionally Does NOT Own
 //! - No I/O, sockets, threads, or Wayland protocol bindings. Keeping `trellis-proto` pure
@@ -27,6 +29,7 @@
 pub mod capture;
 pub mod config;
 pub mod contracts;
+pub mod desktop_exec;
 pub mod error;
 pub mod ipc;
 pub mod launcher_config;
@@ -34,6 +37,7 @@ pub mod launcher_config;
 pub mod line_reader;
 pub mod power;
 pub mod runtime_paths;
+pub mod session_config;
 pub mod state;
 pub mod stay_awake;
 pub mod tool_lifecycle;

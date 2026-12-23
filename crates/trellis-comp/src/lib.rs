@@ -36,7 +36,9 @@
 //! - `xwayland_bridge` (exported as [`XWaylandRuntime`]): rootless `Xwayland` + `X11Wm`.
 //! - `wayland_drm` (`--drm`), `wayland_nested` (`--nested`), `gles_composite` (GPU passes),
 //!   and [`headless_render`] (CPU frames, bar, previews).
-//! - `session_wrapper` (`--session`): holds the Wayland socket across reloads.
+//! - `session_wrapper` (`--session`): holds the Wayland socket across reloads and runs
+//!   session [`autostart`] (XDG autostart, `[[autostart]]`, the polkit agent) in
+//!   `systemd --user` scopes that survive reloads.
 //! - [`stay_awake`]: app idle inhibitors, the manual stay-awake toggle (`trellis-awake`,
 //!   `Super+Shift+A` / `Super+Ctrl+A`) and the logind sleep block behind its `sleep` level.
 //!
@@ -51,6 +53,7 @@
 //! `STATUS.md` for what has been verified on real hardware.
 //!
 pub mod actions;
+pub mod autostart;
 pub mod capture;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;

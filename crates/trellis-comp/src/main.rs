@@ -40,7 +40,7 @@ enum NestedModArg {
 #[command(
     name = "trellis-comp",
     about = "Minimal dwl-style Rust Wayland compositor for Trellis Desktop",
-    group(clap::ArgGroup::new("mode").args(["headless", "nested", "drm", "session"]).multiple(false))
+    group(clap::ArgGroup::new("mode").args(["headless", "nested", "drm", "session", "autostart_dry_run"]).multiple(false))
 )]
 #[expect(
     clippy::struct_excessive_bools,
@@ -67,6 +67,12 @@ struct Cli {
     /// live reload (exit 42) so reconnect-capable apps (Qt6) survive. Used by `trellis-session`.
     #[arg(long)]
     session: bool,
+
+    /// Print what the session would autostart at login (polkit agent, XDG autostart,
+    /// `[[autostart]]`) and why everything else is skipped, then exit. Reads desktop files
+    /// only; starts nothing. `trellis-session autostart --dry-run` runs this.
+    #[arg(long)]
+    autostart_dry_run: bool,
 
     /// Internal: listening socket fd inherited from `--session` (requires `--drm`).
     #[arg(long, requires = "drm")]
@@ -266,6 +272,13 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
 
     if let Some(out_dir) = cli.render_preview {
         render_previews(&out_dir)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if cli.autostart_dry_run {
+        let config = load_config_or_default(default_user_config_path().as_deref());
+        let report = trellis_comp::autostart::live::dry_run_report(&config);
+        std::io::Write::write_all(&mut std::io::stdout(), report.as_bytes())?;
         return Ok(ExitCode::SUCCESS);
     }
 

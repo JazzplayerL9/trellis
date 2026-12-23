@@ -4474,7 +4474,11 @@ impl HeadlessWaylandServer {
                         session,
                     });
                 }
-            } else if let Some(argv) = resolve_client_cmdline(pid) {
+            } else if !crate::autostart::unit::pid_in_trellis_app_scope(pid)
+                // Autostarted apps (polkit agent, XDG autostart) are skipped: `trellis-comp
+                // --session` restarts them itself, so checkpointing them would start them twice.
+                && let Some(argv) = resolve_client_cmdline(pid)
+            {
                 apps.push(SavedGuiApp {
                     app_id: summary.app_id.clone(),
                     argv,

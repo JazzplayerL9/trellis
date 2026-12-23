@@ -19,23 +19,98 @@
 //! - Only the wrapper deletes the socket file (children never do).
 //! - A crash (any exit code other than `0`/`42`) ends the session, as before; rapid repeated
 //!   reloads are capped so a broken upgrade cannot spin forever.
+//!
+//! # Autostart
+//! Being the one process that outlives every reload, the wrapper also owns session autostart
+//! ([`crate::autostart`]): once per login it plans XDG autostart, `[[autostart]]` and the
+//! polkit agent, starts them when the first compositor is ready, and after each reload
+//! restarts only the apps that died with the old compositor. "Ready" is the
+//! [`ReadyMarker`] the `--drm` child writes once its event loop is about to run (with the
+//! `XWayland` `DISPLAY`, if up); after [`READY_TIMEOUT`] without one the wrapper starts apps
+//! anyway.
 
 use std::fs::File;
+use std::io::Write as _;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use smithay::reexports::rustix;
 use tracing::{info, warn};
 
+use crate::autostart::live::LiveAutostart;
 use crate::reload::EXIT_CODE_RELOAD;
 
 /// At most this many reloads within [`RELOAD_BURST_WINDOW`] before the wrapper gives up.
 pub const MAX_RELOADS_PER_WINDOW: usize = 5;
 /// Window for [`MAX_RELOADS_PER_WINDOW`].
 pub const RELOAD_BURST_WINDOW: Duration = Duration::from_secs(30);
+
+/// How long the wrapper waits for a new compositor's [`ReadyMarker`] before starting
+/// autostart apps anyway.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How often the wrapper checks on the compositor child and reaps autostart apps.
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Written by `trellis-comp --drm` to `<runtime>/trellis/compositor-ready.json` once it is
+/// about to serve clients; read by the wrapper to start (or reconcile) autostart apps.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReadyMarker {
+    /// PID of the compositor that wrote it (a stale marker from an older child never counts).
+    pub pid: u32,
+    /// The `XWayland` `DISPLAY` (e.g. `":0"`), if `XWayland` was ready.
+    pub x11_display: Option<String>,
+}
+
+/// Where the [`ReadyMarker`] lives.
+#[must_use]
+pub fn ready_marker_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("trellis").join("compositor-ready.json")
+}
+
+/// Writes this process's [`ReadyMarker`] (atomically, mode `0600`, in the private
+/// `<runtime>/trellis` directory). Only the live `--drm` compositor calls this.
+///
+/// # Errors
+/// Returns the I/O error if the directory is not private or the file cannot be written.
+pub fn write_ready_marker(runtime_dir: &Path, x11_display: Option<&str>) -> std::io::Result<()> {
+    let path = ready_marker_path(runtime_dir);
+    if let Some(parent) = path.parent() {
+        trellis_proto::runtime_paths::ensure_private_dir(parent)?;
+    }
+    let marker = ReadyMarker {
+        pid: std::process::id(),
+        x11_display: x11_display.map(ToOwned::to_owned),
+    };
+    let json = serde_json::to_vec(&marker).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension(format!("tmp.{}", marker.pid));
+    {
+        let mut file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(&json)?;
+    }
+    std::fs::rename(&tmp, &path)
+}
+
+/// Reads the [`ReadyMarker`] at `path` if it was written by `expected_pid` (bounded read;
+/// anything malformed, oversized or from another PID is `None`).
+#[must_use]
+pub fn read_ready_marker(path: &Path, expected_pid: u32) -> Option<ReadyMarker> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 4096 {
+        return None;
+    }
+    let marker: ReadyMarker = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (marker.pid == expected_pid).then_some(marker)
+}
 
 /// Errors from the session wrapper.
 #[derive(Debug, thiserror::Error)]
@@ -127,11 +202,10 @@ fn bind_display(runtime_dir: &Path, display: &str) -> Result<BoundDisplay, Sessi
     }
     // We hold the lock, so any existing socket file is stale.
     let _ = std::fs::remove_file(&socket_path);
+    // Bound close-on-exec (Rust's default): only [`spawn_compositor`] lets it through, so the
+    // autostart apps the wrapper starts never inherit the compositor socket.
     let listener = UnixListener::bind(&socket_path)
         .map_err(io_err(format!("bind {}", socket_path.display())))?;
-    // Let exactly this descriptor be inherited by the child compositor.
-    rustix::io::fcntl_setfd(&listener, rustix::io::FdFlags::empty())
-        .map_err(|e| io_err("clear CLOEXEC on Wayland socket")(e.into()))?;
     Ok(BoundDisplay {
         listener,
         socket_path,
@@ -191,17 +265,25 @@ pub fn run_session(
     let mut reloads: Vec<Instant> = Vec::new();
     info!(socket = %bound.socket_path.display(), "trellis session wrapper holding Wayland socket");
 
+    let config = crate::runtime_config::load_config_or_default(
+        crate::runtime_config::default_user_config_path().as_deref(),
+    );
+    let mut autostart = LiveAutostart::new(runtime_dir, display, &config);
+    let marker = ready_marker_path(runtime_dir);
+
     loop {
-        let status = Command::new(&exe)
+        let _ = std::fs::remove_file(&marker);
+        let mut command = Command::new(&exe);
+        command
             .args(["--drm", "--wayland-display", display, "--wayland-fd", &fd])
-            .args(extra_child_args)
-            .status()
-            .map_err(io_err("run trellis-comp --drm"))?;
-        let code = status.code().unwrap_or(1);
+            .args(extra_child_args);
+        let mut child = spawn_compositor(&mut command, &bound.listener)?;
+        let code = supervise_child(&mut child, &marker, &mut autostart)?;
         if code != i32::from(EXIT_CODE_RELOAD) {
             info!(code, "trellis-comp exited; ending session");
             return Ok(code);
         }
+        autostart.compositor_exited();
         let now = Instant::now();
         reloads.retain(|t| now.duration_since(*t) < RELOAD_BURST_WINDOW);
         reloads.push(now);
@@ -211,6 +293,49 @@ pub fn run_session(
         }
         info!("live reload: restarting trellis-comp on the same Wayland socket");
         restart_user_services();
+    }
+}
+
+/// Spawns `command` with `listener` inheritable for exactly that spawn: close-on-exec is
+/// cleared just before and set again right after, so no other child (autostart apps) gets
+/// the socket. The wrapper is single-threaded, so nothing else can spawn in between.
+fn spawn_compositor(
+    command: &mut Command,
+    listener: &UnixListener,
+) -> Result<Child, SessionWrapperError> {
+    rustix::io::fcntl_setfd(listener, rustix::io::FdFlags::empty())
+        .map_err(|e| io_err("clear CLOEXEC on Wayland socket")(e.into()))?;
+    let spawned = command.spawn().map_err(io_err("run trellis-comp --drm"));
+    rustix::io::fcntl_setfd(listener, rustix::io::FdFlags::CLOEXEC)
+        .map_err(|e| io_err("restore CLOEXEC on Wayland socket")(e.into()))?;
+    spawned
+}
+
+/// Waits for the compositor `child` to exit, returning its exit code, while starting or
+/// reconciling autostart once it reports ready (or after [`READY_TIMEOUT`]) and reaping
+/// autostart apps in between.
+fn supervise_child(
+    child: &mut Child,
+    marker: &Path,
+    autostart: &mut LiveAutostart,
+) -> Result<i32, SessionWrapperError> {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    let mut ready = false;
+    loop {
+        if let Some(status) = child.try_wait().map_err(io_err("wait for trellis-comp"))? {
+            return Ok(status.code().unwrap_or(1));
+        }
+        if ready {
+            autostart.poll();
+        } else if let Some(found) = read_ready_marker(marker, child.id()) {
+            ready = true;
+            autostart.compositor_ready(found.x11_display.as_deref());
+        } else if Instant::now() >= deadline {
+            ready = true;
+            warn!("compositor did not report ready in time; starting autostart apps anyway");
+            autostart.compositor_ready(None);
+        }
+        std::thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -293,6 +418,68 @@ mod tests {
             "adopted listener must accept connections on the wrapper's socket"
         );
         drop(listener);
+        drop(bound);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn ready_marker_round_trips_and_ignores_other_pids_and_junk()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = scratch("ready");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        write_ready_marker(&dir, Some(":0"))?;
+        let path = ready_marker_path(&dir);
+        assert_eq!(
+            read_ready_marker(&path, std::process::id()),
+            Some(ReadyMarker {
+                pid: std::process::id(),
+                x11_display: Some(":0".to_owned()),
+            })
+        );
+        assert_eq!(
+            read_ready_marker(&path, std::process::id().wrapping_add(1)),
+            None
+        );
+        std::fs::write(&path, b"{not json")?;
+        assert_eq!(read_ready_marker(&path, std::process::id()), None);
+        std::fs::write(&path, vec![b' '; 5000])?;
+        assert_eq!(
+            read_ready_marker(&path, std::process::id()),
+            None,
+            "oversized"
+        );
+        std::fs::remove_file(&path)?;
+        assert_eq!(read_ready_marker(&path, std::process::id()), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn the_socket_is_inherited_only_by_the_compositor_spawn()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = scratch("cloexec");
+        let _ = std::fs::remove_dir_all(&dir);
+        let bound = bind_display(&dir, "wayland-test-2")?;
+        let cloexec = |l: &UnixListener| {
+            rustix::io::fcntl_getfd(l).map(|f| f.contains(rustix::io::FdFlags::CLOEXEC))
+        };
+        assert!(cloexec(&bound.listener)?, "bound close-on-exec");
+        let fd = bound.listener.as_raw_fd();
+        // `test -e /proc/self/fd/N` succeeds only if the child inherited the descriptor.
+        let mut inherit = Command::new("/bin/sh");
+        inherit.args(["-c", &format!("test -e /proc/self/fd/{fd}")]);
+        let status = spawn_compositor(&mut inherit, &bound.listener)?.wait()?;
+        assert!(status.success(), "the compositor child inherits the socket");
+        assert!(
+            cloexec(&bound.listener)?,
+            "close-on-exec restored after the spawn"
+        );
+        let other = Command::new("/bin/sh")
+            .args(["-c", &format!("test -e /proc/self/fd/{fd}")])
+            .status()?;
+        assert!(!other.success(), "any other child does not inherit it");
         drop(bound);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
