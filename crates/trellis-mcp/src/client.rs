@@ -9,7 +9,9 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+
+use trellis_proto::line_reader::{BoundedLineReader, frame_too_large};
 
 use crate::McpError;
 use crate::jsonrpc::{self, Incoming, MAX_MESSAGE_BYTES, METHOD_NOT_FOUND, RequestId, RpcError};
@@ -44,7 +46,7 @@ impl Default for ClientOptions {
     }
 }
 
-type Reader = BufReader<Box<dyn tokio::io::AsyncRead + Send + Unpin>>;
+type Reader = BoundedLineReader<Box<dyn tokio::io::AsyncRead + Send + Unpin>>;
 type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 
 /// A connected, version-negotiated MCP client.
@@ -83,7 +85,7 @@ impl McpClient {
         W: AsyncWrite + Send + Unpin + 'static,
     {
         let mut client = Self {
-            reader: BufReader::new(Box::new(reader)),
+            reader: BoundedLineReader::new(Box::new(reader), MAX_MESSAGE_BYTES),
             writer: Box::new(writer),
             next_id: 1,
             era: Era::Legacy {
@@ -274,7 +276,7 @@ impl McpClient {
         id: &RequestId,
     ) -> Result<Result<Value, RpcError>, McpError> {
         for _ in 0..MAX_MESSAGES_PER_REQUEST {
-            let line = read_bounded_line(&mut self.reader, MAX_MESSAGE_BYTES)
+            let line = read_bounded_line(&mut self.reader)
                 .await?
                 .ok_or(McpError::Closed)?;
             if line.trim().is_empty() {
@@ -324,46 +326,33 @@ fn parse<T: serde::de::DeserializeOwned>(value: Value, method: &str) -> Result<T
         .map_err(|e| McpError::Protocol(format!("malformed {method} result: {e}")))
 }
 
-/// Reads one `\n`-terminated line of at most `max` bytes (newline excluded). Returns `None` at
-/// end of stream with nothing buffered; a final unterminated line is returned as is.
+/// Reads one line (without its `\n`) through the shared cancel-safe [`BoundedLineReader`].
+///
+/// The cap is set when the reader is created. Returns `None` at end of stream with nothing
+/// buffered; a final unterminated line is returned as is.
 ///
 /// # Errors
-/// Returns [`McpError::MessageTooLarge`] for a longer line (without buffering it all),
-/// [`McpError::Io`] for transport errors, and [`McpError::Protocol`]
-/// for invalid UTF-8.
-pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    max: usize,
+/// Returns [`McpError::MessageTooLarge`] for a line over the cap (without buffering it all),
+/// [`McpError::Protocol`] for invalid UTF-8, and [`McpError::Io`] for transport errors.
+pub async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BoundedLineReader<R>,
 ) -> Result<Option<String>, McpError> {
-    let mut line = Vec::new();
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            if line.is_empty() {
-                return Ok(None);
-            }
-            break;
-        }
-        let (chunk, done) = available
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or((available.len(), false), |i| (i + 1, true));
-        let body = if done { chunk - 1 } else { chunk };
-        if line.len().saturating_add(body) > max {
-            return Err(McpError::MessageTooLarge {
-                size: line.len().saturating_add(body),
-                max,
-            });
-        }
-        line.extend_from_slice(available.get(..body).unwrap_or_default());
-        reader.consume(chunk);
-        if done {
-            break;
-        }
+    match reader.read_trimmed_line().await {
+        Ok(line) => Ok(line),
+        Err(err) => Err(frame_too_large(&err).map_or_else(
+            || {
+                if err.kind() == std::io::ErrorKind::InvalidData {
+                    McpError::Protocol("message is not valid UTF-8".into())
+                } else {
+                    McpError::Io(err)
+                }
+            },
+            |size| McpError::MessageTooLarge {
+                size,
+                max: reader.max_bytes(),
+            },
+        )),
     }
-    String::from_utf8(line)
-        .map(Some)
-        .map_err(|_| McpError::Protocol("message is not valid UTF-8".into()))
 }
 
 #[cfg(test)]
@@ -374,30 +363,27 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_lines_split_and_cap() -> TestResult {
-        let mut input = BufReader::with_capacity(4, &b"ab\ncdef\n\nlast"[..]);
+        let mut input = BoundedLineReader::new(&b"ab\ncdef\n\nlast"[..], 4);
+        assert_eq!(read_bounded_line(&mut input).await?.as_deref(), Some("ab"));
         assert_eq!(
-            read_bounded_line(&mut input, 4).await?.as_deref(),
-            Some("ab")
-        );
-        assert_eq!(
-            read_bounded_line(&mut input, 4).await?.as_deref(),
+            read_bounded_line(&mut input).await?.as_deref(),
             Some("cdef")
         );
-        assert_eq!(read_bounded_line(&mut input, 4).await?.as_deref(), Some(""));
+        assert_eq!(read_bounded_line(&mut input).await?.as_deref(), Some(""));
         assert_eq!(
-            read_bounded_line(&mut input, 4).await?.as_deref(),
+            read_bounded_line(&mut input).await?.as_deref(),
             Some("last")
         );
-        assert_eq!(read_bounded_line(&mut input, 4).await?, None);
+        assert_eq!(read_bounded_line(&mut input).await?, None);
 
-        let mut long = BufReader::with_capacity(2, &b"abcde\n"[..]);
+        let mut long = BoundedLineReader::new(&b"abcde\n"[..], 4);
         assert!(matches!(
-            read_bounded_line(&mut long, 4).await,
+            read_bounded_line(&mut long).await,
             Err(McpError::MessageTooLarge { max: 4, .. })
         ));
-        let mut bad = BufReader::new(&[0xff_u8, b'\n'][..]);
+        let mut bad = BoundedLineReader::new(&[0xff_u8, b'\n'][..], 4);
         assert!(matches!(
-            read_bounded_line(&mut bad, 4).await,
+            read_bounded_line(&mut bad).await,
             Err(McpError::Protocol(_))
         ));
         Ok(())

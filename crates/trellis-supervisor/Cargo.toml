@@ -20,7 +20,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-trellis-proto.workspace = true
+trellis-proto = { workspace = true, features = ["tokio"] }
 trellis-sandbox.workspace = true
 zbus.workspace = true
 

@@ -27,6 +27,8 @@ pub mod config;
 pub mod contracts;
 pub mod error;
 pub mod ipc;
+#[cfg(feature = "tokio")]
+pub mod line_reader;
 pub mod power;
 pub mod runtime_paths;
 pub mod state;

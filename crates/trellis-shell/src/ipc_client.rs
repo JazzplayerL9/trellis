@@ -4,12 +4,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tracing::{info, warn};
+use trellis_proto::line_reader::BoundedLineReader;
 use trellis_proto::{
-    ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, ProtoError, StateDelta,
-    StateSnapshot, SupervisorEvent,
+    ClientRole, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, StateDelta, StateSnapshot,
+    SupervisorEvent,
     ipc::{decode_frame, encode_frame},
 };
 
@@ -51,36 +52,6 @@ impl ReconnectBackoff {
         self.next = self.next.saturating_mul(2).min(MAX_BACKOFF);
         delay
     }
-}
-
-/// Reads one newline-terminated frame into `line`, refusing to buffer more than
-/// `max_bytes` of payload (excluding `\n`) so a misbehaving server cannot exhaust memory.
-///
-/// Returns `Ok(0)` on EOF.
-///
-/// # Errors
-/// Returns [`std::io::ErrorKind::InvalidData`] wrapping [`ProtoError::FrameTooLarge`] when
-/// the frame exceeds `max_bytes`, and propagates I/O / UTF-8 errors.
-pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    line: &mut String,
-    max_bytes: usize,
-) -> Result<usize, std::io::Error> {
-    line.clear();
-    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
-    let n = (&mut *reader).take(limit).read_line(line).await?;
-    if n > max_bytes && !line.ends_with('\n') {
-        let size = line.len();
-        line.clear();
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            ProtoError::FrameTooLarge {
-                size,
-                max: max_bytes,
-            },
-        ));
-    }
-    Ok(n)
 }
 
 /// Shared live state updated by the background IPC thread and read by the `egui` UI.
@@ -172,7 +143,7 @@ async fn run_connection<F: Fn() + Send + Sync>(
     }
     let stream = UnixStream::connect(socket_path).await?;
     let (read_half, mut write_half) = stream.into_split();
-    let mut reader = BufReader::new(read_half);
+    let mut reader = BoundedLineReader::new(read_half, MAX_IPC_FRAME_BYTES);
 
     for req in [
         IpcRequest::Hello {
@@ -194,12 +165,10 @@ async fn run_connection<F: Fn() + Send + Sync>(
     }
     notify();
 
-    let mut line = String::new();
     loop {
-        let n = read_bounded_line(&mut reader, &mut line, MAX_IPC_FRAME_BYTES).await?;
-        if n == 0 {
+        let Some(line) = reader.read_line().await? else {
             return Ok(());
-        }
+        };
         if let Ok(event) = decode_frame::<SupervisorEvent>(&line) {
             match event {
                 SupervisorEvent::Response(IpcResponse::Snapshot(snap)) => {
@@ -249,27 +218,6 @@ mod tests {
         // After a session that stayed up past STABLE_SESSION, start over.
         assert_eq!(backoff.next_delay(true), INITIAL_BACKOFF);
         assert_eq!(backoff.next_delay(false), Duration::from_millis(500));
-    }
-
-    #[tokio::test]
-    async fn bounded_line_rejects_oversized_server_frames() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let (mut server, client) = tokio::io::duplex(256);
-        let mut reader = BufReader::new(client);
-        let mut line = String::new();
-        server.write_all(b"12345678\n123456789\n").await?;
-        drop(server);
-        // Exactly at the cap: accepted.
-        assert_eq!(read_bounded_line(&mut reader, &mut line, 8).await?, 9);
-        assert_eq!(line, "12345678\n");
-        // One byte over: rejected without buffering the rest.
-        let err = read_bounded_line(&mut reader, &mut line, 8)
-            .await
-            .err()
-            .ok_or("oversized frame must be rejected")?;
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-        assert_eq!(line, "");
-        Ok(())
     }
 
     #[test]

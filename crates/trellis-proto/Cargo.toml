@@ -19,3 +19,11 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+tokio = { workspace = true, optional = true }
+
+[features]
+# Async helpers (`line_reader`) for IPC peers that run on tokio.
+tokio = ["dep:tokio"]
+
+[dev-dependencies]
+tokio.workspace = true

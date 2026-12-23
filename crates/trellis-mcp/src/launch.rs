@@ -13,8 +13,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use trellis_proto::line_reader::BoundedLineReader;
 
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use trellis_sandbox::{LaunchSpec, SandboxPolicy};
 
@@ -170,17 +170,22 @@ impl McpLauncher {
 }
 
 async fn log_stderr(server: String, stderr: tokio::process::ChildStderr) {
-    let mut reader = BufReader::new(stderr);
+    let mut reader = BoundedLineReader::new(stderr, MAX_STDERR_LINE);
+    // A long line is rejected chunk by chunk; report it once, not once per chunk.
+    let mut dropping = false;
     loop {
-        match crate::client::read_bounded_line(&mut reader, MAX_STDERR_LINE).await {
-            Ok(Some(line)) => tracing::info!(server = %server, "stderr: {line}"),
-            Err(crate::McpError::MessageTooLarge { .. }) => {
-                tracing::info!(server = %server, "stderr: [line longer than {MAX_STDERR_LINE} bytes dropped]");
-                // Skip the rest of the long line.
-                let mut sink = Vec::new();
-                if reader.read_until(b'\n', &mut sink).await.is_err() {
-                    return;
+        match crate::client::read_bounded_line(&mut reader).await {
+            Ok(Some(line)) => {
+                if !dropping {
+                    tracing::info!(server = %server, "stderr: {line}");
                 }
+                dropping = false;
+            }
+            Err(crate::McpError::MessageTooLarge { .. }) => {
+                if !dropping {
+                    tracing::info!(server = %server, "stderr: [line longer than {MAX_STDERR_LINE} bytes dropped]");
+                }
+                dropping = true;
             }
             Ok(None) | Err(_) => return,
         }
