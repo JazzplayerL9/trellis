@@ -1,0 +1,511 @@
+//! `trellis-ai ask` end to end, with every provider faked: `claude` and `agy` are shell
+//! scripts that record what they were given and print canned `stream-json`, and the local
+//! provider talks to an in-process HTTP server on 127.0.0.1 (port 0). The desktop server is the
+//! real `trellis-desktop-mcp`, pointed at sockets that don't exist, so its tools answer with
+//! their "no session" text.
+//!
+//! Each test runs the binary with a cleared environment (`HOME`, `XDG_*` in a temporary
+//! folder, no `WAYLAND_DISPLAY`), so nothing reads or writes the user's real state, config,
+//! Claude/Gemini settings or desktop.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use trellis_test_support::install_executable;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A temporary home with fake programs and a config.
+struct Sandbox {
+    dir: PathBuf,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir =
+            std::env::temp_dir().join(format!("trellis-ai-prov-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["home", "config/trellis", "state", "run", "bin"] {
+            std::fs::create_dir_all(dir.join(sub))?;
+        }
+        Ok(Self { dir })
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.join(rel)
+    }
+
+    fn config(&self, toml: &str) -> TestResult {
+        std::fs::write(self.path("config/trellis/trellis.toml"), toml)?;
+        Ok(())
+    }
+
+    /// A fake CLI at `bin/NAME` that records its arguments, working directory and stdin in
+    /// `NAME.args`, `NAME.cwd` and `NAME.stdin`, then prints `output` and exits with `code`.
+    fn fake(
+        &self,
+        name: &str,
+        output: &str,
+        code: i32,
+    ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let path = self.path(&format!("bin/{name}"));
+        let log = self.path(name);
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\npwd > '{log}.cwd'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
+            log = log.display()
+        );
+        install_executable(&path, script.as_bytes())?;
+        Ok(path)
+    }
+
+    fn ran(&self, name: &str) -> bool {
+        self.path(&format!("{name}.args")).exists()
+    }
+
+    fn read(&self, rel: &str) -> Result<String, Box<dyn std::error::Error>> {
+        Ok(std::fs::read_to_string(self.path(rel))?)
+    }
+
+    fn trellis_ai(&self, args: &[&str]) -> Result<Output, Box<dyn std::error::Error>> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_trellis-ai"));
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.path("home"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("XDG_STATE_HOME", self.path("state"))
+            .env("XDG_RUNTIME_DIR", self.path("run"));
+        let (first, rest) = args.split_first().ok_or("no subcommand")?;
+        command.arg(first);
+        if *first == "ask" {
+            command
+                .arg("--supervisor-socket")
+                .arg(self.supervisor())
+                .arg("--capture-socket")
+                .arg(self.path("run/no-capture.sock"));
+        }
+        Ok(command.args(rest).stdin(Stdio::null()).output()?)
+    }
+
+    fn supervisor(&self) -> PathBuf {
+        self.path("run/supervisor.sock")
+    }
+
+    fn state(&self, file: &str) -> PathBuf {
+        self.path(&format!("state/trellis/ai/{file}"))
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// A port nothing listens on (bound, then released).
+fn refused_endpoint() -> Result<String, Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    Ok(format!("http://127.0.0.1:{port}"))
+}
+
+const GEMINI_OK: &str = r#"{"event":"init","conversation_id":"g-1","init":{"tools":[]}}
+{"event":"step_update","step_update":{"conversation_id":"g-1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hi from "}}
+{"event":"step_update","step_update":{"conversation_id":"g-1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"gemini.\n"}}
+{"event":"result","result":{"conversation_id":"g-1","status":"SUCCESS","response":"Hi from gemini.\n"}}"#;
+
+const CLAUDE_OK: &str = r#"{"type":"system","subtype":"init","session_id":"c-1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Hi from claude."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Hi from claude.","session_id":"c-1"}"#;
+
+#[test]
+fn the_chain_falls_through_a_missing_program_and_a_refused_endpoint() -> TestResult {
+    let sb = Sandbox::new("chain")?;
+    sb.config(&format!(
+        "[ai]\nproviders = [\"claude\", \"local\", \"gemini\"]\n[ai.gemini]\nmodel = \"gemini-4-neon-low\"\n[ai.local]\nendpoint = \"{}\"\n",
+        refused_endpoint()?
+    ))?;
+    let agy = sb.fake("agy", GEMINI_OK, 0)?;
+    let out = sb.trellis_ai(&[
+        "ask",
+        "--claude",
+        "/nonexistent/trellis-test/claude",
+        "--agy",
+        &agy.display().to_string(),
+        "--",
+        "--model",
+        "x",
+    ])?;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stdout, "Hi from gemini.\n");
+    assert!(
+        stderr.contains("trellis-ai: skipped claude: cannot run /nonexistent/trellis-test/claude"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("trellis-ai: skipped local: nothing is answering at http://127.0.0.1:"),
+        "{stderr}"
+    );
+    assert!(
+        stderr
+            .trim_end()
+            .ends_with("trellis-ai: answered by gemini"),
+        "{stderr}"
+    );
+
+    // agy got the prompt on stdin, not argv, and ran in its own workspace.
+    let stdin: Value = serde_json::from_str(&sb.read("agy.stdin")?)?;
+    assert_eq!(
+        stdin,
+        json!({ "event": "user", "message": { "content": "--model x" } })
+    );
+    let args = sb.read("agy.args")?;
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(args.last(), Some(&"--print="));
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--model", "gemini-4-neon-low"]),
+        "{args:?}"
+    );
+    assert!(
+        !args.contains(&"x"),
+        "user text never reaches argv: {args:?}"
+    );
+    let workspace = sb.state("gemini");
+    assert_eq!(sb.read("agy.cwd")?.trim(), workspace.display().to_string());
+    let mcp: Value = serde_json::from_str(&std::fs::read_to_string(
+        workspace.join(".agents/mcp_config.json"),
+    )?)?;
+    assert_eq!(
+        mcp.pointer("/mcpServers/trellis/args/0"),
+        Some(&json!("--supervisor-socket"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(sb.state("gemini-session"))?,
+        "g-1\n"
+    );
+
+    // The next ask resumes gemini's own conversation.
+    let out = sb.trellis_ai(&[
+        "ask",
+        "--provider",
+        "gemini",
+        "--agy",
+        &agy.display().to_string(),
+        "again",
+    ])?;
+    assert!(out.status.success());
+    let args = sb.read("agy.args")?;
+    assert!(args.contains("--conversation\ng-1\n"), "{args}");
+
+    // `new` forgets every provider's conversation.
+    std::fs::write(sb.state("session"), "c-1\n")?;
+    std::fs::write(sb.state("local-conversation.json"), "{}")?;
+    assert!(sb.trellis_ai(&["new"])?.status.success());
+    for file in ["session", "gemini-session", "local-conversation.json"] {
+        assert!(!sb.state(file).exists(), "{file} forgotten");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_provider_that_fails_after_starting_to_reply_is_not_retried() -> TestResult {
+    let sb = Sandbox::new("noretry")?;
+    sb.config("[ai]\nproviders = [\"claude\", \"gemini\"]\n")?;
+    let claude = sb.fake(
+        "claude",
+        r#"{"type":"system","subtype":"init","session_id":"c-1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Let me look"}]}}
+{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached","session_id":"c-1"}"#,
+        0,
+    )?;
+    let agy = sb.fake("agy", GEMINI_OK, 0)?;
+    let args = [
+        "ask",
+        "--claude",
+        &claude.display().to_string(),
+        "--agy",
+        &agy.display().to_string(),
+        "hi",
+    ];
+    let out = sb.trellis_ai(&args)?;
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(text(&out.stdout), "Let me look\n");
+    assert!(
+        stderr.contains("trellis-ai: claude failed: Claude AI usage limit reached"),
+        "{stderr}"
+    );
+    assert!(!sb.ran("agy"), "no second answer from gemini");
+
+    // The same failure *before* any text is unavailability: gemini answers.
+    sb.fake(
+        "claude",
+        r#"{"type":"system","subtype":"init","session_id":"c-2"}
+{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login","session_id":"c-2"}"#,
+        1,
+    )?;
+    let out = sb.trellis_ai(&args)?;
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("trellis-ai: skipped claude: Invalid API key · Please run /login"),
+        "{stderr}"
+    );
+    assert_eq!(text(&out.stdout), "Hi from gemini.\n");
+    Ok(())
+}
+
+#[test]
+fn provider_overrides_the_chain_and_a_lone_unavailable_provider_says_so() -> TestResult {
+    let sb = Sandbox::new("override")?;
+    sb.config("[ai]\nproviders = [\"gemini\"]\n")?;
+    let claude = sb.fake("claude", CLAUDE_OK, 0)?;
+    let agy = sb.fake("agy", GEMINI_OK, 0)?;
+    let out = sb.trellis_ai(&[
+        "ask",
+        "--provider",
+        "claude",
+        "--model",
+        "sonnet",
+        "--claude",
+        &claude.display().to_string(),
+        "--agy",
+        &agy.display().to_string(),
+        "hi",
+    ])?;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "Hi from claude.\n");
+    assert!(!sb.ran("agy"), "the configured chain is ignored");
+    let args = sb.read("claude.args")?;
+    assert!(args.contains("--model\nsonnet\n"), "{args}");
+    assert_eq!(sb.read("claude.stdin")?, "hi");
+
+    // `--model` needs `--provider`; an unknown provider is refused by the parser.
+    let out = sb.trellis_ai(&["ask", "--model", "x", "hi"])?;
+    assert_eq!(out.status.code(), Some(2));
+    let out = sb.trellis_ai(&["ask", "--provider", "openai", "hi"])?;
+    assert_eq!(out.status.code(), Some(2));
+
+    // Nothing available at all: exit 4 with every reason.
+    let out = sb.trellis_ai(&["ask", "--agy", "/nonexistent/agy", "hi"])?;
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    assert!(
+        stderr.contains("no AI provider is available (gemini: cannot run /nonexistent/agy"),
+        "{stderr}"
+    );
+    Ok(())
+}
+
+/// One request the fake server saw.
+#[derive(Debug, Clone)]
+struct Seen {
+    method: String,
+    path: String,
+    body: Value,
+}
+
+/// What the fake server saw, shared with its thread.
+type SeenLog = Arc<Mutex<Vec<Seen>>>;
+
+/// An OpenAI-compatible server on 127.0.0.1: `GET /props` says no vision; each
+/// `POST /v1/chat/completions` is answered with the next of `replies`.
+fn fake_openai(replies: Vec<Value>) -> Result<(String, SeenLog), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        let mut replies = replies.into_iter();
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let Ok(mut writer) = stream.try_clone() else {
+                continue;
+            };
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).is_err() {
+                continue;
+            }
+            let mut length = 0_usize;
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0_u8; length];
+            if reader.read_exact(&mut body).is_err() {
+                continue;
+            }
+            let mut parts = request_line.split_whitespace();
+            let method = parts.next().unwrap_or_default().to_owned();
+            let path = parts.next().unwrap_or_default().to_owned();
+            let reply = if path == "/props" {
+                json!({ "modalities": { "vision": false } })
+            } else {
+                replies
+                    .next()
+                    .unwrap_or_else(|| json!({ "error": { "message": "no more replies" } }))
+            };
+            if let Ok(mut log) = log.lock() {
+                log.push(Seen {
+                    method,
+                    path,
+                    body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                });
+            }
+            let reply = reply.to_string();
+            let _ = write!(
+                writer,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            let _ = writer.flush();
+        }
+    });
+    Ok((endpoint, seen))
+}
+
+#[test]
+fn the_local_loop_runs_a_tool_on_the_real_desktop_server_and_sends_the_result_back() -> TestResult {
+    let sb = Sandbox::new("local")?;
+    let (endpoint, seen) = fake_openai(vec![
+        json!({ "choices": [{ "message": { "role": "assistant", "content": "",
+            "tool_calls": [{ "id": "call-7", "type": "function",
+                "function": { "name": "desktop_state", "arguments": "{}" } }] } }] }),
+        json!({ "choices": [{ "message": { "role": "assistant", "content": "No session is running." } }] }),
+    ])?;
+    sb.config(&format!(
+        "[ai]\nproviders = [\"local\"]\n[ai.local]\nendpoint = \"{endpoint}\"\nmodel = \"groot\"\n"
+    ))?;
+    let out = sb.trellis_ai(&["ask", "what", "is", "open?"])?;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stdout, "No session is running.\n");
+    assert!(stderr.contains("  · looking at the desktop"), "{stderr}");
+    assert!(stderr.trim_end().ends_with("answered by local"), "{stderr}");
+
+    let seen = seen.lock().map_err(|_| "poisoned")?.clone();
+    let paths: Vec<(&str, &str)> = seen
+        .iter()
+        .map(|s| (s.method.as_str(), s.path.as_str()))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("GET", "/props"),
+            ("POST", "/v1/chat/completions"),
+            ("POST", "/v1/chat/completions")
+        ]
+    );
+    let first = &seen.get(1).ok_or("no first post")?.body;
+    assert_eq!(first.get("model"), Some(&json!("groot")));
+    let tool_names: Vec<&str> = first
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or("no tools")?
+        .iter()
+        .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(tool_names, ["desktop_state", "screenshot"]);
+    let second = seen
+        .get(2)
+        .ok_or("no second post")?
+        .body
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or("no messages")?;
+    let tool_message = second
+        .iter()
+        .find(|m| m.get("role") == Some(&json!("tool")))
+        .ok_or("no tool result sent back")?;
+    assert_eq!(tool_message.get("tool_call_id"), Some(&json!("call-7")));
+    assert_eq!(
+        tool_message.get("content"),
+        Some(&json!("Error:\nNo Trellis session is running."))
+    );
+    assert!(
+        second
+            .iter()
+            .any(|m| m.pointer("/tool_calls/0/id") == Some(&json!("call-7"))),
+        "the assistant's tool call precedes its result"
+    );
+
+    // The conversation is remembered for the next ask (prompt and reply only).
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(
+        sb.state("local-conversation.json"),
+    )?)?;
+    assert_eq!(
+        saved.get("messages"),
+        Some(&json!([
+            { "role": "user", "content": "what is open?" },
+            { "role": "assistant", "content": "No session is running." }
+        ]))
+    );
+    Ok(())
+}
+
+/// A supervisor that answers every connection with the blackout notice.
+fn blackout_supervisor(path: &Path) -> TestResult {
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    let frame = trellis_proto::ipc::encode_frame(
+        &trellis_proto::SupervisorEvent::PrivacyBlackoutDisconnect,
+    )?;
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut line = String::new();
+            if let Ok(reader) = stream.try_clone() {
+                let _ = BufReader::new(reader).read_line(&mut line);
+            }
+            let _ = stream.write_all(frame.as_bytes());
+        }
+    });
+    Ok(())
+}
+
+#[test]
+fn blackout_stops_every_provider_before_it_starts_including_local() -> TestResult {
+    let sb = Sandbox::new("blackout")?;
+    let (endpoint, seen) = fake_openai(Vec::new())?;
+    sb.config(&format!(
+        "[ai]\nproviders = [\"claude\", \"local\"]\n[ai.local]\nendpoint = \"{endpoint}\"\n"
+    ))?;
+    blackout_supervisor(&sb.supervisor())?;
+    let claude = sb.fake("claude", CLAUDE_OK, 0)?;
+    for args in [
+        vec!["ask", "--claude", &claude.display().to_string(), "hi"],
+        vec!["ask", "--provider", "local", "hi"],
+        vec!["ask", "--claude", "/nonexistent/claude", "hi"],
+    ] {
+        let out = sb.trellis_ai(&args)?;
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {stderr}");
+        assert!(stderr.contains("Privacy Blackout is on"), "{stderr}");
+        assert_eq!(text(&out.stdout), "");
+    }
+    assert!(!sb.ran("claude"));
+    assert_eq!(
+        seen.lock().map_err(|_| "poisoned")?.len(),
+        0,
+        "the local server was never contacted"
+    );
+    Ok(())
+}

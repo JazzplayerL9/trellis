@@ -143,6 +143,8 @@ pub struct TrellisConfig {
     pub autostart: Vec<AutostartEntry>,
     /// Co-developer workshop hooks (`[workshop]`), such as the `Super+N` quick-note command.
     pub workshop: WorkshopConfig,
+    /// The AI loop's providers and their fallback order (`[ai]`), read by `trellis-ai`.
+    pub ai: AiConfig,
 }
 
 impl Default for TrellisConfig {
@@ -194,6 +196,7 @@ impl Default for TrellisConfig {
             ],
             autostart: Vec::new(),
             workshop: WorkshopConfig::default(),
+            ai: AiConfig::default(),
         }
     }
 }
@@ -229,6 +232,7 @@ impl TrellisConfig {
             entry.validate(idx)?;
         }
         self.workshop.validate()?;
+        self.ai.validate()?;
         Ok(())
     }
 
@@ -882,6 +886,261 @@ impl WorkshopConfig {
     }
 }
 
+/// An AI provider `trellis-ai` can ask (`[ai] providers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    /// Claude, through the Claude Code CLI (`claude`).
+    Claude,
+    /// Gemini, through the Antigravity CLI (`agy`).
+    Gemini,
+    /// A local model behind an OpenAI-compatible server (llama.cpp's `llama-server`).
+    Local,
+}
+
+impl AiProvider {
+    /// Every provider, in the default fallback order.
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Gemini, Self::Local];
+
+    /// The name used in config files and on the command line (`claude`, `gemini`, `local`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Gemini => "gemini",
+            Self::Local => "local",
+        }
+    }
+}
+
+impl std::fmt::Display for AiProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for AiProvider {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.as_str() == s)
+            .ok_or_else(|| format!("unknown AI provider `{s}` (expected claude, gemini or local)"))
+    }
+}
+
+/// Default endpoint of the local provider: `llama-server`'s default address.
+pub const DEFAULT_LOCAL_AI_ENDPOINT: &str = "http://127.0.0.1:8080";
+
+/// Maximum length in bytes of an AI model name.
+pub const MAX_AI_MODEL_BYTES: usize = 256;
+
+/// Maximum length in bytes of the local provider's endpoint.
+pub const MAX_AI_ENDPOINT_BYTES: usize = 256;
+
+/// Maximum tool rounds the local provider allows in one ask.
+pub const MAX_LOCAL_AI_TOOL_ROUNDS: u8 = 32;
+
+/// The AI loop's providers (`[ai]`).
+///
+/// `providers` is the fallback chain: `trellis-ai ask` tries them in order and moves on only
+/// while one is *unavailable* (not installed, not running, signed out or out of quota) before
+/// it has said anything, so the user never gets two answers. `trellis-ai ask --provider NAME`
+/// overrides the chain for one ask.
+///
+/// ```toml
+/// [ai]
+/// providers = ["claude", "gemini", "local"]
+///
+/// [ai.claude]
+/// model = "opus"
+///
+/// [ai.local]
+/// endpoint = "http://127.0.0.1:8080"
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiConfig {
+    /// Providers in fallback order; at least one, each at most once.
+    pub providers: Vec<AiProvider>,
+    /// Claude Code settings (`[ai.claude]`).
+    pub claude: AiModelConfig,
+    /// Antigravity (`agy`) settings (`[ai.gemini]`).
+    pub gemini: AiModelConfig,
+    /// Local model settings (`[ai.local]`).
+    pub local: LocalAiConfig,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            providers: AiProvider::ALL.to_vec(),
+            claude: AiModelConfig::default(),
+            gemini: AiModelConfig::default(),
+            local: LocalAiConfig::default(),
+        }
+    }
+}
+
+impl AiConfig {
+    /// The model configured for `provider`, if any.
+    #[must_use]
+    pub fn model(&self, provider: AiProvider) -> Option<&str> {
+        match provider {
+            AiProvider::Claude => self.claude.model.as_deref(),
+            AiProvider::Gemini => self.gemini.model.as_deref(),
+            AiProvider::Local => self.local.model.as_deref(),
+        }
+    }
+
+    /// Validates the chain, every model name and the local endpoint.
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] for an empty chain, a provider listed twice, or an
+    /// invalid model or endpoint (see [`validate_ai_model`] and [`validate_ai_endpoint`]).
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        let invalid = |field: &str, reason: String| ProtoError::Validation {
+            field: field.to_owned(),
+            reason,
+        };
+        if self.providers.is_empty() {
+            return Err(invalid(
+                "ai.providers",
+                "list at least one provider".to_owned(),
+            ));
+        }
+        for (idx, provider) in self.providers.iter().enumerate() {
+            if self.providers.iter().take(idx).any(|p| p == provider) {
+                return Err(invalid(
+                    "ai.providers",
+                    format!("`{provider}` is listed more than once"),
+                ));
+            }
+        }
+        for (field, model) in [
+            ("ai.claude.model", &self.claude.model),
+            ("ai.gemini.model", &self.gemini.model),
+            ("ai.local.model", &self.local.model),
+        ] {
+            if let Some(model) = model {
+                validate_ai_model(model).map_err(|reason| invalid(field, reason))?;
+            }
+        }
+        validate_ai_endpoint(&self.local.endpoint)
+            .map_err(|reason| invalid("ai.local.endpoint", reason))?;
+        if self.local.max_tool_rounds == 0 || self.local.max_tool_rounds > MAX_LOCAL_AI_TOOL_ROUNDS
+        {
+            return Err(invalid(
+                "ai.local.max_tool_rounds",
+                format!("must be between 1 and {MAX_LOCAL_AI_TOOL_ROUNDS}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A provider's model choice (`[ai.claude]`, `[ai.gemini]`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiModelConfig {
+    /// Model alias or id passed to the provider's `--model`; `None` keeps its default.
+    pub model: Option<String>,
+}
+
+/// The local provider (`[ai.local]`): an OpenAI-compatible chat server on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalAiConfig {
+    /// Base URL, `http://HOST:PORT` (plain HTTP: the server is expected on this machine or the
+    /// local network). `/v1/chat/completions` is appended.
+    pub endpoint: String,
+    /// Model name sent with each request; `None` lets the server use the one it loaded.
+    pub model: Option<String>,
+    /// Most tool-call rounds in one ask before the loop gives up.
+    pub max_tool_rounds: u8,
+}
+
+impl Default for LocalAiConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: DEFAULT_LOCAL_AI_ENDPOINT.to_owned(),
+            model: None,
+            max_tool_rounds: 8,
+        }
+    }
+}
+
+/// Checks that `model` can be passed as one argument: not blank, no surrounding whitespace,
+/// no control characters, no leading `-` (it would read as a flag), at most
+/// [`MAX_AI_MODEL_BYTES`].
+///
+/// # Errors
+/// A sentence naming the problem.
+pub fn validate_ai_model(model: &str) -> Result<(), String> {
+    if model.trim().is_empty() {
+        Err("model cannot be blank; remove the key to use the default".to_owned())
+    } else if model.trim() != model {
+        Err("model must not have leading or trailing whitespace".to_owned())
+    } else if model.chars().any(char::is_control) {
+        Err("model must not contain control characters".to_owned())
+    } else if model.starts_with('-') {
+        Err("model must not start with `-`".to_owned())
+    } else if model.len() > MAX_AI_MODEL_BYTES {
+        Err(format!(
+            "model is {} bytes; the limit is {MAX_AI_MODEL_BYTES}",
+            model.len()
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Checks that `endpoint` is `http://HOST:PORT`, optionally with a trailing `/`.
+///
+/// The host is letters, digits, `.` and `-`, or a bracketed IPv6 address; the port is 1 to
+/// 65535. Paths, queries, credentials and `https` are refused (the local provider speaks
+/// plain HTTP only).
+///
+/// # Errors
+/// A sentence naming the problem.
+pub fn validate_ai_endpoint(endpoint: &str) -> Result<(), String> {
+    if endpoint.len() > MAX_AI_ENDPOINT_BYTES {
+        return Err(format!(
+            "endpoint is {} bytes; the limit is {MAX_AI_ENDPOINT_BYTES}",
+            endpoint.len()
+        ));
+    }
+    let Some(rest) = endpoint.strip_prefix("http://") else {
+        return Err("endpoint must start with `http://` (https is not supported)".to_owned());
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return Err("endpoint must name a port, as in `http://127.0.0.1:8080`".to_owned());
+    };
+    let host_ok = host.strip_prefix('[').map_or_else(
+        || {
+            !host.is_empty()
+                && !host.starts_with('-')
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        },
+        |inner| {
+            inner
+                .strip_suffix(']')
+                .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok())
+        },
+    );
+    if !host_ok {
+        return Err(format!("`{host}` is not a host name or address"));
+    }
+    match port.parse::<u16>() {
+        Ok(p) if p > 0 && port.chars().all(|c| c.is_ascii_digit()) => Ok(()),
+        _ => Err(format!("`{port}` is not a port between 1 and 65535")),
+    }
+}
+
 /// Default status-bar clock format used when `bar.clock_format` is empty or invalid.
 pub const DEFAULT_CLOCK_FORMAT: &str = "%a %b %d  %H:%M";
 
@@ -1201,6 +1460,9 @@ mod tests {
             "autostart",
             "workshop",
             "note_command",
+            "ai",
+            "providers",
+            "endpoint",
         ] {
             assert!(json.contains(section), "schema missing `{section}`");
         }
@@ -1296,5 +1558,112 @@ mod tests {
             Some("^trellis-note$")
         );
         assert_eq!(rule.and_then(|r| r.floating), Some(true));
+    }
+
+    #[test]
+    fn ai_section_defaults_parses_and_rejects_bad_chains() -> Result<(), ProtoError> {
+        let cfg = TrellisConfig::parse_and_validate("")?;
+        assert_eq!(
+            cfg.ai.providers,
+            [AiProvider::Claude, AiProvider::Gemini, AiProvider::Local]
+        );
+        assert_eq!(cfg.ai.local.endpoint, "http://127.0.0.1:8080");
+        assert_eq!(cfg.ai.local.max_tool_rounds, 8);
+        assert_eq!(cfg.ai.model(AiProvider::Claude), None);
+
+        let cfg = TrellisConfig::parse_and_validate(
+            "[ai]\nproviders = [\"local\", \"claude\"]\n[ai.claude]\nmodel = \"opus\"\n[ai.local]\nendpoint = \"http://[::1]:9000/\"\nmodel = \"groot\"\n",
+        )?;
+        assert_eq!(cfg.ai.providers, [AiProvider::Local, AiProvider::Claude]);
+        assert_eq!(cfg.ai.model(AiProvider::Claude), Some("opus"));
+        assert_eq!(cfg.ai.model(AiProvider::Gemini), None);
+        assert_eq!(cfg.ai.model(AiProvider::Local), Some("groot"));
+
+        let field_of = |text: &str| match TrellisConfig::parse_and_validate(text) {
+            Err(ProtoError::Validation { field, .. }) => Some(field),
+            _ => None,
+        };
+        assert_eq!(
+            field_of("[ai]\nproviders = []\n").as_deref(),
+            Some("ai.providers")
+        );
+        assert_eq!(
+            field_of("[ai]\nproviders = [\"gemini\", \"gemini\"]\n").as_deref(),
+            Some("ai.providers")
+        );
+        assert_eq!(
+            field_of("[ai.gemini]\nmodel = \"--dangerously-skip-permissions\"\n").as_deref(),
+            Some("ai.gemini.model")
+        );
+        assert_eq!(
+            field_of("[ai.local]\nmax_tool_rounds = 0\n").as_deref(),
+            Some("ai.local.max_tool_rounds")
+        );
+        assert_eq!(
+            field_of("[ai.local]\nmax_tool_rounds = 33\n").as_deref(),
+            Some("ai.local.max_tool_rounds")
+        );
+        assert!(field_of("[ai.local]\nmax_tool_rounds = 32\n").is_none());
+        assert!(matches!(
+            TrellisConfig::parse_and_validate("[ai]\nproviders = [\"openai\"]\n"),
+            Err(ProtoError::TomlParse(_))
+        ));
+        assert!(matches!(
+            TrellisConfig::parse_and_validate("[ai.local]\nurl = \"x\"\n"),
+            Err(ProtoError::TomlParse(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn ai_provider_names_round_trip() {
+        for provider in AiProvider::ALL {
+            assert_eq!(provider.as_str().parse::<AiProvider>(), Ok(provider));
+            assert_eq!(provider.to_string(), provider.as_str());
+        }
+        assert!("Claude".parse::<AiProvider>().is_err());
+        assert!("".parse::<AiProvider>().is_err());
+    }
+
+    #[test]
+    fn ai_model_names_must_be_one_safe_argument() {
+        for good in ["opus", "gemini-4-neon-high", "Groot 19B", &"m".repeat(256)] {
+            assert_eq!(validate_ai_model(good), Ok(()), "{good}");
+        }
+        for bad in ["", "  ", " opus", "opus\n", "a\0b", "-m", &"m".repeat(257)] {
+            assert!(validate_ai_model(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ai_endpoints_must_be_plain_http_host_and_port() {
+        for good in [
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8080/",
+            "http://localhost:1",
+            "http://llm.lan:65535",
+            "http://[::1]:8080",
+        ] {
+            assert_eq!(validate_ai_endpoint(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "",
+            "127.0.0.1:8080",
+            "https://127.0.0.1:8080",
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:+80",
+            "http://127.0.0.1:8080/v1",
+            "http://user@host:8080",
+            "http://:8080",
+            "http://-x:8080",
+            "http://[::1:8080",
+            "http://[nope]:8080",
+            "http://a b:8080",
+        ] {
+            assert!(validate_ai_endpoint(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_ai_endpoint(&format!("http://{}:80", "a".repeat(250))).is_err());
     }
 }

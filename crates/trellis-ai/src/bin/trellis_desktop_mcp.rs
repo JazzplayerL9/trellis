@@ -1,7 +1,8 @@
 //! `trellis-desktop-mcp`: the Trellis desktop as an MCP server on stdio.
 //!
-//! Started by the model's client (Claude Code, via `trellis-ai`), never by hand. Reads one
-//! JSON-RPC message per line on stdin and answers on stdout; logs go to stderr.
+//! Started by the model's client (Claude Code or `agy` run by `trellis-ai`, or `trellis-ai`'s
+//! own local loop), never by hand. Reads one JSON-RPC message per line on stdin and answers on
+//! stdout; logs go to stderr.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::PathBuf;
