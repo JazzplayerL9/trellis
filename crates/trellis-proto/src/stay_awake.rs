@@ -410,6 +410,14 @@ mod tests {
     }
 
     #[test]
+    fn limits_are_what_the_docs_promise() {
+        assert_eq!(MAX_STATUS_BYTES, 65_536);
+        assert_eq!(MAX_TRIGGER_BYTES, 64);
+        assert_eq!(MAX_REPORTED_APP_IDS, 16);
+        assert_eq!(MAX_REPORTED_APP_ID_CHARS, 128);
+    }
+
+    #[test]
     fn app_ids_are_sanitized_and_capped() {
         assert_eq!(sanitize_app_id("  mpv "), "mpv");
         assert_eq!(sanitize_app_id("a\nb\tc"), "a b c");
