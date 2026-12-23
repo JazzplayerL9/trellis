@@ -8,6 +8,8 @@ members = [
     "crates/trellis-boot-guard",
     "crates/trellis-rhai-host",
     "crates/trellis-sandbox",
+    "crates/trellis-mcp",
+    "crates/trellis-client",
 ]
 
 [workspace.package]
@@ -42,6 +44,7 @@ print_stderr = "warn"
 # Workspace crates
 trellis-proto = { path = "crates/trellis-proto" }
 trellis-sandbox = { path = "crates/trellis-sandbox" }
+trellis-client = { path = "crates/trellis-client" }
 
 # Serialization, configuration, and JSON Schema
 serde = { version = "1.0.229", features = ["derive"] }

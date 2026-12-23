@@ -88,6 +88,19 @@
 
 *Sessions 1–15: see [`docs/SESSION_LOG_ARCHIVE.md`](./docs/SESSION_LOG_ARCHIVE.md).*
 
+### 2026-12-23 — Session 19 (Branch `dev`: Milestone 7 part 2 — `trellis-mcp`, `trellis-client`, window PIDs; Workshop started)
+- **Author:** Claude (Opus 5.5) + User (`zajones`).
+- **Direction from the user:** build toward a co-developer that is always present: commentary while playing or working becomes background fixes in the right project, and suggestions come only on request. Projects are discovered from the window's process, never from hardcoded titles.
+- **Delivered:**
+  1. **`crates/trellis-mcp`:** an MCP stdio client.
+     - Protocol: MCP `2026-07-28` (`server/discover`, `_meta` on every request, no client capabilities) with the spec's probe-then-fallback to the `2025-*` `initialize` handshake. Bounded line reads, pagination caps, and server requests refused (`ping` answered).
+     - Configuration: `mcp.toml` (with `deny_unknown_fields`) and a per-tool `allow`/`confirm`/`deny` policy; `readOnlyHint` only sets the default.
+     - Sandboxing: every server runs inside `trellis-sandbox` with only its grants, a scratch `HOME`, and no supervisor socket. Shutdown closes stdin, then sends `SIGTERM`, then `SIGKILL`.
+     - The `trellis-mcp` CLI refuses to start anything during Privacy Blackout.
+  2. **`crates/trellis-client`:** a one-shot supervisor query (`query`, `require_clear`, `focused_window`). It fails closed on every error except a missing socket (no session).
+  3. **Protocol 0.1.1:** `WindowSummary.pid` (an optional, wire-compatible field); `trellis-comp` fills it from the Wayland client credentials or `_NET_WM_PID`.
+  4. **`trellis-sandbox`:** a new escape test showing that another process's `/proc/<pid>/{environ,maps}` and its `fd/*`, `cwd` and `exe` links are denied, while `/proc/self` stays readable.
+
 ### 2026-12-23 — Session 18 (Branch `dev`: Milestone 7 part 1 — AI/MCP Helper Sandbox & Role-by-Connection)
 - **Author:** Claude (Opus 5.5) + User (`zajones`).
 - **Why:** the supervisor only checked a privileged `Hello` against `/proc/<pid>/exe`, which any same-UID process defeats. No IPC check can fix that for unsandboxed code, so the boundary moved: model-written helpers run sandboxed and get a connection whose role the supervisor assigns.

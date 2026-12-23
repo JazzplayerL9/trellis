@@ -1040,6 +1040,8 @@ impl CompositorCore {
                 fullscreen: w.fullscreen,
                 urgent: w.urgent,
                 geometry: w.geometry,
+                // The layout core has no Wayland clients; the server layer fills this in.
+                pid: None,
             })
             .collect();
 

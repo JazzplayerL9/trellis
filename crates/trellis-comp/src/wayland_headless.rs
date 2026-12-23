@@ -3857,10 +3857,17 @@ impl HeadlessWaylandServer {
         &mut self.state
     }
 
-    /// Exports the current [`WmState`] snapshot.
+    /// Exports the current [`WmState`] snapshot, with each window's client process id.
     #[must_use]
     pub fn wm_state(&self) -> WmState {
-        self.state.core.export_wm_state()
+        let mut wm = self.state.core.export_wm_state();
+        for window in &mut wm.windows {
+            window.pid = self
+                .client_pid_for_window(window.id)
+                .and_then(|pid| u32::try_from(pid).ok())
+                .filter(|pid| *pid > 0);
+        }
+        wm
     }
 
     /// Simulates a compositor keybind chord (`mods + key`) on the live headless compositor,

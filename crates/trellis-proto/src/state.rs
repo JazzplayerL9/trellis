@@ -76,6 +76,13 @@ pub struct WindowSummary {
     pub urgent: bool,
     /// Current logical geometry.
     pub geometry: Rect,
+    /// Process id of the client that owns the window, when the compositor knows it: the Wayland
+    /// client's socket credentials, or `_NET_WM_PID` for X11 windows. Tools use it to work out
+    /// what a window *is* (its binary, working directory and open files) instead of guessing
+    /// from titles. It is a hint, not a security boundary: an X11 client can set any
+    /// `_NET_WM_PID`. Added in protocol 0.1.1; absent from older compositors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
 
 /// State of a single physical or virtual Wayland output (monitor).

@@ -1315,6 +1315,7 @@ mod tests {
             floating: false,
             fullscreen: false,
             urgent: true,
+            pid: None,
             geometry: Rect {
                 x: 10,
                 y: 10,

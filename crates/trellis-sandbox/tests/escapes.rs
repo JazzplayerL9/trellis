@@ -58,6 +58,7 @@ fn attempt(action: &str) -> String {
         "write" => outcome(std::fs::write(arg, b"x")),
         "read" => outcome(std::fs::read(arg)),
         "list" => outcome(std::fs::read_dir(arg)),
+        "readlink" => outcome(std::fs::read_link(arg)),
         "unix" => outcome(UnixStream::connect(arg)),
         "abstract" => outcome(
             SocketAddr::from_abstract_name(arg.as_bytes())
@@ -362,6 +363,37 @@ fn signals_to_processes_outside_the_sandbox_are_denied() -> TestResult {
     assert_control_escapes(&action)?;
     assert_denied(&direct(&action, true)?, &action);
     assert_denied(&fx.sandboxed(&action, NetworkAccess::Denied)?, &action);
+    Ok(())
+}
+
+/// `/proc` is readable for system tools, but another process's environment (where API keys
+/// live), where its descriptors, working directory and binary point, and its memory map are
+/// not. Landlock treats them as a ptrace access across domains, and the sandboxed side is
+/// always the less privileged domain. (Listing `/proc/<pid>/fd` itself still shows descriptor
+/// *numbers*; the kernel does not treat that as a ptrace access, and the numbers carry no
+/// paths.)
+#[test]
+fn other_processes_secrets_in_proc_are_denied() -> TestResult {
+    let fx = Fixture::new("proc")?;
+    let pid = std::process::id();
+    for action in [
+        format!("read:/proc/{pid}/environ"),
+        format!("readlink:/proc/{pid}/fd/0"),
+        format!("readlink:/proc/{pid}/cwd"),
+        format!("readlink:/proc/{pid}/exe"),
+        format!("read:/proc/{pid}/maps"),
+    ] {
+        assert_control_escapes(&action)?;
+        assert_denied(&direct(&action, true)?, &action);
+        assert_denied(&fx.sandboxed(&action, NetworkAccess::Denied)?, &action);
+    }
+    // Its own /proc entries stay readable, so ordinary programs keep working.
+    let own = fx.sandboxed("read:/proc/self/status", NetworkAccess::Denied)?;
+    assert_eq!(
+        verdict(&own),
+        "escaped",
+        "a sandboxed process must still read its own /proc entries"
+    );
     Ok(())
 }
 

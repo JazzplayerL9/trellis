@@ -68,3 +68,15 @@ Surveyed 2026-12-23 per Rule #5 before writing `crates/trellis-sandbox` and `tre
 | **Linux Landlock LSM** (`docs.kernel.org/userspace-api/landlock.html`) | GPL-2.0 *(kernel ABI only)* | Filesystem, `RESOLVE_UNIX` (ABI 9), TCP, abstract-socket and signal scoping used by `trellis-sandbox::enforce`. |
 | **`landlock`** crate (`github.com/landlock-lsm/rust-landlock`) | MIT OR Apache-2.0 *(dependency)* | Safe Landlock ruleset API with best-effort ABI compatibility. |
 | **`seccompiler`** crate (`github.com/rust-vmm/seccompiler`) | Apache-2.0 OR BSD-3-Clause *(dependency)* | seccomp-bpf compilation and installation; Trellis splices an x32 guard after its architecture check. |
+
+## Architectural Inspirations & References (Milestone 7: `trellis-mcp` Sandboxed MCP Client)
+
+Surveyed 2026-12-23 per Rule #5 before writing `crates/trellis-mcp`. No code was copied; the client implements the public MCP specification directly.
+
+| Project / Source | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Model Context Protocol specification `2026-07-28`** (modelcontextprotocol.io) | MIT (spec text) | Stdio framing (one JSON-RPC message per line, no embedded newlines, stdout reserved for protocol), stateless requests carrying `io.modelcontextprotocol/*` keys in `_meta`, the mandatory `server/discover`, the probe-then-fallback rules for legacy servers (fallback never keyed to one error code; no fallback after `UnsupportedProtocolVersionError` `-32022`), `resultType: "input_required"`, and the stdio shutdown order (close stdin, then `SIGTERM`, then `SIGKILL`). |
+| **MCP specification `2025-11-25`** | MIT (spec text) | The legacy `initialize` / `notifications/initialized` handshake that `trellis-mcp` falls back to. |
+| **`rmcp`** (official Rust SDK, github.com/modelcontextprotocol/rust-sdk) | Apache-2.0 | Reviewed for its `TokioChildProcess` stdio transport and typed service layer. Not used as a dependency: Trellis needs exact control of version negotiation, bounded line reads, refusing every server-initiated capability, and the workspace's no-panic rules. |
+| **Claude Code / Claude Desktop MCP permission model** | Proprietary (behavior only) | Treating `readOnlyHint` and other tool annotations as untrusted hints: they only pick a default, and the user's per-tool `allow` / `confirm` / `deny` in `mcp.toml` always wins. |
+| **Flatpak** (per-app grants) | LGPL-2.1-or-later (concept only) | Each MCP server runs with only the filesystem and network grants its `mcp.toml` entry declares, inside `trellis-sandbox`, with a private scratch `HOME`. |
