@@ -1,0 +1,53 @@
+# Runs the same gate as local development (scripts/verify.sh) on every push and pull request,
+# so routine verification does not have to run on a developer's machine.
+#
+# Runs directly on the Ubuntu runner rather than in a container: Docker's default seccomp
+# profile can block the Landlock and seccomp syscalls that trellis-sandbox's escape tests use.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  verify:
+    name: verify.sh (fmt, clippy, tests, docs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libinput-dev libxkbcommon-dev libdrm-dev libgbm-dev \
+            libseat-dev libudev-dev libsqlite3-dev libpam0g-dev libdbus-1-dev \
+            libegl-dev libgles-dev xwayland
+
+      - name: Kernel sandbox features
+        run: |
+          uname -r
+          if [ -r /sys/kernel/security/lsm ]; then cat /sys/kernel/security/lsm; echo; fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify
+        run: ./scripts/verify.sh --online
