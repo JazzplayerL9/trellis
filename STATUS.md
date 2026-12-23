@@ -113,6 +113,13 @@
     - A real Claude Code smoke run (Haiku, scratch repo) turned "teh should be the" into a commit on the workshop branch.
 - **CI:** `.github/workflows/ci.yml` runs `./scripts/verify.sh --online` on every push and pull request (ubuntu-24.04 runner, not containerized, because Docker's seccomp profile can block the Landlock syscalls).
 - **Commits:** `bd944ba` trellis-workshop; `0fd340c` GitHub Actions CI.
+- **`Super+N` quick-note popup** (agent branch, merged):
+  - `Super+N` opens a small `trellis-note` window (`wl_shm` + SCTK, like the lock screen) that runs `trellis-workshop note --window-id <ID> -- <TEXT>`. The window id and title are captured at the keypress, before the popup takes focus.
+  - The popup is refused during Privacy Blackout, and an open one closes when blackout begins.
+  - Closing any focused window now returns focus to the most recently focused one (dwl-style focus stack), so the game regains focus.
+  - Override with `$TRELLIS_WORKSHOP_CMD` or `[workshop] note_command`.
+  - Verification: headless end-to-end tests run the real shell binary; seven deliberate breaks were each caught; `resolve_keybind` mutants 34/34.
+  - Known gaps: no key repeat or paste, uppercase-only pixel font.
 - **Health loop: shared XDG paths.**
   - New `trellis_proto::xdg` (`BaseDir`, `base_dir`, `trellis_path`, plus pure `*_from` variants for tests) replaces hand-rolled copies in `trellis-mcp`, `trellis-workshop` (config and store), `trellis-sandbox`, `trellis-supervisor` and `trellis-rescue-tui`.
   - The copies disagreed. Now a relative or empty `XDG_*` value is always ignored, as the spec requires (the supervisor and rescue TUI used to accept one), and `HOME` must be absolute.

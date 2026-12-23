@@ -65,6 +65,7 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 | `trellis-comp` (`dwl` tiling, per-workspace layouts/focus, rules, scratchpads, popups, `XWayland`, `ext-session-lock-v1`, bare-metal `--drm`, `ShmTextureCache` + zero-copy `dmabuf`) | 1–2 | Daily-driver on bare metal |
 | `trellis-comp --session` live reloads (socket handover, `shpool` terminals, Qt6 reconnect, graceful browser close & relaunch) | 2 | Working, verified on hardware |
 | `trellis-shell` (`wlr-layer-shell` bar, `Super+R` launcher with automatic `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
+| `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
 | `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |
 | `trellis-sandbox` (Landlock + seccomp launcher for AI/MCP helpers) + supervisor-assigned helper roles | 3 | Built and adversarially tested; no helpers wired to start yet |
 | `trellis-workshop` (remarks while playing/working → background fixes on a workshop branch; project found from the window's process) | 3 | Built and tested end to end with a fake Claude Code and supervisor; the `Super+N` popup and screen capture are in progress |

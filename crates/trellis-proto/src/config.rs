@@ -141,6 +141,8 @@ pub struct TrellisConfig {
     pub rules: Vec<WindowRuleConfig>,
     /// Applications launched automatically inside `systemd --user` scopes on login.
     pub autostart: Vec<AutostartEntry>,
+    /// Co-developer workshop hooks (`[workshop]`), such as the `Super+N` quick-note command.
+    pub workshop: WorkshopConfig,
 }
 
 impl Default for TrellisConfig {
@@ -172,6 +174,15 @@ impl Default for TrellisConfig {
                     scratchpad: None,
                 },
                 WindowRuleConfig {
+                    name: "trellis-note".to_owned(),
+                    app_id_regex: Some("^trellis-note$".to_owned()),
+                    title_regex: None,
+                    tag: None,
+                    floating: Some(true),
+                    sticky: None,
+                    scratchpad: None,
+                },
+                WindowRuleConfig {
                     name: "trellis-safe-shell".to_owned(),
                     app_id_regex: Some("^trellis-safe-shell$".to_owned()),
                     title_regex: None,
@@ -182,6 +193,7 @@ impl Default for TrellisConfig {
                 },
             ],
             autostart: Vec::new(),
+            workshop: WorkshopConfig::default(),
         }
     }
 }
@@ -216,6 +228,7 @@ impl TrellisConfig {
         for (idx, entry) in self.autostart.iter().enumerate() {
             entry.validate(idx)?;
         }
+        self.workshop.validate()?;
         Ok(())
     }
 
@@ -803,6 +816,72 @@ impl AutostartEntry {
     }
 }
 
+/// Default program the `Super+N` quick-note popup runs (`trellis-workshop note ...`).
+pub const DEFAULT_WORKSHOP_NOTE_COMMAND: &str = "trellis-workshop";
+
+/// Maximum length in bytes of [`WorkshopConfig::note_command`].
+pub const MAX_WORKSHOP_COMMAND_BYTES: usize = 4096;
+
+/// Co-developer workshop hooks (`[workshop]`).
+///
+/// Today this only names the program the `Super+N` quick-note popup hands a remark to. The
+/// popup runs it directly as `<note_command> note [--window-id <ID>] -- <TEXT>` (an argv
+/// vector, never a shell), so the value is a single program name or path, not a command line.
+/// The `TRELLIS_WORKSHOP_CMD` environment variable, when set and non-blank, overrides it for
+/// one process tree (tests, or trying a development build) without editing this file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkshopConfig {
+    /// Program name (looked up on `PATH`) or absolute path run for each quick note.
+    pub note_command: String,
+}
+
+impl Default for WorkshopConfig {
+    fn default() -> Self {
+        Self {
+            note_command: DEFAULT_WORKSHOP_NOTE_COMMAND.to_owned(),
+        }
+    }
+}
+
+impl WorkshopConfig {
+    /// Validates that `note_command` names exactly one runnable program.
+    ///
+    /// Rejected: blank values, values with surrounding whitespace (they would be looked up
+    /// literally, so `" trellis-workshop"` silently never runs), control characters (including
+    /// NUL, which `execve` cannot carry, and newlines), a leading `-` (would read as an
+    /// option to anything that wraps the command), and values over
+    /// [`MAX_WORKSHOP_COMMAND_BYTES`].
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] on `workshop.note_command` for any rejected value.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        let cmd = &self.note_command;
+        let reason = if cmd.trim().is_empty() {
+            Some("note_command cannot be empty".to_owned())
+        } else if cmd.trim() != cmd {
+            Some("note_command must not have leading or trailing whitespace".to_owned())
+        } else if cmd.chars().any(char::is_control) {
+            Some("note_command must not contain control characters".to_owned())
+        } else if cmd.starts_with('-') {
+            Some("note_command must not start with `-`".to_owned())
+        } else if cmd.len() > MAX_WORKSHOP_COMMAND_BYTES {
+            Some(format!(
+                "note_command is {} bytes; the limit is {MAX_WORKSHOP_COMMAND_BYTES}",
+                cmd.len()
+            ))
+        } else {
+            None
+        };
+        reason.map_or(Ok(()), |reason| {
+            Err(ProtoError::Validation {
+                field: "workshop.note_command".to_owned(),
+                reason,
+            })
+        })
+    }
+}
+
 /// Default status-bar clock format used when `bar.clock_format` is empty or invalid.
 pub const DEFAULT_CLOCK_FORMAT: &str = "%a %b %d  %H:%M";
 
@@ -1120,6 +1199,8 @@ mod tests {
             "privacy",
             "rules",
             "autostart",
+            "workshop",
+            "note_command",
         ] {
             assert!(json.contains(section), "schema missing `{section}`");
         }
@@ -1143,5 +1224,77 @@ mod tests {
             cfg.validate(),
             Err(ProtoError::Validation { field, .. }) if field == "privacy.idle_lock_timeout_secs"
         ));
+    }
+
+    #[test]
+    fn workshop_note_command_defaults_parses_and_rejects_adversarial_values()
+    -> Result<(), ProtoError> {
+        let cfg = TrellisConfig::default();
+        assert_eq!(cfg.workshop.note_command, DEFAULT_WORKSHOP_NOTE_COMMAND);
+        assert_eq!(DEFAULT_WORKSHOP_NOTE_COMMAND, "trellis-workshop");
+
+        let parsed = TrellisConfig::parse_and_validate(
+            "[workshop]\nnote_command = \"/opt/dev/bin/trellis-workshop\"\n",
+        )?;
+        assert_eq!(
+            parsed.workshop.note_command,
+            "/opt/dev/bin/trellis-workshop"
+        );
+
+        // Paths with inner spaces are legal program paths (no shell ever splits them).
+        let spaced = WorkshopConfig {
+            note_command: "/home/me/My Tools/workshop".to_owned(),
+        };
+        assert!(spaced.validate().is_ok());
+
+        let at_limit = WorkshopConfig {
+            note_command: "w".repeat(MAX_WORKSHOP_COMMAND_BYTES),
+        };
+        assert!(at_limit.validate().is_ok());
+
+        for bad in [
+            String::new(),
+            "   ".to_owned(),
+            " trellis-workshop".to_owned(),
+            "trellis-workshop\n".to_owned(),
+            "trellis\0workshop".to_owned(),
+            "trellis\tworkshop".to_owned(),
+            "-trellis-workshop".to_owned(),
+            "w".repeat(MAX_WORKSHOP_COMMAND_BYTES + 1),
+        ] {
+            let cfg = WorkshopConfig {
+                note_command: bad.clone(),
+            };
+            assert!(
+                matches!(
+                    cfg.validate(),
+                    Err(ProtoError::Validation { ref field, .. }) if field == "workshop.note_command"
+                ),
+                "expected {bad:?} to be rejected"
+            );
+            let whole = TrellisConfig {
+                workshop: cfg,
+                ..TrellisConfig::default()
+            };
+            assert!(
+                whole.validate().is_err(),
+                "top-level validate must run workshop checks"
+            );
+        }
+
+        let unknown = TrellisConfig::parse_and_validate("[workshop]\nnote_cmd = \"x\"\n");
+        assert!(matches!(unknown, Err(ProtoError::TomlParse(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn default_rules_auto_float_the_quick_note_popup() {
+        let cfg = TrellisConfig::default();
+        let rule = cfg.rules.iter().find(|r| r.name == "trellis-note");
+        assert_eq!(
+            rule.and_then(|r| r.app_id_regex.as_deref()),
+            Some("^trellis-note$")
+        );
+        assert_eq!(rule.and_then(|r| r.floating), Some(true));
     }
 }

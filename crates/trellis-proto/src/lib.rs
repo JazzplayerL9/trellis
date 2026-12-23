@@ -31,7 +31,8 @@ pub mod tool_lifecycle;
 pub mod xdg;
 
 pub use config::{
-    DEFAULT_CLOCK_FORMAT, DisplayConfig, TrellisConfig, format_clock, is_valid_clock_format,
+    DEFAULT_CLOCK_FORMAT, DEFAULT_WORKSHOP_NOTE_COMMAND, DisplayConfig, TrellisConfig,
+    WorkshopConfig, format_clock, is_valid_clock_format,
 };
 pub use contracts::{CURRENT_PROTOCOL_VERSION, CompositorBackend, ConfigStore, ProtocolVersion};
 pub use error::ProtoError;

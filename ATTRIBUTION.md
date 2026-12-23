@@ -91,3 +91,8 @@ Surveyed 2026-12-23 per Rule #5 before writing `crates/trellis-workshop`. No cod
 | **VS Code, `JetBrains` IDEs, Helix** (project root detection) | MIT / Apache-2.0 / MPL-2.0 (concept only) | "The project is the nearest ancestor with `.git`", including `.git` *files* for worktrees and submodules. |
 | **Claude Code** (`--print`, `--output-format json`, `--session-id` / `--resume`, `--worktree`, `--allowedTools` / `--disallowedTools`) | Proprietary (CLI behavior only) | The worker drives Claude Code headless. Each project gets one resumable session, so context carries across remarks, and its own git worktree and branch, so the user's checkout is never touched while it runs. |
 
+## Architectural Inspirations & References (Milestone 7: `Super+N` Quick-Note Popup)
+
+| Project / Source | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **GNOME Shell (`Main.pushModal`), KDE KRunner + KWin focus chain, Hyprland layer-surface focus, COSMIC `cosmic-launcher` / `cosmic-comp` focus stack** | GPL-2.0-or-later / GPL-2.0-or-later / BSD-3-Clause / GPL-3.0-only *(behavior read from upstream source; zero code copied)* | `Super+N` quick-note popup focus: all four keep (or restore) the window the user was looking at, and KWin/Hyprland/COSMIC hand focus back to the most recently focused window when the overlay closes. Trellis captures the target window id in the compositor at the chord (the popup is a real toplevel, as in KWin) and returns focus via a `dwl`-style focus history on close (`crates/trellis-shell/src/note_popup.rs`, `CompositorCore::unmap_window`). |

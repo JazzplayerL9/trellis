@@ -13,6 +13,7 @@ use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
 use trellis_shell::launcher::run_terminal_launcher;
 use trellis_shell::layer_shell::LayerShellClient;
 use trellis_shell::lock_screen::run_default_screen_locker;
+use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
 use trellis_shell::theme::ResolvedTheme;
 
 /// Command-line flags for `trellis-shell`.
@@ -42,6 +43,22 @@ struct Cli {
     /// Lock the active Wayland session via `ext-session-lock-v1` (PAM + optional `fprintd`).
     #[arg(long)]
     lock: bool,
+
+    /// Run the quick-note popup (triggered by `Super+N`; spawned by `trellis-comp`).
+    #[arg(long)]
+    note: bool,
+
+    /// `--note`: compositor id of the window the note is about.
+    #[arg(long, requires = "note")]
+    window_id: Option<u64>,
+
+    /// `--note`: title of that window, shown as a hint.
+    #[arg(long, requires = "note", allow_hyphen_values = true)]
+    window_title: Option<String>,
+
+    /// `--note`: workshop program (`$TRELLIS_WORKSHOP_CMD` still overrides it).
+    #[arg(long, requires = "note", allow_hyphen_values = true)]
+    workshop_command: Option<String>,
 
     /// Explicit Wayland socket path for `--layer-shell` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
@@ -138,6 +155,19 @@ fn connect_layer_shell_with_retry(
     }))
 }
 
+/// `--note`: the `Super+N` quick-note popup (see `trellis_shell::note_popup`).
+fn run_note(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let outcome = run_default_note_popup(
+        cli.window_id,
+        cli.window_title,
+        cli.workshop_command.as_deref(),
+    )?;
+    if outcome != NoteOutcome::Cancelled {
+        tracing::info!(?outcome, "quick-note popup closed");
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
@@ -150,6 +180,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.lock {
         run_default_screen_locker()?;
         return Ok(());
+    }
+
+    if cli.note {
+        return run_note(cli);
     }
 
     let socket_path = match cli.socket {
