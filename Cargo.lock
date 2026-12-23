@@ -3735,7 +3735,9 @@ dependencies = [
  "clap",
  "eframe",
  "egui",
+ "harfrust",
  "libc",
+ "skrifa",
  "smithay-client-toolkit",
  "thiserror 2.0.21",
  "tokio",
@@ -3745,6 +3747,7 @@ dependencies = [
  "trellis-proto",
  "trellis-rhai-host",
  "trellis-supervisor",
+ "vello_cpu",
  "wayland-client",
  "xkbcommon",
 ]

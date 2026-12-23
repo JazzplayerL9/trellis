@@ -1,0 +1,276 @@
+//! Bounds-checked drawing primitives for the shell's `wl_shm` `Argb8888` canvases.
+//!
+//! Every software-rendered shell surface (the layer-shell bar, the `Super+N` note popup, the
+//! lock screen) draws into a plain byte slice in Wayland's `Argb8888` layout, which is
+//! `[B, G, R, A]` per pixel in memory on little-endian machines, with **premultiplied** alpha
+//! (the `wl_shm` convention). [`Canvas`] wraps such a slice with its dimensions and offers:
+//!
+//! - [`Canvas::fill_rect`]: an opaque copy (no blending), matching what the older free
+//!   functions did so exact-colour pixel tests keep working;
+//! - [`Canvas::fill_rounded_rect`]: a rectangle with anti-aliased round corners, used for the
+//!   bar's pills;
+//! - [`Canvas::blend`]: one pixel composited with a coverage value, which is what
+//!   [`crate::text`] uses for anti-aliased glyphs.
+//!
+//! Nothing here can panic or write out of bounds: every write goes through `get_mut`, and a
+//! slice shorter than `width * height * 4` simply drops the writes that do not fit.
+//!
+//! Colours are [`egui::Color32`], which already stores premultiplied RGBA, so blending is the
+//! standard premultiplied "source over" operator done in 8-bit sRGB space, the same space
+//! `pixman`/`cairo` (and therefore waybar, fuzzel and hyprlock) composite glyph masks in.
+
+use egui::Color32;
+
+/// A mutable view of an `Argb8888` (`[B, G, R, A]`, premultiplied) pixel buffer.
+pub struct Canvas<'a> {
+    pixels: &'a mut [u8],
+    width: u32,
+    height: u32,
+}
+
+impl<'a> Canvas<'a> {
+    /// Wraps `pixels` as a `width × height` canvas.
+    ///
+    /// The slice is not required to be exactly `width * height * 4` bytes: writes past its end
+    /// are ignored, so a short or empty slice is safe (it just draws nothing).
+    #[must_use]
+    pub const fn new(pixels: &'a mut [u8], width: u32, height: u32) -> Self {
+        Self {
+            pixels,
+            width,
+            height,
+        }
+    }
+
+    /// Canvas width in buffer pixels.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Canvas height in buffer pixels.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Byte offset of pixel `(x, y)`, or `None` if it lies outside the canvas.
+    fn offset(&self, x: i64, y: i64) -> Option<usize> {
+        if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
+            return None;
+        }
+        let idx = y
+            .checked_mul(i64::from(self.width))?
+            .checked_add(x)?
+            .checked_mul(4)?;
+        usize::try_from(idx).ok()
+    }
+
+    /// Returns the `[B, G, R, A]` bytes at `(x, y)`, or `None` outside the canvas.
+    #[must_use]
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        let idx = self.offset(i64::from(x), i64::from(y))?;
+        let px = self.pixels.get(idx..idx.checked_add(4)?)?;
+        let mut out = [0_u8; 4];
+        out.copy_from_slice(px);
+        Some(out)
+    }
+
+    /// Overwrites the rectangle `(x, y, w, h)` with `color` (no blending), clipped to the
+    /// canvas.
+    pub fn fill_rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: Color32) {
+        let x_end = x.saturating_add(w).min(self.width);
+        let y_end = y.saturating_add(h).min(self.height);
+        let bgra = [color.b(), color.g(), color.r(), color.a()];
+        for py in y..y_end {
+            for px in x..x_end {
+                if let Some(idx) = self.offset(i64::from(px), i64::from(py))
+                    && let Some(dst) = self.pixels.get_mut(idx..idx.saturating_add(4))
+                {
+                    dst.copy_from_slice(&bgra);
+                }
+            }
+        }
+    }
+
+    /// Composites `color` over pixel `(x, y)` with `coverage` (`0` = untouched, `255` = the
+    /// full colour). Coordinates outside the canvas are ignored.
+    ///
+    /// Uses premultiplied source-over: `dst = src·c + dst·(1 − αsrc·c)`, rounding to nearest.
+    pub fn blend(&mut self, x: i64, y: i64, color: Color32, coverage: u8) {
+        if coverage == 0 {
+            return;
+        }
+        let Some(idx) = self.offset(x, y) else {
+            return;
+        };
+        let Some(dst) = self.pixels.get_mut(idx..idx.saturating_add(4)) else {
+            return;
+        };
+        let cov = u32::from(coverage);
+        let src_a = mul_div255(u32::from(color.a()), cov);
+        let keep = 255_u32.saturating_sub(src_a);
+        let src = [color.b(), color.g(), color.r(), color.a()];
+        for (d, s) in dst.iter_mut().zip(src) {
+            let value =
+                mul_div255(u32::from(s), cov).saturating_add(mul_div255(u32::from(*d), keep));
+            *d = u8::try_from(value.min(255)).unwrap_or(u8::MAX);
+        }
+    }
+
+    /// Fills `(x, y, w, h)` with `color`, rounding each corner with `radius` pixels and
+    /// anti-aliasing the curved edges. The radius is clamped to half the shorter side, so a
+    /// large radius gives a stadium-shaped pill; `radius <= 0` is a plain blended rectangle.
+    pub fn fill_rounded_rect(
+        &mut self,
+        left: u32,
+        top: u32,
+        rect_w: u32,
+        rect_h: u32,
+        radius: f32,
+        color: Color32,
+    ) {
+        if rect_w == 0 || rect_h == 0 {
+            return;
+        }
+        let (fw, fh) = (f64::from(rect_w), f64::from(rect_h));
+        let corner = if radius.is_finite() {
+            f64::from(radius).clamp(0.0, fw.min(fh) / 2.0)
+        } else {
+            0.0
+        };
+        let x_end = left.saturating_add(rect_w).min(self.width);
+        let y_end = top.saturating_add(rect_h).min(self.height);
+        for py in top..y_end {
+            for px in left..x_end {
+                // Distance from the pixel centre to the nearest point of the inner (unrounded)
+                // rectangle; inside a corner region this is the distance to the corner centre.
+                let cx = f64::from(px) + 0.5 - f64::from(left);
+                let cy = f64::from(py) + 0.5 - f64::from(top);
+                let dx = (corner - cx).max(cx - (fw - corner)).max(0.0);
+                let dy = (corner - cy).max(cy - (fh - corner)).max(0.0);
+                let coverage = if dx > 0.0 && dy > 0.0 {
+                    (corner - dx.hypot(dy) + 0.5).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                self.blend(i64::from(px), i64::from(py), color, unit_to_u8(coverage));
+            }
+        }
+    }
+}
+
+/// `a * b / 255`, rounded to nearest, for `a, b <= 255`.
+const fn mul_div255(a: u32, b: u32) -> u32 {
+    let t = a.saturating_mul(b).saturating_add(128);
+    (t.saturating_add(t >> 8)) >> 8
+}
+
+/// Maps `0.0..=1.0` to `0..=255`, rounding; out-of-range or NaN input clamps.
+fn unit_to_u8(v: f64) -> u8 {
+    if v.is_nan() {
+        return 0;
+    }
+    let scaled = (v.clamp(0.0, 1.0) * 255.0).round();
+    // In range by the clamp above.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let byte = scaled as u8;
+    byte
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RED: Color32 = Color32::from_rgb(200, 10, 20);
+    const BG: Color32 = Color32::from_rgb(10, 20, 30);
+
+    fn bgra(c: Color32) -> [u8; 4] {
+        [c.b(), c.g(), c.r(), c.a()]
+    }
+
+    #[test]
+    fn fill_rect_clips_and_ignores_short_buffers() {
+        let mut buf = vec![0_u8; 4 * 4 * 4];
+        let mut c = Canvas::new(&mut buf, 4, 4);
+        c.fill_rect(2, 2, 10, 10, RED);
+        assert_eq!(c.pixel(3, 3), Some(bgra(RED)));
+        assert_eq!(c.pixel(1, 1), Some([0; 4]));
+        assert_eq!(c.pixel(4, 0), None, "outside the canvas");
+
+        let mut short = [0_u8; 5];
+        let mut c = Canvas::new(&mut short, 64, 64);
+        c.fill_rect(0, 0, 64, 64, RED);
+        c.blend(-1, 0, RED, 255);
+        c.fill_rounded_rect(0, 0, 64, 64, 8.0, RED);
+        assert_eq!(c.pixel(0, 0), Some(bgra(RED)));
+        assert_eq!(c.pixel(1, 0), None, "second pixel does not fit in 5 bytes");
+    }
+
+    #[test]
+    fn blend_mixes_by_coverage_and_respects_extremes() {
+        let mut buf = vec![0_u8; 3 * 4];
+        let mut c = Canvas::new(&mut buf, 3, 1);
+        c.fill_rect(0, 0, 3, 1, BG);
+        c.blend(0, 0, RED, 255);
+        c.blend(1, 0, RED, 128);
+        c.blend(2, 0, RED, 0);
+        assert_eq!(
+            c.pixel(0, 0),
+            Some(bgra(RED)),
+            "full coverage is the colour"
+        );
+        assert_eq!(
+            c.pixel(2, 0),
+            Some(bgra(BG)),
+            "zero coverage leaves the pixel"
+        );
+        let mid = c.pixel(1, 0).unwrap_or_default();
+        // Halfway between BG and RED on every channel (±1 for rounding).
+        assert!(mid[2].abs_diff(105) <= 1, "red channel {mid:?}");
+        assert!(mid[1].abs_diff(15) <= 1, "green channel {mid:?}");
+        assert!(mid[0].abs_diff(25) <= 1, "blue channel {mid:?}");
+        assert_eq!(mid[3], 255, "opaque stays opaque");
+    }
+
+    #[test]
+    fn rounded_rect_has_soft_corners_and_a_solid_middle() {
+        let (w, h) = (40_u32, 20_u32);
+        let mut buf = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
+        let mut c = Canvas::new(&mut buf, w, h);
+        c.fill_rect(0, 0, w, h, BG);
+        c.fill_rounded_rect(0, 0, w, h, 8.0, RED);
+        assert_eq!(
+            c.pixel(0, 0),
+            Some(bgra(BG)),
+            "the very corner stays background"
+        );
+        assert_eq!(c.pixel(20, 10), Some(bgra(RED)), "middle is solid");
+        assert_eq!(
+            c.pixel(20, 0),
+            Some(bgra(RED)),
+            "straight top edge is solid"
+        );
+        let soft = (0..8).any(|i| {
+            c.pixel(i, 2)
+                .is_some_and(|p| p != bgra(BG) && p != bgra(RED))
+        });
+        assert!(soft, "the curve has anti-aliased in-between pixels");
+
+        // A zero radius is a plain rectangle; NaN radius is treated as zero.
+        c.fill_rect(0, 0, w, h, BG);
+        c.fill_rounded_rect(0, 0, w, h, f32::NAN, RED);
+        assert_eq!(c.pixel(0, 0), Some(bgra(RED)));
+    }
+
+    #[test]
+    fn mul_div255_is_exact_at_the_ends() {
+        assert_eq!(mul_div255(255, 255), 255);
+        assert_eq!(mul_div255(0, 255), 0);
+        assert_eq!(mul_div255(255, 0), 0);
+        assert_eq!(mul_div255(128, 255), 128);
+        assert_eq!(unit_to_u8(f64::NAN), 0);
+        assert_eq!(unit_to_u8(2.0), 255);
+        assert_eq!(unit_to_u8(0.5), 128);
+    }
+}

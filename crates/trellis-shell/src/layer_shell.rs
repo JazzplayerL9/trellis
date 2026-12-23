@@ -5,11 +5,18 @@
 //! reserves its exclusive zone so tiled `xdg_toplevel` windows never slide underneath it,
 //! and renders live theme-synced frames into a `wl_shm` shared-memory buffer whenever
 //! `trellis-supervisor` pushes a configuration or state delta.
+//!
+//! Frames are drawn at the surface's integer buffer scale (`wl_surface.set_buffer_scale`,
+//! following `preferred_buffer_scale` / the entered output), so on a scale-2 panel the bar is
+//! rendered at full resolution instead of being upscaled by the compositor. Text goes through
+//! [`crate::text`] (the `bar.font_family` font via fontconfig); layout stays in logical pixels
+//! so the tag pills keep matching the compositor's click hit-test.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::Local;
+use egui::Color32;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
@@ -36,9 +43,10 @@ use wayland_client::protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surfac
 use wayland_client::{Connection, EventQueue, QueueHandle};
 
 use crate::bar::{TagVisual, tag_visual_state};
+use crate::canvas::Canvas;
 use crate::drawer::{next_power_profile_name, set_power_profile_detached, spawn_detached};
 use crate::ipc_client::LiveShellState;
-use crate::pixel_font::{GLYPH_H, GLYPH_W, draw_text_bgra, text_pixel_width, text_scale_from_pt};
+use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
 
 /// Errors produced when connecting or dispatching the `wlr-layer-shell-v1` surface client.
@@ -117,6 +125,15 @@ pub fn audio_scroll_arg(vertical_delta: f64) -> Option<&'static str> {
     }
 }
 
+/// Where the bar gets its [`TextRenderer`].
+enum TextSource {
+    /// Look the configured `bar.font_family` up through fontconfig (cached per family), so a
+    /// hot-reloaded family takes effect on the next frame.
+    System,
+    /// Always use this renderer (isolated tests pin the bundled test font).
+    Fixed(Arc<TextRenderer>),
+}
+
 struct LayerBarState {
     registry_state: RegistryState,
     output_state: OutputState,
@@ -126,9 +143,13 @@ struct LayerBarState {
     pool: SlotPool,
     layer: LayerSurface,
     shared: Arc<Mutex<LiveShellState>>,
+    text: TextSource,
     hit_regions: BarHitRegions,
     width: u32,
     height: u32,
+    /// Integer buffer scale reported by the compositor (`wl_surface.preferred_buffer_scale`
+    /// or the entered output's scale); the buffer is `width·scale × height·scale`.
+    scale: u32,
     configured: bool,
     closed: bool,
     frames_committed: u64,
@@ -139,15 +160,21 @@ impl LayerBarState {
         if !self.configured || self.width == 0 || self.height == 0 {
             return;
         }
-        let Ok(stride) = i32::try_from(self.width.saturating_mul(4)) else {
+        let scale = self.scale.clamp(1, MAX_BUFFER_SCALE);
+        let buf_w = self.width.saturating_mul(scale);
+        let buf_h = self.height.saturating_mul(scale);
+        let (Ok(stride), Ok(w_i32), Ok(h_i32), Ok(scale_i32)) = (
+            i32::try_from(buf_w.saturating_mul(4)),
+            i32::try_from(buf_w),
+            i32::try_from(buf_h),
+            i32::try_from(scale),
+        ) else {
             return;
         };
-        let Ok(w_i32) = i32::try_from(self.width) else {
+        let needed = usize::try_from(u64::from(buf_w) * u64::from(buf_h) * 4).unwrap_or(0);
+        if needed > self.pool.len() && self.pool.resize(needed).is_err() {
             return;
-        };
-        let Ok(h_i32) = i32::try_from(self.height) else {
-            return;
-        };
+        }
 
         let Ok((buffer, canvas)) =
             self.pool
@@ -161,38 +188,153 @@ impl LayerBarState {
             .lock()
             .map_or_else(|_| StateSnapshot::default(), |g| g.snapshot.clone());
         let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        let text = match &self.text {
+            TextSource::System => TextRenderer::system(&snapshot.config.bar.font_family),
+            TextSource::Fixed(fixed) => Arc::clone(fixed),
+        };
+        let clock = trellis_proto::format_clock(&Local::now(), &snapshot.config.bar.clock_format);
 
-        // Fill background (Wayland Argb8888 little-endian byte order: [B, G, R, A]).
-        let bg = theme.background;
-        let (pixels, _) = canvas.as_chunks_mut::<4>();
-        for [b, g, r, a] in pixels {
-            *b = bg.b();
-            *g = bg.g();
-            *r = bg.r();
-            *a = bg.a();
-        }
+        self.hit_regions = render_bar_bgra(
+            canvas,
+            BarFrame {
+                width: buf_w,
+                height: buf_h,
+                scale,
+            },
+            &snapshot,
+            &theme,
+            &text,
+            &clock,
+        );
 
-        self.hit_regions =
-            render_layer_bar_contents(canvas, self.width, self.height, &snapshot, &theme);
-
-        self.layer.wl_surface().damage_buffer(0, 0, w_i32, h_i32);
-        if buffer.attach_to(self.layer.wl_surface()).is_ok() {
+        let surface = self.layer.wl_surface();
+        surface.set_buffer_scale(scale_i32);
+        surface.damage_buffer(0, 0, w_i32, h_i32);
+        if buffer.attach_to(surface).is_ok() {
             self.layer.commit();
             self.frames_committed = self.frames_committed.saturating_add(1);
         }
     }
 }
 
-fn render_layer_bar_contents(
-    canvas: &mut [u8],
-    fb_w: u32,
-    fb_h: u32,
+/// Largest integer buffer scale the shell surfaces honour (matches `display.scale`'s cap).
+pub const MAX_BUFFER_SCALE: u32 = 4;
+
+// Bar geometry, in logical pixels (multiplied by the buffer scale when drawing).
+//
+// The tag pills must match `trellis-comp::headless_render::hit_test_bar_tag`, which maps
+// clicks to tags: pill `n` starts at `TAG_START_X + (n-1)·TAG_PITCH − TAG_PILL_PAD_X` and is
+// `TAG_PILL_WIDTH` wide.
+const TAG_START_X: u32 = 12;
+const TAG_PILL_PAD_X: u32 = 3;
+const TAG_PILL_WIDTH: u32 = 22;
+const TAG_PITCH: u32 = 26;
+/// Space above and below every pill (tags, Tools, Privacy).
+const PILL_INSET_Y: u32 = 4;
+/// Corner radius of the pills.
+const PILL_RADIUS: u32 = 7;
+/// Horizontal padding inside the label pills.
+const PILL_PAD_X: u32 = 8;
+/// Gap between neighbouring bar segments.
+const SEGMENT_GAP: u32 = 16;
+/// Distance from the screen edges to the first and last segment.
+const EDGE_PAD: u32 = 12;
+/// Extra clickable margin either side of a plain-text widget.
+const HIT_SLOP: u32 = 4;
+
+/// Size of one bar frame in buffer pixels, plus the integer scale they were derived from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarFrame {
+    /// Buffer width (logical width × scale).
+    pub width: u32,
+    /// Buffer height (logical height × scale).
+    pub height: u32,
+    /// Integer buffer scale (`1` on a normal screen, `2` on this laptop's panel).
+    pub scale: u32,
+}
+
+/// Shared drawing state for one bar frame.
+struct BarPainter<'c, 'a> {
+    canvas: &'c mut Canvas<'a>,
+    text: &'c TextRenderer,
+    theme: &'c ResolvedTheme,
+    scale: u32,
+    size_px: f32,
+    baseline: u32,
+}
+
+impl BarPainter<'_, '_> {
+    /// A logical length in buffer pixels.
+    const fn px(&self, logical: u32) -> u32 {
+        logical.saturating_mul(self.scale)
+    }
+
+    fn label(&mut self, x: u32, label: &str, color: Color32) -> u32 {
+        self.text
+            .draw(self.canvas, x, self.baseline, label, self.size_px, color)
+    }
+
+    fn measure(&self, label: &str) -> u32 {
+        self.text.measure(label, self.size_px)
+    }
+
+    fn pill(&mut self, x: u32, w: u32, color: Color32) {
+        let inset = self.px(PILL_INSET_Y);
+        let h = self.canvas.height().saturating_sub(inset.saturating_mul(2));
+        #[allow(clippy::cast_precision_loss)]
+        let radius = self.px(PILL_RADIUS) as f32;
+        self.canvas.fill_rounded_rect(x, inset, w, h, radius, color);
+    }
+
+    /// Draws a text segment ending at `right`, returning its left edge.
+    fn right_label(&mut self, right: u32, label: &str, color: Color32) -> u32 {
+        let x = right.saturating_sub(self.measure(label));
+        self.label(x, label, color);
+        x
+    }
+
+    /// Draws a filled pill with `label` ending at `right`, returning its left edge.
+    fn right_pill(&mut self, right: u32, label: &str, bg: Color32, fg: Color32) -> u32 {
+        let pad = self.px(PILL_PAD_X);
+        let w = self.measure(label).saturating_add(pad.saturating_mul(2));
+        let x = right.saturating_sub(w);
+        self.pill(x, w, bg);
+        self.label(x.saturating_add(pad), label, fg);
+        x
+    }
+}
+
+/// Renders one complete status bar frame (background included) into an `Argb8888` buffer.
+///
+/// The buffer is `frame.width × frame.height` buffer pixels; the returned clickable widget
+/// spans are in **logical** pixels (pointer coordinates are logical).
+///
+/// Layout, left to right: the nine tag pills (focused tag as an accent pill, urgent as an
+/// urgent pill, occupied tags in the foreground colour, empty ones muted), the layout symbol,
+/// and the focused window title (ellipsized to the free space). Right to left: the clock,
+/// battery, audio, the `Tools` drawer pill, AI status, and the Privacy Blackout pill while it
+/// is active. Secondary segments use the muted colour unless they carry an alert.
+pub fn render_bar_bgra(
+    pixels: &mut [u8],
+    frame: BarFrame,
     snapshot: &StateSnapshot,
     theme: &ResolvedTheme,
+    text: &TextRenderer,
+    clock: &str,
 ) -> BarHitRegions {
-    let text_scale = text_scale_from_pt(snapshot.config.bar.font_size_pt);
-    let glyph_h = GLYPH_H.saturating_mul(text_scale);
-    let text_y = fb_h.saturating_sub(glyph_h) / 2;
+    let scale = frame.scale.clamp(1, MAX_BUFFER_SCALE);
+    let mut canvas = Canvas::new(pixels, frame.width, frame.height);
+    canvas.fill_rect(0, 0, frame.width, frame.height, theme.background);
+    let size_px = font_px(snapshot.config.bar.font_size_pt, scale);
+    let baseline = text.metrics(size_px).centered_baseline(0, frame.height);
+    let mut p = BarPainter {
+        canvas: &mut canvas,
+        text,
+        theme,
+        scale,
+        size_px,
+        baseline,
+    };
 
     let default_out = trellis_proto::OutputState::default();
     let active_out = snapshot
@@ -203,275 +345,141 @@ fn render_layer_bar_contents(
         .or_else(|| snapshot.wm.outputs.first())
         .unwrap_or(&default_out);
 
-    let left_end_x = if snapshot.config.bar.has_module(BarModule::Tags) {
-        paint_tags_and_layout(canvas, fb_w, fb_h, active_out, theme, text_y, text_scale)
+    let left_end = if snapshot.config.bar.has_module(BarModule::Tags) {
+        paint_tags_and_layout(&mut p, active_out)
     } else {
-        12
+        p.px(EDGE_PAD)
     };
 
-    let (right_start_x, regions) =
-        paint_right_telemetry(canvas, fb_w, fb_h, snapshot, theme, text_y, text_scale);
+    let (right_start, regions) = paint_right_segments(&mut p, snapshot, clock);
 
     if snapshot.config.bar.has_module(BarModule::WindowTitle) {
         let title = active_out
             .focused_title
             .as_deref()
             .filter(|t| !t.trim().is_empty())
-            .unwrap_or("TRELLIS DESKTOP");
-        let avail_px = right_start_x.saturating_sub(left_end_x).saturating_sub(16);
-        let char_adv = (GLYPH_W + 1).saturating_mul(text_scale).max(1);
-        let max_chars = usize::try_from(avail_px / char_adv).unwrap_or(0);
-        if max_chars > 0 {
-            let truncated: String = title.chars().take(max_chars).collect();
-            draw_text_bgra(
-                canvas,
-                fb_w,
-                fb_h,
-                left_end_x,
-                text_y,
-                &truncated,
-                text_scale,
-                theme.foreground,
-            );
+            .unwrap_or("Trellis Desktop");
+        let avail = right_start
+            .saturating_sub(left_end)
+            .saturating_sub(p.px(SEGMENT_GAP));
+        let shown = p.text.ellipsize(title, p.size_px, avail);
+        if !shown.is_empty() {
+            let fg = p.theme.foreground;
+            p.label(left_end, &shown, fg);
         }
     }
-    regions
+
+    let to_logical = |span: Option<(u32, u32)>| span.map(|(a, b)| (a / scale, b.div_ceil(scale)));
+    BarHitRegions {
+        audio: to_logical(regions.audio),
+        power: to_logical(regions.power),
+        tools: to_logical(regions.tools),
+    }
 }
 
+/// Paints the tag pills and the layout symbol; returns the buffer x where the title starts.
 fn paint_tags_and_layout(
-    canvas: &mut [u8],
-    fb_w: u32,
-    fb_h: u32,
+    p: &mut BarPainter<'_, '_>,
     active_out: &trellis_proto::OutputState,
-    theme: &ResolvedTheme,
-    text_y: u32,
-    text_scale: u32,
 ) -> u32 {
-    // Matches `trellis-comp::headless_render::hit_test_bar_tag` pixel-for-pixel:
-    // tag pill starts at `12 + (tag-1)*26 - 3` with width 22 and pitch 26!
-    const TAG_START_X: u32 = 12;
-    const TAG_PILL_PAD_X: u32 = 3;
-    const TAG_PILL_WIDTH: u32 = 22;
-    const TAG_PITCH: u32 = 26;
-
-    let mut cursor_x = TAG_START_X;
-    let glyph_w = GLYPH_W.saturating_mul(text_scale);
-    let digit_offset = TAG_PILL_WIDTH.saturating_sub(glyph_w) / 2;
-
+    let theme = *p.theme;
     for tag in 1..=9_u8 {
         let visual = tag_visual_state(active_out, tag);
-        let pill_x = cursor_x.saturating_sub(TAG_PILL_PAD_X);
-        let digit_x = pill_x.saturating_add(digit_offset);
+        let logical_x = TAG_START_X
+            .saturating_add(u32::from(tag).saturating_sub(1).saturating_mul(TAG_PITCH))
+            .saturating_sub(TAG_PILL_PAD_X);
+        let pill_x = p.px(logical_x);
+        let pill_w = p.px(TAG_PILL_WIDTH);
         let label = tag.to_string();
-        match visual {
+        let digit_x = pill_x.saturating_add(pill_w.saturating_sub(p.measure(&label)) / 2);
+        let color = match visual {
             TagVisual::Selected | TagVisual::Urgent => {
                 let pill_col = if visual == TagVisual::Urgent {
                     theme.urgent
                 } else {
                     theme.accent
                 };
-                paint_rect_bgra(
-                    canvas,
-                    fb_w,
-                    fb_h,
-                    pill_x,
-                    3,
-                    TAG_PILL_WIDTH,
-                    fb_h.saturating_sub(6),
-                    pill_col,
-                );
-                draw_text_bgra(
-                    canvas,
-                    fb_w,
-                    fb_h,
-                    digit_x,
-                    text_y,
-                    &label,
-                    text_scale,
-                    theme.background,
-                );
+                p.pill(pill_x, pill_w, pill_col);
+                theme.background
             }
-            TagVisual::Occupied => {
-                draw_text_bgra(
-                    canvas,
-                    fb_w,
-                    fb_h,
-                    digit_x,
-                    text_y,
-                    &label,
-                    text_scale,
-                    theme.foreground,
-                );
-            }
-            TagVisual::Empty => {
-                draw_text_bgra(
-                    canvas,
-                    fb_w,
-                    fb_h,
-                    digit_x,
-                    text_y,
-                    &label,
-                    text_scale,
-                    theme.muted,
-                );
-            }
-        }
-        cursor_x = cursor_x.saturating_add(TAG_PITCH);
+            TagVisual::Occupied => theme.foreground,
+            TagVisual::Empty => theme.muted,
+        };
+        p.label(digit_x, &label, color);
     }
 
-    cursor_x = cursor_x.saturating_add(10);
+    let tags_end = p.px(TAG_START_X
+        .saturating_add(9_u32.saturating_mul(TAG_PITCH))
+        .saturating_sub(TAG_PILL_PAD_X));
+    let sym_x = tags_end.saturating_add(p.px(SEGMENT_GAP) / 2);
     let sym = active_out.layout.symbol();
-    draw_text_bgra(
-        canvas,
-        fb_w,
-        fb_h,
-        cursor_x,
-        text_y,
-        sym,
-        text_scale,
-        theme.muted,
-    );
-    cursor_x.saturating_add(text_pixel_width(sym, text_scale).saturating_add(18))
+    let w = p.label(sym_x, sym, theme.muted);
+    sym_x.saturating_add(w).saturating_add(p.px(SEGMENT_GAP))
 }
 
-fn paint_right_telemetry(
-    canvas: &mut [u8],
-    fb_w: u32,
-    fb_h: u32,
+/// Paints the right-hand segments; returns the left edge of the leftmost one (buffer px) and
+/// the clickable spans (buffer px).
+fn paint_right_segments(
+    p: &mut BarPainter<'_, '_>,
     snapshot: &StateSnapshot,
-    theme: &ResolvedTheme,
-    text_y: u32,
-    text_scale: u32,
+    clock: &str,
 ) -> (u32, BarHitRegions) {
-    let mut right_x = fb_w.saturating_sub(14);
+    let theme = *p.theme;
+    let gap = p.px(SEGMENT_GAP);
+    let slop = p.px(HIT_SLOP);
+    let mut right = p.canvas.width().saturating_sub(p.px(EDGE_PAD));
     let mut regions = BarHitRegions::default();
 
     if snapshot.config.bar.has_module(BarModule::Clock) {
-        let clock = trellis_proto::format_clock(&Local::now(), &snapshot.config.bar.clock_format)
-            .to_ascii_uppercase();
-        let w = text_pixel_width(&clock, text_scale);
-        right_x = right_x.saturating_sub(w);
-        draw_text_bgra(
-            canvas,
-            fb_w,
-            fb_h,
-            right_x,
-            text_y,
-            &clock,
-            text_scale,
-            theme.foreground,
-        );
-        right_x = right_x.saturating_sub(18);
+        right = p
+            .right_label(right, clock, theme.foreground)
+            .saturating_sub(gap);
     }
 
-    // Live UPower battery & power-profile pill (click cycles power profile).
-    if let Some((bat_label, bat_col)) = format_power_pill(snapshot, theme) {
-        let w = text_pixel_width(&bat_label, text_scale);
-        let x1 = right_x;
-        right_x = right_x.saturating_sub(w);
-        regions.power = Some((right_x.saturating_sub(4), x1.saturating_add(4)));
-        draw_text_bgra(
-            canvas, fb_w, fb_h, right_x, text_y, &bat_label, text_scale, bat_col,
-        );
-        right_x = right_x.saturating_sub(16);
+    // Live UPower battery & power-profile segment (click cycles the power profile).
+    if let Some((label, col)) = format_power_pill(snapshot, &theme) {
+        let x1 = right;
+        let x0 = p.right_label(right, &label, col);
+        regions.power = Some((x0.saturating_sub(slop), x1.saturating_add(slop)));
+        right = x0.saturating_sub(gap);
     }
 
-    // Live PipeWire audio & hot-mic pill (click toggles mute; scroll adjusts volume).
-    if let Some((audio_label, audio_col)) = format_audio_pill(snapshot, theme) {
-        let w = text_pixel_width(&audio_label, text_scale);
-        let x1 = right_x;
-        right_x = right_x.saturating_sub(w);
-        regions.audio = Some((right_x.saturating_sub(4), x1.saturating_add(4)));
-        draw_text_bgra(
-            canvas,
-            fb_w,
-            fb_h,
-            right_x,
-            text_y,
-            &audio_label,
-            text_scale,
-            audio_col,
-        );
-        right_x = right_x.saturating_sub(16);
+    // Live PipeWire audio & hot-mic segment (click toggles mute; scroll adjusts volume).
+    if let Some((label, col)) = format_audio_pill(snapshot, &theme) {
+        let x1 = right;
+        let x0 = p.right_label(right, &label, col);
+        regions.audio = Some((x0.saturating_sub(slop), x1.saturating_add(slop)));
+        right = x0.saturating_sub(gap);
     }
 
-    // Clickable `TOOLS` pill opening the Rhai `UiNode` slide-out drawer.
-    let (next_x, tools_span) = paint_right_pill(
-        canvas,
-        (fb_w, fb_h),
-        right_x,
-        text_y,
-        text_scale,
-        "TOOLS",
-        (5, 4, theme.panel_surface(), theme.accent),
-    );
-    regions.tools = Some(tools_span);
-    right_x = next_x.saturating_sub(14);
+    // Clickable `Tools` pill opening the Rhai `UiNode` slide-out drawer.
+    let x0 = p.right_pill(right, "Tools", theme.panel_surface(), theme.accent);
+    regions.tools = Some((x0, right));
+    right = x0.saturating_sub(gap);
 
     if snapshot.config.bar.has_module(BarModule::AiStatus) {
-        let ai_label = format_ai_pill(snapshot);
-        let w = text_pixel_width(&ai_label, text_scale);
-        right_x = right_x.saturating_sub(w);
         let col = if snapshot.privacy.active {
             theme.privacy_indicator
         } else {
-            theme.accent
+            theme.muted
         };
-        draw_text_bgra(
-            canvas, fb_w, fb_h, right_x, text_y, &ai_label, text_scale, col,
-        );
-        right_x = right_x.saturating_sub(16);
+        right = p
+            .right_label(right, &format_ai_pill(snapshot), col)
+            .saturating_sub(gap);
     }
 
     if snapshot.privacy.active {
-        let (next_x, _) = paint_right_pill(
-            canvas,
-            (fb_w, fb_h),
-            right_x,
-            text_y,
-            text_scale,
-            "PRIVACY BLACKOUT",
-            (7, 3, theme.privacy_indicator, theme.background),
-        );
-        right_x = next_x.saturating_sub(14);
+        right = p
+            .right_pill(
+                right,
+                "Privacy Blackout",
+                theme.privacy_indicator,
+                theme.background,
+            )
+            .saturating_sub(gap);
     }
 
-    (right_x, regions)
-}
-
-fn paint_right_pill(
-    canvas: &mut [u8],
-    (fb_w, fb_h): (u32, u32),
-    right_x: u32,
-    text_y: u32,
-    text_scale: u32,
-    label: &str,
-    (pad_x, pad_y, bg, fg): (u32, u32, egui::Color32, egui::Color32),
-) -> (u32, (u32, u32)) {
-    let w = text_pixel_width(label, text_scale);
-    let pill_w = w.saturating_add(pad_x.saturating_mul(2));
-    let x0 = right_x.saturating_sub(pill_w);
-    paint_rect_bgra(
-        canvas,
-        fb_w,
-        fb_h,
-        x0,
-        pad_y,
-        pill_w,
-        fb_h.saturating_sub(pad_y.saturating_mul(2)),
-        bg,
-    );
-    draw_text_bgra(
-        canvas,
-        fb_w,
-        fb_h,
-        x0.saturating_add(pad_x),
-        text_y,
-        label,
-        text_scale,
-        fg,
-    );
-    (x0, (x0, right_x))
+    (right.saturating_add(gap), regions)
 }
 
 fn format_power_pill(
@@ -480,14 +488,16 @@ fn format_power_pill(
 ) -> Option<(String, egui::Color32)> {
     let p = &snapshot.power;
     let pct = p.battery_pct?;
-    let status_prefix = match p.battery_status {
-        BatteryStatus::Charging => "CHG",
-        BatteryStatus::Full => "FULL",
-        BatteryStatus::Discharging | BatteryStatus::NotCharging | BatteryStatus::Unknown => "BAT",
+    let status = match p.battery_status {
+        BatteryStatus::Charging => "Charging",
+        BatteryStatus::Full => "Full",
+        BatteryStatus::Discharging | BatteryStatus::NotCharging | BatteryStatus::Unknown => {
+            "Battery"
+        }
     };
     let prof = match p.profile {
-        PowerProfile::Performance => " PERF",
-        PowerProfile::PowerSaver => " SAVE",
+        PowerProfile::Performance => " \u{b7} Performance",
+        PowerProfile::PowerSaver => " \u{b7} Power saver",
         PowerProfile::Balanced => "",
     };
     let col = if p.battery_status == BatteryStatus::Discharging && pct <= 20 {
@@ -496,9 +506,9 @@ fn format_power_pill(
     {
         theme.accent
     } else {
-        theme.foreground
+        theme.muted
     };
-    Some((format!("{status_prefix} {pct}%{prof}"), col))
+    Some((format!("{status} {pct}%{prof}"), col))
 }
 
 fn format_audio_pill(
@@ -514,67 +524,27 @@ fn format_audio_pill(
         return None;
     }
     let vol = if a.sink_muted {
-        "MUTE".to_owned()
+        "Muted".to_owned()
     } else {
-        format!("VOL {}%", a.sink_volume_pct)
+        format!("Volume {}%", a.sink_volume_pct)
     };
     if a.is_mic_hot() {
-        Some((format!("{vol} MIC"), theme.urgent))
-    } else if a.sink_muted {
-        Some((vol, theme.muted))
+        Some((format!("{vol} \u{b7} Mic on"), theme.urgent))
     } else {
-        Some((vol, theme.foreground))
+        Some((vol, theme.muted))
     }
 }
 
 fn format_ai_pill(snapshot: &StateSnapshot) -> String {
     if snapshot.privacy.active || snapshot.ai.voice_state == VoiceState::BlackoutSevered {
-        return "AI:OFF".to_owned();
+        return "AI off".to_owned();
     }
     let p = match snapshot.ai.provider_mode {
-        AiProviderMode::Local => "LOCAL",
-        AiProviderMode::Cloud => "CLOUD",
-        AiProviderMode::Offline => "OFF",
+        AiProviderMode::Local => "local",
+        AiProviderMode::Cloud => "cloud",
+        AiProviderMode::Offline => "offline",
     };
-    format!("AI:{p}")
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_rect_bgra(
-    canvas: &mut [u8],
-    fb_w: u32,
-    fb_h: u32,
-    x0: u32,
-    y0: u32,
-    rect_w: u32,
-    rect_h: u32,
-    color: egui::Color32,
-) {
-    let x1 = x0.saturating_add(rect_w).min(fb_w);
-    let y1 = y0.saturating_add(rect_h).min(fb_h);
-    let Ok(w_usize) = usize::try_from(fb_w) else {
-        return;
-    };
-    for y in y0..y1 {
-        let Ok(uy) = usize::try_from(y) else {
-            continue;
-        };
-        for x in x0..x1 {
-            let Ok(ux) = usize::try_from(x) else {
-                continue;
-            };
-            let idx = uy
-                .saturating_mul(w_usize)
-                .saturating_add(ux)
-                .saturating_mul(4);
-            if let Some([b, g, r, a]) = canvas.get_mut(idx..idx + 4) {
-                *b = color.b();
-                *g = color.g();
-                *r = color.r();
-                *a = color.a();
-            }
-        }
-    }
+    format!("AI {p}")
 }
 
 impl CompositorHandler for LayerBarState {
@@ -583,8 +553,15 @@ impl CompositorHandler for LayerBarState {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_surface::WlSurface,
-        _: i32,
+        new_factor: i32,
     ) {
+        let scale = u32::try_from(new_factor)
+            .unwrap_or(1)
+            .clamp(1, MAX_BUFFER_SCALE);
+        if scale != self.scale {
+            self.scale = scale;
+            self.draw();
+        }
     }
 
     fn transform_changed(
@@ -780,6 +757,21 @@ impl LayerShellClient {
         wayland_socket: Option<&Path>,
         shared: Arc<Mutex<LiveShellState>>,
     ) -> Result<Self, LayerShellError> {
+        Self::connect_with_text(wayland_socket, shared, None)
+    }
+
+    /// Like [`Self::connect`], but draws with `text` instead of looking `bar.font_family` up
+    /// through fontconfig (`None` keeps the fontconfig lookup). Isolated tests pass the
+    /// bundled test font so they never depend on the host's fonts.
+    ///
+    /// # Errors
+    /// Returns [`LayerShellError`] if the Wayland connection, required globals, or SHM pool
+    /// cannot be initialized.
+    pub fn connect_with_text(
+        wayland_socket: Option<&Path>,
+        shared: Arc<Mutex<LiveShellState>>,
+        text: Option<Arc<TextRenderer>>,
+    ) -> Result<Self, LayerShellError> {
         let conn =
             crate::wayland_connect::connect(wayland_socket).map_err(LayerShellError::Connect)?;
 
@@ -829,9 +821,11 @@ impl LayerShellClient {
             pool,
             layer,
             shared,
+            text: text.map_or(TextSource::System, TextSource::Fixed),
             hit_regions: BarHitRegions::default(),
             width: 0,
             height: bar_height,
+            scale: 1,
             configured: false,
             closed: false,
             frames_committed: 0,
@@ -904,6 +898,266 @@ mod tests {
         assert_eq!(hit_test_bar_widgets(970.0, &regions), None);
         assert_eq!(hit_test_bar_widgets(-1.0, &regions), None);
         assert_eq!(hit_test_bar_widgets(f64::NAN, &regions), None);
+    }
+
+    use crate::text::{TextError, TextRenderer, test_renderer};
+
+    struct Frame {
+        pixels: Vec<u8>,
+        width: u32,
+        regions: BarHitRegions,
+    }
+
+    impl Frame {
+        fn px(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+            let i = usize::try_from((y * self.width + x) * 4).ok()?;
+            let p = self.pixels.get(i..i + 4)?;
+            Some([*p.first()?, *p.get(1)?, *p.get(2)?, *p.get(3)?])
+        }
+
+        fn count(&self, c: Color32) -> usize {
+            let want = [c.b(), c.g(), c.r(), c.a()];
+            self.pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| **p == want)
+                .count()
+        }
+    }
+
+    fn bgra(c: Color32) -> [u8; 4] {
+        [c.b(), c.g(), c.r(), c.a()]
+    }
+
+    fn sample_snapshot() -> StateSnapshot {
+        let mut snap = StateSnapshot::default();
+        let out = trellis_proto::OutputState {
+            name: "eDP-1".to_owned(),
+            selected_tags: 1 << 1,
+            occupied_tags: 0b111,
+            focused_title: Some("Floaty Jumper".to_owned()),
+            ..trellis_proto::OutputState::default()
+        };
+        snap.wm.outputs.push(out);
+        snap.power.battery_pct = Some(83);
+        snap.audio.default_sink_name = Some("speakers".to_owned());
+        snap.audio.sink_volume_pct = 45;
+        snap
+    }
+
+    fn render(snap: &StateSnapshot, text: &TextRenderer, scale: u32) -> Frame {
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        let (w, h) = (1280 * scale, u32::from(snap.config.bar.height_px) * scale);
+        let mut pixels = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
+        let regions = render_bar_bgra(
+            &mut pixels,
+            BarFrame {
+                width: w,
+                height: h,
+                scale,
+            },
+            snap,
+            &theme,
+            text,
+            "Wed Dec 23  14:05",
+        );
+        Frame {
+            pixels,
+            width: w,
+            regions,
+        }
+    }
+
+    #[test]
+    fn focused_tag_is_a_rounded_pill_at_the_compositor_hit_test_position() -> Result<(), TextError>
+    {
+        let text = test_renderer()?;
+        let snap = sample_snapshot();
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        for scale in [1_u32, 2] {
+            let f = render(&snap, &text, scale);
+            // Tag 2's pill spans logical x 35..57 (the compositor maps clicks there to tag 2),
+            // inset 4 px from the top and bottom of the 28 px bar.
+            let (x0, x1) = (35 * scale, 57 * scale);
+            let (top, bottom) = (PILL_INSET_Y * scale, (28 - PILL_INSET_Y) * scale);
+            let accent = bgra(theme.accent);
+            assert_eq!(f.px(x0 + 3 * scale, 14 * scale), Some(accent), "left body");
+            assert_eq!(f.px(x1 - 3 * scale, 14 * scale), Some(accent), "right body");
+            assert_eq!(
+                f.px(x0 + 11 * scale, top),
+                Some(accent),
+                "straight top edge"
+            );
+            assert_eq!(
+                f.px(x0 - 1, 14 * scale),
+                Some(bgra(theme.background)),
+                "before"
+            );
+            assert_eq!(f.px(x1, 14 * scale), Some(bgra(theme.background)), "after");
+            assert_eq!(
+                f.px(x0, top),
+                Some(bgra(theme.background)),
+                "rounded corner"
+            );
+            assert_eq!(f.px(x1 - 1, bottom - 1), Some(bgra(theme.background)));
+            assert_eq!(
+                f.px(x0 + 3 * scale, 2 * scale),
+                Some(bgra(theme.background)),
+                "padding"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn secondary_segments_are_muted_and_alerts_keep_their_colour() -> Result<(), TextError> {
+        let text = test_renderer()?;
+        let mut snap = sample_snapshot();
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        assert_eq!(
+            format_power_pill(&snap, &theme).map(|p| p.1),
+            Some(theme.muted)
+        );
+        assert_eq!(
+            format_audio_pill(&snap, &theme).map(|p| p.1),
+            Some(theme.muted)
+        );
+        let muted_before = render(&snap, &text, 1).count(theme.muted);
+
+        snap.power.battery_status = BatteryStatus::Discharging;
+        snap.power.battery_pct = Some(15);
+        assert_eq!(
+            format_power_pill(&snap, &theme).map(|p| p.1),
+            Some(theme.urgent)
+        );
+        snap.power.battery_status = BatteryStatus::Charging;
+        assert_eq!(
+            format_power_pill(&snap, &theme).map(|p| p.1),
+            Some(theme.accent)
+        );
+        snap.audio.active_capture_streams = 1;
+        assert_eq!(
+            format_audio_pill(&snap, &theme).map(|p| p.1),
+            Some(theme.urgent)
+        );
+
+        // Removing the muted segments removes muted pixels.
+        snap.power.battery_pct = None;
+        snap.audio = trellis_proto::AudioState::default();
+        assert!(render(&snap, &text, 1).count(theme.muted) < muted_before);
+        Ok(())
+    }
+
+    #[test]
+    fn labels_read_in_normal_case() {
+        let mut snap = sample_snapshot();
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        assert_eq!(
+            format_power_pill(&snap, &theme).map(|p| p.0).as_deref(),
+            Some("Battery 83%")
+        );
+        assert_eq!(
+            format_audio_pill(&snap, &theme).map(|p| p.0).as_deref(),
+            Some("Volume 45%")
+        );
+        snap.ai.provider_mode = AiProviderMode::Local;
+        assert_eq!(format_ai_pill(&snap), "AI local");
+        snap.ai.provider_mode = AiProviderMode::Offline;
+        assert_eq!(format_ai_pill(&snap), "AI offline");
+        snap.privacy.active = true;
+        assert_eq!(format_ai_pill(&snap), "AI off");
+    }
+
+    #[test]
+    fn hit_regions_are_logical_at_every_scale() -> Result<(), Box<dyn std::error::Error>> {
+        let text = test_renderer()?;
+        let snap = sample_snapshot();
+        let one = render(&snap, &text, 1).regions;
+        let two = render(&snap, &text, 2).regions;
+        for (a, b) in [
+            (one.tools, two.tools),
+            (one.audio, two.audio),
+            (one.power, two.power),
+        ] {
+            let ((a0, a1), (b0, b1)) = (a.ok_or("missing span")?, b.ok_or("missing span")?);
+            assert!(
+                a1 <= 1280 && b1 <= 1280,
+                "spans stay within the logical width"
+            );
+            assert!(
+                a0.abs_diff(b0) <= 2 && a1.abs_diff(b1) <= 2,
+                "{a:?} vs {b:?}"
+            );
+        }
+        // Order right to left: power, audio, tools.
+        let (tools, audio, power) = (
+            one.tools.ok_or("tools")?,
+            one.audio.ok_or("audio")?,
+            one.power.ok_or("power")?,
+        );
+        assert!(tools.1 <= audio.0 && audio.1 <= power.0);
+        Ok(())
+    }
+
+    #[test]
+    fn long_titles_are_ellipsized_before_the_right_segments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let text = test_renderer()?;
+        let mut snap = sample_snapshot();
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        if let Some(out) = snap.wm.outputs.first_mut() {
+            out.focused_title = Some("a very long window title ".repeat(30));
+        }
+        let f = render(&snap, &text, 1);
+        let tools_x0 = f.regions.tools.ok_or("tools")?.0;
+        // Nothing in the foreground colour between the title's end and the Tools pill.
+        let gap_start = tools_x0.saturating_sub(SEGMENT_GAP / 2);
+        for x in gap_start..tools_x0 {
+            for y in 0..28 {
+                assert_ne!(
+                    f.px(x, y),
+                    Some(bgra(theme.foreground)),
+                    "title overlaps at {x},{y}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bar_still_renders_with_the_pixel_fallback() {
+        let text = TextRenderer::pixel_fallback();
+        let snap = sample_snapshot();
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        let f = render(&snap, &text, 2);
+        assert!(f.count(theme.foreground) > 0, "title and clock are drawn");
+        assert!(f.regions.tools.is_some());
+        // Degenerate frames never panic.
+        let _ = render_bar_bgra(
+            &mut [],
+            BarFrame {
+                width: 0,
+                height: 0,
+                scale: 0,
+            },
+            &snap,
+            &theme,
+            &text,
+            "",
+        );
+        let _ = render_bar_bgra(
+            &mut [0_u8; 7],
+            BarFrame {
+                width: 64,
+                height: 64,
+                scale: u32::MAX,
+            },
+            &snap,
+            &theme,
+            &text,
+            "clock",
+        );
     }
 
     #[test]
