@@ -780,6 +780,23 @@ mod tests {
     }
 
     #[test]
+    fn set_timeout_applies_to_the_next_transaction() -> TestResult {
+        let mut txn = LayoutTransactions::<()>::new();
+        txn.set_timeout(Duration::from_millis(50));
+        let start = Instant::now();
+        let _ = txn.relayout(start, &[tiled(1, FULL, None)]);
+        let _ = txn.relayout(start, &[tiled(1, LEFT, Some(ReadyWhen::AckedSerial(1)))]);
+        if !txn.is_pending() {
+            return Err("a resize with a wait must leave a transaction pending".into());
+        }
+        if txn.due(start + Duration::from_millis(49)) || !txn.due(start + Duration::from_millis(50))
+        {
+            return Err("the shorter timeout was not used".into());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn serial_comparison_wraps() -> TestResult {
         let checks = [
             (5, 5, true),
