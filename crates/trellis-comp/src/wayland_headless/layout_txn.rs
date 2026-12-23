@@ -8,7 +8,8 @@
 //!   path draws the saved entry instead of the live one ([`HeadlessWaylandState::shm_for`],
 //!   [`HeadlessWaylandState::dmabuf_for`]). A saved `dmabuf` keeps its `wl_buffer`
 //!   unreleased until the commit, like sway's saved buffers.
-//! - **Ghosts**: a tiled window that closes moves its surfaces' buffers into a
+//! - **Ghosts**: a tiled window that closes, or unmaps by committing a null buffer (`foot`
+//!   does that before it destroys its window), moves its surfaces' buffers into a
 //!   [`ClosingSnapshot`] that is drawn in its old tile until the transaction commits.
 //! - **Presented layout**: [`HeadlessWaylandState::presented_wm_state`] is the core's
 //!   [`WmState`] with members moved back to their previous geometry and windows new to the
