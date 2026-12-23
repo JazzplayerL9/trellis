@@ -61,6 +61,9 @@ pub struct LiveShellState {
     pub snapshot: StateSnapshot,
     /// Whether the shell is currently connected to `trellis-supervisor`.
     pub connected: bool,
+    /// The bar's stay-awake indicator, read from the compositor's status file
+    /// ([`crate::layer_shell::stay_awake_label_from_file`]); `None` hides it.
+    pub stay_awake_label: Option<&'static str>,
 }
 
 /// Applies an incoming [`StateDelta`] onto `snapshot` in place.

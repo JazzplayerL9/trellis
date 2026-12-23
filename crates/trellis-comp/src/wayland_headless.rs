@@ -113,6 +113,7 @@ use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
 mod capture_protocol;
+mod idle_inhibit;
 mod layout_txn;
 
 pub use capture_protocol::{
@@ -373,6 +374,15 @@ pub struct HeadlessWaylandState {
     lock_surface_committed: bool,
     /// Tracks `ext-idle-notify-v1` subscriptions and inactivity auto-lock state (`Send`-safe).
     idle_tracker: IdleTracker,
+    /// `zwp_idle_inhibit_manager_v1` global (kept alive for clients).
+    _idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
+    /// Surfaces with a live `zwp_idle_inhibitor_v1` (one entry per inhibitor; see the
+    /// `idle_inhibit` submodule).
+    idle_inhibitors: Vec<WlSurface>,
+    /// Manual stay-awake level and its logind sleep blocker ([`crate::stay_awake`]).
+    stay_awake: crate::stay_awake::StayAwake,
+    /// Automatic idle-lock requests so far ([`Self::idle_lock_requests`]).
+    idle_lock_requests: u64,
     /// Most recently committed `wl_shm` pixel snapshots keyed by unique surface [`ObjectId`].
     shm_buffers: HashMap<ObjectId, CapturedShmBuffer>,
     /// Monotonic counter stamped onto newly captured `wl_shm` buffers for GPU texture caching.
@@ -430,6 +440,8 @@ impl HeadlessWaylandState {
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let xwayland_shell_state = XWaylandShellState::new::<Self>(dh);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
+        let idle_inhibit_state =
+            smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
         let capture = capture_protocol::CaptureProtocolState::new(dh);
 
         let output = create_headless_output(dh, phys_width, phys_height, scale);
@@ -478,6 +490,10 @@ impl HeadlessWaylandState {
             confirmed_lock: None,
             lock_surface_committed: false,
             idle_tracker: IdleTracker::new(),
+            _idle_inhibit_state: idle_inhibit_state,
+            idle_inhibitors: Vec::new(),
+            stay_awake: crate::stay_awake::StayAwake::default(),
+            idle_lock_requests: 0,
             shm_buffers: HashMap::new(),
             next_shm_revision: 0,
             dmabuf_buffers: HashMap::new(),
@@ -689,6 +705,32 @@ impl HeadlessWaylandState {
         self.idle_tracker.last_input_activity.elapsed()
     }
 
+    /// How long automatic idle actions (idle lock, idle screen-off) have been waiting: zero
+    /// while idle is inhibited (an app's inhibitor or manual stay-awake), otherwise the time
+    /// since the later of the last input and the end of the last inhibition.
+    #[must_use]
+    pub fn automatic_idle_for(&self) -> Duration {
+        if self.idle_tracker.inhibited {
+            return Duration::ZERO;
+        }
+        self.idle_tracker
+            .last_input_activity
+            .max(self.idle_tracker.inhibit_ended)
+            .elapsed()
+    }
+
+    /// The idle time [`crate::screen_power::ScreenPowerPolicy`] should judge: plain input
+    /// idle on the lock screen (stay-awake never keeps the lock screen lit), otherwise
+    /// [`Self::automatic_idle_for`].
+    #[must_use]
+    pub fn idle_for_screen_power(&self) -> Duration {
+        if self.session_locked {
+            self.input_idle_for()
+        } else {
+            self.automatic_idle_for()
+        }
+    }
+
     /// Whether an `ext-session-lock-v1` lock is active.
     #[must_use]
     pub const fn session_locked(&self) -> bool {
@@ -735,6 +777,10 @@ impl HeadlessWaylandState {
                 entry.since = now;
             }
         }
+        if !inhibited {
+            // The idle-lock countdown restarts now, like wlroots re-arming its timers.
+            self.idle_tracker.inhibit_ended = now;
+        }
     }
 
     /// Evaluates idle timers and returns `true` when automatic idle screen locking should trigger.
@@ -758,9 +804,10 @@ impl HeadlessWaylandState {
             && !self.session_locked
             && !self.idle_tracker.inhibited
             && !self.idle_tracker.lock_triggered
-            && self.idle_tracker.last_input_activity.elapsed() >= Duration::from_secs(idle_secs)
+            && self.automatic_idle_for() >= Duration::from_secs(idle_secs)
         {
             self.idle_tracker.lock_triggered = true;
+            self.idle_lock_requests = self.idle_lock_requests.saturating_add(1);
             true
         } else {
             false
@@ -3748,6 +3795,8 @@ struct IdleTracker {
     notifications: Vec<IdleNotificationEntry>,
     last_input_activity: Instant,
     inhibited: bool,
+    /// When idle inhibition last ended; automatic idle time counts from here at the earliest.
+    inhibit_ended: Instant,
     lock_triggered: bool,
 }
 
@@ -3757,6 +3806,7 @@ impl IdleTracker {
             notifications: Vec::new(),
             last_input_activity: Instant::now(),
             inhibited: false,
+            inhibit_ended: Instant::now(),
             lock_triggered: false,
         }
     }
@@ -4229,6 +4279,10 @@ impl HeadlessWaylandServer {
             }
             ActionOutcome::LockSessionRequested => {
                 self.spawn_screen_locker();
+            }
+            ActionOutcome::StayAwakeRequested(cmd) => {
+                self.state.apply_stay_awake(cmd);
+                self.state.surface_dirty = true;
             }
             ActionOutcome::ShellSignal("safe_mode") => {
                 self.spawn_safe_shell();
@@ -5324,6 +5378,8 @@ impl HeadlessWaylandServer {
         let _ = self.display.dispatch_clients(&mut self.state)?;
         self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
+        self.poll_stay_awake_trigger();
+        self.state.refresh_idle_inhibit();
         if self.state.tick_idle_notifications() {
             self.spawn_screen_locker();
         }

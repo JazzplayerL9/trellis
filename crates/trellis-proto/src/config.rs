@@ -715,6 +715,11 @@ pub struct PrivacyConfig {
     /// search every stored print (Match-on-Chip sensors such as ELAN `04f3:0c4c`) silently
     /// narrow to the first enrolled finger.
     pub fingerprint_finger: Option<String>,
+    /// Stay-awake level the compositor starts a login with (`"off"`, the default; `"idle"`
+    /// or `"on"`: no idle lock or idle screen-off; `"sleep"`: also block suspend and lid-close
+    /// sleep). Applied at login only: a live edit does not override `trellis-awake` or the
+    /// keybinding, and an in-session reload keeps the level that was on.
+    pub stay_awake_default: crate::stay_awake::StayAwakeLevel,
 }
 
 /// The finger names fprintd accepts (`fprintd-verify -f`, `net.reactivated.Fprint`).
@@ -741,6 +746,7 @@ impl Default for PrivacyConfig {
             screen_off_locked_secs: 30,
             screen_off_idle_secs: 0,
             fingerprint_finger: None,
+            stay_awake_default: crate::stay_awake::StayAwakeLevel::Off,
         }
     }
 }
@@ -1570,6 +1576,38 @@ mod tests {
             "endpoint",
         ] {
             assert!(json.contains(section), "schema missing `{section}`");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stay_awake_default_is_off_and_accepts_only_known_levels() -> Result<(), ProtoError> {
+        use crate::stay_awake::StayAwakeLevel;
+        assert_eq!(
+            TrellisConfig::default().privacy.stay_awake_default,
+            StayAwakeLevel::Off
+        );
+        for (word, want) in [
+            ("off", StayAwakeLevel::Off),
+            ("idle", StayAwakeLevel::Idle),
+            ("on", StayAwakeLevel::Idle),
+            ("sleep", StayAwakeLevel::Sleep),
+        ] {
+            let cfg = TrellisConfig::parse_and_validate(&format!(
+                "[privacy]\nstay_awake_default = \"{word}\"\n"
+            ))?;
+            assert_eq!(cfg.privacy.stay_awake_default, want, "{word}");
+        }
+        for bad in ["\"always\"", "\"Sleep\"", "true", "1", "\"\""] {
+            assert!(
+                matches!(
+                    TrellisConfig::parse_and_validate(&format!(
+                        "[privacy]\nstay_awake_default = {bad}\n"
+                    )),
+                    Err(ProtoError::TomlParse(_))
+                ),
+                "{bad} must be rejected"
+            );
         }
         Ok(())
     }

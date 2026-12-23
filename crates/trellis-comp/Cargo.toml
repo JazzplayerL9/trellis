@@ -11,6 +11,14 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "trellis-comp"
+path = "src/main.rs"
+
+[[bin]]
+name = "trellis-awake"
+path = "src/bin/trellis_awake.rs"
+
 [features]
 default = ["nested", "drm-libseat"]
 nested = ["smithay/backend_winit", "smithay/renderer_gl"]
@@ -36,6 +44,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 trellis-proto.workspace = true
+zbus.workspace = true
 
 [dev-dependencies]
 wayland-client.workspace = true

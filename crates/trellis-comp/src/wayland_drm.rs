@@ -312,7 +312,8 @@ impl DrmRuntime {
         }
         let policy = crate::screen_power::ScreenPowerPolicy::from_config(&self.config.privacy);
         let state = self.server.state();
-        let want_off = policy.screens_off(state.session_locked(), state.input_idle_for());
+        // Stay-awake and app idle inhibitors hold off idle screen-off (not the lock screen's).
+        let want_off = policy.screens_off(state.session_locked(), state.idle_for_screen_power());
         if want_off == self.screens_off {
             return;
         }
@@ -1217,6 +1218,8 @@ fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
     if reason == SessionExit::Logout {
         // Logging out ends the shells too; only a reload keeps them for reattachment.
         runtime.server.end_all_terminal_sessions();
+        // The next login starts from `privacy.stay_awake_default`, without a logind lock.
+        runtime.server.end_stay_awake();
         // A reload requested in the same dispatch may have saved a checkpoint already; it must
         // not resurrect this session's windows at the next login.
         let _ = take_reload_checkpoint(&runtime.runtime_dir);
@@ -1325,6 +1328,11 @@ fn initialize_wayland_for_drm(
 
     // Terminals live in shpool sessions so their shells survive `trellis-reload`.
     server.set_terminal_persistence(true);
+    // `trellis-awake` and the stay-awake chords; `sleep` holds a real logind inhibitor.
+    server.enable_stay_awake(
+        runtime_dir,
+        Box::new(crate::stay_awake::ThreadedSleepBlocker::logind()),
+    );
     let _ = consume_reload_trigger(runtime_dir);
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {
         info!(

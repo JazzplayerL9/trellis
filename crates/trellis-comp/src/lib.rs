@@ -33,6 +33,8 @@
 //! - `wayland_drm` (`--drm`), `wayland_nested` (`--nested`), `gles_composite` (GPU passes),
 //!   and [`headless_render`] (CPU frames, bar, previews).
 //! - `session_wrapper` (`--session`): holds the Wayland socket across reloads.
+//! - [`stay_awake`]: app idle inhibitors, the manual stay-awake toggle (`trellis-awake`,
+//!   `Super+Shift+A` / `Super+Ctrl+A`) and the logind sleep block behind its `sleep` level.
 //!
 //! **Session plumbing:** [`reload`] (checkpoint file format and safety), [`persistence`]
 //! (shpool terminals, relaunch rules), [`runtime_config`] (live `trellis.toml` polling),
@@ -59,6 +61,7 @@ pub mod runtime_config;
 pub mod screen_power;
 #[cfg(feature = "drm-libseat")]
 pub mod session_wrapper;
+pub mod stay_awake;
 pub mod supervisor_bridge;
 pub mod tags;
 pub mod transaction;

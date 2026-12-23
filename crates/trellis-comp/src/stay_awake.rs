@@ -1,0 +1,1037 @@
+//! Stay awake: client idle inhibitors (`zwp_idle_inhibit_manager_v1`), the manual
+//! "caffeine" toggle, and the `systemd-logind` sleep block behind its `sleep` level.
+//!
+//! The vocabulary (levels, trigger words, the status file) lives in
+//! [`trellis_proto::stay_awake`]. This module owns the files' I/O, the [`SleepBlocker`] that
+//! holds the logind inhibitor, and the [`StayAwake`] controller the Wayland frontend drives.
+//!
+//! # What is held off, and when
+//! | Source | Idle lock | Idle screen-off | `ext-idle-notify` "idled" | Suspend / lid close |
+//! | :--- | :---: | :---: | :---: | :---: |
+//! | An app's idle inhibitor on a visible window | held | held | held (except `ignore_inhibit` input-idle notifications) | **not** held |
+//! | `trellis-awake on` (`idle` level) | held | held | held | not held |
+//! | `trellis-awake sleep` (`sleep` level) | held | held | held | **held** (logind block inhibitor on `sleep:idle:handle-lid-switch`) |
+//!
+//! Only *automatic* actions are affected: `Super+Shift+L` and `trellis-shell --lock` still
+//! lock, and the lock screen still powers the displays off after
+//! `privacy.screen_off_locked_secs` (the lock screen covers every window, so no app inhibitor
+//! is visible then). Locking the session or engaging Privacy Blackout does not end
+//! stay-awake; the logind inhibitor stays held through both.
+//!
+//! When inhibition ends, the idle-lock countdown starts again from that moment, so the
+//! desktop never locks the instant a video ends.
+//!
+//! # Research (Rule #5)
+//! - **sway** (`sway/desktop/idle_inhibit_v1.c`, `sway_idle_inhibit_v1_is_active` /
+//!   `_check_active`, MIT): an application inhibitor counts only while its view is visible
+//!   (`view_is_visible`); with no view it is assumed invisible; a mapped layer surface on an
+//!   enabled output counts; while the session is locked only inhibitors on the lock surface
+//!   count. The result is "any active inhibitor" fed to `wlr_idle_notifier_v1_set_inhibited`,
+//!   which re-arms idle timers when inhibition ends. Trellis follows all four rules (without
+//!   lock-surface inhibitors, which the Trellis lock screen never creates).
+//! - **niri** (`src/niri.rs`, `refresh_idle_inhibit`, GPL-3.0-or-later, behaviour only): keeps
+//!   a set of inhibiting surfaces, drops dead ones with `is_alive()` on every refresh (Smithay
+//!   reports `uninhibit` only for an explicit `destroy`, not for a client that disconnects),
+//!   and counts one only if it is shown on some output. Trellis refreshes the same way, every
+//!   pump.
+//! - **Hyprland** (`src/input/IdleInhibitor.cpp`, `recheckIdleInhibitorStatus`, BSD-3-Clause,
+//!   behaviour only): an inhibitor counts if its view is mapped (and not fully transparent),
+//!   searching each window's whole surface tree, so an inhibitor on a subsurface (a video
+//!   plane) counts for its window. Trellis resolves subsurfaces to their root the same way.
+//!   Hyprland's `idleinhibit` window rules are a per-window manual mode; Trellis's manual mode
+//!   is global instead.
+//! - **KDE Plasma** (battery applet "Manually block sleep and screen locking", `PowerDevil`) and
+//!   **GNOME** (the Caffeine extension; `gnome-session` `Inhibit` flags `idle` vs `suspend`):
+//!   both separate "keep the screen on" from "never suspend", which is where the two levels
+//!   come from.
+//! - **systemd-logind** (`systemd.io/INHIBITOR_LOCKS`, `org.freedesktop.login1(5)`):
+//!   `Manager.Inhibit(what, who, why, mode)` returns a file descriptor and the lock lasts until
+//!   every copy of it is closed, so a crashed compositor can never leak one. `block` mode
+//!   refuses the operation; `handle-lid-switch` (block only) stops logind's own lid handling,
+//!   which a plain `sleep` lock does not do by default (`LidSwitchIgnoreInhibited=yes`). The
+//!   polkit check is never interactive; if logind refuses, Trellis carries on without the
+//!   lock and reports why. `trellis-supervisor` takes its `delay` lock the same way
+//!   (`crates/trellis-supervisor/src/dbus.rs`).
+//!
+//! No code was copied from any of these projects.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use tracing::{info, warn};
+use trellis_proto::stay_awake::{
+    AwakeCommand, AwakeStatus, MAX_STATUS_BYTES, MAX_TRIGGER_BYTES, StayAwakeLevel, status_path,
+    trigger_path,
+};
+
+/// What the `sleep` level's logind inhibitor covers.
+pub const LOGIND_INHIBIT_WHAT: &str = "sleep:idle:handle-lid-switch";
+/// The inhibitor's `who`, shown by `systemd-inhibit --list`.
+pub const LOGIND_INHIBIT_WHO: &str = "Trellis";
+/// The inhibitor's `why`.
+pub const LOGIND_INHIBIT_WHY: &str = "Stay awake is on";
+/// How long one logind request may take before it counts as failed.
+const LOGIND_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait before asking logind again after it refused or failed.
+pub const SLEEP_BLOCK_RETRY: Duration = Duration::from_secs(30);
+/// How often [`StayAwake::poll_trigger`] looks for the trigger file.
+const TRIGGER_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Something that keeps a sleep inhibitor alive while it exists (the logind file descriptor in
+/// production). Dropping it releases the inhibitor.
+pub type InhibitGuard = Box<dyn Send>;
+
+/// One blocking request for a sleep inhibitor; runs on a worker thread.
+pub type InhibitCall = Arc<dyn Fn() -> Result<InhibitGuard, String> + Send + Sync>;
+
+/// Holds (or not) a block inhibitor on sleep. Must never block the compositor's thread.
+pub trait SleepBlocker: Send {
+    /// Says whether an inhibitor should be held from now on. Turning it off releases a held
+    /// inhibitor at once.
+    fn set_wanted(&mut self, wanted: bool, now: Instant);
+    /// Collects the result of an in-flight request and retries a failed one when due.
+    fn poll(&mut self, now: Instant);
+    /// Whether an inhibitor is held right now.
+    fn is_held(&self) -> bool;
+    /// Why the last request failed, if it did.
+    fn last_error(&self) -> Option<&str>;
+}
+
+/// A [`SleepBlocker`] that never holds anything: headless tests and `--nested`, which must not
+/// take a host-wide logind lock (Rule #7).
+#[derive(Debug, Default)]
+pub struct NoSleepBlocker {
+    wanted: bool,
+}
+
+impl SleepBlocker for NoSleepBlocker {
+    fn set_wanted(&mut self, wanted: bool, _now: Instant) {
+        self.wanted = wanted;
+    }
+
+    fn poll(&mut self, _now: Instant) {}
+
+    fn is_held(&self) -> bool {
+        false
+    }
+
+    fn last_error(&self) -> Option<&str> {
+        self.wanted
+            .then_some("unavailable: this backend never takes a logind inhibitor")
+    }
+}
+
+/// A [`SleepBlocker`] that runs each [`InhibitCall`] on its own short-lived thread and holds
+/// the returned guard while wanted.
+///
+/// A result that arrives after the inhibitor stopped being wanted is dropped at once (the lock
+/// is released). Dropping the blocker drops the guard and the pending result channel, so
+/// nothing outlives it.
+pub struct ThreadedSleepBlocker {
+    call: InhibitCall,
+    wanted: bool,
+    held: Option<InhibitGuard>,
+    in_flight: Option<Receiver<Result<InhibitGuard, String>>>,
+    error: Option<String>,
+    retry_at: Option<Instant>,
+}
+
+impl std::fmt::Debug for ThreadedSleepBlocker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThreadedSleepBlocker")
+            .field("wanted", &self.wanted)
+            .field("held", &self.held.is_some())
+            .field("in_flight", &self.in_flight.is_some())
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ThreadedSleepBlocker {
+    /// A blocker that runs `call` for each request (tests inject a fake here).
+    #[must_use]
+    pub fn with_call(call: InhibitCall) -> Self {
+        Self {
+            call,
+            wanted: false,
+            held: None,
+            in_flight: None,
+            error: None,
+            retry_at: None,
+        }
+    }
+
+    /// The production blocker: `org.freedesktop.login1.Manager.Inhibit` on the system bus
+    /// ([`logind_block_inhibit`]).
+    #[must_use]
+    pub fn logind() -> Self {
+        Self::with_call(Arc::new(logind_block_inhibit))
+    }
+
+    fn start_request(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let call = Arc::clone(&self.call);
+        let spawned = std::thread::Builder::new()
+            .name("trellis-sleep-inhibit".to_owned())
+            .spawn(move || {
+                // If the receiver is gone the guard drops here, releasing the lock.
+                let _ = tx.send(call());
+            });
+        match spawned {
+            Ok(_) => self.in_flight = Some(rx),
+            Err(err) => {
+                self.error = Some(format!("could not start the request thread: {err}"));
+                self.retry_at = Some(Instant::now() + SLEEP_BLOCK_RETRY);
+            }
+        }
+    }
+}
+
+impl SleepBlocker for ThreadedSleepBlocker {
+    fn set_wanted(&mut self, wanted: bool, now: Instant) {
+        if self.wanted == wanted {
+            return;
+        }
+        self.wanted = wanted;
+        if wanted {
+            self.error = None;
+            self.retry_at = None;
+            if self.held.is_none() && self.in_flight.is_none() {
+                self.start_request();
+            }
+            self.poll(now);
+        } else {
+            if self.held.take().is_some() {
+                info!("released the logind sleep inhibitor");
+            }
+            self.error = None;
+            self.retry_at = None;
+        }
+    }
+
+    fn poll(&mut self, now: Instant) {
+        if let Some(rx) = &self.in_flight {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.in_flight = None;
+                    match result {
+                        Ok(guard) if self.wanted => {
+                            info!(
+                                what = LOGIND_INHIBIT_WHAT,
+                                "holding a logind sleep inhibitor"
+                            );
+                            self.held = Some(guard);
+                            self.error = None;
+                        }
+                        // Turned off while the request ran: release it right away.
+                        Ok(guard) => drop(guard),
+                        Err(err) => {
+                            warn!(error = %err, "logind refused the stay-awake sleep inhibitor");
+                            self.error = Some(err);
+                            self.retry_at = Some(now + SLEEP_BLOCK_RETRY);
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.in_flight = None;
+                    self.error = Some("the request thread ended without an answer".to_owned());
+                    self.retry_at = Some(now + SLEEP_BLOCK_RETRY);
+                }
+            }
+        }
+        if self.wanted
+            && self.held.is_none()
+            && self.in_flight.is_none()
+            && self.retry_at.is_some_and(|at| now >= at)
+        {
+            self.retry_at = None;
+            self.start_request();
+        }
+    }
+
+    fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    fn last_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+/// Asks `systemd-logind` for a block inhibitor on [`LOGIND_INHIBIT_WHAT`] and returns its file
+/// descriptor as the guard. Blocking: runs a private single-threaded Tokio runtime, and gives
+/// up after 10 seconds.
+///
+/// # Errors
+/// Returns logind's (or D-Bus's) error text, for example when polkit refuses the lock.
+pub fn logind_block_inhibit() -> Result<InhibitGuard, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("tokio runtime: {err}"))?;
+    runtime.block_on(async {
+        let request = async {
+            let conn = zbus::Connection::system()
+                .await
+                .map_err(|err| format!("system bus: {err}"))?;
+            let reply = conn
+                .call_method(
+                    Some("org.freedesktop.login1"),
+                    "/org/freedesktop/login1",
+                    Some("org.freedesktop.login1.Manager"),
+                    "Inhibit",
+                    &(
+                        LOGIND_INHIBIT_WHAT,
+                        LOGIND_INHIBIT_WHO,
+                        LOGIND_INHIBIT_WHY,
+                        "block",
+                    ),
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            let fd: zbus::zvariant::OwnedFd = reply
+                .body()
+                .deserialize()
+                .map_err(|err| format!("unexpected Inhibit reply: {err}"))?;
+            Ok::<InhibitGuard, String>(Box::new(std::os::fd::OwnedFd::from(fd)))
+        };
+        tokio::time::timeout(LOGIND_CALL_TIMEOUT, request)
+            .await
+            .map_err(|_| "logind did not answer within 10 s".to_owned())?
+    })
+}
+
+/// The manual stay-awake level, its sleep blocker, and (once enabled) its files.
+pub struct StayAwake {
+    level: StayAwakeLevel,
+    blocker: Box<dyn SleepBlocker>,
+    runtime_dir: Option<PathBuf>,
+    last_written: Option<AwakeStatus>,
+    next_trigger_check: Instant,
+}
+
+impl std::fmt::Debug for StayAwake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StayAwake")
+            .field("level", &self.level)
+            .field("sleep_inhibitor_held", &self.blocker.is_held())
+            .field("runtime_dir", &self.runtime_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for StayAwake {
+    fn default() -> Self {
+        Self::new(Box::new(NoSleepBlocker::default()))
+    }
+}
+
+impl StayAwake {
+    /// Off, with `blocker` for the `sleep` level and no files.
+    #[must_use]
+    pub fn new(blocker: Box<dyn SleepBlocker>) -> Self {
+        Self {
+            level: StayAwakeLevel::Off,
+            blocker,
+            runtime_dir: None,
+            last_written: None,
+            next_trigger_check: Instant::now(),
+        }
+    }
+
+    /// The current level.
+    #[must_use]
+    pub const fn level(&self) -> StayAwakeLevel {
+        self.level
+    }
+
+    /// Whether the logind inhibitor is held right now.
+    #[must_use]
+    pub fn sleep_inhibitor_held(&self) -> bool {
+        self.blocker.is_held()
+    }
+
+    /// Replaces the sleep blocker (releasing any lock the old one held).
+    pub fn set_blocker(&mut self, blocker: Box<dyn SleepBlocker>) {
+        self.blocker = blocker;
+        self.sync_blocker(Instant::now());
+    }
+
+    /// Starts serving `trellis-awake` from `runtime_dir/trellis/`. The level carried over from
+    /// a status file left by the previous compositor of this session (an in-session reload)
+    /// wins over `default_level`.
+    pub fn enable_files(&mut self, runtime_dir: &Path, default_level: StayAwakeLevel) {
+        let carried = read_status(runtime_dir).ok().flatten().map(|s| s.level);
+        self.runtime_dir = Some(runtime_dir.to_path_buf());
+        self.last_written = None;
+        // A command left over from before this compositor started is stale.
+        let _ = consume_trigger(runtime_dir);
+        self.set_level(carried.unwrap_or(default_level));
+    }
+
+    /// Switches to `level` and asks the blocker to match.
+    pub fn set_level(&mut self, level: StayAwakeLevel) {
+        if self.level != level {
+            info!(
+                from = self.level.as_str(),
+                to = level.as_str(),
+                "stay awake"
+            );
+        }
+        self.level = level;
+        self.sync_blocker(Instant::now());
+    }
+
+    /// Applies `cmd` and returns the new level.
+    pub fn apply(&mut self, cmd: AwakeCommand) -> StayAwakeLevel {
+        self.set_level(cmd.apply(self.level));
+        self.level
+    }
+
+    fn sync_blocker(&mut self, now: Instant) {
+        self.blocker.set_wanted(self.level.blocks_sleep(), now);
+    }
+
+    /// Consumes a pending trigger file (at most every 250 ms) and applies it. Returns the
+    /// command applied, if any.
+    pub fn poll_trigger(&mut self, now: Instant) -> Option<AwakeCommand> {
+        if now < self.next_trigger_check {
+            return None;
+        }
+        self.next_trigger_check = now + TRIGGER_POLL_INTERVAL;
+        let cmd = consume_trigger(self.runtime_dir.as_deref()?)?;
+        self.apply(cmd);
+        Some(cmd)
+    }
+
+    /// Collects blocker results; call every pump.
+    pub fn tick(&mut self, now: Instant) {
+        self.sync_blocker(now);
+        self.blocker.poll(now);
+    }
+
+    /// Builds the status for the given app-inhibitor facts.
+    #[must_use]
+    pub fn status(&self, client_app_ids: Option<Vec<String>>, apps_hidden: bool) -> AwakeStatus {
+        let held = self.blocker.is_held();
+        AwakeStatus {
+            level: self.level,
+            sleep_inhibitor_held: held,
+            sleep_inhibitor_error: if self.level.blocks_sleep() && !held {
+                self.blocker.last_error().map(str::to_owned)
+            } else {
+                None
+            },
+            client_inhibitor_active: client_app_ids.is_some(),
+            client_app_ids: if apps_hidden {
+                Vec::new()
+            } else {
+                client_app_ids.unwrap_or_default()
+            },
+            client_app_ids_hidden: apps_hidden,
+        }
+    }
+
+    /// Writes `status` to the status file if files are enabled and it changed.
+    pub fn publish(&mut self, status: AwakeStatus) {
+        let Some(dir) = &self.runtime_dir else {
+            return;
+        };
+        if self.last_written.as_ref() == Some(&status) {
+            return;
+        }
+        match write_status(dir, &status) {
+            Ok(()) => self.last_written = Some(status),
+            Err(err) => warn!(error = %err, "could not write the stay-awake status file"),
+        }
+    }
+
+    /// Ends stay-awake for a logout: releases the inhibitor and removes the status file, so the
+    /// next login starts from `privacy.stay_awake_default`.
+    pub fn end_session(&mut self) {
+        self.level = StayAwakeLevel::Off;
+        self.sync_blocker(Instant::now());
+        if let Some(dir) = self.runtime_dir.take() {
+            let _ = std::fs::remove_file(status_path(&dir));
+        }
+        self.last_written = None;
+    }
+}
+
+/// Writes `contents` to `dest` atomically with mode `0600`, creating the private parent.
+fn write_private_atomic(dest: &Path, contents: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| io::Error::other("path has no parent directory"))?;
+    trellis_proto::runtime_paths::ensure_private_dir(parent)?;
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io::Error::other("path has no file name"))?;
+    let tmp = parent.join(format!(".{name}.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    // `create_new` (O_EXCL) never follows a planted symlink; the file is born `0600`.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    io::Write::write_all(&mut file, contents)?;
+    drop(file);
+    std::fs::rename(&tmp, dest)
+}
+
+/// Reads at most `limit` bytes of `path`; longer files are an error.
+fn read_capped(path: &Path, limit: u64) -> io::Result<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path)?;
+    let mut text = String::new();
+    file.take(limit.saturating_add(1))
+        .read_to_string(&mut text)?;
+    if u64::try_from(text.len()).map_or(true, |len| len > limit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is longer than {limit} bytes", path.display()),
+        ));
+    }
+    Ok(text)
+}
+
+/// Writes `cmd` to the trigger file (what `trellis-awake on|sleep|off|toggle` does).
+///
+/// # Errors
+/// Returns an I/O error if the private directory cannot be created or verified, or the write
+/// fails.
+pub fn write_trigger(runtime_dir: &Path, cmd: AwakeCommand) -> io::Result<()> {
+    write_private_atomic(
+        &trigger_path(runtime_dir),
+        format!("{}\n", cmd.as_word()).as_bytes(),
+    )
+}
+
+/// Takes the trigger file if present: removes it and returns its command. A file in a
+/// non-private directory, an oversized file, or an unknown word is removed (where allowed)
+/// and ignored.
+#[must_use]
+pub fn consume_trigger(runtime_dir: &Path) -> Option<AwakeCommand> {
+    let path = trigger_path(runtime_dir);
+    if !path.exists() {
+        return None;
+    }
+    if let Some(parent) = path.parent()
+        && let Err(err) = trellis_proto::runtime_paths::verify_private_dir(parent)
+    {
+        warn!(error = %err, "ignoring a stay-awake trigger in a non-private directory");
+        return None;
+    }
+    let text = read_capped(&path, MAX_TRIGGER_BYTES);
+    let _ = std::fs::remove_file(&path);
+    match text {
+        Ok(text) => {
+            let cmd = AwakeCommand::parse(&text);
+            if cmd.is_none() {
+                warn!("ignoring an unknown stay-awake trigger word");
+            }
+            cmd
+        }
+        Err(err) => {
+            warn!(error = %err, "ignoring an unreadable stay-awake trigger");
+            None
+        }
+    }
+}
+
+/// Writes the status file.
+///
+/// # Errors
+/// Returns an I/O error if serializing or writing fails.
+pub fn write_status(runtime_dir: &Path, status: &AwakeStatus) -> io::Result<()> {
+    let json = status.to_json().map_err(io::Error::other)?;
+    write_private_atomic(&status_path(runtime_dir), json.as_bytes())
+}
+
+/// Reads the status file: `Ok(None)` if there is none.
+///
+/// # Errors
+/// Returns an I/O error if the directory is not private, or the file is unreadable, too long
+/// or not valid status JSON.
+pub fn read_status(runtime_dir: &Path) -> io::Result<Option<AwakeStatus>> {
+    let path = status_path(runtime_dir);
+    if !path.exists() {
+        return Ok(None);
+    }
+    if let Some(parent) = path.parent() {
+        trellis_proto::runtime_paths::verify_private_dir(parent)?;
+    }
+    let text = read_capped(&path, MAX_STATUS_BYTES)?;
+    AwakeStatus::from_json(&text)
+        .map(Some)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
+
+/// `trellis-awake --help` text.
+pub const CLI_USAGE: &str = "\
+Usage: trellis-awake [on | sleep | off | toggle | toggle-sleep | status]
+
+Keep Trellis Desktop awake on demand.
+
+  on            No automatic idle lock and no idle screen-off (Super+Shift+A).
+  sleep         Also block suspend and lid-close sleep with a logind inhibitor
+                (Super+Ctrl+A).
+  off           Back to normal idle and sleep behaviour.
+  toggle        off -> on; anything else -> off.
+  toggle-sleep  off -> sleep; anything else -> off.
+  status        Show the level, the logind inhibitor, and any app (by app_id)
+                holding idle off. This is the default.
+
+Manual locking (Super+Shift+L) still works while stay-awake is on.
+";
+
+/// What `trellis-awake` prints and exits with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliOutcome {
+    /// Text for stdout (exit `0`) or stderr (otherwise).
+    pub text: String,
+    /// Process exit code: `0` success, `1` the compositor did not answer or the status is
+    /// unreadable, `2` usage error.
+    pub exit_code: u8,
+}
+
+impl CliOutcome {
+    const fn ok(text: String) -> Self {
+        Self { text, exit_code: 0 }
+    }
+
+    const fn fail(text: String) -> Self {
+        Self { text, exit_code: 1 }
+    }
+}
+
+/// Runs `trellis-awake` with `args` (without the program name) against `runtime_dir`,
+/// waiting up to `wait` for the compositor to pick up a command.
+#[must_use]
+pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcome {
+    let word = match args {
+        [] => "status",
+        [one] => one.as_str(),
+        _ => {
+            return CliOutcome {
+                text: format!("error: expected one argument\n{CLI_USAGE}"),
+                exit_code: 2,
+            };
+        }
+    };
+    match word {
+        "-h" | "--help" | "help" => return CliOutcome::ok(CLI_USAGE.to_owned()),
+        "status" => return cli_status(runtime_dir),
+        _ => {}
+    }
+    let Some(cmd) = AwakeCommand::parse(word) else {
+        return CliOutcome {
+            text: format!("error: unknown command {word:?}\n{CLI_USAGE}"),
+            exit_code: 2,
+        };
+    };
+    let before = read_status(runtime_dir).ok().flatten().map(|s| s.level);
+    // Which level the compositor should report once it applied `cmd` (unknown if Trellis
+    // never wrote a status: then any status will do).
+    let expected = before.map(|level| cmd.apply(level));
+    if let Err(err) = write_trigger(runtime_dir, cmd) {
+        return CliOutcome::fail(format!("error: could not write the request: {err}\n"));
+    }
+    let trigger = trigger_path(runtime_dir);
+    let deadline = Instant::now() + wait;
+    loop {
+        let current = read_status(runtime_dir).ok().flatten();
+        let applied = !trigger.exists()
+            && current
+                .as_ref()
+                .is_some_and(|s| expected.is_none_or(|want| s.level == want));
+        if applied {
+            return cli_status(runtime_dir);
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if trigger.exists() {
+        let _ = std::fs::remove_file(&trigger);
+        return CliOutcome::fail(
+            "error: the compositor did not pick up the request (is Trellis running?)\n".to_owned(),
+        );
+    }
+    cli_status(runtime_dir)
+}
+
+fn cli_status(runtime_dir: &Path) -> CliOutcome {
+    match read_status(runtime_dir) {
+        Ok(Some(status)) => CliOutcome::ok(status.describe()),
+        Ok(None) => CliOutcome::fail(
+            "stay awake: unknown (no status file; is Trellis running on this seat?)\n".to_owned(),
+        ),
+        Err(err) => CliOutcome::fail(format!("error: could not read the status: {err}\n")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn temp_runtime(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        std::env::temp_dir().join(format!(
+            "trellis-awake-{tag}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    /// Counts live guards: `+1` when the fake grants one, `-1` when it drops.
+    struct CountedGuard(Arc<AtomicUsize>);
+
+    impl Drop for CountedGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A fake logind: grants guards (counted in `live`) and counts requests in `calls`.
+    fn fake_logind(
+        live: &Arc<AtomicUsize>,
+        calls: &Arc<AtomicUsize>,
+        fail: bool,
+        delay: Duration,
+    ) -> InhibitCall {
+        let (live, calls) = (Arc::clone(live), Arc::clone(calls));
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(delay);
+            if fail {
+                return Err("Access denied".to_owned());
+            }
+            live.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(CountedGuard(Arc::clone(&live))) as InhibitGuard)
+        })
+    }
+
+    fn poll_until(blocker: &mut dyn SleepBlocker, done: impl Fn(&dyn SleepBlocker) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(blocker) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            blocker.poll(Instant::now());
+        }
+    }
+
+    #[test]
+    fn sleep_level_acquires_and_off_or_drop_releases_the_inhibitor() {
+        let (live, calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let blocker =
+            ThreadedSleepBlocker::with_call(fake_logind(&live, &calls, false, Duration::ZERO));
+        let mut awake = StayAwake::new(Box::new(blocker));
+
+        awake.set_level(StayAwakeLevel::Idle);
+        awake.tick(Instant::now());
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "idle never asks logind");
+
+        awake.set_level(StayAwakeLevel::Sleep);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !awake.sleep_inhibitor_held() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            awake.tick(Instant::now());
+        }
+        assert!(awake.sleep_inhibitor_held());
+        assert_eq!(live.load(Ordering::SeqCst), 1);
+        awake.tick(Instant::now());
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "one request while held");
+
+        awake.apply(AwakeCommand::Set(StayAwakeLevel::Off));
+        assert!(!awake.sleep_inhibitor_held());
+        assert_eq!(live.load(Ordering::SeqCst), 0, "off releases at once");
+
+        awake.apply(AwakeCommand::Toggle(StayAwakeLevel::Sleep));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !awake.sleep_inhibitor_held() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            awake.tick(Instant::now());
+        }
+        assert_eq!(live.load(Ordering::SeqCst), 1);
+        drop(awake);
+        assert_eq!(live.load(Ordering::SeqCst), 0, "exit releases");
+    }
+
+    #[test]
+    fn a_grant_that_arrives_after_off_is_released_immediately() {
+        let (live, calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let mut blocker = ThreadedSleepBlocker::with_call(fake_logind(
+            &live,
+            &calls,
+            false,
+            Duration::from_millis(50),
+        ));
+        blocker.set_wanted(true, Instant::now());
+        blocker.set_wanted(false, Instant::now());
+        poll_until(&mut blocker, |_| calls.load(Ordering::SeqCst) == 1);
+        // The fake grants after 50 ms; give it time to answer, then collect the answer.
+        std::thread::sleep(Duration::from_millis(150));
+        blocker.poll(Instant::now());
+        assert!(!blocker.is_held());
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_refusal_is_reported_and_retried_only_after_the_back_off() {
+        let (live, calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let mut blocker =
+            ThreadedSleepBlocker::with_call(fake_logind(&live, &calls, true, Duration::ZERO));
+        let t0 = Instant::now();
+        blocker.set_wanted(true, t0);
+        poll_until(&mut blocker, |b| b.last_error().is_some());
+        assert_eq!(blocker.last_error(), Some("Access denied"));
+        assert!(!blocker.is_held());
+        let failed_at = Instant::now();
+        blocker.poll(failed_at + SLEEP_BLOCK_RETRY.saturating_sub(Duration::from_secs(1)));
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "no retry before the back-off"
+        );
+        blocker.poll(failed_at + SLEEP_BLOCK_RETRY + Duration::from_secs(1));
+        poll_until(&mut blocker, |_| calls.load(Ordering::SeqCst) == 2);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "retried after the back-off"
+        );
+        blocker.set_wanted(false, Instant::now());
+        assert_eq!(blocker.last_error(), None, "off clears the error");
+    }
+
+    #[test]
+    fn status_reports_inhibitor_errors_only_when_sleep_wants_one() {
+        let mut awake = StayAwake::default();
+        let s = awake.status(None, false);
+        assert_eq!(s, AwakeStatus::default());
+        awake.set_level(StayAwakeLevel::Sleep);
+        let s = awake.status(Some(vec!["mpv".to_owned()]), false);
+        assert!(!s.sleep_inhibitor_held);
+        assert!(
+            s.sleep_inhibitor_error
+                .as_deref()
+                .is_some_and(|e| e.starts_with("unavailable"))
+        );
+        assert!(s.client_inhibitor_active);
+        assert_eq!(s.client_app_ids, vec!["mpv".to_owned()]);
+        let s = awake.status(Some(vec!["mpv".to_owned()]), true);
+        assert!(s.client_app_ids.is_empty() && s.client_app_ids_hidden);
+        awake.set_level(StayAwakeLevel::Idle);
+        assert_eq!(awake.status(None, false).sleep_inhibitor_error, None);
+    }
+
+    #[test]
+    fn trigger_file_round_trips_once_and_rejects_junk() -> TestResult {
+        let dir = temp_runtime("trigger");
+        assert_eq!(consume_trigger(&dir), None, "no file yet");
+        write_trigger(&dir, AwakeCommand::Set(StayAwakeLevel::Sleep))?;
+        assert_eq!(
+            consume_trigger(&dir),
+            Some(AwakeCommand::Set(StayAwakeLevel::Sleep))
+        );
+        assert_eq!(consume_trigger(&dir), None, "consumed exactly once");
+
+        std::fs::write(trigger_path(&dir), "coffee\n")?;
+        assert_eq!(consume_trigger(&dir), None);
+        assert!(!trigger_path(&dir).exists(), "junk is removed");
+
+        let limit = usize::try_from(MAX_TRIGGER_BYTES)?;
+        std::fs::write(trigger_path(&dir), format!("on{}", " ".repeat(limit - 2)))?;
+        assert_eq!(
+            consume_trigger(&dir),
+            Some(AwakeCommand::Set(StayAwakeLevel::Idle))
+        );
+        std::fs::write(trigger_path(&dir), format!("on{}", " ".repeat(limit - 1)))?;
+        assert_eq!(consume_trigger(&dir), None, "oversized trigger ignored");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn trigger_in_a_shared_directory_is_ignored() -> TestResult {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = temp_runtime("shared");
+        write_trigger(&dir, AwakeCommand::Set(StayAwakeLevel::Sleep))?;
+        let trellis = dir.join("trellis");
+        std::fs::set_permissions(&trellis, std::fs::Permissions::from_mode(0o777))?;
+        assert_eq!(consume_trigger(&dir), None);
+        assert!(read_status(&dir).is_ok(), "no status file is fine");
+        write_status_raw(&dir, "{}")?;
+        assert!(read_status(&dir).is_err(), "status in a shared dir refused");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    fn write_status_raw(dir: &Path, text: &str) -> io::Result<()> {
+        std::fs::write(status_path(dir), text)
+    }
+
+    #[test]
+    fn status_is_written_only_on_change_and_survives_a_reload_but_not_a_logout() -> TestResult {
+        let dir = temp_runtime("status");
+        let mut awake = StayAwake::default();
+        awake.enable_files(&dir, StayAwakeLevel::Off);
+        awake.publish(awake.status(None, false));
+        assert_eq!(read_status(&dir)?, Some(AwakeStatus::default()));
+
+        awake.apply(AwakeCommand::Toggle(StayAwakeLevel::Idle));
+        awake.publish(awake.status(None, false));
+        assert_eq!(
+            read_status(&dir)?.map(|s| s.level),
+            Some(StayAwakeLevel::Idle)
+        );
+        // Unchanged status: no rewrite (an external edit stays).
+        write_status_raw(&dir, r#"{"level":"sleep"}"#)?;
+        awake.publish(awake.status(None, false));
+        assert_eq!(
+            read_status(&dir)?.map(|s| s.level),
+            Some(StayAwakeLevel::Sleep)
+        );
+        write_status(&dir, &awake.status(None, false))?;
+
+        // An in-session reload: the next compositor carries the level over the default,
+        // and drops a trigger left from before it started.
+        write_trigger(&dir, AwakeCommand::Set(StayAwakeLevel::Off))?;
+        let mut next = StayAwake::default();
+        next.enable_files(&dir, StayAwakeLevel::Sleep);
+        assert_eq!(next.level(), StayAwakeLevel::Idle);
+        assert!(!trigger_path(&dir).exists());
+
+        // The trigger poller applies new commands, at most every 250 ms.
+        write_trigger(&dir, AwakeCommand::Set(StayAwakeLevel::Off))?;
+        let now = Instant::now();
+        assert_eq!(
+            next.poll_trigger(now),
+            Some(AwakeCommand::Set(StayAwakeLevel::Off))
+        );
+        write_trigger(&dir, AwakeCommand::Set(StayAwakeLevel::Sleep))?;
+        assert_eq!(next.poll_trigger(now + Duration::from_millis(100)), None);
+        assert_eq!(
+            next.poll_trigger(now + TRIGGER_POLL_INTERVAL),
+            Some(AwakeCommand::Set(StayAwakeLevel::Sleep))
+        );
+        assert_eq!(next.level(), StayAwakeLevel::Sleep);
+
+        next.end_session();
+        assert_eq!(next.level(), StayAwakeLevel::Off);
+        assert!(
+            !status_path(&dir).exists(),
+            "logout removes the status file"
+        );
+        let mut fresh = StayAwake::default();
+        fresh.enable_files(&dir, StayAwakeLevel::Idle);
+        assert_eq!(
+            fresh.level(),
+            StayAwakeLevel::Idle,
+            "config default applies"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_corrupt_status_file_falls_back_to_the_default() -> TestResult {
+        let dir = temp_runtime("corrupt");
+        write_status(&dir, &AwakeStatus::default())?;
+        write_status_raw(&dir, "{not json")?;
+        assert!(read_status(&dir).is_err());
+        let mut awake = StayAwake::default();
+        awake.enable_files(&dir, StayAwakeLevel::Sleep);
+        assert_eq!(awake.level(), StayAwakeLevel::Sleep);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    #[test]
+    fn cli_usage_errors_exit_2_and_status_needs_a_running_compositor() {
+        let dir = temp_runtime("cli-usage");
+        let wait = Duration::from_millis(50);
+        assert_eq!(run_cli(&args(&["coffee"]), &dir, wait).exit_code, 2);
+        assert_eq!(run_cli(&args(&["on", "off"]), &dir, wait).exit_code, 2);
+        let help = run_cli(&args(&["--help"]), &dir, wait);
+        assert_eq!(help.exit_code, 0);
+        assert!(help.text.contains("Super+Ctrl+A"));
+        let status = run_cli(&args(&[]), &dir, wait);
+        assert_eq!(status.exit_code, 1);
+        assert!(status.text.contains("no status file"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_without_a_compositor_fails_and_leaves_no_stale_trigger() {
+        let dir = temp_runtime("cli-dead");
+        let out = run_cli(&args(&["sleep"]), &dir, Duration::from_millis(60));
+        assert_eq!(out.exit_code, 1);
+        assert!(out.text.contains("did not pick up"), "{}", out.text);
+        assert!(!trigger_path(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_commands_reach_the_compositor_and_report_the_new_state() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+        let dir = temp_runtime("cli-live");
+        let mut awake = StayAwake::default();
+        awake.enable_files(&dir, StayAwakeLevel::Off);
+        awake.publish(awake.status(None, false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let compositor = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                awake.poll_trigger(Instant::now());
+                awake.tick(Instant::now());
+                awake.publish(awake.status(Some(vec!["mpv".to_owned()]), false));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let wait = Duration::from_secs(5);
+        let steps = [
+            ("on", "stay awake: on"),
+            ("toggle", "stay awake: off"),
+            ("toggle-sleep", "stay awake: sleep"),
+            ("off", "stay awake: off"),
+            ("sleep", "stay awake: sleep"),
+        ];
+        for (word, want) in steps {
+            let out = run_cli(&args(&[word]), &dir, wait);
+            assert_eq!(out.exit_code, 0, "{word}: {}", out.text);
+            assert!(out.text.starts_with(want), "{word}: {}", out.text);
+            assert!(out.text.contains("app inhibitor: active (mpv)"));
+        }
+        let status = run_cli(&args(&["status"]), &dir, wait);
+        assert!(
+            status
+                .text
+                .contains("sleep inhibitor: NOT held (unavailable")
+        );
+        stop.store(true, Ordering::SeqCst);
+        compositor
+            .join()
+            .map_err(|_| "compositor thread panicked")?;
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

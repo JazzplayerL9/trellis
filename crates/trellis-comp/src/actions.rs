@@ -5,6 +5,7 @@
 //! evaluated *before* any user-configurable bindings so no misconfigured TOML file or AI
 //! tweak can ever trap the user or disable Privacy Blackout.
 
+use trellis_proto::stay_awake::{AwakeCommand, StayAwakeLevel};
 use trellis_proto::{LayoutKind, PrivacyState};
 
 /// Wayland `app_id` of the `Super+N` quick-note popup (`trellis-shell --note`).
@@ -207,6 +208,10 @@ pub enum CompositorAction {
     LockSession,
     /// Toggle a named scratchpad slot.
     ToggleScratchpad(String),
+    /// Toggle manual stay-awake at this level (`Super+Shift+A`: `idle`, no idle lock or
+    /// screen-off; `Super+Ctrl+A`: `sleep`, also no suspend or lid-close sleep). Any level
+    /// that is on turns off. See [`crate::stay_awake`].
+    ToggleStayAwake(StayAwakeLevel),
 }
 
 /// Side effect produced when executing a [`CompositorAction`] on [`crate::CompositorCore`].
@@ -235,6 +240,8 @@ pub enum ActionOutcome {
     ExitRequested,
     /// User requested an in-session live reload of upgraded Trellis binaries (`Super+Ctrl+R`).
     ReloadRequested,
+    /// Apply this stay-awake command in the Wayland frontend (`Super+Shift+A` / `Super+Ctrl+A`).
+    StayAwakeRequested(AwakeCommand),
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
@@ -299,6 +306,12 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false, KeySymbol::Letter('r' | 'R')) => Some(CompositorAction::SpawnLauncher),
         (false, false, KeySymbol::Letter('n' | 'N')) => Some(CompositorAction::OpenNotePopup),
         (false, true, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::SpawnDrawer),
+        (false, true, KeySymbol::Letter('a' | 'A')) => {
+            Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Idle))
+        }
+        (true, false, KeySymbol::Letter('a' | 'A')) => {
+            Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Sleep))
+        }
         (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
         (false, true, KeySymbol::Return) => {
             Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))
@@ -518,6 +531,8 @@ mod tests {
             (s, Letter('r'), A::SpawnLauncher),
             (s, Letter('n'), A::OpenNotePopup),
             (ss, Letter('d'), A::SpawnDrawer),
+            (ss, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Idle)),
+            (sc, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Sleep)),
             (s, Return, A::SpawnTerminal),
             (ss, Return, A::ToggleScratchpad("terminal".to_owned())),
         ];
@@ -565,6 +580,46 @@ mod tests {
             chord.and_then(|(m, k)| resolve_keybind(m, k)),
             Some(CompositorAction::OpenNotePopup)
         );
+    }
+
+    #[test]
+    fn stay_awake_chords_are_exact_and_reach_the_toggle_outcome()
+    -> Result<(), trellis_proto::ProtoError> {
+        for mods in [
+            KeyModifiers::SUPER,
+            KeyModifiers::SUPER_CTRL_SHIFT,
+            KeyModifiers::SUPER_SHIFT.with_alt(),
+            KeyModifiers::NONE.with_shift(),
+        ] {
+            assert_eq!(
+                resolve_keybind(mods, KeySymbol::Letter('a')),
+                None,
+                "{mods:?}+A is unbound"
+            );
+        }
+        let mut core = crate::CompositorCore::new(trellis_proto::TrellisConfig::default())?;
+        for (mods, level) in [
+            (KeyModifiers::SUPER_SHIFT, StayAwakeLevel::Idle),
+            (KeyModifiers::SUPER_CTRL, StayAwakeLevel::Sleep),
+        ] {
+            let action = resolve_keybind(mods, KeySymbol::Letter('A'));
+            assert_eq!(action, Some(CompositorAction::ToggleStayAwake(level)));
+            assert_eq!(
+                action.map(|a| core.execute_action(a)),
+                Some(ActionOutcome::StayAwakeRequested(AwakeCommand::Toggle(
+                    level
+                )))
+            );
+        }
+        // Evdev: LeftSuper (125) + LeftShift (42) + A (30).
+        let mut tracker = EvdevKeyTracker::default();
+        let _ = tracker.handle_evdev(125, true);
+        let _ = tracker.handle_evdev(42, true);
+        assert_eq!(
+            tracker.handle_evdev(30, true),
+            Some((KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('a')))
+        );
+        Ok(())
     }
 
     #[test]

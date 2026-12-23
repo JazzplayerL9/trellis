@@ -168,6 +168,43 @@ fn run_note(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Re-reads the compositor's stay-awake status file (`trellis-awake`) about once a second
+/// for the bar's indicator.
+struct StayAwakePoll {
+    path: Option<PathBuf>,
+    next: std::time::Instant,
+}
+
+impl StayAwakePoll {
+    fn new() -> Self {
+        Self {
+            path: trellis_proto::runtime_paths::runtime_base_dir()
+                .ok()
+                .map(|dir| trellis_proto::stay_awake::status_path(&dir)),
+            next: std::time::Instant::now(),
+        }
+    }
+
+    /// Updates the shared label when due, setting `dirty` (redraw the bar) if it changed.
+    fn poll(&mut self, shared: &Mutex<LiveShellState>, dirty: &std::sync::atomic::AtomicBool) {
+        let now = std::time::Instant::now();
+        let Some(path) = &self.path else {
+            return;
+        };
+        if now < self.next {
+            return;
+        }
+        self.next = now + Duration::from_secs(1);
+        let label = trellis_shell::layer_shell::stay_awake_label_from_file(path);
+        if let Ok(mut guard) = shared.lock()
+            && guard.stay_awake_label != label
+        {
+            guard.stay_awake_label = label;
+            dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
@@ -229,7 +266,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut client = connect_layer_shell_with_retry(cli.wayland_socket.as_deref(), &shared)?;
         client.roundtrip()?;
         let mut last_clock = String::new();
+        let mut awake = StayAwakePoll::new();
         while !client.is_closed() {
+            awake.poll(&shared, &dirty);
             let clock_fmt = shared.lock().map_or_else(
                 |_| "%H:%M".to_owned(),
                 |g| g.snapshot.config.bar.clock_format.clone(),
