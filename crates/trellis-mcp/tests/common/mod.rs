@@ -185,12 +185,10 @@ pub async fn cli(
 /// use it so they never depend on the real launcher being built; confinement itself is
 /// tested with the real launcher in `sandboxed.rs` and in `trellis-sandbox`.
 pub fn passthrough_launcher(fx: &Fixture) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = fx.root.join("passthrough-launcher");
-    std::fs::write(
+    trellis_test_support::install_executable(
         &path,
-        "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--\" ]; then shift; exec \"$@\"; fi\n  shift\ndone\nexit 125\n",
+        b"#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--\" ]; then shift; exec \"$@\"; fi\n  shift\ndone\nexit 125\n",
     )?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
     Ok(path)
 }

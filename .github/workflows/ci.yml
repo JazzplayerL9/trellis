@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Native build dependencies
         run: |
@@ -50,4 +50,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Verify
-        run: ./scripts/verify.sh --online
+        run: |
+          set -o pipefail
+          ./scripts/verify.sh --online 2>&1 | tee verify.log
+
+      # Turn failures into annotations and a job summary, so they can be read on the run page
+      # (and through the public API) without downloading logs.
+      - name: Report failures
+        if: failure()
+        run: |
+          {
+            echo '## verify.sh failures'
+            echo '```'
+            grep -E '^(==>|error(\[|:)|test .* FAILED|thread .* panicked|---- .* stdout ----)|^\s+(left|right):|^failures:' verify.log | head -200 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^error(\[|:)|test .* FAILED|panicked at" verify.log | head -40 | while IFS= read -r line; do
+            echo "::error title=verify.sh::${line}"
+          done
+          grep -E "panicked at" -A4 verify.log | head -120 | while IFS= read -r line; do
+            echo "::notice title=panic context::${line}"
+          done

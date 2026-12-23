@@ -3656,6 +3656,7 @@ dependencies = [
  "trellis-client",
  "trellis-proto",
  "trellis-sandbox",
+ "trellis-test-support",
 ]
 
 [[package]]
@@ -3733,8 +3734,13 @@ dependencies = [
  "tracing-subscriber",
  "trellis-proto",
  "trellis-sandbox",
+ "trellis-test-support",
  "zbus",
 ]
+
+[[package]]
+name = "trellis-test-support"
+version = "0.1.0"
 
 [[package]]
 name = "trellis-workshop"
@@ -3751,6 +3757,7 @@ dependencies = [
  "tracing-subscriber",
  "trellis-client",
  "trellis-proto",
+ "trellis-test-support",
 ]
 
 [[package]]

@@ -12,7 +12,6 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -181,15 +180,12 @@ impl Fixture {
         let exe = std::env::current_exe()?;
         let scratch = self.sandbox_root.join(format!("{PROBE_PREFIX}{action}"));
         let script = self.root.join(format!("launcher-{action}.sh"));
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nHOME='{}' exec '{}' helper_probe --exact --nocapture -q --test-threads=1\n",
-                scratch.display(),
-                exe.display()
-            ),
-        )?;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+        let text = format!(
+            "#!/bin/sh\nHOME='{}' exec '{}' helper_probe --exact --nocapture -q --test-threads=1\n",
+            scratch.display(),
+            exe.display()
+        );
+        trellis_test_support::install_executable(&script, text.as_bytes())?;
         Ok(HelperLauncher::new(script, &self.sandbox_root))
     }
 

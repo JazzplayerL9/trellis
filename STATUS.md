@@ -79,6 +79,7 @@
 - **Branching policy:** Develop on `dev`; merge into `main` only after an adequately tested milestone.
 - **Installed system libs:** `wayland-server 1.26.0`, `wayland-client 1.26.0`, `xkbcommon 1.13.2`, `libinput 1.32.0`, `libudev 262`, `gbm 26.3.1`, `libdrm 2.4.134`, `libseat 0.9.3`, `libpipewire-0.3 1.6.12`, `dbus-1 1.16.4`, `vulkan 1.4.363`.
 - **`/tmp` quota:** `/tmp` is a RAM-backed tmpfs and systemd's `tmp.mount` adds `usrquota`; `cargo mutants` copies the workspace there and hit "Disk quota exceeded" in Session 18. A drop-in removing `usrquota` was installed at `/etc/systemd/system/tmp.mount.d/no-quota.conf` (effective after reboot). For big mutant runs prefer `TMPDIR=$HOME/.cache/trellis-mutants cargo mutants ...`.
+- **CI:** GitHub Actions runs the verify gate on every push (`.github/workflows/ci.yml`); results are at github.com/JazzplayerL9/trellis/actions. `gh` is installed. Reading run status works unauthenticated (the repo is public); downloading job logs needs `gh auth login`.
 - **Cargo build-dir layout:** this Cargo puts test binaries under `target/debug/build/<pkg>/<hash>/out/`, not `target/debug/deps/`; tests that look for workspace binaries must search ancestors (see `crates/trellis-supervisor/tests/helpers.rs::real_launcher`).
 - **Sandbox note:** `~/.cargo/registry/src` is read-only inside standard sandbox mode; adding *new* crates from crates.io requires a one-time unsandboxed `cargo fetch`, after which `cargo clippy --offline`, `cargo test --offline`, `cargo doc --offline`, and `cargo mutants -- --offline` all run cleanly sandboxed.
 
@@ -110,6 +111,14 @@
     - End-to-end tests with a real running process, a fake supervisor and a fake `claude`.
     - Four deliberate breaks were each caught: always-fixed, working in the user's checkout, ignoring blackout, ignoring the executable.
     - A real Claude Code smoke run (Haiku, scratch repo) turned "teh should be the" into a commit on the workshop branch.
+- **CI:** `.github/workflows/ci.yml` runs `./scripts/verify.sh --online` on every push and pull request (ubuntu-24.04 runner, not containerized, because Docker's seccomp profile can block the Landlock syscalls).
+- **Commits:** `bd944ba` trellis-workshop; `0fd340c` GitHub Actions CI.
+- **First CI run found two real test bugs:**
+  1. Ubuntu's `dash` `echo` expands `\n`, which split the fake Claude's JSON. Fake replies now use `printf '%s\n'`.
+  2. A latent `ETXTBSY` race when a test writes and then runs a script while other test threads fork.
+  - The fix for (2) is the new dev-only crate `crates/trellis-test-support` (`install_executable`, `install_file`). The bytes are piped to `install(1)`, so the test process never opens the file for writing. A first version that wrote a staging file in-process still raced (about 7 failures in 8 stress runs); the piped version passed 20 of 20. The stress test reproduces the race with a plain in-process write.
+  - It is now used by the `trellis-mcp`, `trellis-supervisor` and `trellis-workshop` tests.
+  - The runner kernel reports Landlock ABI 8 (`fully_enforced=false resolve_unix=false`), and the sandbox suite passes there.
 
 ### 2026-12-23 — Session 18 (Branch `dev`: Milestone 7 part 1 — AI/MCP Helper Sandbox & Role-by-Connection)
 - **Author:** Claude (Opus 5.5) + User (`zajones`).

@@ -86,24 +86,29 @@ impl Fixture {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
 
-    /// A fake `claude`. It logs its argv, then `behavior` decides what it does in its working
-    /// directory (the worktree).
+    /// Installs the fake `claude` (once per fixture, race-free through
+    /// `trellis_test_support::install_executable`) and sets what it does next: `behavior` is a
+    /// shell snippet it sources. JSON replies use `printf '%s\n'`, never `echo`, because `dash`'s
+    /// `echo` turns `\n` inside the JSON into a real newline.
     fn fake_claude(&self, behavior: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = self.root.join("claude");
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncat > brief.txt\n{behavior}\n",
-            log = self.claude_log.display()
-        );
-        std::fs::write(&path, script)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-        std::fs::write(
-            self.home.join(".config/trellis/workshop.toml"),
-            format!(
-                "[worker]\ncommand = {}\nnotify = false\ntimeout_minutes = 1\n",
-                toml::Value::String(path.display().to_string())
-            ),
-        )?;
+        let behavior_file = self.root.join("claude-behavior.sh");
+        std::fs::write(&behavior_file, behavior)?;
+        if !path.exists() {
+            let script = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncat > brief.txt\n. '{behavior}'\n",
+                log = self.claude_log.display(),
+                behavior = behavior_file.display(),
+            );
+            trellis_test_support::install_executable(&path, script.as_bytes())?;
+            std::fs::write(
+                self.home.join(".config/trellis/workshop.toml"),
+                format!(
+                    "[worker]\ncommand = {}\nnotify = false\ntimeout_minutes = 1\n",
+                    toml::Value::String(path.display().to_string())
+                ),
+            )?;
+        }
         Ok(path)
     }
 
@@ -176,7 +181,7 @@ fn fake_supervisor(
 /// Starts the "game": a copy of `sleep` inside the repository's `target/debug`.
 fn start_game(fx: &Fixture) -> Result<std::process::Child, Box<dyn std::error::Error>> {
     let game = fx.repo.join("target/debug/game");
-    std::fs::copy("/bin/sleep", &game)?;
+    trellis_test_support::install_file(Path::new("/bin/sleep"), &game)?;
     Ok(std::process::Command::new(&game)
         .arg("120")
         .current_dir(&fx.home)
@@ -193,7 +198,7 @@ impl Drop for Killer {
 
 const FIX: &str = r#"echo 'gravity = 9.0' > physics.txt
 git add physics.txt && git commit -q -m 'Lower jump gravity'
-echo '{"type":"result","subtype":"success","is_error":false,"result":"Lowered gravity.\nWORKSHOP: fixed - lowered jump gravity","session_id":"s"}'"#;
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Lowered gravity.\nWORKSHOP: fixed - lowered jump gravity","session_id":"s"}'"#;
 
 #[tokio::test]
 async fn a_remark_becomes_a_commit_on_the_workshop_branch_and_the_users_checkout_is_untouched()
@@ -268,7 +273,7 @@ async fn a_remark_becomes_a_commit_on_the_workshop_branch_and_the_users_checkout
     assert!(brief.contains("[window: \"My Game\" (game)]"), "{brief}");
 
     // A second remark resumes the same session instead of starting a new one.
-    fx.fake_claude(r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"WORKSHOP: no-change - already fine","session_id":"s"}'"#)?;
+    fx.fake_claude(r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"WORKSHOP: no-change - already fine","session_id":"s"}'"#)?;
     assert!(
         fx.workshop(&["note", "--", "music", "too", "loud"])
             .await?
