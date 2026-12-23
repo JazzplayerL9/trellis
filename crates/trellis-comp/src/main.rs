@@ -343,24 +343,7 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
 
     if cli.headless {
-        let runtime_dir = resolve_runtime_dir(cli.runtime_dir, Some("trellis-headless"))?;
-        let user_cfg = load_config_or_default(default_user_config_path().as_deref());
-        let mut server = HeadlessWaylandServer::bind_in_dir(
-            &runtime_dir,
-            &cli.wayland_display,
-            user_cfg,
-            1920,
-            1080,
-        )?;
-        if cli.capture_socket {
-            server.enable_capture_socket()?;
-        }
-        info!(
-            socket = %server.socket_path().display(),
-            "running headless Smithay Wayland server (Ctrl-C to stop)"
-        );
-        server.run_until(Duration::from_millis(16), |_| false)?;
-        return Ok(ExitCode::SUCCESS);
+        return run_headless(cli.runtime_dir, &cli.wayland_display, cli.capture_socket);
     }
 
     let socket_path = match cli.socket {
@@ -368,5 +351,26 @@ async fn run_cli() -> Result<ExitCode, Box<dyn std::error::Error>> {
         None => trellis_proto::runtime_paths::default_supervisor_socket_path()?,
     };
     publish_default_demo_state(&socket_path).await?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--headless`: an isolated Smithay Wayland server, optionally serving screen capture.
+fn run_headless(
+    runtime_dir: Option<PathBuf>,
+    wayland_display: &str,
+    capture_socket: bool,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let runtime_dir = resolve_runtime_dir(runtime_dir, Some("trellis-headless"))?;
+    let user_cfg = load_config_or_default(default_user_config_path().as_deref());
+    let mut server =
+        HeadlessWaylandServer::bind_in_dir(&runtime_dir, wayland_display, user_cfg, 1920, 1080)?;
+    if capture_socket {
+        server.enable_capture_socket()?;
+    }
+    info!(
+        socket = %server.socket_path().display(),
+        "running headless Smithay Wayland server (Ctrl-C to stop)"
+    );
+    server.run_until(Duration::from_millis(16), |_| false)?;
     Ok(ExitCode::SUCCESS)
 }
