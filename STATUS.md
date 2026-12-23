@@ -100,6 +100,8 @@
   2. **`crates/trellis-client`:** a one-shot supervisor query (`query`, `require_clear`, `focused_window`). It fails closed on every error except a missing socket (no session).
   3. **Protocol 0.1.1:** `WindowSummary.pid` (an optional, wire-compatible field); `trellis-comp` fills it from the Wayland client credentials or `_NET_WM_PID`.
   4. **`trellis-sandbox`:** a new escape test showing that another process's `/proc/<pid>/{environ,maps}` and its `fd/*`, `cwd` and `exe` links are denied, while `/proc/self` stays readable.
+- **Verification:** `./scripts/verify.sh` exit 0. Deliberate breakage of sampling refusal, the no-fallback-after-`-32022` rule, the blackout gate and network grants each failed the suite. `cargo mutants` on `trellis-mcp` before the test rework: 93 caught, 34 missed. Most misses came from CLI tests that skipped when the real launcher was absent; they now use a pass-through launcher and always run.
+- **Commits:** `d024524` trellis-mcp + trellis-client + protocol 0.1.1 window PIDs + `/proc` escape test.
 
 ### 2026-12-23 — Session 18 (Branch `dev`: Milestone 7 part 1 — AI/MCP Helper Sandbox & Role-by-Connection)
 - **Author:** Claude (Opus 5.5) + User (`zajones`).
