@@ -102,6 +102,14 @@
   4. **`trellis-sandbox`:** a new escape test showing that another process's `/proc/<pid>/{environ,maps}` and its `fd/*`, `cwd` and `exe` links are denied, while `/proc/self` stays readable.
 - **Verification:** `./scripts/verify.sh` exit 0. Deliberate breakage of sampling refusal, the no-fallback-after-`-32022` rule, the blackout gate and network grants each failed the suite. `cargo mutants` on `trellis-mcp` before the test rework: 93 caught, 34 missed. Most misses came from CLI tests that skipped when the real launcher was absent; they now use a pass-through launcher and always run.
 - **Commits:** `d024524` trellis-mcp + trellis-client + protocol 0.1.1 window PIDs + `/proc` escape test.
+- **`crates/trellis-workshop` (co-developer loop, part 1):**
+  - `note` files a remark against the project found from the window's process tree. The evidence, in order: executable, working directory, open files, command-line paths, then learned per-`app_id` answers. No titles and no per-project configuration.
+  - `run` batches remarks into Claude Code headless (`--print --output-format json`, resumable `--session-id`/`--resume`) in a per-project worktree on `workshop/<date>-<time>`. Git commits decide "fixed".
+  - Privacy Blackout blocks capture and stops a running batch, keeping its notes queued.
+  - Verification:
+    - End-to-end tests with a real running process, a fake supervisor and a fake `claude`.
+    - Four deliberate breaks were each caught: always-fixed, working in the user's checkout, ignoring blackout, ignoring the executable.
+    - A real Claude Code smoke run (Haiku, scratch repo) turned "teh should be the" into a commit on the workshop branch.
 
 ### 2026-12-23 — Session 18 (Branch `dev`: Milestone 7 part 1 — AI/MCP Helper Sandbox & Role-by-Connection)
 - **Author:** Claude (Opus 5.5) + User (`zajones`).

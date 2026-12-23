@@ -10,6 +10,7 @@ members = [
     "crates/trellis-sandbox",
     "crates/trellis-mcp",
     "crates/trellis-client",
+    "crates/trellis-workshop",
 ]
 
 [workspace.package]

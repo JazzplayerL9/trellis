@@ -1,0 +1,226 @@
+//! `trellis-workshop`: the co-developer loop's command line.
+//!
+//! ```text
+//! trellis-workshop note [--window-id ID] [--project PATH] -- TEXT...   queue a remark
+//! trellis-workshop run [--once]                                       work queued remarks
+//! trellis-workshop status                                             what is queued and done
+//! trellis-workshop end PROJECT                                        finish a session
+//! ```
+//!
+//! `note` is what the `Super+N` popup calls. `run` is the long-running worker: it polls every
+//! few seconds, works on one project batch at a time, and sends a desktop notification
+//! (`notify-send`) when a batch finishes.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+use trellis_workshop::capture::{self, CaptureRequest};
+use trellis_workshop::config::{self, WorkshopConfig};
+use trellis_workshop::store::Store;
+use trellis_workshop::{WorkshopError, worker};
+
+/// How often `run` looks for new notes.
+const POLL: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "trellis-workshop",
+    version,
+    about = "Turn remarks into background fixes in the right project"
+)]
+struct Cli {
+    /// The supervisor socket (default: the session's socket).
+    #[arg(long, global = true)]
+    supervisor_socket: Option<PathBuf>,
+    /// Path to `workshop.toml` (default: `$XDG_CONFIG_HOME/trellis/workshop.toml`).
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Queue a remark about the focused (or a given) window.
+    Note {
+        /// The window the remark is about (default: the focused window).
+        #[arg(long)]
+        window_id: Option<u64>,
+        /// Name the project explicitly; remembered for the window's application.
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// The remark.
+        #[arg(required = true, trailing_var_arg = true)]
+        text: Vec<String>,
+    },
+    /// Work on queued remarks.
+    Run {
+        /// Work through what is queued now, then exit.
+        #[arg(long)]
+        once: bool,
+    },
+    /// Show queued and finished remarks per project.
+    Status,
+    /// End a project's session: the next remark starts a new branch and conversation.
+    End {
+        /// The project directory.
+        project: PathBuf,
+    },
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    match run(Cli::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "trellis-workshop: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<(), WorkshopError> {
+    let store = Store::from_env()?;
+    let socket = match &cli.supervisor_socket {
+        Some(path) => path.clone(),
+        None => trellis_proto::runtime_paths::default_supervisor_socket_path()
+            .map_err(|e| WorkshopError::Store(e.to_string()))?,
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut out = std::io::stdout();
+    let io = |e: std::io::Error| WorkshopError::Store(e.to_string());
+    match cli.command {
+        Command::Note {
+            window_id,
+            project,
+            text,
+        } => {
+            let note = capture::capture(
+                &store,
+                &socket,
+                CaptureRequest {
+                    text: text.join(" "),
+                    window_id,
+                    project,
+                },
+                home.as_deref(),
+            )
+            .await?;
+            writeln!(
+                out,
+                "queued for {} ({:?})",
+                note.project.root.display(),
+                note.project.evidence
+            )
+            .map_err(io)
+        }
+        Command::Run { once } => {
+            let config_path = cli.config.or_else(|| {
+                config::config_path_from(
+                    std::env::var_os("XDG_CONFIG_HOME"),
+                    std::env::var_os("HOME"),
+                )
+            });
+            let config = config_path
+                .as_deref()
+                .map_or_else(|| Ok(WorkshopConfig::default()), WorkshopConfig::load)?;
+            work_loop(&store, &config, &socket, once).await
+        }
+        Command::Status => {
+            for root in store.projects()? {
+                let pending = store.pending(&root)?;
+                let done = store.done(&root)?;
+                let branch = store
+                    .session(&root)
+                    .map_or_else(|| "no session".to_owned(), |s| s.branch);
+                writeln!(
+                    out,
+                    "{}  [{branch}]  {} queued",
+                    root.display(),
+                    pending.len()
+                )
+                .map_err(io)?;
+                for note in &pending {
+                    writeln!(out, "  queued  {}", first_line(&note.text)).map_err(io)?;
+                }
+                for finished in done.iter().rev().take(5) {
+                    writeln!(
+                        out,
+                        "  {:<9} {}  ({})",
+                        format!("{:?}", finished.outcome.status).to_lowercase(),
+                        finished.outcome.summary,
+                        first_line(&finished.note.text)
+                    )
+                    .map_err(io)?;
+                }
+            }
+            Ok(())
+        }
+        Command::End { project } => {
+            let root = capture::explicit_root(&project, home.as_deref())?;
+            store.end_session(&root)?;
+            writeln!(
+                out,
+                "session ended for {}; its branch and worktree stay until you merge or remove them",
+                root.display()
+            )
+            .map_err(io)
+        }
+    }
+}
+
+async fn work_loop(
+    store: &Store,
+    config: &WorkshopConfig,
+    socket: &Path,
+    once: bool,
+) -> Result<(), WorkshopError> {
+    loop {
+        let answer = trellis_client::query(socket).await;
+        let clear = matches!(&answer, Ok(a) if trellis_client::require_clear(a).is_ok());
+        if clear {
+            for root in store.projects()? {
+                match worker::work_project(store, &config.worker, socket, &root).await {
+                    Ok(Some(outcome)) => {
+                        let line = worker::notification(&root, &outcome);
+                        tracing::info!("{line}");
+                        if config.worker.notify {
+                            notify(&line).await;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(project = %root.display(), %error, "batch failed"),
+                }
+            }
+        } else if once {
+            return Err(answer
+                .err()
+                .map_or(WorkshopError::PrivacyBlackout, WorkshopError::from));
+        }
+        if once {
+            return Ok(());
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+async fn notify(line: &str) {
+    let _ = tokio::process::Command::new("notify-send")
+        .args(["--app-name=Trellis Workshop", "Workshop", line])
+        .status()
+        .await;
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}

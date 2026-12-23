@@ -141,6 +141,13 @@ Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repa
 
 ---
 
+### 3.4b The Workshop: Remarks Become Background Fixes (`trellis-workshop`) *(part implemented)*
+1. **Capture:** while playing, listening or modeling, the user makes a remark (`trellis-workshop note`, bound to `Super+N`). It is filed against the project the focused window belongs to.
+2. **Project discovery without configuration:** the compositor publishes each window's client process id (`WindowSummary.pid`, protocol 0.1.1). The project is the git repository holding, in order: the process's executable, its working directory, the files it has open, or paths on its command line, for it and its descendants. Failing that, a remembered answer is used: naming a project once with `--project` teaches it for that application. Titles are never matched.
+3. **Background work:** `trellis-workshop run` batches each project's remarks and runs Claude Code headless in a dedicated git worktree on a `workshop/<date>-<time>` branch. One resumable session per project carries context across remarks. The repository's own `AGENTS.md`/`CLAUDE.md` define how to verify. New commits, not the model's claim, decide "fixed"; changes stay on the branch until the user merges them.
+4. **Privacy:** nothing is captured during Privacy Blackout, and a running batch is stopped (with its remarks kept queued) when blackout begins.
+5. **Planned:** a screenshot of the remarked window, voice capture, a shell panel to review and merge, and the worker as a supervised user service.
+
 ### 3.5 Bidirectional Model Context Protocol (`trellis-mcp`)
 1. **Outbound (`trellis-ai` as MCP Client):** Connects to external/local MCP servers over **`stdio`** or **Streamable HTTP / SSE**, configured in hot-reloadable **`mcp.toml`** with secrets retrieved from the OS keyring (`org.freedesktop.secrets`). *(Part implemented: `crates/trellis-mcp` speaks `stdio` to servers that each run inside `trellis-sandbox` with only their `mcp.toml` grants, negotiates MCP `2026-07-28` with a legacy `initialize` fallback, declares no client capabilities, and enforces the per-tool policy below. Streamable HTTP and keyring secrets are not built yet.)*
 2. **Inbound (`trellis-supervisor` as Policy-Gated MCP Server):** Exposes the State Graph, AT-SPI/AccessKit UI trees, reversible controls, and ephemeral UI conjuring to external agents/IDEs—subject to the same 3-tier Grant Pills, Action Ledger, and Privacy Blackout gate.
