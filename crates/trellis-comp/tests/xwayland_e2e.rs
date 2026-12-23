@@ -11,6 +11,10 @@
 //! 4. Dropping the runtime releases the `/tmp/.X<n>-lock` display lock (no leaked `Rc` cycle).
 //! 5. If `Xwayland` itself dies, the compositor survives (no `xwm_state` panic), removes the
 //!    dead X11 tiles, and clears its advertised `DISPLAY`.
+//! 6. Layout transactions cover X11 tiles: a closed X11 window's last frame stays in its tile
+//!    until its neighbour has redrawn at its new size (X11 windows have no configure serials,
+//!    so a growing one is ready when it commits a buffer of the tile's size; a shrinking one
+//!    is never waited for, because X11 clients need not redraw after a shrink).
 //!
 //! Both tests skip (pass trivially) when `Xwayland`, `xmessage`, or `kill` is not installed.
 
@@ -42,6 +46,9 @@ fn x11_tools_available() -> bool {
 }
 
 /// Pumps Wayland + `XWayland` until `done` holds (returns `Ok(true)`) or `timeout` elapses.
+///
+/// Every pump also "presents a frame" (fires frame callbacks) like a real backend does;
+/// `Xwayland` only commits a window's next buffer after its frame callback.
 fn pump_until(
     server: &mut HeadlessWaylandServer,
     xwl: &mut XWaylandRuntime,
@@ -52,6 +59,7 @@ fn pump_until(
     while Instant::now() < deadline {
         server.pump_once()?;
         server.pump_xwayland(xwl)?;
+        server.send_frame_callbacks()?;
         if done(server) {
             return Ok(true);
         }
@@ -252,6 +260,123 @@ fn x11_client_maps_into_tiling_layout_and_unmaps_on_exit() -> TestResult {
         !lock_path.exists(),
         "dropping XWaylandRuntime must release {} (no leaked Rc cycle)",
         lock_path.display()
+    );
+    Ok(())
+}
+
+/// A child process killed when dropped, so a failing test never leaks it.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Pixels inside `rect`'s 2 px border that still show the empty-framebuffer sentinel.
+fn empty_pixels_in(
+    server: &HeadlessWaylandServer,
+    rect: trellis_proto::Rect,
+) -> Result<u32, Box<dyn Error>> {
+    use trellis_comp::headless_render::Framebuffer;
+    use trellis_proto::config::RgbaColor;
+
+    const SENTINEL: RgbaColor = RgbaColor {
+        r: 255,
+        g: 0,
+        b: 255,
+        a: 255,
+    };
+    let (w, h) = server.state().output_size();
+    let mut fb = Framebuffer::new(w, h, SENTINEL);
+    server.state().composite_shm_windows_only(&mut fb);
+    let mut empty = 0_u32;
+    for y in rect.y + 2..rect.y + i32::try_from(rect.height)? - 2 {
+        for x in rect.x + 2..rect.x + i32::try_from(rect.width)? - 2 {
+            if fb.get_pixel(u32::try_from(x)?, u32::try_from(y)?) == Some(SENTINEL) {
+                empty += 1;
+            }
+        }
+    }
+    Ok(empty)
+}
+
+fn probe_count(server: &HeadlessWaylandServer) -> usize {
+    server
+        .wm_state()
+        .windows
+        .iter()
+        .filter(|w| is_probe(&w.app_id))
+        .count()
+}
+
+#[test]
+fn closing_an_x11_tile_waits_for_the_neighbour_to_redraw() -> TestResult {
+    if !x11_tools_available() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-txn")?;
+    // Hold transactions open: only the neighbour's redraw may end them.
+    fx.server
+        .as_mut()
+        .ok_or("fixture torn down")?
+        .set_layout_transaction_timeout(Duration::from_secs(30));
+    let first_id = fx
+        .server()?
+        .wm_state()
+        .windows
+        .iter()
+        .find(|w| is_probe(&w.app_id))
+        .map(|w| w.id)
+        .ok_or("first probe missing")?;
+    let _second = KillOnDrop(
+        Command::new("xmessage")
+            .args(["-name", "trellis-xwl-probe-2", "second tile"])
+            .env("DISPLAY", &fx.display)
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let settled = fx.pump_until(Duration::from_secs(10), |s| {
+        probe_count(s) == 2 && !s.state().layout_transaction_pending()
+    })?;
+    assert!(
+        settled,
+        "the new X11 tile must answer its size; windows = {}",
+        fx.windows_debug()
+    );
+    // The first window shrank (its larger old buffer, clipped, still fills its tile); close
+    // it so the second has to grow and redraw.
+    let first_rect = fx
+        .server()?
+        .wm_state()
+        .windows
+        .iter()
+        .find(|w| w.id == first_id)
+        .map(|w| w.geometry)
+        .ok_or("first probe missing")?;
+    fx.probe.kill()?;
+    fx.probe.wait()?;
+    let gone = fx.pump_until(Duration::from_secs(10), |s| probe_count(s) == 1)?;
+    assert!(gone, "the first X11 window must unmap");
+    assert!(
+        fx.server()?.state().layout_transaction_pending(),
+        "closing an X11 tile must start a transaction"
+    );
+    assert_eq!(
+        empty_pixels_in(fx.server()?, first_rect)?,
+        0,
+        "the closed X11 tile must show its last frame while the transaction is pending"
+    );
+    let committed = fx.pump_until(Duration::from_secs(10), |s| {
+        !s.state().layout_transaction_pending()
+    })?;
+    assert!(
+        committed,
+        "the neighbour's redraw at its new size must commit the transaction"
     );
     Ok(())
 }

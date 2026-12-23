@@ -268,7 +268,7 @@ fn render_nested_frame(
     let privacy = server.state().core.privacy_gate().state();
     let snapshot = StateSnapshot {
         config: config.clone(),
-        wm: server.wm_state(),
+        wm: server.state().presented_wm_state(),
         privacy: privacy.clone(),
         ai: AiStatusState {
             provider_mode: AiProviderMode::Local,

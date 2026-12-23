@@ -355,6 +355,9 @@ impl XwmHandler for HeadlessWaylandState {
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
         let xid = window.window_id();
         if let Some(wl) = window.wl_surface() {
+            if let Some(win_id) = self.x11_windows.get(&xid).and_then(|t| t.window_id) {
+                self.ghost_closing_window(win_id, &wl);
+            }
             self.purge_surface_tree_buffers(&wl);
         }
         if let Some(tracked) = self.x11_windows.get_mut(&xid)
@@ -371,6 +374,9 @@ impl XwmHandler for HeadlessWaylandState {
     fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
         let xid = window.window_id();
         if let Some(wl) = window.wl_surface() {
+            if let Some(win_id) = self.x11_windows.get(&xid).and_then(|t| t.window_id) {
+                self.ghost_closing_window(win_id, &wl);
+            }
             self.purge_surface_tree_buffers(&wl);
         }
         if let Some(removed) = self.x11_windows.remove(&xid)

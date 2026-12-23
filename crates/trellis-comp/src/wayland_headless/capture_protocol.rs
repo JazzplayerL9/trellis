@@ -465,7 +465,7 @@ impl HeadlessWaylandState {
                 // during Privacy Blackout, so the blackout frame never appears in a capture.
                 let snapshot = StateSnapshot {
                     config: self.core.config().clone(),
-                    wm: self.core.export_wm_state(),
+                    wm: self.presented_wm_state(),
                     ..StateSnapshot::default()
                 };
                 let clock = format_local_clock_with(&self.core.config().bar.clock_format);
