@@ -14,6 +14,8 @@
 //!   structured diagnostics.
 //! - **Bounded IPC Framing ([`ipc`]):** Client role identification and size-capped
 //!   newline-delimited JSON encoding/decoding used over local Unix domain sockets.
+//! - **Stay awake ([`stay_awake`]):** the levels, trigger words, file paths and status format
+//!   shared by the compositor, `trellis-awake` and the bar.
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
 //!
@@ -32,6 +34,7 @@ pub mod line_reader;
 pub mod power;
 pub mod runtime_paths;
 pub mod state;
+pub mod stay_awake;
 pub mod tool_lifecycle;
 pub mod xdg;
 

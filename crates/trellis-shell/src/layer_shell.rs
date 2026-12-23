@@ -183,10 +183,10 @@ impl LayerBarState {
             return;
         };
 
-        let snapshot = self
-            .shared
-            .lock()
-            .map_or_else(|_| StateSnapshot::default(), |g| g.snapshot.clone());
+        let (snapshot, stay_awake) = self.shared.lock().map_or_else(
+            |_| (StateSnapshot::default(), None),
+            |g| (g.snapshot.clone(), g.stay_awake_label),
+        );
         let theme = ResolvedTheme::from_config(&snapshot.config.theme);
         let text = match &self.text {
             TextSource::System => TextRenderer::system(&snapshot.config.bar.font_family),
@@ -200,6 +200,7 @@ impl LayerBarState {
                 width: buf_w,
                 height: buf_h,
                 scale,
+                stay_awake,
             },
             &snapshot,
             &theme,
@@ -251,6 +252,25 @@ pub struct BarFrame {
     pub height: u32,
     /// Integer buffer scale (`1` on a normal screen, `2` on this laptop's panel).
     pub scale: u32,
+    /// Stay-awake indicator text (`None`: nothing keeps the machine awake).
+    pub stay_awake: Option<&'static str>,
+}
+
+/// The stay-awake indicator from the compositor's status file at `path`.
+///
+/// The file is [`trellis_proto::stay_awake::status_path`]. `None` when it is missing,
+/// unreadable, oversized or says nothing keeps the machine awake.
+#[must_use]
+pub fn stay_awake_label_from_file(path: &std::path::Path) -> Option<&'static str> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut text = String::new();
+    file.take(trellis_proto::stay_awake::MAX_STATUS_BYTES.saturating_add(1))
+        .read_to_string(&mut text)
+        .ok()?;
+    trellis_proto::stay_awake::AwakeStatus::from_json(&text)
+        .ok()?
+        .bar_label()
 }
 
 /// Shared drawing state for one bar frame.
@@ -351,7 +371,7 @@ pub fn render_bar_bgra(
         p.px(EDGE_PAD)
     };
 
-    let (right_start, regions) = paint_right_segments(&mut p, snapshot, clock);
+    let (right_start, regions) = paint_right_segments(&mut p, snapshot, clock, frame.stay_awake);
 
     if snapshot.config.bar.has_module(BarModule::WindowTitle) {
         let title = active_out
@@ -423,6 +443,7 @@ fn paint_right_segments(
     p: &mut BarPainter<'_, '_>,
     snapshot: &StateSnapshot,
     clock: &str,
+    stay_awake: Option<&str>,
 ) -> (u32, BarHitRegions) {
     let theme = *p.theme;
     let gap = p.px(SEGMENT_GAP);
@@ -465,6 +486,13 @@ fn paint_right_segments(
         };
         right = p
             .right_label(right, &format_ai_pill(snapshot), col)
+            .saturating_sub(gap);
+    }
+
+    // Stay awake (`trellis-awake`, `Super+Shift+A`, or an app's idle inhibitor).
+    if let Some(label) = stay_awake {
+        right = p
+            .right_label(right, label, theme.accent)
             .saturating_sub(gap);
     }
 
@@ -947,6 +975,15 @@ mod tests {
     }
 
     fn render(snap: &StateSnapshot, text: &TextRenderer, scale: u32) -> Frame {
+        render_awake(snap, text, scale, None)
+    }
+
+    fn render_awake(
+        snap: &StateSnapshot,
+        text: &TextRenderer,
+        scale: u32,
+        stay_awake: Option<&'static str>,
+    ) -> Frame {
         let theme = ResolvedTheme::from_config(&snap.config.theme);
         let (w, h) = (1280 * scale, u32::from(snap.config.bar.height_px) * scale);
         let mut pixels = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
@@ -956,6 +993,7 @@ mod tests {
                 width: w,
                 height: h,
                 scale,
+                stay_awake,
             },
             snap,
             &theme,
@@ -1126,6 +1164,50 @@ mod tests {
     }
 
     #[test]
+    fn stay_awake_indicator_is_drawn_in_the_accent_only_while_on() -> Result<(), TextError> {
+        let text = test_renderer()?;
+        let snap = sample_snapshot();
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        let off = render(&snap, &text, 1);
+        let on = render_awake(&snap, &text, 1, Some("Awake"));
+        assert!(
+            on.count(theme.accent) > off.count(theme.accent),
+            "the indicator adds accent text"
+        );
+        assert_eq!(
+            on.regions.tools, off.regions.tools,
+            "it sits left of the clickable widgets, which keep their place"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stay_awake_label_comes_from_the_status_file_and_fails_quiet()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!(
+            "trellis-shell-awake-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("awake.json");
+        assert_eq!(stay_awake_label_from_file(&path), None, "no file");
+        std::fs::write(&path, r#"{"level":"sleep"}"#)?;
+        assert_eq!(stay_awake_label_from_file(&path), Some("Awake: no sleep"));
+        std::fs::write(&path, r#"{"level":"off","client_inhibitor_active":true}"#)?;
+        assert_eq!(stay_awake_label_from_file(&path), Some("Awake (app)"));
+        std::fs::write(&path, r#"{"level":"off"}"#)?;
+        assert_eq!(stay_awake_label_from_file(&path), None);
+        std::fs::write(&path, "{garbage")?;
+        assert_eq!(stay_awake_label_from_file(&path), None);
+        let limit = usize::try_from(trellis_proto::stay_awake::MAX_STATUS_BYTES)?;
+        std::fs::write(&path, format!(r#"{{"level":"idle"}}{}"#, " ".repeat(limit)))?;
+        assert_eq!(stay_awake_label_from_file(&path), None, "oversized");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
     fn bar_still_renders_with_the_pixel_fallback() {
         let text = TextRenderer::pixel_fallback();
         let snap = sample_snapshot();
@@ -1140,6 +1222,7 @@ mod tests {
                 width: 0,
                 height: 0,
                 scale: 0,
+                stay_awake: None,
             },
             &snap,
             &theme,
@@ -1152,6 +1235,7 @@ mod tests {
                 width: 64,
                 height: 64,
                 scale: u32::MAX,
+                stay_awake: Some("Awake"),
             },
             &snap,
             &theme,

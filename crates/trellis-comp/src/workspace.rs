@@ -922,6 +922,9 @@ impl CompositorCore {
             CompositorAction::OpenNotePopup => self.note_popup_outcome(),
             CompositorAction::SpawnDrawer => ActionOutcome::SpawnDrawerRequested,
             CompositorAction::LockSession => ActionOutcome::LockSessionRequested,
+            CompositorAction::ToggleStayAwake(level) => ActionOutcome::StayAwakeRequested(
+                trellis_proto::stay_awake::AwakeCommand::Toggle(level),
+            ),
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired
@@ -1149,6 +1152,22 @@ impl CompositorCore {
                 height: output_geo.height.saturating_sub(bar_h),
             },
         }
+    }
+
+    /// Whether window `id` is shown on its own output: on a selected tag there, not a hidden
+    /// scratchpad and not swallowed. Unknown ids are `false`. (A window stacked behind a
+    /// monocle or fullscreen window on the same tag still counts as shown.)
+    #[must_use]
+    pub fn is_window_shown(&self, id: u64) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|w| self.is_window_visible_on(id, &w.output))
+    }
+
+    /// The `app_id` (or X11 class) of window `id`, if it exists.
+    #[must_use]
+    pub fn window_app_id(&self, id: u64) -> Option<&str> {
+        self.windows.get(&id).map(|w| w.app_id.as_str())
     }
 
     fn is_window_visible_on(&self, id: u64, output_name: &str) -> bool {
