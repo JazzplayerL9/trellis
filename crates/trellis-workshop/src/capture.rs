@@ -9,8 +9,26 @@
 //!
 //! The window is the one named by `--window-id` (the note popup records which window was
 //! focused before it opened) or else the focused window.
+//!
+//! ## The picture
+//! When pictures are on ([`PictureSource::Socket`], from `[worker] attach_screenshots`), the
+//! note also carries a PNG of that window, captured with the `trellis-shot` library through the
+//! compositor's trusted capture socket. Capture is best-effort and bounded by
+//! [`PICTURE_TIMEOUT`]: a missing socket, a refusal (Privacy Blackout or a locked session), a
+//! slow compositor or an oversized picture ([`crate::store::MAX_IMAGE_BYTES`]) means the note
+//! is filed without one, and [`Picture::Missing`] says why. Privacy is checked three times:
+//! the supervisor must say blackout is off before anything happens, the compositor refuses
+//! capture by itself during blackout or lock, and the supervisor is asked again *after* the
+//! capture, so a picture taken as blackout began is thrown away rather than kept. (A blackout
+//! that begins in the instant between that last answer and the file write is not caught.)
+//! Pictures are sent to the model with the brief; see [`crate::config`].
+//!
+//! Research (AGENTS.md Rule #5): none of the surveyed desktops attaches pictures to feedback.
+//! The "ask again after the capture" step follows GNOME Shell, which stops running screencasts
+//! when the lock screen comes up instead of trusting a check made at the start.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::Utc;
 use trellis_client::Answer;
@@ -23,6 +41,45 @@ use crate::store::{LooseNote, Note, NoteKind, Store, WindowContext, note_id};
 
 /// Longest remark accepted, in characters.
 pub const MAX_NOTE_CHARS: usize = 2000;
+
+/// The longest a note waits for its picture. The note popup waits up to five seconds for the
+/// whole `note` command, so this stays well below that.
+pub const PICTURE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether, and from where, a note takes a picture of its window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PictureSource {
+    /// Pictures are turned off (`attach_screenshots = false`).
+    Off,
+    /// Capture through the trusted capture socket at this path.
+    Socket(PathBuf),
+    /// Pictures cannot be taken, for this reason (for example an unreadable `workshop.toml`,
+    /// so it is not known whether the user turned them off).
+    Unavailable(String),
+}
+
+/// What became of a note's picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picture {
+    /// Taken and kept at this absolute path.
+    Attached(PathBuf),
+    /// Not taken or not kept, for this short reason.
+    Missing(String),
+    /// Not attempted: pictures are off, or the note is about no window.
+    NotTaken,
+}
+
+impl Picture {
+    /// The one line `trellis-workshop note` prints about the picture, if any.
+    #[must_use]
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Self::Attached(_) => Some("picture attached".to_owned()),
+            Self::Missing(why) => Some(format!("no picture: {why}")),
+            Self::NotTaken => None,
+        }
+    }
+}
 
 /// What the user asked to capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,9 +200,100 @@ pub enum Captured {
     },
 }
 
-/// Captures a remark: asks the supervisor (refusing during Privacy Blackout), resolves the
-/// window and project, queues the note, and remembers an explicit project for the window's
-/// application.
+/// Captures `window_id` as PNG through the capture socket at `socket`, giving up after
+/// `timeout`. The capture runs on its own thread, so a stuck compositor costs at most `timeout`.
+///
+/// # Errors
+/// Returns a short reason: no socket, refused, timed out, failed, or too large.
+pub async fn take_picture(
+    socket: &Path,
+    window_id: u64,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let socket = socket.to_path_buf();
+    std::thread::Builder::new()
+        .name("trellis-workshop-picture".into())
+        .spawn(move || {
+            let options = trellis_shot::CaptureOptions {
+                paint_cursor: false,
+                timeout,
+            };
+            let shot =
+                trellis_shot::capture(&socket, &trellis_shot::Target::Window(window_id), options)
+                    .and_then(|image| {
+                        let mut png = Vec::new();
+                        trellis_shot::write_png(&image, &mut png).map(|()| png)
+                    });
+            let _ = send.send(shot);
+        })
+        .map_err(|e| format!("cannot start the capture: {e}"))?;
+    let waited = tokio::task::spawn_blocking(move || receive.recv_timeout(timeout))
+        .await
+        .map_err(|e| format!("capture: {e}"))?;
+    match waited {
+        Ok(Ok(png)) if png.len() > crate::store::MAX_IMAGE_BYTES => Err(format!(
+            "the picture is over {} MB",
+            crate::store::MAX_IMAGE_BYTES / (1024 * 1024)
+        )),
+        Ok(Ok(png)) => Ok(png),
+        Ok(Err(error)) => Err(shot_reason(&error)),
+        Err(_) => Err(format!(
+            "the compositor did not answer within {} s",
+            timeout.as_secs()
+        )),
+    }
+}
+
+/// A short reason for a failed capture.
+fn shot_reason(error: &trellis_shot::ShotError) -> String {
+    use trellis_shot::ShotError;
+    match error {
+        ShotError::NoCaptureSocket(_) => "no capture socket (is this a Trellis session?)".into(),
+        ShotError::Refused => "capture refused (Privacy Blackout or a locked session)".into(),
+        ShotError::Timeout(_) => "the compositor did not answer in time".into(),
+        ShotError::NoSuchWindow(id) => format!("window {id} is gone"),
+        other => other.to_string(),
+    }
+}
+
+/// Takes and stores the picture for note `id` at store-relative `rel`, re-checking Privacy
+/// Blackout at the supervisor `socket` once it is taken.
+async fn attach_picture(
+    store: &Store,
+    socket: &Path,
+    source: &PictureSource,
+    window_id: Option<u64>,
+    rel: &Path,
+) -> Picture {
+    let (capture_socket, id) = match (source, window_id) {
+        (PictureSource::Off, _) | (_, None) => return Picture::NotTaken,
+        (PictureSource::Unavailable(why), Some(_)) => return Picture::Missing(why.clone()),
+        (PictureSource::Socket(path), Some(id)) => (path, id),
+    };
+    let png = match take_picture(capture_socket, id, PICTURE_TIMEOUT).await {
+        Ok(png) => png,
+        Err(why) => return Picture::Missing(why),
+    };
+    let still_clear = matches!(
+        trellis_client::query(socket).await,
+        Ok(answer) if trellis_client::require_clear(&answer).is_ok()
+    );
+    if !still_clear {
+        // Dropped unseen: the bytes never reach the disk.
+        return Picture::Missing("Privacy Blackout began; the picture was discarded".into());
+    }
+    match store.save_image(rel, &png) {
+        Ok(path) => Picture::Attached(path),
+        Err(error) => Picture::Missing(error.to_string()),
+    }
+}
+
+/// Captures a remark and files it.
+///
+/// It asks the supervisor (refusing during Privacy Blackout), resolves the window and project,
+/// takes the window's picture (see the module docs), queues the note, and remembers an explicit
+/// project for the window's application.
 ///
 /// # Errors
 /// Returns [`WorkshopError::PrivacyBlackout`], [`WorkshopError::Privacy`] (fail closed),
@@ -157,7 +305,8 @@ pub async fn capture(
     socket: &Path,
     request: CaptureRequest,
     home: Option<&Path>,
-) -> Result<Captured, WorkshopError> {
+    pictures: &PictureSource,
+) -> Result<(Captured, Picture), WorkshopError> {
     let text = clean_text(&request.text)?;
     let answer = trellis_client::query(socket).await?;
     trellis_client::require_clear(&answer)?;
@@ -180,6 +329,8 @@ pub async fn capture(
         .map(|p| explicit_root(p, home))
         .transpose()?;
     let created = Utc::now();
+    let id = note_id(created);
+    let window_id = window.map(|w| w.id);
     let context = window.map(|w| WindowContext {
         app_id: w.app_id.clone(),
         title: w.title.clone(),
@@ -190,15 +341,18 @@ pub async fn capture(
     }) {
         Ok(project) => project,
         Err(WorkshopError::NoProject { window }) => {
+            let rel = store.unsorted_image_rel(&id);
+            let picture = attach_picture(store, socket, pictures, window_id, &rel).await;
             let note = LooseNote {
-                id: note_id(created),
+                id,
                 created,
                 text,
                 kind: NoteKind::Remark,
                 window: context,
+                image: matches!(picture, Picture::Attached(_)).then_some(rel),
             };
             store.add_unsorted(&note)?;
-            return Ok(Captured::Unsorted { note, window });
+            return Ok((Captured::Unsorted { note, window }, picture));
         }
         Err(other) => return Err(other),
     };
@@ -208,16 +362,19 @@ pub async fn capture(
     {
         store.learn(&window.app_id, &project.root)?;
     }
+    let rel = store.project_image_rel(&project.root, &id);
+    let picture = attach_picture(store, socket, pictures, window_id, &rel).await;
     let note = Note {
-        id: note_id(created),
+        id,
         created,
         text,
         kind: NoteKind::Remark,
         window: context,
         project,
+        image: matches!(picture, Picture::Attached(_)).then_some(rel),
     };
     store.add(&note)?;
-    Ok(Captured::Queued(note))
+    Ok((Captured::Queued(note), picture))
 }
 
 #[cfg(test)]
@@ -249,6 +406,50 @@ mod tests {
             evidence: Evidence::Executable,
             pid: Some(42),
         })
+    }
+
+    #[tokio::test]
+    async fn pictures_give_up_quickly_and_say_why() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("twp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let missing = take_picture(&dir.join("absent.sock"), 1, PICTURE_TIMEOUT).await;
+        assert!(
+            missing
+                .as_ref()
+                .is_err_and(|why| why.starts_with("no capture socket")),
+            "{missing:?}"
+        );
+        // A socket that accepts but never answers: the wait is bounded.
+        let socket = dir.join("silent.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket)?;
+        let started = std::time::Instant::now();
+        let silent = take_picture(&socket, 1, Duration::from_millis(300)).await;
+        assert!(
+            silent
+                .as_ref()
+                .is_err_and(|why| why.contains("did not answer")),
+            "{silent:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn picture_lines_are_short_and_optional() {
+        assert_eq!(
+            Picture::Attached("/x.png".into()).line().as_deref(),
+            Some("picture attached")
+        );
+        assert_eq!(
+            Picture::Missing("refused".into()).line().as_deref(),
+            Some("no picture: refused")
+        );
+        assert_eq!(Picture::NotTaken.line(), None);
     }
 
     #[test]

@@ -136,6 +136,7 @@
   - Follow-up, **unsorted remarks**: a remark with no identifiable project is kept in `unsorted/` instead of refused.
     - `trellis-workshop assign <PROJECT> [IDs] [--remember]` files it; remembering the app is opt-in, so terminals are never misfiled. `status` lists unsorted remarks first.
     - The end-to-end test covers kept, assigned, opt-in learning and refused ids. Two deliberate breaks were each caught: the unsorted copy left behind, and always remembering.
+- **Remarks carry a picture** (agent, 3f64de5): `trellis-workshop note` captures the window (2 s cap) and stores a PNG beside the note; the worker's brief names it and `--add-dir` lets Claude read it. Blackout re-checked after capture; `[worker] attach_screenshots` (default on); at most 20 MiB a picture, newest 20 finished pictures kept per project. Real-compositor tests; 11 breaks caught. Not yet tried with the real Claude Code.
 - **AI loop, first slice (`crates/trellis-ai`):**
   - `trellis-ai ask …` streams a reply from Claude Code run headless; `trellis-ai new` starts a fresh conversation.
   - `trellis-desktop-mcp` serves the desktop over MCP: read-only `desktop_state` and `screenshot`, answering both protocol eras.

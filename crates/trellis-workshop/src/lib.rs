@@ -10,7 +10,8 @@
 //!   directory, open files, command line, then remembered answers), never from its title.
 //! * [`store`]: the inbox, results, sessions and learned answers under
 //!   `$XDG_STATE_HOME/trellis/workshop`.
-//! * [`capture`]: turns a remark plus the focused (or a named) window into a queued note.
+//! * [`capture`]: turns a remark plus the focused (or a named) window into a queued note, with
+//!   a picture of that window when one can be taken.
 //! * [`worker`]: batches a project's notes, runs Claude Code on its workshop branch, parses
 //!   the outcome, and records it.
 //! * [`config`]: optional `workshop.toml` (worker command, model, tools, timeouts). Projects need
@@ -20,7 +21,10 @@
 //! Capture and work both stop during Privacy Blackout. A note is not recorded while blackout is
 //! on. A running worker is stopped when blackout begins, and its notes stay queued for later.
 //! Notes are sent to the worker's model, so only remarks the user deliberately makes are captured:
-//! no ambient recording.
+//! no ambient recording. **A note's picture of its window is sent to the model too** (the worker
+//! reads it): the picture is taken only when the user makes a remark, never during blackout or
+//! while locked, is thrown away if blackout began while it was taken, and can be turned off with
+//! `[worker] attach_screenshots = false` (see [`config`]). Retention is described in [`store`].
 //!
 //! ## What the worker may do
 //! The worker is a coding agent with the user's own permissions inside the project's workshop
