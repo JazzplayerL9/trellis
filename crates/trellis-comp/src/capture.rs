@@ -70,7 +70,12 @@
 //! Wayland socket), from `XWayland` clients, and from helpers started in `trellis-sandbox`
 //! (Landlock denies connecting to sockets they were not granted, and seccomp denies creating
 //! Unix sockets). Popup menus and the pointer are not part of window captures, and no window
-//! can yet opt out of capture the way niri's `block-out-from` rule allows.
+//! can yet opt out of capture the way niri's `block-out-from` rule allows. Pointer-cursor
+//! sessions are answered with a stopped session (not supported). Pixels keep the alpha the
+//! clients drew with (`wl_shm` content is premultiplied), so translucent areas are not
+//! un-premultiplied. The headless and nested backends render captures on the CPU and fail
+//! a capture that shows `dmabuf` content; `--drm` renders on the GPU, and that path is
+//! compile-checked but not yet verified on hardware.
 
 use trellis_proto::ClientRole;
 

@@ -98,8 +98,8 @@ use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_r
 mod capture_protocol;
 
 pub use capture_protocol::{
-    CaptureGlobal, CaptureLayer, CaptureRenderError, CaptureSourceData, CaptureTarget,
-    PendingCapture, ToplevelHandleData, WindowCaptureScene,
+    CaptureGlobal, CaptureLayer, CaptureObjectCounts, CaptureRenderError, CaptureSourceData,
+    CaptureTarget, PendingCapture, ToplevelHandleData, WindowCaptureScene,
 };
 
 /// Default virtual output name matching Hyprland's headless convention.

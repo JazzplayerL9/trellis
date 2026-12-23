@@ -8,7 +8,11 @@
 //! - clients on the normal socket cannot see the capture globals, and binding one by its
 //!   name is a protocol error;
 //! - protocol misuse (`no_buffer`, `duplicate_frame`, wrong buffer size) gets the errors and
-//!   failures the protocol defines, and a running session is stopped by a blackout.
+//!   failures the protocol defines, and a running session is stopped by a blackout;
+//! - backend-rendered images (the `--drm` GPU path's contract) are checked before they reach
+//!   the client, and `Xrgb8888` buffers get opaque pixels and a real presentation time;
+//! - subsurfaces, `buffer_scale`, the live theme, placeholders and title updates behave as
+//!   documented.
 
 use std::io::Write as _;
 use std::os::fd::AsFd as _;
@@ -19,11 +23,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
+use smithay::utils::{Clock, Monotonic};
+use trellis_comp::capture::CapturedImage;
+use trellis_comp::wayland_headless::{CaptureObjectCounts, CaptureRenderError};
+use trellis_comp::{
+    CaptureRendering, CaptureTarget, HeadlessWaylandServer, KeyModifiers, KeySymbol, NewWindowSpec,
+    WindowKind,
+};
 use trellis_proto::TrellisConfig;
 use trellis_shot::{CaptureOptions, ShotError, Target};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, event_created_child};
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
@@ -31,10 +42,12 @@ use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
     ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
 };
 use wayland_protocols::ext::image_capture_source::v1::client::{
+    ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
     ext_image_capture_source_v1::ExtImageCaptureSourceV1,
     ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
 };
 use wayland_protocols::ext::image_copy_capture::v1::client::{
+    ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
     ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1, FailureReason},
     ext_image_copy_capture_manager_v1::{self, ExtImageCopyCaptureManagerV1},
     ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
@@ -69,22 +82,38 @@ fn pattern(x: u32, y: u32) -> [u8; 4] {
 // Test client (window owner, locker, and raw capture client)
 // ---------------------------------------------------------------------------------------
 
+/// What a capture session has told the client.
+#[derive(Default)]
+struct SessionSeen {
+    size: Option<(u32, u32)>,
+    done: bool,
+    stopped: bool,
+}
+
 #[derive(Default)]
 struct Client {
     globals: Vec<(u32, String)>,
     compositor: Option<wl_compositor::WlCompositor>,
+    subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     output: Option<wl_output::WlOutput>,
+    seat: Option<wl_seat::WlSeat>,
+    list: Option<ExtForeignToplevelListV1>,
+    list_finished: bool,
     lock_manager: Option<ExtSessionLockManagerV1>,
     copy_manager: Option<ExtImageCopyCaptureManagerV1>,
     output_sources: Option<ExtOutputImageCaptureSourceManagerV1>,
+    toplevel_sources: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
     locked: bool,
-    session_size: Option<(u32, u32)>,
-    session_done: bool,
-    session_stopped: bool,
+    /// Events of the last capture session.
+    session: SessionSeen,
     /// `Ok(())` after `ready`, `Err(reason)` after `failed`.
     frame_outcome: Option<Result<(), WEnum<FailureReason>>>,
+    /// The last `presentation_time` as (`tv_sec_hi`, `tv_sec_lo`, `tv_nsec`).
+    presented: Option<(u32, u32, u32)>,
+    /// Window-list events received: (`title`, `app_id`, `done`).
+    handle_events: (u32, u32, u32),
     /// Open window-list handles: (handle, identifier, title).
     toplevels: Vec<(ExtForeignToplevelHandleV1, String, String)>,
 }
@@ -104,9 +133,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             match interface.as_str() {
                 "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
+                "wl_subcompositor" => state.subcompositor = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
                 "wl_output" => state.output = Some(registry.bind(name, 4, qh, ())),
+                "wl_seat" => state.seat = Some(registry.bind(name, 1, qh, ())),
                 "ext_session_lock_manager_v1" => {
                     state.lock_manager = Some(registry.bind(name, 1, qh, ()));
                 }
@@ -116,8 +147,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "ext_output_image_capture_source_manager_v1" => {
                     state.output_sources = Some(registry.bind(name, 1, qh, ()));
                 }
+                "ext_foreign_toplevel_image_capture_source_manager_v1" => {
+                    state.toplevel_sources = Some(registry.bind(name, 1, qh, ()));
+                }
                 "ext_foreign_toplevel_list_v1" => {
-                    let _list: ExtForeignToplevelListV1 = registry.bind(name, 1, qh, ());
+                    state.list = Some(registry.bind(name, 1, qh, ()));
                 }
                 _ => {}
             }
@@ -136,15 +170,21 @@ macro_rules! ignore_events {
 }
 ignore_events!(
     wl_compositor::WlCompositor,
+    wl_subcompositor::WlSubcompositor,
+    wl_subsurface::WlSubsurface,
     wl_surface::WlSurface,
     wl_shm::WlShm,
     wl_shm_pool::WlShmPool,
     wl_buffer::WlBuffer,
     wl_output::WlOutput,
+    wl_seat::WlSeat,
+    wl_pointer::WlPointer,
+    ExtImageCopyCaptureCursorSessionV1,
     xdg_toplevel::XdgToplevel,
     ExtSessionLockManagerV1,
     ExtImageCopyCaptureManagerV1,
     ExtOutputImageCaptureSourceManagerV1,
+    ExtForeignToplevelImageCaptureSourceManagerV1,
     ExtImageCaptureSourceV1,
 );
 
@@ -187,10 +227,14 @@ impl Dispatch<ExtForeignToplevelListV1, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } = event {
-            state
-                .toplevels
-                .push((toplevel, String::new(), String::new()));
+        match event {
+            ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } => {
+                state
+                    .toplevels
+                    .push((toplevel, String::new(), String::new()));
+            }
+            ext_foreign_toplevel_list_v1::Event::Finished => state.list_finished = true,
+            _ => {}
         }
     }
 
@@ -213,7 +257,14 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for Client {
             (ext_foreign_toplevel_handle_v1::Event::Identifier { identifier }, Some(e)) => {
                 e.1 = identifier;
             }
-            (ext_foreign_toplevel_handle_v1::Event::Title { title }, Some(e)) => e.2 = title,
+            (ext_foreign_toplevel_handle_v1::Event::Title { title }, Some(e)) => {
+                e.2 = title;
+                state.handle_events.0 += 1;
+            }
+            (ext_foreign_toplevel_handle_v1::Event::AppId { .. }, _) => {
+                state.handle_events.1 += 1;
+            }
+            (ext_foreign_toplevel_handle_v1::Event::Done, _) => state.handle_events.2 += 1,
             (ext_foreign_toplevel_handle_v1::Event::Closed, _) => {
                 state.toplevels.retain(|(h, _, _)| h != handle);
                 handle.destroy();
@@ -249,10 +300,10 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for Client {
     ) {
         match event {
             ext_image_copy_capture_session_v1::Event::BufferSize { width, height } => {
-                state.session_size = Some((width, height));
+                state.session.size = Some((width, height));
             }
-            ext_image_copy_capture_session_v1::Event::Done => state.session_done = true,
-            ext_image_copy_capture_session_v1::Event::Stopped => state.session_stopped = true,
+            ext_image_copy_capture_session_v1::Event::Done => state.session.done = true,
+            ext_image_copy_capture_session_v1::Event::Stopped => state.session.stopped = true,
             _ => {}
         }
     }
@@ -269,6 +320,11 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for Client {
     ) {
         match event {
             ext_image_copy_capture_frame_v1::Event::Ready => state.frame_outcome = Some(Ok(())),
+            ext_image_copy_capture_frame_v1::Event::PresentationTime {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+            } => state.presented = Some((tv_sec_hi, tv_sec_lo, tv_nsec)),
             ext_image_copy_capture_frame_v1::Event::Failed { reason } => {
                 state.frame_outcome = Some(Err(reason));
             }
@@ -293,9 +349,22 @@ fn pattern_buffer(
     shm: &wl_shm::WlShm,
     qh: &QueueHandle<Client>,
     dir: &Path,
-    (width, height): (i32, i32),
+    size: (i32, i32),
     pixel: impl Fn(u32, u32) -> [u8; 4],
 ) -> Result<wl_buffer::WlBuffer, Box<dyn std::error::Error>> {
+    Ok(shm_buffer(shm, qh, dir, size, wl_shm::Format::Argb8888, pixel)?.0)
+}
+
+/// A `wl_shm` buffer in `format` filled by `pixel(x, y) -> [r, g, b, a]`, and its backing
+/// file, so the test can read back what the compositor wrote.
+fn shm_buffer(
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<Client>,
+    dir: &Path,
+    (width, height): (i32, i32),
+    format: wl_shm::Format,
+    pixel: impl Fn(u32, u32) -> [u8; 4],
+) -> Result<(wl_buffer::WlBuffer, std::fs::File), Box<dyn std::error::Error>> {
     let path = dir.join(format!("buf-{width}x{height}-{}", unique()));
     let mut file = std::fs::File::options()
         .read(true)
@@ -313,22 +382,38 @@ fn pattern_buffer(
     file.write_all(&bytes)?;
     file.flush()?;
     let pool = shm.create_pool(file.as_fd(), width * height * 4, qh, ());
-    let buffer = pool.create_buffer(
-        0,
-        width,
-        height,
-        width * 4,
-        wl_shm::Format::Argb8888,
-        qh,
-        (),
-    );
+    let buffer = pool.create_buffer(0, width, height, width * 4, format, qh, ());
     pool.destroy();
     let _ = std::fs::remove_file(&path);
-    Ok(buffer)
+    Ok((buffer, file))
+}
+
+/// The bytes the compositor wrote into a buffer from [`shm_buffer`].
+fn read_back(file: &mut std::fs::File) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    use std::io::{Read as _, Seek as _};
+    file.rewind()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Maps a floating window (`app_id` matches the `^capture-` float rule) showing [`pattern`].
-fn map_pattern_window(conn: &mut Conn, dir: &Path, app_id: &str) -> TestResult {
+fn map_pattern_window(conn: &mut Conn, dir: &Path, app_id: &str) -> Result<Mapped, BoxError> {
+    map_window(conn, dir, app_id, (WIN_W, WIN_H), 1)
+}
+
+type BoxError = Box<dyn std::error::Error>;
+/// A mapped test window: its surface and toplevel.
+type Mapped = (wl_surface::WlSurface, xdg_toplevel::XdgToplevel);
+
+/// Maps a floating window with a `size` buffer of [`pattern`] at `buffer_scale`.
+fn map_window(
+    conn: &mut Conn,
+    dir: &Path,
+    app_id: &str,
+    size: (i32, i32),
+    buffer_scale: i32,
+) -> Result<Mapped, BoxError> {
     let (_, queue, client) = conn;
     let qh = queue.handle();
     let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
@@ -340,11 +425,12 @@ fn map_pattern_window(conn: &mut Conn, dir: &Path, app_id: &str) -> TestResult {
     toplevel.set_app_id(app_id.to_owned());
     surface.commit();
     queue.roundtrip(client)?;
-    let buffer = pattern_buffer(&shm, &qh, dir, (WIN_W, WIN_H), pattern)?;
+    let buffer = pattern_buffer(&shm, &qh, dir, size, pattern)?;
+    surface.set_buffer_scale(buffer_scale);
     surface.attach(Some(&buffer), 0, 0);
     surface.commit();
     queue.roundtrip(client)?;
-    Ok(())
+    Ok((surface, toplevel))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -372,10 +458,12 @@ impl Harness {
         config: TrellisConfig,
         scale: u32,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        // Short names: Unix socket paths are limited to 108 bytes, and `TMPDIR` may be long
+        // (for example under `cargo mutants`).
         let dir = std::env::temp_dir().join(format!(
-            "trellis-wl-capture-{label}-{}-{}",
+            "twc-{label}-{}-{}",
             std::process::id(),
-            unique()
+            unique() % 1_000_000_000
         ));
         std::fs::create_dir_all(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
@@ -391,7 +479,7 @@ impl Harness {
         });
         let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
             &dir,
-            "wayland-trellis-capture-0",
+            "wayland-tc-0",
             config,
             1280 * scale,
             800 * scale,
@@ -447,6 +535,17 @@ impl Harness {
         let _ = s.simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
         drop(s);
         Ok(())
+    }
+
+    /// Runs `f` on the locked server.
+    fn with_server<T>(
+        &self,
+        f: impl FnOnce(&mut HeadlessWaylandServer) -> T,
+    ) -> Result<T, BoxError> {
+        let mut s = self.srv.lock().map_err(|_| "server mutex poisoned")?;
+        let out = f(&mut s);
+        drop(s);
+        Ok(out)
     }
 
     fn blackout_active(&self) -> Result<bool, Box<dyn std::error::Error>> {
@@ -660,7 +759,7 @@ fn untrusted_clients_cannot_see_or_bind_the_capture_globals() -> TestResult {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("socket name")?;
-    assert_eq!(name, "trellis-capture-wayland-trellis-capture-0");
+    assert_eq!(name, "trellis-capture-wayland-tc-0");
 
     let (_tconn, _tqueue, trusted) = connect(&h.capture_socket)?;
     for interface in CAPTURE_GLOBALS {
@@ -731,8 +830,8 @@ fn protocol_misuse_gets_the_defined_errors_and_failures() -> TestResult {
 
     // Constraints: the output size, then done.
     let ((first_conn, mut queue, mut client), session) = raw_output_session(&h)?;
-    assert_eq!(client.session_size, Some((1280, 800)));
-    assert!(client.session_done && !client.session_stopped);
+    assert_eq!(client.session.size, Some((1280, 800)));
+    assert!(client.session.done && !client.session.stopped);
 
     // A buffer of the wrong size fails with buffer_constraints (not a protocol error).
     let shm = client.shm.clone().ok_or("shm")?;
@@ -778,14 +877,14 @@ fn protocol_misuse_gets_the_defined_errors_and_failures() -> TestResult {
 fn a_running_session_is_stopped_when_blackout_starts() -> TestResult {
     let h = Harness::start("stop", TrellisConfig::default(), 1)?;
     let ((_c, mut queue, mut client), session) = raw_output_session(&h)?;
-    assert!(client.session_done && !client.session_stopped);
+    assert!(client.session.done && !client.session.stopped);
 
     h.toggle_blackout()?;
     // Give the compositor a pump to enforce the policy, then read the events.
     std::thread::sleep(Duration::from_millis(30));
     queue.roundtrip(&mut client)?;
     assert!(
-        client.session_stopped,
+        client.session.stopped,
         "blackout must stop running sessions"
     );
 
@@ -841,5 +940,501 @@ fn the_window_list_names_windows_by_id_and_empties_during_blackout() -> TestResu
     queue.roundtrip(&mut lister)?;
     assert_eq!(lister.toplevels.len(), 1);
     drop(owner);
+    Ok(())
+}
+
+/// A raw trusted capture client with a `paint_cursors` session on window `window_id`.
+fn raw_window_session(
+    h: &Harness,
+    window_id: u64,
+) -> Result<(Conn, ExtImageCopyCaptureSessionV1), BoxError> {
+    let mut raw = connect(&h.capture_socket)?;
+    let (_, queue, client) = &mut raw;
+    queue.roundtrip(client)?;
+    let qh = queue.handle();
+    let handle = client
+        .toplevels
+        .iter()
+        .find(|(_, ident, _)| {
+            trellis_proto::capture::parse_toplevel_identifier(ident).map(|(id, _)| id)
+                == Some(window_id)
+        })
+        .map(|(h, _, _)| h.clone())
+        .ok_or("window not listed")?;
+    let manager = client.copy_manager.clone().ok_or("capture manager")?;
+    let sources = client.toplevel_sources.clone().ok_or("toplevel sources")?;
+    let source = sources.create_source(&handle, &qh, ());
+    let session = manager.create_session(
+        &source,
+        ext_image_copy_capture_manager_v1::Options::PaintCursors,
+        &qh,
+        (),
+    );
+    queue.roundtrip(client)?;
+    Ok((raw, session))
+}
+
+/// What one backend-rendered capture produced for the client.
+struct BackendOutcome {
+    outcome: Option<Result<(), WEnum<FailureReason>>>,
+    target: CaptureTarget,
+    paint_cursors: bool,
+}
+
+/// Captures one frame into `buffer` with the server in [`CaptureRendering::Backend`] mode,
+/// then plays the backend: completes the job with `rendered` and reports what the client got.
+fn backend_capture(
+    h: &Harness,
+    conn: &mut Conn,
+    session: &ExtImageCopyCaptureSessionV1,
+    buffer: &wl_buffer::WlBuffer,
+    rendered: Result<CapturedImage, CaptureRenderError>,
+) -> Result<BackendOutcome, BoxError> {
+    let (_, queue, client) = conn;
+    let qh = queue.handle();
+    client.frame_outcome = None;
+    let frame = session.create_frame(&qh, ());
+    frame.attach_buffer(buffer);
+    frame.damage_buffer(0, 0, i32::MAX, i32::MAX);
+    frame.capture();
+    queue.roundtrip(client)?;
+    assert_eq!(
+        client.frame_outcome, None,
+        "backend mode must wait for the backend"
+    );
+    let jobs = h.with_server(|s| s.state_mut().take_pending_captures())?;
+    let [job] = jobs.as_slice() else {
+        return Err(format!("expected one pending capture, got {}", jobs.len()).into());
+    };
+    h.with_server(|s| {
+        s.state_mut().complete_capture(job, rendered);
+        s.flush_clients()
+    })??;
+    queue.roundtrip(client)?;
+    let result = BackendOutcome {
+        outcome: client.frame_outcome.take(),
+        target: job.target(),
+        paint_cursors: job.paint_cursors(),
+    };
+    frame.destroy();
+    Ok(result)
+}
+
+#[test]
+fn backend_rendered_images_are_checked_before_they_reach_the_client() -> TestResult {
+    let h = Harness::start("backend", TrellisConfig::default(), 1)?;
+    h.with_server(|s| s.set_capture_rendering(CaptureRendering::Backend))?;
+    let mut owner = connect(&h.socket)?;
+    map_pattern_window(&mut owner, &h.dir, "capture-backend")?;
+    let win = h.window("capture-backend")?;
+    let (gw, gh) = (win.geometry.width, win.geometry.height);
+    let (mut conn, session) = raw_window_session(&h, win.id)?;
+    assert_eq!(conn.2.session.size, Some((gw, gh)));
+    let shm = conn.2.shm.clone().ok_or("shm")?;
+    let qh = conn.1.handle();
+    let size = (i32::try_from(gw)?, i32::try_from(gh)?);
+    let (buffer, mut file) =
+        shm_buffer(&shm, &qh, &h.dir, size, wl_shm::Format::Xrgb8888, |_, _| {
+            [7, 7, 7, 7]
+        })?;
+    let solid = |rgba: [u8; 4]| -> Result<CapturedImage, BoxError> {
+        let count = usize::try_from(gw)?.saturating_mul(usize::try_from(gh)?);
+        Ok(CapturedImage::new(gw, gh, rgba.repeat(count)).ok_or("image")?)
+    };
+
+    // An image of the wrong size never reaches the client.
+    let got = backend_capture(&h, &mut conn, &session, &buffer, Ok(solid([1, 2, 3, 4])?))?;
+    assert_eq!(got.target, CaptureTarget::Window(win.id));
+    assert!(got.paint_cursors, "the session asked for cursors");
+    let wrong = CapturedImage::new(1, 1, vec![1, 2, 3, 4]).ok_or("image")?;
+    let got = backend_capture(&h, &mut conn, &session, &buffer, Ok(wrong))?;
+    assert_eq!(got.outcome, Some(Err(WEnum::Value(FailureReason::Unknown))));
+    assert_eq!(
+        read_back(&mut file)?.get(..4),
+        Some([3, 2, 1, 0xff].as_slice())
+    );
+
+    // Render errors map to the protocol's reasons.
+    let gone = backend_capture(
+        &h,
+        &mut conn,
+        &session,
+        &buffer,
+        Err(CaptureRenderError::SourceGone),
+    )?;
+    assert_eq!(
+        gone.outcome,
+        Some(Err(WEnum::Value(FailureReason::Stopped)))
+    );
+    let gpu = backend_capture(
+        &h,
+        &mut conn,
+        &session,
+        &buffer,
+        Err(CaptureRenderError::NeedsGpu),
+    )?;
+    assert_eq!(gpu.outcome, Some(Err(WEnum::Value(FailureReason::Unknown))));
+
+    // A good image: Xrgb8888 pixels are B, G, R and an opaque X byte, with a real timestamp.
+    let got = backend_capture(
+        &h,
+        &mut conn,
+        &session,
+        &buffer,
+        Ok(solid([10, 20, 30, 0x80])?),
+    )?;
+    assert_eq!(got.outcome, Some(Ok(())));
+    let bytes = read_back(&mut file)?;
+    assert_eq!(bytes.len(), usize::try_from(gw * gh * 4)?);
+    assert!(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [30, 20, 10, 0xff])
+    );
+    let now: Duration = Clock::<Monotonic>::new().now().into();
+    let (hi, lo, nsec) = conn.2.presented.ok_or("no presentation_time")?;
+    assert_eq!(hi, 0);
+    assert!(
+        u64::from(lo).abs_diff(now.as_secs()) <= 2,
+        "{lo} vs {}",
+        now.as_secs()
+    );
+    assert!(nsec < 1_000_000_000);
+
+    // A session without the paint_cursors option says so.
+    let (mut out_conn, out_session) = raw_output_session(&h)?;
+    let out_shm = out_conn.2.shm.clone().ok_or("shm")?;
+    let out_buffer = pattern_buffer(
+        &out_shm,
+        &out_conn.1.handle(),
+        &h.dir,
+        (1280, 800),
+        |_, _| [0; 4],
+    )?;
+    let got = backend_capture(
+        &h,
+        &mut out_conn,
+        &out_session,
+        &out_buffer,
+        Err(CaptureRenderError::NeedsGpu),
+    )?;
+    assert_eq!(got.target, CaptureTarget::Output);
+    assert!(!got.paint_cursors);
+    drop(owner);
+    Ok(())
+}
+
+/// Waits until the compositor's capture object counts satisfy `done`.
+fn wait_for_counts(
+    h: &Harness,
+    done: impl Fn(&CaptureObjectCounts) -> bool,
+) -> Result<CaptureObjectCounts, BoxError> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let counts = h.with_server(|s| s.state().capture_object_counts())?;
+        if done(&counts) || std::time::Instant::now() > deadline {
+            return Ok(counts);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn capture_objects_are_freed_on_destroy_stop_and_disconnect() -> TestResult {
+    let h = Harness::start("freed", TrellisConfig::default(), 1)?;
+    h.with_server(|s| s.set_capture_rendering(CaptureRendering::Backend))?;
+    let mut owner = connect(&h.socket)?;
+    map_pattern_window(&mut owner, &h.dir, "capture-freed")?;
+
+    // Two sessions, each with a frame waiting for the backend.
+    let ((conn, mut queue, mut client), first) = raw_output_session(&h)?;
+    let second = {
+        let manager = client.copy_manager.clone().ok_or("manager")?;
+        let sources = client.output_sources.clone().ok_or("sources")?;
+        let output = client.output.clone().ok_or("output")?;
+        let source = sources.create_source(&output, &queue.handle(), ());
+        manager.create_session(
+            &source,
+            ext_image_copy_capture_manager_v1::Options::empty(),
+            &queue.handle(),
+            (),
+        )
+    };
+    let shm = client.shm.clone().ok_or("shm")?;
+    let qh = queue.handle();
+    let buffer = pattern_buffer(&shm, &qh, &h.dir, (1280, 800), |_, _| [0; 4])?;
+    let frames: Vec<_> = [&first, &second]
+        .into_iter()
+        .map(|session| {
+            let frame = session.create_frame(&qh, ());
+            frame.attach_buffer(&buffer);
+            frame.capture();
+            frame
+        })
+        .collect();
+    queue.roundtrip(&mut client)?;
+    let counts = h.with_server(|s| s.state().capture_object_counts())?;
+    assert_eq!((counts.sessions, counts.frames, counts.pending), (2, 2, 2));
+    assert_eq!(
+        (counts.lists, counts.handles),
+        (1, 1),
+        "the raw client lists one window"
+    );
+
+    // Destroying a frame forgets it, and only it.
+    let [frame_one, frame_two] = frames.as_slice() else {
+        return Err("two frames".into());
+    };
+    frame_one.destroy();
+    queue.roundtrip(&mut client)?;
+    let counts = h.with_server(|s| s.state().capture_object_counts())?;
+    assert_eq!((counts.frames, counts.pending), (1, 1));
+    // The capture still waiting is the other frame's.
+    let jobs = h.with_server(|s| s.state_mut().take_pending_captures())?;
+    assert_eq!(
+        jobs.len(),
+        1,
+        "the surviving frame's capture is still pending"
+    );
+    frame_two.destroy();
+    queue.roundtrip(&mut client)?;
+    let counts = h.with_server(|s| s.state().capture_object_counts())?;
+    assert_eq!((counts.frames, counts.pending), (0, 0));
+    drop(jobs);
+    // The session may now make a new frame (no duplicate_frame from a stale entry).
+    let _again = first.create_frame(&qh, ());
+    queue.roundtrip(&mut client)?;
+
+    // `stop` ends one list: it gets `finished` and no new windows; other lists still do.
+    let (lconn, mut lqueue, mut lister) = connect(&h.capture_socket)?;
+    lqueue.roundtrip(&mut lister)?;
+    lister.list.clone().ok_or("list")?.stop();
+    lqueue.roundtrip(&mut lister)?;
+    assert!(lister.list_finished);
+    let counts = h.with_server(|s| s.state().capture_object_counts())?;
+    assert_eq!((counts.lists, counts.handles), (1, 2));
+    map_pattern_window(&mut owner, &h.dir, "capture-freed-2")?;
+    std::thread::sleep(Duration::from_millis(30));
+    lqueue.roundtrip(&mut lister)?;
+    queue.roundtrip(&mut client)?;
+    assert_eq!(
+        lister.toplevels.len(),
+        1,
+        "a stopped list gets no new windows"
+    );
+    assert_eq!(client.toplevels.len(), 2, "the other list does");
+
+    // Disconnecting frees what that client owned, and nothing of the other client's.
+    drop((lconn, lqueue, lister));
+    let counts = wait_for_counts(&h, |c| c.handles == 2)?;
+    assert_eq!((counts.sessions, counts.lists, counts.handles), (2, 1, 2));
+    drop((conn, queue, client));
+    let none = CaptureObjectCounts::default();
+    let counts = wait_for_counts(&h, |c| *c == none)?;
+    assert_eq!(counts, none);
+    drop(owner);
+    Ok(())
+}
+
+#[test]
+fn pointer_cursor_sessions_are_stopped_because_unsupported() -> TestResult {
+    let h = Harness::start("cursor", TrellisConfig::default(), 1)?;
+    let (_conn, mut queue, mut client) = connect(&h.capture_socket)?;
+    let qh = queue.handle();
+    let manager = client.copy_manager.clone().ok_or("manager")?;
+    let sources = client.output_sources.clone().ok_or("sources")?;
+    let output = client.output.clone().ok_or("output")?;
+    let pointer = client.seat.clone().ok_or("seat")?.get_pointer(&qh, ());
+    let source = sources.create_source(&output, &qh, ());
+    let cursor = manager.create_pointer_cursor_session(&source, &pointer, &qh, ());
+    let _session = cursor.get_capture_session(&qh, ());
+    queue.roundtrip(&mut client)?;
+    assert!(client.session.stopped);
+    assert_eq!(
+        client.session.size, None,
+        "no constraints for an unsupported session"
+    );
+    Ok(())
+}
+
+#[test]
+fn bad_damage_and_double_capture_are_protocol_errors() -> TestResult {
+    let h = Harness::start("damage", TrellisConfig::default(), 1)?;
+    for (case, code) in [("damage", 2), ("twice", 3)] {
+        let ((conn, mut queue, mut client), session) = raw_output_session(&h)?;
+        let shm = client.shm.clone().ok_or("shm")?;
+        let qh = queue.handle();
+        let buffer = pattern_buffer(&shm, &qh, &h.dir, (1280, 800), |_, _| [0; 4])?;
+        let frame = session.create_frame(&qh, ());
+        frame.attach_buffer(&buffer);
+        if case == "damage" {
+            frame.damage_buffer(0, 0, -1, 10);
+        } else {
+            frame.capture();
+            frame.capture();
+        }
+        assert!(queue.roundtrip(&mut client).is_err(), "{case}");
+        let err = conn.protocol_error().ok_or("expected a protocol error")?;
+        assert_eq!(
+            (err.object_interface.as_str(), err.code),
+            ("ext_image_copy_capture_frame_v1", code),
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_subsurfaces_are_captured_at_their_offsets() -> TestResult {
+    let h = Harness::start("subsurf", TrellisConfig::default(), 1)?;
+    let mut owner = connect(&h.socket)?;
+    let (parent, _toplevel) = map_pattern_window(&mut owner, &h.dir, "capture-subsurf")?;
+    let (_, queue, client) = &mut owner;
+    let qh = queue.handle();
+    let compositor = client.compositor.clone().ok_or("compositor")?;
+    let subcompositor = client.subcompositor.clone().ok_or("subcompositor")?;
+    let shm = client.shm.clone().ok_or("shm")?;
+    // child: 16x8 red at (40, 30); grandchild: 4x2 blue at (10, 5) inside the child.
+    let child = compositor.create_surface(&qh, ());
+    let child_sub = subcompositor.get_subsurface(&child, &parent, &qh, ());
+    child_sub.set_position(40, 30);
+    let grandchild = compositor.create_surface(&qh, ());
+    let grand_sub = subcompositor.get_subsurface(&grandchild, &child, &qh, ());
+    grand_sub.set_position(10, 5);
+    let red = pattern_buffer(&shm, &qh, &h.dir, (16, 8), |_, _| [200, 10, 20, 255])?;
+    let blue = pattern_buffer(&shm, &qh, &h.dir, (4, 2), |_, _| [10, 20, 200, 255])?;
+    grandchild.attach(Some(&blue), 0, 0);
+    grandchild.commit();
+    child.attach(Some(&red), 0, 0);
+    child.commit();
+    parent.commit();
+    queue.roundtrip(client)?;
+    std::thread::sleep(Duration::from_millis(30));
+
+    let win = h.window("capture-subsurf")?;
+    let shot = h.shoot(&Target::Window(win.id))?;
+    let red_px = Some([200, 10, 20, 255]);
+    let blue_px = Some([10, 20, 200, 255]);
+    assert_eq!(shot.pixel(39, 30), Some(pattern(39, 30)));
+    assert_eq!(shot.pixel(40, 30), red_px);
+    assert_eq!(shot.pixel(55, 37), red_px);
+    assert_eq!(shot.pixel(56, 37), Some(pattern(56, 37)));
+    assert_eq!(shot.pixel(49, 35), red_px);
+    assert_eq!(shot.pixel(50, 35), blue_px);
+    assert_eq!(shot.pixel(53, 36), blue_px);
+    assert_eq!(shot.pixel(54, 36), red_px);
+    Ok(())
+}
+
+#[test]
+fn a_scale_2_buffer_on_a_scale_2_output_is_captured_one_to_one() -> TestResult {
+    let h = Harness::start("bufscale", TrellisConfig::default(), 2)?;
+    let mut owner = connect(&h.socket)?;
+    map_window(&mut owner, &h.dir, "capture-bufscale", (600, 400), 2)?;
+    let win = h.window("capture-bufscale")?;
+    let shot = h.shoot(&Target::Window(win.id))?;
+    for y in 0..400 {
+        for x in 0..600 {
+            if shot.pixel(x, y) != Some(pattern(x, y)) {
+                return Err(format!("pixel ({x}, {y}) is {:?}", shot.pixel(x, y)).into());
+            }
+        }
+    }
+    assert_eq!(shot.pixel(600, 0), Some([0, 0, 0, 0]));
+    Ok(())
+}
+
+#[test]
+fn output_captures_use_the_live_theme() -> TestResult {
+    let mut config = TrellisConfig::default();
+    config.theme.background = "#805020".to_owned();
+    let h = Harness::start("theme", config, 1)?;
+    let screen = h.shoot(&Target::Output(None))?;
+    // Wallpaper is the background darkened by 10; grid lines every 48 px lighten it.
+    assert_eq!(screen.pixel(1, 799), Some([0x76, 0x46, 0x16, 255]));
+    assert_eq!(screen.pixel(0, 799), Some([0x84, 0x56, 0x24, 255]));
+    Ok(())
+}
+
+#[test]
+fn placeholder_windows_cannot_be_captured_or_listed() -> TestResult {
+    let h = Harness::start("placeholder", TrellisConfig::default(), 1)?;
+    h.with_server(|s| {
+        s.state_mut().seed_starter_placeholders(vec![NewWindowSpec {
+            app_id: "trellis-welcome".to_owned(),
+            title: "Welcome".to_owned(),
+            initial_size: (400, 300),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        }]);
+    })?;
+    let placeholder = h.window("trellis-welcome")?;
+    assert!(matches!(
+        h.shoot(&Target::Window(placeholder.id)),
+        Err(ShotError::NoSuchWindow(id)) if id == placeholder.id
+    ));
+    let (_conn, mut queue, mut lister) = connect(&h.capture_socket)?;
+    queue.roundtrip(&mut lister)?;
+    assert!(
+        lister.toplevels.is_empty(),
+        "placeholders have no client to show"
+    );
+    Ok(())
+}
+
+#[test]
+fn window_list_sends_each_title_and_app_id_change_once() -> TestResult {
+    let h = Harness::start("rename", TrellisConfig::default(), 1)?;
+    let mut owner = connect(&h.socket)?;
+    let (surface, toplevel) = map_pattern_window(&mut owner, &h.dir, "capture-rename")?;
+    let (_conn, mut queue, mut lister) = connect(&h.capture_socket)?;
+    queue.roundtrip(&mut lister)?;
+    assert_eq!(lister.toplevels.len(), 1);
+
+    let settle = |queue: &mut EventQueue<Client>, lister: &mut Client| -> TestResult {
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(15));
+            queue.roundtrip(lister)?;
+        }
+        Ok(())
+    };
+    settle(&mut queue, &mut lister)?;
+    let before = lister.handle_events;
+
+    toplevel.set_title("Renamed".to_owned());
+    surface.commit();
+    owner.1.roundtrip(&mut owner.2)?;
+    settle(&mut queue, &mut lister)?;
+    let after_title = lister.handle_events;
+    assert_eq!(
+        lister.toplevels.first().map(|(_, _, t)| t.as_str()),
+        Some("Renamed")
+    );
+    assert_eq!(
+        (
+            after_title.0 - before.0,
+            after_title.1 - before.1,
+            after_title.2 - before.2
+        ),
+        (1, 0, 1),
+        "exactly one title and one done, nothing resent"
+    );
+
+    toplevel.set_app_id("capture-renamed".to_owned());
+    surface.commit();
+    owner.1.roundtrip(&mut owner.2)?;
+    settle(&mut queue, &mut lister)?;
+    let after_app = lister.handle_events;
+    assert_eq!(
+        (
+            after_app.0 - after_title.0,
+            after_app.1 - after_title.1,
+            after_app.2 - after_title.2
+        ),
+        (0, 1, 1),
+        "exactly one app_id and one done"
+    );
     Ok(())
 }

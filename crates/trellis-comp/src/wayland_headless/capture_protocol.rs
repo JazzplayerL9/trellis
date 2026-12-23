@@ -175,6 +175,24 @@ struct PublishedToplevel {
     handles: Vec<ExtForeignToplevelHandleV1>,
 }
 
+/// How many capture protocol objects the compositor is tracking.
+///
+/// For diagnostics and leak checks: every count returns to zero once the capture clients
+/// have destroyed their objects or disconnected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureObjectCounts {
+    /// Live `ext_image_copy_capture_session_v1` objects.
+    pub sessions: usize,
+    /// Live `ext_image_copy_capture_frame_v1` objects.
+    pub frames: usize,
+    /// Frames whose `capture` request is waiting for pixels.
+    pub pending: usize,
+    /// Bound `ext_foreign_toplevel_list_v1` objects that have not sent `stop`.
+    pub lists: usize,
+    /// Live `ext_foreign_toplevel_handle_v1` objects, over all lists.
+    pub handles: usize,
+}
+
 /// Capture bookkeeping kept in [`HeadlessWaylandState`].
 #[derive(Debug)]
 pub(super) struct CaptureProtocolState {
@@ -443,10 +461,11 @@ impl HeadlessWaylandState {
                 if self.has_active_dmabuf_surfaces() {
                     return Err(CaptureRenderError::NeedsGpu);
                 }
+                // The privacy state is left at its default (inactive): capture is refused
+                // during Privacy Blackout, so the blackout frame never appears in a capture.
                 let snapshot = StateSnapshot {
                     config: self.core.config().clone(),
                     wm: self.core.export_wm_state(),
-                    privacy: self.core.privacy_gate().state(),
                     ..StateSnapshot::default()
                 };
                 let clock = format_local_clock_with(&self.core.config().bar.clock_format);
@@ -520,6 +539,23 @@ impl HeadlessWaylandState {
             return None;
         }
         Some((target, size))
+    }
+
+    /// How many capture objects are being tracked (see [`CaptureObjectCounts`]).
+    #[must_use]
+    pub fn capture_object_counts(&self) -> CaptureObjectCounts {
+        CaptureObjectCounts {
+            sessions: self.capture.sessions.len(),
+            frames: self.capture.frames.len(),
+            pending: self.capture.pending.len(),
+            lists: self.capture.lists.len(),
+            handles: self
+                .capture
+                .published
+                .values()
+                .map(|p| p.handles.len())
+                .sum(),
+        }
     }
 
     /// Takes the captures waiting for pixels. Captures that are refused (blackout, lock,
