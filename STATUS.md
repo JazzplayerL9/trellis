@@ -137,6 +137,9 @@
     - `trellis-workshop assign <PROJECT> [IDs] [--remember]` files it; remembering the app is opt-in, so terminals are never misfiled. `status` lists unsorted remarks first.
     - The end-to-end test covers kept, assigned, opt-in learning and refused ids. Two deliberate breaks were each caught: the unsorted copy left behind, and always remembering.
 - **Real fonts in the shell** (agent, 1298bb2): the bar, note popup and lock screen draw anti-aliased, kerned, normal-case text at the output's scale (`text.rs`: skrifa + harfrust + vello_cpu, already in the tree via egui), fonts from fontconfig, pixel font only as a fallback. Bar: rounded focused-tag pill, padding, muted secondary segments. Bundled OFL Noto subset for tests; 18 breaks caught. The user's `bar.font_family = "monospace"` keeps a mono bar until changed.
+- **After a lid-close suspend** (hardware report):
+  - "Volume keys dead" was a muted sink: the keys ran `wpctl` (seen with strace) but volume up doesn't unmute. Volume up/down now also unmute (`MediaKey::also`), as GNOME and KDE do.
+  - The fingerprint reader answers "transfer timed out" after resume until USB-reset. Host fix outside the repo: `/etc/systemd/system/elan-fprint-reset.service` runs `usbreset 04f3:0c4c` after suspend, hibernate, hybrid-sleep and suspend-then-hibernate. Verified: timed out before the reset, matched after.
 - **Layout transactions for tiled windows** (agent, 74924a8 + 42f13e9), sway-style:
   - Resized tiles keep drawing their previous buffer at the previous geometry, and a closed tile leaves a snapshot.
   - Everything changes in one frame once each window acks its configure serial (X11: commits the new size when growing), or after `LAYOUT_TRANSACTION_TIMEOUT` = 200 ms.

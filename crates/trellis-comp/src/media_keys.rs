@@ -60,6 +60,19 @@ impl MediaKey {
         })
     }
 
+    /// A command to run alongside [`Self::command`]: changing the volume also unmutes the
+    /// output, as GNOME and KDE do. Otherwise a sink muted by accident (say, across a lid
+    /// close) makes the volume keys look dead: the level changes and nothing is heard.
+    #[must_use]
+    pub const fn also(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::VolumeUp | Self::VolumeDown => {
+                Some(&["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+            }
+            _ => None,
+        }
+    }
+
     /// The command this key runs, program first.
     #[must_use]
     pub const fn command(self) -> &'static [&'static str] {
@@ -112,6 +125,21 @@ mod tests {
         // Letters, digits and modifiers stay with the chords and clients.
         for code in [1, 2, 16, 28, 29, 42, 56, 57, 125] {
             assert_eq!(MediaKey::from_evdev(code), None, "code {code}");
+        }
+    }
+
+    #[test]
+    fn changing_the_volume_unmutes_and_nothing_else_does() {
+        let unmute: &[&str] = &["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"];
+        assert_eq!(MediaKey::VolumeUp.also(), Some(unmute));
+        assert_eq!(MediaKey::VolumeDown.also(), Some(unmute));
+        for key in [
+            MediaKey::Mute,
+            MediaKey::MicMute,
+            MediaKey::BrightnessUp,
+            MediaKey::PlayPause,
+        ] {
+            assert_eq!(key.also(), None, "{key:?}");
         }
     }
 

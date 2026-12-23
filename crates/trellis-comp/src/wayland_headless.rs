@@ -4951,22 +4951,25 @@ impl HeadlessWaylandServer {
     pub fn run_media_key(&mut self, key: crate::media_keys::MediaKey) {
         // A media key is input: it wakes dark screens like any other key.
         self.state.notify_input_activity();
-        let Some((program, args)) = key.command().split_first() else {
-            return;
-        };
         let runtime_dir = self
             .socket_path
             .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .env("XDG_RUNTIME_DIR", runtime_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        match cmd.spawn() {
-            Ok(child) => self.spawned_children.push(child),
-            Err(err) => warn!(error = %err, program, ?key, "media key tool is not available"),
+            .unwrap_or_else(|| Path::new("/tmp"))
+            .to_path_buf();
+        for argv in key.also().into_iter().chain(std::iter::once(key.command())) {
+            let Some((program, args)) = argv.split_first() else {
+                continue;
+            };
+            let mut cmd = Command::new(program);
+            cmd.args(args)
+                .env("XDG_RUNTIME_DIR", &runtime_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            match cmd.spawn() {
+                Ok(child) => self.spawned_children.push(child),
+                Err(err) => warn!(error = %err, program, ?key, "media key tool is not available"),
+            }
         }
     }
 
