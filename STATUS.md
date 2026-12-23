@@ -136,6 +136,12 @@
   - Follow-up, **unsorted remarks**: a remark with no identifiable project is kept in `unsorted/` instead of refused.
     - `trellis-workshop assign <PROJECT> [IDs] [--remember]` files it; remembering the app is opt-in, so terminals are never misfiled. `status` lists unsorted remarks first.
     - The end-to-end test covers kept, assigned, opt-in learning and refused ids. Two deliberate breaks were each caught: the unsorted copy left behind, and always remembering.
+- **Flicker and missing content with `Super+N` over foot** (agent, hardware report): every new `xdg_toplevel` was mapped at `get_toplevel`, before its `app_id`, so the floating note popup was tiled for one request. Each tiled window got a shrink then a restore `configure`, and foot passed both to its pty: two `SIGWINCH`s, so full-screen TUIs like Claude Code redrew at the wrong width and lost content.
+  - Fix `66225f2`: windows are mapped at their initial commit, as in dwl and niri, so rules see the `app_id`. Rule-floated windows are centred at map.
+  - Fix `c78a871`: configures go only to windows whose size or states changed (`send_pending_configure`).
+  - Verification: real foot with `WAYLAND_DEBUG` confirmed the double configure; `floating_over_tiled_e2e.rs` uses a foot-like double-buffered partial-damage client with exact pixel checks. Five deliberate breaks were each caught; mutants 5/5 on the centring.
+  - Side effect: `tag`, `sticky` and `scratchpad` rules now apply to Wayland apps at map; before, only `floating` worked, through the late path.
+  - Not yet: layout transactions for tiled open and close (smaller effect).
 - **Health loop: one line reader.** `trellis_proto::line_reader::BoundedLineReader` (feature `tokio`), the supervisor's cancel-safe, size-capped reader, replaces the shell's and `trellis-mcp`'s copies (`7a9a79e`).
   - The MCP client is now cancel-safe under its request timeouts.
   - Helper stderr no longer buffers the rest of an oversized line without limit, and a long line is reported once instead of once per chunk.
