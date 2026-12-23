@@ -95,6 +95,10 @@ impl Mcp {
             .arg(comp.dir.join("no-supervisor.sock"))
             .arg("--capture-socket")
             .arg(&comp.capture_socket)
+            // The CPU compositor under a full parallel test run (or a release `makepkg` check)
+            // can need more than the interactive 3 s default.
+            .arg("--capture-timeout-ms")
+            .arg("30000")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

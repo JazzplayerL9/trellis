@@ -17,8 +17,11 @@ use trellis_proto::state::{StateSnapshot, WindowSummary};
 use crate::image::Rgba;
 use crate::mcp_server::{Desktop, ShotTarget};
 
-/// How long a capture may take before the tool gives up.
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a capture may take before the tool gives up, by default.
+///
+/// The GPU path answers in well under a second; the CPU path on a loaded machine can take
+/// longer, so it is adjustable ([`LiveDesktop::with_capture_timeout`]).
+pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Said when the desktop refuses because of Privacy Blackout.
 pub const BLACKOUT_REASON: &str =
@@ -32,6 +35,7 @@ pub const NO_SESSION_REASON: &str = "No Trellis session is running.";
 pub struct LiveDesktop {
     supervisor_socket: PathBuf,
     capture_socket: Option<PathBuf>,
+    capture_timeout: Duration,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -51,8 +55,16 @@ impl LiveDesktop {
         Ok(Self {
             supervisor_socket,
             capture_socket,
+            capture_timeout: CAPTURE_TIMEOUT,
             runtime,
         })
+    }
+
+    /// The same desktop with a different capture timeout.
+    #[must_use]
+    pub const fn with_capture_timeout(mut self, timeout: Duration) -> Self {
+        self.capture_timeout = timeout;
+        self
     }
 
     /// The supervisor's snapshot, `None` when no supervisor runs. Blackout and an unreachable
@@ -92,7 +104,7 @@ impl Desktop for LiveDesktop {
         };
         let options = trellis_shot::CaptureOptions {
             paint_cursor: false,
-            timeout: CAPTURE_TIMEOUT,
+            timeout: self.capture_timeout,
         };
         trellis_shot::capture(socket, &target, options)
             .map(Rgba::from)

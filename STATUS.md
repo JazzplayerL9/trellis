@@ -144,6 +144,7 @@
   - Code: pure `transaction.rs`, plus `layout_txn.rs` glue.
   - Tests: real-client exact-pixel e2e (close, open, timeout, lock, blackout, floating) and an X11 ghost test; mutants 34/36 viable caught, both missed now covered.
   - Not verified until a live session: the DRM/dmabuf path.
+  - `trellis-desktop-mcp --capture-timeout-ms` (default 3000): the AI e2e test flaked in the release `makepkg` check, where a CPU capture took over 3 s; the test now allows 30 s.
   - Merge fix: the e2e timeout test's "before the deadline" check flaked under full-suite load (the 1 s window had already passed). It now asserts only when observed inside the window; the exact deadline stays pinned by the pure unit test.
 - **Fingerprint: choose the unlock finger; brightness down fixed** (hardware report):
   - The ELAN Match-on-Chip reader cannot search all stored prints, so fprintd's "any finger" checked only the first enrolled one (left ring) and every other finger was "not recognized". New `[privacy] fingerprint_finger` (validated against fprintd's ten names) is passed as `fprintd-verify -f`; verified live, right index matched.

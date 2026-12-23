@@ -22,6 +22,9 @@ struct Cli {
     /// The compositor's capture socket (default: the one for `$WAYLAND_DISPLAY`).
     #[arg(long)]
     capture_socket: Option<PathBuf>,
+    /// How long a screenshot may take, in milliseconds.
+    #[arg(long, default_value_t = 3000)]
+    capture_timeout_ms: u64,
 }
 
 fn main() -> ExitCode {
@@ -50,7 +53,8 @@ fn serve(cli: &Cli) -> std::io::Result<()> {
         .capture_socket
         .clone()
         .or_else(|| trellis_shot::default_capture_socket().ok());
-    let mut desktop = LiveDesktop::new(supervisor, capture)?;
+    let mut desktop = LiveDesktop::new(supervisor, capture)?
+        .with_capture_timeout(std::time::Duration::from_millis(cli.capture_timeout_ms));
     let mut server = McpServer::new();
     let limit = u64::try_from(MAX_MESSAGE_BYTES)
         .unwrap_or(u64::MAX)
