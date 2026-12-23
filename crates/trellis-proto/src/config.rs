@@ -1804,6 +1804,11 @@ mod tests {
         ] {
             assert!(validate_ai_endpoint(bad).is_err(), "{bad:?}");
         }
-        assert!(validate_ai_endpoint(&format!("http://{}:80", "a".repeat(250))).is_err());
+        // 7 + 246 + 3 = 256 bytes is the limit exactly; one more is refused.
+        assert_eq!(
+            validate_ai_endpoint(&format!("http://{}:80", "a".repeat(246))),
+            Ok(())
+        );
+        assert!(validate_ai_endpoint(&format!("http://{}:80", "a".repeat(247))).is_err());
     }
 }
