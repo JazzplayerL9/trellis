@@ -6,14 +6,33 @@
 # 1. Export standard Wayland / XDG desktop environment variables.
 # 2. Import session environment into systemd --user and D-Bus activation.
 # 3. Start `trellis-session.target` (trellis-supervisor + trellis-shell).
+#    `trellis-comp --session` then starts the polkit agent, XDG autostart and `[[autostart]]`
+#    apps once the compositor is ready (see `trellis-session autostart --dry-run`).
 # 4. Run `trellis-comp` and, on clean exit (e.g. Super+Shift+E), tear down
 #    `trellis-session.target` cleanly so the login manager resumes with zero
 #    orphaned user daemons.
 
 set -eu
 
-export XDG_CURRENT_DESKTOP="trellis"
-export XDG_SESSION_DESKTOP="trellis"
+# `trellis-session autostart --dry-run`: print what this login autostarts, without starting
+# anything (and without touching systemd or the running session).
+if [ "${1:-}" = "autostart" ]; then
+    case "${2:-}" in
+        --dry-run) exec trellis-comp --autostart-dry-run ;;
+        *)
+            printf 'usage: trellis-session autostart --dry-run\n' >&2
+            exit 2
+            ;;
+    esac
+fi
+
+# Desktop identity (matches DesktopNames=Trellis in trellis.desktop). Apps use it for
+# OnlyShowIn/NotShowIn, and xdg-desktop-portal looks for `trellis-portals.conf` (it lowercases
+# the name). Display managers set DESKTOP_SESSION to the session file's path or name;
+# normalize it to the name.
+export XDG_CURRENT_DESKTOP="Trellis"
+export XDG_SESSION_DESKTOP="Trellis"
+export DESKTOP_SESSION="trellis"
 export XDG_SESSION_TYPE="wayland"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-trellis-0}"
 export ELECTRON_OZONE_PLATFORM_HINT="${ELECTRON_OZONE_PLATFORM_HINT:-wayland}"
@@ -26,7 +45,7 @@ export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
 export QT_WAYLAND_RECONNECT="${QT_WAYLAND_RECONNECT:-1}"
 
 # Every variable this session exports into systemd/D-Bus, so cleanup can remove them all.
-SESSION_VARS="WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE \
+SESSION_VARS="WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE \
 MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM QT_WAYLAND_RECONNECT ELECTRON_OZONE_PLATFORM_HINT \
 GDK_BACKEND SDL_VIDEODRIVER"
 
