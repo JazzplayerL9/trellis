@@ -380,7 +380,11 @@ fn the_bell_stands_between_clock_and_power_in_every_style() -> TestResult {
             for shot in [&quiet, &unread] {
                 let (x0, x1) = shot.regions.notify.ok_or("no bell")?;
                 let power = shot.regions.power.ok_or("no power")?;
-                assert!(power.1 <= x0 && x0 < x1 && x1 < 1280, "{style:?} {x0} {x1}");
+                // Spans round outward, so at scale 2 neighbours may share one logical pixel.
+                assert!(
+                    power.1 <= x0 + 1 && x0 < x1 && x1 < 1280,
+                    "{style:?} {x0} {x1}"
+                );
                 // Everything left of the bell moved over; nothing right of it changed.
                 let moved = shot.changed_columns(&without);
                 assert!(moved.iter().any(|x| (x0 * scale..x1 * scale).contains(x)));
