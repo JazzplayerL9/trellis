@@ -62,6 +62,16 @@ position = "center"     # "center", "top" or "bottom"
 
 Without `bemenu` or `j4-dmenu-desktop` on `PATH`, `Super+R` falls back to the older terminal launcher (`foot` running `trellis-shell --launcher`).
 
+### System Tray (`StatusNotifierItem`)
+
+The bar shows tray icons just left of the clock: Insync, KeePassXC, Proton VPN, Discord, Steam and any other app that speaks `StatusNotifierItem` / `AppIndicator` over the session bus. Left click activates the app, middle click is its secondary action, scrolling is passed on, and right click opens the app's menu (labels, separators, checkboxes, radio items, submenus, disabled rows) as a popup that `Escape` or a click elsewhere closes. If no other program provides `org.kde.StatusNotifierWatcher`, the bar provides it. NetworkManager's applet needs its indicator mode to show up:
+
+```sh
+nm-applet --indicator
+```
+
+Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and the app's own icon path; an icon that exists only as SVG is drawn as the app's initial for now. Remove `"tray"` from `[bar] modules` to turn the tray off (the bar then leaves the watcher name to another bar).
+
 ### Compositor-Enforced Privacy Blackout Mode (`Super+Shift+P`)
 ![Trellis Desktop Privacy Blackout Mode](./docs/screenshots/trellis-privacy-blackout.png)
 
@@ -78,6 +88,7 @@ Without `bemenu` or `j4-dmenu-desktop` on `PATH`, `Super+R` falls back to the ol
 | `trellis-shell` (`wlr-layer-shell` bar, `Super+R` terminal launcher fallback, `--exec-app` Chromium/Brave `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
 | `Super+R` themed bemenu launcher (`j4-dmenu-desktop` + `bemenu`, `[launcher]` config; general `wlr-layer-shell` placement and exclusive keyboard focus) | 2 | Headless E2E-tested; not yet verified on hardware |
 | `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
+| System tray: `StatusNotifierWatcher` (served when free) + host, item icons (pixmaps, PNG theme lookup), click dispatch, dbusmenu popup (overlay layer surface, keyboard + pointer) | 2 | Tested on a private `dbus-daemon` and a headless compositor; not yet verified on hardware; no SVG icons or tooltips |
 | Stay awake: app idle inhibitors (`zwp_idle_inhibit_manager_v1`), `trellis-awake on\|sleep\|off\|toggle\|status`, `Super+Shift+A` (no idle lock/screen-off) / `Super+Ctrl+A` (also a logind block on sleep and lid close), bar indicator, `privacy.stay_awake_default` | 2 | Headless E2E-tested with a fake logind; not yet verified on hardware |
 | `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |
 | `trellis-sandbox` (Landlock + seccomp launcher for AI/MCP helpers) + supervisor-assigned helper roles | 3 | Built and adversarially tested; no helpers wired to start yet |

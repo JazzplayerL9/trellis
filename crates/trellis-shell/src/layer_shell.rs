@@ -11,6 +11,11 @@
 //! rendered at full resolution instead of being upscaled by the compositor. Text goes through
 //! [`crate::text`] (the `bar.font_family` font via fontconfig); layout stays in logical pixels
 //! so the tag pills keep matching the compositor's click hit-test.
+//!
+//! With a tray attached ([`LayerShellClient::set_tray`]) the bar also draws the tray icons
+//! (the `tray` module, left of the clock), turns clicks and scrolls on them into
+//! [`TrayCommand`]s, and shows an open tray menu in a second, full-output `overlay` layer
+//! surface (`trellis-tray-menu`) that takes the keyboard; see [`crate::tray::menu_ui`].
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -21,7 +26,7 @@ use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::pointer::{
-    BTN_LEFT, PointerEvent, PointerEventKind, PointerHandler,
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, PointerEvent, PointerEventKind, PointerHandler,
 };
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
@@ -39,8 +44,8 @@ use thiserror::Error;
 use trellis_proto::config::{BarEdge, BarModule};
 use trellis_proto::{AiProviderMode, BatteryStatus, PowerProfile, StateSnapshot, VoiceState};
 use wayland_client::globals::registry_queue_init;
-use wayland_client::protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
-use wayland_client::{Connection, EventQueue, QueueHandle};
+use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 
 use crate::bar::{TagVisual, tag_visual_state};
 use crate::canvas::Canvas;
@@ -48,6 +53,10 @@ use crate::drawer::{next_power_profile_name, set_power_profile_detached, spawn_d
 use crate::ipc_client::LiveShellState;
 use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
+use crate::tray::icon::scale_to_fit;
+use crate::tray::{ItemStatus, TrayButton, TrayCommand, TrayHandle, TrayItemView, click_command};
+
+mod tray_menu;
 
 /// Errors produced when connecting or dispatching the `wlr-layer-shell-v1` surface client.
 #[derive(Debug, Error)]
@@ -69,8 +78,19 @@ pub enum LayerShellError {
     ShmPool(String),
 }
 
+/// One tray icon's clickable span `[x0, x1)`, in the same pixels as [`BarHitRegions`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraySpan {
+    /// The item's key ([`TrayItemView::key`]).
+    pub key: String,
+    /// Left edge.
+    pub x0: u32,
+    /// Right edge (exclusive).
+    pub x1: u32,
+}
+
 /// Clickable / scrollable right-side widget horizontal spans `(x0, x1)` in bar pixels.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BarHitRegions {
     /// Horizontal span of the `PipeWire` audio pill (`VOL xx%` / `MUTE`).
     pub audio: Option<(u32, u32)>,
@@ -78,6 +98,20 @@ pub struct BarHitRegions {
     pub power: Option<(u32, u32)>,
     /// Horizontal span of the `TOOLS` Rhai drawer launcher pill.
     pub tools: Option<(u32, u32)>,
+    /// Tray icons, left to right.
+    pub tray: Vec<TraySpan>,
+}
+
+/// The tray icon under logical pointer `x`, if any.
+#[must_use]
+pub fn hit_test_tray(x: f64, regions: &BarHitRegions) -> Option<&TraySpan> {
+    if !x.is_finite() || x < 0.0 {
+        return None;
+    }
+    regions
+        .tray
+        .iter()
+        .find(|s| x >= f64::from(s.x0) && x < f64::from(s.x1))
 }
 
 /// Interactive bar widget hit by a pointer click or scroll event.
@@ -153,9 +187,47 @@ struct LayerBarState {
     configured: bool,
     closed: bool,
     frames_committed: u64,
+    /// Kept to create the tray menu's overlay surface on demand.
+    compositor: CompositorState,
+    /// Kept to create the tray menu's overlay surface on demand.
+    layer_shell: LayerShell,
+    qh: QueueHandle<Self>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// The tray thread, once started ([`LayerShellClient::set_tray`]).
+    tray: Option<TrayHandle>,
+    /// Tray items as of the last frame (what the hit regions refer to).
+    tray_items: Vec<TrayItemView>,
+    /// Icon size last reported to the tray thread (device px).
+    tray_icon_px: u32,
+    /// The open tray menu, if any.
+    menu: Option<tray_menu::MenuSurface>,
+    /// Serial of the menu the user dismissed (not reopened while the model still has it).
+    dismissed_menu: Option<u64>,
 }
 
 impl LayerBarState {
+    /// Latest tray items (empty without a tray thread or with the `tray` module off).
+    fn current_tray_items(&self, snapshot: &StateSnapshot) -> Vec<TrayItemView> {
+        if !snapshot.config.bar.has_module(BarModule::Tray) {
+            return Vec::new();
+        }
+        self.tray
+            .as_ref()
+            .and_then(|t| t.model.lock().ok().map(|m| m.items.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Tells the tray thread the icon size (device px) this frame draws at, if it changed.
+    fn report_tray_icon_px(&mut self, buf_h: u32, scale: u32) {
+        let icon_px = tray_icon_px(buf_h, scale);
+        if icon_px != self.tray_icon_px
+            && let Some(tray) = &self.tray
+        {
+            self.tray_icon_px = icon_px;
+            tray.send(TrayCommand::SetIconSize(icon_px));
+        }
+    }
+
     fn draw(&mut self) {
         if !self.configured || self.width == 0 || self.height == 0 {
             return;
@@ -176,13 +248,6 @@ impl LayerBarState {
             return;
         }
 
-        let Ok((buffer, canvas)) =
-            self.pool
-                .create_buffer(w_i32, h_i32, stride, wl_shm::Format::Argb8888)
-        else {
-            return;
-        };
-
         let (snapshot, stay_awake) = self.shared.lock().map_or_else(
             |_| (StateSnapshot::default(), None),
             |g| (g.snapshot.clone(), g.stay_awake_label),
@@ -193,6 +258,14 @@ impl LayerBarState {
             TextSource::Fixed(fixed) => Arc::clone(fixed),
         };
         let clock = trellis_proto::format_clock(&Local::now(), &snapshot.config.bar.clock_format);
+        self.tray_items = self.current_tray_items(&snapshot);
+        self.report_tray_icon_px(buf_h, scale);
+        let Ok((buffer, canvas)) =
+            self.pool
+                .create_buffer(w_i32, h_i32, stride, wl_shm::Format::Argb8888)
+        else {
+            return;
+        };
 
         self.hit_regions = render_bar_bgra(
             canvas,
@@ -201,6 +274,7 @@ impl LayerBarState {
                 height: buf_h,
                 scale,
                 stay_awake,
+                tray: &self.tray_items,
             },
             &snapshot,
             &theme,
@@ -245,7 +319,7 @@ const HIT_SLOP: u32 = 4;
 
 /// Size of one bar frame in buffer pixels, plus the integer scale they were derived from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BarFrame {
+pub struct BarFrame<'a> {
     /// Buffer width (logical width × scale).
     pub width: u32,
     /// Buffer height (logical height × scale).
@@ -254,6 +328,21 @@ pub struct BarFrame {
     pub scale: u32,
     /// Stay-awake indicator text (`None`: nothing keeps the machine awake).
     pub stay_awake: Option<&'static str>,
+    /// Tray items to draw (`Passive` ones are skipped); empty for no tray.
+    pub tray: &'a [TrayItemView],
+}
+
+/// Distance from the bar's top and bottom edge to a tray icon (logical px).
+const TRAY_INSET_Y: u32 = 4;
+/// Gap between tray icons (logical px).
+const TRAY_GAP: u32 = 8;
+
+/// Tray icon size in device pixels for a bar `buf_h` buffer pixels tall at `scale`.
+#[must_use]
+pub fn tray_icon_px(buf_h: u32, scale: u32) -> u32 {
+    buf_h
+        .saturating_sub(TRAY_INSET_Y.saturating_mul(scale.clamp(1, MAX_BUFFER_SCALE)) * 2)
+        .max(1)
 }
 
 /// The stay-awake indicator from the compositor's status file at `path`.
@@ -332,11 +421,11 @@ impl BarPainter<'_, '_> {
 /// Layout, left to right: the nine tag pills (focused tag as an accent pill, urgent as an
 /// urgent pill, occupied tags in the foreground colour, empty ones muted), the layout symbol,
 /// and the focused window title (ellipsized to the free space). Right to left: the clock,
-/// battery, audio, the `Tools` drawer pill, AI status, and the Privacy Blackout pill while it
-/// is active. Secondary segments use the muted colour unless they carry an alert.
+/// the tray icons, battery, audio, the `Tools` drawer pill, AI status, and the Privacy
+/// Blackout pill while it is active. Secondary segments use the muted colour unless they carry an alert.
 pub fn render_bar_bgra(
     pixels: &mut [u8],
-    frame: BarFrame,
+    frame: BarFrame<'_>,
     snapshot: &StateSnapshot,
     theme: &ResolvedTheme,
     text: &TextRenderer,
@@ -371,7 +460,7 @@ pub fn render_bar_bgra(
         p.px(EDGE_PAD)
     };
 
-    let (right_start, regions) = paint_right_segments(&mut p, snapshot, clock, frame.stay_awake);
+    let (right_start, regions) = paint_right_segments(&mut p, snapshot, clock, &frame);
 
     if snapshot.config.bar.has_module(BarModule::WindowTitle) {
         let title = active_out
@@ -394,6 +483,15 @@ pub fn render_bar_bgra(
         audio: to_logical(regions.audio),
         power: to_logical(regions.power),
         tools: to_logical(regions.tools),
+        tray: regions
+            .tray
+            .into_iter()
+            .map(|s| TraySpan {
+                key: s.key,
+                x0: s.x0 / scale,
+                x1: s.x1.div_ceil(scale),
+            })
+            .collect(),
     }
 }
 
@@ -443,7 +541,7 @@ fn paint_right_segments(
     p: &mut BarPainter<'_, '_>,
     snapshot: &StateSnapshot,
     clock: &str,
-    stay_awake: Option<&str>,
+    frame: &BarFrame<'_>,
 ) -> (u32, BarHitRegions) {
     let theme = *p.theme;
     let gap = p.px(SEGMENT_GAP);
@@ -455,6 +553,13 @@ fn paint_right_segments(
         right = p
             .right_label(right, clock, theme.foreground)
             .saturating_sub(gap);
+    }
+
+    if snapshot.config.bar.has_module(BarModule::Tray) {
+        let left = paint_tray(p, right, frame.tray, &mut regions.tray);
+        if left != right {
+            right = left.saturating_sub(gap);
+        }
     }
 
     // Live UPower battery & power-profile segment (click cycles the power profile).
@@ -490,7 +595,7 @@ fn paint_right_segments(
     }
 
     // Stay awake (`trellis-awake`, `Super+Shift+A`, or an app's idle inhibitor).
-    if let Some(label) = stay_awake {
+    if let Some(label) = frame.stay_awake {
         right = p
             .right_label(right, label, theme.accent)
             .saturating_sub(gap);
@@ -508,6 +613,88 @@ fn paint_right_segments(
     }
 
     (right.saturating_add(gap), regions)
+}
+
+/// Paints the shown tray icons ending at `right` (buffer px), left to right in registration
+/// order, recording their spans; returns the left edge (`right` when nothing is shown).
+fn paint_tray(
+    p: &mut BarPainter<'_, '_>,
+    right: u32,
+    items: &[TrayItemView],
+    spans: &mut Vec<TraySpan>,
+) -> u32 {
+    let shown: Vec<&TrayItemView> = items.iter().filter(|i| i.is_shown()).collect();
+    let Ok(count) = u32::try_from(shown.len()) else {
+        return right;
+    };
+    if count == 0 {
+        return right;
+    }
+    let size = tray_icon_px(p.canvas.height(), p.scale);
+    let gap = p.px(TRAY_GAP);
+    let total = size
+        .saturating_mul(count)
+        .saturating_add(gap.saturating_mul(count - 1));
+    let left = right.saturating_sub(total);
+    let top = p.canvas.height().saturating_sub(size) / 2;
+    let mut x = left;
+    for item in shown {
+        paint_tray_icon(p, x, top, size, item);
+        spans.push(TraySpan {
+            key: item.key.clone(),
+            x0: x.saturating_sub(gap / 2),
+            x1: x.saturating_add(size).saturating_add(gap / 2),
+        });
+        x = x.saturating_add(size).saturating_add(gap);
+    }
+    left
+}
+
+/// One tray icon at `(x, top)`, `size` px square: the decoded icon (rescaled if the tray
+/// thread has not caught up with a scale change yet) or a letter glyph, with an accent ring
+/// while the item needs attention.
+fn paint_tray_icon(p: &mut BarPainter<'_, '_>, x: u32, top: u32, size: u32, item: &TrayItemView) {
+    let theme = *p.theme;
+    #[allow(clippy::cast_precision_loss)]
+    let half = size as f32 / 2.0;
+    if item.status == ItemStatus::NeedsAttention {
+        let ring = p.scale.saturating_add(p.scale / 2).max(1);
+        let outer = size.saturating_add(ring * 2);
+        #[allow(clippy::cast_precision_loss)]
+        let outer_r = outer as f32 / 2.0;
+        p.canvas.fill_rounded_rect(
+            x.saturating_sub(ring),
+            top.saturating_sub(ring),
+            outer,
+            outer,
+            outer_r,
+            theme.accent,
+        );
+        p.canvas
+            .fill_rounded_rect(x, top, size, size, half, theme.background);
+    }
+    if let Some(icon) = item.current_icon() {
+        let scaled;
+        let img = if icon.width() == size && icon.height() == size {
+            icon.as_ref()
+        } else {
+            scaled = scale_to_fit(icon, size);
+            &scaled
+        };
+        p.canvas
+            .blit_premultiplied(x, top, img.width(), img.height(), img.pixels());
+        return;
+    }
+    // No decodable icon (SVG-only or missing): a muted disc with the app's initial.
+    p.canvas
+        .fill_rounded_rect(x, top, size, size, half, theme.muted);
+    let letter = item.fallback_letter().to_string();
+    let lw = p.measure(&letter);
+    p.label(
+        x.saturating_add(size.saturating_sub(lw) / 2),
+        &letter,
+        theme.background,
+    );
 }
 
 fn format_power_pill(
@@ -580,9 +767,13 @@ impl CompositorHandler for LayerBarState {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         new_factor: i32,
     ) {
+        if surface != self.layer.wl_surface() {
+            // The menu overlay follows the bar's scale (same output).
+            return;
+        }
         let scale = u32::try_from(new_factor)
             .unwrap_or(1)
             .clamp(1, MAX_BUFFER_SCALE);
@@ -601,8 +792,16 @@ impl CompositorHandler for LayerBarState {
     ) {
     }
 
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
-        self.draw();
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if surface == self.layer.wl_surface() {
+            self.draw();
+        }
     }
 
     fn surface_enter(
@@ -635,18 +834,26 @@ impl OutputHandler for LayerBarState {
 }
 
 impl LayerShellHandler for LayerBarState {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.closed = true;
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.is_menu_surface(layer.wl_surface()) {
+            self.close_menu(true);
+        } else {
+            self.closed = true;
+        }
     }
 
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
+        if self.is_menu_surface(layer.wl_surface()) {
+            self.menu_configured(configure.new_size);
+            return;
+        }
         if configure.new_size.0 > 0 {
             self.width = configure.new_size.0;
         }
@@ -684,6 +891,10 @@ impl SeatHandler for LayerBarState {
         {
             self.pointer = Some(ptr);
         }
+        // Only the tray menu ever takes keyboard focus (the bar is `KeyboardInteractivity::None`).
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = Some(seat.get_keyboard(qh, ()));
+        }
     }
 
     fn remove_capability(
@@ -697,6 +908,11 @@ impl SeatHandler for LayerBarState {
             && let Some(ptr) = self.pointer.take()
         {
             ptr.release();
+        }
+        if capability == Capability::Keyboard
+            && let Some(kbd) = self.keyboard.take()
+        {
+            kbd.release();
         }
     }
 
@@ -712,29 +928,24 @@ impl PointerHandler for LayerBarState {
         events: &[PointerEvent],
     ) {
         for ev in events {
+            if self.is_menu_surface(&ev.surface) {
+                self.menu_pointer(ev);
+                continue;
+            }
             match ev.kind {
-                PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
-                    match hit_test_bar_widgets(ev.position.0, &self.hit_regions) {
-                        Some(BarWidgetHit::Audio) => {
-                            spawn_detached(
-                                "wpctl",
-                                &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
-                            );
-                        }
-                        Some(BarWidgetHit::Power) => {
-                            let current = self
-                                .shared
-                                .lock()
-                                .map_or(PowerProfile::Balanced, |g| g.snapshot.power.profile);
-                            set_power_profile_detached(next_power_profile_name(current));
-                        }
-                        Some(BarWidgetHit::Tools) => {
-                            spawn_detached("trellis-shell", &["--drawer"]);
-                        }
-                        None => {}
+                PointerEventKind::Press { button, .. } => {
+                    if !self.tray_press(ev.position.0, button) && button == BTN_LEFT {
+                        self.bar_widget_click(ev.position.0);
                     }
                 }
-                PointerEventKind::Axis { vertical, .. } => {
+                PointerEventKind::Axis {
+                    vertical,
+                    horizontal,
+                    ..
+                } => {
+                    if self.tray_scroll(ev.position.0, vertical, horizontal) {
+                        continue;
+                    }
                     if hit_test_bar_widgets(ev.position.0, &self.hit_regions)
                         == Some(BarWidgetHit::Audio)
                         && let Some(step) = audio_scroll_arg(vertical.absolute)
@@ -747,6 +958,131 @@ impl PointerHandler for LayerBarState {
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+impl LayerBarState {
+    /// A left click on the audio / power / tools widgets.
+    fn bar_widget_click(&self, x: f64) {
+        match hit_test_bar_widgets(x, &self.hit_regions) {
+            Some(BarWidgetHit::Audio) => {
+                spawn_detached("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+            }
+            Some(BarWidgetHit::Power) => {
+                let current = self
+                    .shared
+                    .lock()
+                    .map_or(PowerProfile::Balanced, |g| g.snapshot.power.profile);
+                set_power_profile_detached(next_power_profile_name(current));
+            }
+            Some(BarWidgetHit::Tools) => {
+                spawn_detached("trellis-shell", &["--drawer"]);
+            }
+            None => {}
+        }
+    }
+
+    /// Screen y for a tray item's `Activate`/`ContextMenu`: the bar's inner edge, where an
+    /// app's own popup should appear.
+    fn tray_screen_y(&self) -> i32 {
+        let (edge, bar_h) = self.shared.lock().map_or((BarEdge::Top, self.height), |g| {
+            (
+                g.snapshot.config.bar.edge,
+                u32::from(g.snapshot.config.bar.height_px),
+            )
+        });
+        let out_h = self
+            .output_state
+            .outputs()
+            .next()
+            .and_then(|o| self.output_state.info(&o))
+            .and_then(|i| i.logical_size)
+            .map_or(0, |(_, h)| h);
+        match edge {
+            BarEdge::Top => i32::try_from(bar_h).unwrap_or(0),
+            BarEdge::Bottom => out_h.saturating_sub(i32::try_from(bar_h).unwrap_or(0)),
+        }
+    }
+
+    /// Dispatches a press on a tray icon; `false` if `x` is not on one.
+    fn tray_press(&self, x: f64, button: u32) -> bool {
+        let Some(span) = hit_test_tray(x, &self.hit_regions) else {
+            return false;
+        };
+        let button = match button {
+            BTN_LEFT => TrayButton::Left,
+            BTN_MIDDLE => TrayButton::Middle,
+            BTN_RIGHT => TrayButton::Right,
+            _ => return true,
+        };
+        let (Some(tray), Some(item)) = (
+            &self.tray,
+            self.tray_items.iter().find(|i| i.key == span.key),
+        ) else {
+            return true;
+        };
+        // The icon's centre, so menus and app popups line up with it.
+        let cx = i32::try_from(span.x0.saturating_add(span.x1) / 2).unwrap_or(0);
+        tray.send(click_command(item, button, cx, self.tray_screen_y()));
+        true
+    }
+
+    /// Forwards a scroll over a tray icon as `Scroll`; `false` if `x` is not on one.
+    fn tray_scroll(
+        &self,
+        x: f64,
+        vertical: smithay_client_toolkit::seat::pointer::AxisScroll,
+        horizontal: smithay_client_toolkit::seat::pointer::AxisScroll,
+    ) -> bool {
+        let Some(span) = hit_test_tray(x, &self.hit_regions) else {
+            return false;
+        };
+        let steps = |a: smithay_client_toolkit::seat::pointer::AxisScroll| {
+            if a.discrete != 0 {
+                a.discrete
+            } else if a.absolute.is_finite() {
+                // Continuous (touchpad) scrolling: about one step per 10 px.
+                #[allow(clippy::cast_possible_truncation)]
+                let s = (a.absolute / 10.0).round().clamp(-100.0, 100.0) as i32;
+                s
+            } else {
+                0
+            }
+        };
+        if let Some(tray) = &self.tray {
+            for (delta, is_vertical) in [(steps(vertical), true), (steps(horizontal), false)] {
+                if delta != 0 {
+                    tray.send(TrayCommand::Scroll {
+                        key: span.key.clone(),
+                        delta,
+                        vertical: is_vertical,
+                    });
+                }
+            }
+        }
+        true
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for LayerBarState {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // Raw evdev codes are enough for menu navigation (Escape, arrows, Enter), so no keymap
+        // is loaded; the keymap fd is simply dropped (closed).
+        if let wl_keyboard::Event::Key {
+            key,
+            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+            ..
+        } = event
+        {
+            state.menu_key(key);
         }
     }
 }
@@ -857,6 +1193,15 @@ impl LayerShellClient {
             configured: false,
             closed: false,
             frames_committed: 0,
+            compositor,
+            layer_shell,
+            qh: qh.clone(),
+            keyboard: None,
+            tray: None,
+            tray_items: Vec::new(),
+            tray_icon_px: 0,
+            menu: None,
+            dismissed_menu: None,
         };
 
         Ok(Self { queue, state })
@@ -881,10 +1226,25 @@ impl LayerShellClient {
     /// Returns [`LayerShellError::Dispatch`] if flushing the Wayland connection fails.
     pub fn redraw_and_flush(&mut self) -> Result<(), LayerShellError> {
         self.state.draw();
+        self.state.sync_tray_menu();
         self.queue
             .flush()
             .map_err(|e| LayerShellError::Dispatch(e.to_string()))?;
         Ok(())
+    }
+
+    /// Attaches the system tray thread ([`crate::tray::spawn_tray`]): its items are drawn in
+    /// the `tray` bar module, clicks on them are sent back to it, and its menus open in an
+    /// overlay surface. The next [`Self::redraw_and_flush`] picks it up.
+    pub fn set_tray(&mut self, tray: TrayHandle) {
+        self.state.tray = Some(tray);
+        self.state.tray_icon_px = 0;
+    }
+
+    /// Whether a tray menu surface is currently open.
+    #[must_use]
+    pub const fn tray_menu_open(&self) -> bool {
+        self.state.menu.is_some()
     }
 
     /// Returns whether the compositor has closed this layer surface.
@@ -910,6 +1270,7 @@ mod tests {
             tools: Some((900, 960)),
             audio: Some((980, 1060)),
             power: Some((1080, 1170)),
+            tray: Vec::new(),
         };
         assert_eq!(
             hit_test_bar_widgets(925.0, &regions),
@@ -984,6 +1345,16 @@ mod tests {
         scale: u32,
         stay_awake: Option<&'static str>,
     ) -> Frame {
+        render_full(snap, text, scale, stay_awake, &[])
+    }
+
+    fn render_full(
+        snap: &StateSnapshot,
+        text: &TextRenderer,
+        scale: u32,
+        stay_awake: Option<&'static str>,
+        tray: &[TrayItemView],
+    ) -> Frame {
         let theme = ResolvedTheme::from_config(&snap.config.theme);
         let (w, h) = (1280 * scale, u32::from(snap.config.bar.height_px) * scale);
         let mut pixels = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
@@ -994,6 +1365,7 @@ mod tests {
                 height: h,
                 scale,
                 stay_awake,
+                tray,
             },
             snap,
             &theme,
@@ -1223,6 +1595,7 @@ mod tests {
                 height: 0,
                 scale: 0,
                 stay_awake: None,
+                tray: &[],
             },
             &snap,
             &theme,
@@ -1236,12 +1609,177 @@ mod tests {
                 height: 64,
                 scale: u32::MAX,
                 stay_awake: Some("Awake"),
+                tray: &[],
             },
             &snap,
             &theme,
             &text,
             "clock",
         );
+    }
+
+    fn tray_item(key: &str, status: ItemStatus, rgb: Option<[u8; 3]>, px: u32) -> TrayItemView {
+        let icon = rgb.and_then(|[r, g, b]| {
+            let len = usize::try_from(px * px).ok()?;
+            crate::tray::icon::IconImage::new(px, px, [b, g, r, 255].repeat(len)).map(Arc::new)
+        });
+        TrayItemView {
+            key: key.to_owned(),
+            id: key.to_owned(),
+            title: "Vault".to_owned(),
+            tooltip: String::new(),
+            status,
+            icon,
+            attention_icon: None,
+            has_menu: true,
+            item_is_menu: false,
+        }
+    }
+
+    #[test]
+    fn tray_draws_item_pixels_left_of_the_clock_and_skips_passive_items()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let text = test_renderer()?;
+        let snap = sample_snapshot();
+        let red = Color32::from_rgb(220, 20, 30);
+        for scale in [1_u32, 2] {
+            let size = tray_icon_px(28 * scale, scale);
+            assert_eq!(size, 20 * scale);
+            let items = [
+                tray_item("a", ItemStatus::Active, Some([220, 20, 30]), size),
+                tray_item("hidden", ItemStatus::Passive, Some([0, 255, 0]), size),
+                // A stale icon size (scale just changed) is rescaled, not clipped.
+                tray_item("b", ItemStatus::Active, Some([220, 20, 30]), 7),
+            ];
+            let without = render(&snap, &text, scale);
+            let with = render_full(&snap, &text, scale, None, &items);
+            let spans = &with.regions.tray;
+            assert_eq!(
+                spans.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+                vec!["a", "b"],
+                "passive items are not drawn"
+            );
+            let (a, b) = (spans.first().ok_or("a")?, spans.get(1).ok_or("b")?);
+            assert!(a.x1 <= b.x0 + 1, "left to right in registration order");
+            // The icon's centre pixel is the item's colour (buffer coordinates).
+            let centre = |span: &TraySpan| (u32::midpoint(span.x0, span.x1) * scale, 14 * scale);
+            for span in [a, b] {
+                let (cx, cy) = centre(span);
+                assert_eq!(
+                    with.px(cx, cy),
+                    Some(bgra(red)),
+                    "icon pixels at scale {scale}"
+                );
+            }
+            assert_eq!(
+                with.count(Color32::from_rgb(0, 255, 0)),
+                0,
+                "no passive pixels"
+            );
+            assert_eq!(without.count(red), 0, "no tray, no icon pixels");
+            // The tray sits between the Tools pill and the clock: widgets keep their order.
+            let tools = with.regions.tools.ok_or("tools")?;
+            assert!(tools.1 <= a.x0, "tray right of the other widgets");
+            assert!(b.x1 <= 1280 - EDGE_PAD, "left of the clock");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tray_attention_ring_fallback_glyph_and_module_toggle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let text = test_renderer()?;
+        let mut snap = sample_snapshot();
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        let size = tray_icon_px(28, 1);
+        let plain = render_full(
+            &snap,
+            &text,
+            1,
+            None,
+            &[tray_item("a", ItemStatus::Active, Some([1, 2, 3]), size)],
+        );
+        let alert = render_full(
+            &snap,
+            &text,
+            1,
+            None,
+            &[tray_item(
+                "a",
+                ItemStatus::NeedsAttention,
+                Some([1, 2, 3]),
+                size,
+            )],
+        );
+        let span = alert.regions.tray.first().ok_or("span")?;
+        let ring_x = u32::midpoint(span.x0, span.x1);
+        // One pixel above the icon (inset 4) is the accent ring (anti-aliased, so within a few
+        // levels) only while attention is needed.
+        let near = |got: Option<[u8; 4]>, want: Color32| {
+            got.is_some_and(|g| g.iter().zip(bgra(want)).all(|(a, b)| a.abs_diff(b) <= 4))
+        };
+        assert!(near(alert.px(ring_x, TRAY_INSET_Y - 1), theme.accent));
+        assert_eq!(
+            plain.px(ring_x, TRAY_INSET_Y - 1),
+            Some(bgra(theme.background))
+        );
+
+        // No icon: a muted disc with the initial.
+        let glyph = render_full(
+            &snap,
+            &text,
+            1,
+            None,
+            &[tray_item("a", ItemStatus::Active, None, size)],
+        );
+        let span = glyph.regions.tray.first().ok_or("span")?;
+        assert_eq!(glyph.px(span.x0 + 6, 14), Some(bgra(theme.muted)));
+
+        // The `tray` module off: nothing drawn, no spans.
+        snap.config.bar.modules.retain(|m| *m != BarModule::Tray);
+        let off = render_full(
+            &snap,
+            &text,
+            1,
+            None,
+            &[tray_item("a", ItemStatus::Active, Some([1, 2, 3]), size)],
+        );
+        assert_eq!(off.regions.tray, Vec::<TraySpan>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn tray_hit_test_finds_the_span() {
+        let regions = BarHitRegions {
+            tray: vec![
+                TraySpan {
+                    key: "a".to_owned(),
+                    x0: 100,
+                    x1: 128,
+                },
+                TraySpan {
+                    key: "b".to_owned(),
+                    x0: 128,
+                    x1: 156,
+                },
+            ],
+            ..BarHitRegions::default()
+        };
+        assert_eq!(
+            hit_test_tray(100.0, &regions).map(|s| s.key.as_str()),
+            Some("a")
+        );
+        assert_eq!(
+            hit_test_tray(127.9, &regions).map(|s| s.key.as_str()),
+            Some("a")
+        );
+        assert_eq!(
+            hit_test_tray(128.0, &regions).map(|s| s.key.as_str()),
+            Some("b")
+        );
+        assert_eq!(hit_test_tray(156.0, &regions), None);
+        assert_eq!(hit_test_tray(-1.0, &regions), None);
+        assert_eq!(hit_test_tray(f64::NAN, &regions), None);
     }
 
     #[test]

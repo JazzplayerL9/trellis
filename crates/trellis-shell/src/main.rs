@@ -216,8 +216,53 @@ fn exec_app_if_requested() -> Option<std::io::Error> {
         .then(|| exec_app(raw.collect()))
 }
 
-/// The `--layer-shell` bar: redraws when the supervisor state, the clock or the stay-awake
-/// label changes, until the compositor closes the connection.
+/// How long the bar waits for the supervisor's config before deciding on the tray anyway.
+const TRAY_START_GRACE: Duration = Duration::from_secs(3);
+
+/// Starts the system tray thread once the bar knows whether its config enables the `tray`
+/// module: after the first supervisor snapshot, or after [`TRAY_START_GRACE`] with the
+/// defaults. Started once; turning the module off later only hides the icons. Not starting
+/// it at all when the module is off leaves the `StatusNotifierWatcher` name free for another
+/// bar (waybar).
+struct TrayStarter {
+    started_at: std::time::Instant,
+    decided: bool,
+}
+
+impl TrayStarter {
+    fn poll(
+        &mut self,
+        client: &mut LayerShellClient,
+        shared: &Mutex<LiveShellState>,
+        dirty: &Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        if self.decided {
+            return;
+        }
+        let (connected, wanted) = shared.lock().map_or((false, false), |g| {
+            (
+                g.connected,
+                g.snapshot
+                    .config
+                    .bar
+                    .has_module(trellis_proto::config::BarModule::Tray),
+            )
+        });
+        if !connected && self.started_at.elapsed() < TRAY_START_GRACE {
+            return;
+        }
+        self.decided = true;
+        if wanted {
+            let wake = Arc::clone(dirty);
+            client.set_tray(trellis_shell::tray::spawn_tray(move || {
+                wake.store(true, std::sync::atomic::Ordering::Release);
+            }));
+        }
+    }
+}
+
+/// The `--layer-shell` bar: redraws when the supervisor state, the clock, the stay-awake
+/// label or the tray changes, until the compositor closes the connection.
 fn run_layer_shell_bar(
     socket_path: PathBuf,
     wayland_socket: Option<&std::path::Path>,
@@ -232,8 +277,13 @@ fn run_layer_shell_bar(
     client.roundtrip()?;
     let mut last_clock = String::new();
     let mut awake = StayAwakePoll::new();
+    let mut tray = TrayStarter {
+        started_at: std::time::Instant::now(),
+        decided: false,
+    };
     while !client.is_closed() {
         awake.poll(shared, &dirty);
+        tray.poll(&mut client, shared, &dirty);
         let clock_fmt = shared.lock().map_or_else(
             |_| "%H:%M".to_owned(),
             |g| g.snapshot.config.bar.clock_format.clone(),
