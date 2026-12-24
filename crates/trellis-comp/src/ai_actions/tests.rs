@@ -313,6 +313,22 @@ fn read_when_done(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
     Err(format!("{} was not written", path.display()).into())
 }
 
+/// Real windows are asked to close in `trellis-ai`'s `desktop_actions_e2e`; these have no
+/// client, so one that passes the check ends as "no such window".
+#[test]
+fn only_a_window_on_screen_is_closed() -> TestResult {
+    let mut config = TrellisConfig::default();
+    config.ai.actions.allow = ActionGroup::ALL.to_vec();
+    let mut desk = Desk::new("close", config)?;
+    let id = desk.map("a");
+    let close = DesktopAction::CloseWindow { window_id: id };
+    desk.act(&switch(0b10))?;
+    assert_eq!(desk.code(&close), Some(ActionErrorCode::Invalid));
+    desk.act(&switch(0b1))?;
+    assert_eq!(desk.code(&close), Some(ActionErrorCode::NotFound));
+    Ok(())
+}
+
 #[test]
 fn only_known_applications_start_and_without_a_shell() -> TestResult {
     let mut desk = Desk::new("launch", TrellisConfig::default())?;

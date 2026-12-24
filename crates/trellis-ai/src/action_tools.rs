@@ -150,7 +150,7 @@ fn window_spec(name: &str) -> Option<Spec> {
         "close_window" => (
             "Close a window",
             "Ask a window to close, as its close button would. The app may lose unsaved work \
-             or ask the user first, so only close what the user named.",
+             or ask the user first, so only close what the user named. It must be on a tag that is being shown.",
             json!({ "window_id": window_id() }),
             json!(["window_id"]),
         ),
