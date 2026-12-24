@@ -170,8 +170,9 @@ fn system_spec(name: &str) -> Option<Spec> {
         "launch_app" => (
             "Launch an application",
             "Start an installed application by its id from list_apps. It opens on the tag being \
-             shown, so switch_tag first if it belongs elsewhere. Commands, paths and arguments \
-             are not accepted.",
+             shown, so switch_tag first if it belongs elsewhere. A program that runs in a terminal \
+             (btop, htop, nvim) opens in a new terminal window of its own: start it directly, \
+             not a terminal first. Commands, paths and arguments are not accepted.",
             json!({ "app_id": { "type": "string", "maxLength": 240,
                 "description": "An id from list_apps, such as org.kde.dolphin." } }),
             json!(["app_id"]),

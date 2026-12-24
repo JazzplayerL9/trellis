@@ -390,6 +390,45 @@ fn only_known_applications_start_and_without_a_shell() -> TestResult {
     Ok(())
 }
 
+/// "Open btop": the entry says `Terminal=true`, and a real `foot` opens a window running it.
+#[test]
+fn a_terminal_program_opens_in_a_terminal_of_its_own() -> TestResult {
+    if !program_on_path(TERMINAL, std::env::var_os("PATH").as_deref()) {
+        return Ok(());
+    }
+    let mut desk = Desk::new("terminal", TrellisConfig::default())?;
+    let out = desk.dir.join("out");
+    let program = desk.script(
+        "monitor",
+        &format!("{{ tty; echo end; }} > '{}'; exec sleep 60", out.display()),
+    )?;
+    let apps = desk.dir.join("applications");
+    std::fs::create_dir_all(&apps)?;
+    std::fs::write(
+        apps.join("monitor.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Monitor\nTerminal=true\nExec={}\n",
+            program.display()
+        ),
+    )?;
+    desk.actions = ActionServer::isolated().with_app_dirs(vec![apps]);
+    desk.act(&DesktopAction::LaunchApp {
+        app_id: "monitor".to_owned(),
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while desk.wm().windows.is_empty() && Instant::now() < deadline {
+        desk.server.pump_once()?;
+        desk.server.send_frame_callbacks()?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let windows = desk.wm().windows;
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows.first().map(|w| w.app_id.as_str()), Some(TERMINAL));
+    let text = read_when_done(&out)?;
+    assert!(text.starts_with("/dev/pts/"), "not in a terminal: {text}");
+    Ok(())
+}
+
 #[test]
 fn launched_apps_get_their_own_kind_of_scope() {
     let scope = scope_name("org.kde.dolphin", 7);
