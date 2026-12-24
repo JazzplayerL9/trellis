@@ -457,37 +457,66 @@ impl SupervisorBroker {
             && audio.default_sink_name.is_some())
         .then(|| DesktopAction::SetVolume {
             percent: u8::try_from(audio.sink_volume_pct.min(100)).unwrap_or(100),
-            muted: audio.sink_muted,
         });
         drop(guard);
         Ok(restore_volume)
     }
 
+    /// Charges a request (`None` is an undo) against the rate limits.
+    async fn admit(&self, action: Option<&DesktopAction>) -> Result<(), ActionError> {
+        let Err(refused) = self.actions.admit(action) else {
+            return Ok(());
+        };
+        if self.is_privacy_active().await {
+            return Err(ActionError::blackout());
+        }
+        let result = Err(refused.error);
+        if refused.first
+            && let Some(action) = action
+        {
+            self.log_action(action, false, &result).await;
+        }
+        result.map(|_: ActionReport| ())
+    }
+
+    /// Checks `action` and has the compositor do it. The report includes how to undo it.
+    async fn carry_out(&self, action: &DesktopAction) -> ActionResult {
+        let restore_volume = self.check_action(action).await?;
+        let mut report = self.actions.forward(action.clone()).await?;
+        report.undo = report.undo.or(restore_volume);
+        if matches!(action, DesktopAction::SetVolume { .. }) {
+            let guard = self.inner.read().await;
+            if guard.audio.default_sink_name.is_some() && guard.audio.sink_muted {
+                report
+                    .summary
+                    .push_str(" The output is muted, and only the user can unmute it.");
+            }
+        }
+        Ok(report)
+    }
+
     /// Carries out one AI action; see [`crate::actions`] for the order of checks.
     async fn perform_action(&self, role: ClientRole, action: DesktopAction) -> ActionResult {
         self.may_act(role).await?;
+        self.admit(Some(&action)).await?;
         let _turn = self.actions.take_turn().await;
-        let mut undo = None;
-        let result = match self.check_action(&action).await {
-            Ok(restore_volume) => self.actions.forward(action.clone()).await.map(|report| {
-                undo = report.undo.or(restore_volume);
-                ActionReport {
-                    summary: report.summary,
-                    undo: None,
-                }
-            }),
+        let mut result = match action.check_requested() {
+            Ok(()) => self.carry_out(&action).await,
             Err(error) => Err(error),
         };
-        if let Some(undo) = undo {
+        if let Ok(report) = &mut result
+            && let Some(undo) = report.undo.take()
+        {
             self.actions.push_undo(undo);
         }
-        self.log_action(&action, false, &result);
+        self.log_action(&action, false, &result).await;
         result
     }
 
     /// Puts the last reversible action back, under the same checks as any action.
     async fn undo_action(&self, role: ClientRole) -> ActionResult {
         self.may_act(role).await?;
+        self.admit(None).await?;
         let _turn = self.actions.take_turn().await;
         let Some(action) = self.actions.last_undo() else {
             return Err(ActionError::new(
@@ -495,40 +524,39 @@ impl SupervisorBroker {
                 "There is no AI action left to undo.",
             ));
         };
-        let result = match self.check_action(&action).await {
-            Ok(_) => {
-                let result = self.actions.forward(action.clone()).await;
-                // A refusal that can pass keeps the step; anything else would fail again.
-                let retry = result.as_ref().is_err_and(|e| {
-                    matches!(
-                        e.code,
-                        ActionErrorCode::Locked
-                            | ActionErrorCode::PrivacyBlackout
-                            | ActionErrorCode::NotAllowed
-                            | ActionErrorCode::Unsupported
-                    )
-                });
-                if !retry {
-                    self.actions.drop_last_undo();
-                }
-                result.map(|report| ActionReport {
-                    summary: report.summary,
-                    undo: None,
-                })
-            }
-            Err(error) => Err(error),
-        };
-        self.log_action(&action, true, &result);
+        let result = self.carry_out(&action).await.map(|report| ActionReport {
+            undo: None,
+            ..report
+        });
+        // A refusal that can pass keeps the step; anything else would fail again.
+        let retry = result.as_ref().is_err_and(|e| {
+            matches!(
+                e.code,
+                ActionErrorCode::Locked
+                    | ActionErrorCode::PrivacyBlackout
+                    | ActionErrorCode::NotAllowed
+                    | ActionErrorCode::Unsupported
+            )
+        });
+        if !retry {
+            self.actions.drop_last_undo();
+        }
+        self.log_action(&action, true, &result).await;
         result
     }
 
-    fn log_action(&self, action: &DesktopAction, undo: bool, result: &ActionResult) {
+    async fn log_action(&self, action: &DesktopAction, undo: bool, result: &ActionResult) {
         let in_blackout = result
             .as_ref()
             .is_err_and(|e| e.code == ActionErrorCode::PrivacyBlackout);
-        if !in_blackout {
-            self.actions.record(action, undo, result);
+        if in_blackout {
+            return;
         }
+        let outputs: Vec<String> = {
+            let guard = self.inner.read().await;
+            guard.wm.outputs.iter().map(|o| o.name.clone()).collect()
+        };
+        self.actions.record(action, undo, result, &outputs);
     }
 
     /// Keeps the [`SleepLockMachine`] consistent with a compositor privacy update.

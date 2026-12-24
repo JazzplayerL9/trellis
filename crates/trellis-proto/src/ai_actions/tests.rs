@@ -27,10 +27,7 @@ fn every_action() -> Vec<DesktopAction> {
             app_id: "org.kde.dolphin".to_owned(),
         },
         DesktopAction::CloseWindow { window_id: 4 },
-        DesktopAction::SetVolume {
-            percent: 40,
-            muted: true,
-        },
+        DesktopAction::SetVolume { percent: 40 },
         DesktopAction::SetBrightness { percent: 40 },
     ]
 }
@@ -130,10 +127,7 @@ fn bounds_are_exact() {
             master_count,
         })
     };
-    let volume = |percent| DesktopAction::SetVolume {
-        percent,
-        muted: false,
-    };
+    let volume = |percent| DesktopAction::SetVolume { percent };
     let brightness = |percent| DesktopAction::SetBrightness { percent };
     let launch = |id: &str| DesktopAction::LaunchApp {
         app_id: id.to_owned(),
@@ -262,12 +256,13 @@ fn group_names_round_trip() {
 }
 
 #[test]
-fn the_log_keeps_names_and_drops_free_text() {
+fn the_log_names_only_what_exists() {
     for action in every_action() {
-        assert_eq!(action.for_log(), action);
+        assert_eq!(action.for_log(|_| true, |_| true), action);
     }
-    let secret = "Bank statement for Q3 / private";
-    let bad_view = TagView {
+    // Well-formed is not enough: any short text without spaces is a valid name.
+    let secret = "Bank-statement-Q3";
+    let view = TagView {
         output: Some(secret.to_owned()),
         tag_mask: 1,
     };
@@ -275,14 +270,40 @@ fn the_log_keeps_names_and_drops_free_text() {
         DesktopAction::LaunchApp {
             app_id: secret.to_owned(),
         },
-        DesktopAction::SwitchTag(bad_view.clone()),
+        DesktopAction::SwitchTag(view.clone()),
         DesktopAction::Arrange(Arrangement {
-            view: Some(bad_view),
+            view: Some(view),
             master_pct: Some(50),
             master_count: None,
         }),
     ] {
-        assert_eq!(code(action.validate()), Some(ActionErrorCode::Invalid));
-        assert!(!format!("{:?}", action.for_log()).contains("Bank"));
+        assert_eq!(action.validate(), Ok(()));
+        let logged = format!("{:?}", action.for_log(|_| false, |_| false));
+        assert!(!logged.contains("Bank"), "{logged}");
+        assert!(logged.contains(UNKNOWN_NAME), "{logged}");
     }
+    let refused: ActionResult = Err(ActionError::new(ActionErrorCode::Failed, secret));
+    assert_eq!(
+        LoggedResult::from(&refused),
+        LoggedResult::Refused(ActionErrorCode::Failed)
+    );
+}
+
+#[test]
+fn only_undo_may_set_a_geometry() {
+    for action in every_action() {
+        let undo_only = matches!(&action, DesktopAction::MoveWindow(to) if to.geometry.is_some());
+        let expected = undo_only.then_some(ActionErrorCode::Invalid);
+        assert_eq!(code(action.check_requested()), expected, "{action:?}");
+    }
+    let exact = DesktopAction::MoveWindow(WindowMove {
+        window_id: 1,
+        tag_mask: Some(1),
+        geometry: Some(Rect::default()),
+        ..WindowMove::default()
+    });
+    assert_eq!(
+        code(exact.check_requested()),
+        Some(ActionErrorCode::Invalid)
+    );
 }

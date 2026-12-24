@@ -32,6 +32,7 @@ use trellis_ai::local::LocalProvider;
 use trellis_ai::provider::{AiProvider, BrainEvent, DesktopServer, Provider, describe_tool};
 use trellis_ai::run::SessionStore;
 use trellis_ai::watch::{POLL, Paused, Watch, supervisor_check};
+use trellis_proto::ai_actions::ACTION_LOG_DIR;
 use trellis_proto::ai_events::{AiErrorKind, AiEvent};
 use trellis_proto::config::AiConfig;
 use trellis_proto::{ActionErrorCode, AiActionsConfig};
@@ -124,13 +125,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn state_dir() -> Result<PathBuf, String> {
-    trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::State, "ai")
+fn state_dir(folder: &str) -> Result<PathBuf, String> {
+    trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::State, folder)
         .ok_or_else(|| "cannot find a state directory (is HOME set?)".to_owned())
 }
 
 fn store() -> Result<SessionStore, String> {
-    state_dir().map(SessionStore::new)
+    state_dir("ai").map(SessionStore::new)
 }
 
 fn supervisor_path(given: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -151,7 +152,8 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 fn show_log(lines: usize) -> Result<ExitCode, String> {
-    let entries = action_log::last_entries(&state_dir()?, lines).map_err(|e| e.to_string())?;
+    let entries =
+        action_log::last_entries(&state_dir(ACTION_LOG_DIR)?, lines).map_err(|e| e.to_string())?;
     let mut out = std::io::stdout();
     if entries.is_empty() {
         let _ = writeln!(out, "The AI has not done anything on the desktop.");

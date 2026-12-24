@@ -30,7 +30,7 @@
 //!   (global) and `<workspace>/.agents/mcp_config.json` (per workspace), and the workspace is
 //!   the working directory. So `trellis-ai` runs `agy` in its own folder
 //!   (`$XDG_STATE_HOME/trellis/ai/gemini/`) and writes `.agents/mcp_config.json` there with
-//!   only the `trellis` server (`enabledTools` listing the tools the user allows). The user's saved
+//!   only the `trellis` server (`enabledTools` listing its read-only tools). The user's saved
 //!   config is never touched. Confirmed by the second prompt: it listed `trellis` alongside
 //!   the user's global servers.
 //! * **System prompt.** There is no flag for one. `docs/rules.md` in the same bundle says an
@@ -39,15 +39,18 @@
 //! * **Permissions.** The global servers still load (no per-run switch exists), so the
 //!   `--settings` `permissions` deny them by name (`mcp(NAME/*)`, read from the global
 //!   `mcp_config.json`), deny `command(*)`, `unsandboxed(*)`, `write_file(*)`,
-//!   `execute_url(*)`, `download_url(*)` and `read_url(*)`, and allow only `mcp(trellis/TOOL)` for each
-//!   desktop tool the user's `[ai.actions]` allows, by name. `--settings` `permissions` *replaces* the saved rules (seen
+//!   `execute_url(*)`, `download_url(*)` and `read_url(*)`, and allow only
+//!   `mcp(trellis/desktop_state)` and `mcp(trellis/screenshot)`. `--settings` `permissions` *replaces* the saved rules (seen
 //!   in agy's log: only these rules were active), so the user's own allow list does not
 //!   leak in. In print mode anything that would need approval is soft-denied, deny beats
 //!   allow in every mode, `allowNonWorkspaceAccess: false` keeps file reads inside the
 //!   run folder, and `--mode plan` keeps it from editing (plain `-p` defaults to `auto` mode,
-//!   which approves on its own). The public permissions page says explicit allow rules take
-//!   precedence over the mode's preset, so allowed actions should run in plan mode too; that
-//!   has not been seen on a real run yet. `--dangerously-skip-permissions` is never passed.
+//!   which approves on its own). `--dangerously-skip-permissions` is never passed.
+//! * **Looking only.** Gemini gets none of the action tools, whatever `[ai.actions]` allows
+//!   ([`GeminiProvider::new`]), until a real run has shown that `agy` keeps to these rules
+//!   while acting: whether allowed actions run in plan mode, whether it reads `AGENTS.md`, and
+//!   whether its web search can be kept from carrying what it saw. So far that is only read in
+//!   the documentation. The prompt it gets says that it cannot act.
 //!   If the global `mcp_config.json` can't be read or a name in it can't be put in a rule,
 //!   its servers can't be denied, so the provider is unavailable rather than open.
 //! * **Left open.** The docs name no permission and no setting for `agy`'s built-in web
@@ -104,9 +107,11 @@ pub struct GeminiProvider {
 
 impl GeminiProvider {
     /// The defaults with these executables; the global MCP config is
-    /// `~/.gemini/config/mcp_config.json`.
+    /// `~/.gemini/config/mcp_config.json`. Any actions in `desktop` are dropped: see "Looking
+    /// only" in the [module docs](self).
     #[must_use]
-    pub fn new(agy: PathBuf, desktop: DesktopServer) -> Self {
+    pub fn new(agy: PathBuf, mut desktop: DesktopServer) -> Self {
+        desktop.actions.clear();
         Self {
             agy,
             desktop,
@@ -117,7 +122,7 @@ impl GeminiProvider {
     }
 
     /// The `--settings` JSON for one run: permissions that replace the saved ones and allow
-    /// only the desktop tools the user's `[ai.actions]` does.
+    /// only the desktop tools the server offers.
     #[must_use]
     pub fn settings(&self, other_servers: &[String]) -> String {
         let allow: Vec<String> = self

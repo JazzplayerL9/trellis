@@ -476,6 +476,46 @@ fn the_local_loop_runs_a_tool_on_the_real_desktop_server_and_sends_the_result_ba
     Ok(())
 }
 
+#[test]
+fn a_flood_of_local_tool_calls_is_cut_off() -> TestResult {
+    let sb = Sandbox::new("flood")?;
+    let calls: Vec<Value> = (0..20)
+        .map(|n| {
+            json!({ "id": format!("call-{n}"), "type": "function",
+                "function": { "name": "desktop_state", "arguments": "{}" } })
+        })
+        .collect();
+    let (endpoint, seen) = fake_openai(vec![
+        json!({ "choices": [{ "message": { "role": "assistant", "content": "", "tool_calls": calls } }] }),
+        json!({ "choices": [{ "message": { "role": "assistant", "content": "Done." } }] }),
+    ])?;
+    sb.config(&format!(
+        "[ai]\nproviders = [\"local\"]\n[ai.local]\nendpoint = \"{endpoint}\"\n"
+    ))?;
+    let out = sb.trellis_ai(&["ask", "hi"])?;
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stderr.matches("looking at the desktop").count(), 8);
+    // Every call still gets an answer, as the protocol wants.
+    let seen = seen.lock().map_err(|_| "poisoned")?.clone();
+    let messages = seen
+        .get(2)
+        .and_then(|post| post.body.get("messages"))
+        .and_then(Value::as_array)
+        .ok_or("no second post")?;
+    let results: Vec<String> = messages
+        .iter()
+        .filter(|m| m.get("role") == Some(&json!("tool")))
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(results.len(), 20);
+    assert_eq!(
+        results.iter().filter(|r| r.contains("at most 8")).count(),
+        12
+    );
+    Ok(())
+}
+
 /// If the user's other MCP servers can't be named, they can't be denied: `agy` never starts.
 #[test]
 fn an_unreadable_gemini_config_moves_on_to_the_next_provider() -> TestResult {
@@ -534,17 +574,19 @@ fn each_provider_gets_only_the_actions_the_user_allows() -> TestResult {
             allowed,
             "claude {tool}"
         );
+        // Gemini only looks, whatever the config allows.
         assert_eq!(
             agy_args.contains(&format!("mcp(trellis/{tool})")),
-            allowed,
+            tool == "desktop_state",
             "gemini {tool}"
         );
     }
     assert!(claude_args.contains("tags,close"), "{claude_args}");
-    assert!(
-        rules.contains("never act on your own initiative"),
-        "{rules}"
-    );
+    let agy_server = std::fs::read_to_string(sb.state("gemini/.agents/mcp_config.json"))?;
+    for text in [&agy_args, &agy_server] {
+        assert!(!text.contains("--allow-actions") && !text.contains("switch_tag"));
+    }
+    assert!(rules.contains("not act on it"), "{rules}");
 
     // Off, and unreadable, both mean looking only.
     for config in [

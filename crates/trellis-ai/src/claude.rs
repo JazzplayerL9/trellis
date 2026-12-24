@@ -36,6 +36,9 @@
 //! only the desktop's tool was sent to the API and the login was still used. The flags are
 //! described in the CLI reference (`code.claude.com/docs/en/cli-reference`).
 //!
+//! `--max-turns` is not in `claude --help` of 2.1.357 but in the CLI reference, and that
+//! version accepts it (it asks for the missing number, where an unknown flag is an error).
+//!
 //! # Unavailable vs failed
 //! A missing `claude` program, or a run that ends before saying anything with a sign-in or
 //! usage-limit message ("Invalid API key · Please run /login", "usage limit reached"), is
@@ -67,6 +70,10 @@ pub const ISOLATION_ARGS: &[&str] = &[
     "dontAsk",
     "--disable-slash-commands",
 ];
+
+/// Most model turns in one ask (`--max-turns`), so a loop ends by itself. A turn can hold
+/// several tool calls, and a request of many steps takes about ten.
+pub const MAX_TURNS: &str = "40";
 
 /// Built-in tools denied by name on top of [`ISOLATION_ARGS`].
 pub const DISALLOWED_TOOLS: &[&str] = &[
@@ -132,6 +139,8 @@ impl ClaudeProvider {
             DISALLOWED_TOOLS.join(",").into(),
             "--append-system-prompt".into(),
             system_prompt(&self.desktop.actions).into(),
+            "--max-turns".into(),
+            MAX_TURNS.into(),
         ];
         args.extend(ISOLATION_ARGS.iter().map(Into::into));
         if let Some(session) = resume {
@@ -237,7 +246,14 @@ pub fn parse_line(line: &str) -> Vec<BrainEvent> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
                 || str_at("/subtype").is_some_and(|s| s != "success"),
-            result: str_at("/result").unwrap_or_default(),
+            // A run cut short (`error_max_turns`) has no `result`, only the reason's name.
+            result: str_at("/result")
+                .or_else(|| {
+                    str_at("/subtype")
+                        .filter(|s| s != "success")
+                        .map(|why| format!("Claude stopped before it was done ({why})."))
+                })
+                .unwrap_or_default(),
             cost_usd: value.get("total_cost_usd").and_then(Value::as_f64),
         }],
         _ => Vec::new(),
@@ -312,6 +328,7 @@ mod tests {
         assert_eq!(after(&args, "--tools"), Some(""));
         assert_eq!(after(&args, "--setting-sources"), Some(""));
         assert_eq!(after(&args, "--permission-mode"), Some("dontAsk"));
+        assert_eq!(after(&args, "--max-turns"), Some("40"));
         assert_eq!(
             after(&args, "--settings"),
             Some(r#"{"disableAllHooks":true,"enableArtifact":false}"#)
@@ -404,7 +421,7 @@ mod tests {
                 provider: AiProvider::Claude,
                 session_id: Some("s1".into()),
                 is_error: true,
-                result: String::new(),
+                result: "Claude stopped before it was done (error_max_turns).".into(),
                 cost_usd: None
             }]
         );

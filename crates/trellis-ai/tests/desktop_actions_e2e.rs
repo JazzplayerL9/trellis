@@ -53,7 +53,7 @@ impl Desktop {
         let socket = dir.join("sup/supervisor.sock");
 
         let broker = SupervisorBroker::new(config.clone()).with_actions(ActionDesk::with_log(
-            ActionLog::new(dir.join("state/trellis/ai")),
+            ActionLog::new(dir.join("state/trellis/audit")),
         ));
         // The compositor runs inside this test; the AI's programs pass the production check.
         let me = std::env::current_exe()?;
@@ -479,7 +479,6 @@ fn put_the_browser_on_tag_3_and_open_a_terminal_next_to_it() -> TestResult {
     assert_eq!(
         std::fs::read_to_string(desktop.dir.join("levels.log"))?,
         "set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 30%\n\
-         set-mute @DEFAULT_AUDIO_SINK@ 0\n\
          -q set 60%\n"
     );
 

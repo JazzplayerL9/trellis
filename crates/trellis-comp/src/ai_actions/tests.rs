@@ -63,14 +63,10 @@ impl Desk {
     fn act(&mut self, action: &DesktopAction) -> ActionResult {
         match self.actions.perform(&mut self.server, action) {
             Step::Done(result) => result,
-            Step::Run(mut commands, summary) => {
-                let Some(child) = start_next(&mut commands)? else {
-                    return Ok(done(summary, None));
-                };
+            Step::Run(argv, summary) => {
                 let mut change = LevelChange {
                     id: 0,
-                    child,
-                    rest: commands,
+                    child: start_tool(&argv)?,
                     summary,
                     deadline: Instant::now() + LEVEL_TIMEOUT,
                 };
@@ -259,10 +255,7 @@ fn impossible_targets_are_refused_and_change_nothing() -> TestResult {
         ),
         // An isolated server has no way to reach the host.
         (
-            DesktopAction::SetVolume {
-                percent: 10,
-                muted: false,
-            },
+            DesktopAction::SetVolume { percent: 10 },
             ActionErrorCode::Unsupported,
         ),
         (
@@ -352,6 +345,14 @@ fn only_known_applications_start_and_without_a_shell() -> TestResult {
     let report = desk.act(&launch("good"))?;
     assert!(report.summary.starts_with("Started good."));
     assert_eq!(report.undo, None);
+    // Its window is known by its id, and will not take the focus from the user's.
+    desk.map("editor");
+    let state = desk.server.state();
+    assert_eq!(
+        state.focus_on_map(None, "Good"),
+        (false, Some("good".into()))
+    );
+    assert_eq!(state.focus_on_map(None, "other"), (true, None));
     let text = read_when_done(&out)?;
     let mut lines = text.lines();
     assert_eq!(lines.next(), Some("--new|a b|;$(id)|"));
@@ -384,6 +385,17 @@ fn launched_apps_get_their_own_kind_of_scope() {
     assert!(!crate::autostart::cgroup_is_trellis_app_scope(&format!(
         "0::/user.slice/app.slice/{scope}\n"
     )));
+    // But one the compositor recognizes a window's process by.
+    let ours = format!("0::/user.slice/user-1000.slice/app.slice/{scope}\n");
+    assert_eq!(scope_in_cgroup(&ours), Some(scope.clone()));
+    for other in [
+        "",
+        "0::/user.slice/app.slice/app-trellis-foot-0000000000000007.scope\n",
+        "0::/user.slice/app.slice/app-trellisai-foot-1.service\n",
+        &format!("1:name=systemd:/{scope}\n"),
+    ] {
+        assert_eq!(scope_in_cgroup(other), None, "{other}");
+    }
     let app = InstalledApp {
         id: "btop".to_owned(),
         name: "btop".to_owned(),
@@ -402,16 +414,12 @@ fn levels_are_set_by_the_media_key_tools_and_their_failure_is_told() -> TestResu
     let tool = desk.script("tool", &format!("echo \"$@\" >> '{}'", log.display()))?;
     let failing = desk.script("failing", "exit 3")?;
     desk.actions = ActionServer::isolated().with_level_tools(tool.clone(), tool);
-    let volume = DesktopAction::SetVolume {
-        percent: 40,
-        muted: false,
-    };
+    let volume = DesktopAction::SetVolume { percent: 40 };
     assert_eq!(desk.act(&volume)?.summary, "The volume is 40%.");
     desk.act(&DesktopAction::SetBrightness { percent: 55 })?;
     assert_eq!(
         std::fs::read_to_string(&log)?,
         "set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 40%\n\
-         set-mute @DEFAULT_AUDIO_SINK@ 0\n\
          -q set 55%\n"
     );
     let missing = desk.dir.join("missing");
@@ -429,7 +437,6 @@ fn a_hanging_tool_is_given_up_on() -> TestResult {
     let mut change = LevelChange {
         id: 1,
         child: Command::new("sleep").arg("60").spawn()?,
-        rest: VecDeque::new(),
         summary: String::new(),
         deadline: Instant::now(),
     };

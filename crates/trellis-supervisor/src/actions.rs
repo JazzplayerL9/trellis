@@ -1,10 +1,11 @@
 //! The action desk: every desktop action the AI asks for passes here, on its way from
 //! [`ClientRole::AiActions`](trellis_proto::ClientRole::AiActions) to the compositor.
 //!
-//! One action at a time, in this order: role, Privacy Blackout, the user's `[ai.actions]`
-//! and the action's own bounds, hand-over to the compositor, its answer, the audit log, the
-//! undo stack. [`crate::SupervisorBroker`] does the first two and owns the desk; the
-//! compositor checks lock, blackout and permission once more as it acts.
+//! One action at a time, in this order: role, how fast they come ([`crate::action_limits`]),
+//! Privacy Blackout, the user's `[ai.actions]` and the action's own bounds, hand-over to the
+//! compositor, its answer, the audit log, the undo stack. [`crate::SupervisorBroker`] makes
+//! the checks and owns the desk; the compositor checks lock, blackout and permission once more
+//! as it acts.
 //!
 //! # The link
 //! The compositor offers itself with [`trellis_proto::IpcRequest::ServeActions`] on the
@@ -14,9 +15,12 @@
 //!
 //! # Audit log
 //! [`ActionLog`] appends one JSON object per line, mode 0600, and keeps at most two files of
-//! [`MAX_LOG_BYTES`]. Actions name windows by id, and [`DesktopAction::for_log`] drops text
-//! that is not a valid id, so titles do not get in. Refusals during a blackout are not logged:
-//! a blackout leaves no trace of what was attempted.
+//! [`MAX_LOG_BYTES`] for what was done and two for what was refused, so a flood of refusals
+//! cannot push out what happened. No text the model chose gets in: windows are ids, an
+//! application or output name is kept only if it exists here ([`DesktopAction::for_log`]), and
+//! a refusal is a code. The folder is not the one the providers' programs run in, and a
+//! symbolic link or other special file in the log's place is refused. Refusals during a
+//! blackout are not logged: a blackout leaves no trace of what was attempted.
 //!
 //! # Undo
 //! The compositor returns the inverse with each result. It stays here, in memory only.
@@ -34,20 +38,25 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
-use trellis_proto::ai_actions::{ACTION_LOG_FILE, ACTION_LOG_OLD_FILE, LoggedResult};
+use trellis_proto::ai_actions::{
+    ACTION_LOG_FILE, ACTION_LOG_OLD_FILE, LoggedResult, REFUSAL_LOG_FILE, REFUSAL_LOG_OLD_FILE,
+};
+use trellis_proto::desktop_apps::find_app;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionLogEntry, ActionRequest, ActionResult, DesktopAction,
 };
+
+use crate::action_limits::{ActionLimits, TooFast};
 
 /// How long the compositor gets to answer. Longer than its own limit for `wpctl` and
 /// `brightnessctl`, so their failures are reported as such.
 pub const ACTION_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Largest size of one audit log file; there are at most two.
+/// Largest size of one audit log file; there are at most four.
 pub const MAX_LOG_BYTES: u64 = 256 * 1024;
 
 /// Most actions that can be undone, newest first.
@@ -81,14 +90,22 @@ impl ActionLog {
             .create(&self.dir)?;
         let mut line = serde_json::to_string(entry)?;
         line.push('\n');
-        let path = self.dir.join(ACTION_LOG_FILE);
+        let (current, old) = match &entry.result {
+            LoggedResult::Refused(code) if code.is_refusal() => {
+                (REFUSAL_LOG_FILE, REFUSAL_LOG_OLD_FILE)
+            }
+            LoggedResult::Refused(_) | LoggedResult::Done(_) => {
+                (ACTION_LOG_FILE, ACTION_LOG_OLD_FILE)
+            }
+        };
+        let path = self.dir.join(current);
         let mut file = open_private(&path)?;
         let after = file
             .metadata()?
             .len()
             .saturating_add(u64::try_from(line.len()).unwrap_or(u64::MAX));
         if after > self.max_bytes {
-            std::fs::rename(&path, self.dir.join(ACTION_LOG_OLD_FILE))?;
+            std::fs::rename(&path, self.dir.join(old))?;
             file = open_private(&path)?;
         }
         file.write_all(line.as_bytes())
@@ -96,11 +113,34 @@ impl ActionLog {
 }
 
 fn open_private(path: &std::path::Path) -> io::Result<File> {
-    OpenOptions::new()
+    // `O_NONBLOCK` only matters for a FIFO, whose opening would otherwise wait for a reader.
+    let file = OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
-        .open(path)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(io::Error::other("the log is not a regular file"))
+    }
+}
+
+/// Where the time comes from; tests bring their own.
+#[derive(Clone)]
+struct Clock(Arc<dyn Fn() -> Instant + Send + Sync>);
+
+impl std::fmt::Debug for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clock")
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self(Arc::new(Instant::now))
+    }
 }
 
 /// The connection to the compositor that carries out actions.
@@ -147,6 +187,10 @@ pub struct ActionDesk {
     turn: Arc<tokio::sync::Mutex<()>>,
     next_id: Arc<AtomicU64>,
     log: Option<ActionLog>,
+    /// Where installed applications are looked up for the log.
+    app_dirs: Vec<PathBuf>,
+    limits: Arc<Mutex<ActionLimits>>,
+    clock: Clock,
 }
 
 impl ActionDesk {
@@ -157,6 +201,33 @@ impl ActionDesk {
             log: Some(log),
             ..Self::default()
         }
+    }
+
+    /// Names launched applications in the log if they are installed in `dirs`
+    /// ([`trellis_proto::desktop_apps::application_dirs`]).
+    #[must_use]
+    pub fn with_app_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.app_dirs = dirs;
+        self
+    }
+
+    /// Takes the time for the rate limits from `clock` (tests).
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        self.clock = Clock(Arc::new(clock));
+        self
+    }
+
+    /// Charges one request (`None` is an undo) against the rate limits.
+    ///
+    /// # Errors
+    /// [`TooFast`] when there were too many.
+    pub fn admit(&self, action: Option<&DesktopAction>) -> Result<(), TooFast> {
+        let now = (self.clock.0)();
+        self.limits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(action, now)
     }
 
     fn state(&self) -> MutexGuard<'_, DeskState> {
@@ -272,16 +343,26 @@ impl ActionDesk {
         state.undo.push_back(action);
     }
 
-    /// Writes one audit entry. A failure is reported in the supervisor's own log only: the
-    /// action has already happened.
-    pub fn record(&self, action: &DesktopAction, undo: bool, result: &ActionResult) {
+    /// Writes one audit entry; `outputs` are the names of the connected ones. A failure is
+    /// reported in the supervisor's own log only: the action has already happened.
+    pub fn record(
+        &self,
+        action: &DesktopAction,
+        undo: bool,
+        result: &ActionResult,
+        outputs: &[String],
+    ) {
         let Some(log) = &self.log else {
             return;
         };
         let entry = ActionLogEntry {
             time: std::time::SystemTime::now().into(),
             undo,
-            action: action.for_log(),
+            // An application that started was found by the compositor.
+            action: action.for_log(
+                |id| result.is_ok() || find_app(&self.app_dirs, id).is_some(),
+                |name| outputs.iter().any(|output| output == name),
+            ),
             result: LoggedResult::from(result),
         };
         if let Err(err) = log.append(&entry) {
@@ -328,10 +409,40 @@ mod tests {
         }
         names.sort();
         assert_eq!(names, [ACTION_LOG_FILE, ACTION_LOG_OLD_FILE]);
+
+        // A flood of refusals has its own two files and leaves the history alone.
+        let history = std::fs::read(dir.join(ACTION_LOG_FILE))?;
+        for id in 0..200 {
+            log.append(&ActionLogEntry {
+                result: LoggedResult::Refused(ActionErrorCode::NotAllowed),
+                ..entry(id)
+            })?;
+        }
+        assert_eq!(std::fs::read(dir.join(ACTION_LOG_FILE))?, history);
+        assert!(dir.join(REFUSAL_LOG_OLD_FILE).metadata()?.len() <= 1000);
+        // What may have happened is history, even without a good end.
+        log.append(&ActionLogEntry {
+            result: LoggedResult::Refused(ActionErrorCode::TimedOut),
+            ..entry(199)
+        })?;
         let newest = std::fs::read_to_string(dir.join(ACTION_LOG_FILE))?;
         let last: ActionLogEntry = serde_json::from_str(newest.lines().last().ok_or("empty")?)?;
         assert_eq!(last.action, DesktopAction::FocusWindow { window_id: 199 });
         std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_in_the_logs_place_is_not_followed() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("trellis-actlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let target = dir.join("precious");
+        std::fs::write(&target, "mine")?;
+        std::os::unix::fs::symlink(&target, dir.join(ACTION_LOG_FILE))?;
+        assert!(ActionLog::new(dir.clone()).append(&entry(1)).is_err());
+        assert_eq!(std::fs::read_to_string(&target)?, "mine");
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 

@@ -12,14 +12,17 @@
 //! # Never blocking a frame
 //! Window changes are immediate. Volume and brightness run the same tools as the media keys
 //! ([`crate::media_keys`]) and are answered when the tool exits, so the answer is the tool's
-//! real result; a tool that hangs is killed after [`LEVEL_TIMEOUT`].
+//! real result; a tool that hangs is killed after [`LEVEL_TIMEOUT`]. Each is one command, so
+//! nothing is left to run if the session locks meanwhile.
 //!
 //! # Launching
 //! Only applications found by desktop-file id ([`trellis_proto::desktop_apps`]), started
 //! without a shell through session autostart's scope launcher
 //! ([`crate::autostart::SystemdScopeRunner`]). Their scopes are named `app-trellisai-…`, not
 //! `app-trellis-…`: the latter marks apps the session restarts itself after a reload, which
-//! would lose a window launched here.
+//! would lose a window launched here. The name also tells the compositor whose window it is
+//! when it maps, so that it does not take the keyboard from the user
+//! (`wayland_headless::ai_windows`).
 //!
 //! # Isolation
 //! [`ActionServer::isolated`] (the default for tests) knows no applications and no volume or
@@ -37,7 +40,7 @@
 //!   and its `FocusApp`/window APIs limited to known callers: why this is a closed list
 //!   behind a checked role rather than a general scripting door.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -88,7 +91,6 @@ pub struct ActionServer {
 struct LevelChange {
     id: u64,
     child: Child,
-    rest: VecDeque<Vec<String>>,
     summary: String,
     deadline: Instant,
 }
@@ -97,8 +99,8 @@ struct LevelChange {
 enum Step {
     /// It is over.
     Done(ActionResult),
-    /// Run these commands in order, then report the summary.
-    Run(VecDeque<Vec<String>>, String),
+    /// Run this command, then report the summary.
+    Run(Vec<String>, String),
 }
 
 impl ActionServer {
@@ -160,15 +162,13 @@ impl ActionServer {
         for request in bridge.take_actions() {
             match self.perform(server, &request.action) {
                 Step::Done(result) => answers.push((request.id, result)),
-                Step::Run(mut commands, summary) => match start_next(&mut commands) {
-                    Ok(Some(child)) => self.running.push(LevelChange {
+                Step::Run(argv, summary) => match start_tool(&argv) {
+                    Ok(child) => self.running.push(LevelChange {
                         id: request.id,
                         child,
-                        rest: commands,
                         summary,
                         deadline: Instant::now() + LEVEL_TIMEOUT,
                     }),
-                    Ok(None) => answers.push((request.id, Ok(done(summary, None)))),
                     Err(error) => answers.push((request.id, Err(error))),
                 },
             }
@@ -217,15 +217,12 @@ impl ActionServer {
                     Err(no_window(*window_id))
                 })
             }
-            DesktopAction::SetVolume { percent, muted } => self.volume_tool.as_deref().map_or_else(
+            DesktopAction::SetVolume { percent } => self.volume_tool.as_deref().map_or_else(
                 || Step::Done(Err(no_tool("volume"))),
                 |tool| {
                     Step::Run(
-                        volume_commands(tool, *percent, *muted),
-                        format!(
-                            "The volume is {percent}%{}.",
-                            if *muted { " and muted" } else { "" }
-                        ),
+                        volume_command(tool, *percent),
+                        format!("The volume is {percent}%."),
                     )
                 },
             ),
@@ -234,7 +231,7 @@ impl ActionServer {
                     || Step::Done(Err(no_tool("brightness"))),
                     |tool| {
                         Step::Run(
-                            brightness_commands(tool, *percent),
+                            brightness_command(tool, *percent),
                             format!("The brightness is {percent}%."),
                         )
                     },
@@ -250,7 +247,7 @@ impl ActionServer {
         }
     }
 
-    fn launch(&mut self, server: &HeadlessWaylandServer, app_id: &str) -> ActionResult {
+    fn launch(&mut self, server: &mut HeadlessWaylandServer, app_id: &str) -> ActionResult {
         if server.spawns_frozen() {
             return Err(ActionError::new(
                 ActionErrorCode::Failed,
@@ -284,10 +281,12 @@ impl ActionServer {
         match self.runner.start(&unit, &argv, &env) {
             Ok(pid) => {
                 tracing::info!(app_id, pid, %unit, "launched an application for the AI");
+                server.state_mut().expect_ai_window(app_id);
                 Ok(done(
                     format!(
-                        "Started {app_id}. Its window opens on the tag being viewed; call \
-                         desktop_state in a moment for its id."
+                        "Started {app_id}. Its window opens on the tag being viewed, without \
+                         taking the focus from the window the user is in; call desktop_state \
+                         in a moment for its id."
                     ),
                     None,
                 ))
@@ -313,9 +312,31 @@ fn app_command(app: &InstalledApp, wrapper: &[String]) -> Vec<String> {
     argv
 }
 
+/// How the names of all scopes for applications the AI starts begin.
+const SCOPE_PREFIX: &str = "app-trellisai-";
+
+/// The AI scope process `pid` runs in, if it does.
+#[must_use]
+pub fn scope_of_process(pid: i32) -> Option<String> {
+    scope_in_cgroup(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
+}
+
+/// The AI scope in the contents of a `/proc/PID/cgroup` (cgroup v2, the `0::` line).
+fn scope_in_cgroup(contents: &str) -> Option<String> {
+    contents
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))?
+        .split('/')
+        .find(|part| {
+            part.strip_suffix(".scope")
+                .is_some_and(|name| name.starts_with(SCOPE_PREFIX))
+        })
+        .map(str::to_owned)
+}
+
 fn scope_name(app_id: &str, random: u64) -> String {
     format!(
-        "app-trellisai-{}-{random:016x}.scope",
+        "{SCOPE_PREFIX}{}-{random:016x}.scope",
         escape_unit_component(app_id)
     )
 }
@@ -554,34 +575,29 @@ fn command(tool: &Path, args: &[&str]) -> Vec<String> {
         .collect()
 }
 
-fn volume_commands(tool: &Path, percent: u8, muted: bool) -> VecDeque<Vec<String>> {
-    const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+/// Leaves mute alone: an output the user silenced stays silent.
+fn volume_command(tool: &Path, percent: u8) -> Vec<String> {
     let level = format!("{percent}%");
-    VecDeque::from([
-        command(tool, &["set-volume", "-l", "1.0", SINK, &level]),
-        command(tool, &["set-mute", SINK, if muted { "1" } else { "0" }]),
-    ])
+    command(
+        tool,
+        &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &level],
+    )
 }
 
-fn brightness_commands(tool: &Path, percent: u8) -> VecDeque<Vec<String>> {
-    VecDeque::from([command(tool, &["-q", "set", &format!("{percent}%")])])
+fn brightness_command(tool: &Path, percent: u8) -> Vec<String> {
+    command(tool, &["-q", "set", &format!("{percent}%")])
 }
 
-/// Starts the next command, if there is one.
-fn start_next(commands: &mut VecDeque<Vec<String>>) -> Result<Option<Child>, ActionError> {
-    let Some(argv) = commands.pop_front() else {
-        return Ok(None);
-    };
-    let Some((program, rest)) = argv.split_first() else {
-        return Ok(None);
-    };
+fn start_tool(argv: &[String]) -> Result<Child, ActionError> {
+    let (program, rest) = argv
+        .split_first()
+        .ok_or_else(|| ActionError::new(ActionErrorCode::Failed, "There is nothing to run."))?;
     Command::new(program)
         .args(rest)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(Some)
         .map_err(|err| {
             ActionError::new(
                 ActionErrorCode::Failed,
@@ -590,7 +606,7 @@ fn start_next(commands: &mut VecDeque<Vec<String>>) -> Result<Option<Child>, Act
         })
 }
 
-/// `Some` once the change is over, starting its next command when one finishes well.
+/// `Some` once the change is over.
 fn poll_level(change: &mut LevelChange) -> Option<ActionResult> {
     let failed = |message: &str| Some(Err(ActionError::new(ActionErrorCode::Failed, message)));
     match change.child.try_wait() {
@@ -600,14 +616,7 @@ fn poll_level(change: &mut LevelChange) -> Option<ActionResult> {
             let _ = change.child.wait();
             failed("The system tool did not answer in time; nothing may have changed.")
         }
-        Ok(Some(status)) if status.success() => match start_next(&mut change.rest) {
-            Ok(Some(child)) => {
-                change.child = child;
-                None
-            }
-            Ok(None) => Some(Ok(done(change.summary.clone(), None))),
-            Err(error) => Some(Err(error)),
-        },
+        Ok(Some(status)) if status.success() => Some(Ok(done(change.summary.clone(), None))),
         Ok(Some(_)) | Err(_) => {
             failed("The system tool reported a failure; tell the user it did not work.")
         }

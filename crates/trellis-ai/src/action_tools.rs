@@ -178,7 +178,7 @@ fn system_spec(name: &str) -> Option<Spec> {
         ),
         "set_volume" => (
             "Set the volume",
-            "Set the output volume in percent, unmuting it.",
+            "Set the output volume in percent. A muted output stays muted; only the user unmutes it.",
             json!({ "percent": { "type": "integer", "minimum": 0, "maximum": 100 } }),
             json!(["percent"]),
         ),
@@ -291,10 +291,7 @@ pub fn action(tool: &str, args: &Value) -> Result<DesktopAction, String> {
         }
         "set_volume" => {
             let PercentArgs { percent } = parse(args)?;
-            DesktopAction::SetVolume {
-                percent,
-                muted: false,
-            }
+            DesktopAction::SetVolume { percent }
         }
         "set_brightness" => {
             let PercentArgs { percent } = parse(args)?;
@@ -422,10 +419,7 @@ mod tests {
         );
         assert_eq!(
             ok("set_volume", json!({ "percent": 30 })),
-            Ok(DesktopAction::SetVolume {
-                percent: 30,
-                muted: false
-            })
+            Ok(DesktopAction::SetVolume { percent: 30 })
         );
         // Each tool's action belongs to the group that offers the tool.
         for (tool, args) in [

@@ -28,6 +28,7 @@
 //!   the role check above, is the boundary for model-written code: a helper cannot reach the
 //!   public socket at all, so it can never claim a role.
 
+pub mod action_limits;
 pub mod actions;
 pub mod ai_status;
 pub mod broker;

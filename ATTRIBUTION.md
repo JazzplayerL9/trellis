@@ -139,6 +139,8 @@ Surveyed 2026-12-23 per Rule #5 from the upstream sources before writing `crates
 
 | Project / Specification | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
+| **Token bucket / GCRA** (ITU-T I.371 "virtual scheduling") | Published algorithm; no code copied | `trellis-supervisor::action_limits`: one "full again at" time per bucket, whole-number arithmetic, time passed in. |
+| **Mutter** and **KWin** focus stealing prevention | GPL-2.0-or-later *(behavior reference only, from general knowledge; zero code copied)* | A window opened without a recent user action does not take the focus from another application's. `trellis-comp::wayland_headless::ai_windows` applies it to windows of AI-started applications. |
 | **niri** (`niri-ipc`: `Request::Action`, `Action::{FocusWindow, MoveWindowToWorkspace, CloseWindow}`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | Typed actions with one reply each, windows named by an id that stays the same while the window is open, and its warning that "the focused window" can change between two requests. Trellis requires the id and leaves out niri's `Spawn { command }`. |
 | **sway** (`swaymsg`) / **Hyprland** (`hyprctl dispatch`) | MIT / BSD-3-Clause *(behavior reference only; zero code copied)* | Window addressing by id. Both also run commands over the same socket, which Trellis deliberately has no message for. |
 | **Desktop Entry Specification** ("Desktop File ID") and `gtk-launch` | Specification / LGPL-2.1-or-later *(behavior only)* | Launching by desktop-file id: `/` below `applications/` becomes `-`, the first data directory wins, `Hidden` hides. The id is the only thing a launch request can carry. |

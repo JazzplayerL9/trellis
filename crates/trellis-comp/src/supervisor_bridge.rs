@@ -243,3 +243,67 @@ fn run_bridge_loop(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use trellis_proto::{ActionReport, DesktopAction};
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn an_action_that_waited_too_long_is_dropped() -> TestResult {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (action_tx, actions) = mpsc::sync_channel(2);
+        let bridge = SupervisorBridge {
+            tx,
+            last_wm: None,
+            last_privacy: None,
+            actions,
+        };
+        let request = |id| ActionRequest {
+            id,
+            action: DesktopAction::FocusWindow { window_id: 1 },
+        };
+        let long_ago = Instant::now()
+            .checked_sub(MAX_ACTION_AGE)
+            .ok_or("the machine just started")?;
+        action_tx.send((long_ago, request(1)))?;
+        action_tx.send((Instant::now(), request(2)))?;
+        assert_eq!(bridge.take_actions(), [request(2)]);
+        Ok(())
+    }
+
+    /// Ids start over in a new supervisor, so an answer meant for the old one could be taken
+    /// for something else there.
+    #[test]
+    fn an_answer_from_before_the_connection_is_not_sent() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("trellis-bridge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        trellis_proto::runtime_paths::ensure_private_dir(&dir)?;
+        let socket = dir.join("supervisor.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+        let bridge = SupervisorBridge::spawn(socket);
+        let report = |summary: &str| {
+            Ok(ActionReport {
+                summary: summary.to_owned(),
+                undo: None,
+            })
+        };
+        bridge.answer(1, report("old"));
+        let (stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        bridge.answer(2, report("new"));
+        let mut first = None;
+        for line in BufReader::new(stream).lines() {
+            if let IpcRequest::AnswerAction { id, .. } = decode_frame(&line?)? {
+                first = Some(id);
+                break;
+            }
+        }
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(first, Some(2));
+        Ok(())
+    }
+}

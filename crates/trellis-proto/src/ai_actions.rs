@@ -193,8 +193,8 @@ impl AiActionsConfig {
     }
 }
 
-/// What the audit log records instead of text that is not an application id or output name.
-const NOT_A_NAME: &str = "(invalid)";
+/// What the audit log records instead of a name nothing on this machine has.
+pub const UNKNOWN_NAME: &str = "(unknown)";
 
 /// Whether `name` can be an output name (`eDP-1`): short, printable, no spaces.
 fn is_output_name(name: &str) -> bool {
@@ -221,14 +221,6 @@ impl TagView {
             return invalid("That is not an output name; use one desktop_state reports.");
         }
         Ok(())
-    }
-
-    fn scrub(&mut self) {
-        if let Some(output) = &mut self.output
-            && !is_output_name(output)
-        {
-            NOT_A_NAME.clone_into(output);
-        }
     }
 }
 
@@ -304,13 +296,11 @@ pub enum DesktopAction {
         /// The window, by its `desktop_state` id.
         window_id: u64,
     },
-    /// Set the default output's volume.
+    /// Set the default output's volume. Whether it is muted is the user's choice, so no action
+    /// changes that, undo included.
     SetVolume {
         /// Percent, at most [`MAX_ACTION_VOLUME_PCT`].
         percent: u8,
-        /// Whether the output ends up muted. Only undo sets this.
-        #[serde(default)]
-        muted: bool,
     },
     /// Set the screen brightness.
     SetBrightness {
@@ -349,7 +339,7 @@ impl DesktopAction {
                 "That is not an application id. Call list_apps and use one of its ids; commands \
                  and paths cannot be launched.",
             ),
-            Self::SetVolume { percent, .. } if *percent > MAX_ACTION_VOLUME_PCT => {
+            Self::SetVolume { percent } if *percent > MAX_ACTION_VOLUME_PCT => {
                 invalid("Volume is 0 to 100 percent.")
             }
             Self::SetBrightness { percent }
@@ -365,19 +355,38 @@ impl DesktopAction {
         }
     }
 
-    /// This action as the audit log records it: free text that is not a valid name is left
-    /// out, since it could be anything the model has read.
+    /// Refuses what only the compositor may put into an action, for undo: a window's exact
+    /// geometry.
+    ///
+    /// # Errors
+    /// [`ActionErrorCode::Invalid`].
+    pub fn check_requested(&self) -> Result<(), ActionError> {
+        if matches!(self, Self::MoveWindow(to) if to.geometry.is_some()) {
+            return invalid("A window's geometry cannot be set; give a tag, floating or position.");
+        }
+        Ok(())
+    }
+
+    /// This action as the audit log records it. The application id and the output name are the
+    /// only text in an action, and could be anything the model has read, so each is replaced
+    /// by `(unknown)` unless `is_app` or `is_output` knows it.
     #[must_use]
-    pub fn for_log(&self) -> Self {
+    pub fn for_log(&self, is_app: impl Fn(&str) -> bool, is_output: impl Fn(&str) -> bool) -> Self {
         let mut action = self.clone();
         match &mut action {
-            Self::LaunchApp { app_id } if !crate::desktop_apps::is_app_id(app_id) => {
-                NOT_A_NAME.clone_into(app_id);
-            }
-            Self::SwitchTag(view)
+            Self::LaunchApp { app_id } if !is_app(app_id) => UNKNOWN_NAME.clone_into(app_id),
+            Self::SwitchTag(TagView {
+                output: Some(output),
+                ..
+            })
             | Self::Arrange(Arrangement {
-                view: Some(view), ..
-            }) => view.scrub(),
+                view:
+                    Some(TagView {
+                        output: Some(output),
+                        ..
+                    }),
+                ..
+            }) if !is_output(output) => UNKNOWN_NAME.clone_into(output),
             _ => {}
         }
         action
@@ -451,6 +460,35 @@ pub enum ActionErrorCode {
     Failed,
     /// Nothing left to undo.
     NothingToUndo,
+    /// Too many actions in a short time.
+    RateLimited,
+}
+
+impl ActionErrorCode {
+    /// Whether the action was turned away before it could change anything. The others may have
+    /// had an effect.
+    #[must_use]
+    pub const fn is_refusal(self) -> bool {
+        !matches!(self, Self::TimedOut | Self::Failed)
+    }
+
+    /// What the audit log shows for it.
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::Invalid => "not a valid request",
+            Self::PermissionDenied => "the program may not act on the desktop",
+            Self::NotAllowed => "not allowed by [ai.actions]",
+            Self::PrivacyBlackout => "Privacy Blackout was on",
+            Self::Locked => "the session was locked",
+            Self::NotFound => "no such window, output or application",
+            Self::Unsupported => "this session cannot do that",
+            Self::TimedOut => "no answer in time; it may have happened",
+            Self::Failed => "it was tried and failed",
+            Self::NothingToUndo => "nothing to undo",
+            Self::RateLimited => "too many actions in a short time",
+        }
+    }
 }
 
 /// A refused or failed action. The message is a sentence for the model or the user, says what
@@ -507,7 +545,7 @@ pub struct ActionRequest {
     pub action: DesktopAction,
 }
 
-/// One line of the audit log (`$XDG_STATE_HOME/trellis/ai/actions.jsonl`).
+/// One line of the audit log (`$XDG_STATE_HOME/trellis/audit/`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionLogEntry {
     /// When it finished.
@@ -528,24 +566,35 @@ pub struct ActionLogEntry {
 pub enum LoggedResult {
     /// Done, with the summary.
     Done(String),
-    /// Refused or failed.
-    Refused(ActionError),
+    /// Refused or failed. Only the code: a message may quote what the model sent.
+    Refused(ActionErrorCode),
 }
 
 impl From<&ActionResult> for LoggedResult {
     fn from(result: &ActionResult) -> Self {
         match result {
             Ok(report) => Self::Done(report.summary.clone()),
-            Err(error) => Self::Refused(error.clone()),
+            Err(error) => Self::Refused(error.code),
         }
     }
 }
 
-/// The audit log's file name, under the AI's state folder.
+/// The audit log's folder under Trellis's state folder: apart from `ai/`, which the
+/// providers' programs run in.
+pub const ACTION_LOG_DIR: &str = "audit";
+
+/// The audit log of what was carried out, or may have been.
 pub const ACTION_LOG_FILE: &str = "actions.jsonl";
 
-/// The previous audit log, kept when the current one fills up.
+/// The previous [`ACTION_LOG_FILE`], kept when the current one fills up.
 pub const ACTION_LOG_OLD_FILE: &str = "actions.old.jsonl";
+
+/// The audit log of refusals, on its own so that a flood of them cannot push out what really
+/// happened.
+pub const REFUSAL_LOG_FILE: &str = "refused.jsonl";
+
+/// The previous [`REFUSAL_LOG_FILE`].
+pub const REFUSAL_LOG_OLD_FILE: &str = "refused.old.jsonl";
 
 #[cfg(test)]
 mod tests;

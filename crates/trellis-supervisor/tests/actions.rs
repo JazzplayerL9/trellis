@@ -3,17 +3,20 @@
 //! played by the test; `trellis-ai`'s `desktop_actions_e2e` uses the real one.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use trellis_proto::ai_actions::{ACTION_LOG_FILE, LoggedResult};
+use trellis_proto::ai_actions::{
+    ACTION_LOG_FILE, LoggedResult, REFUSAL_LOG_FILE, TagView, UNKNOWN_NAME, WindowMove,
+};
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
-    ActionError, ActionErrorCode, ActionLogEntry, ActionReport, ActionRequest, ActionResult,
-    AudioState, CURRENT_PROTOCOL_VERSION, ClientRole, DesktopAction, IpcRequest, IpcResponse,
-    PrivacyState, PrivacyTrigger, SupervisorEvent, TrellisConfig,
+    ActionError, ActionErrorCode, ActionGroup, ActionLogEntry, ActionReport, ActionRequest,
+    ActionResult, AudioState, CURRENT_PROTOCOL_VERSION, ClientRole, DesktopAction, IpcRequest,
+    IpcResponse, PrivacyState, PrivacyTrigger, Rect, SupervisorEvent, TrellisConfig,
 };
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
@@ -57,6 +60,13 @@ impl Client {
         }
     }
 
+    /// As the compositor: whether no action arrives for a while.
+    async fn is_left_alone(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_millis(300), self.next_action())
+            .await
+            .is_err()
+    }
+
     /// As the compositor: the next action to carry out.
     async fn next_action(&mut self) -> Result<ActionRequest, AnyError> {
         loop {
@@ -75,6 +85,8 @@ struct Session {
     dir: PathBuf,
     socket: PathBuf,
     broker: SupervisorBroker,
+    /// What the rate limits think the time is: it stands still unless a test moves it.
+    now: Arc<Mutex<Instant>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -91,8 +103,13 @@ impl Session {
             std::env::temp_dir().join(format!("trellis-supact-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let socket = dir.join("run/supervisor.sock");
-        let broker = SupervisorBroker::new(TrellisConfig::default())
-            .with_actions(ActionDesk::with_log(ActionLog::new(dir.join("ai"))));
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let clock = Arc::clone(&now);
+        let broker = SupervisorBroker::new(TrellisConfig::default()).with_actions(
+            ActionDesk::with_log(ActionLog::new(dir.join("audit")))
+                .with_app_dirs(vec![dir.join("applications")])
+                .with_clock(move || clock.lock().map_or_else(|e| *e.into_inner(), |t| *t)),
+        );
         let me = std::env::current_exe()?;
         let verifier = RoleVerifier::with_exe_policy(move |_, exe| exe == me);
         let serving = serve_with_verifier(
@@ -108,6 +125,7 @@ impl Session {
             dir,
             socket,
             broker,
+            now,
             task,
         })
     }
@@ -132,15 +150,21 @@ impl Session {
         Ok(client)
     }
 
+    /// The audit log: what was done, then what was refused.
     fn log(&self) -> Result<Vec<ActionLogEntry>, AnyError> {
-        match std::fs::read_to_string(self.dir.join("ai").join(ACTION_LOG_FILE)) {
-            Ok(text) => Ok(text
-                .lines()
-                .map(serde_json::from_str)
-                .collect::<Result<_, _>>()?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
+        let mut entries = Vec::new();
+        for name in [ACTION_LOG_FILE, REFUSAL_LOG_FILE] {
+            match std::fs::read_to_string(self.dir.join("audit").join(name)) {
+                Ok(text) => {
+                    for line in text.lines() {
+                        entries.push(serde_json::from_str(line)?);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
         }
+        Ok(entries)
     }
 }
 
@@ -155,6 +179,14 @@ fn report(summary: &str, undo: Option<DesktopAction>) -> ActionReport {
     ActionReport {
         summary: summary.to_owned(),
         undo,
+    }
+}
+
+const fn dark() -> PrivacyState {
+    PrivacyState {
+        active: true,
+        trigger: Some(PrivacyTrigger::UserHotkey),
+        clipboard_masked: true,
     }
 }
 
@@ -295,12 +327,21 @@ async fn blackout_tiers_and_bad_actions_stop_at_the_supervisor() -> TestResult {
             DesktopAction::SetBrightness { percent: 0 },
             ActionErrorCode::Invalid,
         ),
+        // Only undo may place a window exactly.
+        (
+            DesktopAction::MoveWindow(WindowMove {
+                window_id: 4,
+                geometry: Some(Rect::default()),
+                ..WindowMove::default()
+            }),
+            ActionErrorCode::Invalid,
+        ),
     ] {
         let outcome = ai.act(&IpcRequest::PerformAction(action)).await?;
         assert_eq!(code(&outcome), Some(expected));
     }
     let log = session.log()?;
-    assert_eq!(log.len(), 3, "refusals are logged");
+    assert_eq!(log.len(), 4, "refusals are logged");
     assert!(!format!("{log:?}").contains(secret));
 
     // The user's config applies as soon as it changes.
@@ -317,12 +358,7 @@ async fn blackout_tiers_and_bad_actions_stop_at_the_supervisor() -> TestResult {
     let _ = ai.event().await?;
 
     let logged = session.log()?.len();
-    let dark = PrivacyState {
-        active: true,
-        trigger: Some(PrivacyTrigger::UserHotkey),
-        clipboard_masked: true,
-    };
-    comp.send(&IpcRequest::SetPrivacyState(dark)).await?;
+    comp.send(&IpcRequest::SetPrivacyState(dark())).await?;
     assert_eq!(
         ai.event().await?,
         SupervisorEvent::PrivacyBlackoutDisconnect,
@@ -377,18 +413,15 @@ async fn a_refused_undo_can_be_tried_again_and_volume_goes_back() -> TestResult 
     comp.send(&IpcRequest::PublishAudioState(audio)).await?;
     assert_eq!(comp.event().await?, ok());
 
-    let louder = DesktopAction::SetVolume {
-        percent: 80,
-        muted: false,
-    };
-    let restored = DesktopAction::SetVolume {
-        percent: 35,
-        muted: true,
-    };
+    let louder = DesktopAction::SetVolume { percent: 80 };
+    let restored = DesktopAction::SetVolume { percent: 35 };
     ai.send(&IpcRequest::PerformAction(louder)).await?;
     let request = comp.next_action().await?;
     comp.answer(request.id, Ok(report("80%.", None))).await?;
-    let _ = ai.event().await?;
+    let SupervisorEvent::Response(IpcResponse::Action(Ok(louder))) = ai.event().await? else {
+        return Err("the volume was not set".into());
+    };
+    assert!(louder.summary.contains("muted"), "{}", louder.summary);
 
     ai.send(&IpcRequest::UndoAction).await?;
     let request = comp.next_action().await?;
@@ -403,5 +436,178 @@ async fn a_refused_undo_can_be_tried_again_and_volume_goes_back() -> TestResult 
     let _ = ai.event().await?;
     let outcome = ai.act(&IpcRequest::UndoAction).await?;
     assert_eq!(code(&outcome), Some(ActionErrorCode::NothingToUndo));
+    Ok(())
+}
+
+/// Actions run one at a time, and one still waiting when a blackout begins never runs.
+#[tokio::test]
+async fn a_blackout_stops_the_action_that_waits_its_turn() -> TestResult {
+    let session = Session::start("turns")?;
+    let mut comp = session.compositor().await?;
+    let mut first = session.connect(ClientRole::AiActions).await?;
+    let mut second = session.connect(ClientRole::AiActions).await?;
+    first.send(&IpcRequest::PerformAction(FOCUS)).await?;
+    let request = comp.next_action().await?;
+    second.send(&IpcRequest::PerformAction(BACK)).await?;
+    assert!(comp.is_left_alone().await, "two actions at once");
+
+    comp.send(&IpcRequest::SetPrivacyState(dark())).await?;
+    comp.answer(request.id, Ok(report("Done.", None))).await?;
+    assert!(comp.is_left_alone().await, "acted during a blackout");
+    assert_eq!(session.log()?.len(), 1, "a blackout leaves no trace");
+    Ok(())
+}
+
+#[tokio::test]
+async fn undo_asks_the_users_config_too() -> TestResult {
+    let session = Session::start("undotier")?;
+    let mut comp = session.compositor().await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    ai.send(&IpcRequest::PerformAction(FOCUS)).await?;
+    let request = comp.next_action().await?;
+    comp.answer(request.id, Ok(report("Done.", Some(BACK))))
+        .await?;
+    let _ = ai.event().await?;
+    session
+        .broker
+        .apply_config_toml("[ai.actions]\nallow = []\n")
+        .await?;
+    let outcome = ai.act(&IpcRequest::UndoAction).await?;
+    assert_eq!(code(&outcome), Some(ActionErrorCode::NotAllowed));
+    Ok(())
+}
+
+#[tokio::test]
+async fn neither_refusals_nor_undo_get_around_the_rate_limit() -> TestResult {
+    let session = Session::start("flood")?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    // Refused each time (there is no compositor, and `close` is off), and still counted.
+    let close = DesktopAction::CloseWindow { window_id: 4 };
+    let mut codes = Vec::new();
+    for _ in 0..8 {
+        for request in [
+            IpcRequest::PerformAction(FOCUS),
+            IpcRequest::PerformAction(close.clone()),
+            IpcRequest::UndoAction,
+        ] {
+            codes.push(code(&ai.act(&request).await?));
+        }
+    }
+    let limited = Some(ActionErrorCode::RateLimited);
+    assert_eq!(codes.iter().position(|c| *c == limited), Some(20));
+    assert_eq!(codes.iter().filter(|c| **c == limited).count(), 4);
+    let limited_lines = session
+        .log()?
+        .iter()
+        .filter(|e| e.result == LoggedResult::Refused(ActionErrorCode::RateLimited))
+        .count();
+    assert_eq!(limited_lines, 1, "a flood is noted once");
+
+    // Another connection is no way around it; waiting is.
+    let outcome = trellis_client::undo(&session.socket).await;
+    assert_eq!(code(&outcome), limited);
+    {
+        let mut now = session.now.lock().map_err(|_| "poisoned")?;
+        *now += Duration::from_secs(1);
+    }
+    let outcome = trellis_client::undo(&session.socket).await;
+    assert_eq!(code(&outcome), Some(ActionErrorCode::NothingToUndo));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_log_holds_no_text_the_model_chose() -> TestResult {
+    let session = Session::start("names")?;
+    let apps = session.dir.join("applications");
+    std::fs::create_dir_all(&apps)?;
+    std::fs::write(
+        apps.join("known.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Known\nExec=known\n",
+    )?;
+    let mut comp = session.compositor().await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let launch = |id: &str| DesktopAction::LaunchApp {
+        app_id: id.to_owned(),
+    };
+    let secret = "Bank-statement-Q3";
+    let view = |output: &str| {
+        DesktopAction::SwitchTag(TagView {
+            output: Some(output.to_owned()),
+            tag_mask: 1,
+        })
+    };
+    for action in [launch("known"), launch(secret), view(secret)] {
+        ai.send(&IpcRequest::PerformAction(action)).await?;
+        let request = comp.next_action().await?;
+        let error = ActionError::new(ActionErrorCode::NotFound, format!("No {secret}."));
+        comp.answer(request.id, Err(error)).await?;
+        let _ = ai.event().await?;
+    }
+    let logged: Vec<_> = session.log()?.into_iter().map(|e| e.action).collect();
+    assert_eq!(
+        logged,
+        [launch("known"), launch(UNKNOWN_NAME), view(UNKNOWN_NAME)]
+    );
+    assert!(!format!("{:?}", session.log()?).contains("Bank"));
+    Ok(())
+}
+
+/// The real program with this `trellis.toml`, killed when dropped.
+struct Program {
+    dir: PathBuf,
+    child: std::process::Child,
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Program {
+    fn start(name: &str, config: &str) -> Result<Self, AnyError> {
+        let dir =
+            std::env::temp_dir().join(format!("trellis-supbin-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("trellis.toml"), config)?;
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_trellis-supervisor"))
+            .args(["--no-system-bus", "--no-pipewire", "--config"])
+            .arg(dir.join("trellis.toml"))
+            .arg("--socket")
+            .arg(dir.join("run/supervisor.sock"))
+            .env_clear()
+            .env("HOME", &dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .stderr(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn()?;
+        Ok(Self { dir, child })
+    }
+
+    /// The action groups in force, once the program answers.
+    async fn allowed(&self) -> Result<Vec<ActionGroup>, AnyError> {
+        let socket = self.dir.join("run/supervisor.sock");
+        for _ in 0..500 {
+            if let Ok(trellis_client::Answer::Snapshot(state)) =
+                trellis_client::query(&socket).await
+            {
+                return Ok(state.config.ai.actions.allow);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Err("the supervisor did not come up".into())
+    }
+}
+
+/// A config that cannot be read says nothing about what the user allows, so nothing is.
+#[tokio::test]
+async fn starting_with_a_broken_config_allows_no_actions() -> TestResult {
+    let good = Program::start("good", "")?;
+    assert_eq!(good.allowed().await?, ActionGroup::DEFAULT);
+    let broken = Program::start("broken", "[ai.actions]\nallow = [\"everything\"]\n")?;
+    assert_eq!(broken.allowed().await?, []);
     Ok(())
 }

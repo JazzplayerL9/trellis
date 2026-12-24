@@ -29,6 +29,12 @@ pub struct WindowPlacement {
 }
 
 impl CompositorCore {
+    /// Whether window `id` exists.
+    #[must_use]
+    pub fn has_window(&self, id: u64) -> bool {
+        self.windows.contains_key(&id)
+    }
+
     fn addressable(&self, id: u64) -> Option<&ManagedWindow> {
         self.windows
             .get(&id)

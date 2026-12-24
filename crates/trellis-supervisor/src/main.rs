@@ -6,6 +6,8 @@ use clap::Parser;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use trellis_proto::TrellisConfig;
+use trellis_proto::ai_actions::ACTION_LOG_DIR;
+use trellis_proto::desktop_apps::application_dirs;
 use trellis_proto::xdg::BaseDir;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
 use trellis_supervisor::ai_status::spawn_ai_status;
@@ -74,8 +76,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut broker = SupervisorBroker::new(initial_config);
-    if let Some(dir) = trellis_proto::xdg::trellis_path(BaseDir::State, "ai") {
-        broker = broker.with_actions(ActionDesk::with_log(ActionLog::new(dir)));
+    if let Some(dir) = trellis_proto::xdg::trellis_path(BaseDir::State, ACTION_LOG_DIR) {
+        broker = broker.with_actions(
+            ActionDesk::with_log(ActionLog::new(dir)).with_app_dirs(application_dirs()),
+        );
     } else {
         warn!("no state folder ($HOME is unset): AI actions will not be logged");
     }
