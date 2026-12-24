@@ -273,7 +273,7 @@ fn eventually(mut done: impl FnMut() -> bool) -> bool {
 
 impl Sandbox {
     /// A supervisor that says all is clear until `run/dark` or `run/broken` exists; then it
-    /// reports blackout, or hangs up without answering.
+    /// reports blackout, or hangs up without answering. `run/hiccup` makes it hang up once.
     fn supervisor(&self) -> TestResult {
         let listener = std::os::unix::net::UnixListener::bind(self.0.join("run/supervisor.sock"))?;
         let clear = trellis_proto::ipc::encode_frame(&trellis_proto::SupervisorEvent::Response(
@@ -290,7 +290,7 @@ impl Sandbox {
                 if let Ok(reader) = stream.try_clone() {
                     let _ = BufReader::new(reader).read_line(&mut line);
                 }
-                if run.join("broken").exists() {
+                if std::fs::remove_file(run.join("hiccup")).is_ok() || run.join("broken").exists() {
                     continue;
                 }
                 let dark_now = run.join("dark").exists();
@@ -335,8 +335,10 @@ fn blackout_or_an_unreadable_state_stops_a_running_answer() -> TestResult {
         let child = sb.ask("hi")?;
         assert!(eventually(|| sb.pids().len() == 2), "it was clear to start");
         let pids = sb.pids();
-        // Several polls that say "clear" leave it alone.
+        // Several polls that say "clear" leave it alone, and so does one without an answer.
+        std::fs::write(sb.0.join("run/hiccup"), "")?;
         std::thread::sleep(Duration::from_millis(2_500));
+        assert!(!sb.0.join("run/hiccup").exists(), "it was asked");
         assert!(pids.iter().all(|pid| running(pid)));
         std::fs::write(sb.0.join("run").join(flag), "")?;
         let (events, code) = Sandbox::read(child)?;
