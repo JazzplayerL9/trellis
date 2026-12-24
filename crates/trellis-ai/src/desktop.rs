@@ -5,14 +5,17 @@
 //! during blackout with a disconnect ([`trellis_client::Answer::Blackout`]), and the compositor
 //! refuses captures while blacked out or locked. This module turns those into sentences the
 //! model can act on, and shapes the snapshot into the small view the model needs (the full
-//! snapshot carries the whole configuration, which is noise for a model).
+//! snapshot carries the whole configuration, which is noise for a model). Actions go to the
+//! supervisor, which decides and passes them to the compositor ([`trellis_client::act`]).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use trellis_client::Answer;
-use trellis_proto::state::{StateSnapshot, WindowSummary};
+use trellis_proto::desktop_apps::{InstalledApp, application_dirs, list_apps};
+use trellis_proto::state::{OutputState, StateSnapshot, WindowSummary};
+use trellis_proto::{ActionResult, DesktopAction};
 
 use crate::image::Rgba;
 use crate::mcp_server::{Desktop, ShotTarget};
@@ -110,6 +113,15 @@ impl Desktop for LiveDesktop {
             .map(Rgba::from)
             .map_err(|err| capture_reason(&err))
     }
+
+    fn act(&mut self, action: DesktopAction) -> ActionResult {
+        self.runtime
+            .block_on(trellis_client::act(&self.supervisor_socket, action))
+    }
+
+    fn apps(&mut self) -> Vec<InstalledApp> {
+        list_apps(&application_dirs())
+    }
 }
 
 fn capture_reason(err: &trellis_shot::ShotError) -> String {
@@ -131,13 +143,22 @@ fn workspaces(tag_mask: u16) -> Vec<u32> {
         .collect()
 }
 
-fn window_view(window: &WindowSummary, focused: Option<u64>) -> Value {
+/// Whether `window` is on a workspace its output is showing. (Another window may still cover
+/// it: a fullscreen one, or a monocle layout.)
+fn on_display(window: &WindowSummary, outputs: &[OutputState]) -> bool {
+    outputs
+        .iter()
+        .any(|o| o.name == window.output && o.selected_tags & window.tag_mask != 0)
+}
+
+fn window_view(window: &WindowSummary, focused: Option<u64>, visible: bool) -> Value {
     json!({
         "id": window.id,
         "title": window.title,
         "app_id": window.app_id,
         "output": window.output,
         "workspaces": workspaces(window.tag_mask),
+        "visible": visible,
         "focused": focused == Some(window.id),
         "floating": window.floating,
         "fullscreen": window.fullscreen,
@@ -161,7 +182,7 @@ pub fn view(snapshot: &StateSnapshot) -> Value {
             .wm
             .windows
             .iter()
-            .map(|w| window_view(w, focused))
+            .map(|w| window_view(w, focused, on_display(w, &snapshot.wm.outputs)))
             .collect::<Vec<_>>(),
     })
 }
@@ -209,6 +230,45 @@ mod tests {
         assert_eq!(v.pointer("/windows/1/title"), Some(&json!("Tsiar Nomara")));
         assert_eq!(v.pointer("/windows/1/workspaces"), Some(&json!([2])));
         assert_eq!(v.pointer("/windows/1/geometry/height"), Some(&json!(4)));
+    }
+
+    #[test]
+    fn only_windows_on_a_shown_workspace_are_visible() {
+        let mut snapshot = StateSnapshot::default();
+        for (name, selected_tags) in [("eDP-1", 0b1), ("DP-1", 0b10)] {
+            snapshot.wm.outputs.push(OutputState {
+                name: name.to_owned(),
+                selected_tags,
+                ..OutputState::default()
+            });
+        }
+        for (id, output, tag_mask) in [
+            (1, "eDP-1", 0b1),
+            (2, "eDP-1", 0b10),
+            (3, "DP-1", 0b10),
+            (4, "eDP-1", 0b11),
+        ] {
+            snapshot.wm.windows.push(WindowSummary {
+                id,
+                title: String::new(),
+                app_id: String::new(),
+                tag_mask,
+                output: output.to_owned(),
+                floating: false,
+                fullscreen: false,
+                urgent: false,
+                geometry: Rect::default(),
+                pid: None,
+            });
+        }
+        let v = view(&snapshot);
+        let visible: Vec<_> = (0..4)
+            .map(|n| v.pointer(&format!("/windows/{n}/visible")).cloned())
+            .collect();
+        assert_eq!(
+            visible,
+            [true, false, true, true].map(|shown| Some(json!(shown)))
+        );
     }
 
     #[test]

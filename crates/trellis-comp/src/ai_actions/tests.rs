@@ -1,0 +1,447 @@
+//! The compositor's half of AI actions without a supervisor: what each action changes, that
+//! its undo puts it back, and what is refused. Launches and level changes run scripts in a
+//! temporary directory; nothing reaches the real session. The whole path is tested in
+//! `trellis-ai`'s `desktop_actions_e2e`.
+
+use trellis_proto::{ActionGroup, Rect, TrellisConfig, WmState};
+
+use super::*;
+use crate::rules::WindowKind;
+use crate::workspace::NewWindowSpec;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+struct Desk {
+    dir: PathBuf,
+    server: HeadlessWaylandServer,
+    actions: ActionServer,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Desk {
+    fn new(name: &str, config: TrellisConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("trellis-act-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let server =
+            HeadlessWaylandServer::bind_in_dir(&dir, "wayland-act-test", config, 1280, 720)?;
+        Ok(Self {
+            dir,
+            server,
+            actions: ActionServer::isolated(),
+        })
+    }
+
+    fn map(&mut self, app_id: &str) -> u64 {
+        self.server.state_mut().core.map_window(NewWindowSpec {
+            app_id: app_id.to_owned(),
+            title: format!("secret title of {app_id}"),
+            initial_size: (400, 300),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        })
+    }
+
+    /// The window state, without the geometry of windows that are not on screen: that is only
+    /// brought up to date when their tag is viewed.
+    fn wm(&self) -> WmState {
+        let mut wm = self.server.wm_state();
+        let shown = wm.outputs.first().map_or(0, |o| o.selected_tags);
+        for window in &mut wm.windows {
+            if window.tag_mask & shown == 0 {
+                window.geometry = Rect::default();
+            }
+        }
+        wm
+    }
+
+    /// Performs `action`, waiting for a tool if it runs one.
+    fn act(&mut self, action: &DesktopAction) -> ActionResult {
+        match self.actions.perform(&mut self.server, action) {
+            Step::Done(result) => result,
+            Step::Run(argv, summary) => {
+                let mut change = LevelChange {
+                    id: 0,
+                    child: start_tool(&argv)?,
+                    summary,
+                    deadline: Instant::now() + LEVEL_TIMEOUT,
+                };
+                loop {
+                    if let Some(result) = poll_level(&mut change) {
+                        return result;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    }
+
+    fn code(&mut self, action: &DesktopAction) -> Option<ActionErrorCode> {
+        self.act(action).err().map(|e| e.code)
+    }
+
+    /// Performs `action`, checks it changed the window state, undoes it, and checks the state
+    /// is what it was.
+    fn round_trip(&mut self, action: &DesktopAction) -> TestResult {
+        let before = self.wm();
+        let report = self.act(action)?;
+        assert_ne!(self.wm(), before, "{action:?} changed nothing");
+        assert!(!report.summary.contains("secret"), "{}", report.summary);
+        let undo = report.undo.ok_or("no undo")?;
+        self.act(&undo)?;
+        assert_eq!(self.wm(), before, "{undo:?} did not undo {action:?}");
+        Ok(())
+    }
+
+    fn script(&self, name: &str, body: &str) -> std::io::Result<PathBuf> {
+        let path = self.dir.join(name);
+        trellis_test_support::install_executable(&path, format!("#!/bin/sh\n{body}\n").as_bytes())?;
+        Ok(path)
+    }
+}
+
+const fn focus_action(window_id: u64) -> DesktopAction {
+    DesktopAction::FocusWindow { window_id }
+}
+
+const fn switch(tag_mask: u16) -> DesktopAction {
+    DesktopAction::SwitchTag(TagView {
+        output: None,
+        tag_mask,
+    })
+}
+
+#[test]
+fn every_window_action_can_be_undone_exactly() -> TestResult {
+    let mut desk = Desk::new("undo", TrellisConfig::default())?;
+    let ids: Vec<u64> = ["a", "b", "c"].iter().map(|n| desk.map(n)).collect();
+    let [a, b, c] = ids.as_slice() else {
+        return Err("three windows".into());
+    };
+    let to = |window_id: u64| WindowMove {
+        window_id,
+        ..WindowMove::default()
+    };
+    // On other tags the window's own focus does not matter; `c` has it throughout.
+    for action in [
+        focus_action(*a),
+        switch(0b10),
+        DesktopAction::MoveWindow(WindowMove {
+            tag_mask: Some(0b100),
+            ..to(*b)
+        }),
+        DesktopAction::MoveWindow(WindowMove {
+            position: Some(1),
+            ..to(*c)
+        }),
+        DesktopAction::MoveWindow(WindowMove {
+            floating: Some(true),
+            ..to(*a)
+        }),
+        DesktopAction::MoveWindow(WindowMove {
+            tag_mask: Some(0b1000),
+            floating: Some(true),
+            ..to(*b)
+        }),
+        DesktopAction::Arrange(Arrangement {
+            master_pct: Some(75),
+            master_count: Some(2),
+            view: None,
+        }),
+    ] {
+        desk.round_trip(&action)?;
+    }
+    // A floating window's own geometry survives tiling it.
+    desk.act(&DesktopAction::MoveWindow(WindowMove {
+        floating: Some(true),
+        geometry: Some(Rect {
+            x: 30,
+            y: 60,
+            width: 333,
+            height: 222,
+        }),
+        ..to(*a)
+    }))?;
+    desk.round_trip(&DesktopAction::MoveWindow(WindowMove {
+        floating: Some(false),
+        ..to(*a)
+    }))?;
+    // Focusing a window on another tag shows that tag; undoing goes back.
+    desk.act(&DesktopAction::MoveWindow(WindowMove {
+        tag_mask: Some(0b100),
+        ..to(*b)
+    }))?;
+    desk.round_trip(&focus_action(*b))
+}
+
+#[test]
+fn moving_to_a_tag_and_position_is_what_the_state_shows() -> TestResult {
+    let mut desk = Desk::new("move", TrellisConfig::default())?;
+    let (browser, editor) = (desk.map("browser"), desk.map("editor"));
+    let moved = desk.act(&DesktopAction::MoveWindow(WindowMove {
+        window_id: browser,
+        tag_mask: Some(0b100),
+        ..WindowMove::default()
+    }))?;
+    assert!(moved.summary.contains("on tag 3"), "{}", moved.summary);
+    assert!(moved.summary.contains("not on screen"), "{}", moved.summary);
+    let mask = |wm: &WmState, id| wm.windows.iter().find(|w| w.id == id).map(|w| w.tag_mask);
+    assert_eq!(mask(&desk.wm(), browser), Some(0b100));
+    assert_eq!(mask(&desk.wm(), editor), Some(0b1));
+    assert_eq!(desk.wm().focused_window_id, Some(editor));
+
+    let shown = desk.act(&switch(0b100))?;
+    assert_eq!(shown.summary, "Tag 3 is on screen.");
+    assert_eq!(desk.wm().focused_window_id, Some(browser));
+    // Doing it again changes nothing, so there is nothing to undo.
+    assert_eq!(desk.act(&switch(0b100))?.undo, None);
+    Ok(())
+}
+
+#[test]
+fn impossible_targets_are_refused_and_change_nothing() -> TestResult {
+    let mut desk = Desk::new("targets", TrellisConfig::default())?;
+    let id = desk.map("a");
+    desk.act(&DesktopAction::MoveWindow(WindowMove {
+        window_id: id,
+        floating: Some(true),
+        ..WindowMove::default()
+    }))?;
+    let before = desk.wm();
+    let elsewhere = TagView {
+        output: Some("HDMI-9".to_owned()),
+        tag_mask: 1,
+    };
+    for (action, code) in [
+        (focus_action(999), ActionErrorCode::NotFound),
+        (
+            DesktopAction::MoveWindow(WindowMove {
+                window_id: 999,
+                tag_mask: Some(1),
+                ..WindowMove::default()
+            }),
+            ActionErrorCode::NotFound,
+        ),
+        (
+            DesktopAction::MoveWindow(WindowMove {
+                window_id: id,
+                position: Some(1),
+                ..WindowMove::default()
+            }),
+            ActionErrorCode::Invalid,
+        ),
+        (
+            DesktopAction::SwitchTag(elsewhere.clone()),
+            ActionErrorCode::NotFound,
+        ),
+        (
+            DesktopAction::Arrange(Arrangement {
+                view: Some(elsewhere),
+                master_pct: Some(50),
+                master_count: None,
+            }),
+            ActionErrorCode::NotFound,
+        ),
+        // The supervisor already refused these; the compositor does not rely on it.
+        (switch(0), ActionErrorCode::Invalid),
+        (switch(1 << 12), ActionErrorCode::Invalid),
+        (
+            DesktopAction::CloseWindow { window_id: id },
+            ActionErrorCode::NotAllowed,
+        ),
+        // An isolated server has no way to reach the host.
+        (
+            DesktopAction::SetVolume { percent: 10 },
+            ActionErrorCode::Unsupported,
+        ),
+        (
+            DesktopAction::SetBrightness { percent: 10 },
+            ActionErrorCode::Unsupported,
+        ),
+        (
+            DesktopAction::LaunchApp {
+                app_id: "foot".to_owned(),
+            },
+            ActionErrorCode::NotFound,
+        ),
+    ] {
+        assert_eq!(desk.code(&action), Some(code), "{action:?}");
+    }
+    assert_eq!(desk.wm(), before);
+    Ok(())
+}
+
+#[test]
+fn blackout_and_the_users_config_have_the_last_word() -> TestResult {
+    let mut desk = Desk::new("blackout", TrellisConfig::default())?;
+    let id = desk.map("a");
+    let gate = desk.server.state_mut().core.privacy_gate_mut();
+    let _ = gate.toggle_user_hotkey();
+    let before = desk.wm();
+    for action in [focus_action(id), switch(0b10)] {
+        assert_eq!(desk.code(&action), Some(ActionErrorCode::PrivacyBlackout));
+    }
+    assert_eq!(desk.wm(), before);
+
+    let mut config = TrellisConfig::default();
+    config.ai.actions.allow = vec![ActionGroup::Focus, ActionGroup::Close];
+    let mut desk = Desk::new("tiers", config)?;
+    let id = desk.map("a");
+    assert_eq!(desk.code(&focus_action(id)), None);
+    assert_eq!(desk.code(&switch(0b10)), Some(ActionErrorCode::NotAllowed));
+    // Allowed, but this window has no client to ask.
+    assert_eq!(
+        desk.code(&DesktopAction::CloseWindow { window_id: id }),
+        Some(ActionErrorCode::NotFound)
+    );
+    Ok(())
+}
+
+fn read_when_done(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    for _ in 0..1000 {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && text.ends_with("end\n")
+        {
+            return Ok(text);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err(format!("{} was not written", path.display()).into())
+}
+
+#[test]
+fn only_known_applications_start_and_without_a_shell() -> TestResult {
+    let mut desk = Desk::new("launch", TrellisConfig::default())?;
+    let out = desk.dir.join("out");
+    let app = desk.script(
+        "app",
+        &format!(
+            "{{ printf '%s|' \"$@\"; echo; echo \"$WAYLAND_DISPLAY $XDG_RUNTIME_DIR\"; echo end; }} > '{}'",
+            out.display()
+        ),
+    )?;
+    let apps = desk.dir.join("applications");
+    std::fs::create_dir_all(&apps)?;
+    let entry = |name: &str, exec: &str| {
+        std::fs::write(
+            apps.join(format!("{name}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n"),
+        )
+    };
+    entry(
+        "good",
+        &format!("{} --new \"a b\" ;$(id) %U", app.display()),
+    )?;
+    entry("broken", "/nonexistent/program")?;
+    desk.actions = ActionServer::isolated().with_app_dirs(vec![apps]);
+    let launch = |id: &str| DesktopAction::LaunchApp {
+        app_id: id.to_owned(),
+    };
+
+    let report = desk.act(&launch("good"))?;
+    assert!(report.summary.starts_with("Started good."));
+    assert_eq!(report.undo, None);
+    // Its window is known by its id, and will not take the focus from the user's.
+    desk.map("editor");
+    let state = desk.server.state();
+    assert_eq!(
+        state.focus_on_map(None, "Good"),
+        (false, Some("good".into()))
+    );
+    assert_eq!(state.focus_on_map(None, "other"), (true, None));
+    let text = read_when_done(&out)?;
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("--new|a b|;$(id)|"));
+    let expected = format!("wayland-act-test {}", desk.dir.display());
+    assert_eq!(lines.next(), Some(expected.as_str()));
+
+    std::fs::remove_file(&out)?;
+    for (id, code) in [
+        ("absent", ActionErrorCode::NotFound),
+        ("broken", ActionErrorCode::Failed),
+        ("../app", ActionErrorCode::Invalid),
+        ("/bin/sh", ActionErrorCode::Invalid),
+    ] {
+        assert_eq!(desk.code(&launch(id)), Some(code), "{id}");
+    }
+    desk.server.freeze_spawns();
+    assert_eq!(desk.code(&launch("good")), Some(ActionErrorCode::Failed));
+    assert!(!out.exists());
+    Ok(())
+}
+
+#[test]
+fn launched_apps_get_their_own_kind_of_scope() {
+    let scope = scope_name("org.kde.dolphin", 7);
+    assert_eq!(
+        scope,
+        "app-trellisai-org.kde.dolphin-0000000000000007.scope"
+    );
+    // Not one the session restarts by itself after a reload.
+    assert!(!crate::autostart::cgroup_is_trellis_app_scope(&format!(
+        "0::/user.slice/app.slice/{scope}\n"
+    )));
+    // But one the compositor recognizes a window's process by.
+    let ours = format!("0::/user.slice/user-1000.slice/app.slice/{scope}\n");
+    assert_eq!(scope_in_cgroup(&ours), Some(scope.clone()));
+    for other in [
+        "",
+        "0::/user.slice/app.slice/app-trellis-foot-0000000000000007.scope\n",
+        "0::/user.slice/app.slice/app-trellisai-foot-1.service\n",
+        &format!("1:name=systemd:/{scope}\n"),
+    ] {
+        assert_eq!(scope_in_cgroup(other), None, "{other}");
+    }
+    let app = InstalledApp {
+        id: "btop".to_owned(),
+        name: "btop".to_owned(),
+        description: String::new(),
+        argv: vec!["btop".to_owned()],
+        terminal: true,
+    };
+    let wrapper = ["w".to_owned()];
+    assert_eq!(app_command(&app, &wrapper), ["w", "foot", "-e", "btop"]);
+}
+
+#[test]
+fn levels_are_set_by_the_media_key_tools_and_their_failure_is_told() -> TestResult {
+    let mut desk = Desk::new("levels", TrellisConfig::default())?;
+    let log = desk.dir.join("calls");
+    let tool = desk.script("tool", &format!("echo \"$@\" >> '{}'", log.display()))?;
+    let failing = desk.script("failing", "exit 3")?;
+    desk.actions = ActionServer::isolated().with_level_tools(tool.clone(), tool);
+    let volume = DesktopAction::SetVolume { percent: 40 };
+    assert_eq!(desk.act(&volume)?.summary, "The volume is 40%.");
+    desk.act(&DesktopAction::SetBrightness { percent: 55 })?;
+    assert_eq!(
+        std::fs::read_to_string(&log)?,
+        "set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 40%\n\
+         -q set 55%\n"
+    );
+    let missing = desk.dir.join("missing");
+    desk.actions = ActionServer::isolated().with_level_tools(failing, missing);
+    assert_eq!(desk.code(&volume), Some(ActionErrorCode::Failed));
+    assert_eq!(
+        desk.code(&DesktopAction::SetBrightness { percent: 55 }),
+        Some(ActionErrorCode::Failed)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_hanging_tool_is_given_up_on() -> TestResult {
+    let mut change = LevelChange {
+        id: 1,
+        child: Command::new("sleep").arg("60").spawn()?,
+        summary: String::new(),
+        deadline: Instant::now(),
+    };
+    let result = poll_level(&mut change).ok_or("still waiting")?;
+    assert_eq!(result.err().map(|e| e.code), Some(ActionErrorCode::Failed));
+    assert!(change.child.try_wait()?.is_some(), "it was killed");
+    Ok(())
+}

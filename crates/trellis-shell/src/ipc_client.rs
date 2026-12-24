@@ -195,7 +195,10 @@ async fn run_connection<F: Fn() + Send + Sync>(
                 SupervisorEvent::Response(IpcResponse::Error { code, message }) => {
                     warn!(%code, %message, "supervisor rejected a shell request");
                 }
-                SupervisorEvent::Response(_) | SupervisorEvent::PrivacyBlackoutDisconnect => {}
+                // Actions only ever go to the compositor.
+                SupervisorEvent::Response(_)
+                | SupervisorEvent::PrivacyBlackoutDisconnect
+                | SupervisorEvent::Action(_) => {}
             }
         }
     }

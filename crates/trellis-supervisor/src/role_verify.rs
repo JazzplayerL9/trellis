@@ -39,12 +39,16 @@ const DELETED_SUFFIX: &str = " (deleted)";
 ///
 /// [`ClientRole::Compositor`] controls WM/privacy state, [`ClientRole::SystemDaemon`] may
 /// publish audio/power telemetry, and [`ClientRole::Shell`] is never severed by Privacy
-/// Blackout, so an AI client claiming it would evade severance.
+/// Blackout, so an AI client claiming it would evade severance. [`ClientRole::AiActions`] can
+/// change the desktop, so only Trellis's own AI programs may claim it.
 #[must_use]
 pub const fn role_requires_verification(role: ClientRole) -> bool {
     matches!(
         role,
-        ClientRole::Compositor | ClientRole::Shell | ClientRole::SystemDaemon
+        ClientRole::Compositor
+            | ClientRole::Shell
+            | ClientRole::SystemDaemon
+            | ClientRole::AiActions
     )
 }
 
@@ -59,6 +63,7 @@ pub const fn expected_binary_names(role: ClientRole) -> &'static [&'static str] 
         ClientRole::Compositor => &["trellis-comp"],
         ClientRole::Shell => &["trellis-shell", "trellis-safe-shell"],
         ClientRole::SystemDaemon => &["trellis-supervisor"],
+        ClientRole::AiActions => &["trellis-desktop-mcp", "trellis-ai"],
         ClientRole::AiAgent | ClientRole::ExternalMcp | ClientRole::Cli => &[],
     }
 }
@@ -236,6 +241,19 @@ mod tests {
             ClientRole::SystemDaemon,
             Path::new("/usr/bin/trellis-comp")
         ));
+        for (exe, allowed) in [
+            ("/usr/bin/trellis-desktop-mcp", true),
+            ("/usr/bin/trellis-ai", true),
+            ("/usr/bin/trellis-ai-x", false),
+            ("/usr/bin/python3", false),
+            ("/usr/bin/claude", false),
+        ] {
+            assert_eq!(
+                exe_matches_role(ClientRole::AiActions, Path::new(exe)),
+                allowed,
+                "{exe}"
+            );
+        }
         // Unprivileged roles never need a match.
         assert!(exe_matches_role(
             ClientRole::AiAgent,
@@ -245,10 +263,11 @@ mod tests {
     }
 
     #[test]
-    fn privileged_roles_are_exactly_compositor_shell_and_system_daemon() {
+    fn the_verified_roles_are_exactly_these() {
         assert!(role_requires_verification(ClientRole::Compositor));
         assert!(role_requires_verification(ClientRole::Shell));
         assert!(role_requires_verification(ClientRole::SystemDaemon));
+        assert!(role_requires_verification(ClientRole::AiActions));
         assert!(!role_requires_verification(ClientRole::AiAgent));
         assert!(!role_requires_verification(ClientRole::ExternalMcp));
         assert!(!role_requires_verification(ClientRole::Cli));

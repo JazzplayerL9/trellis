@@ -9,6 +9,12 @@
 //! [`Answer::NoSession`] and is not an error. Any other failure is an error. Callers that gate
 //! AI work on the answer must treat errors as "blackout may be on" (fail closed); see
 //! [`require_clear`].
+//!
+//! [`act`] and [`undo`] ask the desktop to do something (see [`actions`]).
+
+pub mod actions;
+
+pub use actions::{act, undo};
 
 use std::path::Path;
 use std::time::Duration;
@@ -97,21 +103,38 @@ pub fn answer_from_event(event: SupervisorEvent) -> Result<Option<Answer>, Clien
 /// # Errors
 /// See [`ClientError`]. A missing socket is [`Answer::NoSession`], not an error.
 pub async fn query(socket: &Path) -> Result<Answer, ClientError> {
+    let requests = [IpcRequest::GetSnapshot];
+    let answer = converse(socket, &requests, QUERY_TIMEOUT, answer_from_event).await?;
+    Ok(answer.unwrap_or(Answer::NoSession))
+}
+
+/// Connects to `socket`, sends `requests` and reads events until `pick` recognizes the
+/// answer. `None` means the socket does not exist.
+pub(crate) async fn converse<T: Send>(
+    socket: &Path,
+    requests: &[IpcRequest],
+    timeout: Duration,
+    pick: impl Fn(SupervisorEvent) -> Result<Option<T>, ClientError> + Send + Sync,
+) -> Result<Option<T>, ClientError> {
     let io = |source| ClientError::Io {
         path: socket.display().to_string(),
         source,
     };
     let stream = match tokio::net::UnixStream::connect(socket).await {
         Ok(stream) => stream,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Answer::NoSession),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io(e)),
     };
-    tokio::time::timeout(QUERY_TIMEOUT, async {
+    tokio::time::timeout(timeout, async {
         let (read_half, mut write_half) = stream.into_split();
-        let frame = encode_frame(&IpcRequest::GetSnapshot)
-            .map_err(|e| ClientError::Protocol(e.to_string()))?;
-        write_half.write_all(frame.as_bytes()).await.map_err(io)?;
-        write_half.flush().await.map_err(io)?;
+        for request in requests {
+            let frame = encode_frame(request).map_err(|e| ClientError::Protocol(e.to_string()))?;
+            // A supervisor that refuses the first request may already have hung up; what it
+            // said is still there to read.
+            if write_half.write_all(frame.as_bytes()).await.is_err() {
+                break;
+            }
+        }
         // Bound the whole exchange; `decode_frame` then bounds each frame.
         let budget = MAX_IPC_FRAME_BYTES
             .saturating_add(1)
@@ -126,17 +149,17 @@ pub async fn query(socket: &Path) -> Result<Answer, ClientError> {
                 ));
             }
             if let Ok(event) = decode_frame::<SupervisorEvent>(&line)
-                && let Some(answer) = answer_from_event(event)?
+                && let Some(answer) = pick(event)?
             {
-                return Ok(answer);
+                return Ok(Some(answer));
             }
         }
         Err(ClientError::Protocol(
-            "no snapshot in the supervisor's reply".into(),
+            "no answer in the supervisor's reply".into(),
         ))
     })
     .await
-    .map_err(|_| ClientError::Timeout(QUERY_TIMEOUT))?
+    .map_err(|_| ClientError::Timeout(timeout))?
 }
 
 /// Starting AI-scoped work is allowed when blackout is off or no session runs.

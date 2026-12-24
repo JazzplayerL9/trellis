@@ -1,0 +1,124 @@
+//! Asking the desktop to do something ([`act`]) and to put the last thing back ([`undo`]).
+//!
+//! Each call is one connection that identifies itself as
+//! [`ClientRole::AiActions`]. The supervisor checks that
+//! the calling program is one of Trellis's own, so this only works from `trellis-desktop-mcp`
+//! and `trellis-ai`. Every failure, the supervisor missing included, comes back as an
+//! [`ActionError`] whose sentence can be shown to the model as it is.
+
+use std::path::Path;
+use std::time::Duration;
+
+use trellis_proto::{
+    ActionError, ActionErrorCode, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
+    DesktopAction, IpcRequest, IpcResponse, SupervisorEvent,
+};
+
+use crate::{ClientError, converse};
+
+/// How long an action may take, waiting behind others included.
+pub const ACT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Asks the supervisor at `socket` to carry out `action`.
+///
+/// # Errors
+/// The refusal or failure, as a sentence saying what to do instead.
+pub async fn act(socket: &Path, action: DesktopAction) -> ActionResult {
+    request(socket, IpcRequest::PerformAction(action)).await
+}
+
+/// Asks the supervisor at `socket` to undo the last reversible action.
+///
+/// # Errors
+/// As for [`act`]; [`ActionErrorCode::NothingToUndo`] when there is none.
+pub async fn undo(socket: &Path) -> ActionResult {
+    request(socket, IpcRequest::UndoAction).await
+}
+
+async fn request(socket: &Path, request: IpcRequest) -> ActionResult {
+    let hello = IpcRequest::Hello {
+        role: ClientRole::AiActions,
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+    };
+    match converse(socket, &[hello, request], ACT_TIMEOUT, |event| {
+        Ok(outcome(event))
+    })
+    .await
+    {
+        Ok(Some(outcome)) => outcome,
+        Ok(None) => Err(ActionError::new(
+            ActionErrorCode::Unsupported,
+            "No Trellis session is running, so there is nothing to act on.",
+        )),
+        Err(err @ ClientError::Timeout(_)) => Err(ActionError::new(
+            ActionErrorCode::TimedOut,
+            format!("{err}. It may still happen; call desktop_state before trying again."),
+        )),
+        Err(err) => Err(ActionError::new(
+            ActionErrorCode::Failed,
+            format!("The desktop could not be reached ({err}). Tell the user."),
+        )),
+    }
+}
+
+/// What an event says about the request: `None` means "keep reading".
+fn outcome(event: SupervisorEvent) -> Option<ActionResult> {
+    match event {
+        SupervisorEvent::Response(IpcResponse::Action(outcome)) => Some(outcome),
+        SupervisorEvent::PrivacyBlackoutDisconnect => Some(Err(ActionError::blackout())),
+        SupervisorEvent::Response(IpcResponse::Error { code, message }) => {
+            Some(Err(match code.as_str() {
+                "privacy_blackout" => ActionError::blackout(),
+                // A supervisor from before actions existed knows neither the role nor the
+                // request.
+                "bad_frame" => ActionError::new(
+                    ActionErrorCode::Unsupported,
+                    "The running Trellis session is too old for AI actions. Tell the user to \
+                     restart it; reading the desktop still works.",
+                ),
+                "role_unverified" => ActionError::new(ActionErrorCode::PermissionDenied, message),
+                _ => ActionError::new(ActionErrorCode::Failed, message),
+            }))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_become_the_right_error() {
+        let error = |code: &str| {
+            let event = SupervisorEvent::Response(IpcResponse::Error {
+                code: code.to_owned(),
+                message: "m".to_owned(),
+            });
+            outcome(event).and_then(Result::err).map(|e| e.code)
+        };
+        assert_eq!(
+            error("privacy_blackout"),
+            Some(ActionErrorCode::PrivacyBlackout)
+        );
+        assert_eq!(error("bad_frame"), Some(ActionErrorCode::Unsupported));
+        assert_eq!(
+            error("role_unverified"),
+            Some(ActionErrorCode::PermissionDenied)
+        );
+        assert_eq!(error("other"), Some(ActionErrorCode::Failed));
+        assert_eq!(
+            outcome(SupervisorEvent::PrivacyBlackoutDisconnect),
+            Some(Err(ActionError::blackout()))
+        );
+        // The answer to Hello is not the answer to the action.
+        assert_eq!(outcome(SupervisorEvent::Response(IpcResponse::Ok)), None);
+    }
+
+    #[tokio::test]
+    async fn without_a_session_nothing_happens() {
+        let absent = std::env::temp_dir().join("trellis-client-no-such-dir/supervisor.sock");
+        let code = undo(&absent).await.err().map(|e| e.code);
+        assert_eq!(code, Some(ActionErrorCode::Unsupported));
+    }
+}
