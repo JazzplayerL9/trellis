@@ -49,7 +49,7 @@ status, and credit here (and inside each individual Living App's `ATTRIBUTION.md
 | **Smithay `desktop::PopupManager`** | MIT | `xdg_popup` tracking and the popup placement rule (window position + popup offset − popup geometry origin) used when rendering and hit-testing menus. |
 | **KDE `kwin_wayland_wrapper`** (`invent.kde.org/plasma/kwin`, MR 483) and **`wl-restart`** (`github.com/ferdi265/wl-restart`) | GPL-2.0-or-later / GPL-3.0-or-later *(idea and documented behavior only; zero code copied)* | Holding the Wayland listening socket in a parent process and passing it to each compositor instance (`--wayland-fd`) so reconnect-capable clients survive a compositor restart: independent MIT implementation in `crates/trellis-comp/src/session_wrapper.rs`. |
 | **Qt Wayland compositor-restart support** (`QT_WAYLAND_RECONNECT`, Qt ≥ 6.6; D. Edmundson's write-up) | LGPL-3.0 / GPL *(environment-variable interface only)* | Qt6 apps reconnect to the new compositor after `trellis-reload`; Trellis exports the variable and skips relaunching apps whose old process reconnected. |
-| **`shpool`** (`github.com/shell-pool/shpool`) | Apache-2.0 *(used as an external program via its CLI; no code included)* | Terminal sessions that outlive the compositor: Trellis terminals run `shpool attach`, and reloads reattach them (`crates/trellis-comp/src/persistence.rs`). |
+| **`shpool`** (`github.com/shell-pool/shpool`) | Apache-2.0 *(used as an external program via its CLI; no code included)* | Terminal sessions that outlive the compositor: Trellis terminals run `shpool attach`, and reloads reattach them; launcher programs also run in them through `attach --cmd` (`crates/trellis-comp/src/terminal_app.rs`) (`crates/trellis-comp/src/persistence.rs`). |
 | **niri / Hyprland / sway** live config reload | GPL-3.0-or-later / BSD-3-Clause / MIT *(behavioral reference only)* | Apply configuration in-process instead of restarting; `trellis-reload` restarts the compositor only when its binary was upgraded. |
 
 ---
@@ -229,6 +229,19 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **`system-tray` crate** (ironbar, `github.com/JakeStanger/system-tray`) | MIT *(behavior reference only; zero code copied)* | A Rust + `zbus` SNI client parsing dbusmenu layouts from `zvariant` values, confirming the property names and defaults. |
 | **XDG Icon Theme Specification** and **XDG Base Directory Specification** | Spec text *(public specification)* | Theme search order and roots (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `pixmaps`), `hicolor` as the final fallback; the user's theme from `gtk-icon-theme-name` (GTK `settings.ini`) or `[Icons] Theme` (`kdeglobals`). |
 
+## Desktop notifications and on-screen display (`trellis-shell`, 2026-12-23)
+
+Surveyed per Rule #5 for `crates/trellis-shell/src/notify/` and `osd.rs`; notes are in their `//!` docs. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Desktop Notifications Specification** (`specifications.freedesktop.org/notification-spec/latest/`) | Public specification | The D-Bus interface: ids and `replaces_id`, hints, image precedence (`image-data`, `image-path`, `app_icon`, `icon_data`), close reasons, critical notifications not expiring, the default action. |
+| **mako** (`wayland.c`, `dbus/xdg.c`, `mako(5)`) | MIT *(behavior reference only; zero code copied)* | One layer surface with an input region covering only the notifications, and a placeholder counting hidden ones. |
+| **dunst** (`dunst(5)`) | BSD-3-Clause *(behavior reference only; zero code copied)* | Pausing the timeout under the pointer, critical notifications passing a pause, a bounded in-memory history. |
+| **GNOME Shell** (`js/ui/messageTray.js`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Only critical notifications pop up with banners off; lock-screen details are opt-in; notifications are capped, oldest dropped first. |
+| **KDE Plasma** and **GNOME Shell** on-screen displays | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Volume and brightness on a short-lived, non-interactive overlay separate from notifications. |
+| **Linux `sysfs-class-backlight` ABI** | Kernel documentation | `brightness` / `max_brightness` as the brightness source. |
+
 ## Look and Motion (`trellis-comp/src/look`)
 
 | Project | Upstream License | What Inspired Trellis |
@@ -273,6 +286,16 @@ Surveyed per Rule #5; notes are in the `//!` docs of `memory/mod.rs`, `memory/se
 | **Spotlighting**, Hines et al. (arXiv 2403.14720); **CaMeL**, Debenedetti et al. (arXiv 2503.18813); S. Willison, "The lethal trifecta" (2025) | Papers / blog post | Marking memory as quoted data; putting the rule in code around the model, with labels set by code. |
 | **gitleaks**, **TruffleHog**, GitHub token format documentation | MIT; AGPL-3.0 *(behavior reference only; zero code copied)*; documentation | Well-known token prefixes and the keyword-plus-value and random-string checks of the secret detector. |
 | **openat(2)** / **open(2)** man pages (`O_NOFOLLOW`, `O_DIRECTORY`), `rename(2)`, `flock(2)` | Documentation | Opening the private folder once and working beneath it without following links; write-then-rename. |
+
+## Resident voice (`trellis-speak`, `chat::sentences`, `chat::resident`, 2026-12-23)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **cadenzia** 0.2 (`crates.io/crates/cadenzia`) | MIT *(dependency)* | The speech engine. Its `examples/live_stream.rs` showed streaming to a player's stdin, and `TextStreamBuffer` waiting for a character after a sentence end. |
+| **ONNX Runtime** through **ort** 2.0.0-rc.15 | MIT; MIT OR Apache-2.0 *(dependencies; prebuilt runtime downloaded at build time)* | Runs the model on the CPU. |
+| **misaki-rs** (`crates.io/crates/misaki-rs`) | MIT *(dependency of cadenzia)* | Text to phonemes, and the `[word](/IPA/)` marks pronunciation fixes are written as. |
+| **Kokoro-82M** (`huggingface.co/hexgrad/Kokoro-82M`) | Apache-2.0 *(model weights; not shipped)* | The voice itself; the user supplies the files. |
+| **PipeWire** `pw-cat` (`src/tools/pw-cat.c`) | MIT *(run as a program)* | `--raw … -` plays samples from stdin; it waits for a full buffer, hence silence after the last word. |
 
 ## Status bar icons and tooltips (`trellis-shell::status_icons`, `layer_shell/tooltip.rs`, 2026-12-23)
 

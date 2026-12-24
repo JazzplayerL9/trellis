@@ -59,10 +59,22 @@ impl Shot {
 fn shoot(
     snap: &StateSnapshot,
     text: &TextRenderer,
+    size: (u32, u32),
+    stay_awake: Option<&'static str>,
+    tray: &[TrayItemView],
+    hover: Option<u32>,
+) -> Shot {
+    shoot_with_bell(snap, text, size, stay_awake, tray, hover, None)
+}
+
+fn shoot_with_bell(
+    snap: &StateSnapshot,
+    text: &TextRenderer,
     (logical_w, scale): (u32, u32),
     stay_awake: Option<&'static str>,
     tray: &[TrayItemView],
     hover: Option<u32>,
+    notify: Option<Badge>,
 ) -> Shot {
     let theme = ResolvedTheme::from_config(&snap.config.theme);
     let (width, height) = (
@@ -76,6 +88,7 @@ fn shoot(
         scale,
         stay_awake,
         tray,
+        notify,
         hover,
     };
     let regions = render_bar_bgra(&mut pixels, frame, snap, &theme, text, CLOCK);
@@ -348,5 +361,44 @@ fn bar_icons_screenshot() -> TestResult {
         .flat_map(|[b, g, r, a]| [*r, *g, *b, *a])
         .collect();
     encoder.write_header()?.write_image_data(&rgba)?;
+    Ok(())
+}
+
+#[test]
+fn the_bell_stands_between_clock_and_power_in_every_style() -> TestResult {
+    let text = test_renderer()?;
+    let bell = |unread| Some(Badge { unread, dnd: false });
+    for style in [BarStyle::Icons, BarStyle::IconsAndText, BarStyle::Text] {
+        for scale in [1, 2] {
+            let mut snap = snapshot();
+            snap.config.bar.style = style;
+            let size = (1280, scale);
+            let without = shoot(&snap, &text, size, None, &[], None);
+            assert_eq!(without.regions.notify, None);
+            let quiet = shoot_with_bell(&snap, &text, size, None, &[], None, bell(0));
+            let unread = shoot_with_bell(&snap, &text, size, None, &[], None, bell(3));
+            for shot in [&quiet, &unread] {
+                let (x0, x1) = shot.regions.notify.ok_or("no bell")?;
+                let power = shot.regions.power.ok_or("no power")?;
+                // Spans round outward, so at scale 2 neighbours may share one logical pixel.
+                assert!(
+                    power.1 <= x0 + 1 && x0 < x1 && x1 < 1280,
+                    "{style:?} {x0} {x1}"
+                );
+                // Everything left of the bell moved over; nothing right of it changed.
+                let moved = shot.changed_columns(&without);
+                assert!(moved.iter().any(|x| (x0 * scale..x1 * scale).contains(x)));
+                assert!(moved.iter().all(|x| *x < x1 * scale), "{style:?}");
+            }
+            let (q, u) = (quiet.regions.notify, unread.regions.notify);
+            let width = |span: Option<Span>| span.map_or(0, |(a, b)| b - a);
+            assert!(width(u) > width(q), "the count stands beside it");
+
+            let x = u.map(|(a, b)| u32::midpoint(a, b));
+            let hovered = shoot_with_bell(&snap, &text, size, None, &[], x, bell(3));
+            let lit = !hovered.changed_columns(&unread).is_empty();
+            assert_eq!(lit, style != BarStyle::Text, "{style:?}");
+        }
+    }
     Ok(())
 }

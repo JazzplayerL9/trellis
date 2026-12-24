@@ -198,6 +198,7 @@ async fn privacy_blackout_severs_ai_while_keeping_shell_alive_and_blocks_ai_over
             active: false,
             trigger: None,
             clipboard_masked: false,
+            session_locked: false,
         }),
     )
     .await?;
@@ -215,6 +216,7 @@ async fn privacy_blackout_severs_ai_while_keeping_shell_alive_and_blocks_ai_over
             active: true,
             trigger: Some(PrivacyTrigger::UserHotkey),
             clipboard_masked: true,
+            session_locked: false,
         }),
     )
     .await?;
@@ -677,6 +679,7 @@ async fn second_hello_is_rejected_and_role_stays_fixed() -> Result<(), Box<dyn s
             active: false,
             trigger: None,
             clipboard_masked: false,
+            session_locked: false,
         }),
     )
     .await?;
@@ -728,6 +731,7 @@ async fn compositor_privacy_clear_unsticks_screen_lock_and_rearms_next_suspend()
         active: false,
         trigger: None,
         clipboard_masked: true,
+        session_locked: false,
     };
     let _ = broker
         .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
@@ -799,6 +803,7 @@ fn a_blackout_that_already_ended_still_severs_blocked_roles() {
         active: true,
         trigger: Some(PrivacyTrigger::UserHotkey),
         clipboard_masked: true,
+        session_locked: false,
     });
     // No blackout since connect: deliver.
     assert!(!blackout_started_since(3, 3));
@@ -808,4 +813,59 @@ fn a_blackout_that_already_ended_still_severs_blocked_roles() {
     assert!(must_sever_before_delta(&quiet, 3, 4));
     // The delta itself announces a blackout: sever even before the epoch is observed.
     assert!(must_sever_before_delta(&loud, 3, 3));
+}
+
+/// With `blackout_on_screen_lock = false` the compositor reports a lock as "locked, not blacked
+/// out". Arriving after a suspend that must not lift the suspend blackout; the unlock does.
+#[tokio::test]
+async fn a_plain_lock_notice_keeps_the_suspend_blackout() -> Result<(), Box<dyn std::error::Error>>
+{
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let update = |session_locked| {
+        IpcRequest::SetPrivacyState(PrivacyState {
+            session_locked,
+            ..PrivacyState::default()
+        })
+    };
+    // Awake: passed through as it is.
+    let _ = broker
+        .handle_request(ClientRole::Compositor, update(true))
+        .await;
+    let awake = broker.snapshot().await.privacy;
+    assert!(awake.session_locked && !awake.active);
+
+    let _ = broker
+        .handle_sleep_lock_event(SleepLockEvent::InhibitorAcquired)
+        .await;
+    let _ = broker
+        .handle_sleep_lock_event(SleepLockEvent::PrepareForSleep {
+            going_to_sleep: true,
+        })
+        .await;
+    assert!(broker.snapshot().await.privacy.session_locked);
+    for event in [
+        SleepLockEvent::DelayTimeoutExpired,
+        SleepLockEvent::PrepareForSleep {
+            going_to_sleep: false,
+        },
+    ] {
+        assert_eq!(
+            broker
+                .handle_request(ClientRole::Compositor, update(true))
+                .await,
+            IpcResponse::Ok
+        );
+        assert!(broker.is_privacy_active().await, "before {event:?}");
+        let _ = broker.handle_sleep_lock_event(event).await;
+    }
+    let _ = broker
+        .handle_request(ClientRole::Compositor, update(true))
+        .await;
+    assert!(broker.is_privacy_active().await, "resumed, still locked");
+    let _ = broker
+        .handle_request(ClientRole::Compositor, update(false))
+        .await;
+    let unlocked = broker.snapshot().await.privacy;
+    assert!(!unlocked.active && !unlocked.session_locked);
+    Ok(())
 }

@@ -295,16 +295,29 @@ impl Store {
 
     /// Links (or copies) `from` to `note`'s picture path in its project and returns that
     /// relative path, or `None` (logged) if it cannot.
+    ///
+    /// Until the note itself is filed, nothing refers to the new path, and another process may
+    /// be pruning. A link shares the old picture's age, which can be past [`ORPHAN_GRACE`], so
+    /// the picture is made young *before* it appears there.
     fn move_in_image(&self, from: &Path, note: &Note) -> Option<PathBuf> {
         let rel = image_rel(&project_dir_rel(&note.project.root), &note.id);
         let to = self.root.join(&rel);
+        let now = std::time::SystemTime::now();
+        let make_young = |path: &Path| {
+            let file = std::fs::File::options().write(true).open(path)?;
+            file.set_modified(now)
+        };
+        if let Err(e) = make_young(from) {
+            tracing::warn!("cannot refresh the age of {}: {e}", from.display());
+        }
         let linked = to
             .parent()
             .map(std::fs::create_dir_all)
             .transpose()
             .and_then(|_| match std::fs::hard_link(from, &to) {
                 Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                // Left by an assign that was interrupted.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => make_young(&to),
                 Err(_) => std::fs::copy(from, &to).map(|_| ()),
             });
         match linked {
@@ -790,6 +803,35 @@ mod tests {
             store.pending(root)?.first().and_then(|n| n.image.clone()),
             Some(moved)
         );
+        std::fs::remove_dir_all(store.root())?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_prune_during_assign_keeps_the_picture_being_moved() -> TestResult {
+        let store = temp_store("assign-race");
+        let root = Path::new("/work/song");
+        let mut moving = note("/work/song", "muddy");
+        let from = store.save_image(&store.unsorted_image_rel(&moving.id), b"png")?;
+        age_file(&from, ORPHAN_GRACE * 2)?;
+        // Between these two steps of `assign`, another process prunes.
+        moving.image = store.move_in_image(&from, &moving);
+        store.prune_images(root)?;
+        store.add(&moving)?;
+        let rel = moving.image.clone().ok_or("the picture was dropped")?;
+        assert!(store.root().join(&rel).is_file(), "pruned while moving");
+        // The same when an interrupted assign left an old copy behind.
+        store.save_image(&store.unsorted_image_rel(&moving.id), b"png")?;
+        std::fs::remove_file(
+            store
+                .project_dir(root)
+                .join("inbox")
+                .join(format!("{}.json", moving.id)),
+        )?;
+        age_file(&store.root().join(&rel), ORPHAN_GRACE * 2)?;
+        assert_eq!(store.move_in_image(&from, &moving), Some(rel.clone()));
+        store.prune_images(root)?;
+        assert!(store.root().join(&rel).is_file(), "old copy pruned");
         std::fs::remove_dir_all(store.root())?;
         Ok(())
     }

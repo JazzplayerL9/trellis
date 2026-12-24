@@ -12,6 +12,8 @@ use std::time::Instant;
 use trellis_proto::TrellisConfig;
 
 use super::desktop::{AutostartPlan, PlanInputs, autostart_dirs_from, format_plan, plan_autostart};
+use crate::session_wrapper::SessionApps;
+
 use super::manager::{AutostartManager, SystemdScopeRunner, current_desktops, session_env};
 
 /// Default Wayland display name when `WAYLAND_DISPLAY` is unset (matches `trellis-session`).
@@ -88,26 +90,38 @@ impl LiveAutostart {
         }
     }
 
-    /// A compositor is ready (`x11_display` once `XWayland` is up): start or reconcile apps.
-    pub fn compositor_ready(&mut self, x11_display: Option<&str>) {
+    fn set_display(&mut self, x11_display: Option<&str>) {
         self.manager.set_env(session_env(
             self.base_env.iter().cloned(),
             &self.wayland_display,
             x11_display,
         ));
+    }
+}
+
+impl SessionApps for LiveAutostart {
+    fn compositor_ready(&mut self, x11_display: Option<&str>) {
+        self.set_display(x11_display);
         let _ = self
             .manager
             .on_compositor_ready(&mut self.runner, Instant::now());
     }
 
-    /// Reaps exited apps (call periodically while the compositor runs).
-    pub fn poll(&mut self) {
+    fn display_ready(&mut self, x11_display: &str) {
+        self.set_display(Some(x11_display));
+    }
+
+    fn poll(&mut self) {
         self.manager.poll(&mut self.runner, Instant::now());
     }
 
-    /// The compositor exited for a reload.
-    pub fn compositor_exited(&mut self) {
+    fn compositor_exited(&mut self) {
         self.manager
             .on_compositor_exit(&mut self.runner, Instant::now());
+    }
+
+    fn session_ended(&mut self) {
+        self.manager
+            .on_session_end(&mut self.runner, Instant::now());
     }
 }

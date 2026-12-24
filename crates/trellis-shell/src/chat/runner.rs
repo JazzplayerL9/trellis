@@ -26,14 +26,21 @@ const MAX_STDERR_BYTES: u64 = 64 * 1024;
 /// else the one on `$PATH`.
 #[must_use]
 pub fn ai_program() -> PathBuf {
-    if let Some(program) = std::env::var_os(AI_COMMAND_ENV).filter(|p| !p.is_empty()) {
+    own_program("trellis-ai", AI_COMMAND_ENV)
+}
+
+/// The Trellis program `name`: what the variable `env` says, else the one installed next to
+/// this program, else the one on `$PATH`.
+#[must_use]
+pub fn own_program(name: &str, env: &str) -> PathBuf {
+    if let Some(program) = std::env::var_os(env).filter(|p| !p.is_empty()) {
         return program.into();
     }
     std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name("trellis-ai"))
+        .map(|exe| exe.with_file_name(name))
         .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("trellis-ai"))
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// Runs `program memory ARGS` and returns the line it printed, or why it did not work.
