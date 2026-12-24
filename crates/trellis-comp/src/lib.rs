@@ -48,6 +48,12 @@
 //!   locked; [`awake_battery`] turns the `sleep` level off before a laptop runs flat, and
 //!   [`awake_reload`] keeps its logind lock held while the compositor reloads.
 //!
+//! **Cheap redraws:** `wl_shm` commits copy and upload only their damage (the
+//! `shm_store` / `buffer_ingest` submodules of `wayland_headless`, `shm_upload` in
+//! `gles_composite`), the `--drm` loop sleeps until something needs it (`wayland_drm`'s `wake`
+//! submodule), windows that are not on screen ask for no frame (`frame_pacing`), and
+//! [`perf_stats`] counts what all of it costs (`TRELLIS_PERF_LOG=1`).
+//!
 //! **Session plumbing:** [`reload`] (checkpoint file format and safety), [`persistence`]
 //! (shpool terminals, relaunch rules), [`runtime_config`] (live `trellis.toml` polling),
 //! [`supervisor_bridge`] (non-blocking state publishing to `trellis-supervisor`, and the way

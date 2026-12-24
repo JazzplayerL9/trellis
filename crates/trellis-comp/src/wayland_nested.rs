@@ -152,9 +152,9 @@ pub fn run_nested_winit(
         if let Some(ref mut xwl) = xwayland {
             server.pump_xwayland(xwl)?;
         }
-        if server.state_mut().take_surface_dirty() | server.state_mut().take_light_redraw() {
-            dirty = true;
-        }
+        dirty |= server.state_mut().take_surface_dirty() | server.state_mut().take_light_redraw();
+        // Windows that are not on screen ask for no frame; they advance about once a second.
+        let _ = server.send_overdue_frame_callbacks();
 
         let _ = event_loop.dispatch_new_events(|event| match event {
             WinitEvent::CloseRequested => {

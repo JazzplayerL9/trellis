@@ -23,6 +23,12 @@
 //! its tile. Decisions live in [`crate::transaction`]; the Wayland side (saved buffers, closed
 //! window snapshots, the presented layout every frame is drawn from) is the `layout_txn`
 //! submodule.
+//!
+//! # Client buffers and frame pacing
+//! Every commit's buffer is copied into the store by the `buffer_ingest` submodule: only the
+//! damaged rows of a `wl_shm` buffer when that is possible (`shm_store`). The `frame_pacing`
+//! submodule decides which surfaces are on screen: only their commits ask for a redraw, and
+//! only they get a frame callback per drawn frame; the others get one about once a second.
 
 use std::collections::HashMap;
 use std::os::unix::io::OwnedFd;
@@ -116,6 +122,7 @@ mod base_frame;
 mod buffer_ingest;
 mod capture_protocol;
 mod chat_panel;
+mod frame_pacing;
 mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
@@ -130,6 +137,7 @@ pub use capture_protocol::{
     CaptureGlobal, CaptureLayer, CaptureObjectCounts, CaptureRenderError, CaptureSourceData,
     CaptureTarget, PendingCapture, ToplevelHandleData, WindowCaptureScene,
 };
+pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
 pub use shm_store::{BufRect, BufferDamage};
 
@@ -1245,32 +1253,6 @@ impl HeadlessWaylandState {
         None
     }
 
-    /// Fires pending `wl_surface::frame` callbacks across all mapped surface trees (including
-    /// child subsurfaces) and releases any superseded GPU `dmabuf` buffers after presentation.
-    pub fn send_frame_callbacks(&mut self) {
-        let time_ms = self.elapsed_ms();
-        for tracked in self.toplevels.values() {
-            fire_surface_tree_frame_callbacks(tracked.surface.wl_surface(), time_ms);
-        }
-        for x11 in self.x11_windows.values() {
-            if let Some(wl) = x11.surface.wl_surface() {
-                fire_surface_tree_frame_callbacks(&wl, time_ms);
-            }
-        }
-        for ls in &self.layer_surfaces {
-            fire_surface_tree_frame_callbacks(ls.wl_surface(), time_ms);
-        }
-        for (popup, _) in self.visible_popups() {
-            fire_surface_tree_frame_callbacks(&popup, time_ms);
-        }
-        for lock in &self.lock_surfaces {
-            fire_surface_tree_frame_callbacks(lock.wl_surface(), time_ms);
-        }
-        for buf in self.retired_dmabuf_buffers.drain(..) {
-            buf.release();
-        }
-    }
-
     /// Pushes every tiled/floating window's authoritative [`Rect`] from [`CompositorCore`]
     /// back to its Wayland `xdg_toplevel` or `XWayland` `X11Surface`.
     ///
@@ -1733,26 +1715,6 @@ fn shm_physical_size_from_states(
         buf.width.saturating_mul(blit_scale),
         buf.height.saturating_mul(blit_scale),
     )
-}
-
-fn fire_surface_tree_frame_callbacks(root: &WlSurface, time_ms: u32) {
-    with_surface_tree_upward(
-        root,
-        (),
-        |_surf, _states, ()| TraversalAction::DoChildren(()),
-        |_surf, states, ()| {
-            let callbacks = {
-                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                let cbs = std::mem::take(&mut attrs.current().frame_callbacks);
-                drop(attrs);
-                cbs
-            };
-            for cb in callbacks {
-                cb.done(time_ms);
-            }
-        },
-        |_surf, _states, ()| true,
-    );
 }
 
 impl BufferHandler for HeadlessWaylandState {
@@ -4168,17 +4130,6 @@ impl HeadlessWaylandServer {
         source: AxisSource,
     ) -> Result<(), HeadlessError> {
         self.state.handle_pointer_axis(horiz, vert, source);
-        self.display.flush_clients()?;
-        Ok(())
-    }
-
-    /// Fires pending `wl_surface::frame` callbacks and flushes clients so apps like `foot`
-    /// repaint smoothly after every frame.
-    ///
-    /// # Errors
-    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
-    pub fn send_frame_callbacks(&mut self) -> Result<(), HeadlessError> {
-        self.state.send_frame_callbacks();
         self.display.flush_clients()?;
         Ok(())
     }

@@ -320,6 +320,10 @@ impl DrmRuntime {
         let privacy = self.server.state().core.privacy_gate().state();
         self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
         self.ai_actions.tick(&mut self.server, &mut self.supervisor);
+        // Hidden clients are not paced by drawn frames; they advance about once a second.
+        if let Err(err) = self.server.send_overdue_frame_callbacks() {
+            warn!(error = %err, "sending overdue frame callbacks failed");
+        }
         if self.server.state_mut().take_surface_dirty() {
             self.mark_scene_dirty();
         }

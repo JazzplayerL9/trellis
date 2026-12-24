@@ -186,7 +186,7 @@ impl HeadlessWaylandState {
 
     /// Copies `buffer` into the store for the surface of `commit`: the damaged rectangles
     /// into the live frame when that is possible, otherwise the whole buffer into a new frame.
-    fn ingest_shm_buffer(&mut self, buffer: &WlBuffer, commit: &SurfaceCommit) {
+    fn ingest_shm_buffer(&mut self, buffer: &WlBuffer, commit: &SurfaceCommit, presented: bool) {
         let mut touched_live = false;
         let live = self.shm_buffers.get_mut(&commit.id);
         let copied = with_buffer_contents(buffer, |pool, pool_len, data| {
@@ -226,8 +226,9 @@ impl HeadlessWaylandState {
             }
         }
         // The per-surface GPU texture cache uploads only this surface; the base frame never
-        // needs rebuilding for a wl_shm commit.
-        self.redraw_hints.gpu = true;
+        // needs rebuilding for a wl_shm commit. A surface that is not on screen needs no
+        // frame at all.
+        self.redraw_hints.gpu |= presented;
     }
 
     /// Stores GPU buffer `buffer` for the surface of `commit`.
@@ -236,6 +237,7 @@ impl HeadlessWaylandState {
         buffer: WlBuffer,
         dmabuf: smithay::backend::allocator::dmabuf::Dmabuf,
         commit: &SurfaceCommit,
+        presented: bool,
     ) {
         let _ = self.shm_buffers.remove(&commit.id);
         let replaced = self.dmabuf_buffers.insert(
@@ -247,10 +249,10 @@ impl HeadlessWaylandState {
             },
         );
         if let Some(old) = replaced {
-            // A new frame of an existing GPU surface: only the GPU passes need to run again;
-            // the CPU base frame is unchanged.
+            // A new frame of an existing GPU surface: only the GPU passes need to run again
+            // (none, if it is not on screen); the CPU base frame is unchanged.
             self.retire_dmabuf(old.buffer);
-            self.redraw_hints.gpu = true;
+            self.redraw_hints.gpu |= presented;
         } else {
             // First buffer of this surface: it may change what the base shows.
             self.surface_dirty = true;
@@ -323,9 +325,14 @@ impl HeadlessWaylandState {
     /// Takes the buffers committed on `root`'s surface tree into the store.
     pub(super) fn ingest_surface_tree_buffers(&mut self, root: &WlSurface) {
         let commits = self.collect_tree_commits(root);
+        if commits.is_empty() {
+            return;
+        }
+        // Commits of a tree that is not on screen store their buffers and ask for no frame
+        // (see `frame_pacing`).
+        let presented = self.surface_tree_is_presented(root);
         // A transaction member keeps showing what it had when the transaction started.
-        let member = !commits.is_empty()
-            && self.layout_txn.is_pending()
+        let member = self.layout_txn.is_pending()
             && self
                 .window_id_for_surface_tree(root)
                 .is_some_and(|id| self.layout_txn.is_member(id));
@@ -336,12 +343,12 @@ impl HeadlessWaylandState {
             match &commit.assignment {
                 BufferAssignment::NewBuffer(buf) => {
                     if let Ok(dmabuf) = get_dmabuf(buf) {
-                        self.ingest_dmabuf(buf.clone(), dmabuf.clone(), &commit);
+                        self.ingest_dmabuf(buf.clone(), dmabuf.clone(), &commit, presented);
                     } else {
                         if let Some(old) = self.dmabuf_buffers.remove(&commit.id) {
                             self.retire_dmabuf(old.buffer);
                         }
-                        self.ingest_shm_buffer(buf, &commit);
+                        self.ingest_shm_buffer(buf, &commit, presented);
                         buf.release();
                     }
                 }
@@ -350,7 +357,7 @@ impl HeadlessWaylandState {
                     if let Some(old) = self.dmabuf_buffers.remove(&commit.id) {
                         self.retire_dmabuf(old.buffer);
                     }
-                    self.redraw_hints.gpu = true;
+                    self.redraw_hints.gpu |= presented;
                 }
             }
         }
