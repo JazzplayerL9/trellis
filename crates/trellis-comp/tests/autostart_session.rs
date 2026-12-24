@@ -58,6 +58,7 @@ impl AppRunner for FakeSpawner {
     fn reap(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.exited)
     }
+    fn stop(&mut self, _units: &[String]) {}
     fn random(&mut self) -> u64 {
         u64::try_from(self.started.len()).unwrap_or(0) + 0xabc0
     }

@@ -13,18 +13,29 @@
 //!    watcher name this time if it is free; items re-register when a watcher appears, as the
 //!    spec requires them to).
 //!
-//! Every item call is bounded by [`CALL_TIMEOUT`] so a hung app cannot stall the tray.
-//! Clicks (`Activate`, `SecondaryActivate`, `ContextMenu`, `Scroll`) are sent from spawned
-//! tasks, so a slow app does not delay the others; a failed `Activate` on an item that has a
-//! menu opens the menu instead (KDE Plasma's fallback for menu-only items that forget
-//! `ItemIsMenu`).
+//! # The event loop never waits for a peer
+//! zbus reads the socket only while every signal stream has room (64 messages each), and a
+//! reply comes through the same socket. A loop that awaited an app's reply while that app sent
+//! more than 64 `New*` signals would therefore never see the reply. So the loop only drains
+//! signals and starts tasks; the calls run in a [`JoinSet`] and their results (`Done`) come
+//! back into the loop. Each item (and the open menu) has at most one read in flight: signals
+//! arriving meanwhile mark it dirty, which causes one more read afterwards, at least
+//! [`REFRESH_GAP`] later. Every call is bounded by [`CALL_TIMEOUT`], and replies larger than
+//! [`MAX_PROPS_BYTES`] / [`MAX_MENU_BYTES`] are refused before they are decoded.
+//!
+//! An `Activate` that an app *refuses* (a D-Bus error reply) on an item that has a menu opens
+//! the menu instead (KDE Plasma's fallback for menu-only items that forget `ItemIsMenu`). A
+//! timeout does not: the app may well be acting on the click, only slowly. Neither does a
+//! refusal that arrives after [`FALLBACK_WINDOW`] or after another click, since a menu popping
+//! up (and taking the keyboard) by then would be a surprise.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
-use tokio::sync::mpsc::{UnboundedReceiver, WeakUnboundedSender};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::task::JoinSet;
 use zbus::message::Type as MessageType;
 use zbus::zvariant::{OwnedStructure, OwnedValue, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream};
@@ -32,13 +43,25 @@ use zbus::{Connection, MatchRule, Message, MessageStream};
 use super::icon::{
     IconImage, IconLookup, IconSearch, argb_pixmap_to_image, choose_size, load_png, scale_to_fit,
 };
-use super::item::{ItemProps, ItemStatus, RawPixmap, parse_item_props};
-use super::menu::parse_get_layout_reply;
+use super::item::{ItemProps, ItemStatus, RawPixmap};
+use super::menu::{MenuNode, parse_get_layout_reply};
 use super::watcher::{WATCHER_NAME, WATCHER_PATH, WatcherRole, serve_watcher, split_item_id};
 use super::{MenuSnapshot, TrayCommand, TrayItemView, TrayModel};
 
 /// Upper bound on any single call to an item or its menu.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Largest `GetAll` reply decoded. Room for a 1024x1024 icon plus the usual smaller sizes.
+pub const MAX_PROPS_BYTES: usize = 8 * 1024 * 1024;
+
+/// Largest `GetLayout` reply decoded.
+pub const MAX_MENU_BYTES: usize = 1024 * 1024;
+
+/// Pause before re-reading something that changed again while it was being read.
+pub const REFRESH_GAP: Duration = Duration::from_millis(50);
+
+/// A refused `Activate` opens the item's menu only if the refusal came this quickly.
+pub const FALLBACK_WINDOW: Duration = Duration::from_secs(1);
 
 /// Interface name of tray items.
 pub const ITEM_INTERFACE: &str = "org.kde.StatusNotifierItem";
@@ -127,23 +150,92 @@ impl IconResolver {
 
 /// One tracked item.
 struct Tracked {
+    /// Tells this registration from a later one with the same key.
+    seq: u64,
     /// The watcher's id for it (`<bus><path>`).
     key: String,
     /// Bus name to call.
     bus: String,
-    /// Unique name its signals come from.
-    owner: String,
+    /// Unique name its signals come from (`None` until the first read resolved it).
+    owner: Option<String>,
     /// Object path of the item.
     path: String,
-    /// Latest properties.
-    props: ItemProps,
+    /// Latest properties (`None` until the first read; the bar does not see it before that).
+    props: Option<ItemProps>,
+    /// Whether and how its properties are being read.
+    read: ReadState,
 }
 
-/// The menu currently open in the bar.
+impl Tracked {
+    fn menu_path(&self) -> Option<&str> {
+        self.props.as_ref()?.menu.as_deref()
+    }
+}
+
+/// Coalesces reads of one thing: at most one in flight, at most one more queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ReadState {
+    /// Up to date.
+    #[default]
+    Idle,
+    /// A read is in flight.
+    Reading,
+    /// A read is in flight and the thing changed since it started.
+    ReadingStale,
+}
+
+impl ReadState {
+    /// Something changed: `true` if a read must be started now.
+    fn changed(&mut self) -> bool {
+        let start = *self == Self::Idle;
+        *self = if start {
+            Self::Reading
+        } else {
+            Self::ReadingStale
+        };
+        start
+    }
+
+    /// The read finished: `true` if another must be started now.
+    fn finished(&mut self) -> bool {
+        let again = *self == Self::ReadingStale;
+        *self = if again { Self::Reading } else { Self::Idle };
+        again
+    }
+}
+
+/// The menu the user asked for: being fetched, or open in the bar.
 struct OpenMenu {
     key: String,
     anchor_x: i32,
     serial: u64,
+    /// Whether it has been published to the bar.
+    shown: bool,
+    read: ReadState,
+}
+
+/// What a finished task reports back to the event loop.
+enum Done {
+    /// Registering with the watcher and listing its items.
+    Listed(zbus::Result<Vec<String>>),
+    /// Reading an item: its unique bus name and properties.
+    Props {
+        seq: u64,
+        result: zbus::Result<(String, ItemProps)>,
+    },
+    /// Reading the layout of menu `serial` (`None`: failed or malformed).
+    Menu {
+        serial: u64,
+        layout: Option<(u32, MenuNode)>,
+    },
+    /// The app refused an `Activate` sent as user action number `action`.
+    Refused {
+        key: String,
+        anchor_x: i32,
+        action: u64,
+    },
+    /// Nothing to act on.
+    Nothing,
 }
 
 /// Host state for one watcher session.
@@ -151,12 +243,15 @@ pub struct Host {
     conn: Connection,
     model: Arc<Mutex<TrayModel>>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    commands: WeakUnboundedSender<TrayCommand>,
     resolver: IconResolver,
     icon_px: u32,
     items: Vec<Tracked>,
+    next_seq: u64,
     menu: Option<OpenMenu>,
     menu_serial: u64,
+    /// Counts the user's clicks and scrolls, to recognize an outdated `Activate` refusal.
+    action: u64,
+    tasks: JoinSet<Done>,
 }
 
 /// Why a host session ended.
@@ -185,13 +280,139 @@ fn signal_rule(interface: &str, member: Option<&str>) -> zbus::Result<MatchRule<
     Ok(b.build())
 }
 
+/// Refuses `reply` if its body is larger than `limit` bytes.
+fn check_size(reply: &Message, limit: usize) -> zbus::Result<()> {
+    let len = reply.body().len();
+    if len > limit {
+        return Err(zbus::Error::Failure(format!(
+            "reply of {len} bytes is over the {limit} byte limit"
+        )));
+    }
+    Ok(())
+}
+
+/// Registers `host_name` with the watcher and returns the items it already has.
+async fn register_and_list(conn: &Connection, host_name: &str) -> zbus::Result<Vec<String>> {
+    bounded(conn.call_method(
+        Some(WATCHER_NAME),
+        WATCHER_PATH,
+        Some(WATCHER_NAME),
+        "RegisterStatusNotifierHost",
+        &(host_name,),
+    ))
+    .await?;
+    let reply = bounded(conn.call_method(
+        Some(WATCHER_NAME),
+        WATCHER_PATH,
+        Some("org.freedesktop.DBus.Properties"),
+        "Get",
+        &(WATCHER_NAME, "RegisteredStatusNotifierItems"),
+    ))
+    .await;
+    // A watcher without a readable list still announces new items.
+    Ok(reply
+        .ok()
+        .and_then(|m| m.body().deserialize::<OwnedValue>().ok())
+        .and_then(|v| Vec::<String>::try_from(v).ok())
+        .unwrap_or_default())
+}
+
+/// The unique name owning `bus` and all item properties at `path`.
+async fn read_item(
+    conn: &Connection,
+    bus: &str,
+    path: &str,
+    owner: Option<String>,
+) -> zbus::Result<(String, ItemProps)> {
+    let owner = match owner {
+        Some(owner) => owner,
+        None => bounded(conn.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetNameOwner",
+            &(bus,),
+        ))
+        .await?
+        .body()
+        .deserialize::<String>()?,
+    };
+    let reply = bounded(conn.call_method(
+        Some(bus),
+        path,
+        Some("org.freedesktop.DBus.Properties"),
+        "GetAll",
+        &(ITEM_INTERFACE,),
+    ))
+    .await?;
+    check_size(&reply, MAX_PROPS_BYTES)?;
+    Ok((owner, reply.body().deserialize()?))
+}
+
+/// The layout of the menu at `path`; `about_to_show` lets the app refresh it first (needed by
+/// libdbusmenu-qt apps).
+async fn read_menu(
+    conn: &Connection,
+    bus: &str,
+    path: &str,
+    about_to_show: bool,
+) -> zbus::Result<(u32, MenuNode)> {
+    if about_to_show {
+        let _ = bounded(conn.call_method(
+            Some(bus),
+            path,
+            Some(MENU_INTERFACE),
+            "AboutToShow",
+            &(0_i32,),
+        ))
+        .await;
+    }
+    let reply = bounded(conn.call_method(
+        Some(bus),
+        path,
+        Some(MENU_INTERFACE),
+        "GetLayout",
+        &(0_i32, -1_i32, Vec::<String>::new()),
+    ))
+    .await?;
+    check_size(&reply, MAX_MENU_BYTES)?;
+    let body: OwnedStructure = reply.body().deserialize()?;
+    parse_get_layout_reply(&Value::Structure(body.0))
+        .ok_or_else(|| zbus::Error::Failure("malformed menu layout".to_owned()))
+}
+
+/// Calls `method` with `body` and waits for the reply.
+async fn send_call(
+    conn: &Connection,
+    bus: &str,
+    path: &str,
+    interface: &str,
+    method: &str,
+    body: CallBody,
+) -> zbus::Result<Message> {
+    let (bus, interface) = (Some(bus), Some(interface));
+    match body {
+        CallBody::Xy(x, y) => {
+            bounded(conn.call_method(bus, path, interface, method, &(x, y))).await
+        }
+        CallBody::Scroll(delta, orientation) => {
+            bounded(conn.call_method(bus, path, interface, method, &(delta, orientation))).await
+        }
+        CallBody::Id(id) => bounded(conn.call_method(bus, path, interface, method, &(id,))).await,
+        CallBody::Event(id) => {
+            let ts = u32::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
+            let args = (id, "clicked", Value::I32(0), ts);
+            bounded(conn.call_method(bus, path, interface, method, &args)).await
+        }
+    }
+}
+
 impl Host {
     /// A host on `conn` publishing into `model`, calling `wake` after every change.
     pub fn new(
         conn: Connection,
         model: Arc<Mutex<TrayModel>>,
         wake: Arc<dyn Fn() + Send + Sync>,
-        commands: WeakUnboundedSender<TrayCommand>,
         search: IconSearch,
     ) -> Self {
         let icon_px = model.lock().map_or(super::DEFAULT_ICON_PX, |m| m.icon_px);
@@ -199,12 +420,14 @@ impl Host {
             conn,
             model,
             wake,
-            commands,
             resolver: IconResolver::new(search),
             icon_px,
             items: Vec::new(),
+            next_seq: 0,
             menu: None,
             menu_serial: 0,
+            action: 0,
+            tasks: JoinSet::new(),
         }
     }
 
@@ -225,6 +448,7 @@ impl Host {
                     tracing::info!("StatusNotifierWatcher went away; restarting the tray");
                     self.items.clear();
                     self.menu = None;
+                    self.tasks = JoinSet::new();
                     self.publish();
                     if role == WatcherRole::Owner {
                         return Err(zbus::Error::Failure("lost our own watcher".to_owned()));
@@ -261,24 +485,16 @@ impl Host {
             .build();
         let mut owner_changes = MessageStream::for_match_rule(owner_rule, &self.conn, None).await?;
 
-        bounded(self.conn.call_method(
-            Some(WATCHER_NAME),
-            WATCHER_PATH,
-            Some(WATCHER_NAME),
-            "RegisterStatusNotifierHost",
-            &(host_name,),
-        ))
-        .await?;
-        for id in self.registered_ids().await {
-            self.add_item(&id).await;
-        }
-        self.publish();
+        let (conn, name) = (self.conn.clone(), host_name.to_owned());
+        self.tasks
+            .spawn(async move { Done::Listed(register_and_list(&conn, &name).await) });
 
         loop {
             tokio::select! {
-                Some(Ok(msg)) = watcher_signals.next() => self.on_watcher_signal(&msg).await,
-                Some(Ok(msg)) = item_signals.next() => self.on_item_signal(&msg).await,
-                Some(Ok(msg)) = menu_signals.next() => self.on_menu_signal(&msg).await,
+                Some(Ok(msg)) = watcher_signals.next() => self.on_watcher_signal(&msg),
+                Some(Ok(msg)) = item_signals.next() => self.on_item_signal(&msg),
+                Some(Ok(msg)) = menu_signals.next() => self.on_menu_signal(&msg),
+                Some(Ok(done)) = self.tasks.join_next() => self.on_done(done)?,
                 Some(Ok(msg)) = owner_changes.next() => {
                     if let Ok((_, _, new)) = msg.body().deserialize::<(String, String, String)>()
                         && new.is_empty()
@@ -287,47 +503,44 @@ impl Host {
                     }
                 }
                 cmd = cmds.recv() => match cmd {
-                    Some(cmd) => self.on_command(cmd).await,
+                    Some(cmd) => self.on_command(cmd),
                     None => return Ok(SessionEnd::Shutdown),
                 },
             }
         }
     }
 
-    /// `RegisteredStatusNotifierItems` from the watcher (empty on error).
-    async fn registered_ids(&self) -> Vec<String> {
-        let reply = bounded(self.conn.call_method(
-            Some(WATCHER_NAME),
-            WATCHER_PATH,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(WATCHER_NAME, "RegisteredStatusNotifierItems"),
-        ))
-        .await;
-        reply
-            .ok()
-            .and_then(|m| m.body().deserialize::<OwnedValue>().ok())
-            .and_then(|v| Vec::<String>::try_from(v).ok())
-            .unwrap_or_default()
+    /// A task finished.
+    ///
+    /// # Errors
+    /// Returns the error of a failed host registration, which ends the session.
+    fn on_done(&mut self, done: Done) -> zbus::Result<()> {
+        match done {
+            Done::Listed(ids) => {
+                for id in ids? {
+                    self.add_item(&id);
+                }
+                self.publish();
+            }
+            Done::Props { seq, result } => self.on_props(seq, result),
+            Done::Menu { serial, layout } => self.on_menu_layout(serial, layout),
+            Done::Refused {
+                key,
+                anchor_x,
+                action,
+            } => {
+                if action == self.action {
+                    self.open_menu(key, anchor_x);
+                }
+            }
+            Done::Nothing => {}
+        }
+        Ok(())
     }
 
-    /// All `org.kde.StatusNotifierItem` properties of `bus` at `path`.
-    async fn fetch_props(&self, bus: &str, path: &str) -> zbus::Result<ItemProps> {
-        let reply = bounded(self.conn.call_method(
-            Some(bus),
-            path,
-            Some("org.freedesktop.DBus.Properties"),
-            "GetAll",
-            &(ITEM_INTERFACE,),
-        ))
-        .await?;
-        let map: HashMap<String, OwnedValue> = reply.body().deserialize()?;
-        Ok(parse_item_props(&map))
-    }
-
-    /// Starts tracking the item with watcher id `id` (no-op if known, malformed or
-    /// unreachable).
-    async fn add_item(&mut self, id: &str) {
+    /// Starts tracking the item with watcher id `id` (no-op if known or malformed). It is
+    /// shown once its properties have been read.
+    fn add_item(&mut self, id: &str) {
         if self.items.iter().any(|t| t.key == id) || self.items.len() >= MAX_ITEMS {
             return;
         }
@@ -335,38 +548,67 @@ impl Host {
             tracing::debug!(id, "ignoring malformed tray item id");
             return;
         };
-        let owner = if bus.starts_with(':') {
-            bus.clone()
-        } else {
-            let reply = bounded(self.conn.call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "GetNameOwner",
-                &(bus.as_str(),),
-            ))
-            .await;
-            match reply.and_then(|m| m.body().deserialize::<String>()) {
-                Ok(owner) => owner,
-                Err(e) => {
-                    tracing::debug!(id, error = %e, "tray item has no owner");
-                    return;
-                }
-            }
-        };
-        match self.fetch_props(&bus, &path).await {
-            Ok(props) => self.items.push(Tracked {
-                key: id.to_owned(),
-                bus,
-                owner,
-                path,
-                props,
-            }),
-            Err(e) => tracing::debug!(id, error = %e, "failed reading tray item properties"),
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.items.push(Tracked {
+            seq: self.next_seq,
+            key: id.to_owned(),
+            owner: bus.starts_with(':').then(|| bus.clone()),
+            bus,
+            path,
+            props: None,
+            read: ReadState::Idle,
+        });
+        self.item_changed(self.items.len().saturating_sub(1));
+    }
+
+    /// The item at `idx` changed: read it, now or after the read in flight.
+    fn item_changed(&mut self, idx: usize) {
+        if let Some(t) = self.items.get_mut(idx)
+            && t.read.changed()
+        {
+            Self::spawn_read(&mut self.tasks, &self.conn, t, Duration::ZERO);
         }
     }
 
-    async fn on_watcher_signal(&mut self, msg: &Message) {
+    fn spawn_read(tasks: &mut JoinSet<Done>, conn: &Connection, t: &Tracked, delay: Duration) {
+        let (conn, seq) = (conn.clone(), t.seq);
+        let (bus, path, owner) = (t.bus.clone(), t.path.clone(), t.owner.clone());
+        tasks.spawn(async move {
+            tokio::time::sleep(delay).await;
+            let result = read_item(&conn, &bus, &path, owner).await;
+            Done::Props { seq, result }
+        });
+    }
+
+    /// An item's properties were read (or could not be: a new item is then dropped, a known
+    /// one keeps what it had).
+    fn on_props(&mut self, seq: u64, result: zbus::Result<(String, ItemProps)>) {
+        let Some(idx) = self.items.iter().position(|t| t.seq == seq) else {
+            return;
+        };
+        let Some(t) = self.items.get_mut(idx) else {
+            return;
+        };
+        let again = t.read.finished();
+        if again {
+            Self::spawn_read(&mut self.tasks, &self.conn, t, REFRESH_GAP);
+        }
+        match result {
+            Ok((owner, props)) => {
+                t.owner = Some(owner);
+                t.props = Some(props);
+                self.publish();
+            }
+            Err(e) => {
+                tracing::debug!(id = %t.key, error = %e, "failed reading tray item properties");
+                if t.props.is_none() && !again {
+                    self.items.remove(idx);
+                }
+            }
+        }
+    }
+
+    fn on_watcher_signal(&mut self, msg: &Message) {
         let header = msg.header();
         if header.path().map(zbus::zvariant::ObjectPath::as_str) != Some(WATCHER_PATH) {
             return;
@@ -376,8 +618,7 @@ impl Host {
         };
         match header.member().map(zbus::names::MemberName::as_str) {
             Some("StatusNotifierItemRegistered") => {
-                self.add_item(&id).await;
-                self.publish();
+                self.add_item(&id);
             }
             Some("StatusNotifierItemUnregistered") => {
                 self.items.retain(|t| t.key != id);
@@ -390,50 +631,36 @@ impl Host {
         }
     }
 
-    async fn on_item_signal(&mut self, msg: &Message) {
+    fn on_item_signal(&mut self, msg: &Message) {
         let header = msg.header();
         let (Some(sender), Some(path)) = (header.sender(), header.path()) else {
             return;
         };
-        let member = header
-            .member()
-            .map(|m| m.as_str().to_owned())
-            .unwrap_or_default();
-        if !member.starts_with("New") {
+        if !header.member().is_some_and(|m| m.starts_with("New")) {
             return;
         }
-        let Some(idx) = self
-            .items
-            .iter()
-            .position(|t| t.owner == sender.as_str() && t.path == path.as_str())
-        else {
-            return;
-        };
-        let (bus, item_path) = match self.items.get(idx) {
-            Some(t) => (t.bus.clone(), t.path.clone()),
-            None => return,
-        };
-        if let Ok(props) = self.fetch_props(&bus, &item_path).await
-            && let Some(t) = self.items.get_mut(idx)
-        {
-            t.props = props;
-            self.publish();
+        // An item whose owner is not known yet is matched by path alone; at worst that costs
+        // one extra read.
+        let changed = self.items.iter().position(|t| {
+            t.path == path.as_str() && t.owner.as_ref().is_none_or(|o| o == sender.as_str())
+        });
+        if let Some(idx) = changed {
+            self.item_changed(idx);
         }
     }
 
-    async fn on_menu_signal(&mut self, msg: &Message) {
+    fn on_menu_signal(&mut self, msg: &Message) {
         let header = msg.header();
-        let Some(open) = &self.menu else {
+        let Some(open) = &mut self.menu else {
             return;
         };
         let matches = self.items.iter().any(|t| {
             t.key == open.key
-                && header.sender().is_some_and(|s| s.as_str() == t.owner)
-                && t.props.menu.as_deref() == header.path().map(zbus::zvariant::ObjectPath::as_str)
+                && header.sender().map(zbus::names::UniqueName::as_str) == t.owner.as_deref()
+                && t.menu_path() == header.path().map(zbus::zvariant::ObjectPath::as_str)
         });
-        if matches {
-            let (key, anchor_x, serial) = (open.key.clone(), open.anchor_x, open.serial);
-            self.load_menu(&key, anchor_x, serial).await;
+        if matches && open.read.changed() {
+            self.spawn_menu_read(false, Duration::ZERO);
         }
     }
 
@@ -441,124 +668,147 @@ impl Host {
         self.items.iter().find(|t| t.key == key)
     }
 
-    /// Fetches `key`'s menu layout and publishes it as menu `serial`.
-    async fn load_menu(&mut self, key: &str, anchor_x: i32, serial: u64) {
-        let Some((bus, menu_path)) = self
-            .find(key)
-            .and_then(|t| Some((t.bus.clone(), t.props.menu.clone()?)))
-        else {
+    /// Opens `key`'s menu once its layout has been read, replacing any other menu. An item
+    /// without a dbusmenu is asked to show its own (`ContextMenu`).
+    fn open_menu(&mut self, key: String, anchor_x: i32) {
+        let Some(t) = self.find(&key) else { return };
+        if t.menu_path().is_none() {
+            self.fire(
+                &key,
+                ITEM_INTERFACE,
+                "ContextMenu",
+                CallBody::Xy(anchor_x, 0),
+            );
             return;
-        };
-        let reply = bounded(self.conn.call_method(
-            Some(bus.as_str()),
-            menu_path.as_str(),
-            Some(MENU_INTERFACE),
-            "GetLayout",
-            &(0_i32, -1_i32, Vec::<String>::new()),
-        ))
-        .await;
-        let parsed = reply.ok().and_then(|m| {
-            let body: OwnedStructure = m.body().deserialize().ok()?;
-            parse_get_layout_reply(&Value::Structure(body.0))
-        });
-        let Some((revision, root)) = parsed else {
-            tracing::debug!(key, "tray menu GetLayout failed or was malformed");
-            return;
-        };
-        self.menu = Some(OpenMenu {
-            key: key.to_owned(),
-            anchor_x,
-            serial,
-        });
-        if let Ok(mut m) = self.model.lock() {
-            m.menu = Some(MenuSnapshot {
-                item_key: key.to_owned(),
-                anchor_x,
-                root,
-                serial,
-                revision,
-            });
-            m.generation = m.generation.wrapping_add(1);
         }
-        (self.wake)();
+        self.menu_serial = self.menu_serial.wrapping_add(1);
+        self.menu = Some(OpenMenu {
+            key,
+            anchor_x,
+            serial: self.menu_serial,
+            shown: false,
+            read: ReadState::Reading,
+        });
+        self.spawn_menu_read(true, Duration::ZERO);
     }
 
-    /// Calls `method` on the item (or its menu) without waiting in the event loop; when
-    /// `open_menu_on_error` is set, a failure opens the item's menu at `anchor_x` instead.
-    fn fire(
-        &self,
-        target: &Tracked,
-        interface: &'static str,
-        method: &'static str,
-        body: CallBody,
-        open_menu_on_error: Option<i32>,
-    ) {
+    /// Reads the layout of `self.menu` in a task.
+    fn spawn_menu_read(&mut self, about_to_show: bool, delay: Duration) {
+        let Some((serial, bus, path)) = self.menu.as_ref().and_then(|open| {
+            let t = self.find(&open.key)?;
+            Some((open.serial, t.bus.clone(), t.menu_path()?.to_owned()))
+        }) else {
+            // The item stopped exporting a menu.
+            self.close_menu();
+            return;
+        };
         let conn = self.conn.clone();
-        let (bus, path) = (target.bus.clone(), target.path.clone());
-        let menu_path = target.props.menu.clone();
-        let key = target.key.clone();
-        let commands = self.commands.clone();
-        tokio::spawn(async move {
-            let path = if interface == MENU_INTERFACE {
-                menu_path.unwrap_or_default()
-            } else {
-                path
-            };
-            let result = match body {
-                CallBody::Xy(x, y) => {
-                    bounded(conn.call_method(
-                        Some(bus.as_str()),
-                        path.as_str(),
-                        Some(interface),
-                        method,
-                        &(x, y),
-                    ))
-                    .await
+        self.tasks.spawn(async move {
+            tokio::time::sleep(delay).await;
+            let layout = read_menu(&conn, &bus, &path, about_to_show)
+                .await
+                .inspect_err(|e| tracing::debug!(%bus, error = %e, "reading a tray menu failed"))
+                .ok();
+            Done::Menu { serial, layout }
+        });
+    }
+
+    /// Publishes the layout read for menu `serial`, unless that menu is no longer wanted.
+    fn on_menu_layout(&mut self, serial: u64, layout: Option<(u32, MenuNode)>) {
+        let Some(open) = self.menu.as_mut().filter(|m| m.serial == serial) else {
+            return;
+        };
+        let again = open.read.finished();
+        match layout {
+            Some((revision, root)) => {
+                open.shown = true;
+                let snapshot = MenuSnapshot {
+                    item_key: open.key.clone(),
+                    anchor_x: open.anchor_x,
+                    root,
+                    serial,
+                    revision,
+                };
+                if let Ok(mut m) = self.model.lock() {
+                    m.menu = Some(snapshot);
+                    m.generation = m.generation.wrapping_add(1);
                 }
-                CallBody::Scroll(delta, orientation) => {
-                    bounded(conn.call_method(
-                        Some(bus.as_str()),
-                        path.as_str(),
-                        Some(interface),
-                        method,
-                        &(delta, orientation),
-                    ))
-                    .await
-                }
-                CallBody::Id(id) => {
-                    bounded(conn.call_method(
-                        Some(bus.as_str()),
-                        path.as_str(),
-                        Some(interface),
-                        method,
-                        &(id,),
-                    ))
-                    .await
-                }
-                CallBody::Event(id) => {
-                    let ts = u32::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
-                    bounded(conn.call_method(
-                        Some(bus.as_str()),
-                        path.as_str(),
-                        Some(interface),
-                        method,
-                        &(id, "clicked", Value::I32(0), ts),
-                    ))
-                    .await
-                }
-            };
-            if let Err(e) = result {
+                (self.wake)();
+            }
+            None if !open.shown && !again => {
+                self.close_menu();
+                return;
+            }
+            None => {}
+        }
+        if again {
+            self.spawn_menu_read(false, REFRESH_GAP);
+        }
+    }
+
+    /// Calls `method` on item `key` (or its menu) in a task, ignoring the outcome.
+    fn fire(&mut self, key: &str, interface: &'static str, method: &'static str, body: CallBody) {
+        let Some(t) = self.find(key) else { return };
+        let path = if interface == MENU_INTERFACE {
+            t.menu_path().unwrap_or_default()
+        } else {
+            t.path.as_str()
+        };
+        let (bus, path, conn) = (t.bus.clone(), path.to_owned(), self.conn.clone());
+        self.tasks.spawn(async move {
+            if let Err(e) = send_call(&conn, &bus, &path, interface, method, body).await {
                 tracing::debug!(method, error = %e, "tray call failed");
-                if let Some(anchor_x) = open_menu_on_error
-                    && let Some(commands) = commands.upgrade()
+            }
+            Done::Nothing
+        });
+    }
+
+    /// Sends `Activate`; a prompt refusal opens the item's menu, if it has one.
+    fn activate(&mut self, key: String, x: i32, y: i32) {
+        let Some(t) = self.find(&key) else { return };
+        let has_menu = t.menu_path().is_some();
+        let (bus, path) = (t.bus.clone(), t.path.clone());
+        let (conn, action) = (self.conn.clone(), self.action);
+        self.tasks.spawn(async move {
+            let sent = Instant::now();
+            let body = CallBody::Xy(x, y);
+            let result = send_call(&conn, &bus, &path, ITEM_INTERFACE, "Activate", body).await;
+            match result {
+                Err(zbus::Error::MethodError(name, ..))
+                    if has_menu && sent.elapsed() <= FALLBACK_WINDOW =>
                 {
-                    let _ = commands.send(TrayCommand::OpenMenu { key, anchor_x });
+                    tracing::debug!(%key, error = %name, "Activate refused; opening the menu");
+                    Done::Refused {
+                        key,
+                        anchor_x: x,
+                        action,
+                    }
                 }
+                Err(e) => {
+                    tracing::debug!(%key, error = %e, "Activate failed");
+                    Done::Nothing
+                }
+                Ok(_) => Done::Nothing,
             }
         });
     }
 
-    async fn on_command(&mut self, cmd: TrayCommand) {
+    /// The user did something new: a menu still being fetched for an earlier click is no
+    /// longer wanted, nor is the fallback menu of an earlier `Activate`.
+    fn user_acted(&mut self) {
+        self.action = self.action.wrapping_add(1);
+        if self.menu.as_ref().is_some_and(|m| !m.shown) {
+            self.close_menu();
+        }
+    }
+
+    fn on_command(&mut self, cmd: TrayCommand) {
+        if !matches!(
+            cmd,
+            TrayCommand::SetIconSize(_) | TrayCommand::MenuAboutToShow { .. }
+        ) {
+            self.user_acted();
+        }
         match cmd {
             TrayCommand::SetIconSize(px) => {
                 let px = px.clamp(8, super::icon::MAX_ICON_DIM);
@@ -567,80 +817,31 @@ impl Host {
                     self.publish();
                 }
             }
-            TrayCommand::OpenMenu { key, anchor_x } => {
-                let Some(t) = self.find(&key) else { return };
-                if t.props.menu.is_none() {
-                    self.fire(
-                        t,
-                        ITEM_INTERFACE,
-                        "ContextMenu",
-                        CallBody::Xy(anchor_x, 0),
-                        None,
-                    );
-                    return;
-                }
-                let (bus, menu_path) = (t.bus.clone(), t.props.menu.clone().unwrap_or_default());
-                // Let the app refresh its menu first (needed by libdbusmenu-qt apps).
-                let _ = bounded(self.conn.call_method(
-                    Some(bus.as_str()),
-                    menu_path.as_str(),
-                    Some(MENU_INTERFACE),
-                    "AboutToShow",
-                    &(0_i32,),
-                ))
-                .await;
-                self.menu_serial = self.menu_serial.wrapping_add(1);
-                self.load_menu(&key, anchor_x, self.menu_serial).await;
-            }
+            TrayCommand::OpenMenu { key, anchor_x } => self.open_menu(key, anchor_x),
             TrayCommand::CloseMenu => self.close_menu(),
             TrayCommand::MenuClicked { key, id } => {
-                if let Some(t) = self.find(&key) {
-                    self.fire(t, MENU_INTERFACE, "Event", CallBody::Event(id), None);
-                }
+                self.fire(&key, MENU_INTERFACE, "Event", CallBody::Event(id));
                 self.close_menu();
             }
             TrayCommand::MenuAboutToShow { key, id } => {
-                if let Some(t) = self.find(&key) {
-                    self.fire(t, MENU_INTERFACE, "AboutToShow", CallBody::Id(id), None);
-                }
+                self.fire(&key, MENU_INTERFACE, "AboutToShow", CallBody::Id(id));
             }
-            TrayCommand::Activate { key, x, y } => {
-                if let Some(t) = self.find(&key) {
-                    let fallback = t.props.menu.is_some().then_some(x);
-                    self.fire(t, ITEM_INTERFACE, "Activate", CallBody::Xy(x, y), fallback);
-                }
-            }
+            TrayCommand::Activate { key, x, y } => self.activate(key, x, y),
             TrayCommand::SecondaryActivate { key, x, y } => {
-                if let Some(t) = self.find(&key) {
-                    self.fire(
-                        t,
-                        ITEM_INTERFACE,
-                        "SecondaryActivate",
-                        CallBody::Xy(x, y),
-                        None,
-                    );
-                }
+                let body = CallBody::Xy(x, y);
+                self.fire(&key, ITEM_INTERFACE, "SecondaryActivate", body);
             }
             TrayCommand::ContextMenu { key, x, y } => {
-                if let Some(t) = self.find(&key) {
-                    self.fire(t, ITEM_INTERFACE, "ContextMenu", CallBody::Xy(x, y), None);
-                }
+                self.fire(&key, ITEM_INTERFACE, "ContextMenu", CallBody::Xy(x, y));
             }
             TrayCommand::Scroll {
                 key,
                 delta,
                 vertical,
             } => {
-                if let Some(t) = self.find(&key) {
-                    let orientation = if vertical { "vertical" } else { "horizontal" };
-                    self.fire(
-                        t,
-                        ITEM_INTERFACE,
-                        "Scroll",
-                        CallBody::Scroll(delta, orientation),
-                        None,
-                    );
-                }
+                let orientation = if vertical { "vertical" } else { "horizontal" };
+                let body = CallBody::Scroll(delta, orientation);
+                self.fire(&key, ITEM_INTERFACE, "Scroll", body);
             }
         }
     }
@@ -660,17 +861,18 @@ impl Host {
         let icon_px = self.icon_px;
         let mut views = Vec::with_capacity(self.items.len());
         for t in &self.items {
-            let (icon, attention_icon) = self.resolver.resolve(&t.props, icon_px);
+            let Some(props) = &t.props else { continue };
+            let (icon, attention_icon) = self.resolver.resolve(props, icon_px);
             views.push(TrayItemView {
                 key: t.key.clone(),
-                id: t.props.id.clone(),
-                title: t.props.title.clone(),
-                tooltip: t.props.tooltip.clone(),
-                status: t.props.status,
+                id: props.id.clone(),
+                title: props.title.clone(),
+                tooltip: props.tooltip.clone(),
+                status: props.status,
                 icon,
                 attention_icon,
-                has_menu: t.props.menu.is_some(),
-                item_is_menu: t.props.item_is_menu,
+                has_menu: props.menu.is_some(),
+                item_is_menu: props.item_is_menu,
             });
         }
         if let Ok(mut m) = self.model.lock() {

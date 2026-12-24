@@ -10,6 +10,8 @@
 //! - [`bar`]: Pure immediate-mode status bar renderer displaying 1–9 tags, active `dwl`
 //!   layout symbol, focused window title, Privacy Blackout badge, AI Status & Quota pill,
 //!   health alert badge, and clock.
+//! - [`status_icons`]: The bar's vector icons, the state tables that pick them, and the full
+//!   words for their tooltips.
 //! - [`ipc_client`]: Reconnecting asynchronous client for `trellis-supervisor` that merges
 //!   [`trellis_proto::StateDelta`] updates into shared state and triggers event-driven
 //!   repaints only when desktop state actually changes.
@@ -38,6 +40,7 @@ pub mod lock_screen;
 pub mod note_popup;
 pub mod pam;
 pub mod pixel_font;
+pub mod status_icons;
 pub mod text;
 pub mod theme;
 pub mod tray;

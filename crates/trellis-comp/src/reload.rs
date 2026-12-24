@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use trellis_proto::LayoutKind;
 
+use crate::reload_guard::ReloadRequest;
 use crate::workspace::TagLayoutState;
 
 /// Dedicated exit code telling `trellis-session` to restart `trellis-supervisor`/`trellis-shell`
@@ -173,29 +174,41 @@ pub fn trigger_path(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("trellis").join("reload.trigger")
 }
 
-/// Checks whether a `trellis-reload` trigger file exists inside `runtime_dir` and consumes
-/// (removes) it atomically, returning `true` when a reload was requested.
+/// Removes a leftover or new `trellis-reload` trigger file; `true` if there was one
+/// ([`take_reload_request`]).
 #[must_use]
 pub fn consume_reload_trigger(runtime_dir: &Path) -> bool {
+    take_reload_request(runtime_dir).is_some()
+}
+
+/// Consumes (atomically removes) the `trellis-reload` trigger file in `runtime_dir`, if any.
+///
+/// Returns what was requested: a file saying `force` skips the
+/// check for programs that would be lost ([`crate::reload_guard`]).
+#[must_use]
+pub fn take_reload_request(runtime_dir: &Path) -> Option<ReloadRequest> {
     let path = trigger_path(runtime_dir);
     if !path.exists() {
-        return false;
+        return None;
     }
     if let Some(parent) = path.parent()
         && let Err(err) = trellis_proto::runtime_paths::verify_private_dir(parent)
     {
         warn!(error = %err, "ignoring reload trigger in a non-private directory");
-        return false;
+        return None;
     }
+    let mut text = String::new();
+    let _ = std::fs::File::open(&path).and_then(|f| f.take(16).read_to_string(&mut text));
+    let force = text.trim() == "force";
     match std::fs::remove_file(&path) {
         Ok(()) => {
             info!(path = %path.display(), "consumed live trellis-reload trigger");
-            true
+            Some(ReloadRequest::Script { force })
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => {
             warn!(path = %path.display(), error = %err, "failed removing reload trigger");
-            false
+            None
         }
     }
 }
@@ -449,6 +462,40 @@ fn unix_now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// How the reload checkpoint saves a window ([`saved_as`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedAs {
+    /// As a [`SavedTerminal`].
+    Terminal,
+    /// As a [`SavedGuiApp`].
+    App,
+}
+
+/// How to save the window of a process, or `None` to leave it out.
+///
+/// Autostarted apps (`in_app_scope`), terminals included, are left out: `trellis-comp
+/// --session` restarts them itself after a reload, so saving them would start them twice. A
+/// terminal showing one of Trellis's own shpool sessions (`owns_session`) was started by the
+/// compositor and is always saved.
+#[must_use]
+pub fn saved_as(app_id_lower: &str, owns_session: bool, in_app_scope: bool) -> Option<SavedAs> {
+    if owns_session {
+        return Some(SavedAs::Terminal);
+    }
+    if in_app_scope {
+        return None;
+    }
+    let terminal = matches!(
+        app_id_lower,
+        "foot" | "footclient" | "kitty" | "alacritty" | "wezterm" | "org.kde.konsole"
+    );
+    Some(if terminal {
+        SavedAs::Terminal
+    } else {
+        SavedAs::App
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +505,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn the_trigger_says_whether_the_reload_is_forced() -> std::io::Result<()> {
+        let dir = temp_runtime_dir("force");
+        trellis_proto::runtime_paths::ensure_private_dir(&dir.join("trellis"))?;
+        assert_eq!(take_reload_request(&dir), None);
+        for (text, force) in [("reload\n", false), ("force\n", true), ("", false)] {
+            std::fs::write(trigger_path(&dir), text)?;
+            assert_eq!(
+                take_reload_request(&dir),
+                Some(ReloadRequest::Script { force })
+            );
+            assert_eq!(take_reload_request(&dir), None);
+        }
+        std::fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn autostarted_windows_are_never_saved_terminals_included() {
+        assert_eq!(saved_as("foot", false, true), None);
+        assert_eq!(saved_as("insync", false, true), None);
+        assert_eq!(saved_as("foot", false, false), Some(SavedAs::Terminal));
+        assert_eq!(saved_as("firefox", false, false), Some(SavedAs::App));
+        for in_scope in [false, true] {
+            let own = saved_as("anything", true, in_scope);
+            assert_eq!(own, Some(SavedAs::Terminal), "a Trellis shpool terminal");
+        }
     }
 
     #[test]

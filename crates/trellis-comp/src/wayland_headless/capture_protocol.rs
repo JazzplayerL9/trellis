@@ -331,10 +331,8 @@ impl HeadlessWaylandState {
                 }
                 let wm = self.core.export_wm_state();
                 let summary = wm.windows.iter().find(|w| w.id == id)?;
-                capture_size(
-                    (summary.geometry.width, summary.geometry.height),
-                    self.output_scale,
-                )
+                let content = self.content_rect(summary.geometry);
+                capture_size((content.width, content.height), self.output_scale)
             }
         }
     }

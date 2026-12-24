@@ -21,13 +21,22 @@
 //! # Reload rule ([`manager`])
 //! - At login every planned app is started once.
 //! - An app that exits while the compositor is running (the user quit it, or it crashed) is
-//!   **not** restarted, ever, except the polkit agent, which is restarted at the next reload.
+//!   **not** restarted, ever. An app whose first process forked and exited is followed by its
+//!   scope. The exception is the polkit agent, without which nothing can ask for a password:
+//!   it is always restarted, after a pause that grows from 1 to 60 seconds while it keeps
+//!   crashing ([`manager::agent_backoff`]).
 //! - On `trellis-reload`, apps still alive (Qt6 apps reconnect to the kept socket) are left
 //!   alone. Apps that were running when the old compositor exited but are gone once the new
 //!   one is ready (they lost their Wayland connection) are started again, once.
 //! - An app whose process keeps dying within a minute of being started is given up on after
 //!   [`manager::CRASH_LOOP_LIMIT`] such exits in a row, with a warning in the session log.
-//! - Windows of autostarted apps are left out of the compositor's reload checkpoint
+//! - When the session ends (logout, compositor crash, `SIGTERM`), and only then, the scopes
+//!   Trellis started are stopped ([`manager::AutostartManager::on_session_end`]). A scope that
+//!   hosts the `shpool` daemon is left alone, so `[session] keep_terminals_on_logout` holds.
+//! - X11-only apps need `DISPLAY`. While the compositor reports that `XWayland` is still
+//!   starting, the wrapper holds autostart back for up to
+//!   `session_wrapper::X11_GRACE`.
+//! - Windows of autostarted apps, terminals included, are left out of the compositor's reload checkpoint
 //!   ([`unit::cgroup_is_trellis_app_scope`]), so they are never started twice.
 //!
 //! # Research (Rule #5)

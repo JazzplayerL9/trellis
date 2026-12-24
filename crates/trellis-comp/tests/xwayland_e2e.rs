@@ -23,8 +23,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trellis_comp::{HeadlessWaylandServer, XWaylandRuntime};
+use trellis_comp::{CaptureTarget, HeadlessWaylandServer, XWaylandRuntime};
 use trellis_proto::TrellisConfig;
+use trellis_proto::config::WindowRuleConfig;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -137,6 +138,15 @@ impl Fixture {
         let mut config = TrellisConfig::default();
         config.theme.animations = false;
         config.theme.corner_radius_px = 0;
+        config.rules.push(WindowRuleConfig {
+            name: "float the sized window".to_owned(),
+            app_id_regex: None,
+            title_regex: Some("trellis-sized".to_owned()),
+            tag: None,
+            floating: Some(true),
+            sticky: None,
+            scratchpad: None,
+        });
         let mut server = HeadlessWaylandServer::bind_in_dir(
             &runtime_dir,
             "wayland-trellis-xwl-0",
@@ -576,5 +586,41 @@ fn an_x11_window_the_ai_opened_does_not_take_the_focus() -> TestResult {
         assert!(mapped, "windows = {}", fx.windows_debug());
         assert_eq!(focused(&fx)? == users_own, scope.is_some(), "{scope:?}");
     }
+    Ok(())
+}
+
+/// A floating X11 window gets the size it asks for, inside its border, and a tiled one the
+/// size of its tile without the border.
+#[test]
+fn x11_windows_are_sized_to_the_inside_of_their_border() -> TestResult {
+    if !x11_tools_available() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-content")?;
+    let _sized = KillOnDrop(
+        Command::new("xmessage")
+            .args(["-geometry", "500x200", "-title", "trellis-sized", "sized"])
+            .env("DISPLAY", &fx.display)
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let drawn = fx.pump_until(Duration::from_secs(10), |s| {
+        let wm = s.wm_state();
+        wm.windows.iter().any(|w| {
+            w.floating
+                && (w.geometry.width, w.geometry.height) == (504, 204)
+                && empty_pixels_in(s, w.geometry).is_ok_and(|n| n == 0)
+        }) && wm.windows.iter().any(|w| {
+            !w.floating
+                && s.state()
+                    .capture_target_size(CaptureTarget::Window(w.id))
+                    .is_some_and(|size| size == (w.geometry.width - 4, w.geometry.height - 4))
+                && empty_pixels_in(s, w.geometry).is_ok_and(|n| n == 0)
+        })
+    })?;
+    assert!(drawn, "windows = {}", fx.windows_debug());
     Ok(())
 }

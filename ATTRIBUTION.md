@@ -49,7 +49,7 @@ status, and credit here (and inside each individual Living App's `ATTRIBUTION.md
 | **Smithay `desktop::PopupManager`** | MIT | `xdg_popup` tracking and the popup placement rule (window position + popup offset − popup geometry origin) used when rendering and hit-testing menus. |
 | **KDE `kwin_wayland_wrapper`** (`invent.kde.org/plasma/kwin`, MR 483) and **`wl-restart`** (`github.com/ferdi265/wl-restart`) | GPL-2.0-or-later / GPL-3.0-or-later *(idea and documented behavior only; zero code copied)* | Holding the Wayland listening socket in a parent process and passing it to each compositor instance (`--wayland-fd`) so reconnect-capable clients survive a compositor restart: independent MIT implementation in `crates/trellis-comp/src/session_wrapper.rs`. |
 | **Qt Wayland compositor-restart support** (`QT_WAYLAND_RECONNECT`, Qt ≥ 6.6; D. Edmundson's write-up) | LGPL-3.0 / GPL *(environment-variable interface only)* | Qt6 apps reconnect to the new compositor after `trellis-reload`; Trellis exports the variable and skips relaunching apps whose old process reconnected. |
-| **`shpool`** (`github.com/shell-pool/shpool`) | Apache-2.0 *(used as an external program via its CLI; no code included)* | Terminal sessions that outlive the compositor: Trellis terminals run `shpool attach`, and reloads reattach them (`crates/trellis-comp/src/persistence.rs`). |
+| **`shpool`** (`github.com/shell-pool/shpool`) | Apache-2.0 *(used as an external program via its CLI; no code included)* | Terminal sessions that outlive the compositor: Trellis terminals run `shpool attach`, and reloads reattach them; launcher programs also run in them through `attach --cmd` (`crates/trellis-comp/src/terminal_app.rs`) (`crates/trellis-comp/src/persistence.rs`). |
 | **niri / Hyprland / sway** live config reload | GPL-3.0-or-later / BSD-3-Clause / MIT *(behavioral reference only)* | Apply configuration in-process instead of restarting; `trellis-reload` restarts the compositor only when its binary was upgraded. |
 
 ---
@@ -233,6 +233,7 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 
 | Project | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
+| **sway** (`sway/tree/view.c`: `view_autoconfigure`, 1.10) | MIT *(behavior reference only; zero code copied)* | The client is sized to its tile minus the border on every side (at least one pixel); a fullscreen view gets the whole output and no border. |
 | **Hyprland** (`example/hyprland.conf`, v0.50.0) | BSD-3-Clause *(default values as reference; zero code copied)* | Corner radius 10, a 2 px gradient border on the focused window, a soft dark shadow, windows opening and closing with a small "pop" on an ease-out curve, and a plain fade between workspaces. |
 | **niri** (wiki: *Configuration: Animations*, *Configuration: Layout*) | GPL-3.0-or-later *(documented behavior only; zero code copied)* | 150 ms ease-out window animations, a downward-offset soft shadow, cutting the shadow out from behind the window, rounding animated sizes to physical pixels. |
 | **SwayFX** (`README.md`) | MIT *(option set as reference; zero code copied)* | `corner_radius` and `shadow_*` as plain per-theme settings; no compositor shadow around clients that draw their own. |
@@ -268,3 +269,26 @@ Surveyed per Rule #5; notes are in the `//!` docs of `trellis-shell/src/widgets/
 | **wlr-layer-shell-unstable-v1** (v4 protocol text) | MIT *(public protocol)* | `bottom` for the desktop, `top` for floating widgets, `set_layer` between them, exclusive zone 0 to keep clear of the bar, no keyboard interactivity. |
 | **Rhai book** (*Safety and protection*, `on_progress`) | MIT / Apache-2.0 | Operation, size and depth limits, disabled symbols, and ending a script from the progress callback, used for the time limit. |
 | **Linux** `proc(5)` and hwmon documentation | Documentation | Processor, memory, load, uptime and temperature readings. |
+
+## Resident voice (`trellis-speak`, `chat::sentences`, `chat::resident`, 2026-12-23)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **cadenzia** 0.2 (`crates.io/crates/cadenzia`) | MIT *(dependency)* | The speech engine. Its `examples/live_stream.rs` showed streaming to a player's stdin, and `TextStreamBuffer` waiting for a character after a sentence end. |
+| **ONNX Runtime** through **ort** 2.0.0-rc.15 | MIT; MIT OR Apache-2.0 *(dependencies; prebuilt runtime downloaded at build time)* | Runs the model on the CPU. |
+| **misaki-rs** (`crates.io/crates/misaki-rs`) | MIT *(dependency of cadenzia)* | Text to phonemes, and the `[word](/IPA/)` marks pronunciation fixes are written as. |
+| **Kokoro-82M** (`huggingface.co/hexgrad/Kokoro-82M`) | Apache-2.0 *(model weights; not shipped)* | The voice itself; the user supplies the files. |
+| **PipeWire** `pw-cat` (`src/tools/pw-cat.c`) | MIT *(run as a program)* | `--raw … -` plays samples from stdin; it waits for a full buffer, hence silence after the last word. |
+
+## Status bar icons and tooltips (`trellis-shell::status_icons`, `layer_shell/tooltip.rs`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `layer_shell/tooltip.rs`. Every shape was drawn for Trellis on its own 16-unit grid; no icon, path data or code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Lucide** (`github.com/lucide-icons/lucide`) | ISC *(visual style only; no path data copied)* | Open line icons with one stroke width and round caps and joins; a leaf, a gauge, a cup and a spark as the subjects. |
+| **waybar** (stock `resources/config.jsonc`) | MIT *(behavior reference only; zero code copied)* | An icon beside each number, chosen per level; the power profile and idle inhibitor as icons only, explained by a tooltip. |
+| **GNOME `adwaita-icon-theme`** symbolic icons | LGPL-3.0 / CC-BY-SA-3.0 *(convention only; no artwork copied)* | A 16 px one-colour grid tinted by the shell; separate level, charging and plugged-in battery states; dimmed volume waves; a leaf for the power saver. |
+| **KDE Plasma** battery and volume applets | GPL-2.0-or-later / LGPL *(behavior reference only)* | Per-level icons and a warning colour for a low battery. |
+| **Apple macOS** menu bar | Proprietary *(visual convention only)* | Marks set off from the shape under them by a clear outline; dimming part of a symbol to show a value. |
+| **GTK** tooltips | LGPL-2.1-or-later *(behavior reference only)* | A 500 ms delay, then moving between neighbouring items without a new delay. |
