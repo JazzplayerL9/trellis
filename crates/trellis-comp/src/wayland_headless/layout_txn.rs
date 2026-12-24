@@ -19,7 +19,7 @@
 //!   serial (or, for X11, its buffer size); the frame after the last answer, or after
 //!   [`crate::transaction::LAYOUT_TRANSACTION_TIMEOUT`], shows the new layout.
 //! - **Fail closed**: the session lock, the start of Privacy Blackout and output changes
-//!   commit the transaction at once and free every saved buffer and snapshot.
+//!   commit the transaction at once and free every saved buffer, snapshot and animation.
 //!
 //! Known limit: `xdg_popup`s of a member window are placed from the core's (new) geometry,
 //! so a menu that is open during a relayout may sit a few pixels off for up to the timeout.
@@ -31,20 +31,19 @@ use smithay::backend::allocator::Buffer as _;
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
+use smithay::utils::{Logical, Point};
 use smithay::wayland::compositor::{
     TraversalAction, get_parent, with_states, with_surface_tree_upward,
 };
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 use smithay::wayland::viewporter::ViewportCachedState;
-use trellis_proto::{Rect, WmState};
+use trellis_proto::WmState;
 
 use super::{
-    CapturedShmBuffer, CommittedDmabuf, DmabufSurfacePlacement, FloatingShmPlacement,
-    HeadlessWaylandState, WindowBorderOverlay, build_dmabuf_placement,
-    shm_physical_size_from_states, subsurface_loc,
+    CapturedShmBuffer, CommittedDmabuf, HeadlessWaylandState, shm_physical_size_from_states,
+    subsurface_loc,
 };
-use crate::transaction::{LayoutEntry, Presented, ReadyWhen, RelayoutOutcome};
+use crate::transaction::{Ghost, LayoutEntry, Presented, ReadyWhen, RelayoutOutcome};
 
 /// What a surface of a transaction member showed when the transaction started.
 #[derive(Debug)]
@@ -59,22 +58,24 @@ pub(super) enum SavedBuffer {
 
 /// One surface of a closed window's last frame.
 #[derive(Debug)]
-struct SnapshotSurface {
+pub(super) struct SnapshotSurface {
     /// The (now dead) surface's id: the GPU texture cache key.
-    id: ObjectId,
+    pub(super) id: ObjectId,
     /// Surface origin relative to the window's top-left corner, logical pixels.
-    offset: Point<i32, Logical>,
+    pub(super) offset: Point<i32, Logical>,
     /// The frame and the physical size it was drawn at.
-    content: SnapshotContent,
+    pub(super) content: SnapshotContent,
 }
 
 #[derive(Debug)]
-enum SnapshotContent {
+pub(super) enum SnapshotContent {
+    /// A `wl_shm` frame and the physical size it was drawn at.
     Shm {
         buffer: CapturedShmBuffer,
         phys_w: u32,
         phys_h: u32,
     },
+    /// A GPU buffer, held unreleased until the snapshot is freed.
     Dmabuf {
         committed: CommittedDmabuf,
         viewport: ViewportCachedState,
@@ -91,10 +92,13 @@ struct TreeSurface {
     phys: (u32, u32),
 }
 
-/// A closed tiled window's last frame, drawn in its old tile until the transaction commits.
+/// A closed window's last frame. A tiled one is drawn in its old tile until the transaction
+/// commits; then (or at once, for a floating one) it fades out if animations are on.
 #[derive(Debug, Default)]
 pub struct ClosingSnapshot {
-    surfaces: Vec<SnapshotSurface>,
+    pub(super) surfaces: Vec<SnapshotSurface>,
+    /// The window was floating, so it is drawn above tiled ones.
+    pub(super) floating: bool,
 }
 
 impl HeadlessWaylandState {
@@ -145,27 +149,15 @@ impl HeadlessWaylandState {
         }
     }
 
-    /// `true` if a saved buffer or a ghost holds a GPU buffer (so frames need the GPU path).
-    pub(super) fn transaction_holds_dmabuf(&self) -> bool {
-        self.saved_buffers
-            .values()
-            .any(|saved| matches!(saved, SavedBuffer::Dmabuf(_)))
-            || self.layout_txn.ghosts().any(|ghost| {
-                ghost
-                    .snapshot
-                    .surfaces
-                    .iter()
-                    .any(|s| matches!(s.content, SnapshotContent::Dmabuf { .. }))
-            })
-    }
-
-    /// `true` if `id` is a saved surface or a ghost's surface (GPU texture cache pruning).
+    /// `true` if `id` is a saved surface or a closed window's surface (GPU texture cache pruning).
     pub(super) fn transaction_keeps_surface(&self, id: &ObjectId) -> bool {
         matches!(self.saved_buffers.get(id), Some(SavedBuffer::Shm(_)))
             || self
                 .layout_txn
                 .ghosts()
-                .any(|ghost| ghost.snapshot.surfaces.iter().any(|s| &s.id == id))
+                .map(|ghost| &ghost.snapshot)
+                .chain(self.motions.closing().map(|(snapshot, _, _)| snapshot))
+                .any(|snapshot| snapshot.surfaces.iter().any(|s| &s.id == id))
     }
 
     /// Core window id owning `surface`'s tree (Wayland toplevel or managed X11 window).
@@ -207,6 +199,7 @@ impl HeadlessWaylandState {
     pub(super) fn record_layout(&mut self, waits: &HashMap<u64, ReadyWhen>) {
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let roots = self.window_roots();
         let entries: Vec<LayoutEntry> = wm
             .windows
             .iter()
@@ -216,7 +209,14 @@ impl HeadlessWaylandState {
                     .layout_txn
                     .shown_tiled_rect(w.id)
                     .map(|r| (r.width, r.height));
-                let resized = shown_size != Some((w.geometry.width, w.geometry.height));
+                let size = (w.geometry.width, w.geometry.height);
+                // A window that comes back into view already drawn at its size (a tag switch)
+                // is ready: waiting for its next frame would only delay the switch.
+                let drawn = shown_size.is_none()
+                    && roots.iter().any(|(id, root)| {
+                        *id == w.id && self.committed_logical_size(&root.id()) == Some(size)
+                    });
+                let resized = shown_size != Some(size) && !drawn;
                 LayoutEntry {
                     id: w.id,
                     rect: w.geometry,
@@ -226,9 +226,11 @@ impl HeadlessWaylandState {
             })
             .collect();
         let outcome = self.layout_txn.relayout(Instant::now(), &entries);
-        if outcome == RelayoutOutcome::Committed || self.session_locked {
+        if self.session_locked {
             // While locked only the lock surface is drawn; nothing may be held for later.
             self.finish_layout_transaction();
+        } else if outcome == RelayoutOutcome::Ready {
+            self.commit_layout_transaction();
         }
     }
 
@@ -286,22 +288,44 @@ impl HeadlessWaylandState {
         )
     }
 
-    /// Moves a closing tiled window's buffers into a ghost drawn in its old tile until the
-    /// transaction commits. Call before purging its buffers and unmapping it from the core.
+    /// Keeps a closing window's last frame: a tiled one becomes a ghost drawn in its old tile
+    /// until the transaction commits, any other visible one fades out at once. Call before
+    /// purging its buffers and unmapping it from the core.
     pub(crate) fn ghost_closing_window(&mut self, window_id: u64, root: &WlSurface) {
-        if self.session_locked || self.layout_txn.shown_tiled_rect(window_id).is_none() {
+        let tiled = self.layout_txn.shown_tiled_rect(window_id).is_some();
+        let fades = self.motions.enabled() && self.motions.is_shown(window_id);
+        if self.session_locked || !(tiled || fades) {
             return;
         }
-        let Some(tag_mask) = self
+        let Some((tag_mask, rect)) = self
             .core
             .export_wm_state()
             .windows
             .iter()
             .find(|w| w.id == window_id)
-            .map(|w| w.tag_mask)
+            .map(|w| (w.tag_mask, w.geometry))
         else {
             return;
         };
+        let mut snapshot = self.take_snapshot(root);
+        if snapshot.surfaces.is_empty() {
+            return;
+        }
+        if !tiled {
+            snapshot.floating = true;
+            self.animate_close(window_id, rect, snapshot);
+            return;
+        }
+        if let Err(refused) =
+            self.layout_txn
+                .add_ghost(Instant::now(), window_id, tag_mask, snapshot)
+        {
+            self.release_snapshot(refused);
+        }
+    }
+
+    /// Moves the buffers `root`'s surface tree shows now into a snapshot.
+    fn take_snapshot(&mut self, root: &WlSurface) -> ClosingSnapshot {
         let out_scale = self.output_scale.max(1);
         let geo_off = self.toplevels.get(&root.id()).map_or_else(
             || Point::from((0, 0)),
@@ -374,23 +398,38 @@ impl HeadlessWaylandState {
                 });
             }
         }
-        if snapshot.surfaces.is_empty() {
-            return;
+        snapshot
+    }
+
+    /// Shows the pending layout now and frees everything kept from the old one, animations
+    /// included. For the fail-closed cases and output changes; see
+    /// [`Self::commit_layout_transaction`] for the normal end of a transaction.
+    pub(crate) fn finish_layout_transaction(&mut self) {
+        for ghost in self.show_pending_layout() {
+            self.release_snapshot(ghost.snapshot);
         }
-        if let Err(refused) =
-            self.layout_txn
-                .add_ghost(Instant::now(), window_id, tag_mask, snapshot)
-        {
-            self.release_snapshot(refused);
+        self.reset_motion();
+    }
+
+    /// Shows the pending layout now. Closed windows start to fade out where they were (or
+    /// are freed, with animations off).
+    fn commit_layout_transaction(&mut self) {
+        let wm = self.core.export_wm_state();
+        let tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        for ghost in self.show_pending_layout() {
+            if (ghost.tag_mask & tags) == 0 {
+                self.release_snapshot(ghost.snapshot);
+            } else {
+                self.animate_close(ghost.id, ghost.rect, ghost.snapshot);
+            }
         }
     }
 
-    /// Shows the pending layout now and frees every saved buffer and snapshot.
-    pub(crate) fn finish_layout_transaction(&mut self) {
+    /// Ends the transaction, frees the saved buffers and returns the closed windows' frames.
+    fn show_pending_layout(&mut self) -> Vec<Ghost<ClosingSnapshot>> {
         let ghosts = self.layout_txn.commit_now();
-        let had_saved = !self.saved_buffers.is_empty() || !ghosts.is_empty();
-        for ghost in ghosts {
-            self.release_snapshot(ghost);
+        if !self.saved_buffers.is_empty() || !ghosts.is_empty() {
+            self.redraw_hints.gpu = true;
         }
         let saved: Vec<SavedBuffer> = self.saved_buffers.drain().map(|(_, s)| s).collect();
         for entry in saved {
@@ -398,13 +437,11 @@ impl HeadlessWaylandState {
                 self.retire_dmabuf(committed.buffer);
             }
         }
-        if had_saved {
-            self.redraw_hints.gpu = true;
-        }
         self.surface_dirty = true;
+        ghosts
     }
 
-    fn release_snapshot(&mut self, snapshot: ClosingSnapshot) {
+    pub(super) fn release_snapshot(&mut self, snapshot: ClosingSnapshot) {
         for surface in snapshot.surfaces {
             if let SnapshotContent::Dmabuf { committed, .. } = surface.content {
                 self.retire_dmabuf(committed.buffer);
@@ -418,164 +455,10 @@ impl HeadlessWaylandState {
         let blackout_started = self
             .layout_txn
             .observe_blackout(self.core.privacy_gate().is_active());
-        if self.layout_txn.is_pending()
-            && (self.session_locked || blackout_started || self.layout_txn.due(now))
-        {
+        if blackout_started || (self.session_locked && self.layout_txn.is_pending()) {
             self.finish_layout_transaction();
+        } else if self.layout_txn.due(now) {
+            self.commit_layout_transaction();
         }
-    }
-
-    /// Ghost frames visible on `active_tags` as GPU `wl_shm` placements and borders.
-    pub(super) fn ghost_shm_placements<'a>(
-        &'a self,
-        active_tags: u16,
-        out_scale: u32,
-        border: (u32, trellis_proto::config::RgbaColor),
-        placements: &mut Vec<FloatingShmPlacement<'a>>,
-        borders: &mut Vec<WindowBorderOverlay>,
-    ) {
-        for ghost in self.layout_txn.ghosts() {
-            if (ghost.tag_mask & active_tags) == 0 {
-                continue;
-            }
-            let clip = physical_clip(ghost.rect, out_scale);
-            let mut drew = false;
-            for surface in &ghost.snapshot.surfaces {
-                if let SnapshotContent::Shm {
-                    buffer,
-                    phys_w,
-                    phys_h,
-                } = &surface.content
-                {
-                    let (x, y) = physical_origin(ghost.rect, surface.offset, out_scale);
-                    placements.push(FloatingShmPlacement {
-                        surface_id: surface.id.clone(),
-                        buffer,
-                        phys_x: x,
-                        phys_y: y,
-                        phys_w: *phys_w,
-                        phys_h: *phys_h,
-                        clip_rect: clip,
-                    });
-                    drew = true;
-                }
-            }
-            if drew {
-                borders.push(ghost_border(ghost.rect, out_scale, border));
-            }
-        }
-    }
-
-    /// Ghost frames visible on `active_tags` as GPU `dmabuf` placements and borders.
-    pub(super) fn ghost_dmabuf_placements(
-        &self,
-        active_tags: u16,
-        out_scale: u32,
-        border: (u32, trellis_proto::config::RgbaColor),
-        placements: &mut Vec<DmabufSurfacePlacement>,
-        borders: &mut Vec<WindowBorderOverlay>,
-    ) {
-        for ghost in self.layout_txn.ghosts() {
-            if (ghost.tag_mask & active_tags) == 0 {
-                continue;
-            }
-            let clip = physical_clip(ghost.rect, out_scale);
-            let mut drew = false;
-            for surface in &ghost.snapshot.surfaces {
-                if let SnapshotContent::Dmabuf {
-                    committed,
-                    viewport,
-                } = &surface.content
-                {
-                    let loc = Point::from((
-                        ghost.rect.x.saturating_add(surface.offset.x),
-                        ghost.rect.y.saturating_add(surface.offset.y),
-                    ));
-                    placements.push(build_dmabuf_placement(
-                        committed, *viewport, loc, out_scale, clip,
-                    ));
-                    drew = true;
-                }
-            }
-            if drew {
-                borders.push(ghost_border(ghost.rect, out_scale, border));
-            }
-        }
-    }
-
-    /// Draws ghost `wl_shm` frames visible on `active_tags` into a CPU framebuffer.
-    pub(super) fn composite_ghosts_cpu(
-        &self,
-        fb: &mut crate::headless_render::Framebuffer,
-        active_tags: u16,
-        out_scale: u32,
-        border: (u32, trellis_proto::config::RgbaColor),
-    ) {
-        for ghost in self.layout_txn.ghosts() {
-            if (ghost.tag_mask & active_tags) == 0 {
-                continue;
-            }
-            let clip = ghost_border(ghost.rect, out_scale, border).rect;
-            let mut drew = false;
-            for surface in &ghost.snapshot.surfaces {
-                if let SnapshotContent::Shm { buffer, .. } = &surface.content {
-                    let (x, y) = physical_origin(ghost.rect, surface.offset, out_scale);
-                    let blit_scale = (out_scale / buffer.buffer_scale.max(1)).max(1);
-                    fb.blit_rgba_scaled_clipped(
-                        x,
-                        y,
-                        buffer.width,
-                        buffer.height,
-                        &buffer.rgba,
-                        blit_scale,
-                        clip,
-                    );
-                    drew = true;
-                }
-            }
-            if drew {
-                fb.stroke_rect(clip, border.0, border.1);
-            }
-        }
-    }
-}
-
-/// Physical top-left of a ghost surface.
-fn physical_origin(rect: Rect, offset: Point<i32, Logical>, out_scale: u32) -> (i32, i32) {
-    let scale = i32::try_from(out_scale).unwrap_or(1);
-    (
-        rect.x.saturating_add(offset.x).saturating_mul(scale),
-        rect.y.saturating_add(offset.y).saturating_mul(scale),
-    )
-}
-
-/// A logical window rectangle in physical output pixels.
-fn physical_clip(rect: Rect, out_scale: u32) -> Rectangle<i32, Physical> {
-    let scale = i32::try_from(out_scale).unwrap_or(1);
-    Rectangle::new(
-        Point::from((rect.x.saturating_mul(scale), rect.y.saturating_mul(scale))),
-        Size::from((
-            i32::try_from(rect.width.saturating_mul(out_scale)).unwrap_or(1),
-            i32::try_from(rect.height.saturating_mul(out_scale)).unwrap_or(1),
-        )),
-    )
-}
-
-/// The unfocused border a ghost is drawn with (the window it shows no longer exists).
-fn ghost_border(
-    rect: Rect,
-    out_scale: u32,
-    (thickness, color): (u32, trellis_proto::config::RgbaColor),
-) -> WindowBorderOverlay {
-    let scale = i32::try_from(out_scale).unwrap_or(1);
-    WindowBorderOverlay {
-        rect: Rect {
-            x: rect.x.saturating_mul(scale),
-            y: rect.y.saturating_mul(scale),
-            width: rect.width.saturating_mul(out_scale),
-            height: rect.height.saturating_mul(out_scale),
-        },
-        thickness,
-        color,
     }
 }

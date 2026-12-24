@@ -24,6 +24,11 @@
 //! when it maps, so that it does not take the keyboard from the user
 //! (`wayland_headless::ai_windows`).
 //!
+//! # Closing
+//! Only a window on a tag that is being shown. Whether an id is "fresh" cannot be known here,
+//! but this rule makes it matter less: the user sees what is asked to close, and any dialog
+//! it opens about unsaved work.
+//!
 //! # Isolation
 //! [`ActionServer::isolated`] (the default for tests) knows no applications and no volume or
 //! brightness tools; only the `--drm` backend uses [`ActionServer::live`].
@@ -204,6 +209,18 @@ impl ActionServer {
         }
         match action {
             DesktopAction::LaunchApp { app_id } => Step::Done(self.launch(server, app_id)),
+            DesktopAction::CloseWindow { window_id }
+                if server.state().core.has_window(*window_id)
+                    && !server.state().core.is_on_display(*window_id) =>
+            {
+                Step::Done(Err(ActionError::new(
+                    ActionErrorCode::Invalid,
+                    format!(
+                        "Window {window_id} is not on screen, and only windows the user can see \
+                         are closed. Show its tag with switch_tag first."
+                    ),
+                )))
+            }
             DesktopAction::CloseWindow { window_id } => {
                 Step::Done(if server.request_close(*window_id) {
                     Ok(done(

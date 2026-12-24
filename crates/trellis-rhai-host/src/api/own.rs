@@ -15,7 +15,7 @@ pub const WIDTH_RANGE: std::ops::RangeInclusive<u32> = 120..=480;
 /// Registers the storage and settings functions.
 pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     let f = frame.clone();
-    r.add(
+    add!(r, 
         "load",
         move |key: &str, default: Dynamic| -> ApiResult<Dynamic> {
             let stored = f.lock().storage.get(key).cloned();
@@ -23,7 +23,7 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
         },
     );
     let f = frame.clone();
-    r.add("save", move |key: &str, value: Dynamic| -> ApiResult<()> {
+    add!(r, "save", move |key: &str, value: Dynamic| -> ApiResult<()> {
         let value: Value = from_dynamic(&value)
             .map_err(|_| "save: only text, numbers, booleans, arrays and maps can be stored")?;
         let mut frame = f.lock();
@@ -40,18 +40,18 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
             .map_err(|why| format!("save: {why}").into())
     });
     let f = frame.clone();
-    r.add("refresh_every", move |seconds: Dynamic| -> ApiResult<()> {
+    add!(r, "refresh_every", move |seconds: Dynamic| -> ApiResult<()> {
         let seconds = whole("refresh_every", &seconds, &REFRESH_RANGE)?;
         f.lock().refresh_secs = Some(seconds);
         Ok(())
     });
     let f = frame.clone();
-    r.add("widget_width", move |pixels: Dynamic| -> ApiResult<()> {
+    add!(r, "widget_width", move |pixels: Dynamic| -> ApiResult<()> {
         let pixels = whole("widget_width", &pixels, &WIDTH_RANGE)?;
         f.lock().width = Some(pixels);
         Ok(())
     });
-    r.add(
+    add!(r, 
         "fmt",
         |number: Dynamic, decimals: i64| -> ApiResult<String> {
             let number = number_of("fmt", &number)?;

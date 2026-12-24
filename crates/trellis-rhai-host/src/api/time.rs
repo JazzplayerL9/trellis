@@ -23,19 +23,19 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
         move || read_clock(&mut frame.lock())
     };
     let now = clock(frame);
-    r.add("now", move || now_map(&now()));
+    add!(r, "now", move || now_map(&now()));
     let now = clock(frame);
-    r.add("format_time", move |pattern: &str| {
+    add!(r, "format_time", move |pattern: &str| {
         format_time(&now(), pattern)
     });
-    r.add("format_time", |unix: i64, pattern: &str| {
+    add!(r, "format_time", |unix: i64, pattern: &str| {
         let time = DateTime::from_timestamp(unix, 0)
             .ok_or("format_time: that time is out of range")?
             .with_timezone(&Local);
         format_time(&time, pattern)
     });
     let now = clock(frame);
-    r.add("time_at", move |text: &str| -> ApiResult<i64> {
+    add!(r, "time_at", move |text: &str| -> ApiResult<i64> {
         let now = now();
         Ok(match parse_moment("time_at", text)? {
             Moment::TimeOfDay(time) => local(now.date_naive().and_time(time))?,
@@ -44,13 +44,13 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
         .timestamp())
     });
     let now = clock(frame);
-    r.add("seconds_until", move |text: &str| {
+    add!(r, "seconds_until", move |text: &str| {
         seconds_until(&now(), text)
     });
-    r.add("format_duration", |seconds: Dynamic| -> ApiResult<String> {
+    add!(r, "format_duration", |seconds: Dynamic| -> ApiResult<String> {
         Ok(format_duration(whole_seconds("format_duration", &seconds)?))
     });
-    r.add(
+    add!(r, 
         "describe_duration",
         |seconds: Dynamic| -> ApiResult<String> {
             Ok(describe_duration(whole_seconds(

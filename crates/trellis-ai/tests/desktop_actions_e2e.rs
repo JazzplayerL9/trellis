@@ -581,12 +581,19 @@ fn hostile_calls_change_nothing() -> TestResult {
 #[test]
 fn closing_is_a_polite_request_once_the_user_allows_it() -> TestResult {
     let mut config = TrellisConfig::default();
-    config.ai.actions.allow = vec![ActionGroup::Close];
+    config.ai.actions.allow = vec![ActionGroup::Close, ActionGroup::Tags];
     let desktop = Desktop::start("close", &config)?;
     let mut windows = Windows::open(&desktop, &["browser", "editor"])?;
-    let mut mcp = Mcp::start(&desktop, Some("close"))?;
+    let mut mcp = Mcp::start(&desktop, Some("close,tags"))?;
     connected(&mut mcp)?;
     let browser = desktop.window("browser")?.id;
+    // Out of sight, nothing is closed.
+    mcp.call("switch_tag", &json!({ "tag": 2 }))??;
+    let reason = mcp.refusal("close_window", &json!({ "window_id": browser }))?;
+    assert!(reason.contains("not on screen"), "{reason}");
+    windows.roundtrip()?;
+    assert_eq!(windows.client.close_requested, Vec::<String>::new());
+    mcp.call("switch_tag", &json!({ "tag": 1 }))??;
     mcp.call("close_window", &json!({ "window_id": browser }))??;
     windows.roundtrip()?;
     assert_eq!(windows.client.close_requested, ["browser"]);

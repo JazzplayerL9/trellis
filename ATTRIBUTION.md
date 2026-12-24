@@ -179,6 +179,20 @@ Surveyed per Rule #5 before writing `crates/trellis-comp/src/stay_awake.rs` and 
 | **Hyprland** (`src/input/IdleInhibitor.cpp`: `recheckIdleInhibitorStatus`, `isWindowInhibiting`) | BSD-3-Clause *(behavior reference only; zero code copied)* | Inhibitors are matched over a window's whole surface tree, so one on a video subsurface counts for its window (Trellis resolves subsurfaces to their root). Its `idleinhibit` window rules are a per-window manual mode; Trellis's manual mode is global. |
 | **KDE Plasma** (battery applet "Manually block sleep and screen locking", PowerDevil) and **GNOME** (Caffeine extension; `gnome-session` `Inhibit` `idle` vs `suspend` flags) | GPL-2.0-or-later *(behavior reference only)* | Two separate things to hold off, screen lock/blanking and suspend, which became the `idle` and `sleep` levels. |
 | **systemd-logind** (`systemd.io/INHIBITOR_LOCKS`, `org.freedesktop.login1(5)`) | LGPL-2.1-or-later *(public D-Bus API)* | `Manager.Inhibit(what, who, why, "block")` returns a file descriptor that holds the lock until closed, so a crashed compositor never leaks it; `handle-lid-switch` (block only) is needed because a plain `sleep` lock does not stop lid-close handling by default; the polkit check is never interactive, and a refused lock is reported, not retried in a loop. Same call shape as `trellis-supervisor`'s `delay` lock. |
+
+### Dark screens and the battery valve (`trellis-comp`, 2026-12-23)
+
+For `screen_power.rs`, `awake_battery.rs` and `awake_reload.rs` in `crates/trellis-comp/src/`; the full notes are in their `//!` docs. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **swayidle** with **swaylock** (`timeout … 'output * power off' resume …`) | MIT *(behavior reference only)* | Screen-off after input idleness, any input powers it back on; built into the compositor, which knows both the lock and the last input. |
+| **KWin** (`DpmsInputEventFilter`) | GPL-2.0-or-later *(behavior reference only)* | A key press, click or motion that wakes the displays is consumed instead of reaching a window; key releases pass and do not wake. Trellis does the same, on the lock screen too. |
+| **systemd-logind** (`src/login/logind-button.c`, `button_recheck`) | LGPL-2.1-or-later *(behavior reference only)* | logind keeps rechecking the lid while it is closed, so releasing the block with the lid already shut lets the machine suspend. |
+| **UPower** (`UPower.conf` percentage thresholds), **PowerDevil**, **gsd-power** | GPL-2.0-or-later *(behavior reference only)* | Separate falling warning and action thresholds, judged only while discharging, one warning per crossing, several batteries combined by energy. |
+| **systemd** `INHIBITOR_LOCKS` and **`systemd-inhibit`** | LGPL-2.1-or-later *(public documentation; behavior reference only)* | `crates/trellis-comp/src/awake_reload.rs`: a lock lasts until every copy of its descriptor is closed, so a short-lived helper process holding a duplicate keeps sleep blocked while the compositor reloads. |
+| **Linux** `Documentation/ABI/testing/sysfs-class-power` | GPL-2.0 *(public ABI)* | `/sys/class/power_supply` attributes; `scope` = `Device` marks peripheral batteries, which must not count. |
+
 ## `Super+R` bemenu launcher and free layer surfaces (`trellis-comp`, 2026-12-23)
 
 | Project / Specification | Upstream License | What Inspired Trellis |
@@ -215,18 +229,30 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **`system-tray` crate** (ironbar, `github.com/JakeStanger/system-tray`) | MIT *(behavior reference only; zero code copied)* | A Rust + `zbus` SNI client parsing dbusmenu layouts from `zvariant` values, confirming the property names and defaults. |
 | **XDG Icon Theme Specification** and **XDG Base Directory Specification** | Spec text *(public specification)* | Theme search order and roots (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `pixmaps`), `hicolor` as the final fallback; the user's theme from `gtk-icon-theme-name` (GTK `settings.ini`) or `[Icons] Theme` (`kdeglobals`). |
 
+## Look and Motion (`trellis-comp/src/look`)
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Hyprland** (`example/hyprland.conf`, v0.50.0) | BSD-3-Clause *(default values as reference; zero code copied)* | Corner radius 10, a 2 px gradient border on the focused window, a soft dark shadow, windows opening and closing with a small "pop" on an ease-out curve, and a plain fade between workspaces. |
+| **niri** (wiki: *Configuration: Animations*, *Configuration: Layout*) | GPL-3.0-or-later *(documented behavior only; zero code copied)* | 150 ms ease-out window animations, a downward-offset soft shadow, cutting the shadow out from behind the window, rounding animated sizes to physical pixels. |
+| **SwayFX** (`README.md`) | MIT *(option set as reference; zero code copied)* | `corner_radius` and `shadow_*` as plain per-theme settings; no compositor shadow around clients that draw their own. |
+| **J. Jimenez**, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH 2014) | Published formula | Interleaved gradient noise, used to dither the default backdrop so it shows no banding. |
+| **`zune-jpeg`** (`github.com/etemesi254/zune-image`) | MIT OR Apache-2.0 OR Zlib *(dependency)* | JPEG wallpapers. Already in the dependency tree through `image`. |
+
 ## Chat panel, event stream and spoken replies (`trellis-shell::chat`, `trellis-ai ask --events`, 2026-12-23)
 
-Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.rs`, `chat/markdown.rs`, `chat/group.rs` and `trellis_proto::ai_events`. No code was copied.
+Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.rs`, `chat/markdown.rs`, `chat/fonts.rs`, `chat/group.rs` and `trellis_proto::ai_events`. No code was copied.
 
 | Project / Specification | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
-| **SwayNotificationCenter** (`github.com/ErikReider/SwayNotificationCenter`) | GPL-3.0 *(behavior reference only; zero code copied)* | A resident process whose hidden panel a client toggles, on a layer surface with exclusive keyboard focus. |
+| **SwayNotificationCenter** (`github.com/ErikReider/SwayNotificationCenter`) | GPL-3.0 *(behavior reference only; zero code copied)* | A resident process whose hidden panel a client toggles, on a layer surface that takes the keyboard when it opens. |
+| **niri**, **sway** and **Hyprland** (layer-shell focus handling) | GPL-3.0; MIT; BSD-3-Clause *(behavior reference only; zero code copied)* | An `on_demand` layer surface has the keyboard from opening or a click until a window is focused; an `exclusive` one goes first. |
 | **fuzzel** (`codeberg.org/dnkl/fuzzel`) | MIT *(behavior reference only; zero code copied)* | Key repeat on the client from `wl_keyboard.repeat_info` with a timer; a newer key takes the repeat over. |
 | **wlr-layer-shell-unstable-v1** (v4 protocol text) | MIT *(public protocol)* | `exclusive` keyboard interactivity on the `top` layer; size 0 between opposite anchors; exclusive zone 0 keeps clear of the bar. |
 | **Claude Code** headless and streaming documentation (`code.claude.com/docs`) | Documentation *(interface only)* | `--include-partial-messages` and the `stream_event` → `content_block_delta` → `text_delta` shape that become `delta` events. |
 | **CommonMark** 0.31 specification | CC-BY-SA-4.0 *(specification)* | Which characters delimit emphasis, code spans, fences, lists and links in the small subset the panel lays out. HTML is shown as text. |
 | **Trojan Source** (CVE-2021-42574) and **ECMA-48** | Paper / standard | Why bidirectional overrides and escape sequences are removed from replies, not only C0 control characters. |
+| **HarfBuzz** manual ("Clusters"), **parley** and **cosmic-text** | MIT; Apache-2.0 OR MIT *(behavior reference only; zero code copied)* | Shaping a stretch of text once and finding all its line breaks from the advances of its clusters. |
 | **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
 | **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |
 

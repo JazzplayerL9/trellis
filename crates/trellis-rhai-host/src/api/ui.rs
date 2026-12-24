@@ -15,21 +15,21 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     register_text(r);
     register_gauges(r);
     register_controls(r, frame);
-    r.add("ui_column", |children: Array| {
+    add!(r, "ui_column", |children: Array| {
         checked(UiNode::Column {
             children: nodes("ui_column", children)?,
         })
     });
-    r.add("ui_row", |children: Array| {
+    add!(r, "ui_row", |children: Array| {
         checked(UiNode::Row {
             children: nodes("ui_row", children)?,
         })
     });
-    r.add("ui_separator", || UiNode::Separator);
+    add!(r, "ui_separator", || UiNode::Separator);
 }
 
 fn register_text(r: &mut Registrar<'_>) {
-    r.add("ui_heading", |text: Dynamic| {
+    add!(r, "ui_heading", |text: Dynamic| {
         checked(UiNode::Heading {
             text: text_of("ui_heading", &text)?,
         })
@@ -40,10 +40,10 @@ fn register_text(r: &mut Registrar<'_>) {
             tone,
         })
     };
-    r.add("ui_label", move |text: Dynamic| {
+    add!(r, "ui_label", move |text: Dynamic| {
         label(&text, BadgeTone::Neutral)
     });
-    r.add("ui_label", move |text: Dynamic, tone: &str| {
+    add!(r, "ui_label", move |text: Dynamic, tone: &str| {
         label(&text, tone_of(tone)?)
     });
     let big = |text: &Dynamic, tone: BadgeTone| {
@@ -52,10 +52,10 @@ fn register_text(r: &mut Registrar<'_>) {
             tone,
         })
     };
-    r.add("ui_big", move |text: Dynamic| {
+    add!(r, "ui_big", move |text: Dynamic| {
         big(&text, BadgeTone::Neutral)
     });
-    r.add("ui_big", move |text: Dynamic, tone: &str| {
+    add!(r, "ui_big", move |text: Dynamic, tone: &str| {
         big(&text, tone_of(tone)?)
     });
     let badge = |text: &Dynamic, tone: BadgeTone| {
@@ -64,10 +64,10 @@ fn register_text(r: &mut Registrar<'_>) {
             tone,
         })
     };
-    r.add("ui_badge", move |text: Dynamic| {
+    add!(r, "ui_badge", move |text: Dynamic| {
         badge(&text, BadgeTone::Neutral)
     });
-    r.add("ui_badge", move |text: Dynamic, tone: &str| {
+    add!(r, "ui_badge", move |text: Dynamic, tone: &str| {
         badge(&text, tone_of(tone)?)
     });
 }
@@ -80,10 +80,10 @@ fn register_gauges(r: &mut Registrar<'_>) {
             unit,
         })
     };
-    r.add("ui_metric", move |label: Dynamic, value: Dynamic| {
+    add!(r, "ui_metric", move |label: Dynamic, value: Dynamic| {
         metric(&label, &value, String::new())
     });
-    r.add(
+    add!(r, 
         "ui_metric",
         move |label: Dynamic, value: Dynamic, unit: &str| metric(&label, &value, unit.to_owned()),
     );
@@ -94,10 +94,10 @@ fn register_gauges(r: &mut Registrar<'_>) {
             tone,
         })
     };
-    r.add("ui_progress", move |label: Dynamic, fraction: Dynamic| {
+    add!(r, "ui_progress", move |label: Dynamic, fraction: Dynamic| {
         progress(&label, &fraction, BadgeTone::Neutral)
     });
-    r.add(
+    add!(r, 
         "ui_progress",
         move |label: Dynamic, fraction: Dynamic, tone: &str| {
             progress(&label, &fraction, tone_of(tone)?)
@@ -111,19 +111,19 @@ fn register_gauges(r: &mut Registrar<'_>) {
             tone,
         })
     };
-    r.add(
+    add!(r, 
         "ui_ring",
         move |fraction: Dynamic, text: Dynamic, label: Dynamic| {
             ring(&fraction, &text, &label, BadgeTone::Neutral)
         },
     );
-    r.add(
+    add!(r, 
         "ui_ring",
         move |fraction: Dynamic, text: Dynamic, label: Dynamic, tone: &str| {
             ring(&fraction, &text, &label, tone_of(tone)?)
         },
     );
-    r.add("ui_sparkline", |label: Dynamic, values: Array| {
+    add!(r, "ui_sparkline", |label: Dynamic, values: Array| {
         let values = values
             .iter()
             .map(|value| number_of("ui_sparkline", value))
@@ -143,10 +143,10 @@ fn register_controls(r: &mut Registrar<'_>, frame: &SharedFrame) {
             arg,
         })
     };
-    r.add("ui_button", move |label: Dynamic, action: &str| {
+    add!(r, "ui_button", move |label: Dynamic, action: &str| {
         button(&label, action, None)
     });
-    r.add(
+    add!(r, 
         "ui_button",
         move |label: Dynamic, action: &str, arg: Dynamic| {
             let arg = from_dynamic(&arg)
@@ -155,7 +155,7 @@ fn register_controls(r: &mut Registrar<'_>, frame: &SharedFrame) {
         },
     );
     let frame = frame.clone();
-    r.add("ui_checkbox", move |label: Dynamic, key: &str| {
+    add!(r, "ui_checkbox", move |label: Dynamic, key: &str| {
         checked(UiNode::Checkbox {
             label: text_of("ui_checkbox", &label)?,
             key: key.to_owned(),

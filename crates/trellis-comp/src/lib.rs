@@ -26,6 +26,8 @@
 //!   layer surfaces other than the Trellis bar (launcher menus, popups, other bars).
 //! - [`launcher`]: What `Super+R` runs (themed `j4-dmenu-desktop` + `bemenu`, a custom
 //!   `[launcher] command`, or the terminal fallback), built purely from the config.
+//! - [`look`]: Rounded corners, gradient borders, shadows, the backdrop or wallpaper, and window
+//!   animations: the formulas and timeline both render paths share.
 //! - [`capture`]: Screen-capture policy (blackout/lock refusal), frame request rules, and
 //!   `wl_shm` pixel encoding, with the research notes behind the trusted-socket design.
 //!
@@ -42,6 +44,9 @@
 //! - [`ai_actions`]: carrying out the AI's desktop actions handed over by the supervisor.
 //! - [`stay_awake`]: app idle inhibitors, the manual stay-awake toggle (`trellis-awake`,
 //!   `Super+Shift+A` / `Super+Ctrl+A`) and the logind sleep block behind its `sleep` level.
+//! - [`screen_power`]: when the displays go dark, what wakes them, and whether they wake
+//!   locked; [`awake_battery`] turns the `sleep` level off before a laptop runs flat, and
+//!   [`awake_reload`] keeps its logind lock held while the compositor reloads.
 //!
 //! **Session plumbing:** [`reload`] (checkpoint file format and safety), [`persistence`]
 //! (shpool terminals, relaunch rules), [`runtime_config`] (live `trellis.toml` polling),
@@ -57,6 +62,8 @@
 pub mod actions;
 pub mod ai_actions;
 pub mod autostart;
+pub mod awake_battery;
+pub mod awake_reload;
 pub mod capture;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;
@@ -64,6 +71,7 @@ pub mod headless_render;
 pub mod launcher;
 pub mod layer_geometry;
 pub mod layout;
+pub mod look;
 pub mod media_keys;
 pub mod persistence;
 pub mod privacy;

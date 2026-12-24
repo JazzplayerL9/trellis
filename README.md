@@ -48,6 +48,30 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 ### Master-Stack Tiling (`[]=`) with Live `foot` Terminals
 ![Trellis Desktop Master-Stack Tiling](./docs/screenshots/trellis-desktop-tiling.png)
 
+### Look and Motion
+![Floating window with rounded corners, a soft shadow and a gradient border](./docs/screenshots/trellis-look-floating.png)
+
+Windows have rounded corners and a thin gradient border on the focused one, floating windows and menus a soft shadow, and short animations show where windows go. All of it is set in `trellis.toml` and applies when you save (these are the defaults):
+
+```toml
+[theme]
+corner_radius_px = 10        # 0..=48; 0 = square
+border_gradient = true       # false = plain border_focused
+# border_focused_end = "#c0d8bd"   # where the gradient ends; default: a lighter tint
+shadow = true                # floating windows and menus
+shadow_size_px = 28          # 0..=96
+shadow_color = "#00000080"
+# wallpaper = "~/Pictures/forest.jpg"   # PNG or JPEG, scaled to cover; default: a quiet gradient
+animations = true
+animation_ms = 160           # 0..=500
+
+[tiling]
+inner_gap_px = 8
+outer_gap_px = 10
+```
+
+Nothing moves unless something changed: once the last animation ends, no more frames are drawn. A window that fills the whole output is drawn plain. (Before: [`trellis-look-before.png`](./docs/screenshots/trellis-look-before.png), after: [`trellis-phase1-tiling.png`](./docs/screenshots/trellis-phase1-tiling.png).)
+
 ### Application Launcher (`Super+R`)
 ![Trellis Desktop bemenu Launcher](./docs/screenshots/trellis-launcher-bemenu.png)
 
@@ -120,9 +144,10 @@ Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and
 | `Super+R` themed bemenu launcher (`j4-dmenu-desktop` + `bemenu`, `[launcher]` config; general `wlr-layer-shell` placement and exclusive keyboard focus) | 2 | Headless E2E-tested; not yet verified on hardware |
 | `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
 | Conjure: desktop widgets (`Super+Space` "conjure me a clock", or `trellis-conjure a clock`; sandboxed Rhai scripts, also dropped into `~/.config/trellis/sprouts/`; drag, float, keep, dismiss; hidden during Privacy Blackout) | 3 | Headless E2E-tested; new |
+| Look and motion: rounded corners, gradient borders, shadows, generated backdrop or wallpaper, window and tag animations (`[theme]`) | 2 | Tested on the CPU compositor and software GLES, pixel-compared; not yet verified on hardware |
 | `Super+Space` AI chat panel (`trellis-shell --chat` → `trellis-ai ask --events`; streamed replies, stop, copy/paste, optional `[ai.voice]`; refused during Privacy Blackout) | 3 | Headless E2E-tested with a fake `trellis-ai`; not yet verified on hardware or with a real provider |
 | System tray: `StatusNotifierWatcher` (served when free) + host, item icons (pixmaps, PNG theme lookup), click dispatch, dbusmenu popup (overlay layer surface, keyboard + pointer) | 2 | Tested on a private `dbus-daemon` and a headless compositor; not yet verified on hardware; no SVG icons or tooltips |
-| Stay awake: app idle inhibitors (`zwp_idle_inhibit_manager_v1`), `trellis-awake on\|sleep\|off\|toggle\|status`, `Super+Shift+A` (no idle lock/screen-off) / `Super+Ctrl+A` (also a logind block on sleep and lid close), bar indicator, `privacy.stay_awake_default` | 2 | Headless E2E-tested with a fake logind; not yet verified on hardware |
+| Stay awake: app idle inhibitors (`zwp_idle_inhibit_manager_v1`), `trellis-awake on\|sleep\|off\|toggle\|blank\|status`, `Super+Shift+A` (no idle lock; the screen may go dark after `privacy.screen_off_awake_secs` and wakes unlocked) / `Super+Ctrl+A` (also a logind block on sleep and lid close, released at `privacy.awake_battery_release_pct` on battery), `Super+Shift+B` (screen off now), bar indicator, `privacy.stay_awake_default` | 2 | Headless E2E-tested with a fake logind; not yet verified on hardware |
 | `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |
 | `trellis-sandbox` (Landlock + seccomp launcher for AI/MCP helpers) + supervisor-assigned helper roles | 3 | Built and adversarially tested; no helpers wired to start yet |
 | `trellis-workshop` (remarks while playing/working → background fixes on a workshop branch; project found from the window's process) | 3 | Built and tested end to end with a fake Claude Code and supervisor; notes carry a picture of the window (end-to-end tested against a headless compositor; pictures are sent to the model, `attach_screenshots = false` turns them off) |

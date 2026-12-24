@@ -11,6 +11,14 @@
 //! function touches a file, a process, the network or another widget, and none can: they only
 //! see the frame.
 
+/// Registers a function on a [`Registrar`]. A macro because the bound a function's result needs
+/// has no public name in Rhai.
+macro_rules! add {
+    ($registrar:ident, $name:literal, $func:expr $(,)?) => {
+        $registrar.naming($name).register_fn($name, $func);
+    };
+}
+
 pub mod own;
 pub mod reference;
 pub mod state;
@@ -21,7 +29,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use chrono::{DateTime, Local};
-use rhai::{Dynamic, Engine, EvalAltResult, RhaiNativeFunc, Variant};
+use rhai::{Dynamic, Engine, EvalAltResult};
 
 use crate::storage::WidgetStorage;
 
@@ -94,16 +102,12 @@ pub struct Registrar<'e> {
 }
 
 impl Registrar<'_> {
-    /// Registers `func` as `name`. Several shapes may share a name.
-    pub fn add<A: 'static, const N: usize, const X: bool, R: Variant + Clone, const F: bool>(
-        &mut self,
-        name: &'static str,
-        func: impl RhaiNativeFunc<A, N, X, R, F> + Send + Sync + 'static,
-    ) {
-        self.engine.register_fn(name, func);
+    /// The engine, about to get a function called `name`. Several shapes may share a name.
+    fn naming(&mut self, name: &'static str) -> &mut Engine {
         if !self.names.contains(&name) {
             self.names.push(name);
         }
+        self.engine
     }
 }
 
