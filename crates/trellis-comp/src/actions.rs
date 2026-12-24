@@ -14,6 +14,9 @@ use trellis_proto::{LayoutKind, PrivacyState};
 /// close it when Privacy Blackout engages, and skip it in reload checkpoints.
 pub const NOTE_POPUP_APP_ID: &str = "trellis-note";
 
+/// Wayland `app_id` of the tools drawer (`trellis-shell --drawer`).
+pub const DRAWER_APP_ID: &str = "trellis-drawer";
+
 /// Longest window title (in characters) passed to the note popup as its hint.
 pub const MAX_NOTE_TITLE_CHARS: usize = 256;
 

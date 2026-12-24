@@ -19,6 +19,7 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -54,12 +55,43 @@ pub struct SupervisorBridge {
     actions: Receiver<(Instant, SupervisorEvent)>,
 }
 
+/// Where the reader thread puts the actions it receives.
+#[derive(Clone)]
+struct ActionInbox {
+    queue: SyncSender<(Instant, SupervisorEvent)>,
+    /// Called after an action was queued, from the reader thread.
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl ActionInbox {
+    /// Queues `request` (dropped if the queue is full) and wakes whoever takes actions.
+    fn deliver(&self, request: SupervisorEvent) {
+        let _ = self.queue.try_send((Instant::now(), request));
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+}
+
 impl SupervisorBridge {
     /// Spawns a background reconnecting publisher targeting `socket_path`.
     #[must_use]
     pub fn spawn(socket_path: PathBuf) -> Self {
+        Self::spawn_inner(socket_path, None)
+    }
+
+    /// As [`Self::spawn`]; `wake` is called (on the bridge's reader thread) whenever an
+    /// action arrives, so a frame loop that sleeps between events can call
+    /// [`Self::take_actions`] at once instead of at its next tick.
+    #[must_use]
+    pub fn spawn_with_waker(socket_path: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::spawn_inner(socket_path, Some(Arc::new(wake)))
+    }
+
+    fn spawn_inner(socket_path: PathBuf, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let (tx, rx) = mpsc::sync_channel::<BridgeMsg>(32);
-        let (action_tx, actions) = mpsc::sync_channel(MAX_WAITING_ACTIONS);
+        let (queue, actions) = mpsc::sync_channel(MAX_WAITING_ACTIONS);
+        let action_tx = ActionInbox { queue, wake };
         let _ = std::thread::Builder::new()
             .name("trellis-sup-bridge".to_owned())
             .spawn(move || run_bridge_loop(&socket_path, &rx, &action_tx));
@@ -90,21 +122,26 @@ impl SupervisorBridge {
     }
 
     /// Publishes `wm` and `privacy` only when either has changed since the last broadcast.
-    pub fn publish_if_changed(&mut self, wm: &WmState, privacy: &PrivacyState) {
+    ///
+    /// Returns `false` if a change could not be queued (the queue is full): the caller must
+    /// call again soon, so that a privacy change is never left unsent.
+    pub fn publish_if_changed(&mut self, wm: &WmState, privacy: &PrivacyState) -> bool {
         // Privacy first, so a blackout is never queued behind a window-title update. If the
         // privacy change could not be queued (queue full), hold window state back too: it is
         // retried next frame together with privacy, never ahead of it.
         if self.last_privacy.as_ref() != Some(privacy) {
             if !enqueue_nonblocking(&self.tx, BridgeMsg::Privacy(privacy.clone())) {
-                return;
+                return false;
             }
             self.last_privacy = Some(privacy.clone());
         }
-        if self.last_wm.as_ref() != Some(wm)
-            && enqueue_nonblocking(&self.tx, BridgeMsg::Wm(wm.clone()))
-        {
+        if self.last_wm.as_ref() != Some(wm) {
+            if !enqueue_nonblocking(&self.tx, BridgeMsg::Wm(wm.clone())) {
+                return false;
+            }
             self.last_wm = Some(wm.clone());
         }
+        true
     }
 }
 
@@ -116,7 +153,7 @@ fn enqueue_nonblocking(tx: &SyncSender<BridgeMsg>, msg: BridgeMsg) -> bool {
 }
 
 /// Reads one connection until it ends, passing on actions and discarding everything else.
-fn read_supervisor(stream: UnixStream, actions: &SyncSender<(Instant, SupervisorEvent)>) {
+fn read_supervisor(stream: UnixStream, actions: &ActionInbox) {
     let limit = u64::try_from(MAX_IPC_FRAME_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
@@ -133,15 +170,12 @@ fn read_supervisor(stream: UnixStream, actions: &SyncSender<(Instant, Supervisor
             && let Ok(request @ (SupervisorEvent::Action(_) | SupervisorEvent::RunCommand(_))) =
                 decode_frame(text)
         {
-            let _ = actions.try_send((Instant::now(), request));
+            actions.deliver(request);
         }
     }
 }
 
-fn connect_and_handshake(
-    socket_path: &PathBuf,
-    actions: &SyncSender<(Instant, SupervisorEvent)>,
-) -> Option<UnixStream> {
+fn connect_and_handshake(socket_path: &PathBuf, actions: &ActionInbox) -> Option<UnixStream> {
     if let Some(parent) = socket_path.parent() {
         trellis_proto::runtime_paths::verify_private_dir(parent).ok()?;
     }
@@ -180,11 +214,7 @@ fn send_request(stream: &mut Option<UnixStream>, req: &IpcRequest) {
     }
 }
 
-fn run_bridge_loop(
-    socket_path: &PathBuf,
-    rx: &Receiver<BridgeMsg>,
-    actions: &SyncSender<(Instant, SupervisorEvent)>,
-) {
+fn run_bridge_loop(socket_path: &PathBuf, rx: &Receiver<BridgeMsg>, actions: &ActionInbox) {
     let mut stream: Option<UnixStream> = None;
     let mut latest_wm: Option<WmState> = None;
     let mut latest_privacy: Option<PrivacyState> = None;
@@ -319,6 +349,58 @@ mod tests {
         };
         assert_eq!(wm.outputs.first().map(|o| o.selected_tags), Some(0b10));
         Ok(())
+    }
+
+    #[test]
+    fn an_arriving_action_wakes_the_frame_loop() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let woken = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&woken);
+        let (queue, actions) = mpsc::sync_channel(1);
+        let inbox = ActionInbox {
+            queue,
+            wake: Some(Arc::new(move || {
+                let _ = counter.fetch_add(1, Ordering::SeqCst);
+            })),
+        };
+        let request = |id| {
+            SupervisorEvent::Action(ActionRequest {
+                id,
+                action: DesktopAction::FocusWindow { window_id: 1 },
+            })
+        };
+        inbox.deliver(request(1));
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+        // A full queue drops the action; the wake-up is harmless.
+        inbox.deliver(request(2));
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        let got: Vec<_> = actions.try_iter().map(|(_, r)| r).collect();
+        assert_eq!(got, [request(1)]);
+        // Without a waker, delivering still queues.
+        let (queue, actions) = mpsc::sync_channel(1);
+        ActionInbox { queue, wake: None }.deliver(request(3));
+        assert_eq!(actions.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn publishing_reports_what_could_not_be_queued() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (_action_tx, actions) = mpsc::sync_channel(1);
+        let mut bridge = SupervisorBridge {
+            tx,
+            last_wm: None,
+            last_privacy: None,
+            actions,
+        };
+        let (wm, privacy) = (WmState::default(), PrivacyState::default());
+        // Room for one message: privacy goes first, the window state has to wait.
+        assert!(!bridge.publish_if_changed(&wm, &privacy));
+        assert!(matches!(rx.try_recv(), Ok(BridgeMsg::Privacy(_))));
+        assert!(bridge.publish_if_changed(&wm, &privacy));
+        assert!(matches!(rx.try_recv(), Ok(BridgeMsg::Wm(_))));
+        // Nothing changed: nothing is sent, and nothing is owed.
+        assert!(bridge.publish_if_changed(&wm, &privacy));
+        assert!(rx.try_recv().is_err());
     }
 
     /// Ids start over in a new supervisor, so an answer meant for the old one could be taken
