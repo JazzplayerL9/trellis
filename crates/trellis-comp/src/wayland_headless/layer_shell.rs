@@ -163,7 +163,7 @@ fn logical_shm_size(surface: &WlSurface, buf: &CapturedShmBuffer) -> (u32, u32) 
 
 impl HeadlessWaylandState {
     /// The output as a logical rectangle at the origin.
-    const fn output_rect(&self) -> Rect {
+    pub(super) const fn output_rect(&self) -> Rect {
         Rect {
             x: 0,
             y: 0,
@@ -291,31 +291,6 @@ impl HeadlessWaylandState {
                 }
             })
             .collect()
-    }
-
-    /// CPU path: blits the free layer surfaces above or below the windows onto `fb`.
-    pub(super) fn blit_free_layers(
-        &self,
-        fb: &mut crate::headless_render::Framebuffer,
-        above: bool,
-    ) {
-        for p in self.free_layer_placements(above) {
-            let blit_scale = (self.output_scale.max(1) / p.buffer.buffer_scale.max(1)).max(1);
-            fb.blit_rgba_scaled_clipped(
-                p.phys_x,
-                p.phys_y,
-                p.buffer.width,
-                p.buffer.height,
-                &p.buffer.rgba,
-                blit_scale,
-                Rect {
-                    x: p.phys_x,
-                    y: p.phys_y,
-                    width: p.phys_w,
-                    height: p.phys_h,
-                },
-            );
-        }
     }
 
     /// The surface that holds exclusive keyboard focus: the newest mapped free layer surface

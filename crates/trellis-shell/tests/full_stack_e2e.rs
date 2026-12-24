@@ -151,9 +151,9 @@ async fn supervisor_hot_reload_repaints_live_layer_shell_shm_buffer_in_headless_
         .iter()
         .find(|w| w.id == win_id)
         .ok_or("tiled window missing from WmState")?;
-    // 720px height - 36px exclusive zone - 12px outer gaps = 672px!
-    assert_eq!(win.geometry.y, 42);
-    assert_eq!(win.geometry.height, 672);
+    // 720px height - 36px exclusive zone - 2 x 10px outer gap = 664px.
+    assert_eq!(win.geometry.y, 46);
+    assert_eq!(win.geometry.height, 664);
 
     let shm = shm_opt.ok_or("compositor must capture trellis-shell wl_shm bar buffer")?;
     assert_eq!((shm.width, shm.height), (1280, 36));
