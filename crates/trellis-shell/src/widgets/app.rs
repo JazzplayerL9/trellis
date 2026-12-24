@@ -173,10 +173,9 @@ impl App {
 
     /// Takes the supervisor's newest state, and the look and output size that depend on it.
     fn take_state(&mut self, now: Instant) {
-        let (snapshot, live) = self.shared.lock().map_or_else(
-            |_| (None, false),
-            |s| (s.synced.then(|| s.snapshot.clone()), s.connected),
-        );
+        let (snapshot, live) = self.shared.lock().map_or((None, false), |s| {
+            (s.synced.then(|| s.snapshot.clone()), s.connected)
+        });
         let Some(snapshot) = snapshot else {
             return;
         };

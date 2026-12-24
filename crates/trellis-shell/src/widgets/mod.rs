@@ -57,7 +57,7 @@ pub enum WidgetsError {
     #[error("no home directory")]
     NoHome,
     /// The lock or the runtime directory.
-    #[error("the widgets' lock: {0}")]
+    #[error("the widgets' lock or limits: {0}")]
     Lock(#[from] std::io::Error),
     /// The archive.
     #[error("the widget archive: {0}")]

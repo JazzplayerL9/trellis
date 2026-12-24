@@ -1228,15 +1228,12 @@ impl LayerShellClient {
         let shm =
             Shm::bind(&globals, &qh).map_err(|e| LayerShellError::MissingGlobal(e.to_string()))?;
 
-        let (edge, bar_height) = shared.lock().map_or_else(
-            |_| (BarEdge::Top, 28_u32),
-            |g| {
-                (
-                    g.snapshot.config.bar.edge,
-                    u32::from(g.snapshot.config.bar.height_px),
-                )
-            },
-        );
+        let (edge, bar_height) = shared.lock().map_or((BarEdge::Top, 28_u32), |g| {
+            (
+                g.snapshot.config.bar.edge,
+                u32::from(g.snapshot.config.bar.height_px),
+            )
+        });
 
         let surface = compositor.create_surface(&qh);
         let layer =
