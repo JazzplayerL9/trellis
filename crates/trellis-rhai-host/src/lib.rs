@@ -35,6 +35,7 @@ pub use sandbox::{
 };
 pub use storage::WidgetStorage;
 pub use ui_tree::{
-    BadgeTone, MAX_SPARKLINE_POINTS, MAX_UI_DEPTH, MAX_UI_NODES, MAX_UI_TEXT_LEN, UiNode,
+    BadgeTone, MAX_SPARKLINE_POINTS, MAX_UI_DEPTH, MAX_UI_NODES, MAX_UI_TEXT_LEN, MAX_UI_TREE_TEXT,
+    UiNode,
 };
 pub use widgets::{NewWidget, Origin, Widget, WidgetStore};

@@ -28,6 +28,15 @@ pub enum RhaiHostError {
         limit: std::time::Duration,
     },
 
+    /// The contents hold too much text. Laying text out costs far more than writing it.
+    #[error("a widget can show at most {limit} bytes of text in all, not {found}")]
+    TextLimitExceeded {
+        /// Most bytes allowed, over all elements.
+        limit: usize,
+        /// Bytes found.
+        found: usize,
+    },
+
     /// Trying one of the widget's buttons or checkboxes failed.
     #[error("pressing \"{label}\": {source}")]
     InControl {

@@ -171,7 +171,8 @@ fn register_controls(r: &mut Registrar<'_>, frame: &SharedFrame) {
 }
 
 fn checked(node: UiNode) -> ApiResult<UiNode> {
-    node.validate_and_count()
+    // The total text is checked once, on the finished tree, where it counts as a limit.
+    node.validate_part()
         .map(|_| node)
         .map_err(|err| err.to_string().into())
 }

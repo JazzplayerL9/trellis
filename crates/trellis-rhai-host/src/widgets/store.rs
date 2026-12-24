@@ -9,7 +9,8 @@ use trellis_proto::tool_lifecycle::{ConceptCard, ToolStage, ToolSurfaceMode};
 use super::folder::{self, ScriptFile};
 use super::{
     MAX_AI_TEMPORARY, MAX_DESCRIPTION_CHARS, MAX_STORED_TEMPORARY, MAX_TITLE_CHARS, MAX_VERSIONS,
-    MAX_WIDGETS, NewWidget, Origin, Place, StoredWidget, TEMPORARY_LIFETIME, Widget, brief, clean_line,
+    MAX_WIDGETS, NewWidget, Origin, Place, StoredWidget, TEMPORARY_LIFETIME, Widget, brief,
+    clean_line,
 };
 use crate::api::state::STATE_FIELDS;
 use crate::archive::{ToolArchiveStore, normalize_package_name};

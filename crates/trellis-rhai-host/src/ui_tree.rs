@@ -17,6 +17,9 @@ pub const MAX_UI_NODES: usize = 256;
 /// Maximum UTF-8 byte length of any single label/heading/value string in a [`UiNode`].
 pub const MAX_UI_TEXT_LEN: usize = 512;
 
+/// Most bytes of text in a whole tree, all elements together.
+pub const MAX_UI_TREE_TEXT: usize = 4096;
+
 /// Maximum number of samples in a single [`UiNode::Sparkline`].
 pub const MAX_SPARKLINE_POINTS: usize = 128;
 
@@ -181,11 +184,43 @@ impl UiNode {
     ///
     /// # Errors
     ///
-    /// Returns [`RhaiHostError::InvalidUiTree`] if any bound is violated.
+    /// Returns [`RhaiHostError::InvalidUiTree`] if any bound is violated, and
+    /// [`RhaiHostError::TextLimitExceeded`] for more than [`MAX_UI_TREE_TEXT`].
     pub fn validate_and_count(&self) -> Result<usize> {
+        let count = self.validate_part()?;
+        let mut found = 0_usize;
+        self.walk(&mut |node| found = found.saturating_add(node.text_len()));
+        if found > MAX_UI_TREE_TEXT {
+            return Err(RhaiHostError::TextLimitExceeded {
+                limit: MAX_UI_TREE_TEXT,
+                found,
+            });
+        }
+        Ok(count)
+    }
+
+    /// The bounds that hold for a part of a tree too: everything but the total text.
+    pub(crate) fn validate_part(&self) -> Result<usize> {
         let mut count = 0_usize;
         self.visit_validate(&mut count, 1)?;
         Ok(count)
+    }
+
+    /// Bytes of text this node itself shows.
+    const fn text_len(&self) -> usize {
+        match self {
+            Self::Column { .. } | Self::Row { .. } | Self::Separator => 0,
+            Self::Heading { text } | Self::Label { text, .. } | Self::Big { text, .. } => {
+                text.len()
+            }
+            Self::Metric { label, value, unit } => label.len() + value.len() + unit.len(),
+            Self::Ring { text, label, .. } => text.len() + label.len(),
+            Self::ProgressBar { label, .. }
+            | Self::Sparkline { label, .. }
+            | Self::Badge { label, .. }
+            | Self::Button { label, .. }
+            | Self::Checkbox { label, .. } => label.len(),
+        }
     }
 
     /// The nodes directly inside this one.

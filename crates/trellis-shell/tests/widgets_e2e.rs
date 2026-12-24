@@ -28,7 +28,7 @@ use trellis_rhai_host::widgets::Place;
 use trellis_rhai_host::{BadgeTone, NewWidget, UiNode, WidgetStore};
 use trellis_shell::ResolvedTheme;
 use trellis_shell::text::TextRenderer;
-use trellis_shell::widgets::card::{Card, Contents, Menu};
+use trellis_shell::widgets::card::{Card, Contents, Menu, Standing};
 use trellis_shell::widgets::scene::{Control, Look};
 use trellis_supervisor::broker::SupervisorBroker;
 use trellis_supervisor::role_verify::RoleVerifier;
@@ -199,6 +199,18 @@ impl Harness {
         self.hover(x, y)?;
         self.button(code, ButtonState::Pressed)?;
         self.button(code, ButtonState::Released)
+    }
+
+    /// Right-clicks the first widget and waits until its menu is drawn below the row at `y`: the
+    /// pointer must not leave the widget on its way there.
+    fn open_menu(&self, y: i32) -> TestResult {
+        self.click(RIGHT, FIRST.0 + 130, FIRST.1 + 6)?;
+        let below = || self.pixel(FIRST.0 + 8, FIRST.1 + y + 40);
+        if wait_until(|| below().is_some_and(|p| p != EMPTY)) {
+            Ok(())
+        } else {
+            Err("no menu".into())
+        }
     }
 
     fn privacy(&self, active: bool) {
@@ -380,7 +392,8 @@ fn buttons_checkboxes_and_the_menu_work_with_the_mouse() -> TestResult {
     );
 
     // The menu: keep it, then float it.
-    h.click(RIGHT, FIRST.0 + 130, FIRST.1 + 6)?;
+    let keep = position_of(&Control::Keep, tree(true), Menu::Open).ok_or("not in the menu")?;
+    h.open_menu(keep.1)?;
     press(&Control::Keep, true, Menu::Open)?;
     let widget = || store.find("test").ok();
     assert!(wait_until(|| widget().is_some_and(|w| w.kept)));
@@ -398,9 +411,9 @@ fn the_menu_takes_back_what_the_ai_did_to_a_kept_widget() -> TestResult {
     h.run()?;
     assert!(wait_until(|| h.at(FIRST)));
     let mut card = Card::at_rest("Test", Contents::Tree(label("changed")), None);
-    (card.kept, card.changed_by_ai, card.menu) = (true, true, Menu::Open);
+    (card.standing, card.menu) = (Standing::ChangedByAi, Menu::Open);
     let (x, y) = position_on(card, &Control::UndoAi).ok_or("not in the menu")?;
-    h.click(RIGHT, FIRST.0 + 130, FIRST.1 + 6)?;
+    h.open_menu(y)?;
     h.click(LEFT, FIRST.0 + x, FIRST.1 + y)?;
     assert!(wait_until(|| store.find("test").is_ok_and(|w| {
         w.script.contains("hello") && !w.changed_by_ai
@@ -578,7 +591,12 @@ fn the_model_conjures_a_widget_and_it_appears() -> TestResult {
     assert!(!error && picture, "{text}");
     assert!(wait_until(|| h.at(FIRST)), "the running process shows it");
 
-    let args = json!({ "name": "test", "place": "top-left", "keep": true });
+    let args = json!({ "name": "test", "keep": true });
+    let (error, text, _) = model.call("update_widget", &args)?;
+    assert!(error && text.contains("Only the user"), "{text}");
+    assert!(!h.store()?.find("test")?.kept);
+    h.store()?.keep("test")?;
+    let args = json!({ "name": "test", "place": "top-left" });
     let (error, text, _) = model.call("update_widget", &args)?;
     assert!(!error, "{text}");
     assert!(

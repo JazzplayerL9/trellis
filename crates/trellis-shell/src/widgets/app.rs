@@ -48,7 +48,7 @@ use trellis_rhai_host::WidgetStore;
 use trellis_rhai_host::widgets::Place;
 
 use super::WidgetsError;
-use super::card::{Card, Menu};
+use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
 use super::place::{Size, find_room, keep_inside};
 use super::scene::{Control, Look, Scene};
@@ -350,8 +350,11 @@ impl App {
     fn card(&self, item: &Item) -> Option<Card> {
         let id = item.widget.id;
         let mut card = Card::at_rest(&item.widget.title, item.contents.clone()?, item.width);
-        card.kept = item.widget.kept;
-        card.changed_by_ai = item.widget.changed_by_ai;
+        card.standing = match (item.widget.kept, item.widget.changed_by_ai) {
+            (false, _) => Standing::Temporary,
+            (true, false) => Standing::Kept,
+            (true, true) => Standing::ChangedByAi,
+        };
         card.on_top = item.widget.on_top;
         card.menu = self
             .pointer

@@ -201,6 +201,18 @@ fn a_runaway_script_is_paused_and_a_click_or_change_wakes_it() -> TestResult {
     assert_eq!(f.text(id), "0");
     assert_eq!(f.desk.store().find("loop")?.error, None);
 
+    // So is one with more text than can be laid out quickly.
+    let flood = f.add(
+        "Flood",
+        "let r = []; for i in 0..20 { let s = \"\"; s.pad(500, \"x\"); r.push(ui_label(s)); } ui_column(r)",
+    )?;
+    for _ in 0..MAX_LIMIT_HITS {
+        f.run(at);
+        assert!(f.text(flood).contains("bytes of text"), "{}", f.text(flood));
+        at = f.next().and_then(|n| u32::try_from(n).ok()).unwrap_or(at);
+    }
+    assert_eq!(f.next(), None, "paused");
+
     // One that does not compile waits for a new script.
     let broken = f.add("Broken", "let x = ;")?;
     f.run(0);

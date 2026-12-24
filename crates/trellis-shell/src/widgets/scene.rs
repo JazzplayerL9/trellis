@@ -14,6 +14,7 @@ use std::sync::Arc;
 use egui::Color32;
 use trellis_rhai_host::{BadgeTone, UiNode};
 
+use super::card::MAX_CONTENT_HEIGHT;
 use super::paint::{self, Point, Ring};
 use crate::canvas::Canvas;
 use crate::chat::clean::clean_text;
@@ -372,11 +373,19 @@ impl<'l> Layout<'l> {
         }
     }
 
+    /// The height past which nothing is laid out any more, because a card does not show it.
+    const fn enough(&self) -> u32 {
+        self.look.px(MAX_CONTENT_HEIGHT)
+    }
+
     fn column(&self, children: &[UiNode], width: u32) -> Scene {
         let gap = self.look.px(8);
         let mut out = Scene::default();
         let mut y = 0;
         for child in children {
+            if y > self.enough() {
+                break;
+            }
             let scene = self.node(child, width);
             let height = scene.size.1;
             if y > 0 {
@@ -442,6 +451,9 @@ impl<'l> Layout<'l> {
         let mut out = Scene::default();
         let mut y = 0;
         for line in lines {
+            if y > self.enough() {
+                break;
+            }
             let scene = self.row_line(&line, width, gap);
             let height = scene.size.1;
             if y > 0 {
@@ -534,36 +546,13 @@ impl<'l> Layout<'l> {
     /// `text` in lines no wider than `width`, broken at spaces, and inside a word only when it
     /// is longer than a whole line. The last line allowed ends in an ellipsis if more follows.
     fn wrap(&self, text: &str, size: f32, width: u32) -> Vec<String> {
-        let fits = |s: &str| self.look.text.measure(s, size) <= width;
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
-            let mut line = String::new();
-            for word in paragraph.split_whitespace() {
-                let joined = if line.is_empty() {
-                    word.to_owned()
-                } else {
-                    format!("{line} {word}")
-                };
-                if fits(&joined) {
-                    line = joined;
-                    continue;
-                }
-                if !line.is_empty() {
-                    lines.push(std::mem::take(&mut line));
-                }
-                for ch in word.chars() {
-                    line.push(ch);
-                    if !fits(&line) {
-                        line.pop();
-                        lines.push(std::mem::take(&mut line));
-                        line.push(ch);
-                    }
-                    if lines.len() > MAX_TEXT_LINES {
-                        break;
-                    }
-                }
+            if lines.len() > MAX_TEXT_LINES {
+                break;
             }
-            lines.push(line);
+            let words: Vec<&str> = paragraph.split_whitespace().collect();
+            self.wrap_paragraph(&words.join(" "), size, width, &mut lines);
         }
         if lines.len() > MAX_TEXT_LINES {
             lines.truncate(MAX_TEXT_LINES);
@@ -575,6 +564,46 @@ impl<'l> Layout<'l> {
             }
         }
         lines
+    }
+
+    /// Adds the lines of `text`, whose words are separated by single spaces, until there are
+    /// more than [`MAX_TEXT_LINES`]. Shapes it once: measuring every possible line instead
+    /// takes seconds for a widget full of long words.
+    fn wrap_paragraph(&self, text: &str, size: f32, width: u32, lines: &mut Vec<String>) {
+        // Widths are far below 2^24, so the cast is exact.
+        #[allow(clippy::cast_precision_loss)]
+        let room = width as f32;
+        let mut push = |from: usize, to: usize| {
+            lines.push(text.get(from..to).unwrap_or_default().to_owned());
+            lines.len() > MAX_TEXT_LINES
+        };
+        // Where the line starts, in bytes and pixels, and the same for the text looked at.
+        let (mut start, mut start_x) = (0, 0.0);
+        let (mut at, mut at_x) = (0, 0.0);
+        // The last space in the line: where it is, and where the next line would start.
+        let mut space: Option<(usize, usize, f32)> = None;
+        for (end, x) in self.look.text.advances(text, size) {
+            if text.get(at..end) == Some(" ") {
+                space = Some((at, end, x));
+            } else {
+                if x - start_x > room
+                    && let Some((cut, next, next_x)) = space.take()
+                {
+                    if push(start, cut) {
+                        return;
+                    }
+                    (start, start_x) = (next, next_x);
+                }
+                if x - start_x > room && at > start {
+                    if push(start, at) {
+                        return;
+                    }
+                    (start, start_x) = (at, at_x);
+                }
+            }
+            (at, at_x) = (end, x);
+        }
+        let _ = push(start, text.len());
     }
 
     /// One line, cut with an ellipsis if needed, placed by `align` (0 left, 1 centre, 2 right).

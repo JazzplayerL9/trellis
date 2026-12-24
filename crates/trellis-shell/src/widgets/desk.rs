@@ -343,7 +343,9 @@ impl Desk {
 const fn is_limit(err: &RhaiHostError) -> bool {
     matches!(
         err,
-        RhaiHostError::OperationLimitExceeded { .. } | RhaiHostError::TimeLimitExceeded { .. }
+        RhaiHostError::OperationLimitExceeded { .. }
+            | RhaiHostError::TimeLimitExceeded { .. }
+            | RhaiHostError::TextLimitExceeded { .. }
     )
 }
 

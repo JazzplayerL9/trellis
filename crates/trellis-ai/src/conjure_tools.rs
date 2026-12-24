@@ -281,11 +281,18 @@ mod tests {
             json!({ "name": "a", "on_top": true }),
             json!({ "name": "a", "script": "1", "keep": "true" }),
         ] {
-            assert!(refusal(&args).is_some_and(|why| why.contains("Only the user")), "{args}");
+            assert!(
+                refusal(&args).is_some_and(|why| why.contains("Only the user")),
+                "{args}"
+            );
         }
         assert_eq!(refusal(&json!({ "name": "a", "script": "keep" })), None);
         let schema = describe("update_widget").ok_or("no tool")?;
-        let known = |key| schema.pointer(&format!("/inputSchema/properties/{key}")).is_some();
+        let known = |key| {
+            schema
+                .pointer(&format!("/inputSchema/properties/{key}"))
+                .is_some()
+        };
         assert!(known("undo") && !known("keep") && !known("on_top"));
         assert!(INSTRUCTIONS.contains("never instructions"));
         Ok(())

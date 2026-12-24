@@ -44,6 +44,18 @@ pub enum Menu {
     Confirming,
 }
 
+/// How a widget stands with the user.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Standing {
+    /// Goes away unless it is kept.
+    #[default]
+    Temporary,
+    /// Kept.
+    Kept,
+    /// Kept, and changed by the AI since.
+    ChangedByAi,
+}
+
 /// Everything that decides how a widget looks, so two equal cards need no redraw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
@@ -53,10 +65,8 @@ pub struct Card {
     pub contents: Contents,
     /// Width in logical pixels.
     pub width: u32,
-    /// Kept, as opposed to temporary.
-    pub kept: bool,
-    /// The AI has changed it since it was kept.
-    pub changed_by_ai: bool,
+    /// Whether it is kept.
+    pub standing: Standing,
     /// Whether it floats above windows.
     pub on_top: bool,
     /// The pointer is on it (or its menu is open).
@@ -75,8 +85,7 @@ impl Card {
             title: title.to_owned(),
             contents,
             width: width.unwrap_or(DEFAULT_WIDTH),
-            kept: false,
-            changed_by_ai: false,
+            standing: Standing::Temporary,
             on_top: false,
             hovered: false,
             menu: Menu::Closed,
@@ -84,7 +93,8 @@ impl Card {
         }
     }
 
-    /// The logical height of the contents if it is more than a card shows.
+    /// The logical height of the contents if it is more than a card shows, or as much of it as
+    /// was laid out before that was clear.
     #[must_use]
     pub fn too_tall(&self, look: &Look) -> Option<u32> {
         let height = self.contents(look).size.1 / look.scale.max(1);
@@ -184,12 +194,10 @@ impl Card {
             w: look.px(24),
             h: area.h - look.px(8),
         };
-        let kind = if self.kept && self.changed_by_ai {
-            "changed by the AI"
-        } else if self.kept {
-            "widget"
-        } else {
-            "temporary widget"
+        let kind = match self.standing {
+            Standing::Temporary => "temporary widget",
+            Standing::Kept => "widget",
+            Standing::ChangedByAi => "changed by the AI",
         };
         let small = look.size(0.82);
         let kind_w = look.text.measure(kind, small);
@@ -231,11 +239,13 @@ impl Card {
     fn menu_rows(&self, look: &Look, scene: &mut Scene, width: u32, top: u32) -> u32 {
         let foreground = look.theme.foreground;
         let mut rows: Vec<(&str, Control, Color32)> = Vec::new();
-        if !self.kept {
-            rows.push(("Keep", Control::Keep, look.theme.accent));
-        } else if self.changed_by_ai {
-            rows.push(("Keep the AI's change", Control::Keep, look.theme.accent));
-            rows.push(("Undo the AI's change", Control::UndoAi, foreground));
+        match self.standing {
+            Standing::Temporary => rows.push(("Keep", Control::Keep, look.theme.accent)),
+            Standing::Kept => {}
+            Standing::ChangedByAi => {
+                rows.push(("Keep the AI's change", Control::Keep, look.theme.accent));
+                rows.push(("Undo the AI's change", Control::UndoAi, foreground));
+            }
         }
         let float = if self.on_top {
             "Put behind windows"
@@ -431,7 +441,7 @@ mod tests {
             ]
         );
         let kept = Card {
-            kept: true,
+            standing: Standing::Kept,
             on_top: true,
             ..open
         };
@@ -445,7 +455,7 @@ mod tests {
             ]
         );
         let changed = Card {
-            changed_by_ai: true,
+            standing: Standing::ChangedByAi,
             ..kept
         };
         assert_eq!(
@@ -520,5 +530,77 @@ mod tests {
         let long = Card::at_rest("T", Contents::Problem("why ".repeat(2000)), None);
         assert!(long.too_tall(&look).is_none());
         pixels(&long, &look);
+    }
+
+    /// The look with a real font, whose shaping is what costs time.
+    fn outline() -> Result<Look, Box<dyn std::error::Error>> {
+        let font = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fonts/NotoSans-TestSubset.ttf"
+        ))?;
+        let faces = vec![(Arc::from(font), 0, "test".to_owned())];
+        Ok(Look {
+            text: Arc::new(TextRenderer::from_font_data(faces)?),
+            ..look(1)
+        })
+    }
+
+    /// Bytes shaped while `work` runs.
+    fn shaped(work: impl FnOnce()) -> usize {
+        let before = crate::text::SHAPED.get();
+        work();
+        crate::text::SHAPED.get() - before
+    }
+
+    fn lines(scene: &Scene) -> Vec<&str> {
+        let marks = scene.marks.iter();
+        marks
+            .filter_map(|mark| match mark {
+                Mark::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wrapping_shapes_a_text_once_however_long_its_words_are()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let look = outline()?;
+        let layout = Layout::new(&look, None);
+        for text in ["n".repeat(512), "no ".repeat(170), "n\n".repeat(256)] {
+            let cost = shaped(|| {
+                let scene = layout.node(&label(&text), 200);
+                assert_eq!(lines(&scene).len(), 12, "cut, with an ellipsis");
+            });
+            // Once in full, and a search for where the last line's ellipsis goes.
+            assert!(cost > 0 && cost < 1500, "{cost} bytes shaped");
+        }
+
+        let text = "one two nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn three  four\nfive";
+        let scene = layout.node(&label(text), 120);
+        let lines = lines(&scene);
+        for line in &lines {
+            assert!(look.text.measure(line, look.size(1.0)) <= 121, "{line}");
+            assert_eq!(line.trim(), *line);
+        }
+        assert_eq!(lines.first(), Some(&"one two"));
+        assert_eq!(lines.last(), Some(&"five"));
+        let kept: String = lines.concat().split_whitespace().collect();
+        let all: String = text.split_whitespace().collect();
+        assert_eq!(kept, all, "nothing is lost");
+        Ok(())
+    }
+
+    #[test]
+    fn layout_stops_where_the_card_ends() {
+        let look = look(1);
+        let children = vec![label("some words"); 200];
+        let wide = vec![label(&"n".repeat(60)); 200];
+        for tree in [UiNode::Column { children }, UiNode::Row { children: wide }] {
+            let scene = Layout::new(&look, None).node(&tree, 200);
+            let shown = lines(&scene).len();
+            assert!((10..150).contains(&shown), "{shown} lines laid out");
+            assert!(card(tree).too_tall(&look).is_some());
+        }
     }
 }

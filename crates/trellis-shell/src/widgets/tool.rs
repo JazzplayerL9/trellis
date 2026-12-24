@@ -221,7 +221,7 @@ impl Tools {
         let card = Card::at_rest(title, Contents::Tree(output.tree), output.width);
         if let Some(height) = card.too_tall(&self.look) {
             return Err(format!(
-                "It is {height} pixels tall, and a widget shows at most {MAX_CONTENT_HEIGHT}. \
+                "It is at least {height} pixels tall, and a widget shows at most {MAX_CONTENT_HEIGHT}. \
                  Show less, or use rows and a larger widget_width."
             ));
         }
@@ -626,7 +626,11 @@ mod tests {
         let f = Fixture::new("long")?;
         let script = "let s = \"ab\"; s.pad(9000, \"b\"); throw s";
         let why = f.refused("create_widget", &json!({ "name": "L", "script": script }));
-        assert!(why.contains("abbb") && why.len() < 400, "{} bytes", why.len());
+        assert!(
+            why.contains("abbb") && why.len() < 400,
+            "{} bytes",
+            why.len()
+        );
         Ok(())
     }
 

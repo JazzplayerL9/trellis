@@ -247,7 +247,10 @@ fn what_the_ai_does_to_a_kept_widget_can_be_undone() -> TestResult {
     assert!(store.find("k")?.changed_by_ai, "its own file is no edit");
     store.undo_ai("k", now)?;
     let widget = store.find("k")?;
-    assert_eq!((widget.script.as_str(), widget.changed_by_ai), ("mine", false));
+    assert_eq!(
+        (widget.script.as_str(), widget.changed_by_ai),
+        ("mine", false)
+    );
     assert_eq!(fs::read_to_string(home.sprouts().join("k.rhai"))?, "mine");
 
     // Back by itself, accepted by the user, or edited by them: nothing left to undo.
@@ -261,7 +264,10 @@ fn what_the_ai_does_to_a_kept_widget_can_be_undone() -> TestResult {
     fs::write(home.sprouts().join("k.rhai"), "my edit")?;
     store.sync_folder()?;
     let widget = store.find("k")?;
-    assert_eq!((widget.script.as_str(), widget.changed_by_ai), ("my edit", false));
+    assert_eq!(
+        (widget.script.as_str(), widget.changed_by_ai),
+        ("my edit", false)
+    );
     Ok(())
 }
 

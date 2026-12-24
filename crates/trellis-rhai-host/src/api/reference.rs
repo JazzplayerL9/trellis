@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use super::own::{REFRESH_RANGE, WIDTH_RANGE};
 use super::state::STATE_FIELDS;
 use crate::storage::{MAX_KEYS, MAX_STORAGE_BYTES};
-use crate::ui_tree::{BadgeTone, MAX_SPARKLINE_POINTS, MAX_UI_NODES};
+use crate::ui_tree::{BadgeTone, MAX_SPARKLINE_POINTS, MAX_UI_NODES, MAX_UI_TREE_TEXT};
 
 /// One documented function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +242,7 @@ pub fn reference() -> String {
          variables.\n\n\
          ## Limits\n\n\
          No files, network, processes, text input or `eval`. At most {MAX_UI_NODES} elements, \
+         {MAX_UI_TREE_TEXT} bytes of text, \
          {MAX_SPARKLINE_POINTS} points in a sparkline, {MAX_KEYS} stored keys and \
          {MAX_STORAGE_BYTES} bytes stored; width {} to {} pixels; refresh {} to {} seconds.\n\n\
          ## A complete widget\n\n```\n{FULL_EXAMPLE}```\n",
