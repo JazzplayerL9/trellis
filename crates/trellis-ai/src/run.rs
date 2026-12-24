@@ -27,6 +27,9 @@ use crate::watch::Watch;
 /// (a few MB); anything bigger is skipped, since the events read here are small.
 pub const MAX_LINE_BYTES: u64 = 32 * 1024 * 1024;
 
+/// How much of the end of a provider's stderr is kept, in bytes.
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+
 /// Where conversations are remembered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStore {
@@ -258,11 +261,7 @@ pub fn stream_process(
     let stderr = child
         .stderr
         .take()
-        .map(|pipe| std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = pipe.take(64 * 1024).read_to_string(&mut text);
-            text
-        }));
+        .map(|pipe| std::thread::spawn(move || read_tail(pipe)));
     let mut result = Ok(());
     if let Some(stdout) = child.stdout.take() {
         let mut reader = BufReader::new(stdout);
@@ -343,6 +342,26 @@ pub fn outcome_of(event: &BrainEvent) -> Option<Outcome> {
         }),
         _ => None,
     }
+}
+
+/// Reads `pipe` to its end and returns the last part of it as text. Reading on past the part
+/// that is kept matters: a full pipe would block the CLI, and a closed one could end it.
+fn read_tail(mut pipe: impl io::Read) -> String {
+    let mut tail = Vec::new();
+    let mut chunk = [0_u8; 8 * 1024];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                tail.extend_from_slice(chunk.get(..read).unwrap_or_default());
+                let extra = tail.len().saturating_sub(MAX_STDERR_BYTES);
+                tail.drain(..extra);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&tail).into_owned()
 }
 
 /// The next line (without its newline) or `None` at end of input. Lines over
@@ -632,5 +651,16 @@ mod tests {
         let (ids, ..) = resuming("stopped", &stopped, vec![(Vec::new(), broke(&lost()))])?;
         assert_eq!(ids.len(), 1, "a stopped run is not repeated");
         Ok(())
+    }
+
+    #[test]
+    fn stderr_is_read_to_its_end_and_keeps_the_last_words() {
+        let mut noisy = vec![b'x'; MAX_STDERR_BYTES * 3];
+        noisy.extend(b"\xff\xfe\nthe reason\n");
+        let mut pipe = io::Cursor::new(noisy);
+        let text = read_tail(&mut pipe);
+        assert!(text.ends_with("\nthe reason\n"));
+        assert!(text.len() < MAX_STDERR_BYTES + 16);
+        assert_eq!(read_tail(&mut pipe), "", "nothing is left unread");
     }
 }
