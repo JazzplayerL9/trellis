@@ -316,6 +316,29 @@ pub struct ThemeConfig {
     pub privacy_indicator: String,
     /// Window border thickness in logical pixels (`0..=32`).
     pub border_px: u16,
+    /// Window corner radius in logical pixels (`0..=48`; `0` for square corners). Fullscreen
+    /// windows are always square.
+    pub corner_radius_px: u16,
+    /// Draw the focused window's border as a subtle diagonal gradient that starts at
+    /// `border_focused`. `false` draws it in that one color.
+    pub border_gradient: bool,
+    /// Color the focused border's gradient ends at (`#RRGGBB[AA]`). Unset: a lighter tint of
+    /// `border_focused`.
+    pub border_focused_end: Option<String>,
+    /// Draw a soft shadow under floating windows and popup menus.
+    pub shadow: bool,
+    /// How far the shadow reaches, in logical pixels (`0..=96`).
+    pub shadow_size_px: u16,
+    /// Shadow color; its alpha is the shadow's strength next to the window (`#RRGGBBAA`).
+    pub shadow_color: String,
+    /// Picture behind the windows (PNG or JPEG; absolute or `~/...`), scaled to cover the
+    /// output. Unset, or if it cannot be read: a gradient made from `background` and `accent`.
+    pub wallpaper: Option<String>,
+    /// Animate windows opening, closing, moving and resizing, and tag switches.
+    pub animations: bool,
+    /// Length of those animations in milliseconds (`0..=500`; `0` is the same as
+    /// `animations = false`).
+    pub animation_ms: u16,
     /// Base UI font family for shell surfaces (note popup, lock screen), resolved through
     /// fontconfig: a family name (`"Inter"`, `"Noto Sans"`) or a generic alias
     /// (`"sans-serif"`, the default, which follows the system's own default sans). Must be
@@ -339,6 +362,15 @@ impl Default for ThemeConfig {
             urgent: "#d97757".to_owned(),
             privacy_indicator: "#c45c5c".to_owned(),
             border_px: 2,
+            corner_radius_px: 10,
+            border_gradient: true,
+            border_focused_end: None,
+            shadow: true,
+            shadow_size_px: 28,
+            shadow_color: "#00000080".to_owned(),
+            wallpaper: None,
+            animations: true,
+            animation_ms: 160,
             font_family: "sans-serif".to_owned(),
             font_size_pt: 13.0,
         }
@@ -346,7 +378,7 @@ impl Default for ThemeConfig {
 }
 
 impl ThemeConfig {
-    /// Validates all hex colors, border thickness, and font size bounds.
+    /// Validates all hex colors, border thickness, look keys, and font size bounds.
     ///
     /// # Errors
     /// Returns [`ProtoError::Validation`] if any theme token is invalid.
@@ -369,6 +401,7 @@ impl ThemeConfig {
                 ),
             });
         }
+        crate::look_config::validate_look(self)?;
         validate_font_family("theme.font_family", &self.font_family)?;
         if !self.font_size_pt.is_finite() || self.font_size_pt < 8.0 || self.font_size_pt > 36.0 {
             return Err(ProtoError::Validation {
@@ -592,8 +625,8 @@ impl Default for TilingConfig {
         Self {
             mfact: 0.55,
             nmaster: 1,
-            inner_gap_px: 6,
-            outer_gap_px: 6,
+            inner_gap_px: 8,
+            outer_gap_px: 10,
             focus_policy: FocusPolicy::FocusFollowsMouse,
             warp_pointer: false,
             enable_window_swallowing: true,
@@ -750,15 +783,27 @@ pub struct PrivacyConfig {
     /// `0` disables). Any input wakes them.
     pub screen_off_locked_secs: u64,
     /// Seconds without input before the displays power off while unlocked (`0..=86_400`;
-    /// `0`, the default, disables: an idle desktop locks first, then goes dark).
+    /// `0`, the default, disables: an idle desktop locks first, then goes dark). Going dark
+    /// this way also locks the session, even when `idle_lock_timeout_secs` is longer or `0`.
     pub screen_off_idle_secs: u64,
+    /// Seconds without input before the displays power off while manual stay-awake is on
+    /// (`0..=86_400`, default `600`; `0` disables). They wake unlocked. A playing video (an
+    /// app's idle inhibitor) keeps them on.
+    pub screen_off_awake_secs: u64,
+    /// Battery charge in percent (`0..=100`, default `15`; `0` disables) at which Trellis warns
+    /// while stay-awake blocks sleep and the battery is discharging.
+    pub awake_battery_warn_pct: u8,
+    /// Battery charge in percent (`0..=100`, default `10`; `0` disables) at which stay-awake
+    /// turns itself off while it blocks sleep and the battery is discharging, so the laptop can
+    /// sleep again. Must not exceed `awake_battery_warn_pct` when both are set.
+    pub awake_battery_release_pct: u8,
     /// The finger the lock screen checks for fingerprint unlock (an fprintd name such as
     /// `"right-index-finger"`). Unset: fprintd's "any finger", which readers that cannot
     /// search every stored print (Match-on-Chip sensors such as ELAN `04f3:0c4c`) silently
     /// narrow to the first enrolled finger.
     pub fingerprint_finger: Option<String>,
     /// Stay-awake level the compositor starts a login with (`"off"`, the default; `"idle"`
-    /// or `"on"`: no idle lock or idle screen-off; `"sleep"`: also block suspend and lid-close
+    /// or `"on"`: no idle lock; `"sleep"`: also block suspend and lid-close
     /// sleep). Applied at login only: a live edit does not override `trellis-awake` or the
     /// keybinding, and an in-session reload keeps the level that was on.
     pub stay_awake_default: crate::stay_awake::StayAwakeLevel,
@@ -787,6 +832,9 @@ impl Default for PrivacyConfig {
             idle_lock_timeout_secs: 300,
             screen_off_locked_secs: 30,
             screen_off_idle_secs: 0,
+            screen_off_awake_secs: 600,
+            awake_battery_warn_pct: 15,
+            awake_battery_release_pct: 10,
             fingerprint_finger: None,
             stay_awake_default: crate::stay_awake::StayAwakeLevel::Off,
         }
@@ -794,11 +842,12 @@ impl Default for PrivacyConfig {
 }
 
 impl PrivacyConfig {
-    /// Validates privacy indicator border thickness and idle auto-lock timeout bounds.
+    /// Validates the indicator border, the timeouts and the battery thresholds.
     ///
     /// # Errors
-    /// Returns [`ProtoError::Validation`] if `indicator_border_px` is `0` or exceeds `16`, or
-    /// if `idle_lock_timeout_secs` exceeds `86_400`.
+    /// Returns [`ProtoError::Validation`] if `indicator_border_px` is `0` or exceeds `16`, a
+    /// timeout exceeds `86_400`, a battery threshold exceeds `100`, or the battery release
+    /// threshold is above a nonzero warning threshold.
     pub fn validate(&self) -> Result<(), ProtoError> {
         if self.indicator_border_px == 0 || self.indicator_border_px > 16 {
             return Err(ProtoError::Validation {
@@ -826,6 +875,7 @@ impl PrivacyConfig {
                 self.screen_off_locked_secs,
             ),
             ("privacy.screen_off_idle_secs", self.screen_off_idle_secs),
+            ("privacy.screen_off_awake_secs", self.screen_off_awake_secs),
         ] {
             if secs > 86_400 {
                 return Err(ProtoError::Validation {
@@ -841,6 +891,29 @@ impl PrivacyConfig {
                     "idle_lock_timeout_secs {} must not exceed 86400 seconds",
                     self.idle_lock_timeout_secs
                 ),
+            });
+        }
+        self.validate_awake_battery()
+    }
+
+    /// Checks the stay-awake battery thresholds.
+    fn validate_awake_battery(&self) -> Result<(), ProtoError> {
+        let (warn, release) = (self.awake_battery_warn_pct, self.awake_battery_release_pct);
+        for (field, pct) in [
+            ("privacy.awake_battery_warn_pct", warn),
+            ("privacy.awake_battery_release_pct", release),
+        ] {
+            if pct > 100 {
+                return Err(ProtoError::Validation {
+                    field: field.to_owned(),
+                    reason: format!("{pct} must not exceed 100 percent"),
+                });
+            }
+        }
+        if warn > 0 && release > warn {
+            return Err(ProtoError::Validation {
+                field: "privacy.awake_battery_release_pct".to_owned(),
+                reason: format!("{release} must not exceed awake_battery_warn_pct ({warn})"),
             });
         }
         Ok(())
@@ -1732,6 +1805,60 @@ mod tests {
             cfg.validate(),
             Err(ProtoError::Validation { field, .. }) if field == "privacy.screen_off_idle_secs"
         ));
+    }
+
+    #[test]
+    fn awake_screen_off_and_battery_settings_default_parse_and_are_bounded()
+    -> Result<(), ProtoError> {
+        let cfg = PrivacyConfig::default();
+        assert_eq!(cfg.screen_off_awake_secs, 600);
+        assert_eq!(
+            (cfg.awake_battery_warn_pct, cfg.awake_battery_release_pct),
+            (15, 10)
+        );
+        let parse = |text: &str| TrellisConfig::parse_and_validate(&format!("[privacy]\n{text}\n"));
+        let cfg = parse(
+            "screen_off_awake_secs = 0\nawake_battery_warn_pct = 100\nawake_battery_release_pct = 100",
+        )?;
+        assert_eq!(cfg.privacy.screen_off_awake_secs, 0);
+        assert_eq!(cfg.privacy.awake_battery_release_pct, 100);
+        for ok in [
+            "screen_off_awake_secs = 86400",
+            "awake_battery_warn_pct = 10",
+            "awake_battery_warn_pct = 0",
+            "awake_battery_release_pct = 0",
+            "awake_battery_warn_pct = 0\nawake_battery_release_pct = 50",
+        ] {
+            assert!(parse(ok).is_ok(), "{ok}");
+        }
+        for (bad, want) in [
+            (
+                "screen_off_awake_secs = 86401",
+                "privacy.screen_off_awake_secs",
+            ),
+            (
+                "awake_battery_warn_pct = 101",
+                "privacy.awake_battery_warn_pct",
+            ),
+            (
+                "awake_battery_warn_pct = 0\nawake_battery_release_pct = 101",
+                "privacy.awake_battery_release_pct",
+            ),
+            (
+                "awake_battery_warn_pct = 9",
+                "privacy.awake_battery_release_pct",
+            ),
+        ] {
+            assert!(
+                matches!(parse(bad), Err(ProtoError::Validation { field, .. }) if field == want),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            parse("awake_battery_warn_pct = -1"),
+            Err(ProtoError::TomlParse(_))
+        ));
+        Ok(())
     }
 
     #[test]

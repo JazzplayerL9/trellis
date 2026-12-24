@@ -41,14 +41,13 @@ use smithay::utils::{DeviceFd, Physical, Size, Transform};
 use thiserror::Error;
 use tracing::{info, warn};
 use trellis_proto::config::RgbaColor;
-use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
+use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
 use crate::gles_composite::{
     ShmTextureCache, composite_frame_gles, render_output_capture_gles, render_window_capture_gles,
     upload_base_texture,
 };
-use crate::headless_render::render_desktop_snapshot;
 use crate::reload::{
     consume_reload_trigger, save_reload_checkpoint_degrading, take_reload_checkpoint,
 };
@@ -56,11 +55,15 @@ use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::wayland_headless::{
-    CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError, HeadlessWaylandServer,
-    HeadlessWaylandState,
+    BaseFrame, CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError,
+    HeadlessWaylandServer, HeadlessWaylandState,
 };
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
+
+mod screen_power;
+
+use self::screen_power::DisplayPower;
 
 /// Reason the bare-metal DRM session loop terminated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +195,8 @@ struct ActiveDrmOutput {
     mm_height: u32,
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
     flip_pending: bool,
+    /// Seconds the pending flip has gone without completing (see the `screen_power` submodule).
+    flip_waits: u8,
 }
 
 /// Pure reconciliation plan between currently active outputs and a fresh DRM connector scan.
@@ -262,10 +267,9 @@ struct DrmRuntime {
     config: TrellisConfig,
     config_poller: ConfigFilePoller,
     last_clock_text: String,
-    /// Cached GPU upload of the static CPU base frame (backdrop + fallback bar, or black when
-    /// locked). `None` means layout/theme/clock/lock changed and the base must be re-rendered;
-    /// cursor motion, `wl_shm` commits, and GPU-client frames reuse it as is.
-    base_tex: Option<GlesTexture>,
+    /// GPU upload of the base frame (the backdrop, usually nothing else) and what it shows. It
+    /// is uploaded again only when that changes, not on every layout or focus change.
+    base_tex: Option<(BaseFrame, GlesTexture)>,
     /// Per-surface cached GPU textures for `wl_shm` windows and the software cursor.
     shm_cache: ShmTextureCache,
     outputs: HashMap<crtc::Handle, ActiveDrmOutput>,
@@ -273,9 +277,8 @@ struct DrmRuntime {
     keys: EvdevKeyTracker,
     active: bool,
     dirty: bool,
-    /// The displays are powered off (DPMS) by [`crate::screen_power`]; nothing renders until
-    /// input wakes them.
-    screens_off: bool,
+    /// Whether the displays are off (DPMS) or need a retry.
+    power: DisplayPower,
     exit_reason: Option<SessionExit>,
 }
 
@@ -304,50 +307,13 @@ impl DrmRuntime {
             self.dirty = true;
         }
         self.fulfill_captures();
+        self.wake_screens_after_suspend();
         self.apply_screen_power();
         self.render_all_outputs();
     }
 
-    /// Powers the displays off or back on to match [`crate::screen_power`]'s policy.
-    fn apply_screen_power(&mut self) {
-        if !self.active {
-            return;
-        }
-        let policy = crate::screen_power::ScreenPowerPolicy::from_config(&self.config.privacy);
-        let state = self.server.state();
-        // Stay-awake and app idle inhibitors hold off idle screen-off (not the lock screen's).
-        let want_off = policy.screens_off(state.session_locked(), state.idle_for_screen_power());
-        if want_off == self.screens_off {
-            return;
-        }
-        self.screens_off = want_off;
-        if want_off {
-            for out in self.outputs.values_mut() {
-                if let Err(err) = out.surface.surface().clear() {
-                    warn!(output = %out.name, error = %err, "powering the display off failed");
-                }
-                // No flip completes on a cleared CRTC.
-                out.flip_pending = false;
-            }
-            info!("displays powered off after inactivity");
-        } else {
-            for out in self.outputs.values_mut() {
-                if let Err(err) = out.surface.surface().reset_state() {
-                    warn!(output = %out.name, error = %err, "resetting the display state failed");
-                }
-                out.surface.reset_buffers();
-                out.flip_pending = false;
-            }
-            info!("displays powered on by input");
-            // The next frame re-enables each CRTC.
-            self.mark_scene_dirty();
-        }
-    }
-
-    /// Something the CPU base frame shows changed (layout, focus, bar, clock, privacy, a
-    /// `wl_shm` window, ...): re-render and re-upload it on the next frame.
-    fn mark_scene_dirty(&mut self) {
-        self.base_tex = None;
+    /// Something on screen changed (layout, focus, bar, clock, privacy, a window, ...).
+    const fn mark_scene_dirty(&mut self) {
         self.dirty = true;
     }
 
@@ -489,45 +455,30 @@ impl DrmRuntime {
         }
     }
 
-    /// The cached GPU base frame (backdrop + fallback bar, or black while locked), rendering
-    /// and uploading it first if the scene changed. `None` if the upload failed.
+    /// The GPU base frame, rendering and uploading it first if what it shows changed. `None`
+    /// if the upload failed. Not used while the session is locked.
     fn base_texture(&mut self) -> Option<GlesTexture> {
-        if let Some(tex) = &self.base_tex {
+        let privacy = self.server.state().core.privacy_gate().state();
+        let ai = AiStatusState {
+            provider_mode: AiProviderMode::Local,
+            model_label: "drm".to_owned(),
+            voice_state: if privacy.active {
+                VoiceState::BlackoutSevered
+            } else {
+                VoiceState::Off
+            },
+            quota_remaining_pct: None,
+        };
+        self.last_clock_text = format_local_clock_with(&self.config.bar.clock_format);
+        let wanted = self.server.state().base_frame(privacy, ai);
+        if let Some((shown, tex)) = &self.base_tex
+            && *shown == wanted
+        {
             return Some(tex.clone());
         }
-        let privacy = self.server.state().core.privacy_gate().state();
-        let snapshot = StateSnapshot {
-            config: self.config.clone(),
-            // What is on screen: a pending layout transaction keeps resized tiles (and
-            // their window cards in this base frame) at their previous geometry.
-            wm: self.server.state().presented_wm_state(),
-            privacy: privacy.clone(),
-            ai: AiStatusState {
-                provider_mode: AiProviderMode::Local,
-                model_label: "drm".to_owned(),
-                voice_state: if privacy.active {
-                    VoiceState::BlackoutSevered
-                } else {
-                    VoiceState::Off
-                },
-                quota_remaining_pct: None,
-            },
-            ..StateSnapshot::default()
-        };
-        let output_scale = self.server.state().output_scale();
-        let clock_text = format_local_clock_with(&self.config.bar.clock_format);
-        self.last_clock_text.clone_from(&clock_text);
-        let mut logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
-        if self.server.state().is_session_locked() {
-            // Fail closed: never show window titles/bar behind (or before) the lock surface.
-            logical_fb.blank_for_session_lock();
-        }
-        let base_fb = logical_fb.upscale_integer(output_scale);
-        // Static backdrop + fallback bar only: `wl_shm` windows and the cursor are
-        // composited on the GPU via `ShmTextureCache` so SHM commits never rebuild `base_tex`.
-        match upload_base_texture(&mut self.renderer, &base_fb) {
+        match upload_base_texture(&mut self.renderer, &wanted.render()) {
             Ok(tex) => {
-                self.base_tex = Some(tex.clone());
+                self.base_tex = Some((wanted, tex.clone()));
                 Some(tex)
             }
             Err(err) => {
@@ -571,7 +522,7 @@ impl DrmRuntime {
                         render_output_capture_gles(
                             &mut self.renderer,
                             phys,
-                            &base_tex,
+                            Some(&base_tex),
                             &mut self.shm_cache,
                             state,
                             job.paint_cursors(),
@@ -591,15 +542,19 @@ impl DrmRuntime {
     }
 
     fn render_all_outputs(&mut self) {
-        if !self.active || !self.dirty || self.screens_off {
+        if !self.active || !self.dirty || self.power.off {
             return;
         }
         let privacy = self.server.state().core.privacy_gate().state();
         let wm = self.server.wm_state();
         self.supervisor.publish_if_changed(&wm, &privacy);
-        let Some(base_tex) = self.base_texture() else {
+        // Animations are drawn for the moment of this frame, not of the last pump.
+        self.server.state_mut().tick_look();
+        let locked = self.server.state().is_session_locked();
+        let base_tex = if locked { None } else { self.base_texture() };
+        if base_tex.is_none() && !locked {
             return;
-        };
+        }
         let output_scale = self.server.state().output_scale();
 
         let privacy_col =
@@ -626,13 +581,14 @@ impl DrmRuntime {
             if let Err(err) = render_one_output(
                 &mut self.renderer,
                 out,
-                &base_tex,
+                base_tex.as_ref(),
                 &mut self.shm_cache,
                 wayland_state,
                 privacy.active,
                 privacy_border,
             ) {
                 warn!(output = %out.name, error = %err, "DRM output frame render failed");
+                self.power.render_failed = true;
             }
         }
 
@@ -644,7 +600,7 @@ impl DrmRuntime {
 fn render_one_output(
     renderer: &mut GlesRenderer,
     out: &mut ActiveDrmOutput,
-    base_tex: &GlesTexture,
+    base_tex: Option<&GlesTexture>,
     shm_cache: &mut ShmTextureCache,
     state: &HeadlessWaylandState,
     privacy_active: bool,
@@ -799,6 +755,7 @@ fn create_drm_output_for_connector(
             mm_height,
             surface: gbm_surface,
             flip_pending: false,
+            flip_waits: 0,
         },
     ))
 }
@@ -941,6 +898,7 @@ fn initialize_outputs(
                 mm_height,
                 surface: gbm_surface,
                 flip_pending: false,
+                flip_waits: 0,
             },
         );
     }
@@ -974,12 +932,8 @@ fn register_event_sources(
                 if let Err(err) = state.drm.activate(true) {
                     warn!(error = %err, "DRM resume failed");
                 }
-                for out in state.outputs.values_mut() {
-                    out.flip_pending = false;
-                }
                 state.active = true;
-                // A VT switch reprograms the CRTCs; start lit and let the policy decide again.
-                state.screens_off = false;
+                state.screens_after_vt_switch();
                 state.reconcile_drm_outputs();
                 state.mark_scene_dirty();
             }
@@ -1004,6 +958,7 @@ fn register_event_sources(
                 if let Some(out) = state.outputs.get_mut(&crtc_handle) {
                     let _ = out.surface.frame_submitted();
                     out.flip_pending = false;
+                    out.flip_waits = 0;
                 }
                 if state.dirty {
                     state.render_all_outputs();
@@ -1046,6 +1001,7 @@ fn register_event_sources(
 
 impl DrmRuntime {
     fn handle_one_second_tick(&mut self) {
+        self.recover_displays();
         let now_clock = format_local_clock_with(&self.config.bar.clock_format);
         if now_clock != self.last_clock_text {
             self.last_clock_text = now_clock;
@@ -1141,6 +1097,10 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 return;
             }
 
+            if state.swallow_waking_key(xkb_keycode, key_state) {
+                return;
+            }
+
             if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
                 && let Ok(Some(outcome)) = state.server.simulate_key(mods, sym)
             {
@@ -1191,7 +1151,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 .server
                 .handle_pointer_axis(horiz, vert, event.source());
         }
-        _ => {}
+        other => state.note_other_input(&other),
     }
 }
 
@@ -1232,6 +1192,12 @@ fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
         // not resurrect this session's windows at the next login.
         let _ = take_reload_checkpoint(&runtime.runtime_dir);
         info!("Trellis Desktop bare-metal DRM session exited cleanly");
+    } else if let Some(lock) = runtime.server.hand_over_stay_awake() {
+        // Between the two compositors a helper keeps sleep blocked, or a closed lid suspends.
+        let helper = crate::awake_reload::helper_program();
+        if let Err(err) = crate::awake_reload::spawn_holder(&helper, &runtime.runtime_dir, lock) {
+            warn!(error = %err, helper = %helper.display(), "sleep is not blocked during this reload");
+        }
     }
     reason
 }
@@ -1341,6 +1307,8 @@ fn initialize_wayland_for_drm(
         runtime_dir,
         Box::new(crate::stay_awake::ThreadedSleepBlocker::logind()),
     );
+    server.set_battery_reader(crate::awake_battery::sysfs_battery());
+    server.enable_screen_power();
     let _ = consume_reload_trigger(runtime_dir);
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {
         info!(
@@ -1467,7 +1435,7 @@ pub fn run_drm_session(
         input_devices: Vec::new(),
         keys: EvdevKeyTracker::default(),
         active: true,
-        screens_off: false,
+        power: DisplayPower::default(),
         dirty: true,
         exit_reason: None,
     };

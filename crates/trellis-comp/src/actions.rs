@@ -213,6 +213,9 @@ pub enum CompositorAction {
     /// screen-off; `Super+Ctrl+A`: `sleep`, also no suspend or lid-close sleep). Any level
     /// that is on turns off. See [`crate::stay_awake`].
     ToggleStayAwake(StayAwakeLevel),
+    /// Turn the displays off now (`Super+Shift+B`); any input wakes them. See
+    /// [`crate::screen_power`].
+    BlankScreens,
 }
 
 impl CompositorAction {
@@ -258,7 +261,8 @@ pub enum ActionOutcome {
     ExitRequested,
     /// User requested an in-session live reload of upgraded Trellis binaries (`Super+Ctrl+R`).
     ReloadRequested,
-    /// Apply this stay-awake command in the Wayland frontend (`Super+Shift+A` / `Super+Ctrl+A`).
+    /// Apply this stay-awake command in the Wayland frontend (`Super+Shift+A` / `Super+Ctrl+A` /
+    /// `Super+Shift+B`).
     StayAwakeRequested(AwakeCommand),
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
@@ -330,6 +334,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (true, false, KeySymbol::Letter('a' | 'A')) => {
             Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Sleep))
         }
+        (false, true, KeySymbol::Letter('b' | 'B')) => Some(CompositorAction::BlankScreens),
         (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
         (false, true, KeySymbol::Return) => {
             Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))
@@ -551,6 +556,7 @@ mod tests {
             (ss, Letter('d'), A::SpawnDrawer),
             (ss, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Idle)),
             (sc, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Sleep)),
+            (ss, Letter('b'), A::BlankScreens),
             (s, Return, A::SpawnTerminal),
             (ss, Return, A::ToggleScratchpad("terminal".to_owned())),
         ];
@@ -629,6 +635,13 @@ mod tests {
                 )))
             );
         }
+        for mods in [KeyModifiers::SUPER, KeyModifiers::SUPER_CTRL] {
+            assert_eq!(resolve_keybind(mods, KeySymbol::Letter('b')), None);
+        }
+        assert_eq!(
+            core.execute_action(CompositorAction::BlankScreens),
+            ActionOutcome::StayAwakeRequested(AwakeCommand::Blank)
+        );
         // Evdev: LeftSuper (125) + LeftShift (42) + A (30).
         let mut tracker = EvdevKeyTracker::default();
         let _ = tracker.handle_evdev(125, true);

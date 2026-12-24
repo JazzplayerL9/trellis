@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use smithay::backend::input::ButtonState;
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
+use trellis_comp::wayland_headless::NodeKind;
 use trellis_proto::TrellisConfig;
 use trellis_proto::config::RgbaColor;
 use wayland_client::protocol::{
@@ -191,15 +192,42 @@ fn snapshot_frame(
         .ok_or("toplevel not mapped")?;
     let mut fb = Framebuffer::new(1280, 800, rgb(0, 0, 0));
     s.state().composite_shm_overlays(&mut fb);
-    // Exercise the live GPU SHM placement collector too — guards against re-entrant
-    // `SurfaceData` mutex deadlocks inside `with_surface_tree_upward` on tiled/floating SHM.
-    let shm_scene = s.state().collect_shm_scene_placements();
     assert!(
-        !shm_scene.tiled.is_empty() || !shm_scene.floating.is_empty(),
-        "GPU SHM placement collector must return mapped wl_shm surfaces"
+        s.state()
+            .scene()
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::Tiled | NodeKind::Floating)),
+        "the scene must hold the mapped window"
     );
     drop(s);
     Ok((x, y, fb))
+}
+
+/// Animations and rounded corners off: these checks read whole pixels right after a change.
+const fn still(mut config: TrellisConfig) -> TrellisConfig {
+    config.theme.animations = false;
+    config.theme.corner_radius_px = 0;
+    config
+}
+
+/// Size of the shape that the open menu's shadow surrounds. The menu draws none of its own,
+/// so the compositor must add one; it must not add a border.
+fn popup_shadow_size(
+    srv: &Arc<Mutex<HeadlessWaylandServer>>,
+) -> Result<Option<(u32, u32)>, Box<dyn std::error::Error>> {
+    let s = srv.lock().map_err(|_| "server mutex poisoned")?;
+    let popup = s
+        .state()
+        .scene()
+        .into_iter()
+        .find(|n| n.kind == NodeKind::Popup)
+        .map(|n| (n.shadow, n.border));
+    drop(s);
+    let (shadow, border) = popup.ok_or("no popup in the scene")?;
+    if border.is_some() {
+        return Err("a menu must not get a window border".into());
+    }
+    Ok(shadow.map(|s| (s.rect.width, s.rect.height)))
 }
 
 #[test]
@@ -208,7 +236,7 @@ fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -
     let server = HeadlessWaylandServer::bind_in_dir(
         &dir,
         "wayland-trellis-popup-0",
-        TrellisConfig::default(),
+        still(TrellisConfig::default()),
         1280,
         800,
     )?;
@@ -282,6 +310,8 @@ fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -
             "window content outside the menu stays visible"
         );
 
+        assert_eq!(popup_shadow_size(&srv)?, Some((40, 30)));
+
         // Click outside the menu (inside the window) -> popup_done.
         {
             let mut s = srv.lock().map_err(|_| "server mutex poisoned")?;
@@ -348,7 +378,7 @@ fn map_floating(
 #[test]
 fn overlapping_floating_windows_paint_and_focus_the_same_topmost_window() -> TestResult {
     let dir = runtime_dir();
-    let mut config = TrellisConfig::default();
+    let mut config = still(TrellisConfig::default());
     config.rules.push(trellis_proto::config::WindowRuleConfig {
         name: "float-probes".to_owned(),
         app_id_regex: Some("^stack-".to_owned()),
@@ -387,12 +417,10 @@ fn overlapping_floating_windows_paint_and_focus_the_same_topmost_window() -> Tes
         let cy = top.geometry.y + 20;
         let mut fb = Framebuffer::new(1280, 800, rgb(0, 0, 0));
         s.state().composite_shm_overlays(&mut fb);
-        let shm_scene = s.state().collect_shm_scene_placements();
-        assert_eq!(
-            shm_scene.floating.len(),
-            2,
-            "both floating wl_shm windows must be collected without deadlocking"
-        );
+        let scene = s.state().scene();
+        let floating = scene.iter().filter(|n| n.kind == NodeKind::Floating);
+        assert_eq!(floating.count(), 2, "both floating windows must be drawn");
+        drop(scene);
         let painted = fb.get_pixel(u32::try_from(cx)?, u32::try_from(cy)?);
         assert_eq!(
             painted,
@@ -425,7 +453,7 @@ fn popup_content_committed_before_configure_ack_never_flashes_at_window_origin()
     let server = HeadlessWaylandServer::bind_in_dir(
         &dir,
         "wayland-trellis-popup-flash-0",
-        TrellisConfig::default(),
+        still(TrellisConfig::default()),
         1280,
         800,
     )?;
