@@ -35,7 +35,7 @@ use crate::store::{Session, Store};
 /// files the project already tracks. The names are those of Anthropic's published
 /// `sandbox-runtime` and the shells' other startup files; one that is missing here only means
 /// that the worker has to add its files by name, as it is told to.
-const COVERED: &[&str] = &[
+const COVERED: [&str; 17] = [
     ".bash_login",
     ".bash_logout",
     ".bash_profile",
@@ -142,11 +142,24 @@ pub async fn ensure(
     git(&partial, &["remote", "remove", "origin"]).await?;
     let info = partial.join(".git/info");
     std::fs::create_dir_all(&info).map_err(io)?;
-    let names: String = COVERED.iter().map(|name| format!("/{name}\n")).collect();
-    std::fs::write(info.join("exclude"), names).map_err(io)?;
+    let names = COVERED.map(|name| format!("/{name}"));
+    std::fs::write(info.join("exclude"), names.join("\n") + "\n").map_err(io)?;
     std::fs::rename(&partial, &dir).map_err(io)?;
     remove_old(&dir);
     Ok(dir)
+}
+
+/// Replaces the session's clone with a new one from the user's repository, at the same path. A
+/// run that was stopped may have committed something there, which must not be published with
+/// the work of the run that follows it.
+///
+/// # Errors
+/// Returns [`WorkshopError::Store`] if the old clone cannot be removed, or as [`ensure`] does.
+pub async fn renew(store: &Store, root: &Path, session: &Session) -> Result<(), WorkshopError> {
+    let dir = checkout_dir(store, root, session);
+    std::fs::remove_dir_all(&dir)
+        .map_err(|e| WorkshopError::Store(format!("{}: {e}", dir.display())))?;
+    ensure(store, root, session).await.map(drop)
 }
 
 /// Removes the clones of earlier sessions except the last one, whose commits may still be

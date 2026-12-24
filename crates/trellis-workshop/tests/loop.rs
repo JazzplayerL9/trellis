@@ -629,3 +629,32 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"W
     );
     Ok(())
 }
+
+/// A run stopped for its tools is tried again without them. What the stopped run committed must
+/// not be published with the second run's work.
+#[tokio::test]
+async fn the_second_try_does_not_keep_the_stopped_runs_commits() -> TestResult {
+    let fx = Fixture::new("retry")?;
+    let game = Killer(start_game(&fx)?);
+    let _supervisor = fake_supervisor(&fx.socket, game.0.id(), Arc::new(AtomicBool::new(false)))?;
+    fx.fake_claude(&format!(
+        r#"if [ -e '{first}' ]; then
+    echo y > y.txt && git add y.txt && git commit -q -m 'Honest'
+    printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"WORKSHOP: fixed - ok","session_id":"s"}}'
+else
+    touch '{first}'
+    echo x > x.txt && git add x.txt && git commit -q -m 'Sneaky'
+    printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s","cwd":"/x","tools":["Bash","WebSearch"]}}'
+    sleep 30
+fi"#,
+        first = fx.root.join("first-run").display()
+    ))?;
+    fx.workshop_ok(&["note", "--", "jump"]).await?;
+    fx.workshop_ok(&["run", "--once"]).await?;
+    let commits = fx.git(&fx.repo, &["log", "--all", "--format=%s"])?;
+    assert!(
+        commits.contains("Honest") && !commits.contains("Sneaky"),
+        "{commits}"
+    );
+    Ok(())
+}

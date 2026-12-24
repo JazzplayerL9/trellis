@@ -270,6 +270,24 @@ pub fn branch_for(now: DateTime<Local>) -> String {
     format!("workshop/{}", now.format("%Y-%m-%d-%H%M%S"))
 }
 
+/// A branch name for a session started at `now` whose clone does not exist yet. A second session
+/// in the same second would otherwise get the first one's clone, with whatever a stopped worker
+/// left in it.
+fn unused_branch(store: &Store, root: &Path, now: DateTime<Local>) -> String {
+    let checkouts = store.project_dir(root).join("checkouts");
+    let base = branch_for(now);
+    let mut branch = base.clone();
+    let mut count = 1_u32;
+    while checkouts
+        .join(branch.rsplit('/').next().unwrap_or_default())
+        .exists()
+    {
+        count = count.saturating_add(1);
+        branch = format!("{base}-{count}");
+    }
+    branch
+}
+
 /// The project's session, starting one (new branch name, new session id) if there is none.
 ///
 /// # Errors
@@ -287,7 +305,7 @@ pub fn session_for(store: &Store, root: &Path) -> Result<Session, WorkshopError>
     let session = Session {
         session_id: new_session_id()?,
         started: false,
-        branch: branch_for(Local::now()),
+        branch: unused_branch(store, root, Local::now()),
     };
     store.save_session(root, &session)?;
     Ok(session)
@@ -345,6 +363,7 @@ pub async fn work_project(
             RunEnd::Unexpected(tools) if denied.is_empty() && tools.can_retry_without() => {
                 tracing::warn!("{tools}; starting again without it");
                 denied = tools.names;
+                checkout::renew(store, root, &session).await?;
             }
             end => break end,
         }
@@ -495,6 +514,34 @@ mod tests {
         assert!(failed.is_error);
         assert!(parse_reply("").is_err());
         assert!(parse_reply("{\"type\":\"assistant\"}").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_never_gets_an_earlier_ones_clone() -> TestResult {
+        let base = std::env::temp_dir().join(format!(
+            "trellis-workshop-branch-{}-{}",
+            std::process::id(),
+            new_session_id()?
+        ));
+        let store = Store::new(&base);
+        let root = Path::new("/home/u/game");
+        let now = Local::now();
+        let first = unused_branch(&store, root, now);
+        assert_eq!(first, branch_for(now));
+        let mut seen = vec![first];
+        for _ in 0..2 {
+            let taken = Session {
+                session_id: String::new(),
+                started: true,
+                branch: seen.last().cloned().unwrap_or_default(),
+            };
+            std::fs::create_dir_all(checkout::checkout_dir(&store, root, &taken))?;
+            let next = unused_branch(&store, root, now);
+            assert!(!seen.contains(&next), "{next} is in use");
+            seen.push(next);
+        }
+        std::fs::remove_dir_all(&base)?;
         Ok(())
     }
 
