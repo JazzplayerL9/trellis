@@ -600,6 +600,36 @@ impl Program {
         }
         Err("the supervisor did not come up".into())
     }
+
+    async fn wait_until_allowed(&self, expected: &[ActionGroup]) -> TestResult {
+        for _ in 0..500 {
+            if self.allowed().await? == expected {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Err(format!("never became {expected:?}").into())
+    }
+}
+
+/// An edit the program cannot read may ask for less than the list in force, so nothing is
+/// allowed until the file is valid again.
+#[tokio::test]
+async fn a_broken_edit_suspends_the_actions_until_it_is_fixed() -> TestResult {
+    let program = Program::start("edit", "")?;
+    assert_eq!(program.allowed().await?, ActionGroup::DEFAULT);
+    let file = program.dir.join("trellis.toml");
+    for (text, expected) in [
+        ("[ai.actions]\nallow = [\"focus\"\n", &[][..]),
+        ("[ai.actions]\nallow = [\"focus\"]\n", &[ActionGroup::Focus]),
+        ("[bar]\nheight_px = 9999\n", &[]),
+        ("", &ActionGroup::DEFAULT),
+    ] {
+        std::fs::write(&file, text)?;
+        program.wait_until_allowed(expected).await?;
+    }
+    std::fs::remove_file(&file)?;
+    program.wait_until_allowed(&[]).await
 }
 
 /// A config that cannot be read says nothing about what the user allows, so nothing is.
