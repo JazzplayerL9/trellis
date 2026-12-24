@@ -214,6 +214,24 @@ impl HeadlessWaylandServer {
         }
     }
 
+    /// Whether [`Self::pump_once`] must keep running promptly for the panel's sake: it was told
+    /// to close and its close limit (500 ms) has not been acted on yet, or a panel that just
+    /// started is still being told the privacy state. For backends that slow their tick down
+    /// when nothing happens.
+    #[must_use]
+    pub fn chat_panel_needs_ticks(&self) -> bool {
+        let closing = self
+            .chat_panel
+            .closing
+            .as_ref()
+            .is_some_and(|(id, _)| self.state.overdue_layer.as_ref() != Some(id));
+        let announcing = self
+            .chat_panel
+            .announce_until
+            .is_some_and(|until| Instant::now() < until);
+        closing || announcing
+    }
+
     /// Tells the panel when Privacy Blackout or the session lock changed, and takes the
     /// keyboard from one that hangs. Cheap when there is nothing to do; called once per pump.
     pub(super) fn sync_chat_panel(&mut self) {

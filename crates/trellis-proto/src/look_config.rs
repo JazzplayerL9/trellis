@@ -34,30 +34,29 @@ fn at_most(field: &str, value: u16, max: u16) -> Result<(), ProtoError> {
     Ok(())
 }
 
-/// Checks a wallpaper path's form. Whether the file exists is not checked: a missing or broken
+/// Checks the form of the wallpaper path in `field`. Whether the file exists is not checked: a missing or broken
 /// file only means the compositor keeps its generated backdrop.
 ///
 /// # Errors
 /// Returns [`ProtoError::Validation`] unless `path` is absolute or starts with `~/`, has no
 /// control characters, is at most [`MAX_WALLPAPER_PATH_BYTES`] long, and ends in one of
 /// [`WALLPAPER_EXTENSIONS`].
-pub fn validate_wallpaper(path: &str) -> Result<(), ProtoError> {
-    const FIELD: &str = "theme.wallpaper";
+pub fn validate_wallpaper(field: &str, path: &str) -> Result<(), ProtoError> {
     if path.len() > MAX_WALLPAPER_PATH_BYTES {
         return Err(invalid(
-            FIELD,
+            field,
             format!("path is longer than {MAX_WALLPAPER_PATH_BYTES} bytes"),
         ));
     }
     if path.chars().any(char::is_control) {
         return Err(invalid(
-            FIELD,
+            field,
             "path must not contain control characters".to_owned(),
         ));
     }
     if !path.starts_with('/') && !path.starts_with("~/") {
         return Err(invalid(
-            FIELD,
+            field,
             format!("`{path}` must be absolute or start with `~/`"),
         ));
     }
@@ -71,7 +70,7 @@ pub fn validate_wallpaper(path: &str) -> Result<(), ProtoError> {
         });
     if !known {
         return Err(invalid(
-            FIELD,
+            field,
             format!("`{path}` must be a .png, .jpg or .jpeg file"),
         ));
     }
@@ -95,12 +94,24 @@ pub fn validate_look(theme: &ThemeConfig) -> Result<(), ProtoError> {
     )?;
     at_most("theme.animation_ms", theme.animation_ms, MAX_ANIMATION_MS)?;
     let _ = RgbaColor::parse_hex("theme.shadow_color", &theme.shadow_color)?;
-    if let Some(end) = &theme.border_focused_end {
-        let _ = RgbaColor::parse_hex("theme.border_focused_end", end)?;
+    for (field, color) in [
+        ("theme.border_focused_end", &theme.border_focused_end),
+        ("theme.accent_night", &theme.accent_night),
+        ("theme.border_focused_night", &theme.border_focused_night),
+    ] {
+        if let Some(color) = color {
+            let _ = RgbaColor::parse_hex(field, color)?;
+        }
     }
-    if let Some(path) = &theme.wallpaper {
-        validate_wallpaper(path)?;
+    for (field, path) in [
+        ("theme.wallpaper", &theme.wallpaper),
+        ("theme.wallpaper_night", &theme.wallpaper_night),
+    ] {
+        if let Some(path) = path {
+            validate_wallpaper(field, path)?;
+        }
     }
+    theme.daylight.schedule()?;
     Ok(())
 }
 
@@ -147,7 +158,12 @@ mod tests {
 
     #[test]
     fn look_colors_must_be_hex() -> Result<(), ProtoError> {
-        for key in ["shadow_color", "border_focused_end"] {
+        for key in [
+            "shadow_color",
+            "border_focused_end",
+            "accent_night",
+            "border_focused_night",
+        ] {
             TrellisConfig::parse_and_validate(&format!("[theme]\n{key} = \"#01020380\"\n"))?;
             assert_eq!(
                 rejected_field(&format!("[theme]\n{key} = \"black\"\n")),
@@ -160,7 +176,7 @@ mod tests {
     #[test]
     fn wallpaper_paths_are_checked_for_form() -> Result<(), ProtoError> {
         for ok in ["/a/b.png", "~/Pictures/hills.JPG", "/x y/z.jpeg"] {
-            validate_wallpaper(ok)?;
+            validate_wallpaper("theme.wallpaper", ok)?;
         }
         let long = format!("/{}.png", "a".repeat(MAX_WALLPAPER_PATH_BYTES));
         for bad in [
@@ -172,7 +188,16 @@ mod tests {
             "/a\n.png",
             &long,
         ] {
-            assert!(validate_wallpaper(bad).is_err(), "accepted {bad:?}");
+            assert!(
+                validate_wallpaper("theme.wallpaper", bad).is_err(),
+                "accepted {bad:?}"
+            );
+        }
+        for key in ["wallpaper", "wallpaper_night"] {
+            assert_eq!(
+                rejected_field(&format!("[theme]\n{key} = \"/a.gif\"\n")),
+                Some(format!("theme.{key}"))
+            );
         }
         Ok(())
     }
@@ -183,6 +208,11 @@ mod tests {
         cfg.theme.wallpaper = Some("~/w.png".to_owned());
         cfg.theme.border_focused_end = Some("#112233".to_owned());
         cfg.theme.animations = false;
+        cfg.theme.wallpaper_night = Some("~/n.png".to_owned());
+        cfg.theme.accent_night = Some("#f2a65a".to_owned());
+        cfg.theme.border_focused_night = Some("#f2a65a".to_owned());
+        cfg.theme.daylight.latitude = Some(51.5);
+        cfg.theme.daylight.longitude = Some(0.0);
         let back = TrellisConfig::parse_and_validate(&cfg.to_toml_string()?)?;
         assert_eq!(back, cfg);
         Ok(())

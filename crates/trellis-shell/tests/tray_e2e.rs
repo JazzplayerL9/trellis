@@ -21,7 +21,7 @@ use trellis_shell::pam::Authenticator;
 use trellis_shell::text::TextRenderer;
 use trellis_shell::tray::icon::IconSearch;
 use trellis_shell::tray::spawn_tray_on;
-use trellis_shell::{LayerShellClient, ResolvedTheme, SessionLockOptions, run_session_locker};
+use trellis_shell::{LayerShellClient, LiveTheme, SessionLockOptions, run_session_locker};
 use trellis_test_support::PrivateBus;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, StructureBuilder, Value};
 use zbus::{Connection, interface};
@@ -370,7 +370,7 @@ fn lock_closes_the_menu(
         run_session_locker(SessionLockOptions {
             wayland_socket: Some(socket),
             username: "testuser".to_owned(),
-            theme: ResolvedTheme::from_config(&TrellisConfig::default().theme),
+            theme: LiveTheme::new(TrellisConfig::default().theme),
             text: Arc::new(TextRenderer::pixel_fallback()),
             font_loader: None,
             authenticator: Arc::new(NoAuth),

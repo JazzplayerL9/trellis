@@ -18,6 +18,8 @@
 //!   shared by the compositor, `trellis-awake` and the bar.
 //! - **Look limits ([`look_config`]):** bounds and checks for the `[theme]` keys behind rounded
 //!   corners, shadows, wallpaper and animations.
+//! - **Day and night ([`daylight`], [`zone_place`]):** which of the `[theme]`'s day and night
+//!   values apply now, from the sun at the time zone's city.
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
 //! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
@@ -34,8 +36,8 @@
 //! - **Installed applications ([`desktop_apps`]):** finding an application by desktop-file id.
 //!
 //! ## What This Crate Intentionally Does NOT Own
-//! - No sockets, threads, or Wayland protocol bindings, and no I/O outside [`runtime_paths`]
-//!   and [`desktop_apps`]. Keeping `trellis-proto` pure
+//! - No sockets, threads, or Wayland protocol bindings, and no I/O outside [`runtime_paths`],
+//!   [`desktop_apps`] and [`zone_place`]. Keeping `trellis-proto` pure
 //!   and deterministic makes it trivial to unit-test, fuzz, and mutation-test with
 //!   `cargo mutants`.
 
@@ -47,6 +49,7 @@ pub mod capture;
 pub mod chat_signal;
 pub mod config;
 pub mod contracts;
+pub mod daylight;
 pub mod desktop_apps;
 pub mod desktop_exec;
 pub mod error;
@@ -64,6 +67,7 @@ pub mod state;
 pub mod stay_awake;
 pub mod tool_lifecycle;
 pub mod xdg;
+pub mod zone_place;
 
 pub use ai_actions::{
     ActionError, ActionErrorCode, ActionGroup, ActionLogEntry, ActionReport, ActionRequest,

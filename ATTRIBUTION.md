@@ -252,6 +252,9 @@ Surveyed per Rule #5 for `crates/trellis-shell/src/notify/` and `osd.rs`; notes 
 | **SwayFX** (`README.md`) | MIT *(option set as reference; zero code copied)* | `corner_radius` and `shadow_*` as plain per-theme settings; no compositor shadow around clients that draw their own. |
 | **J. Jimenez**, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH 2014) | Published formula | Interleaved gradient noise, used to dither the default backdrop so it shows no banding. |
 | **`zune-jpeg`** (`github.com/etemesi254/zune-image`) | MIT OR Apache-2.0 OR Zlib *(dependency)* | JPEG wallpapers. Already in the dependency tree through `image`. |
+| **NOAA Global Monitoring Laboratory**, "General Solar Position Calculations" (`gml.noaa.gov/grad/solcalc/solareqns.PDF`) | Public domain (US government); published formulas | The zenith angle, and 90.833 degrees as the zenith at sunrise and sunset, for `trellis_proto::daylight`. |
+| **IANA time zone database** (`zone1970.tab`, `zone.tab`, `tzdata.zi`) | Public domain *(the system's installed copy is read at run time)* | Coordinates of the time zone's city, and links from older zone names. |
+| **US Naval Observatory**, "Computing Approximate Solar Coordinates" and rise and set times (`aa.usno.navy.mil`) | Public domain (US government); published formulas | The sun's declination and the equation of time; reference values in the sunrise and sunset tests. |
 
 ## Chat panel, event stream and spoken replies (`trellis-shell::chat`, `trellis-ai ask --events`, 2026-12-23)
 
@@ -309,3 +312,16 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | **KDE Plasma** battery and volume applets | GPL-2.0-or-later / LGPL *(behavior reference only)* | Per-level icons and a warning colour for a low battery. |
 | **Apple macOS** menu bar | Proprietary *(visual convention only)* | Marks set off from the shape under them by a clear outline; dimming part of a symbol to show a value. |
 | **GTK** tooltips | LGPL-2.1-or-later *(behavior reference only)* | A 500 ms delay, then moving between neighbouring items without a new delay. |
+
+## Cheap redraws (`trellis-comp`: `perf_stats`, `wayland_headless::{shm_store, buffer_ingest, frame_pacing}`, `gles_composite::shm_upload`, `wayland_drm::wake`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **niri** and **cosmic-comp** (Tracy spans behind a cargo feature), **Mutter** (sysprof marks), **`KWin`** ("Show Paint") | GPL-3.0; GPL-2.0-or-later *(behavior reference only; zero code copied)* | Mature compositors measure their commit and render paths; Trellis keeps plain counters (`TRELLIS_PERF_LOG`) that a headless test can assert on. |
+| **Smithay 0.7** (`backend::renderer::utils::wayland`, `gles::import_shm_buffer`, `ImportMem::update_memory`) | MIT *(API used; behavior reference; zero code copied)* | Client damage is drained on every commit and limits what is copied and uploaded; no damage, or a new buffer size, means everything. One texture per surface, updated with `glTexSubImage2D`. |
+| **wlroots** (`types/wlr_compositor.c`) and **Weston** (`gl-renderer.c`, `gl_renderer_flush_damage`) | MIT *(behavior reference only; zero code copied)* | Damage is clipped to the buffer before use; a size, scale or transform change damages everything; rows are uploaded with `GL_UNPACK_ROW_LENGTH`. |
+| **Anvil** (Smithay's example compositor, `anvil/src/udev.rs`, `src/state.rs`) and **calloop 0.14** (`generic`, `ping`, `LoopHandle::{disable, enable}`) | MIT *(behavior reference and API use; zero code copied)* | No repaint timer: the Wayland display's poll descriptor is an event source, and the loop sleeps until a client, input, a page flip or a deadline needs it. |
+| **niri** (`src/niri.rs`) and **sway / wlroots** (`wl_event_loop`) | GPL-3.0; MIT *(behavior reference only; zero code copied)* | Redraws and client dispatch are driven by events; timers exist only for deadlines. |
+| **Smithay 0.7** (`desktop::utils::send_frames_surface_tree`), **Anvil** (`post_repaint`) and **niri** (`send_frame_callbacks`) | MIT; MIT; GPL-3.0 *(API used; behavior reference only; zero code copied)* | Frame callbacks go to what is on screen after every frame, and to everything else about once a second, so hidden clients neither drive rendering nor stall. |
