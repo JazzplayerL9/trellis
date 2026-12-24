@@ -459,7 +459,27 @@ fn launched_apps_get_their_own_kind_of_scope() {
         terminal: true,
     };
     let wrapper = ["w".to_owned()];
-    assert_eq!(app_command(&app, &wrapper), ["w", "foot", "-e", "btop"]);
+    assert_eq!(
+        app_command(&app, &wrapper, false),
+        ["w", "foot", "-e", "btop"]
+    );
+    // With sessions it survives a reload, like one picked in the launcher.
+    assert_eq!(
+        app_command(&app, &wrapper, true),
+        [
+            "w",
+            "trellis-comp",
+            "--run-in-terminal",
+            "--title=btop",
+            "--",
+            "btop"
+        ]
+    );
+    let window_app = InstalledApp {
+        terminal: false,
+        ..app
+    };
+    assert_eq!(app_command(&window_app, &wrapper, true), ["w", "btop"]);
 }
 
 #[test]

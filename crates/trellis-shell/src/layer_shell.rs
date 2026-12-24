@@ -187,6 +187,7 @@ enum TextSource {
 }
 
 struct LayerBarState {
+    conn: Connection,
     registry_state: RegistryState,
     output_state: OutputState,
     seat_state: SeatState,
@@ -996,6 +997,8 @@ impl PointerHandler for LayerBarState {
                 self.cards_pointer(ev);
                 continue;
             }
+            // Events sent before the compositor learned that the menu closed still name the
+            // menu's surface; their positions mean nothing on the bar.
             if ev.surface != *self.layer.wl_surface() {
                 continue;
             }
@@ -1150,13 +1153,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for LayerBarState {
     ) {
         // Raw evdev codes are enough for menu navigation (Escape, arrows, Enter), so no keymap
         // is loaded; the keymap fd is simply dropped (closed).
-        if let wl_keyboard::Event::Key {
-            key,
-            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
-            ..
-        } = event
-        {
-            state.menu_key(key);
+        match event {
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ..
+            } => state.menu_key(key),
+            wl_keyboard::Event::Leave { surface, .. } => state.keyboard_left(&surface),
+            _ => {}
         }
     }
 }
@@ -1251,6 +1255,7 @@ impl LayerShellClient {
             .map_err(|e| LayerShellError::ShmPool(e.to_string()))?;
 
         let state = LayerBarState {
+            conn,
             registry_state: RegistryState::new(&globals),
             output_state: OutputState::new(&globals, &qh),
             seat_state: SeatState::new(&globals, &qh),

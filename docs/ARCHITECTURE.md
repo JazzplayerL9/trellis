@@ -155,12 +155,15 @@ Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repa
   * **Keyboard focus:** the panel gets the keyboard when it opens (layer-shell `on_demand`). Clicking a window, a focus chord or opening a window gives the keyboard to that window; the panel stays open with a dim edge and no cursor, and its draft and running reply are untouched. Clicking the panel or `Super+Space` gives it back. A launcher or menu on top (`exclusive`) goes first, and the lock screen always wins. If a panel that was told to close is still there after half a second, it loses the keyboard.
   * **Keys:** Enter sends, Shift+Enter starts a new line, Up/Down move and recall earlier messages, Ctrl+V pastes, Ctrl+C copies the newest reply, Ctrl+. stops, Ctrl+N starts a new conversation, Page Up/Down and Ctrl+Home/End scroll, Escape or `Super+Space` closes the focused panel.
   * **Privacy:** Privacy Blackout stops a running reply, hides the conversation and refuses new messages, and `trellis-ai` checks for itself too. Locking the session closes the panel and stops the reply. Replies are untrusted: control, escape and bidirectional-override characters are removed, a small Markdown subset is laid out as text, and links are shown but never opened.
-  * **Spoken replies (off by default):** `[ai.voice]` runs a command for each final reply while the panel is open. The text is plain (no Markdown, code or addresses) and ends at a sentence within 600 characters. An argument that is exactly `{text}` is replaced by it; without one it goes to stdin. No shell is involved. A new message, a stop, closing the panel, blackout or the lock ends it.
+  * **Spoken replies (off by default):** with `[ai.voice] enabled = true` the panel speaks each sentence as soon as the reply contains it, while the rest is still being written. The text is plain (no Markdown, code, tables or addresses) and at most 600 characters per reply. A new message, a stop, closing the panel, blackout or the lock ends it at once.
+    * **Built-in voice (`trellis-speak`):** a process that keeps the `cadenzia` (Kokoro) model loaded, cuts sentences into pieces it can make faster than they play, and streams them to `pw-cat`. The panel starts it when it opens; it ends with the panel's process or after five idle minutes. Voice and pronunciations come from `~/.config/cadenzia/say.conf` (one argument per line: `--voice`, `--blend`, `--speed`, `--pause-scale`, `--threads`, `--model`, `--voices`) and `lexicon.tsv` (`word<TAB>IPA`, whole words in any case); changes apply from the next sentence on.
+    * **One voice per session:** the first `trellis-speak` holds `$XDG_RUNTIME_DIR/trellis-speak.lock` and listens on `trellis-speak.sock`; later ones pass their requests on. `trellis-speak --say TEXT` lets scripts share that voice, so nothing talks over anything else.
+    * **Own command:** with a `command` the panel runs that for each finished reply instead. An argument that is exactly `{text}` is replaced by the text; without one it goes to stdin. No shell is involved.
 
     ```toml
     [ai.voice]
     enabled = true
-    command = ["~/.local/bin/trellis-say", "{text}"]
+    # command = ["espeak-ng", "--stdin"]   # instead of the built-in voice
     ```
 * **Provider-Agnostic LLM Layer *(planned beyond the above)*:** direct API adapters (Anthropic, Gemini, OpenAI-compatible streaming) for machines without the CLIs, and `ollama` as another local backend for offline operation and Safe Mode.
 * **Voice + Text UX:**

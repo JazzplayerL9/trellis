@@ -1,9 +1,10 @@
-//! `[ai.voice]`: speaking the AI's final replies aloud.
+//! `[ai.voice]`: speaking the AI's replies aloud.
 //!
 //! ```toml
 //! [ai.voice]
 //! enabled = true
-//! # The text replaces the argument "{text}"; without one it is written to stdin.
+//! # Without a command the built-in voice (`trellis-speak`) speaks while the reply is written.
+//! # A command of your own gets each finished reply instead. The text replaces the argument "{text}"; without one it is written to stdin.
 //! command = ["~/.local/bin/trellis-say", "{text}"]
 //! ```
 //!
@@ -28,18 +29,24 @@ pub const MAX_VOICE_ARG_BYTES: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiVoiceConfig {
-    /// Speak each final reply (default: off).
+    /// Speak replies (default: off).
     pub enabled: bool,
-    /// Program and arguments. One argument may be exactly `{text}`, which the text replaces;
+    /// Program and arguments for speaking; empty for the built-in voice. One argument may be exactly `{text}`, which the text replaces;
     /// otherwise the text goes to the program's stdin.
     pub command: Vec<String>,
 }
 
 impl AiVoiceConfig {
+    /// Whether replies are spoken by `trellis-speak` rather than the user's own command.
+    #[must_use]
+    pub const fn is_built_in(&self) -> bool {
+        self.command.is_empty()
+    }
+
     /// Checks the command.
     ///
     /// # Errors
-    /// [`ProtoError::Validation`] if speech is enabled without a command, the program is blank,
+    /// [`ProtoError::Validation`] if the program is blank,
     /// `{text}` is the program or appears twice, or a word is too long or holds a NUL.
     pub fn validate(&self) -> Result<(), ProtoError> {
         let invalid = |reason: String| {
@@ -49,11 +56,7 @@ impl AiVoiceConfig {
             })
         };
         let Some(program) = self.command.first() else {
-            return if self.enabled {
-                invalid("name a program, as in [\"espeak-ng\", \"--stdin\"]".to_owned())
-            } else {
-                Ok(())
-            };
+            return Ok(());
         };
         if program.trim().is_empty() {
             return invalid("the program cannot be blank".to_owned());
@@ -101,7 +104,7 @@ mod tests {
     #[test]
     fn commands_are_checked() {
         assert!(check(false, &[]), "off with no command is the default");
-        assert!(!check(true, &[]));
+        assert!(check(true, &[]), "the built-in voice");
         assert!(check(true, &["say", "{text}"]));
         assert!(check(true, &["say", "--stdin"]));
         assert!(!check(false, &[" "]));
@@ -118,11 +121,13 @@ mod tests {
         let cfg = crate::TrellisConfig::parse_and_validate(
             "[ai.voice]\nenabled = true\ncommand = [\"say\", \"{text}\"]\n",
         )?;
-        assert!(cfg.ai.voice.enabled);
+        assert!(cfg.ai.voice.enabled && !cfg.ai.voice.is_built_in());
+        let built_in = crate::TrellisConfig::parse_and_validate("[ai.voice]\nenabled = true\n")?;
+        assert!(built_in.ai.voice.is_built_in());
         assert_eq!(cfg.ai.voice.command, ["say", "{text}"]);
         assert!(!crate::TrellisConfig::default().ai.voice.enabled);
         assert!(
-            crate::TrellisConfig::parse_and_validate("[ai.voice]\nenabled = true\n").is_err(),
+            crate::TrellisConfig::parse_and_validate("[ai.voice]\ncommand = [\"\"]\n").is_err(),
             "validated with the rest of the config"
         );
         Ok(())

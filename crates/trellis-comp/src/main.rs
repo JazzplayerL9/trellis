@@ -295,6 +295,20 @@ async fn publish_default_demo_state(socket_path: &Path) -> Result<(), Box<dyn st
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Before clap: everything after the flag belongs to the program to run.
+    let mut raw = std::env::args_os().skip(1);
+    if raw
+        .next()
+        .is_some_and(|a| a == trellis_comp::terminal_app::RUN_IN_TERMINAL_FLAG)
+    {
+        let err = trellis_comp::terminal_app::exec(raw.collect());
+        // Logging is not set up yet, and the launcher discards it anyway.
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("trellis-comp: {err}\n"),
+        );
+        return ExitCode::FAILURE;
+    }
     // Default to `info` (the session log is the only place compositor diagnostics end up);
     // `RUST_LOG` still overrides, e.g. `RUST_LOG=trellis_comp=debug`.
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()

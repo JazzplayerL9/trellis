@@ -1,8 +1,11 @@
-//! Speaking final replies through the user's own command (`[ai.voice]`).
+//! Speaking replies (`[ai.voice]`), as plain sentences: no Markdown, no code blocks, no link
+//! targets, at most [`MAX_SPOKEN_CHARS`]. A new question and closing the panel end it.
 //!
-//! Only the final reply is spoken, as plain sentences: no Markdown, no code blocks, no link
-//! targets, cut at a sentence end near [`MAX_SPOKEN_CHARS`]. One utterance at a time: a new one
-//! ends the old one, and so do a new question and closing the panel.
+//! There are two ways. The built-in voice (`trellis-speak`, [`super::resident`]) gets each
+//! sentence as soon as the reply contains it ([`super::sentences`]), so it starts talking while
+//! the rest is still being written. A command of the user's own gets the final reply whole:
+//! nothing tells the panel when such a command has finished a sentence, and each start may be
+//! slow.
 //!
 //! The command is an argv (no shell). It gets the text as the argument `{text}`, or on stdin
 //! when no argument is `{text}`. Its whole process group is stopped, because helpers such as
@@ -14,13 +17,17 @@
 //! spoken instead of queueing behind it.
 
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use trellis_proto::ai_events::AiEvent;
 use trellis_proto::ai_voice_config::{AiVoiceConfig, VOICE_TEXT_PLACEHOLDER};
 
 use super::group::Group;
 use super::markdown::{Block, Inline, parse};
+use super::resident::{Report, Resident};
+use super::sentences::Narrator;
 
 /// Longest utterance, in characters.
 pub const MAX_SPOKEN_CHARS: usize = 600;
@@ -28,8 +35,17 @@ pub const MAX_SPOKEN_CHARS: usize = 600;
 /// `reply` (cleaned Markdown) as plain sentences to speak; empty if nothing is speakable.
 #[must_use]
 pub fn spoken_text(reply: &str) -> String {
+    let out = speakable_text(reply);
+    let cut = cut_at_sentence(&out, MAX_SPOKEN_CHARS);
+    // The text may become an argument: never let it look like an option.
+    cut.trim_start_matches(|c: char| c == '-' || c.is_whitespace())
+        .to_owned()
+}
+
+/// `text` (cleaned Markdown) as plain sentences, however long.
+pub(super) fn speakable_text(text: &str) -> String {
     let mut out = String::new();
-    for block in parse(reply) {
+    for block in parse(text) {
         let inlines = match &block {
             Block::Paragraph(text) | Block::Heading(text) | Block::Item { text, .. } => text,
             Block::Code(_) => continue,
@@ -43,14 +59,12 @@ pub fn spoken_text(reply: &str) -> String {
         }
         out.push_str(&sentence);
         // Headings and list items rarely end in punctuation; without any, they run together.
-        if !sentence.ends_with(['.', '!', '?', ':', ';', ',', '\u{2026}']) {
+        let bare = sentence.trim_end_matches(['"', '\'', ')', '\u{201d}', '\u{2019}']);
+        if !bare.ends_with(['.', '!', '?', ':', ';', ',', '\u{2026}']) {
             out.push('.');
         }
     }
-    let cut = cut_at_sentence(&out, MAX_SPOKEN_CHARS);
-    // The text may become an argument: never let it look like an option.
-    cut.trim_start_matches(|c: char| c == '-' || c.is_whitespace())
-        .to_owned()
+    out
 }
 
 /// The words of `inlines` without link targets and bare web addresses.
@@ -68,7 +82,7 @@ fn speakable(inlines: &[Inline]) -> String {
 
 /// At most `max` characters of `text`, ending at a sentence if one ends in the second half,
 /// else at a word.
-fn cut_at_sentence(text: &str, max: usize) -> &str {
+pub(super) fn cut_at_sentence(text: &str, max: usize) -> &str {
     let Some((limit, _)) = text.char_indices().nth(max) else {
         return text;
     };
@@ -112,19 +126,72 @@ fn argv(command: &[String], text: &str, home: Option<&str>) -> Option<(String, V
     Some((program, args, on_stdin))
 }
 
-/// Speaks one utterance at a time.
-#[derive(Debug, Default)]
+/// Speaks one reply at a time.
+#[derive(Debug)]
 pub struct Speaker {
     current: Option<(Group, std::process::Child)>,
+    resident: Resident,
+    narrator: Narrator,
 }
 
 impl Speaker {
-    /// Speaks `reply` (cleaned Markdown) if `config` enables speech, ending any utterance
-    /// still going.
+    /// A speaker whose built-in voice is `program`. `report` is told about its problems.
+    #[must_use]
+    pub fn new(program: PathBuf, report: Report) -> Self {
+        Self {
+            current: None,
+            resident: Resident::new(program, report),
+            narrator: Narrator::default(),
+        }
+    }
+
+    /// Gets the built-in voice ready if `config` uses it, so it need not load when it is needed.
+    ///
+    /// # Errors
+    /// A sentence if it cannot be started.
+    pub fn prepare(&mut self, config: &AiVoiceConfig) -> Result<(), String> {
+        if config.enabled && config.is_built_in() {
+            self.resident.prepare()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Falls silent; what comes next is a new reply.
+    pub fn new_reply(&mut self) {
+        self.stop();
+        self.narrator = Narrator::default();
+    }
+
+    /// Takes an event of the running reply and speaks the sentences it completed, with the
+    /// built-in voice. If not `audible` they are passed over, never made up for later.
+    ///
+    /// # Errors
+    /// A sentence if the voice cannot be started.
+    pub fn hear(
+        &mut self,
+        config: &AiVoiceConfig,
+        event: &AiEvent,
+        audible: bool,
+    ) -> Result<(), String> {
+        let sentences = self.narrator.hear(event);
+        if audible && config.enabled && config.is_built_in() {
+            for sentence in &sentences {
+                self.resident.say(sentence)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Speaks the final `reply` (cleaned Markdown) with the user's own command, if `config` has
+    /// one and enables speech, ending any utterance still going.
     ///
     /// # Errors
     /// A sentence if the command cannot be started.
     pub fn say(&mut self, config: &AiVoiceConfig, reply: &str) -> Result<(), String> {
+        if config.is_built_in() {
+            return Ok(());
+        }
         self.stop();
         if !config.enabled {
             return Ok(());
@@ -157,8 +224,9 @@ impl Speaker {
         Ok(())
     }
 
-    /// Ends the current utterance, if any.
+    /// Falls silent, if it was speaking.
     pub fn stop(&mut self) {
+        self.resident.stop();
         if let Some((group, mut child)) = self.current.take() {
             group.stop(Duration::from_millis(500));
             std::thread::spawn(move || {
@@ -261,6 +329,17 @@ mod tests {
             }
         }
 
+        /// A speaker whose built-in voice writes its requests to `asked`.
+        fn speaker(&self) -> std::io::Result<Speaker> {
+            let script = format!(
+                "#!/bin/sh\nexec 3>&1; exec cat >> '{}/asked'\n",
+                self.0.display()
+            );
+            let program = self.0.join("resident");
+            install_executable(&program, script.as_bytes())?;
+            Ok(Speaker::new(program, std::sync::Arc::new(|_| {})))
+        }
+
         fn lines(&self, file: &str) -> Vec<String> {
             std::fs::read_to_string(self.0.join(file))
                 .unwrap_or_default()
@@ -281,7 +360,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let helper = Helper::new("one")?;
         let config = helper.config(&["{text}"]);
-        let mut speaker = Speaker::default();
+        let mut speaker = helper.speaker()?;
         speaker.say(&config, "**First** one")?;
         assert!(eventually(|| helper.lines("pids").len() == 1));
         speaker.say(&config, "Second.")?;
@@ -301,7 +380,7 @@ mod tests {
     #[test]
     fn stdin_disabled_and_missing_commands() -> Result<(), Box<dyn std::error::Error>> {
         let helper = Helper::new("stdin")?;
-        let mut speaker = Speaker::default();
+        let mut speaker = helper.speaker()?;
         let mut config = helper.config(&[]);
         speaker.say(&config, "Through stdin.")?;
         assert!(eventually(|| helper.lines("pids").len() == 1));
@@ -318,6 +397,43 @@ mod tests {
                 .say(&config, "x")
                 .is_err_and(|e| e.contains("/nonexistent/say"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_built_in_voice_gets_sentences_and_a_command_only_the_reply()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let helper = Helper::new("which")?;
+        let mut speaker = helper.speaker()?;
+        let delta = |text: &str| AiEvent::Delta { text: text.into() };
+        let own = helper.config(&["{text}"]);
+        speaker.prepare(&own)?;
+        speaker.hear(&own, &delta("Not this. N"), true)?;
+
+        let built_in = AiVoiceConfig {
+            command: Vec::new(),
+            ..own
+        };
+        let off = AiVoiceConfig {
+            enabled: false,
+            ..built_in.clone()
+        };
+        speaker.prepare(&off)?;
+        speaker.hear(&off, &delta("or this. N"), true)?;
+        assert!(!helper.0.join("asked").exists(), "not even started");
+
+        speaker.new_reply();
+        speaker.prepare(&built_in)?;
+        speaker.hear(&built_in, &delta("Unheard. Hea"), false)?;
+        speaker.hear(&built_in, &delta("rd. S"), true)?;
+        speaker.say(&built_in, "Unheard. Heard. S")?;
+        speaker.stop();
+        assert!(eventually(|| helper.lines("asked").len() == 2));
+        assert_eq!(
+            helper.lines("asked"),
+            ["{\"do\":\"say\",\"text\":\"Heard.\"}", "{\"do\":\"stop\"}"]
+        );
+        assert_eq!(helper.lines("said"), Vec::<String>::new());
         Ok(())
     }
 }
