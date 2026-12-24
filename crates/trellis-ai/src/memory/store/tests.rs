@@ -136,6 +136,37 @@ fn the_store_fills_up_and_never_reuses_a_number() -> TestResult {
     Ok(())
 }
 
+/// A file edited to hold the highest number there is: the next save is refused, and the
+/// file stays one that can be read.
+#[test]
+fn when_the_numbers_run_out_nothing_is_saved_and_the_file_stays_readable() -> TestResult {
+    let temp = Temp::new("store-max-id")?;
+    let store = store(&temp);
+    store.add("likes tea", OWN, now())?;
+    let text = std::fs::read_to_string(store.path())?;
+    assert!(text.contains("\nid = 1\n") && text.contains("next_id = 2"));
+    let edited = text
+        .replace("\nid = 1\n", "\nid = 4294967295\n")
+        .replace("next_id = 2", "next_id = 4294967295");
+    std::fs::write(store.path(), &edited)?;
+    assert_eq!(texts(&store)?, [(u32::MAX, "likes tea".to_owned())]);
+    for origin in [OWN, PASTED] {
+        assert!(matches!(
+            store.add("zebra crossing rules differ", origin, now()),
+            Err(StoreError::Full(_))
+        ));
+    }
+    assert_eq!(std::fs::read_to_string(store.path())?, edited);
+    assert_eq!(texts(&store)?.len(), 1, "still readable");
+    // An entry without a number cannot be given one either: said, not papered over.
+    let more = format!("{edited}\n[[entry]]\ntext = \"no number\"\n");
+    assert!(matches!(
+        Memory::parse(&more),
+        Err(StoreError::Invalid { .. })
+    ));
+    Ok(())
+}
+
 #[test]
 fn near_duplicates_merge_and_newer_wording_wins() -> TestResult {
     let temp = Temp::new("store-merge")?;
@@ -409,6 +440,10 @@ fn forgetting_is_all_or_nothing_and_everything_can_be_erased() -> TestResult {
     assert_eq!(texts(&store)?, []);
     store.set_note("sent-claude", Some("abc 0\n"))?;
     assert_eq!(store.note("sent-claude").as_deref(), Some("abc 0\n"));
+    // What runs that died mid-write left behind goes too; other hidden files stay.
+    for left in [".memory.toml.4242.tmp", ".undo.toml.7.tmp"] {
+        std::fs::write(temp.0.join("memory").join(left), "likes tea")?;
+    }
     store.forget_all(&["sent-claude".to_owned()])?;
     let left: Vec<_> = std::fs::read_dir(temp.0.join("memory"))?.collect();
     assert!(
@@ -533,5 +568,13 @@ fn the_undo_record_expires() -> TestResult {
     assert!(undo_file.exists());
     store.forget(&[3], late).ok();
     assert!(std::fs::read_to_string(&undo_file)?.contains("plays guitar"));
+    // Looking is enough: every ask and every command expires it, not only a change.
+    let later = late + Duration::hours(UNDO_KEEP_HOURS);
+    store.expire(later - Duration::seconds(1));
+    assert!(undo_file.exists());
+    store.expire(later);
+    assert!(!undo_file.exists(), "expired without any change being made");
+    Store::new(temp.0.join("nowhere"), LIMITS).expire(later);
+    assert!(!temp.0.join("nowhere").exists(), "nothing is created");
     Ok(())
 }

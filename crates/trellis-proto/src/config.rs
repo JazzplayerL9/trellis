@@ -1461,6 +1461,33 @@ pub fn validate_ai_endpoint(endpoint: &str) -> Result<(), String> {
     }
 }
 
+/// Whether `endpoint` (see [`validate_ai_endpoint`]) is on this machine.
+///
+/// That is: its host is in `127.0.0.0/8`, is `::1`, or is the name `localhost`. Anything
+/// else, and anything that cannot be read, is another machine: the local provider speaks
+/// plain HTTP to whatever host is configured, so "local" alone does not mean that text
+/// stays here.
+#[must_use]
+pub fn ai_endpoint_is_this_machine(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let Some((host, _)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    if let Some(inner) = host.strip_prefix('[') {
+        return inner
+            .strip_suffix(']')
+            .and_then(|ip| ip.parse::<std::net::Ipv6Addr>().ok())
+            .is_some_and(|ip| ip.is_loopback());
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Default status-bar clock format used when `bar.clock_format` is empty or invalid.
 pub const DEFAULT_CLOCK_FORMAT: &str = "%a %b %d  %H:%M";
 
@@ -2132,6 +2159,37 @@ mod tests {
         }
         for bad in ["", "  ", " opus", "opus\n", "a\0b", "-m", &"m".repeat(257)] {
             assert!(validate_ai_model(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_loopback_endpoints_are_this_machine() {
+        for here in [
+            "http://127.0.0.1:8080",
+            "http://127.9.9.9:1/",
+            "http://localhost:8080",
+            "http://LocalHost:8080/",
+            "http://[::1]:9000",
+        ] {
+            assert!(ai_endpoint_is_this_machine(here), "{here}");
+        }
+        for away in [
+            "http://192.168.1.5:8080",
+            "http://10.0.0.1:8080",
+            "http://0.0.0.0:8080",
+            "http://128.0.0.1:8080",
+            "http://gpu-box:8080",
+            "http://localhost.example.com:8080",
+            "http://127.0.0.1.example.com:8080",
+            "http://[::2]:8080",
+            "http://[fe80::1]:8080",
+            "http://[::ffff:127.0.0.1]:8080",
+            "https://127.0.0.1:8080",
+            "http://127.0.0.1",
+            "127.0.0.1:8080",
+            "",
+        ] {
+            assert!(!ai_endpoint_is_this_machine(away), "{away:?}");
         }
     }
 

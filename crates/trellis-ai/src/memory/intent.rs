@@ -10,7 +10,7 @@
 //! | the message begins with | meaning |
 //! | :-- | :-- |
 //! | `remember (that) X`, `memorize X`, `keep in mind (that) X`, `don't forget (that) X`, `note that X`, `make a note that X` | save X |
-//! | `remember locally / privately (that) X` | save X as local only |
+//! | a remember message with `privately`, `private`, `locally`, `local only`, `offline` or `this machine` **anywhere** in it | save X as local only |
 //! | `forget entry N`, `forget #N`, `forget N` | remove entry N |
 //! | `forget that`, `forget it`, `forget the last one` | remove what was just saved |
 //! | `forget (that / about) X`, `stop remembering X` | remove the entry that says X |
@@ -20,6 +20,14 @@
 //! `could you`, `would you`) is skipped first. Questions are left alone: "remember when
 //! ...", "remember what ...", or anything ending in `?` is conversation, not a command.
 //! Everything else goes to the model untouched, which is told how these phrases work.
+//!
+//! # Privacy words fail closed
+//! "remember privately that X", "remember this privately: X", "remember X privately",
+//! "remember X (local only)" and "privately remember X" all mean the same to a person, so
+//! [`asks_to_stay_here`] looks at the whole message, not at one position. The price is a
+//! note such as "remember that I work offline" being kept on this machine although the
+//! user did not ask for that; the answer says so and how to share it. The other mistake,
+//! sending a note meant to stay here to a cloud provider, cannot be taken back.
 
 use super::entry::clean;
 
@@ -28,6 +36,10 @@ use super::entry::clean;
 pub enum Intent {
     /// Nothing: an ordinary message.
     None,
+    /// Not a command this code understands, but it talks of remembering and has a privacy
+    /// word in it ("I want you to remember privately that ...", "Remember privately that
+    /// ...?"). It may hold a note meant to stay here, so it is not passed on to a provider.
+    Unclear,
     /// Save this text.
     Remember {
         /// The words after the phrase, cleaned.
@@ -69,7 +81,37 @@ const OPENERS: &[&str] = &[
     "and",
     "also",
     "now",
+    "privately",
+    "locally",
 ];
+
+/// Words that keep a remembered note on this machine, wherever they stand in the message.
+const PRIVACY_WORDS: &[&str] = &[
+    "privately",
+    "private",
+    "locally",
+    "local only",
+    "offline",
+    "this machine",
+];
+
+/// Whether `message` has one of the privacy words in it as whole words, in any case; `-`
+/// and `_` count as spaces, so "local-only" is "local only".
+#[must_use]
+pub fn asks_to_stay_here(message: &str) -> bool {
+    let words: Vec<String> = message
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    PRIVACY_WORDS.iter().any(|phrase| {
+        let phrase: Vec<&str> = phrase.split(' ').collect();
+        words
+            .windows(phrase.len())
+            .any(|window| window.iter().map(String::as_str).eq(phrase.iter().copied()))
+    })
+}
 
 /// Phrases that ask to save what follows.
 const REMEMBER: &[&str] = &[
@@ -140,16 +182,51 @@ pub fn parse(message: &str) -> Intent {
     while let Some(rest) = after_any(text, OPENERS) {
         text = rest;
     }
-    if let Some(rest) = after_any(text, REMEMBER) {
-        return remember(rest);
+    let private = asks_to_stay_here(&cleaned);
+    let intent = after_any(text, REMEMBER).map_or_else(
+        || after_any(text, FORGET).map_or(Intent::None, forget),
+        |rest| remember(rest, private),
+    );
+    if intent == Intent::None && private && talks_of_remembering(&cleaned) {
+        return Intent::Unclear;
     }
-    after_any(text, FORGET).map_or(Intent::None, forget)
+    intent
 }
 
-fn remember(rest: &str) -> Intent {
-    let (rest, local_only) = after_any(rest, &["locally", "privately", "offline", "local only"])
-        .map_or((rest, false), |rest| (rest, true));
+/// How many words into a message a remember phrase still makes it [`Intent::Unclear`].
+const UNCLEAR_WITHIN_WORDS: usize = 10;
+
+/// Whether one of the [`REMEMBER`] phrases stands as whole words among the first
+/// [`UNCLEAR_WITHIN_WORDS`] words of `message`.
+fn talks_of_remembering(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|word| !word.is_empty())
+        .take(UNCLEAR_WITHIN_WORDS)
+        .collect();
+    REMEMBER.iter().any(|phrase| {
+        let phrase: Vec<&str> = phrase.split(' ').collect();
+        words
+            .windows(phrase.len())
+            .any(|window| window == phrase.as_slice())
+    })
+}
+
+/// What to say to a message that is [`Intent::Unclear`].
+pub const UNCLEAR_ANSWER: &str = "Nothing was saved, and this message was not passed on: it \
+looks like a note to keep on this machine, in words I do not read as a command. To save one, \
+begin the message with \"remember privately that ...\". If it was only a question, ask it \
+without the word that means private.";
+
+fn remember(rest: &str, local_only: bool) -> Intent {
+    // "remember this privately: X", "remember privately that X": the marker directly after
+    // the phrase is not part of the note. Anywhere else the words are kept as typed.
     let rest = after_any(rest, &["that", "this"]).unwrap_or(rest);
+    let rest = after_any(rest, &["locally", "privately", "offline", "local only"])
+        .map_or(rest, |rest| {
+            after_any(rest, &["that", "this"]).unwrap_or(rest)
+        });
     let first = rest
         .split_whitespace()
         .next()
@@ -258,6 +335,93 @@ mod tests {
             saved("Remember privately: I am job hunting"),
             Some(("I am job hunting".to_owned(), true))
         );
+    }
+
+    /// Wherever the privacy word stands, the note stays here. Sending it to the cloud by
+    /// mistake cannot be taken back; keeping it here by mistake can.
+    #[test]
+    fn a_privacy_word_anywhere_in_a_remember_message_keeps_it_local() {
+        let local = |text: &str| Some((text.to_owned(), true));
+        assert_eq!(
+            saved("remember this privately: I am job hunting"),
+            local("I am job hunting")
+        );
+        assert_eq!(
+            saved("Privately remember that I am job hunting"),
+            local("I am job hunting")
+        );
+        assert_eq!(
+            saved("please locally remember I am job hunting"),
+            local("I am job hunting")
+        );
+        for message in [
+            "remember I am job hunting privately",
+            "remember that I am job hunting (local only)",
+            "remember that I am job hunting, local-only",
+            "remember that I am job hunting. Keep it PRIVATE.",
+            "remember that I am job hunting; keep that on this machine",
+            "remember that I am job hunting - offline",
+            "note that I am job hunting, locally",
+        ] {
+            assert!(
+                matches!(
+                    parse(message),
+                    Intent::Remember {
+                        local_only: true,
+                        ..
+                    }
+                ),
+                "{message}"
+            );
+        }
+        // Whole words only, and only in a message that saves something.
+        for message in [
+            "remember that I like privateer games",
+            "remember that the locale is en_GB",
+            "remember that this laptop is a Spectre",
+        ] {
+            assert!(
+                matches!(
+                    parse(message),
+                    Intent::Remember {
+                        local_only: false,
+                        ..
+                    }
+                ),
+                "{message}"
+            );
+        }
+        assert_eq!(
+            saved("remember that this laptop is a Spectre"),
+            Some(("this laptop is a Spectre".to_owned(), false))
+        );
+        assert_eq!(parse("is this private?"), Intent::None);
+        // What does not parse but may hold such a note is not passed on.
+        for message in [
+            "I want you to remember privately that I am job hunting",
+            "Remember privately that I am job hunting?",
+            "you should keep in mind, just on this machine, that I am job hunting",
+            "do you remember my private repo?",
+        ] {
+            assert_eq!(parse(message), Intent::Unclear, "{message}");
+        }
+        for (message, text) in [
+            (
+                "remember, just on this machine, that I am job hunting",
+                "just on this machine, that I am job hunting",
+            ),
+            (
+                "remember in private that I am job hunting",
+                "in private that I am job hunting",
+            ),
+        ] {
+            assert_eq!(saved(message), local(text), "{message}");
+        }
+        // Far into a long message the word "remember" is only a word.
+        let page = "what does this page say about the settlement and the people in it? \
+                    remember that private matters stay private";
+        assert_eq!(parse(page), Intent::None);
+        assert_eq!(parse("do you remember what I said?"), Intent::None);
     }
 
     #[test]

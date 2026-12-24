@@ -191,14 +191,7 @@ impl AskLedger {
             return;
         }
         let text = format!("{}\n", now.names().join("\n"));
-        let tmp = self.file.with_extension("tmp");
-        let written = self
-            .file
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&tmp, text))
-            .and_then(|()| std::fs::rename(&tmp, &self.file));
-        if let Err(error) = written {
+        if let Err(error) = crate::run::write_private(&self.file, text.as_bytes()) {
             tracing::warn!(%error, "cannot record the conversation's labels");
         }
     }

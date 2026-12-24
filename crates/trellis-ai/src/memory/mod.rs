@@ -38,9 +38,13 @@
 //!    entry text; [`store::StoreError`]), and **nothing during Privacy Blackout or lock**
 //!    ([`turn::MemorySession::begin`], [`cli::run`]).
 //! 7. **Local only means local only** ([`context::may_give`]): such an entry is given to
-//!    the local model and to nobody else, and `[ai.memory] cloud = false` makes that true
-//!    of all of them. It is a property of the stored entry, set by the user's words
-//!    ("remember privately ...") or command, which nothing in a conversation can flip.
+//!    the local model and to nobody else, and only when `[ai.local] endpoint` is this
+//!    machine (`127.0.0.0/8`, `::1`, `localhost`); a "local" model on another host counts
+//!    as a cloud provider. `[ai.memory] cloud = false` makes every entry local only, and
+//!    then no "remember ..." message is passed on to a provider either. It is a property
+//!    of the stored entry, set by the user's words (a privacy word anywhere in the
+//!    remember message, [`intent::asks_to_stay_here`]) or command, which nothing in a
+//!    conversation can flip.
 //!
 //! # What this does not do (yet), honestly
 //! * Memory given to a cloud provider has left the laptop, and "forget" cannot call it
@@ -55,13 +59,29 @@
 //!   message in it is answered by a cloud provider, Trellis sends that provider only its
 //!   own conversation, but the plan's "local conversations started on purpose" are the
 //!   real answer and are not built. [`labels::GivenMemory::local_only`] tells the ledger.
-//! * Claude Code has an automatic memory of its own, separate from this one. Trellis
-//!   neither reads nor relies on it; turning it off for these runs is done where the
-//!   provider is started.
+//! * Claude Code has an automatic memory of its own, and loads `CLAUDE.md` files. Both
+//!   are turned off for every run Trellis starts
+//!   (`trellis_proto::claude_cli::ISOLATION_ENV`, with `--setting-sources ""`), in the
+//!   chat provider and in the Workshop worker, so this memory is the only one in play
+//!   and a file another program wrote cannot stand in for it. `agy` (Gemini) is run as
+//!   a plain chat; Trellis has no switch for a memory of its own there.
+//! * `trellis-ai memory` and the memory folder are in reach of any program of the user,
+//!   and so of a command the model proposes and the user confirms. Keeping them out of
+//!   reach of such commands belongs to the terminal tool's sandbox and is not done here.
 //! * The stand-in ledger ([`labels::AskLedger`]) and the panel's "typed, not pasted" word
 //!   are honest records, not boundaries: another program running as the user can forge
 //!   both, and can edit the file itself. Same-user programs are outside what memory
 //!   defends against, as they are for the rest of the desktop (ARCHITECTURE §3.7).
+//! * Known and left for later:
+//!   - `Ctrl+Z` in the panel undoes the last memory change whenever it was made (within
+//!     the day the record is kept), not only one the panel has just shown.
+//!   - `trellis-ai ask --supervisor-socket /nonexistent` reads as "no supervisor, so no
+//!     blackout": a caller who can pass flags can ask during Privacy Blackout. The flag
+//!     belongs to tests and should not be honoured in a session.
+//!   - A change is saved even when writing the undo record fails afterwards; the error is
+//!     then reported for a change that did happen.
+//!   - Entries on the review list count toward `max_entries`, so pasted text can fill the
+//!     store until the user clears the list.
 //! * A user can still be talked into typing something harmful by hand. The panel shows
 //!   every save with a one-key undo, and `trellis-ai memory list` shows it all.
 //!

@@ -117,6 +117,8 @@ pub struct Terminal<'a> {
     pub confirm: &'a mut dyn FnMut(&str) -> Option<bool>,
     /// Opens the file in the user's editor.
     pub edit: &'a mut dyn FnMut(&Path) -> Result<(), String>,
+    /// Whether `[ai.local] endpoint` is this machine; `show` says where an entry goes.
+    pub local_here: bool,
 }
 
 impl Terminal<'_> {
@@ -191,7 +193,11 @@ fn show(store: &Store, id: u32, term: &mut Terminal<'_>) -> Result<Entry, CliErr
         if entry.approved { "yes" } else { "no" }
     ));
     let state = match held(entry, store.limits()) {
-        None if entry.local_only => "given to the local model only".to_owned(),
+        None if entry.local_only && term.local_here => "given to the local model only".to_owned(),
+        None if entry.local_only => "given to no model: it is local only, and [ai.local] \
+                                     endpoint is another machine (not 127.0.0.0/8, ::1 or \
+                                     localhost)"
+            .to_owned(),
         None => "given to whichever provider answers".to_owned(),
         Some(Held::Unapproved) if entry.labels.untrusted => {
             "on the review list; never used unless you type it yourself (edit --text)".to_owned()
@@ -293,6 +299,7 @@ pub fn run(
     now: DateTime<Utc>,
 ) -> Result<(), CliError> {
     watch.check().map_err(CliError::Paused)?;
+    store.expire(now);
     match command {
         MemoryCommand::List => list(store, term),
         MemoryCommand::Show { id } => show(store, id, term).map(|_| ()),

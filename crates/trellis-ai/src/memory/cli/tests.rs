@@ -28,6 +28,8 @@ struct Desk {
     /// What the "editor" writes into the file.
     typed: Option<String>,
     asked: RefCell<Vec<String>>,
+    /// Whether the local model is on this machine.
+    local_here: bool,
 }
 
 impl Desk {
@@ -41,6 +43,7 @@ impl Desk {
             answer: None,
             typed: None,
             asked: RefCell::default(),
+            local_here: true,
         }
     }
 
@@ -62,6 +65,7 @@ impl Desk {
             out: &mut out,
             confirm: &mut confirm,
             edit: &mut edit,
+            local_here: self.local_here,
         };
         run(cli.command, &self.store, watch, &mut term, now())?;
         Ok(String::from_utf8_lossy(&out).into_owned())
@@ -114,6 +118,15 @@ fn add_list_show_edit_forget_and_undo() -> TestResult {
     ] {
         assert!(shown.lines().any(|l| l == line), "{line} in {shown}");
     }
+    let away = Desk {
+        local_here: false,
+        ..Desk::new(&temp)
+    };
+    assert!(
+        away.run(&["show", "2"])?
+            .contains("use:      given to no model: it is local only, and [ai.local] endpoint is another machine"),
+        "a local model on another machine does not get it"
+    );
     assert_eq!(failed(desk.run(&["show", "9"])), "there is no entry 9");
     assert_eq!(
         desk.run(&[

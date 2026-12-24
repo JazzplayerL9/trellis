@@ -26,8 +26,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, fsync, open, openat,
-    renameat, unlinkat,
+    AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, fsync, open,
+    openat, renameat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -155,6 +155,25 @@ impl PrivateDir {
         written?;
         // The new name is durable once the folder is flushed; not every filesystem can.
         let _ = fsync(&self.fd);
+        Ok(())
+    }
+
+    /// Removes the temporary files of [`Self::write`] (`.NAME.PID.tmp`) that runs which died
+    /// mid-write left behind; they can hold what the file held then.
+    ///
+    /// # Errors
+    /// The I/O error if the folder cannot be listed or a file cannot be removed.
+    pub fn remove_temporaries(&self) -> io::Result<()> {
+        let names: Vec<String> = Dir::read_from(&self.fd)?
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_owned).ok())
+            .filter(|name| {
+                name.starts_with('.') && Path::new(name).extension().is_some_and(|e| e == "tmp")
+            })
+            .collect();
+        for name in names {
+            self.remove(&name)?;
+        }
         Ok(())
     }
 

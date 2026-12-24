@@ -19,19 +19,32 @@
 //! | :-- | :-- |
 //! | typed in the panel, key by key | the user's words: saved by code from the typed text alone and in use at once, whatever the conversation has read, since no model words it |
 //! | pasted or recalled in the panel, or not from the panel at all (`trellis-ai ask` in a terminal, a script) | labelled `untrusted`, on the **review list**: never given to a model, and accepting it does not change that. Only the user typing it again does |
-//! | begins "remember locally / privately" | also stored as local only |
+//! | a remember message with a privacy word anywhere ("privately", "local only", "this machine", ...; [`crate::memory::intent::asks_to_stay_here`]) | also stored as local only |
 //!
 //! Every entry also records the labels the conversation had when it was saved, as part of
 //! its origin.
 //!
-//! Removal follows the same rule: only the user's own "forget ..." message or the command
-//! line removes, and a removal can be undone.
+//! Removal follows the same rule: only the user's own typed "forget ..." message or the
+//! command line removes, and a removal can be undone. A pasted or outside "forget ..."
+//! changes nothing and is answered with how to do it. A message that was not typed never
+//! touches the one-level undo record either: its save waits on the review list and leaves
+//! the user's way back from their own last change in place.
 //!
 //! # Who answers
 //! A message that only manages memory and must not leave the machine is answered by
 //! Trellis itself, without any provider: a save that is local only or goes to the review
-//! list, every refusal (a refused secret is not passed on to a cloud model), and every "forget".
-//! An approved, shareable save goes on to the provider with a line saying what was saved.
+//! list, every save while `[ai.memory] cloud = false`, every refusal (a refused secret is
+//! not passed on to a cloud model), and every "forget" that names an entry. An approved,
+//! shareable save goes on to the provider with a line saying what was saved. The route is
+//! chosen before it is known which provider will answer, so "stays here" is never left to
+//! the chain: such a message is not passed on to any provider, the local one included.
+//!
+//! Such an answer may be spoken by the panel, so none has an entry's text in it; where the
+//! user must see entries ("which one?"), they go in `memory` events, which are shown and
+//! never spoken.
+//!
+//! A message that is no command but talks of remembering and has a privacy word in it
+//! ([`Intent::Unclear`]) is answered with the phrasing that works and is not passed on.
 //!
 //! # Blackout
 //! [`MemorySession::begin`] asks the [`Watch`] first and gives no session when the AI may
@@ -46,7 +59,7 @@ use trellis_proto::ai_memory_config::AiMemoryConfig;
 
 use super::context::{Budget, Sent, block_for};
 use super::entry::{Entry, Source, key_words, shared_words};
-use super::intent::{Intent, Target, parse};
+use super::intent::{Intent, Target, UNCLEAR_ANSWER, parse};
 use super::labels::{Labels, Ledger};
 use super::store::{Limits, Memory, Origin, Store, StoreError};
 use crate::provider::{AiProvider, BrainEvent, Outcome, Provider, ProviderError, SessionStore};
@@ -140,7 +153,7 @@ pub fn describe(op: MemoryOp, text: &str) -> String {
 /// to have saved something. `None` for any other message.
 #[must_use]
 pub fn answer_when_off(prompt: &str) -> Option<String> {
-    matches!(parse(prompt), Intent::Remember { .. }).then(|| {
+    matches!(parse(prompt), Intent::Remember { .. } | Intent::Unclear).then(|| {
         "Memory is turned off ([ai.memory] enabled = false in trellis.toml), so that was \
          not saved."
             .to_owned()
@@ -178,9 +191,13 @@ pub fn store_for(config: &AiMemoryConfig, dir: std::path::PathBuf) -> Store {
 impl<'a> MemorySession<'a> {
     /// A session over the memory in `dir`, or `None` when memory is switched off or the AI
     /// may not run now (Privacy Blackout, lock, unreadable state). `None` touches no file.
+    ///
+    /// `local_endpoint` is `[ai.local] endpoint`: local-only entries are given to the local
+    /// provider only when that is this machine.
     #[must_use]
     pub fn begin(
         config: &AiMemoryConfig,
+        local_endpoint: &str,
         dir: std::path::PathBuf,
         ledger: &'a dyn Ledger,
         watch: &Watch,
@@ -193,6 +210,8 @@ impl<'a> MemorySession<'a> {
             budget: Budget {
                 prompt_chars: usize::from(config.prompt_chars),
                 cloud: config.cloud,
+                local_here: trellis_proto::config::ai_endpoint_is_this_machine(local_endpoint),
+                tag: super::context::new_tag(),
             },
             ledger,
         })
@@ -202,6 +221,7 @@ impl<'a> MemorySession<'a> {
     #[must_use]
     pub fn turn(&self, prompt: &str, origin: MessageOrigin, now: DateTime<Utc>) -> Turn {
         let intent = parse(prompt);
+        self.store.expire(now);
         let memory = match self.store.load() {
             Ok(memory) => memory,
             Err(error) => {
@@ -222,8 +242,9 @@ impl<'a> MemorySession<'a> {
         };
         let (events, route) = match intent {
             Intent::None => (Vec::new(), Route::Ask { note: None }),
+            Intent::Unclear => (Vec::new(), Route::Answer(UNCLEAR_ANSWER.to_owned())),
             Intent::Remember { text, local_only } => self.remember(&text, local_only, origin, now),
-            Intent::Forget(target) => self.forget(&memory, &target, now),
+            Intent::Forget(target) => self.forget(&memory, &target, origin, now),
         };
         // What providers are given is what is in the file after the change.
         let memory = if events.is_empty() {
@@ -274,10 +295,11 @@ impl<'a> MemorySession<'a> {
                 "Kept for review as entry {id}, but not used: pasted text, and text that \
                  did not come from the chat panel's keyboard, is not taken as your own \
                  words. To use it, type it yourself (`trellis-ai memory edit {id} --text \
-                 \"...\"`). Ctrl+Z or `trellis-ai memory undo` drops it."
+                 \"...\"`). `trellis-ai memory forget {id}` drops it."
             );
+            // No undo here: a message that was not typed leaves the undo record alone.
             return (
-                vec![event(MemoryOp::Pending, entry, true)],
+                vec![event(MemoryOp::Pending, entry, false)],
                 Route::Answer(answer),
             );
         }
@@ -288,7 +310,24 @@ impl<'a> MemorySession<'a> {
         };
         let events = vec![event(op, entry, true)];
         if entry.local_only {
-            let answer = format!("Remembered as entry {id}, on this machine only.");
+            let mut answer = format!("Remembered as entry {id}, on this machine only.");
+            if !asked_plainly(text, local_only) {
+                // The privacy word may have been part of the note, not a request.
+                let _ = write!(
+                    answer,
+                    " (It has a word like \"private\" or \"offline\" in it. If it may go \
+                     to cloud providers: `trellis-ai memory edit {id} --shared`.)"
+                );
+            }
+            return (events, Route::Answer(answer));
+        }
+        if !self.budget.cloud {
+            // The message is the note. With `cloud = false` no memory leaves this machine,
+            // so it is not passed on to whichever provider would answer.
+            let answer = format!(
+                "Remembered as entry {id}. Memory stays on this machine ([ai.memory] cloud \
+                 = false), so this message was not passed on."
+            );
             return (events, Route::Answer(answer));
         }
         let note = format!(
@@ -302,6 +341,7 @@ impl<'a> MemorySession<'a> {
         &self,
         memory: &Memory,
         target: &Target,
+        origin: MessageOrigin,
         now: DateTime<Utc>,
     ) -> (Vec<AiEvent>, Route) {
         let ids: Vec<u32> = match target {
@@ -331,11 +371,20 @@ impl<'a> MemorySession<'a> {
             Target::Matching(words) => {
                 let found = matching(memory, words);
                 if found.len() > 1 {
-                    let mut answer = "Which one? Say \"forget entry N\":".to_owned();
-                    for entry in found {
-                        let _ = write!(answer, "\n{}: {}", entry.id, entry.text);
-                    }
-                    return (Vec::new(), Route::Answer(answer));
+                    // The candidates go in memory lines, which the panel shows and never
+                    // speaks; the answer, which is spoken, has no entry's text in it.
+                    let events = found
+                        .iter()
+                        .map(|entry| {
+                            note_event(MemoryOp::Note, format!("{}: {}", entry.id, entry.text))
+                        })
+                        .collect();
+                    let answer = format!(
+                        "Which one? {} notes match; they are listed above. Say \"forget \
+                         entry N\" with its number.",
+                        found.len()
+                    );
+                    return (events, Route::Answer(answer));
                 }
                 match found.first() {
                     Some(entry) => vec![entry.id],
@@ -343,6 +392,20 @@ impl<'a> MemorySession<'a> {
                 }
             }
         };
+        if origin != MessageOrigin::PanelTyped {
+            // Only the user's own typed words remove. Nothing is changed, the undo record
+            // included, and the message is not passed on.
+            let n = ids.first().map_or_else(|| "N".to_owned(), u32::to_string);
+            let answer = format!(
+                "Not removed: pasted text, and text that did not come from the chat \
+                 panel's keyboard, does not remove memory. Type it, or use `trellis-ai \
+                 memory forget {n}`."
+            );
+            return (
+                vec![note_event(MemoryOp::Note, answer.clone())],
+                Route::Answer(answer),
+            );
+        }
         match self.store.forget(&ids, now) {
             Ok(gone) => {
                 let events = gone
@@ -385,6 +448,12 @@ impl<'a> MemorySession<'a> {
             },
         }
     }
+}
+
+/// Whether a local-only save was asked for in so many words: the saved `text` no longer
+/// has the privacy word in it (it stood directly after "remember" and was taken off).
+fn asked_plainly(text: &str, local_only: bool) -> bool {
+    local_only && !super::intent::asks_to_stay_here(text)
 }
 
 /// The entries that "forget `words`" means: those at least half of whose key words are in

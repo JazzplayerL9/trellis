@@ -201,9 +201,10 @@ fn memory_line(op: MemoryOp, text: &str, local_only: bool, undo: bool) -> String
         MemoryOp::Saved => format!("Remembered{place}: {text}"),
         MemoryOp::Merged => format!("Remembered{place}, replacing an older note: {text}"),
         MemoryOp::Removed => format!("Forgot: {text}"),
+        // Nothing to undo with: a message that was not typed leaves the undo record alone.
         MemoryOp::Pending => {
             return format!(
-                "Kept for review, not used (not typed here): \u{201c}{text}\u{201d} \u{b7} Ctrl+Z drops it"
+                "Kept for review, not used (not typed here): \u{201c}{text}\u{201d} \u{b7} trellis-ai memory lists it"
             );
         }
         MemoryOp::Refused | MemoryOp::Note => return text,
@@ -799,7 +800,7 @@ mod tests {
         ));
         m.apply(memory(MemoryOp::Merged, "tea", true, true));
         m.apply(memory(MemoryOp::Removed, "old note", false, true));
-        m.apply(memory(MemoryOp::Pending, "pasted words", false, true));
+        m.apply(memory(MemoryOp::Pending, "pasted words", false, false));
         m.apply(memory(
             MemoryOp::Refused,
             "Not remembered: it looks like a key.",
@@ -826,7 +827,7 @@ mod tests {
                 "Remembered: I prefer dark wallpapers x \u{b7} Ctrl+Z undoes",
                 "Remembered (this machine only), replacing an older note: tea \u{b7} Ctrl+Z undoes",
                 "Forgot: old note \u{b7} Ctrl+Z undoes",
-                "Kept for review, not used (not typed here): \u{201c}pasted words\u{201d} \u{b7} Ctrl+Z drops it",
+                "Kept for review, not used (not typed here): \u{201c}pasted words\u{201d} \u{b7} trellis-ai memory lists it",
                 "Not remembered: it looks like a key.",
                 "Memory is not being used.",
             ]

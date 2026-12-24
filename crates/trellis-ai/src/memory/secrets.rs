@@ -10,7 +10,10 @@
 //!   `GitHub`, `GitLab`, Slack, AWS, Google, Stripe, `OpenAI`, Anthropic and others give
 //!   their keys ([`TOKEN_PREFIXES`]), and JSON Web Tokens;
 //! * a secret word followed by a value: `password is hunter2`, `passphrase: ...`,
-//!   `api key = ...`, `PIN 4821` ([`SECRET_WORDS`]);
+//!   `api key = ...`, `PIN 4821`, `door code is 4821` ([`SECRET_WORDS`]), also with a few
+//!   words between them (`the password for the router is tulip42`);
+//! * an address with a password in it (`scheme://user:password@host`) or with a
+//!   `token=`, `key=`, `secret=` or `password=` query value;
 //! * a long random-looking word: 24 or more characters of the base64 alphabet mixing lower
 //!   case, upper case and digits, or 32 or more hexadecimal digits;
 //! * a payment card number: 13 to 19 digits that pass the Luhn check.
@@ -20,8 +23,8 @@
 //! next to it ("the garage is tulip42"), a passphrase of plain words, a secret described
 //! rather than written ("my PIN is my birth year"), a secret word in another language, an
 //! answer to a security question, or a key split over several entries all pass. It also
-//! refuses some harmless text (a git commit id, "my password is in my keyring"); the user
-//! can reword those. So this is a guard against accidents, not a guarantee: do not tell the
+//! refuses some harmless text (a git commit id, "my bus pass is valid", "the secret to good
+//! bread is patience"); the user can reword those, and refusing too much costs little here. So this is a guard against accidents, not a guarantee: do not tell the
 //! AI secrets.
 //!
 //! # Research
@@ -91,6 +94,17 @@ pub const SECRET_WORDS: &[&str] = &[
     "passcode",
     "passphrase",
     "pwd",
+    "pw",
+    "pass",
+    "passkey",
+    "login",
+    "credential",
+    "combination",
+    "bearer",
+    "door code",
+    "alarm code",
+    "gate code",
+    "garage code",
     "pin",
     "secret",
     "token",
@@ -107,6 +121,27 @@ pub const SECRET_WORDS: &[&str] = &[
 
 /// Words that may stand between a secret word and its value ("password **is** x").
 const LINKS: &[&str] = &["is", "was", "are", "to", "=", ":", "-", "of"];
+
+/// Links that say "the value comes now" even some words after the secret word.
+const STRONG_LINKS: &[&str] = &["is", "was", "are", "=", ":"];
+
+/// Words that begin what a secret is for ("password **for** the router is x").
+const FOR_WORDS: &[&str] = &["for", "to", "on", "of", "at"];
+
+/// How many words may stand between a secret word and a strong link.
+const MAX_BETWEEN: usize = 4;
+
+/// Query keys in an address whose value is a credential.
+const QUERY_KEYS: &[&str] = &[
+    "token=",
+    "key=",
+    "secret=",
+    "password=",
+    "passwd=",
+    "pwd=",
+    "signature=",
+    "sig=",
+];
 
 /// Words after "password is ..." that are not a value: the sentence talks *about* the
 /// secret ("my password is in my keyring", "the token is not needed").
@@ -196,7 +231,30 @@ fn is_token(word: &str) -> bool {
         (Some(head), Some(body), Some(_))
             if head.starts_with("eyJ") && body.starts_with("eyJ") && word.len() >= 30
     );
-    prefixed || jwt
+    prefixed || jwt || in_address(word)
+}
+
+/// Whether `word` is an address that carries a credential: `scheme://user:password@host`,
+/// or a query value named like one (`?token=...`, `&key=...`).
+fn in_address(word: &str) -> bool {
+    let userinfo = word.split_once("://").is_some_and(|(_, rest)| {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        authority
+            .rsplit_once('@')
+            .and_then(|(user, _)| user.split_once(':'))
+            .is_some_and(|(_, password)| !password.is_empty())
+    });
+    let lower = word.to_lowercase();
+    let query = (lower.contains('?') || lower.contains('&'))
+        && QUERY_KEYS.iter().any(|key| {
+            lower.match_indices(key).any(|(at, _)| {
+                let value = lower
+                    .get(at.saturating_add(key.len())..)
+                    .unwrap_or_default();
+                value.chars().next().is_some_and(|c| c != '&' && c != '#')
+            })
+        });
+    userinfo || query
 }
 
 /// Whether `text` has a secret word followed (after at most one linking word) by something
@@ -228,7 +286,10 @@ fn names_a_secret(text: &str) -> bool {
                 .filter(|(word, part)| bare(word) == **part || bare(word) == format!("{part}s"))
                 .count()
                 == name.len();
-            named && value_follows(&mut here.skip(name.len()))
+            let rest = words
+                .get(at.saturating_add(name.len())..)
+                .unwrap_or_default();
+            named && (value_follows(rest) || value_follows_later(rest))
         })
     })
 }
@@ -241,7 +302,8 @@ fn bare(word: &str) -> &str {
 /// Whether the words after a secret word start with a value: optionally one of [`LINKS`],
 /// then a word that is not one of [`NOT_VALUES`]. A value needs a link before it unless it
 /// has a digit or symbol in it ("pin 4821"), so "password manager" is not a value.
-fn value_follows<'a>(rest: &mut impl Iterator<Item = &'a &'a str>) -> bool {
+fn value_follows(rest: &[&str]) -> bool {
+    let mut rest = rest.iter();
     let Some(mut next) = rest.next().copied() else {
         return false;
     };
@@ -258,6 +320,22 @@ fn value_follows<'a>(rest: &mut impl Iterator<Item = &'a &'a str>) -> bool {
         return false;
     }
     linked || word.chars().any(|c| !c.is_alphabetic())
+}
+
+/// "the password **for the router is** tulip42": after the secret word comes one of
+/// [`FOR_WORDS`], then within [`MAX_BETWEEN`] words one of [`STRONG_LINKS`] and a value.
+fn value_follows_later(rest: &[&str]) -> bool {
+    if !rest
+        .first()
+        .is_some_and(|word| FOR_WORDS.contains(&bare(word)))
+    {
+        return false;
+    }
+    (1..=MAX_BETWEEN).any(|at| {
+        rest.get(at)
+            .is_some_and(|word| STRONG_LINKS.contains(word) || STRONG_LINKS.contains(&bare(word)))
+            && value_follows(rest.get(at..).unwrap_or_default())
+    })
 }
 
 fn looks_random(word: &str) -> bool {
@@ -342,6 +420,30 @@ mod tests {
             ("github token: abc", Secret::Named),
             ("my passwords are tulip and rose", Secret::Named),
             ("recovery code 1234-5678", Secret::Named),
+            ("the password for the router is tulip42", Secret::Named),
+            ("my password for gmail is hunter2", Secret::Named),
+            ("the password to my laptop is correct-horse", Secret::Named),
+            ("my pw is hunter2", Secret::Named),
+            ("my pass is hunter2", Secret::Named),
+            ("my passkey is hunter2", Secret::Named),
+            ("gmail login: zach / hunter2", Secret::Named),
+            ("credentials: admin/hunter2", Secret::Named),
+            ("the door code is 4821", Secret::Named),
+            ("alarm code is 9917", Secret::Named),
+            ("gate code 77#", Secret::Named),
+            ("garage code 4821#", Secret::Named),
+            ("safe combination is 12-34-56", Secret::Named),
+            ("send Authorization: Bearer abcd1234efgh", Secret::Named),
+            (
+                "postgres://admin:hunter2@db.example:5432/prod",
+                Secret::Token,
+            ),
+            (
+                "see https://example.com/api?token=abcd1234&x=1",
+                Secret::Token,
+            ),
+            ("https://example.com/hook?x=1&key=abcd", Secret::Token),
+            ("https://example.com/hook?client_secret=abcd", Secret::Token),
             (
                 "use ghp_abcdefghijklmnopqrstuvwxyz0123456789 for pushes",
                 Secret::Token,
@@ -375,6 +477,12 @@ mod tests {
             "my password manager is Bitwarden",
             "never ask me for a password",
             "the password is in my keyring",
+            "the password for the wifi is in my notebook",
+            "the password for the router label has worn off",
+            "ask before using my login",
+            "docs are at https://user@example.org/path?page=2&sort=name",
+            "the site is https://example.org:8443/a?tokens=&x=1",
+            "open https://example.org/search?q=door+code",
             "remind me to rotate the API key every March",
             "my token ring network is a joke",
             "pin the terminal to tag 2",

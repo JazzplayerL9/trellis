@@ -179,11 +179,14 @@ impl Memory {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
-    fn take_id(&mut self) -> u32 {
+    /// A number no entry has or had. `None` when the numbers have run out (an entry
+    /// numbered `u32::MAX`, which only a hand-edited file can hold): giving out a number
+    /// twice would make a file that cannot be read.
+    fn take_id(&mut self) -> Option<u32> {
         let highest = self.entries.iter().map(|e| e.id).max().unwrap_or(0);
-        let id = self.next_id.max(highest.saturating_add(1)).max(1);
+        let id = self.next_id.max(highest.checked_add(1)?).max(1);
         self.next_id = id.saturating_add(1);
-        id
+        Some(id)
     }
 
     /// Reads the file's text.
@@ -230,7 +233,9 @@ impl Memory {
             }
         }
         for mut entry in unnumbered {
-            entry.id = memory.take_id();
+            entry.id = memory.take_id().ok_or_else(|| {
+                invalid(None, "an entry has the highest number there is".to_owned())
+            })?;
             memory.entries.push(entry);
         }
         memory.entries.sort_by_key(|entry| entry.id);
@@ -335,6 +340,11 @@ fn stamp(now: DateTime<Utc>) -> String {
 /// What a change leaves for undo: its kind and the entries as they were.
 type UndoRecord = Option<(&'static str, Vec<Entry>)>;
 
+/// The kind of a change that is written without touching the undo record: a save that only
+/// waits on the review list. Such a save can come from a message the user did not type, and
+/// must not cost the user the way back from their own last change.
+const KEEPS_UNDO: &str = "";
+
 /// Whether two texts say nearly the same (see the module docs).
 fn same_enough(a: &str, b: &str) -> bool {
     let (ours, theirs) = (key_words(a), key_words(b));
@@ -388,6 +398,18 @@ impl Store {
             .map_or_else(|| Ok(Memory::default()), |dir| Self::read(&dir))
     }
 
+    /// Deletes an undo record that is too old to use, so that what was forgotten does not
+    /// stay on disk until the next change. Called at the start of every `ask` and every
+    /// `trellis-ai memory` command. Creates nothing; a folder that is busy is left for the
+    /// next time.
+    pub fn expire(&self, now: DateTime<Utc>) {
+        if let Ok(Some(dir)) = PrivateDir::open(&self.dir, false)
+            && dir.lock().is_ok()
+        {
+            Self::expire_undo(&dir, now);
+        }
+    }
+
     /// Runs `change` on the loaded memory with the folder locked; when it returns the undo
     /// record of what it did, saves both.
     fn change<T>(
@@ -403,6 +425,9 @@ impl Store {
         let (result, undo) = change(&mut memory)?;
         if let Some((kind, entries)) = undo {
             dir.write(FILE_NAME, memory.render()?.as_bytes())?;
+            if kind == KEEPS_UNDO {
+                return Ok(result);
+            }
             let undo = UndoFile {
                 at: stamp(now),
                 kind: kind.to_owned(),
@@ -482,7 +507,9 @@ impl Store {
                 return Err(StoreError::Full(self.limits.max_entries));
             }
             let entry = Entry {
-                id: memory.take_id(),
+                id: memory
+                    .take_id()
+                    .ok_or(StoreError::Full(self.limits.max_entries))?,
                 text,
                 created: stamp(now),
                 source: origin.source,
@@ -497,7 +524,8 @@ impl Store {
                 entry: entry.clone(),
                 merged: false,
             };
-            Ok((saved, Some(("saved", vec![entry]))))
+            let kind = if origin.approved { "saved" } else { KEEPS_UNDO };
+            Ok((saved, Some((kind, vec![entry]))))
         })
     }
 
@@ -580,8 +608,9 @@ impl Store {
         })
     }
 
-    /// Erases everything: the file, the undo record and the `extra` files in the folder
-    /// (what [`crate::memory::context`] keeps). Works on a file that cannot be read, too.
+    /// Erases everything: the file, the undo record, the `extra` files in the folder
+    /// (what [`crate::memory::context`] keeps) and any half-written copy a run that died
+    /// left behind. Works on a file that cannot be read, too.
     ///
     /// # Errors
     /// [`StoreError::Io`] if something exists but cannot be removed.
@@ -595,6 +624,7 @@ impl Store {
         for name in extra {
             dir.remove(name)?;
         }
+        dir.remove_temporaries()?;
         Ok(())
     }
 

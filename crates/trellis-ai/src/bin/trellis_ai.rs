@@ -321,14 +321,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 watch: &watch,
                 ledger: &ledger,
             };
-            ask_with_memory(&config.memory, &asked, origin, events)
+            ask_with_memory(&config, &asked, origin, events)
         }
     }
 }
 
 /// One exchange: memory looks at the message first, then Trellis or the providers answer.
 fn ask_with_memory(
-    config: &trellis_proto::ai_memory_config::AiMemoryConfig,
+    config: &AiConfig,
     asked: &Asked<'_>,
     origin: MessageOrigin,
     events: bool,
@@ -344,7 +344,13 @@ fn ask_with_memory(
             Labels::OUTSIDE
         });
     }
-    let session = MemorySession::begin(config, state_dir("memory")?, ledger, watch);
+    let session = MemorySession::begin(
+        &config.memory,
+        &config.local.endpoint,
+        state_dir("memory")?,
+        ledger,
+        watch,
+    );
     let turn = session
         .as_ref()
         .map(|s| s.turn(prompt, origin, chrono::Utc::now()));
@@ -467,6 +473,7 @@ fn memory_command(command: MemoryCommand, supervisor: PathBuf) -> Result<ExitCod
         out: &mut out,
         confirm: &mut confirm,
         edit: &mut edit_in_editor,
+        local_here: trellis_proto::config::ai_endpoint_is_this_machine(&config.local.endpoint),
     };
     match trellis_ai::memory::cli::run(command, &store, &watch, &mut term, chrono::Utc::now()) {
         Ok(()) => Ok(ExitCode::SUCCESS),
