@@ -48,8 +48,8 @@
 //! - **Hyprland/`dwl`**: no built-in tray (they rely on waybar), nothing to borrow.
 //!
 //! ## Not done yet
-//! SVG-only icons draw a fallback glyph (no rasteriser in the tree); tooltips are read but not
-//! shown; only the `org.kde` flavour of the watcher is served (not `org.freedesktop`); menu
+//! SVG-only icons draw a fallback glyph (no rasteriser in the tree); only the `org.kde` flavour
+//! of the watcher is served (not `org.freedesktop`); menu
 //! icons and shortcuts are not drawn.
 
 pub mod host;
@@ -59,6 +59,8 @@ pub mod menu;
 pub mod menu_ui;
 pub mod watcher;
 
+#[cfg(test)]
+mod bus_stress_tests;
 #[cfg(test)]
 mod bus_tests;
 
@@ -289,8 +291,6 @@ pub fn spawn_tray_on(
         ..TrayModel::default()
     }));
     let (tx, mut rx) = unbounded_channel();
-    // The thread only keeps a weak sender, so dropping the bar's handles closes the channel.
-    let weak = tx.downgrade();
     let handle = TrayHandle {
         model: Arc::clone(&model),
         commands: tx,
@@ -324,7 +324,6 @@ pub fn spawn_tray_on(
                                 conn,
                                 Arc::clone(&model),
                                 Arc::clone(&wake),
-                                weak.clone(),
                                 search.clone(),
                             );
                             match host.run(&mut rx).await {

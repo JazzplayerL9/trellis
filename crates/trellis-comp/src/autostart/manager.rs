@@ -2,8 +2,9 @@
 //!
 //! [`AutostartManager`] is a small state machine driven by the session wrapper:
 //! [`AutostartManager::on_compositor_ready`] (login, then after every reload),
-//! [`AutostartManager::poll`] (reap exits while the compositor runs) and
-//! [`AutostartManager::on_compositor_exit`] (remember what was running when it went away).
+//! [`AutostartManager::poll`] (notice exits while the compositor runs, and bring the polkit
+//! agent back), [`AutostartManager::on_compositor_exit`] (remember what was running when it
+//! went away for a reload) and [`AutostartManager::on_session_end`] (stop what it started).
 //! Process spawning sits behind [`AppRunner`], so tests drive it with a fake and never run
 //! `systemd-run`; [`SystemdScopeRunner`] is the live implementation.
 //!
@@ -21,7 +22,7 @@ use serde::Serialize;
 use tracing::{info, warn};
 
 use super::desktop::PlannedApp;
-use super::unit::scope_unit_name;
+use super::unit::{app_slice_dir, scope_hosts_shpool, scope_populated, scope_unit_name};
 use super::{DESKTOP_NAME, DESKTOP_SESSION};
 
 /// An exit within this long of the app's start counts towards [`CRASH_LOOP_LIMIT`].
@@ -30,6 +31,29 @@ pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
 /// After this many quick exits in a row (each within [`CRASH_WINDOW`] of its start), the app
 /// is given up on for the rest of the login.
 pub const CRASH_LOOP_LIMIT: u32 = 3;
+
+/// An app that exited this shortly before the compositor's own exit was noticed went down
+/// with it (its connection closes while the compositor is still shutting down); it was not
+/// quit by the user.
+pub const RELOAD_EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// How often apps known only by their scope (the first process exited after forking) are
+/// checked, so that one the user quits is not mistaken for one the next reload killed.
+pub const SCOPE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Longest wait before restarting the polkit agent.
+pub const MAX_AGENT_BACKOFF: Duration = Duration::from_secs(60);
+
+/// How long ending the session waits for apps to stop. Later ones are left to the user's
+/// systemd, which kills them when their own stop timeout runs out.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The wait before restarting the polkit agent after `quick_exits` quick exits in a row:
+/// 1, 2, 4, ... seconds, up to [`MAX_AGENT_BACKOFF`].
+#[must_use]
+pub fn agent_backoff(quick_exits: u32) -> Duration {
+    Duration::from_secs(1_u64 << quick_exits.min(6)).min(MAX_AGENT_BACKOFF)
+}
 
 /// Variables never passed on to apps: per-process or per-service values of the wrapper.
 const DROPPED_ENV: &[&str] = &[
@@ -62,6 +86,9 @@ pub trait AppRunner {
     fn scope_active(&mut self, unit: &str) -> bool;
     /// PIDs of started processes that have exited since the last call.
     fn reap(&mut self) -> Vec<u32>;
+    /// Stops the scopes `units` (started by this runner) and every process in them, waiting at
+    /// most [`STOP_TIMEOUT`].
+    fn stop(&mut self, units: &[String]);
     /// A fresh random value for the scope name.
     fn random(&mut self) -> u64;
 }
@@ -87,7 +114,8 @@ pub enum EntryStatus {
 pub enum ReloadDecision {
     /// Still alive (e.g. a Qt6 app that reconnected): leave it alone.
     KeepRunning,
-    /// Killed by the compositor restart (or the polkit agent is down): start it again.
+    /// Killed by the compositor restart (or the polkit agent is down, however often it has
+    /// crashed): start it again.
     Restart,
     /// It was not running before the reload (the user quit it): leave it stopped.
     StayStopped,
@@ -117,7 +145,7 @@ pub const fn reload_decision(
     if !was_running && !essential {
         return ReloadDecision::StayStopped;
     }
-    if quick_exits >= CRASH_LOOP_LIMIT {
+    if quick_exits >= CRASH_LOOP_LIMIT && !essential {
         return ReloadDecision::GiveUp;
     }
     ReloadDecision::Restart
@@ -181,12 +209,17 @@ struct Tracked {
     quick_exits: u32,
     starts: u32,
     was_running: bool,
+    /// When its last exit (or failed start) was noticed.
+    ended_at: Option<Instant>,
+    /// Scopes of earlier starts that still have processes.
+    old_units: Vec<String>,
 }
 
 impl Tracked {
     fn record_exit(&mut self, now: Instant) {
         self.status = EntryStatus::Exited;
         self.pid = None;
+        self.ended_at = Some(now);
         let lived = self
             .started_at
             .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
@@ -215,6 +248,7 @@ pub struct AutostartManager {
     env: BTreeMap<String, String>,
     state_path: Option<PathBuf>,
     logged_in: bool,
+    scopes_checked: Option<Instant>,
 }
 
 impl AutostartManager {
@@ -237,6 +271,8 @@ impl AutostartManager {
                 quick_exits: 0,
                 starts: 0,
                 was_running: false,
+                ended_at: None,
+                old_units: Vec::new(),
             })
             .collect();
         Self {
@@ -244,6 +280,7 @@ impl AutostartManager {
             env,
             state_path,
             logged_in: false,
+            scopes_checked: None,
         }
     }
 
@@ -281,7 +318,7 @@ impl AutostartManager {
         runner: &mut dyn AppRunner,
         now: Instant,
     ) -> Vec<(String, ReloadDecision)> {
-        self.poll(runner, now);
+        self.reap(runner, now);
         let first = !self.logged_in;
         self.logged_in = true;
         let mut decisions = Vec::with_capacity(self.entries.len());
@@ -341,6 +378,10 @@ impl AutostartManager {
         runner: &mut dyn AppRunner,
         now: Instant,
     ) {
+        if let Some(old) = entry.unit.take() {
+            entry.old_units.push(old);
+        }
+        entry.old_units.retain(|u| runner.scope_active(u));
         let unit = scope_unit_name(&entry.app.app_id, runner.random());
         entry.starts = entry.starts.saturating_add(1);
         entry.started_at = Some(now);
@@ -354,14 +395,69 @@ impl AutostartManager {
                 warn!(app = %entry.app.key, %unit, error = %err, "autostart: failed to start");
                 entry.status = EntryStatus::FailedToStart;
                 entry.pid = None;
+                entry.ended_at = Some(now);
                 entry.quick_exits = entry.quick_exits.saturating_add(1);
             }
         }
         entry.unit = Some(unit);
     }
 
-    /// Reaps exited apps. Never restarts anything (see the reload rule).
+    /// Call periodically while the compositor runs: notices exits, and restarts the polkit
+    /// agent (after [`agent_backoff`]). Nothing else is ever restarted here (see the reload
+    /// rule).
     pub fn poll(&mut self, runner: &mut dyn AppRunner, now: Instant) {
+        self.reap(runner, now);
+        self.check_scopes(runner, now);
+        let mut changed = false;
+        for entry in &mut self.entries {
+            let down = matches!(
+                entry.status,
+                EntryStatus::Exited | EntryStatus::FailedToStart
+            );
+            let due = entry.ended_at.is_none_or(|t| {
+                now.saturating_duration_since(t) >= agent_backoff(entry.quick_exits)
+            });
+            if entry.app.is_essential() && down && due {
+                Self::start_one(entry, &self.env, runner, now);
+                changed = true;
+            }
+        }
+        if changed {
+            self.write_state();
+        }
+    }
+
+    /// Every [`SCOPE_CHECK_INTERVAL`], notices apps that lived on in their scope after forking
+    /// and are gone now.
+    fn check_scopes(&mut self, runner: &mut dyn AppRunner, now: Instant) {
+        if self
+            .scopes_checked
+            .is_some_and(|t| now.saturating_duration_since(t) < SCOPE_CHECK_INTERVAL)
+        {
+            return;
+        }
+        self.scopes_checked = Some(now);
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if entry.status == EntryStatus::Running
+                && entry.pid.is_none()
+                && !entry
+                    .unit
+                    .as_deref()
+                    .is_some_and(|u| runner.scope_active(u))
+            {
+                entry.record_exit(now);
+                changed = true;
+                info!(app = %entry.app.key, "autostart: forked app exited");
+            }
+        }
+        if changed {
+            self.write_state();
+        }
+    }
+
+    /// Records the exits of started processes.
+    fn reap(&mut self, runner: &mut dyn AppRunner, now: Instant) {
         let exited = runner.reap();
         if exited.is_empty() {
             return;
@@ -384,18 +480,56 @@ impl AutostartManager {
                 continue;
             }
             entry.record_exit(now);
-            info!(app = %entry.app.key, pid, "autostart: app exited (not restarted until the next reload)");
+            info!(app = %entry.app.key, pid, "autostart: app exited");
         }
         self.write_state();
     }
 
     /// The compositor exited for a reload: remember which apps were running at that moment,
     /// so the next [`Self::on_compositor_ready`] restarts exactly those that died with it.
+    /// An app gone since at most [`RELOAD_EXIT_GRACE`] counts as running.
     pub fn on_compositor_exit(&mut self, runner: &mut dyn AppRunner, now: Instant) {
-        self.poll(runner, now);
+        self.reap(runner, now);
         for entry in &mut self.entries {
-            entry.was_running = entry.status == EntryStatus::Running;
+            entry.was_running = match entry.status {
+                EntryStatus::Running => true,
+                EntryStatus::Exited => entry
+                    .ended_at
+                    .is_some_and(|t| now.saturating_duration_since(t) < RELOAD_EXIT_GRACE),
+                _ => false,
+            };
         }
+    }
+
+    /// The session is over (logout, or the compositor crashed), not reloading: stops every
+    /// scope this manager started that still has processes, and nothing else. Without this,
+    /// apps would run on invisibly and collide with the next login's.
+    pub fn on_session_end(&mut self, runner: &mut dyn AppRunner, now: Instant) {
+        self.reap(runner, now);
+        let mut units = Vec::new();
+        for entry in &mut self.entries {
+            // A process started a moment ago may not have its scope yet, so a running app's
+            // unit is stopped without asking.
+            let running = entry.status == EntryStatus::Running;
+            let old = entry.old_units.drain(..).map(|u| (u, false));
+            let current = entry.unit.clone().map(|u| (u, running));
+            units.extend(
+                old.chain(current)
+                    .filter(|(u, sure)| *sure || runner.scope_active(u))
+                    .map(|(u, _)| u),
+            );
+            if running {
+                entry.record_exit(now);
+            }
+        }
+        if !units.is_empty() {
+            info!(
+                count = units.len(),
+                "autostart: stopping apps at session end"
+            );
+        }
+        runner.stop(&units);
+        self.write_state();
     }
 
     fn write_state(&self) {
@@ -442,6 +576,8 @@ fn write_private_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 #[derive(Debug)]
 pub struct SystemdScopeRunner {
     children: HashMap<u32, Child>,
+    /// The cgroup directory app scopes appear in.
+    app_slice: PathBuf,
     systemd_run: bool,
     systemd_cat: bool,
     random: std::collections::hash_map::RandomState,
@@ -452,8 +588,12 @@ impl SystemdScopeRunner {
     /// A runner that uses `systemd-run`/`systemd-cat` when each is installed.
     #[must_use]
     pub fn new(is_installed: &dyn Fn(&str) -> bool) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        // `/proc/self` belongs to this process's user.
+        let uid = std::fs::metadata("/proc/self").map_or(0, |m| m.uid());
         Self {
             children: HashMap::new(),
+            app_slice: app_slice_dir(uid),
             systemd_run: is_installed("systemd-run"),
             systemd_cat: is_installed("systemd-cat"),
             random: std::collections::hash_map::RandomState::new(),
@@ -498,6 +638,32 @@ pub fn scope_command(
     cmd
 }
 
+/// A quiet `systemctl --user <args>`.
+fn user_systemctl(args: &[&str]) -> Command {
+    let mut command = Command::new("systemctl");
+    command
+        .arg("--user")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+/// Waits for `child` up to `timeout`, then kills and reaps it. For `systemctl stop` that only
+/// ends the waiting: systemd carries the stop job on.
+fn wait_bounded(child: &mut Child, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl AppRunner for SystemdScopeRunner {
     fn start(
         &mut self,
@@ -523,13 +689,41 @@ impl AppRunner for SystemdScopeRunner {
 
     fn scope_active(&mut self, unit: &str) -> bool {
         self.systemd_run
-            && Command::new("systemctl")
-                .args(["--user", "is-active", "--quiet", unit])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
+            && scope_populated(&self.app_slice, unit).unwrap_or_else(|| {
+                user_systemctl(&["is-active", "--quiet", unit])
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
+    }
+
+    fn stop(&mut self, units: &[String]) {
+        if !self.systemd_run {
+            // No scopes: the started processes are all there is to go by.
+            for child in self.children.values_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return;
+        }
+        let units: Vec<&str> = units
+            .iter()
+            .map(String::as_str)
+            .filter(|unit| {
+                let shells = scope_hosts_shpool(&self.app_slice, unit);
+                if shells {
+                    warn!(%unit, "autostart: not stopped, it hosts the shpool daemon");
+                }
+                !shells
+            })
+            .collect();
+        if units.is_empty() {
+            return;
+        }
+        let args: Vec<&str> = std::iter::once("stop").chain(units).collect();
+        match user_systemctl(&args).spawn() {
+            Ok(mut child) => wait_bounded(&mut child, STOP_TIMEOUT),
+            Err(err) => warn!(error = %err, "autostart: could not stop the apps"),
+        }
     }
 
     fn reap(&mut self) -> Vec<u32> {
