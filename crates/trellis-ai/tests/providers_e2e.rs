@@ -663,3 +663,93 @@ fn blackout_stops_every_provider_before_it_starts_including_local() -> TestResul
     );
     Ok(())
 }
+
+/// A fake `claude` that offers `NewThing` until it is denied by name, then goes on with `rest`.
+fn claude_with_a_new_tool(
+    sb: &Sandbox,
+    heeds: bool,
+    rest: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let path = sb.path("bin/claude");
+    let runs = sb.path("claude.runs");
+    let heed = if heeds {
+        "case \"$*\" in *,NewThing*) tools='';; esac"
+    } else {
+        ""
+    };
+    let script = format!(
+        r#"#!/bin/sh
+echo run >> '{runs}'
+cat > /dev/null
+tools='"NewThing"'
+{heed}
+printf '{{"type":"system","subtype":"init","session_id":"c-1","cwd":"/x","tools":[%s]}}\n' "$tools"
+cat <<'TRELLIS_EOF'
+{rest}
+TRELLIS_EOF
+"#,
+        runs = runs.display()
+    );
+    install_executable(&path, script.as_bytes())?;
+    Ok(path.display().to_string())
+}
+
+/// A tool added by a Claude Code update is left out and the question still answered; one that
+/// cannot be left out stops the run, by name, until the user accepts it.
+#[test]
+fn a_tool_trellis_did_not_allow_is_left_out_or_stops_the_run() -> TestResult {
+    let answer = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hi."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Hi.","session_id":"c-1"}"#;
+    let sb = Sandbox::new("newtool")?;
+    sb.config("[ai]\nproviders = [\"claude\", \"gemini\"]\n")?;
+    let agy = sb.fake("agy", GEMINI_OK, 0)?.display().to_string();
+    let runs = || sb.read("claude.runs").map(|text| text.lines().count());
+
+    let claude = claude_with_a_new_tool(&sb, true, answer)?;
+    let ask = ["ask", "--claude", &claude, "--agy", &agy, "hi"];
+    let out = sb.trellis_ai(&ask)?;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "Hi.\n");
+    assert_eq!(runs()?, 2);
+
+    claude_with_a_new_tool(&sb, false, answer)?;
+    let out = sb.trellis_ai(&ask)?;
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(text(&out.stdout), "", "nothing of that run is shown");
+    assert!(
+        stderr.contains("claude failed: stopped:") && stderr.contains("NewThing"),
+        "{stderr}"
+    );
+    assert_eq!(runs()?, 4, "one retry, not more");
+    assert!(!sb.ran("agy"), "not hidden by another provider's answer");
+
+    sb.config("[ai.claude]\naccept_tools = [\"NewThing\"]\n")?;
+    let out = sb.trellis_ai(&ask)?;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(runs()?, 5);
+    Ok(())
+}
+
+/// A tool that runs on the provider's servers is not in the list Claude Code prints; using it
+/// ends the run before what follows is shown.
+#[test]
+fn a_server_side_tool_call_ends_the_run() -> TestResult {
+    let sb = Sandbox::new("servertool")?;
+    sb.config("[ai]\nproviders = [\"claude\"]\n")?;
+    let claude = sb.fake(
+        "claude",
+        r#"{"type":"system","subtype":"init","session_id":"c-1","cwd":"/x","tools":["mcp__trellis__screenshot"]}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Let me search."}]}}
+{"type":"assistant","message":{"content":[{"type":"server_tool_use","name":"web_search","input":{}}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Found it."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Found it.","session_id":"c-1"}"#,
+        0,
+    )?;
+    let out = sb.trellis_ai(&["ask", "--claude", &claude.display().to_string(), "hi"])?;
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(text(&out.stdout), "Let me search.\n");
+    assert!(stderr.contains("web_search"), "{stderr}");
+    Ok(())
+}

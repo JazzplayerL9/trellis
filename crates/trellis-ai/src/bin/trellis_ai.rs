@@ -298,6 +298,7 @@ impl Providers {
     fn new(config: &AiConfig, desktop: &DesktopServer, claude: PathBuf, agy: PathBuf) -> Self {
         let mut claude = ClaudeProvider::new(claude, desktop.clone());
         claude.model.clone_from(&config.claude.model);
+        claude.accept_tools.clone_from(&config.claude.accept_tools);
         let mut gemini = GeminiProvider::new(agy);
         gemini.model.clone_from(&config.gemini.model);
         let mut local = LocalProvider::new(config.local.endpoint.clone(), desktop.clone());

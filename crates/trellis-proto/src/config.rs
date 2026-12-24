@@ -1221,7 +1221,7 @@ pub struct AiConfig {
     /// Providers in fallback order; at least one, each at most once.
     pub providers: Vec<AiProvider>,
     /// Claude Code settings (`[ai.claude]`).
-    pub claude: AiModelConfig,
+    pub claude: ClaudeAiConfig,
     /// Antigravity (`agy`) settings (`[ai.gemini]`).
     pub gemini: AiModelConfig,
     /// Local model settings (`[ai.local]`).
@@ -1236,7 +1236,7 @@ impl Default for AiConfig {
     fn default() -> Self {
         Self {
             providers: AiProvider::ALL.to_vec(),
-            claude: AiModelConfig::default(),
+            claude: ClaudeAiConfig::default(),
             gemini: AiModelConfig::default(),
             local: LocalAiConfig::default(),
             actions: AiActionsConfig::default(),
@@ -1299,12 +1299,35 @@ impl AiConfig {
                 format!("must be between 1 and {MAX_LOCAL_AI_TOOL_ROUNDS}"),
             ));
         }
+        if let Some(bad) = self
+            .claude
+            .accept_tools
+            .iter()
+            .find(|name| !crate::claude_cli::is_tool_name(name))
+        {
+            return Err(invalid(
+                "ai.claude.accept_tools",
+                format!("`{bad}` is not a tool's name"),
+            ));
+        }
         self.voice.validate()?;
         self.actions.validate()
     }
 }
 
-/// A provider's model choice (`[ai.claude]`, `[ai.gemini]`).
+/// The Claude provider (`[ai.claude]`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClaudeAiConfig {
+    /// Model alias or id passed to `--model`; `None` keeps Claude Code's default.
+    pub model: Option<String>,
+    /// Tools a Claude Code update added that Trellis should put up with. Trellis stops a run
+    /// that has a tool it did not allow ([`crate::claude_cli::ToolCheck`]) and names it; list
+    /// it here only if you know what it does.
+    pub accept_tools: Vec<String>,
+}
+
+/// A provider's model choice (`[ai.gemini]`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiModelConfig {

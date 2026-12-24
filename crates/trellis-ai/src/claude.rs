@@ -40,6 +40,14 @@
 //! ([`trellis_proto::claude_cli::ISOLATION_ENV`]): Claude Code's own memory, a file any program of
 //! the user can write and which loaded into every conversation, and `CLAUDE.md` files.
 //!
+//! # When the tools are not the expected ones
+//! Every line goes through [`trellis_proto::claude_cli::ToolCheck`] before anything in it is
+//! passed on. A tool Trellis did not allow stops the run. If the model has not said anything
+//! yet, the question is asked once more with that tool denied by name, so a Claude Code update
+//! that adds a harmless tool costs a moment and not the answer. If that does not help, or the
+//! tool was used, the user is told its name, and can accept it with `[ai.claude]
+//! accept_tools`.
+//!
 //! `--max-turns` is not in `claude --help` of 2.1.357 but in the CLI reference, and that
 //! version accepts it (it asks for the missing number, where an unknown flag is an error).
 //!
@@ -52,7 +60,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use trellis_proto::claude_cli::ISOLATION_ENV;
+use trellis_proto::claude_cli::{ISOLATION_ENV, ToolCheck, UnexpectedTools, config_dir};
 
 use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
@@ -103,6 +111,8 @@ pub struct ClaudeProvider {
     pub desktop: DesktopServer,
     /// Model alias or id, or `None` for Claude Code's default.
     pub model: Option<String>,
+    /// Tools the user puts up with although Trellis did not ask for them (`accept_tools`).
+    pub accept_tools: Vec<String>,
 }
 
 impl ClaudeProvider {
@@ -113,23 +123,28 @@ impl ClaudeProvider {
             claude,
             desktop,
             model: None,
+            accept_tools: Vec::new(),
         }
     }
 
     /// `--allowedTools`: the desktop's tools by name, never a wildcard.
-    fn allow_list(&self) -> String {
+    fn allow_list(&self) -> Vec<String> {
         self.desktop
             .tool_names()
             .iter()
             .map(|tool| format!("mcp__{SERVER_NAME}__{tool}"))
-            .collect::<Vec<_>>()
-            .join(",")
+            .collect()
     }
 
     /// Arguments for `claude`. The prompt goes on stdin, so no user text is ever parsed as a
-    /// flag.
+    /// flag. `denied` are tools to refuse besides [`DISALLOWED_TOOLS`].
     #[must_use]
-    pub fn args(&self, resume: Option<&str>) -> Vec<OsString> {
+    pub fn args(&self, resume: Option<&str>, denied: &[String]) -> Vec<OsString> {
+        let denied: Vec<&str> = DISALLOWED_TOOLS
+            .iter()
+            .copied()
+            .chain(denied.iter().map(String::as_str))
+            .collect();
         let mut args: Vec<OsString> = vec![
             "--print".into(),
             "--output-format".into(),
@@ -139,9 +154,9 @@ impl ClaudeProvider {
             "--mcp-config".into(),
             mcp_config(&self.desktop.program, &self.desktop.command_args()).into(),
             "--allowedTools".into(),
-            self.allow_list().into(),
+            self.allow_list().join(",").into(),
             "--disallowedTools".into(),
-            DISALLOWED_TOOLS.join(",").into(),
+            denied.join(",").into(),
             "--append-system-prompt".into(),
             system_prompt(&self.desktop.actions).into(),
             "--max-turns".into(),
@@ -155,6 +170,39 @@ impl ClaudeProvider {
             args.extend(["--model".into(), model.into()]);
         }
         args
+    }
+
+    /// One run. `Ok(Err(_))` if it was stopped for having a tool Trellis did not allow.
+    fn run_once(
+        &self,
+        run: &ProcessRun<'_>,
+        watch: &Watch,
+        on_event: &mut dyn FnMut(&BrainEvent),
+    ) -> Result<Result<Outcome, UnexpectedTools>, ProviderError> {
+        let mut allowed = self.allow_list();
+        allowed.extend(self.accept_tools.iter().cloned());
+        let mut check = ToolCheck::new(allowed, config_dir(|name| std::env::var_os(name)));
+        let mut unexpected = None;
+        let mut outcome = None;
+        let ended = stream_process(run, watch, |line| {
+            let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+                return Ok(());
+            };
+            if let Err(tools) = check.line(&value) {
+                let stopped = ProviderError::Failed(tools.to_string());
+                unexpected = Some(tools);
+                return Err(stopped);
+            }
+            for event in events_in(&value) {
+                on_event(&event);
+                outcome = outcome_of(&event).or_else(|| outcome.take());
+            }
+            Ok(())
+        });
+        if let Some(tools) = unexpected {
+            return Ok(Err(tools));
+        }
+        outcome.map_or_else(|| Err(no_result("claude", &ended?)), |done| Ok(Ok(done)))
     }
 }
 
@@ -171,22 +219,27 @@ impl Provider for ClaudeProvider {
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
         ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
-            let mut outcome = None;
-            let run = ProcessRun {
-                program: &self.claude,
-                args: self.args(resume),
-                cwd: store.dir(),
-                env: &ISOLATION_ENV,
-                stdin: prompt.as_bytes(),
+            let ask = |denied: &[String], on_event: &mut dyn FnMut(&BrainEvent)| {
+                let run = ProcessRun {
+                    program: &self.claude,
+                    args: self.args(resume, denied),
+                    cwd: store.dir(),
+                    env: &ISOLATION_ENV,
+                    stdin: prompt.as_bytes(),
+                };
+                self.run_once(&run, watch, on_event)
             };
-            let end = stream_process(&run, watch, |line| {
-                for event in parse_line(line) {
-                    on_event(&event);
-                    outcome = outcome_of(&event).or_else(|| outcome.take());
-                }
-                Ok(())
-            })?;
-            outcome.ok_or_else(|| no_result("claude", &end))
+            let mut answer = ask(&[], on_event)?;
+            if let Err(tools) = &answer
+                && tools.can_retry_without()
+                && watch.stopped().is_none()
+            {
+                tracing::warn!("{tools}; asking again without it");
+                answer = ask(&tools.names, on_event)?;
+            }
+            answer.map_err(|tools| {
+                ProviderError::Failed(format!("{tools} under [ai.claude] in trellis.toml."))
+            })
         })
     }
 }
@@ -210,9 +263,13 @@ pub fn mcp_config(desktop_mcp: &Path, args: &[String]) -> String {
 /// understand (hooks, tool input pieces, tool results, rate-limit notices) yield nothing.
 #[must_use]
 pub fn parse_line(line: &str) -> Vec<BrainEvent> {
-    let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
-        return Vec::new();
-    };
+    serde_json::from_str::<Value>(line.trim())
+        .map(|value| events_in(&value))
+        .unwrap_or_default()
+}
+
+/// The events in one line, already parsed.
+fn events_in(value: &Value) -> Vec<BrainEvent> {
     let str_at = |pointer: &str| {
         value
             .pointer(pointer)
@@ -293,7 +350,7 @@ mod tests {
 
     fn args_of(provider: &ClaudeProvider, resume: Option<&str>) -> Vec<String> {
         provider
-            .args(resume)
+            .args(resume, &[])
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
@@ -369,6 +426,12 @@ mod tests {
         assert_eq!(
             after(&args, "--disallowedTools"),
             Some("Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Artifact")
+        );
+        let without: Vec<OsString> = provider.args(None, &["NewThing".to_owned()]);
+        assert!(
+            without
+                .iter()
+                .any(|a| a.to_string_lossy().ends_with(",Artifact,NewThing"))
         );
         assert_eq!(after(&args, "--resume"), None);
         assert_eq!(after(&args, "--model"), None);
