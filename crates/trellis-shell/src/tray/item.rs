@@ -6,10 +6,17 @@
 //! re-reads on each signal; swaybar re-reads the one property). Items differ wildly in which
 //! properties they implement, so every field is optional and a wrong type is treated as
 //! absent rather than failing the whole item.
+//!
+//! The reply is decoded straight into [`ItemProps`] (its `Deserialize` impl), property by
+//! property. Going through `zvariant::Value` instead would build one `Value` (dozens of bytes)
+//! per pixmap *byte*, so a large icon would cost hundreds of megabytes. Properties the tray
+//! does not use are skipped without being stored. The host also refuses replies larger than
+//! [`super::host::MAX_PROPS_BYTES`] before decoding them.
 
 use std::collections::HashMap;
 
-use zbus::zvariant::{OwnedValue, Value};
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use zbus::zvariant::{Signature, Type, Value};
 
 /// An item's `Status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,113 +76,151 @@ pub struct ItemProps {
     pub item_is_menu: bool,
 }
 
-/// A string property, or empty.
-fn string<S: std::hash::BuildHasher>(map: &HashMap<String, OwnedValue, S>, key: &str) -> String {
-    match map.get(key).map(|v| &**v) {
-        Some(Value::Str(s)) => s.as_str().to_owned(),
-        Some(Value::ObjectPath(p)) => p.as_str().to_owned(),
-        _ => String::new(),
+/// Most `IconPixmap` entries kept per property.
+const MAX_PIXMAPS: usize = 32;
+
+/// The one property value types the tray reads; anything else is skipped.
+enum Prop {
+    /// `s` or `o`.
+    Text(String),
+    /// `b`.
+    Flag(bool),
+    /// `a(iiay)`.
+    Pixmaps(Vec<RawPixmap>),
+    /// `(sa(iiay)ss)`: the `ToolTip` title, or its description if the title is empty.
+    Tooltip(String),
+    /// Any other type.
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Prop {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_seq(PropVisitor)
     }
 }
 
-/// Parses an `a(iiay)` value; malformed entries are skipped.
-fn pixmaps(value: Option<&Value<'_>>) -> Vec<RawPixmap> {
-    let Some(Value::Array(arr)) = value else {
-        return Vec::new();
-    };
-    arr.inner()
-        .iter()
-        .take(32)
-        .filter_map(|entry| {
-            let Value::Structure(s) = entry else {
-                return None;
-            };
-            match s.fields() {
-                [Value::I32(w), Value::I32(h), Value::Array(bytes)] => {
-                    let data: Vec<u8> = bytes
-                        .inner()
-                        .iter()
-                        .map(|b| match b {
-                            Value::U8(b) => Some(*b),
-                            _ => None,
-                        })
-                        .collect::<Option<_>>()?;
-                    Some((*w, *h, data))
+/// Reads a variant: zvariant presents it as the sequence `(signature, value)`.
+struct PropVisitor;
+
+impl<'de> Visitor<'de> for PropVisitor {
+    type Value = Prop;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a D-Bus variant")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Prop, A::Error> {
+        let signature = seq.next_element::<&str>()?.unwrap_or_default();
+        let prop = match signature {
+            "s" | "o" => seq.next_element()?.map(Prop::Text),
+            "b" => seq.next_element()?.map(Prop::Flag),
+            "a(iiay)" => seq.next_element()?.map(|mut entries: Vec<RawPixmap>| {
+                entries.truncate(MAX_PIXMAPS);
+                Prop::Pixmaps(entries)
+            }),
+            "(sa(iiay)ss)" => seq.next_element()?.map(
+                |(_, _, title, text): (IgnoredAny, IgnoredAny, &str, &str)| {
+                    let title = title.trim();
+                    Prop::Tooltip(if title.is_empty() { text.trim() } else { title }.to_owned())
+                },
+            ),
+            _ => seq.next_element::<IgnoredAny>()?.map(|_| Prop::Other),
+        };
+        Ok(prop.unwrap_or(Prop::Other))
+    }
+}
+
+impl Type for ItemProps {
+    const SIGNATURE: &'static Signature = <HashMap<String, Value<'static>> as Type>::SIGNATURE;
+}
+
+impl<'de> Deserialize<'de> for ItemProps {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(PropsVisitor)
+    }
+}
+
+/// Reads the `a{sv}` of a `GetAll("org.kde.StatusNotifierItem")` reply.
+struct PropsVisitor;
+
+impl<'de> Visitor<'de> for PropsVisitor {
+    type Value = ItemProps;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a dictionary of StatusNotifierItem properties")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ItemProps, A::Error> {
+        let mut props = ItemProps::default();
+        while let Some((key, value)) = map.next_entry::<&str, Prop>()? {
+            match (key, value) {
+                ("Id", Prop::Text(t)) => props.id = t,
+                ("Title", Prop::Text(t)) => props.title = t,
+                ("Status", Prop::Text(t)) => props.status = ItemStatus::parse(&t),
+                ("IconName", Prop::Text(t)) => props.icon_name = t,
+                ("IconPixmap", Prop::Pixmaps(p)) => props.icon_pixmaps = p,
+                ("AttentionIconName", Prop::Text(t)) => props.attention_icon_name = t,
+                ("AttentionIconPixmap", Prop::Pixmaps(p)) => props.attention_pixmaps = p,
+                ("IconThemePath", Prop::Text(t)) => props.icon_theme_path = t,
+                ("ToolTip", Prop::Tooltip(t)) => props.tooltip = t,
+                ("Menu", Prop::Text(t)) => {
+                    props.menu = (!t.is_empty() && t != "/" && t != NO_DBUSMENU).then_some(t);
                 }
-                _ => None,
+                ("ItemIsMenu", Prop::Flag(b)) => props.item_is_menu = b,
+                _ => {}
             }
-        })
-        .collect()
-}
-
-/// The `ToolTip` `(s icon, a(iiay) pixmaps, s title, s description)` text.
-fn tooltip(value: Option<&Value<'_>>) -> String {
-    let Some(Value::Structure(s)) = value else {
-        return String::new();
-    };
-    let text = |i: usize| match s.fields().get(i) {
-        Some(Value::Str(t)) => t.as_str().trim().to_owned(),
-        _ => String::new(),
-    };
-    let title = text(2);
-    if title.is_empty() { text(3) } else { title }
-}
-
-/// Parses a `GetAll("org.kde.StatusNotifierItem")` reply.
-#[must_use]
-pub fn parse_item_props<S: std::hash::BuildHasher>(
-    map: &HashMap<String, OwnedValue, S>,
-) -> ItemProps {
-    let menu = string(map, "Menu");
-    ItemProps {
-        id: string(map, "Id"),
-        title: string(map, "Title"),
-        status: ItemStatus::parse(&string(map, "Status")),
-        icon_name: string(map, "IconName"),
-        icon_pixmaps: pixmaps(map.get("IconPixmap").map(|v| &**v)),
-        attention_icon_name: string(map, "AttentionIconName"),
-        attention_pixmaps: pixmaps(map.get("AttentionIconPixmap").map(|v| &**v)),
-        icon_theme_path: string(map, "IconThemePath"),
-        tooltip: tooltip(map.get("ToolTip").map(|v| &**v)),
-        menu: (!menu.is_empty() && menu != "/" && menu != NO_DBUSMENU).then_some(menu),
-        item_is_menu: matches!(map.get("ItemIsMenu").map(|v| &**v), Some(Value::Bool(true))),
+        }
+        Ok(props)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use zbus::zvariant::{ObjectPath, StructureBuilder};
+    use zbus::zvariant::serialized::Context;
+    use zbus::zvariant::{LE, ObjectPath, StructureBuilder, to_bytes};
 
     use super::*;
 
-    fn owned(v: &Value<'_>) -> Result<OwnedValue, Box<dyn std::error::Error>> {
-        Ok(v.try_to_owned()?)
+    type Map = HashMap<String, Value<'static>>;
+
+    /// Encodes `map` as a D-Bus `a{sv}` and decodes it the way the host does.
+    fn parse(map: &Map) -> Result<ItemProps, Box<dyn std::error::Error>> {
+        Ok(to_bytes(Context::new_dbus(LE, 0), map)?.deserialize()?.0)
     }
 
     #[test]
     fn props_parse_with_defaults_and_wrong_types_ignored() -> Result<(), Box<dyn std::error::Error>>
     {
-        let mut map = HashMap::new();
-        map.insert("Id".to_owned(), owned(&Value::from("keepassxc"))?);
-        map.insert("Title".to_owned(), owned(&Value::from("KeePassXC"))?);
-        map.insert("Status".to_owned(), owned(&Value::from("NeedsAttention"))?);
-        map.insert("IconName".to_owned(), owned(&Value::from(7_i32))?);
+        let mut map = Map::new();
+        map.insert("Id".to_owned(), Value::from("keepassxc"));
+        map.insert("Title".to_owned(), Value::from("KeePassXC"));
+        map.insert("Status".to_owned(), Value::from("NeedsAttention"));
+        map.insert("IconName".to_owned(), Value::from(7_i32));
         map.insert(
             "Menu".to_owned(),
-            owned(&Value::from(ObjectPath::try_from("/MenuBar")?))?,
+            Value::from(ObjectPath::try_from("/MenuBar")?),
         );
-        map.insert("ItemIsMenu".to_owned(), owned(&Value::from(true))?);
+        map.insert("ItemIsMenu".to_owned(), Value::from(true));
         let pix = vec![(2_i32, 1_i32, vec![255_u8, 1, 2, 3, 255, 4, 5, 6])];
-        map.insert("IconPixmap".to_owned(), owned(&Value::from(pix.clone()))?);
+        map.insert("IconPixmap".to_owned(), Value::from(pix.clone()));
         let tip = StructureBuilder::new()
             .add_field("")
             .add_field(Vec::<(i32, i32, Vec<u8>)>::new())
             .add_field("")
             .add_field("Unlocked")
             .build()?;
-        map.insert("ToolTip".to_owned(), owned(&Value::Structure(tip))?);
+        map.insert("ToolTip".to_owned(), Value::Structure(tip));
 
-        let p = parse_item_props(&map);
+        // Properties the tray does not use, of every shape, are skipped in place.
+        map.insert("WindowId".to_owned(), Value::from(7_u32));
+        map.insert("OverlayIconPixmap".to_owned(), Value::from(pix.clone()));
+        map.insert("X-Bytes".to_owned(), Value::from(vec![1_u8, 2, 3]));
+        map.insert(
+            "X-Nested".to_owned(),
+            Value::from(vec![Value::from("x"), Value::from(2.5_f64)]),
+        );
+
+        let p = parse(&map)?;
         assert_eq!(p.id, "keepassxc");
         assert_eq!(p.title, "KeePassXC");
         assert_eq!(p.status, ItemStatus::NeedsAttention);
@@ -185,16 +230,13 @@ mod tests {
         assert_eq!(p.icon_pixmaps, pix);
         assert_eq!(p.tooltip, "Unlocked", "falls back to the description");
 
-        let empty = parse_item_props(&HashMap::new());
+        let empty = parse(&Map::new())?;
         assert_eq!(empty.status, ItemStatus::Active);
         assert_eq!(empty.menu, None);
         assert!(!empty.item_is_menu);
         for none in ["/", NO_DBUSMENU] {
-            map.insert(
-                "Menu".to_owned(),
-                owned(&Value::from(ObjectPath::try_from(none)?))?,
-            );
-            assert_eq!(parse_item_props(&map).menu, None, "{none} means no menu");
+            map.insert("Menu".to_owned(), Value::from(ObjectPath::try_from(none)?));
+            assert_eq!(parse(&map)?.menu, None, "{none} means no menu");
         }
         Ok(())
     }

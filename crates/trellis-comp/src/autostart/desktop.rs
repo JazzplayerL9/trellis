@@ -44,7 +44,7 @@ pub struct PlannedApp {
 }
 
 impl PlannedApp {
-    /// `true` for the polkit agent, which is restarted at reload even if it exited earlier.
+    /// `true` for the polkit agent, which is restarted whenever it exits.
     #[must_use]
     pub const fn is_essential(&self) -> bool {
         matches!(self.source, AppSource::PolkitAgent)

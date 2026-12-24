@@ -168,6 +168,7 @@ fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
             username: String::from("testuser"),
             theme: LiveTheme::new(TrellisConfig::default().theme),
             text,
+            font_loader: None,
             authenticator: auth,
             enable_fprintd: false,
             fingerprint_finger: None,
@@ -237,6 +238,83 @@ fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
 
     let recorded = attempts.lock().map_or_else(|_| Vec::new(), |g| g.clone());
     assert_eq!(recorded, vec!["bad", "open-sesame"]);
+
+    stop_pump.store(true, Ordering::Release);
+    let _ = pump_handle.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// The locker requests the lock before it looks for a font: a font lookup that never finishes
+/// (here: until the test lets it) must not leave the desktop unlocked. The card is redrawn
+/// once the font is there.
+#[test]
+fn the_lock_does_not_wait_for_the_font() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = isolated_dir("font");
+    std::fs::create_dir_all(&dir)?;
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &dir,
+        "wayland-trellis-lock-font-0",
+        TrellisConfig::default(),
+        800,
+        600,
+    )?;
+    let socket_path = server.socket_path().to_string_lossy().into_owned();
+    let comp = Arc::new(Mutex::new(server));
+    let (stop_pump, pump_handle) = spawn_pump(&comp);
+
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (font_go, font_wait) = mpsc::channel::<()>();
+    let font = bundled_test_font()?;
+    thread::spawn(move || {
+        run_session_locker(SessionLockOptions {
+            wayland_socket: Some(socket_path),
+            username: String::from("testuser"),
+            theme: LiveTheme::new(TrellisConfig::default().theme),
+            text: Arc::new(TextRenderer::pixel_fallback()),
+            font_loader: Some(Box::new(move || {
+                let _ = font_wait.recv_timeout(Duration::from_secs(20));
+                font
+            })),
+            authenticator: Arc::new(MockAuthenticator {
+                attempts: Arc::default(),
+            }),
+            enable_fprintd: false,
+            fingerprint_finger: None,
+            ready_tx: Some(ready_tx),
+            status_tx: None,
+        })
+    });
+    let frame = || {
+        comp.lock().ok().map(|g| {
+            let black = trellis_proto::config::RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            };
+            let mut fb = trellis_comp::headless_render::Framebuffer::new(800, 600, black);
+            g.state().composite_shm_overlays(&mut fb);
+            // The card's title only: the clock below it may tick.
+            (170..205_u32)
+                .flat_map(|y| (0..800_u32).map(move |x| (x, y)))
+                .map(|(x, y)| fb.get_pixel(x, y))
+                .collect::<Vec<_>>()
+        })
+    };
+
+    ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| "the lock waited for the font")?;
+    let locked = wait_until(Duration::from_secs(2), || {
+        comp.lock()
+            .is_ok_and(|g| g.state().is_session_locked() && g.state().is_lock_surface_committed())
+    });
+    assert!(locked);
+    let before = frame();
+    font_go.send(())?;
+    let upgraded = wait_until(Duration::from_secs(3), || frame() != before);
+    assert!(upgraded, "the card was not redrawn with the loaded font");
 
     stop_pump.store(true, Ordering::Release);
     let _ = pump_handle.join();

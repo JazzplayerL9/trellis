@@ -3,7 +3,7 @@
 //! rules live in [`crate::tray::menu_ui`] (see there for why an overlay and not an
 //! `xdg_popup`); this module only owns the surface, its buffer pool, and the event routing.
 
-use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
+use smithay_client_toolkit::seat::pointer::{AxisScroll, PointerEvent, PointerEventKind};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerSurface,
@@ -33,6 +33,34 @@ pub(super) struct MenuSurface {
     configured: bool,
     /// Panels as last drawn (buffer px), for hit-testing.
     panels: Vec<PanelRect>,
+    /// Placement they were drawn with (`None` before the first frame).
+    place: Option<MenuPlacement>,
+    /// Scroll distance (logical px) not yet turned into whole rows.
+    scroll_rest: f64,
+}
+
+/// Scroll distance (logical px) per menu row: a wheel notch moves one or two rows.
+const SCROLL_PX_PER_ROW: f64 = 10.0;
+
+impl MenuSurface {
+    /// Adds one axis event and returns the whole rows to scroll by.
+    fn scroll_rows(&mut self, axis: AxisScroll) -> i32 {
+        if axis.discrete != 0 {
+            self.scroll_rest = 0.0;
+            return axis.discrete.saturating_mul(2);
+        }
+        if axis.stop || !axis.absolute.is_finite() {
+            self.scroll_rest = 0.0;
+            return 0;
+        }
+        let total = (self.scroll_rest + axis.absolute).clamp(-10_000.0, 10_000.0);
+        let rows = (total / SCROLL_PX_PER_ROW).trunc();
+        self.scroll_rest = rows.mul_add(-SCROLL_PX_PER_ROW, total);
+        // Bounded by the clamp above.
+        #[allow(clippy::cast_possible_truncation)]
+        let rows = rows as i32;
+        rows
+    }
 }
 
 impl LayerBarState {
@@ -97,13 +125,22 @@ impl LayerBarState {
             size: (0, 0),
             configured: false,
             panels: Vec::new(),
+            place: None,
+            scroll_rest: 0.0,
         });
     }
 
     /// Destroys the menu surface; `notify` tells the tray thread (the user dismissed it).
+    ///
+    /// Flushes at once: until the compositor sees the request, the invisible full-output
+    /// surface keeps swallowing the user's clicks and keys.
     pub(super) fn close_menu(&mut self, notify: bool) {
         if let Some(m) = self.menu.take() {
             self.dismissed_menu = Some(m.ui.serial());
+            drop(m);
+            if let Err(e) = self.conn.flush() {
+                tracing::debug!(error = %e, "flushing the closed tray menu failed");
+            }
             if notify && let Some(tray) = &self.tray {
                 tray.send(TrayCommand::CloseMenu);
             }
@@ -174,6 +211,7 @@ impl LayerBarState {
         else {
             return;
         };
+        m.place = Some(place);
         m.panels = m.ui.layout(place, &|label| text.measure(label, size_px));
         let mut canvas = Canvas::new(pixels, buf_w, buf_h);
         m.ui.render(&mut canvas, &m.panels, &theme, &text, size_px, scale);
@@ -197,9 +235,16 @@ impl LayerBarState {
             let px = (v * scale).clamp(0.0, f64::from(u32::MAX)) as u32;
             px
         };
-        let hit =
-            m.ui.hit(&m.panels, to_buf(ev.position.0), to_buf(ev.position.1));
+        let at = (to_buf(ev.position.0), to_buf(ev.position.1));
+        let hit = m.ui.hit(&m.panels, at.0, at.1);
         let action = match ev.kind {
+            PointerEventKind::Axis { vertical, .. } => {
+                let rows = m.scroll_rows(vertical);
+                match m.place {
+                    Some(place) if rows != 0 => m.ui.scroll_at(&m.panels, at, rows, place),
+                    _ => MenuAction::None,
+                }
+            }
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                 m.ui.pointer_motion(hit)
             }
@@ -215,10 +260,25 @@ impl LayerBarState {
             return;
         };
         let action = match &mut self.menu {
-            Some(m) => m.ui.key(key),
+            Some(m) => {
+                let action = m.ui.key(key);
+                if let Some(place) = m.place {
+                    m.ui.reveal_hover(place);
+                }
+                action
+            }
             None => return,
         };
         self.apply_menu_action(action);
+    }
+
+    /// The keyboard left `surface`. The menu holds the keyboard exclusively, so losing it means
+    /// the session was locked or another launcher or menu took over: close, rather than
+    /// reappear over the desktop after the unlock.
+    pub(super) fn keyboard_left(&mut self, surface: &wl_surface::WlSurface) {
+        if self.is_menu_surface(surface) {
+            self.close_menu(true);
+        }
     }
 
     fn apply_menu_action(&mut self, action: MenuAction) {

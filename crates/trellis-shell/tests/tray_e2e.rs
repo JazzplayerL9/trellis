@@ -5,7 +5,8 @@
 //! Checks that the app's icon pixels show up in the bar buffer the compositor captured, that
 //! a right click on the icon opens the dbusmenu in an overlay surface which takes the
 //! keyboard (`Escape` closes it), and that clicking a row sends `Event(id, "clicked")` to the
-//! app. Nothing touches the host session bus or the live desktop.
+//! app. Also: a click still in flight when the menu closes does not reach the bar, and
+//! locking the session closes the menu. Nothing touches the host session bus or the live desktop.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,11 +18,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use smithay::backend::input::ButtonState;
 use trellis_comp::HeadlessWaylandServer;
 use trellis_proto::TrellisConfig;
-use trellis_shell::LayerShellClient;
 use trellis_shell::ipc_client::LiveShellState;
+use trellis_shell::pam::Authenticator;
 use trellis_shell::text::TextRenderer;
 use trellis_shell::tray::icon::IconSearch;
 use trellis_shell::tray::spawn_tray_on;
+use trellis_shell::{LayerShellClient, LiveTheme, SessionLockOptions, run_session_locker};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, StructureBuilder, Value};
 use zbus::{Connection, interface};
 
@@ -92,6 +94,7 @@ struct FakeItem {
     /// One `IconPixmap` entry: ARGB32, network byte order.
     argb: [u8; 4],
     menu: String,
+    calls: Arc<Mutex<Vec<String>>>,
 }
 
 #[interface(name = "org.kde.StatusNotifierItem")]
@@ -114,6 +117,12 @@ impl FakeItem {
     #[zbus(property)]
     fn menu(&self) -> OwnedObjectPath {
         OwnedObjectPath::try_from(self.menu.as_str()).unwrap_or_default()
+    }
+
+    fn activate(&self, x: i32, y: i32) {
+        if let Ok(mut c) = self.calls.lock() {
+            c.push(format!("Activate {x} {y}"));
+        }
     }
 }
 
@@ -180,6 +189,7 @@ fn start_app(
             status: "Active".to_owned(),
             argb: [255, 255, 0, 0],
             menu: "/Menu".to_owned(),
+            calls: Arc::clone(&calls),
         };
         conn.object_server().at("/StatusNotifierItem", item).await?;
         conn.object_server().at("/Menu", FakeMenu { calls }).await?;
@@ -273,17 +283,38 @@ fn tray_icon_is_drawn_and_its_menu_opens_closes_and_clicks() -> TestResult {
     result
 }
 
+/// Never unlocks.
+struct NoAuth;
+
+impl Authenticator for NoAuth {
+    fn authenticate(&self, _: &str, _: &str) -> Result<(), String> {
+        Err("no".to_owned())
+    }
+}
+
+/// Lets the bar handle its events and draw.
+fn pump_bar(bar: &mut LayerShellClient) -> TestResult {
+    bar.redraw_and_flush()?;
+    bar.roundtrip()?;
+    Ok(())
+}
+
+/// Presses and releases evdev `button` at `at`.
+fn click(comp: &Mutex<HeadlessWaylandServer>, at: (f64, f64), button: u32) -> TestResult {
+    let mut c = comp.lock().map_err(|_| "compositor mutex poisoned")?;
+    c.handle_pointer_absolute(at.0, at.1)?;
+    c.handle_pointer_button(button, ButtonState::Pressed)?;
+    c.handle_pointer_button(button, ButtonState::Released)?;
+    drop(c);
+    Ok(())
+}
+
 /// The interactive part: icon pixels, right click → menu, Escape, click a row.
 fn drive(
     bar: &mut LayerShellClient,
     comp: &Mutex<HeadlessWaylandServer>,
     calls: &Mutex<Vec<String>>,
 ) -> TestResult {
-    let pump_bar = |bar: &mut LayerShellClient| -> TestResult {
-        bar.redraw_and_flush()?;
-        bar.roundtrip()?;
-        Ok(())
-    };
     let mut x = None;
     wait_until("the tray icon in the bar buffer", || {
         let _ = pump_bar(bar);
@@ -291,20 +322,7 @@ fn drive(
         x.is_some()
     })?;
     let icon_x = f64::from(x.ok_or("icon")?) + 10.0;
-    let with_comp = |f: &mut dyn FnMut(&mut HeadlessWaylandServer) -> TestResult| -> TestResult {
-        let mut guard = comp.lock().map_err(|_| "compositor mutex poisoned")?;
-        f(&mut guard)
-    };
-    let right_click = |at: (f64, f64), button: u32| -> TestResult {
-        with_comp(&mut |c| {
-            c.handle_pointer_absolute(at.0, at.1)?;
-            c.handle_pointer_button(button, ButtonState::Pressed)?;
-            c.handle_pointer_button(button, ButtonState::Released)?;
-            Ok(())
-        })
-    };
-
-    right_click((icon_x, 14.0), 0x111)?;
+    click(comp, (icon_x, 14.0), 0x111)?;
     wait_until("the menu surface", || {
         let _ = pump_bar(bar);
         bar.tray_menu_open()
@@ -319,18 +337,22 @@ fn drive(
     for _ in 0..20 {
         let _ = pump_bar(bar);
     }
-    with_comp(&mut |c| {
+    {
+        let mut c = comp.lock().map_err(|_| "compositor mutex poisoned")?;
         c.inject_evdev_key(1, true)?;
         c.inject_evdev_key(1, false)?;
-        Ok(())
-    })?;
+    }
     wait_until("Escape to close the menu", || {
-        let _ = pump_bar(bar);
+        let _ = bar.roundtrip();
         !bar.tray_menu_open()
+    })?;
+    wait_until("the menu surface to go away", || {
+        comp.lock()
+            .is_ok_and(|c| c.state().layer_surface_count() == 1)
     })?;
 
     // Open again and click the "Quit" row (first row: bar 28 + gap 4 + padding 6 + half row 13).
-    right_click((icon_x, 14.0), 0x111)?;
+    click(comp, (icon_x, 14.0), 0x111)?;
     wait_until("the menu again", || {
         let _ = pump_bar(bar);
         bar.tray_menu_open()
@@ -338,7 +360,10 @@ fn drive(
     for _ in 0..20 {
         let _ = pump_bar(bar);
     }
-    right_click((icon_x, 51.0), 0x110)?;
+    // A second click queued before the bar has closed the menu is not a click on the bar (it
+    // would land on the tray icon at the same x).
+    click(comp, (icon_x, 51.0), 0x110)?;
+    click(comp, (icon_x, 51.0), 0x110)?;
     wait_until("the click to reach the app", || {
         let _ = pump_bar(bar);
         calls
@@ -346,6 +371,64 @@ fn drive(
             .is_ok_and(|c| c.iter().any(|x| x == "Event 1 clicked"))
     })?;
     wait_until("the menu to close after the click", || {
+        let _ = pump_bar(bar);
+        !bar.tray_menu_open()
+    })?;
+    for _ in 0..20 {
+        let _ = pump_bar(bar);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let activated = |calls: &Mutex<Vec<String>>| {
+        calls
+            .lock()
+            .is_ok_and(|c| c.iter().any(|x| x.starts_with("Activate")))
+    };
+    assert!(!activated(calls), "the late click reached the bar");
+    // The bar's own clicks still work.
+    click(comp, (icon_x, 14.0), 0x110)?;
+    wait_until("a click on the icon", || {
+        let _ = pump_bar(bar);
+        activated(calls)
+    })?;
+    lock_closes_the_menu(bar, comp, icon_x)
+}
+
+/// Locking the session closes an open menu.
+fn lock_closes_the_menu(
+    bar: &mut LayerShellClient,
+    comp: &Mutex<HeadlessWaylandServer>,
+    icon_x: f64,
+) -> TestResult {
+    click(comp, (icon_x, 14.0), 0x111)?;
+    wait_until("the menu before locking", || {
+        let _ = pump_bar(bar);
+        bar.tray_menu_open()
+    })?;
+    for _ in 0..20 {
+        let _ = pump_bar(bar);
+    }
+    assert!(bar.tray_menu_open());
+    let socket = comp
+        .lock()
+        .map_err(|_| "compositor mutex poisoned")?
+        .socket_path()
+        .to_string_lossy()
+        .into_owned();
+    std::thread::spawn(move || {
+        run_session_locker(SessionLockOptions {
+            wayland_socket: Some(socket),
+            username: "testuser".to_owned(),
+            theme: LiveTheme::new(TrellisConfig::default().theme),
+            text: Arc::new(TextRenderer::pixel_fallback()),
+            font_loader: None,
+            authenticator: Arc::new(NoAuth),
+            enable_fprintd: false,
+            fingerprint_finger: None,
+            ready_tx: None,
+            status_tx: None,
+        })
+    });
+    wait_until("the lock to close the menu", || {
         let _ = pump_bar(bar);
         !bar.tray_menu_open()
     })?;

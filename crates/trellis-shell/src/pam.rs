@@ -470,6 +470,25 @@ pub fn fprint_next(attempt: FprintAttempt, lost_in_row: u32) -> FprintNext {
     FprintNext::RetryAfter(REARM_PAUSE)
 }
 
+/// What to tell the user when the reader was lost after `lost_in_row` earlier losses in a row.
+///
+/// "Restarting" the first time, and once, after a few failed restarts, that
+/// the reader is not available. Between and after those it stays quiet (the retries go on), so
+/// a dead reader neither repeats a message every few seconds nor keeps covering the password
+/// prompt's own messages.
+#[must_use]
+pub fn reader_lost_notice(lost_in_row: u32) -> Option<FprintEvent> {
+    match lost_in_row {
+        0 => Some(FprintEvent::Retry(String::from(
+            "Fingerprint reader restarting...",
+        ))),
+        3 => Some(FprintEvent::Retry(String::from(
+            "Fingerprint reader not responding - use your password",
+        ))),
+        _ => None,
+    }
+}
+
 /// Background `fprintd-verify` monitor killed automatically when the lock screen exits.
 #[derive(Debug)]
 pub struct FprintdWatcher {
@@ -552,10 +571,9 @@ impl FprintdWatcher {
                         pause
                     }
                     FprintNext::ReaderLostRetryAfter(pause) => {
+                        let notice = reader_lost_notice(lost_in_row);
                         lost_in_row = lost_in_row.saturating_add(1);
-                        let notice =
-                            FprintEvent::Retry(String::from("Fingerprint reader restarting..."));
-                        if worker_tx.send(notice).is_err() {
+                        if notice.is_some_and(|n| worker_tx.send(n).is_err()) {
                             break;
                         }
                         pause
@@ -635,8 +653,17 @@ mod tests {
 
     use super::{
         FprintAttempt, FprintEvent, FprintNext, REARM_PAUSE, fprint_next, fprintd_verify_args,
-        parse_fprintd_line, select_pam_service_in, zeroize_string,
+        parse_fprintd_line, reader_lost_notice, select_pam_service_in, zeroize_string,
     };
+
+    #[test]
+    fn a_dead_reader_is_mentioned_twice_not_at_every_retry() {
+        let said: Vec<u32> = (0..50)
+            .filter(|n| reader_lost_notice(*n).is_some())
+            .collect();
+        assert_eq!(said, [0, 3]);
+        assert_ne!(reader_lost_notice(0), reader_lost_notice(3));
+    }
 
     #[test]
     fn zeroize_string_clears_all_bytes_and_empties_length() {

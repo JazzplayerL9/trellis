@@ -27,7 +27,13 @@
 //! restarts only the apps that died with the old compositor. "Ready" is the
 //! [`ReadyMarker`] the `--drm` child writes once its event loop is about to run (with the
 //! `XWayland` `DISPLAY`, if up); after [`READY_TIMEOUT`] without one the wrapper starts apps
-//! anyway.
+//! anyway. On a cold login `XWayland` is often still starting at that point: the marker then
+//! says so, and the wrapper gives it up to [`X11_GRACE`] more, because an X11-only app
+//! started without `DISPLAY` just exits. The child rewrites the marker when `DISPLAY` is
+//! known.
+//!
+//! When the session ends (any child exit but a reload, too many reloads, or `SIGTERM`,
+//! `SIGINT` or `SIGHUP` to the wrapper) the apps it started are stopped.
 
 use std::fs::File;
 use std::io::Write as _;
@@ -36,6 +42,8 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use smithay::reexports::rustix;
@@ -53,6 +61,10 @@ pub const RELOAD_BURST_WINDOW: Duration = Duration::from_secs(30);
 /// autostart apps anyway.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long autostart waits, after the compositor is ready, for an `XWayland` that is still
+/// starting.
+pub const X11_GRACE: Duration = Duration::from_secs(15);
+
 /// How often the wrapper checks on the compositor child and reaps autostart apps.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -64,6 +76,10 @@ pub struct ReadyMarker {
     pub pid: u32,
     /// The `XWayland` `DISPLAY` (e.g. `":0"`), if `XWayland` was ready.
     pub x11_display: Option<String>,
+    /// Whether `XWayland` is still starting; the marker is then written again once its
+    /// `DISPLAY` is known. (Absent in markers from older versions.)
+    #[serde(default)]
+    pub x11_pending: bool,
 }
 
 /// Where the [`ReadyMarker`] lives.
@@ -77,7 +93,11 @@ pub fn ready_marker_path(runtime_dir: &Path) -> PathBuf {
 ///
 /// # Errors
 /// Returns the I/O error if the directory is not private or the file cannot be written.
-pub fn write_ready_marker(runtime_dir: &Path, x11_display: Option<&str>) -> std::io::Result<()> {
+pub fn write_ready_marker(
+    runtime_dir: &Path,
+    x11_display: Option<&str>,
+    x11_pending: bool,
+) -> std::io::Result<()> {
     let path = ready_marker_path(runtime_dir);
     if let Some(parent) = path.parent() {
         trellis_proto::runtime_paths::ensure_private_dir(parent)?;
@@ -85,6 +105,7 @@ pub fn write_ready_marker(runtime_dir: &Path, x11_display: Option<&str>) -> std:
     let marker = ReadyMarker {
         pid: std::process::id(),
         x11_display: x11_display.map(ToOwned::to_owned),
+        x11_pending,
     };
     let json = serde_json::to_vec(&marker).map_err(std::io::Error::other)?;
     let tmp = path.with_extension(format!("tmp.{}", marker.pid));
@@ -262,7 +283,6 @@ pub fn run_session(
     let bound = bind_display(runtime_dir, display)?;
     let exe = child_executable()?;
     let fd = bound.listener.as_raw_fd().to_string();
-    let mut reloads: Vec<Instant> = Vec::new();
     info!(socket = %bound.socket_path.display(), "trellis session wrapper holding Wayland socket");
 
     let config = crate::runtime_config::load_config_or_default(
@@ -271,19 +291,99 @@ pub fn run_session(
     let mut autostart = LiveAutostart::new(runtime_dir, display, &config);
     let marker = ready_marker_path(runtime_dir);
 
-    loop {
-        let _ = std::fs::remove_file(&marker);
+    let mut spawn = || {
         let mut command = Command::new(&exe);
         command
             .args(["--drm", "--wayland-display", display, "--wayland-fd", &fd])
             .args(extra_child_args);
-        let mut child = spawn_compositor(&mut command, &bound.listener)?;
-        let code = supervise_child(&mut child, &marker, &mut autostart)?;
+        spawn_compositor(&mut command, &bound.listener)
+    };
+    drive_session(
+        &mut spawn,
+        &marker,
+        &mut autostart,
+        &mut restart_user_services,
+        &termination_flag(),
+    )
+}
+
+/// The apps that belong to the session, as the wrapper sees them (live:
+/// [`LiveAutostart`]; tests: a recorder).
+pub trait SessionApps {
+    /// A compositor is ready (`x11_display` once `XWayland` is up): start or reconcile apps.
+    fn compositor_ready(&mut self, x11_display: Option<&str>);
+    /// `XWayland` came up only after [`Self::compositor_ready`]: later starts get `DISPLAY`.
+    fn display_ready(&mut self, x11_display: &str);
+    /// Called periodically while the compositor runs.
+    fn poll(&mut self);
+    /// The compositor exited for a reload.
+    fn compositor_exited(&mut self);
+    /// The session is over: stop the apps.
+    fn session_ended(&mut self);
+}
+
+/// Exit code reported when a signal ended the session (128 + `SIGTERM`).
+const EXIT_TERMINATED: i32 = 143;
+
+/// A flag that `SIGTERM`, `SIGINT` or `SIGHUP` to this process sets from now on, instead of
+/// killing it outright, so the session can still be ended properly. Outside a Tokio runtime
+/// the signals keep their default effect.
+fn termination_flag() -> Arc<AtomicBool> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let flag = Arc::new(AtomicBool::new(false));
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return flag;
+    };
+    for kind in [
+        SignalKind::terminate(),
+        SignalKind::interrupt(),
+        SignalKind::hangup(),
+    ] {
+        match signal(kind) {
+            Ok(mut stream) => {
+                let flag = Arc::clone(&flag);
+                runtime.spawn(async move {
+                    let _ = stream.recv().await;
+                    flag.store(true, Ordering::Release);
+                });
+            }
+            Err(err) => warn!(?kind, error = %err, "cannot watch for a termination signal"),
+        }
+    }
+    flag
+}
+
+/// Runs compositors from `spawn` until the session ends, then stops `apps` (however it ends).
+fn drive_session(
+    spawn: &mut dyn FnMut() -> Result<Child, SessionWrapperError>,
+    marker: &Path,
+    apps: &mut dyn SessionApps,
+    on_reload: &mut dyn FnMut(),
+    terminate: &AtomicBool,
+) -> Result<i32, SessionWrapperError> {
+    let outcome = run_compositors(spawn, marker, apps, on_reload, terminate);
+    apps.session_ended();
+    outcome
+}
+
+/// The reload loop; returns the session's exit code.
+fn run_compositors(
+    spawn: &mut dyn FnMut() -> Result<Child, SessionWrapperError>,
+    marker: &Path,
+    apps: &mut dyn SessionApps,
+    on_reload: &mut dyn FnMut(),
+    terminate: &AtomicBool,
+) -> Result<i32, SessionWrapperError> {
+    let mut reloads: Vec<Instant> = Vec::new();
+    loop {
+        let _ = std::fs::remove_file(marker);
+        let mut child = spawn()?;
+        let code = supervise_child(&mut child, marker, apps, terminate)?;
         if code != i32::from(EXIT_CODE_RELOAD) {
             info!(code, "trellis-comp exited; ending session");
             return Ok(code);
         }
-        autostart.compositor_exited();
+        apps.compositor_exited();
         let now = Instant::now();
         reloads.retain(|t| now.duration_since(*t) < RELOAD_BURST_WINDOW);
         reloads.push(now);
@@ -292,7 +392,7 @@ pub fn run_session(
             return Ok(1);
         }
         info!("live reload: restarting trellis-comp on the same Wayland socket");
-        restart_user_services();
+        on_reload();
     }
 }
 
@@ -311,30 +411,98 @@ fn spawn_compositor(
     spawned
 }
 
+/// Decides when autostart begins for one compositor, from its [`ReadyMarker`].
+struct ReadyWatch {
+    /// When to stop waiting for a marker.
+    deadline: Instant,
+    /// When to stop waiting for `DISPLAY` (set by the first marker without one).
+    x11_deadline: Option<Instant>,
+    /// Whether apps have been told the compositor is ready.
+    started: bool,
+    /// Whether the marker has nothing more to say.
+    settled: bool,
+}
+
+impl ReadyWatch {
+    fn new(now: Instant) -> Self {
+        Self {
+            deadline: now + READY_TIMEOUT,
+            x11_deadline: None,
+            started: false,
+            settled: false,
+        }
+    }
+
+    /// Looks at the marker (`read` is not called once it is settled) and informs `apps`.
+    fn check(
+        &mut self,
+        read: &dyn Fn() -> Option<ReadyMarker>,
+        apps: &mut dyn SessionApps,
+        now: Instant,
+    ) {
+        let found = if self.settled { None } else { read() };
+        match found {
+            Some(ReadyMarker {
+                x11_display: Some(display),
+                ..
+            }) => {
+                self.settled = true;
+                if self.started {
+                    apps.display_ready(&display);
+                } else {
+                    self.start(apps, Some(&display));
+                }
+            }
+            Some(marker) => {
+                self.settled = !marker.x11_pending;
+                let x11_deadline = *self.x11_deadline.get_or_insert(now + X11_GRACE);
+                if !self.started && (self.settled || now >= x11_deadline) {
+                    if !self.settled {
+                        warn!("XWayland is not up yet; starting autostart apps without DISPLAY");
+                    }
+                    self.start(apps, None);
+                }
+            }
+            None if !self.started && now >= self.deadline => {
+                warn!("compositor did not report ready in time; starting autostart apps anyway");
+                self.start(apps, None);
+            }
+            None => {}
+        }
+    }
+
+    fn start(&mut self, apps: &mut dyn SessionApps, display: Option<&str>) {
+        self.started = true;
+        apps.compositor_ready(display);
+    }
+}
+
 /// Waits for the compositor `child` to exit, returning its exit code, while starting or
-/// reconciling autostart once it reports ready (or after [`READY_TIMEOUT`]) and reaping
-/// autostart apps in between.
+/// reconciling autostart once it reports ready (see [`ReadyWatch`]) and polling the apps in
+/// between. If `terminate` becomes set, ends the child and returns [`EXIT_TERMINATED`].
 fn supervise_child(
     child: &mut Child,
     marker: &Path,
-    autostart: &mut LiveAutostart,
+    apps: &mut dyn SessionApps,
+    terminate: &AtomicBool,
 ) -> Result<i32, SessionWrapperError> {
-    let deadline = Instant::now() + READY_TIMEOUT;
-    let mut ready = false;
+    let mut watch = ReadyWatch::new(Instant::now());
+    let pid = child.id();
     loop {
+        if terminate.load(Ordering::Acquire) {
+            info!("asked to terminate; ending session");
+            // The compositor has no `SIGTERM` handler, so nothing is lost by `SIGKILL`.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(EXIT_TERMINATED);
+        }
         if let Some(status) = child.try_wait().map_err(io_err("wait for trellis-comp"))? {
             return Ok(status.code().unwrap_or(1));
         }
-        if ready {
-            autostart.poll();
-        } else if let Some(found) = read_ready_marker(marker, child.id()) {
-            ready = true;
-            autostart.compositor_ready(found.x11_display.as_deref());
-        } else if Instant::now() >= deadline {
-            ready = true;
-            warn!("compositor did not report ready in time; starting autostart apps anyway");
-            autostart.compositor_ready(None);
+        if watch.started {
+            apps.poll();
         }
+        watch.check(&|| read_ready_marker(marker, pid), apps, Instant::now());
         std::thread::sleep(POLL_INTERVAL);
     }
 }
@@ -429,13 +597,14 @@ mod tests {
         let dir = scratch("ready");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
-        write_ready_marker(&dir, Some(":0"))?;
+        write_ready_marker(&dir, Some(":0"), false)?;
         let path = ready_marker_path(&dir);
         assert_eq!(
             read_ready_marker(&path, std::process::id()),
             Some(ReadyMarker {
                 pid: std::process::id(),
                 x11_display: Some(":0".to_owned()),
+                x11_pending: false,
             })
         );
         assert_eq!(
@@ -454,6 +623,131 @@ mod tests {
         assert_eq!(read_ready_marker(&path, std::process::id()), None);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    /// Records what the wrapper tells the apps.
+    #[derive(Default)]
+    struct Recorder(Vec<String>);
+
+    impl SessionApps for Recorder {
+        fn compositor_ready(&mut self, x11_display: Option<&str>) {
+            self.0.push(format!("ready {x11_display:?}"));
+        }
+        fn display_ready(&mut self, x11_display: &str) {
+            self.0.push(format!("display {x11_display}"));
+        }
+        fn poll(&mut self) {}
+        fn compositor_exited(&mut self) {
+            self.0.push("reload".to_owned());
+        }
+        fn session_ended(&mut self) {
+            self.0.push("end".to_owned());
+        }
+    }
+
+    /// Runs [`drive_session`] with children that exit with `codes` in turn (then fail to
+    /// spawn); returns the outcome and what the apps were told.
+    fn drive(codes: &[i32]) -> (Result<i32, SessionWrapperError>, Vec<String>) {
+        let mut left = codes.iter();
+        let mut spawn = || {
+            let code = left
+                .next()
+                .ok_or(SessionWrapperError::NotASocket(-1))?
+                .to_string();
+            Command::new("/bin/sh")
+                .args(["-c", &format!("exit {code}")])
+                .spawn()
+                .map_err(io_err("sh"))
+        };
+        let mut apps = Recorder::default();
+        let outcome = drive_session(
+            &mut spawn,
+            Path::new("/nonexistent/trellis-marker"),
+            &mut apps,
+            &mut || {},
+            &AtomicBool::new(false),
+        );
+        (outcome, apps.0)
+    }
+
+    #[test]
+    fn apps_are_stopped_when_the_session_ends_but_not_at_a_reload() {
+        let reload = i32::from(EXIT_CODE_RELOAD);
+        let (code, told) = drive(&[reload, reload, 0]);
+        assert_eq!(code.ok(), Some(0));
+        assert_eq!(told, ["reload", "reload", "end"]);
+        // A crash, a reload loop and a failed spawn end the session too.
+        let (code, told) = drive(&[3]);
+        assert_eq!((code.ok(), told), (Some(3), vec!["end".to_owned()]));
+        let (code, told) = drive(&[reload; MAX_RELOADS_PER_WINDOW + 1]);
+        assert_eq!(code.ok(), Some(1));
+        assert_eq!(told.iter().filter(|t| *t == "end").count(), 1);
+        let (code, told) = drive(&[reload]);
+        assert!(code.is_err());
+        assert_eq!(told, ["reload", "end"]);
+    }
+
+    #[test]
+    fn a_termination_signal_ends_the_compositor_and_the_apps() {
+        let mut spawn = || {
+            Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .map_err(io_err("sleep"))
+        };
+        let mut apps = Recorder::default();
+        let started = Instant::now();
+        let code = drive_session(
+            &mut spawn,
+            Path::new("/nonexistent/trellis-marker"),
+            &mut apps,
+            &mut || {},
+            &AtomicBool::new(true),
+        );
+        assert_eq!(code.ok(), Some(EXIT_TERMINATED));
+        assert_eq!(apps.0, ["end"]);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn autostart_waits_for_a_late_xwayland_within_limits() {
+        let marker = |display: Option<&str>, x11_pending| {
+            Some(ReadyMarker {
+                pid: 1,
+                x11_display: display.map(ToOwned::to_owned),
+                x11_pending,
+            })
+        };
+        let t0 = Instant::now();
+        let secs = |s: u64| t0 + Duration::from_secs(s);
+
+        // XWayland takes three seconds: apps start then, with DISPLAY.
+        let (mut watch, mut apps) = (ReadyWatch::new(t0), Recorder::default());
+        watch.check(&|| None, &mut apps, t0);
+        watch.check(&|| marker(None, true), &mut apps, secs(1));
+        watch.check(&|| marker(None, true), &mut apps, secs(3));
+        assert!(apps.0.is_empty(), "{:?}", apps.0);
+        watch.check(&|| marker(Some(":0"), false), &mut apps, secs(4));
+        watch.check(&|| marker(Some(":0"), false), &mut apps, secs(5));
+        assert_eq!(apps.0, [r#"ready Some(":0")"#]);
+
+        // It takes longer than the grace period: apps start without it, and later starts
+        // still get it.
+        let (mut watch, mut apps) = (ReadyWatch::new(t0), Recorder::default());
+        watch.check(&|| marker(None, true), &mut apps, t0);
+        watch.check(&|| marker(None, true), &mut apps, t0 + X11_GRACE);
+        watch.check(&|| marker(Some(":1"), false), &mut apps, secs(60));
+        assert_eq!(apps.0, ["ready None", "display :1"]);
+
+        // No XWayland at all: no waiting.
+        let (mut watch, mut apps) = (ReadyWatch::new(t0), Recorder::default());
+        watch.check(&|| marker(None, false), &mut apps, t0);
+        assert_eq!(apps.0, ["ready None"]);
+
+        // No marker at all.
+        let (mut watch, mut apps) = (ReadyWatch::new(t0), Recorder::default());
+        watch.check(&|| None, &mut apps, t0 + READY_TIMEOUT);
+        assert_eq!(apps.0, ["ready None"]);
     }
 
     #[test]

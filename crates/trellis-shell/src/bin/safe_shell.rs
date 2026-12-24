@@ -96,6 +96,7 @@ fn run_fallback_locker(wayland_socket: Option<&Path>) -> ExitCode {
         // The safe locker must work even when fonts or fontconfig are broken, so it skips the
         // font lookup entirely and draws with the built-in pixel font.
         text: Arc::new(TextRenderer::pixel_fallback()),
+        font_loader: None,
         authenticator: Arc::new(PamAuthenticator::for_system()),
         enable_fprintd: true,
         // No config is read in safe mode, so fprintd's default finger applies; the password

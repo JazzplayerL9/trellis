@@ -192,6 +192,7 @@ fn the_lock_screen_uses_the_accent_of_the_time_of_day() -> TestResult {
         username: "tester".into(),
         theme: LiveTheme::new(theme(true)),
         text: font()?,
+        font_loader: None,
         authenticator: Arc::new(OneLetter),
         enable_fprintd: false,
         fingerprint_finger: None,

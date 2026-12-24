@@ -95,6 +95,8 @@ position = "center"     # "center", "top" or "bottom"
 # command = ["fuzzel"]  # run any other launcher instead (argv, no shell)
 ```
 
+Terminal programs (`Terminal=true`, such as `btop`) picked in the launcher run in a `shpool` session of their own when `shpool` is installed, so they survive `trellis-reload` just like `Super+Enter` terminals. If a reload would end a program in any other terminal, `trellis-reload` refuses and names it (`--force` reloads anyway); so does `Super+Ctrl+R`, unless pressed again within 10 seconds.
+
 Without `bemenu` or `j4-dmenu-desktop` on `PATH`, `Super+R` falls back to the older terminal launcher (`foot` running `trellis-shell --launcher`).
 
 ### Startup Programs and the Polkit Agent
@@ -166,6 +168,7 @@ Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and
 | `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
 | Look and motion: rounded corners, gradient borders, shadows, generated backdrop or wallpaper, window and tag animations (`[theme]`) | 2 | Tested on the CPU compositor and software GLES, pixel-compared; not yet verified on hardware |
 | `Super+Space` AI chat panel (`trellis-shell --chat` → `trellis-ai ask --events`; streamed replies, stop, copy/paste, optional `[ai.voice]`; refused during Privacy Blackout) | 3 | Headless E2E-tested with a fake `trellis-ai`; not yet verified on hardware or with a real provider |
+| `trellis-speak` (`cadenzia`/Kokoro voice kept loaded; speaks chat replies sentence by sentence as they stream; one voice per session) | 3 | Tested with a fake voice and player; not yet heard through real speakers |
 | System tray: `StatusNotifierWatcher` (served when free) + host, item icons (pixmaps, PNG theme lookup), click dispatch, dbusmenu popup (overlay layer surface, keyboard + pointer) | 2 | Tested on a private `dbus-daemon` and a headless compositor; not yet verified on hardware; no SVG icons or tooltips |
 | Stay awake: app idle inhibitors (`zwp_idle_inhibit_manager_v1`), `trellis-awake on\|sleep\|off\|toggle\|blank\|status`, `Super+Shift+A` (no idle lock; the screen may go dark after `privacy.screen_off_awake_secs` and wakes unlocked) / `Super+Ctrl+A` (also a logind block on sleep and lid close, released at `privacy.awake_battery_release_pct` on battery), `Super+Shift+B` (screen off now), bar indicator, `privacy.stay_awake_default` | 2 | Headless E2E-tested with a fake logind; not yet verified on hardware |
 | `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |

@@ -6,7 +6,8 @@
 //! 2. **Themed bemenu** (the default) — `j4-dmenu-desktop` reads the installed `.desktop`
 //!    files (sorted by use through `--usage-log`) and pipes their names into `bemenu`, whose
 //!    font, line height, border and colors come from `[bar]` and `[theme]` so the menu looks
-//!    like the bar. Terminal apps open in `foot`; GUI apps start through
+//!    like the bar. Terminal apps open in `foot`, inside a shpool session that survives reloads
+//!    when those are enabled ([`crate::terminal_app`]); GUI apps start through
 //!    `trellis-shell --exec-app`, which adds the same Chromium/Brave Wayland and password-store
 //!    flags the old launcher added.
 //! 3. **Terminal fallback** — `j4-dmenu-desktop` or `bemenu` is not on `PATH`: the older
@@ -47,6 +48,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::terminal_app::{RUN_IN_TERMINAL_FLAG, RUNNER_PROGRAM};
 use trellis_proto::config::{LauncherPosition, RgbaColor, TrellisConfig};
 
 /// The `.desktop` lister that feeds bemenu.
@@ -91,12 +93,14 @@ pub struct LauncherCommand {
 /// Chooses and builds the `Super+R` launcher command.
 ///
 /// `usage_log` is the `j4-dmenu-desktop` frecency file (see [`usage_log_path`]); `None` leaves
-/// apps in name order. `on_path` answers whether a program can be run (inject
+/// apps in name order. With `sessions`, terminal apps run in shpool sessions
+/// ([`crate::terminal_app`]). `on_path` answers whether a program can be run (inject
 /// [`program_on_path`] in production, a fake in tests).
 #[must_use]
 pub fn plan_launcher(
     config: &TrellisConfig,
     usage_log: Option<&Path>,
+    sessions: bool,
     on_path: impl Fn(&str) -> bool,
 ) -> LauncherCommand {
     if let Some(argv) = config.launcher.command.as_ref().filter(|a| !a.is_empty()) {
@@ -115,11 +119,22 @@ pub fn plan_launcher(
     let Some(dmenu) = dmenu_command_line(BEMENU, &bemenu_args(config)) else {
         return terminal_fallback(Vec::new());
     };
+    let (term, term_mode) = if sessions && on_path(RUNNER_PROGRAM) {
+        // `custom` replaces the placeholders in a list of arguments; no shell is involved.
+        (
+            format!(
+                "--term={RUNNER_PROGRAM} {RUN_IN_TERMINAL_FLAG} --title={{name}} -- {{cmdline@}}"
+            ),
+            "--term-mode=custom",
+        )
+    } else {
+        (format!("--term={LAUNCHER_TERMINAL}"), "--term-mode=kitty")
+    };
     let mut argv = vec![
         J4_DMENU_DESKTOP.to_owned(),
         format!("--dmenu={dmenu}"),
-        format!("--term={LAUNCHER_TERMINAL}"),
-        "--term-mode=kitty".to_owned(),
+        term,
+        term_mode.to_owned(),
         "--no-generic".to_owned(),
         "--case-insensitive".to_owned(),
     ];
@@ -348,6 +363,27 @@ mod tests {
     }
 
     #[test]
+    fn terminal_apps_run_in_sessions_when_those_are_enabled() {
+        let cfg = TrellisConfig::default();
+        let plan = plan_launcher(&cfg, None, true, |_| true);
+        assert_eq!(
+            plan.argv.get(2..4),
+            Some(
+                &[
+                    "--term=trellis-comp --run-in-terminal --title={name} -- {cmdline@}".to_owned(),
+                    "--term-mode=custom".to_owned(),
+                ][..]
+            )
+        );
+        for plan in [
+            plan_launcher(&cfg, None, false, |_| true),
+            plan_launcher(&cfg, None, true, |p| p != RUNNER_PROGRAM),
+        ] {
+            assert!(plan.argv.contains(&"--term=foot".to_owned()));
+        }
+    }
+
+    #[test]
     fn default_theme_maps_to_exact_bemenu_flags() {
         let args = bemenu_args(&TrellisConfig::default());
         let expected: Vec<String> = [
@@ -465,7 +501,7 @@ mod tests {
         let mut cfg = TrellisConfig::default();
         cfg.bar.font_family = "monospace".to_owned();
         let usage = PathBuf::from("/home/u/.local/state/trellis/launcher-usage");
-        let plan = plan_launcher(&cfg, Some(&usage), all_present);
+        let plan = plan_launcher(&cfg, Some(&usage), false, all_present);
         assert_eq!(plan.kind, LauncherKind::Bemenu);
         assert_eq!(
             plan.argv,
@@ -504,7 +540,7 @@ mod tests {
             },
             ..TrellisConfig::default()
         };
-        let plan = plan_launcher(&cfg, None, |_| false);
+        let plan = plan_launcher(&cfg, None, false, |_| false);
         assert_eq!(plan.kind, LauncherKind::Custom);
         assert_eq!(plan.argv, argv);
     }
@@ -519,7 +555,7 @@ mod tests {
             ..TrellisConfig::default()
         };
         assert_eq!(
-            plan_launcher(&cfg, None, all_present).kind,
+            plan_launcher(&cfg, None, false, all_present).kind,
             LauncherKind::Bemenu
         );
     }
@@ -550,7 +586,7 @@ mod tests {
                 vec![J4_DMENU_DESKTOP, BEMENU],
             ),
         ] {
-            let plan = plan_launcher(&cfg, None, |p| !absent.contains(&p));
+            let plan = plan_launcher(&cfg, None, false, |p| !absent.contains(&p));
             assert_eq!(plan.kind, LauncherKind::TerminalFallback { missing });
             assert_eq!(plan.argv, fallback_argv);
         }
@@ -559,7 +595,7 @@ mod tests {
     #[test]
     fn optional_pieces_are_left_out_when_unavailable() {
         let cfg = TrellisConfig::default();
-        let plan = plan_launcher(&cfg, None, |p| p != APP_WRAPPER_PROGRAM);
+        let plan = plan_launcher(&cfg, None, false, |p| p != APP_WRAPPER_PROGRAM);
         assert_eq!(plan.kind, LauncherKind::Bemenu);
         assert!(!plan.argv.iter().any(|a| a.starts_with("--wrapper")));
         assert!(!plan.argv.iter().any(|a| a.starts_with("--usage-log")));
@@ -602,7 +638,7 @@ mod tests {
             cfg.bar.font_family = family.to_owned();
             let args = bemenu_args(&cfg);
             assert!(!args.iter().any(|a| a == "--fn"), "{family:?} kept");
-            let plan = plan_launcher(&cfg, None, all_present);
+            let plan = plan_launcher(&cfg, None, false, all_present);
             assert_eq!(plan.kind, LauncherKind::Bemenu);
             let dmenu = plan.argv.get(1).map(String::as_str).unwrap_or_default();
             assert!(!dmenu.contains(family), "{dmenu}");

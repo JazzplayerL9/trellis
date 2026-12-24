@@ -7,7 +7,10 @@
 //!
 //! Each lock surface is drawn at its output's integer buffer scale with the shared
 //! [`crate::text`] engine (`theme.font_family`), falling back to the built-in pixel font if no
-//! font loads, so the prompt is always legible.
+//! font loads, so the prompt is always legible. The production locker *starts* with that
+//! built-in font and looks the real one up only after requesting the lock: the lookup runs
+//! `fc-match`, which can take long (cold font cache) or hang, and the desktop must not stay
+//! visible for that time. The card is redrawn when the font arrives.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -475,6 +478,9 @@ fn render_password_dots(
     }
 }
 
+/// Finds the lock card's font; runs on its own thread once the lock has been requested.
+pub type FontLoader = Box<dyn FnOnce() -> Arc<TextRenderer> + Send>;
+
 /// Configuration options for running the Wayland session-lock screen.
 pub struct SessionLockOptions {
     /// Optional explicit Wayland UNIX socket path (used in tests; `None` uses `WAYLAND_DISPLAY`).
@@ -483,8 +489,11 @@ pub struct SessionLockOptions {
     pub username: String,
     /// Visual theme colors, which may change with day and night, and font sizing.
     pub theme: LiveTheme,
-    /// Font engine for the lock card (production: `theme.font_family` via fontconfig).
+    /// Font engine the lock card is first drawn with. Must be ready without waiting.
     pub text: Arc<TextRenderer>,
+    /// Finds a better font after the lock is requested (production: `theme.font_family` via
+    /// fontconfig). `None` keeps [`Self::text`].
+    pub font_loader: Option<FontLoader>,
     /// Authentication backend (production uses [`PamAuthenticator`]).
     pub authenticator: Arc<dyn Authenticator>,
     /// Whether to start concurrent `fprintd-verify` scanning.
@@ -504,15 +513,17 @@ pub struct SessionLockOptions {
 /// Returns [`LockScreenError`] if the Wayland connection, session-lock global, or SHM pool fails.
 pub fn run_default_screen_locker() -> Result<(), LockScreenError> {
     let config = load_user_config_or_default();
-    let theme = LiveTheme::new(config.theme.clone());
+    let family = config.theme.font_family.clone();
+    let theme = LiveTheme::new(config.theme);
     run_session_locker(SessionLockOptions {
         wayland_socket: None,
         username: current_username(),
         theme,
-        text: TextRenderer::system(&config.theme.font_family),
+        text: Arc::new(TextRenderer::pixel_fallback()),
+        font_loader: Some(Box::new(move || TextRenderer::system(&family))),
         authenticator: Arc::new(PamAuthenticator::for_system()),
         enable_fprintd: true,
-        fingerprint_finger: config.privacy.fingerprint_finger.clone(),
+        fingerprint_finger: config.privacy.fingerprint_finger,
         ready_tx: None,
         status_tx: None,
     })
@@ -823,8 +834,35 @@ pub fn run_session_locker(opts: SessionLockOptions) -> Result<(), LockScreenErro
         .lock(&qh)
         .map_err(|err| LockScreenError::MissingGlobal(err.to_string()))?;
     app.session_lock = Some(session_lock);
+    // The lock request must be on its way before anything slow starts.
+    conn.flush()
+        .map_err(|err| LockScreenError::Dispatch(err.to_string()))?;
+    let inputs = LoopInputs {
+        auth: auth_rx,
+        fingerprint: fp_rx,
+        font: opts.font_loader.map(load_font_in_background),
+    };
 
-    run_event_loop(&conn, &mut event_queue, &mut app, &auth_rx, &fp_rx)
+    run_event_loop(&conn, &mut event_queue, &mut app, &inputs)
+}
+
+/// Runs `loader` on its own thread; the font arrives on the returned channel.
+fn load_font_in_background(loader: FontLoader) -> Receiver<Arc<TextRenderer>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(loader());
+    });
+    rx
+}
+
+/// What other threads send to the locker's event loop.
+struct LoopInputs {
+    /// Password verification results.
+    auth: Receiver<Result<(), String>>,
+    /// Fingerprint reader events.
+    fingerprint: Receiver<FprintEvent>,
+    /// The font being looked up, if any.
+    font: Option<Receiver<Arc<TextRenderer>>>,
 }
 
 fn connect_wayland(socket_path: Option<&str>) -> Result<Connection, LockScreenError> {
@@ -836,25 +874,28 @@ fn run_event_loop(
     conn: &Connection,
     event_queue: &mut smithay_client_toolkit::reexports::client::EventQueue<LockApp>,
     app: &mut LockApp,
-    auth_rx: &Receiver<Result<(), String>>,
-    fp_rx: &Receiver<FprintEvent>,
+    inputs: &LoopInputs,
 ) -> Result<(), LockScreenError> {
     loop {
         event_queue
             .dispatch_pending(app)
             .map_err(|err| LockScreenError::Dispatch(err.to_string()))?;
 
-        while let Ok(res) = auth_rx.try_recv() {
+        while let Ok(res) = inputs.auth.try_recv() {
             app.ui.apply_auth_result(res);
             if let Some(tx) = &app.status_tx {
                 let _ = tx.send(app.ui.auth_state.clone());
             }
         }
-        while let Ok(ev) = fp_rx.try_recv() {
+        while let Ok(ev) = inputs.fingerprint.try_recv() {
             app.ui.apply_fprint_event(ev);
             if let Some(tx) = &app.status_tx {
                 let _ = tx.send(app.ui.auth_state.clone());
             }
+        }
+        if let Some(text) = inputs.font.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            app.text = text;
+            app.mark_all_dirty();
         }
         app.ui.refresh_clock();
         app.ui.dirty |= app.theme.poll(Instant::now());

@@ -6,6 +6,7 @@
 //! the separators; a leading `.` is escaped too), and RANDOM is 16 lowercase hex digits.
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 /// Prefix of every Trellis-started app scope.
 pub const SCOPE_PREFIX: &str = "app-trellis-";
@@ -79,9 +80,83 @@ pub fn pid_in_trellis_app_scope(pid: i32) -> bool {
             .is_ok_and(|contents| cgroup_is_trellis_app_scope(&contents))
 }
 
+/// The cgroup directory of the user manager's `app.slice`, where app scopes live.
+#[must_use]
+pub fn app_slice_dir(uid: u32) -> PathBuf {
+    PathBuf::from(format!(
+        "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice"
+    ))
+}
+
+/// Whether scope `unit` under `app_slice` still has processes (systemd removes a scope's
+/// directory once it is empty). `None` if `app_slice` does not exist, so this cannot tell.
+///
+/// Reading the cgroup costs one small file read, against starting `systemctl` for each check.
+#[must_use]
+pub fn scope_populated(app_slice: &Path, unit: &str) -> Option<bool> {
+    if !app_slice.is_dir() {
+        return None;
+    }
+    let events = std::fs::read_to_string(app_slice.join(unit).join("cgroup.events"));
+    Some(events.is_ok_and(|e| e.lines().any(|l| l == "populated 1")))
+}
+
+/// Whether `/proc/<pid>/cmdline` contents are a `shpool` daemon (`shpool ... daemon ...`).
+#[must_use]
+pub fn is_shpool_daemon(cmdline: &[u8]) -> bool {
+    let mut args = cmdline.split(|b| *b == 0);
+    let program = args.next().unwrap_or_default();
+    program.rsplit(|b| *b == b'/').next() == Some(b"shpool".as_slice())
+        && args.any(|a| a == b"daemon")
+}
+
+/// Whether scope `unit` contains a `shpool` daemon.
+///
+/// Without `shpool.socket`, the first `shpool attach` starts the daemon itself, so an
+/// autostarted terminal's scope can end up
+/// hosting every persistent shell; stopping it would end them all.
+#[must_use]
+pub fn scope_hosts_shpool(app_slice: &Path, unit: &str) -> bool {
+    std::fs::read_to_string(app_slice.join(unit).join("cgroup.procs")).is_ok_and(|procs| {
+        procs
+            .lines()
+            .filter_map(|pid| pid.trim().parse::<u32>().ok())
+            .filter_map(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok())
+            .any(|cmdline| is_shpool_daemon(&cmdline))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scope_is_alive_while_its_cgroup_is_populated() -> std::io::Result<()> {
+        let slice = std::env::temp_dir().join(format!("trellis-app-slice-{}", std::process::id()));
+        let unit = scope_unit_name("in-sync", 1);
+        assert_eq!(scope_populated(&slice, &unit), None, "no app.slice");
+        std::fs::create_dir_all(slice.join(&unit))?;
+        let events = slice.join(&unit).join("cgroup.events");
+        std::fs::write(&events, "populated 1\nfrozen 0\n")?;
+        assert_eq!(scope_populated(&slice, &unit), Some(true));
+        std::fs::write(&events, "populated 0\nfrozen 1\n")?;
+        assert_eq!(scope_populated(&slice, &unit), Some(false));
+        assert_eq!(scope_populated(&slice, "gone.scope"), Some(false));
+        // This test process is no shpool daemon.
+        let procs = slice.join(&unit).join("cgroup.procs");
+        std::fs::write(&procs, format!("{}\n", std::process::id()))?;
+        assert!(!scope_hosts_shpool(&slice, &unit));
+        std::fs::remove_dir_all(&slice)
+    }
+
+    #[test]
+    fn only_the_shpool_daemon_is_recognized() {
+        assert!(is_shpool_daemon(b"/usr/bin/shpool\0daemon\0"));
+        assert!(is_shpool_daemon(b"shpool\0-v\0daemon\0"));
+        assert!(!is_shpool_daemon(b"shpool\0attach\0trellis-1-0\0"));
+        assert!(!is_shpool_daemon(b"/usr/bin/other\0daemon\0"));
+        assert!(!is_shpool_daemon(b""));
+    }
 
     #[test]
     fn app_ids_are_escaped_like_systemd_escape() {
