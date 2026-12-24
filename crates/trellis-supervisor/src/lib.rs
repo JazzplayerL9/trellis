@@ -12,6 +12,7 @@
 //!   snapshot (`config`, `wm`, `privacy`, `ai`, `health`) and enforces role-based access
 //!   control so only [`trellis_proto::ClientRole::Compositor`] can mutate Privacy Blackout
 //!   or authoritative WM state.
+//! - **AI label ([`ai_status`]):** Names the AI provider that would answer, for the bar.
 //! - **Bounded Unix Socket Server ([`server`]):** Serves newline-delimited JSON frames
 //!   with hard per-frame byte limits enforced *while reading* (preventing memory exhaustion
 //!   from runaway clients) and immediately severs AI/MCP sockets when Privacy Blackout
@@ -25,6 +26,7 @@
 //!   the role check above, is the boundary for model-written code: a helper cannot reach the
 //!   public socket at all, so it can never claim a role.
 
+pub mod ai_status;
 pub mod broker;
 pub mod dbus;
 pub mod error;
