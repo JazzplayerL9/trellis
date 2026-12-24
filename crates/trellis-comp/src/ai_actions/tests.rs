@@ -287,6 +287,10 @@ fn blackout_and_the_users_config_have_the_last_word() -> TestResult {
     }
     assert_eq!(desk.wm(), before);
 
+    let mut desk = Desk::new("locked", TrellisConfig::default())?;
+    desk.server.state_mut().lock_without_blackout();
+    assert_eq!(desk.code(&switch(0b10)), Some(ActionErrorCode::Locked));
+
     let mut config = TrellisConfig::default();
     config.ai.actions.allow = vec![ActionGroup::Focus, ActionGroup::Close];
     let mut desk = Desk::new("tiers", config)?;

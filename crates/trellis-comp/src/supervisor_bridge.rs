@@ -275,6 +275,46 @@ mod tests {
         Ok(())
     }
 
+    /// Whoever asked for a change looks at the desktop next, and must find it changed.
+    #[test]
+    fn the_new_state_goes_out_before_the_answer() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("trellis-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut server = crate::HeadlessWaylandServer::bind_in_dir(
+            &dir,
+            "wayland-order-test",
+            trellis_proto::TrellisConfig::default(),
+            1280,
+            720,
+        )?;
+        let (tx, rx) = mpsc::sync_channel(8);
+        let (action_tx, actions) = mpsc::sync_channel(1);
+        let mut bridge = SupervisorBridge {
+            tx,
+            last_wm: None,
+            last_privacy: None,
+            actions,
+        };
+        action_tx.send((
+            Instant::now(),
+            ActionRequest {
+                id: 7,
+                action: DesktopAction::SwitchTag(trellis_proto::ai_actions::TagView {
+                    output: None,
+                    tag_mask: 0b10,
+                }),
+            },
+        ))?;
+        crate::ai_actions::ActionServer::isolated().tick(&mut server, &mut bridge);
+        let sent: Vec<BridgeMsg> = rx.try_iter().collect();
+        std::fs::remove_dir_all(&dir)?;
+        let [.., BridgeMsg::Wm(wm), BridgeMsg::Answer(7, Ok(_))] = sent.as_slice() else {
+            return Err("the answer is not last, right after the new state".into());
+        };
+        assert_eq!(wm.outputs.first().map(|o| o.selected_tags), Some(0b10));
+        Ok(())
+    }
+
     /// Ids start over in a new supervisor, so an answer meant for the old one could be taken
     /// for something else there.
     #[test]

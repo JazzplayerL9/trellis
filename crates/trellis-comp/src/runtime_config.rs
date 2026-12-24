@@ -219,6 +219,11 @@ mod tests {
             Some(15)
         );
 
+        // A file that is there but cannot be read as text says no more than a broken one.
+        let _ = std::fs::write(&path, b"\xff\xfe");
+        assert_eq!(poller.poll_changed(&active), Some(looking_only.clone()));
+        assert_eq!(load_config_or_default(Some(&path)), looking_only);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
