@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use smithay::backend::input::ButtonState;
 use trellis_comp::awake_battery::BatteryReading;
+use trellis_comp::screen_power::WAKE_CLICK_GRACE;
 use trellis_comp::stay_awake::{InhibitGuard, ThreadedSleepBlocker, write_trigger};
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::TrellisConfig;
@@ -440,6 +441,7 @@ fn blank_by_chord_or_command_stays_dark_through_releases_and_wakes_on_click_or_m
     assert!(!s.dark(), "a click wakes");
     s.click(ButtonState::Released)?;
     assert_eq!(s.client.buttons, 0, "and is not delivered");
+    s.run_for(WAKE_CLICK_GRACE)?;
     s.click(ButtonState::Pressed)?;
     s.click(ButtonState::Released)?;
     assert_eq!(s.client.buttons, 2, "the next one is");
@@ -456,6 +458,9 @@ fn blank_by_chord_or_command_stays_dark_through_releases_and_wakes_on_click_or_m
     assert_eq!(on_disk.level, StayAwakeLevel::Idle, "the level is kept");
     s.server.handle_pointer_delta(3.0, 0.0)?;
     assert!(!s.dark(), "motion wakes");
+    s.click(ButtonState::Pressed)?;
+    s.click(ButtonState::Released)?;
+    assert_eq!(s.client.buttons, 2, "a tap that began with motion is lost");
     assert_eq!(s.locks(), 0);
     Ok(())
 }
@@ -503,6 +508,31 @@ fn with_stay_awake_off_a_dark_screen_wakes_locked_and_unlocking_lights_it() -> T
     s.run_for(Duration::from_millis(40))?;
     assert!(!s.server.state().is_session_locked());
     assert!(!s.dark(), "unlocking lights the screen");
+    Ok(())
+}
+
+#[test]
+fn input_that_beats_the_locker_sees_and_does_nothing_until_the_session_is_locked() -> TestResult {
+    let mut s = Scene::start("race", quiet())?;
+    s.server.state_mut().blank_screens();
+    // Woken in the same instant, before the compositor even asked for the lock.
+    for (key, pressed) in [(KEY_A, true), (KEY_A, false)] {
+        s.server.inject_evdev_key(key, pressed)?;
+    }
+    s.run_for(Duration::from_millis(100))?;
+    s.click(ButtonState::Pressed)?;
+    s.click(ButtonState::Released)?;
+    assert!(s.dark(), "not lit while unlocked");
+    assert!(s.server.state().awaits_lock());
+    assert_eq!((s.client.keys.len(), s.client.buttons), (0, 0));
+    assert_eq!(s.locks(), 1);
+
+    let lock = s.lock()?;
+    assert!(!s.dark(), "the lock screen lights up by itself");
+    lock.unlock_and_destroy();
+    s.run_for(Duration::from_millis(100))?;
+    assert!(!s.server.state().is_session_locked() && !s.dark());
+    assert_eq!(s.locks(), 1, "unlocking settles it");
     Ok(())
 }
 

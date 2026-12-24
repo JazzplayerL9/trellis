@@ -23,7 +23,9 @@
 //! the compositor is publish-only (replies are drained unread) and it restarts with
 //! `trellis-reload --shell`. A safety valve should not depend on another process or on D-Bus, so
 //! this reads `/sys/class/power_supply` directly. Reading a battery can block on the embedded
-//! controller, so each read runs on a short-lived thread and never on the frame loop.
+//! controller, so each read runs on a short-lived thread and never on the frame loop. A read
+//! without an answer after [`READ_TIMEOUT`] counts as unreadable and is tried again, with at
+//! most [`MAX_READ_THREADS`] threads stuck at once.
 //!
 //! # Research (Rule #5)
 //! - **Linux** `Documentation/ABI/testing/sysfs-class-power` (GPL-2.0, public ABI): `type`,
@@ -55,6 +57,10 @@ pub const POWER_SUPPLY_DIR: &str = "/sys/class/power_supply";
 pub const READ_INTERVAL: Duration = Duration::from_secs(20);
 /// How soon a reading at or below the release threshold is checked again.
 pub const CONFIRM_INTERVAL: Duration = Duration::from_secs(3);
+/// How long a read may take before it counts as unreadable.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Read threads alive at once, counting abandoned ones the kernel has not let go of.
+pub const MAX_READ_THREADS: usize = 3;
 /// Consecutive low readings needed before the inhibitor is released.
 pub const RELEASE_CONFIRMATIONS: u8 = 2;
 /// How far above the warning threshold the charge must climb before it can warn again.
@@ -165,7 +171,10 @@ impl BatteryValve {
 #[derive(Default)]
 pub struct BatteryGuard {
     read: Option<BatteryRead>,
-    in_flight: Option<Receiver<Option<BatteryReading>>>,
+    /// The read being waited for, and when it started.
+    in_flight: Option<(Receiver<Option<BatteryReading>>, Instant)>,
+    /// Every read thread holds a clone, so the count says how many are alive.
+    threads: Arc<()>,
     next_read: Option<Instant>,
     latest: Option<BatteryReading>,
     valve: BatteryValve,
@@ -214,11 +223,17 @@ impl BatteryGuard {
             self.latest = None;
             return None;
         }
-        let answer = self.in_flight.as_ref().map(Receiver::try_recv);
+        let answer = self.in_flight.as_ref().map(|(rx, started)| {
+            let late = now.saturating_duration_since(*started) >= READ_TIMEOUT;
+            (rx.try_recv(), late)
+        });
         let mut event = None;
         match answer {
-            Some(Err(TryRecvError::Empty)) => return None,
-            Some(result) => {
+            Some((Err(TryRecvError::Empty), false)) => return None,
+            Some((result, late)) => {
+                if late && result.is_err() {
+                    warn!("reading the battery takes too long; trying again");
+                }
                 self.in_flight = None;
                 self.latest = result.unwrap_or(None);
                 event = self.valve.observe(self.rule, self.latest);
@@ -245,14 +260,19 @@ impl BatteryGuard {
         let Some(read) = self.read.clone() else {
             return;
         };
+        if Arc::strong_count(&self.threads) > MAX_READ_THREADS {
+            return;
+        }
+        let alive = Arc::clone(&self.threads);
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("trellis-battery".to_owned())
             .spawn(move || {
                 let _ = tx.send(read());
+                drop(alive);
             });
         match spawned {
-            Ok(_) => self.in_flight = Some(rx),
+            Ok(_) => self.in_flight = Some((rx, now)),
             Err(err) => warn!(error = %err, "could not start the battery read thread"),
         }
     }
@@ -512,6 +532,40 @@ mod tests {
         for i in 0..4 {
             assert_eq!(settle(&mut guard, t1 + READ_INTERVAL * i), None);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_stuck_read_is_given_up_and_retried_with_few_threads() -> TestResult {
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&started);
+        let mut guard = BatteryGuard::default();
+        guard.set_rule(RULE);
+        guard.set_reader(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Blocks until the test drops `release`.
+            let _ = gate.lock().map(|gate| gate.recv());
+            None
+        }));
+        let t = Instant::now();
+        guard.tick(true, t);
+        let first = guard.in_flight.as_ref().ok_or("no read started")?.1;
+        guard.tick(
+            true,
+            t + READ_TIMEOUT.saturating_sub(Duration::from_secs(1)),
+        );
+        assert_eq!(guard.in_flight.as_ref().map(|(_, at)| *at), Some(first));
+        guard.tick(true, t + READ_TIMEOUT);
+        assert!(guard.in_flight.is_none(), "given up");
+        guard.tick(true, t + READ_TIMEOUT + READ_INTERVAL);
+        assert!(guard.in_flight.is_some(), "and tried again");
+        for minute in 2..20 {
+            guard.tick(true, t + Duration::from_secs(60 * minute));
+        }
+        assert_eq!(Arc::strong_count(&guard.threads), MAX_READ_THREADS + 1);
+        drop(release);
         Ok(())
     }
 

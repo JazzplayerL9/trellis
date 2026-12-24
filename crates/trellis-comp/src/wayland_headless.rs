@@ -602,7 +602,7 @@ impl HeadlessWaylandState {
         // Re-arm inactivity tracking on unlock (e.g., after fingerprint unlock with no keyboard events).
         self.idle_tracker.last_input_activity = Instant::now();
         self.idle_tracker.lock_triggered = false;
-        self.wake_screens();
+        self.light_unlocked_screens();
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
         self.surface_dirty = true;

@@ -20,12 +20,18 @@
 //! - Dark, unlocked and stay-awake off is never left alone: the lock is requested right away,
 //!   and again every [`LOCK_RETRY`] until the session is locked. This also covers stay-awake
 //!   being turned off (by hand or by the battery valve) while the screen is already dark.
+//! - A wake never beats the lock it should arrive with: while that lock is still missing, input
+//!   is remembered but the displays stay off, and light up the moment the session locks. After
+//!   [`LOCK_WAIT`] they light up anyway, so a locker that cannot start never traps the user in
+//!   the dark; the lock is then still requested every [`LOCK_RETRY`].
 //! - Only presses, motion, scrolling and touch wake. Releases do not, so letting go of the
 //!   `blank` chord (or of Enter after `trellis-awake blank`) keeps the screen dark.
 //! - The key or button that wakes is swallowed together with its release, on the desktop and on
 //!   the lock screen alike, so it is never typed into an app or a password. While a swallowed
 //!   modifier is held, keys typed with it are swallowed too (Ctrl wakes, so `Ctrl+W` must not
 //!   arrive as a plain `w`). Volume and brightness keys wake and still act.
+//! - Button presses within [`WAKE_CLICK_GRACE`] of the displays lighting up are swallowed too: a
+//!   touchpad tap often starts with a little motion, which wakes before the click arrives.
 //! - Locking restarts the countdown: the lock screen stays lit for the whole
 //!   `screen_off_locked_secs` even when a long idle time caused the lock.
 //!
@@ -50,6 +56,13 @@ pub const BLANK_MOTION_GRACE: Duration = Duration::from_millis(500);
 
 /// How often the lock is requested again while a dark session should be locked but is not.
 pub const LOCK_RETRY: Duration = Duration::from_secs(10);
+
+/// How long input on a dark screen waits for the lock before the displays light up without it.
+/// Longer than [`LOCK_RETRY`], so a second locker always gets its chance.
+pub const LOCK_WAIT: Duration = Duration::from_secs(12);
+
+/// How long after the displays light up a button press is still swallowed.
+pub const WAKE_CLICK_GRACE: Duration = Duration::from_millis(300);
 
 /// Growth of the boot clock over the monotonic clock that counts as a sleep.
 const SUSPEND_JUMP: Duration = Duration::from_secs(1);
@@ -118,6 +131,12 @@ pub const fn wakes_locked(locked: bool, level: StayAwakeLevel) -> bool {
     locked || !level.blocks_automatic_idle()
 }
 
+/// Whether the session must still be locked before a dark screen may light up.
+#[must_use]
+pub const fn lock_due(locked: bool, level: StayAwakeLevel) -> bool {
+    !locked && wakes_locked(locked, level)
+}
+
 /// Whether an XKB keycode (`evdev + 8`) is Ctrl, Shift, Alt or Super.
 const fn is_modifier(xkb_keycode: u32) -> bool {
     matches!(xkb_keycode, 37 | 50 | 62 | 64 | 105 | 108 | 133 | 134)
@@ -129,8 +148,8 @@ struct Dark {
     since: Instant,
     /// Asked for with `blank`, rather than reached by a timeout.
     asked: bool,
-    /// When the session lock was last requested because of this darkness.
-    lock_requested: Option<Instant>,
+    /// First input that should have lit the displays, had the session been locked by then.
+    waking: Option<Instant>,
 }
 
 /// What [`ScreenPower::tick`] needs to know about the session.
@@ -151,6 +170,11 @@ pub struct SessionFacts {
 pub struct ScreenPower {
     enabled: bool,
     dark: Option<Dark>,
+    /// When the lock that darkness calls for was last requested. Outlives the darkness: `Some`
+    /// until the session is locked or stay-awake is turned on.
+    lock_requested: Option<Instant>,
+    /// When the displays last went from dark to lit.
+    lit_at: Option<Instant>,
     /// Idle time counts from here at the earliest (last wake, level change, end of a video).
     idle_from: Instant,
     app_inhibitor: bool,
@@ -165,6 +189,8 @@ impl ScreenPower {
         Self {
             enabled: false,
             dark: None,
+            lock_requested: None,
+            lit_at: None,
             idle_from: now,
             app_inhibitor: false,
             swallowed_keys: Vec::new(),
@@ -184,22 +210,49 @@ impl ScreenPower {
     }
 
     /// Goes dark now. Returns `false` if this backend cannot.
-    pub fn blank(&mut self, now: Instant) -> bool {
+    pub const fn blank(&mut self, now: Instant) -> bool {
         if self.enabled {
-            let lock_requested = self.dark.and_then(|d| d.lock_requested);
             self.dark = Some(Dark {
                 since: now,
                 asked: true,
-                lock_requested,
+                waking: None,
             });
         }
         self.enabled
     }
 
-    /// Lights the displays and restarts the idle countdown. Returns whether they were dark.
-    pub const fn wake(&mut self, now: Instant) -> bool {
+    /// Whether the screen is dark and still waits for the session to lock.
+    #[must_use]
+    pub const fn awaits_lock(&self) -> bool {
+        self.dark.is_some() && self.lock_requested.is_some()
+    }
+
+    /// Input arrived: lights the displays and restarts the idle countdown. With `lock_due` (the
+    /// session must lock first) dark displays only remember it, and [`Self::tick`] lights them.
+    /// Returns whether they lit up now.
+    pub fn wake(&mut self, lock_due: bool, now: Instant) -> bool {
         self.idle_from = now;
-        self.dark.take().is_some()
+        if lock_due && let Some(dark) = &mut self.dark {
+            dark.waking.get_or_insert(now);
+            return false;
+        }
+        self.light(now)
+    }
+
+    /// Lights the displays whatever the lock says. Returns whether they were dark.
+    const fn light(&mut self, now: Instant) -> bool {
+        self.idle_from = now;
+        let was_dark = self.dark.take().is_some();
+        if was_dark {
+            self.lit_at = Some(now);
+        }
+        was_dark
+    }
+
+    /// The session was unlocked: lights the displays, and no earlier darkness locks it again.
+    pub const fn unlocked(&mut self, now: Instant) -> bool {
+        self.lock_requested = None;
+        self.light(now)
     }
 
     /// Restarts the idle countdown without waking (the stay-awake level changed).
@@ -243,26 +296,32 @@ impl ScreenPower {
                 self.dark = Some(Dark {
                     since: now,
                     asked: false,
-                    lock_requested: None,
+                    waking: None,
                 });
             }
             // A video that starts by itself lights the screen again.
             Some(dark) if !dark.asked && !session.locked && self.app_inhibitor => {
-                self.wake(now);
+                self.wake(lock_due(session.locked, session.level), now);
             }
             _ => {}
         }
-        let Some(dark) = &mut self.dark else {
-            return false;
-        };
-        if session.locked || !wakes_locked(session.locked, session.level) {
-            dark.lock_requested = None;
+        let lock_due = lock_due(session.locked, session.level);
+        if let Some(since) = self.dark.and_then(|dark| dark.waking)
+            && (!lock_due || now.saturating_duration_since(since) >= LOCK_WAIT)
+        {
+            self.light(now);
+        }
+        if !lock_due {
+            self.lock_requested = None;
             return false;
         }
-        match dark.lock_requested {
+        if self.dark.is_none() && self.lock_requested.is_none() {
+            return false;
+        }
+        match self.lock_requested {
             Some(at) if now.saturating_duration_since(at) < LOCK_RETRY => false,
             previous => {
-                dark.lock_requested = Some(now);
+                self.lock_requested = Some(now);
                 // The idle lock may have fired in this very tick: one locker is enough.
                 previous.is_some() || !session.lock_pending
             }
@@ -299,13 +358,17 @@ impl ScreenPower {
         )
     }
 
-    /// As [`Self::swallow_key`], for a pointer button.
-    pub fn swallow_button(&mut self, button: u32, pressed: bool) -> bool {
+    /// As [`Self::swallow_key`], for a pointer button; also swallows a press right after the
+    /// displays lit up.
+    pub fn swallow_button(&mut self, button: u32, pressed: bool, now: Instant) -> bool {
+        let just_lit = self
+            .lit_at
+            .is_some_and(|at| now.saturating_duration_since(at) < WAKE_CLICK_GRACE);
         swallow(
             &mut self.swallowed_buttons,
             button,
             pressed,
-            self.dark.is_some(),
+            self.dark.is_some() || just_lit,
         )
     }
 }
@@ -496,8 +559,8 @@ mod tests {
             "asked again while the locker has not locked"
         );
         assert!(!screen.tick(POLICY, session(true, Off, t), t + s(800)));
-        assert!(screen.wake(t + s(801)));
-        assert!(!screen.is_dark() && !screen.wake(t + s(801)));
+        assert!(screen.wake(false, t + s(801)));
+        assert!(!screen.is_dark() && !screen.wake(false, t + s(801)));
     }
 
     #[test]
@@ -547,7 +610,7 @@ mod tests {
         screen.blank(t);
         assert!(screen.ignores_motion(t + Duration::from_millis(499)));
         assert!(!screen.ignores_motion(t + BLANK_MOTION_GRACE));
-        screen.wake(t);
+        screen.wake(false, t);
         screen.tick(POLICY, session(false, Idle, t), t + s(600));
         assert!(screen.is_dark() && !screen.ignores_motion(t + s(600)));
     }
@@ -564,7 +627,7 @@ mod tests {
         assert!(!screen.swallow_key(A, false));
 
         assert!(screen.swallow_key(LEFT_CTRL, true));
-        screen.wake(t);
+        screen.wake(false, t);
         assert!(!screen.swallow_key(A, true), "a chord may use it");
         assert!(screen.swallow_client_key(A, true), "a client may not");
         assert!(screen.swallow_client_key(LEFT_CTRL, false));
@@ -573,12 +636,76 @@ mod tests {
         assert!(!screen.swallow_client_key(A, false));
 
         screen.blank(t);
-        assert!(screen.swallow_button(0x110, true));
+        assert!(screen.swallow_button(0x110, true, t));
         assert!(screen.swallow_key(LEFT_CTRL, true));
-        screen.wake(t);
+        screen.wake(false, t);
         screen.forget_swallowed();
         assert!(!screen.swallow_client_key(A, true));
-        assert!(!screen.swallow_button(0x110, false));
+        assert!(!screen.swallow_button(0x110, false, t));
+    }
+
+    #[test]
+    fn a_wake_waits_for_the_lock_it_should_arrive_with() {
+        let t = Instant::now();
+        let mut screen = enabled(t);
+        assert!(screen.tick(POLICY, session(false, Off, t), t + s(120)));
+        assert!(!screen.wake(true, t + s(121)));
+        assert!(screen.awaits_lock() && screen.swallow_key(38, true));
+        assert!(!screen.tick(POLICY, session(false, Off, t), t + s(122)));
+        assert!(screen.is_dark(), "the desktop is not shown unlocked");
+        assert!(!screen.tick(POLICY, session(true, Off, t), t + s(123)));
+        assert!(!screen.is_dark(), "locking lights it without more input");
+        assert!(screen.lock_requested.is_none());
+    }
+
+    #[test]
+    fn a_locker_that_never_starts_does_not_trap_the_user_in_the_dark() {
+        let t = Instant::now();
+        let mut screen = enabled(t);
+        let facts = session(false, Off, t);
+        assert!(screen.tick(POLICY, facts, t + s(120)));
+        // More input does not push the deadline back.
+        for at in 121..133 {
+            screen.wake(true, t + s(at));
+            let asked = screen.tick(POLICY, facts, t + s(at));
+            assert_eq!(asked, at == 130, "second {at}");
+            assert!(screen.is_dark(), "second {at}");
+        }
+        assert!(!screen.tick(POLICY, facts, t + s(121) + LOCK_WAIT));
+        assert!(!screen.is_dark());
+        assert!(
+            screen.tick(POLICY, facts, t + s(140)),
+            "the lock is still owed on the lit desktop"
+        );
+        // Once locked and unlocked again, nothing is owed any more.
+        screen.unlocked(t + s(141));
+        assert!(!screen.tick(POLICY, facts, t + s(200)));
+    }
+
+    #[test]
+    fn turning_stay_awake_on_lights_a_waking_screen_and_cancels_the_lock() {
+        let t = Instant::now();
+        let mut screen = enabled(t);
+        screen.tick(POLICY, session(false, Off, t), t + s(120));
+        screen.wake(true, t + s(121));
+        assert!(!screen.tick(POLICY, session(false, Idle, t), t + s(122)));
+        assert!(!screen.is_dark() && screen.lock_requested.is_none());
+    }
+
+    #[test]
+    fn a_click_right_after_the_wake_is_swallowed_with_its_release() {
+        let t = Instant::now();
+        let mut screen = enabled(t);
+        assert!(!screen.swallow_button(0x110, true, t));
+        assert!(!screen.swallow_button(0x110, false, t));
+        screen.blank(t);
+        screen.wake(false, t + s(1));
+        let tap = t + s(1) + Duration::from_millis(299);
+        assert!(screen.swallow_button(0x110, true, tap));
+        assert!(screen.swallow_button(0x110, false, t + s(2)));
+        let click = t + s(1) + WAKE_CLICK_GRACE;
+        assert!(!screen.swallow_button(0x110, true, click));
+        assert!(!screen.swallow_button(0x110, false, click));
     }
 
     #[test]
