@@ -26,8 +26,10 @@ pub fn default_user_config_path() -> Option<PathBuf> {
     Some(primary)
 }
 
-/// Loads and validates `trellis.toml` from `path`, falling back gracefully to
-/// [`TrellisConfig::default`] if the file does not exist or contains invalid TOML.
+/// Loads and validates `trellis.toml` from `path`.
+///
+/// Falls back to [`TrellisConfig::default`] if the file does not exist or contains invalid
+/// TOML. In the second case the AI may only look: what the user allows it is unknown.
 #[must_use]
 pub fn load_config_or_default(path: Option<&Path>) -> TrellisConfig {
     let Some(cfg_path) = path else {
@@ -48,7 +50,7 @@ pub fn load_config_or_default(path: Option<&Path>) -> TrellisConfig {
                     error = %err,
                     "invalid trellis.toml; keeping safe default configuration"
                 );
-                TrellisConfig::default()
+                without_ai_actions(TrellisConfig::default())
             }
         },
         Err(err) => {
@@ -57,9 +59,15 @@ pub fn load_config_or_default(path: Option<&Path>) -> TrellisConfig {
                 error = %err,
                 "could not read trellis.toml; keeping safe default configuration"
             );
-            TrellisConfig::default()
+            without_ai_actions(TrellisConfig::default())
         }
     }
+}
+
+/// `config` with an empty `[ai.actions] allow`.
+fn without_ai_actions(mut config: TrellisConfig) -> TrellisConfig {
+    config.ai.actions.allow.clear();
+    config
 }
 
 /// Formats the current local wall-clock time using `chrono` format string `fmt`, falling
@@ -110,9 +118,15 @@ impl ConfigFilePoller {
         }
     }
 
-    /// Checks whether the config file has been created or modified since the last check;
-    /// returns `Some(TrellisConfig)` only when a new valid configuration is parsed.
-    pub fn poll_changed(&mut self) -> Option<TrellisConfig> {
+    /// Checks whether the config file has been created or modified since the last check, and
+    /// returns the configuration to apply, if any.
+    ///
+    /// A file that cannot be read leaves `active` in force except for `[ai.actions]`: the file
+    /// may ask for less than what is allowed now, so until it is valid again the AI may only
+    /// look.
+    pub fn poll_changed(&mut self, active: &TrellisConfig) -> Option<TrellisConfig> {
+        let suspended =
+            || (!active.ai.actions.allow.is_empty()).then(|| without_ai_actions(active.clone()));
         let resolved_dyn;
         let path = if self.dynamic_user_config {
             resolved_dyn = default_user_config_path();
@@ -128,8 +142,8 @@ impl ConfigFilePoller {
         let raw = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) => {
-                warn!(path = %path.display(), error = %err, "failed reading updated trellis.toml");
-                return None;
+                warn!(path = %path.display(), error = %err, "failed reading updated trellis.toml; the AI may only look until it can be read");
+                return suspended();
             }
         };
         match TrellisConfig::parse_and_validate(&raw) {
@@ -141,9 +155,9 @@ impl ConfigFilePoller {
                 warn!(
                     path = %path.display(),
                     error = %err,
-                    "ignoring invalid trellis.toml edit (retaining active config)"
+                    "ignoring invalid trellis.toml edit (retaining active config, but the AI may only look until it is valid)"
                 );
-                None
+                suspended()
             }
         }
     }
@@ -166,34 +180,40 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("trellis.toml");
 
+        let active = TrellisConfig::default();
         let mut poller = ConfigFilePoller::new(Some(path.clone()));
-        assert!(poller.poll_changed().is_none());
+        assert!(poller.poll_changed(&active).is_none());
 
         // Write a valid override disabling focus_follows_mouse.
         let _ = std::fs::write(
             &path,
             "[input]\nfocus_follows_mouse = false\nrepeat_delay_ms = 500\n",
         );
-        let reloaded = poller.poll_changed();
+        let reloaded = poller.poll_changed(&active);
         assert!(reloaded.is_some());
         if let Some(cfg) = reloaded {
             assert!(!cfg.input.focus_follows_mouse);
             assert_eq!(cfg.input.repeat_delay_ms, 500);
         }
         // Polling again without modification is a no-op.
-        assert!(poller.poll_changed().is_none());
+        assert!(poller.poll_changed(&active).is_none());
 
-        // Invalid TOML must be rejected without panicking.
+        // Invalid TOML keeps the active config, but the AI may not act on a list the file may
+        // no longer ask for; also when the session starts with it.
         std::thread::sleep(std::time::Duration::from_millis(20));
         let _ = std::fs::write(&path, "[input]\nrepeat_delay_ms = 999999\n");
-        assert!(poller.poll_changed().is_none());
+        let mut looking_only = active.clone();
+        looking_only.ai.actions.allow.clear();
+        assert_eq!(poller.poll_changed(&active), Some(looking_only.clone()));
+        assert!(poller.poll_changed(&looking_only).is_none());
+        assert_eq!(load_config_or_default(Some(&path)), looking_only);
 
         // Same-second overwrite with changed file size still triggers hot-reload cleanly.
         let _ = std::fs::write(
             &path,
             "[input]\nfocus_follows_mouse = false\nrepeat_delay_ms = 500\n\n[privacy]\nidle_lock_timeout_secs = 15\n",
         );
-        let size_changed = poller.poll_changed();
+        let size_changed = poller.poll_changed(&active);
         assert_eq!(
             size_changed.map(|c| c.privacy.idle_lock_timeout_secs),
             Some(15)

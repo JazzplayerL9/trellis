@@ -313,6 +313,22 @@ fn read_when_done(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
     Err(format!("{} was not written", path.display()).into())
 }
 
+/// Real windows are asked to close in `trellis-ai`'s `desktop_actions_e2e`; these have no
+/// client, so one that passes the check ends as "no such window".
+#[test]
+fn only_a_window_on_screen_is_closed() -> TestResult {
+    let mut config = TrellisConfig::default();
+    config.ai.actions.allow = ActionGroup::ALL.to_vec();
+    let mut desk = Desk::new("close", config)?;
+    let id = desk.map("a");
+    let close = DesktopAction::CloseWindow { window_id: id };
+    desk.act(&switch(0b10))?;
+    assert_eq!(desk.code(&close), Some(ActionErrorCode::Invalid));
+    desk.act(&switch(0b1))?;
+    assert_eq!(desk.code(&close), Some(ActionErrorCode::NotFound));
+    Ok(())
+}
+
 #[test]
 fn only_known_applications_start_and_without_a_shell() -> TestResult {
     let mut desk = Desk::new("launch", TrellisConfig::default())?;
@@ -371,6 +387,45 @@ fn only_known_applications_start_and_without_a_shell() -> TestResult {
     desk.server.freeze_spawns();
     assert_eq!(desk.code(&launch("good")), Some(ActionErrorCode::Failed));
     assert!(!out.exists());
+    Ok(())
+}
+
+/// "Open btop": the entry says `Terminal=true`, and a real `foot` opens a window running it.
+#[test]
+fn a_terminal_program_opens_in_a_terminal_of_its_own() -> TestResult {
+    if !program_on_path(TERMINAL, std::env::var_os("PATH").as_deref()) {
+        return Ok(());
+    }
+    let mut desk = Desk::new("terminal", TrellisConfig::default())?;
+    let out = desk.dir.join("out");
+    let program = desk.script(
+        "monitor",
+        &format!("{{ tty; echo end; }} > '{}'; exec sleep 60", out.display()),
+    )?;
+    let apps = desk.dir.join("applications");
+    std::fs::create_dir_all(&apps)?;
+    std::fs::write(
+        apps.join("monitor.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Monitor\nTerminal=true\nExec={}\n",
+            program.display()
+        ),
+    )?;
+    desk.actions = ActionServer::isolated().with_app_dirs(vec![apps]);
+    desk.act(&DesktopAction::LaunchApp {
+        app_id: "monitor".to_owned(),
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while desk.wm().windows.is_empty() && Instant::now() < deadline {
+        desk.server.pump_once()?;
+        desk.server.send_frame_callbacks()?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let windows = desk.wm().windows;
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows.first().map(|w| w.app_id.as_str()), Some(TERMINAL));
+    let text = read_when_done(&out)?;
+    assert!(text.starts_with("/dev/pts/"), "not in a terminal: {text}");
     Ok(())
 }
 

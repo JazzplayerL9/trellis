@@ -29,6 +29,15 @@ pub struct WindowPlacement {
 }
 
 impl CompositorCore {
+    /// Whether window `id` is on a tag its output is showing (not swallowed, and not a hidden
+    /// scratchpad). Another window may still cover it.
+    #[must_use]
+    pub fn is_on_display(&self, id: u64) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|win| self.is_window_visible_on(id, &win.output))
+    }
+
     /// Whether window `id` exists.
     #[must_use]
     pub fn has_window(&self, id: u64) -> bool {

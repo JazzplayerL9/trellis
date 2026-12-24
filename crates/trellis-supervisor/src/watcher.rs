@@ -90,7 +90,10 @@ pub fn spawn_config_watcher(
             let Ok(event) = res else {
                 return;
             };
-            let relevant_kind = matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_));
+            let relevant_kind = matches!(
+                event.kind,
+                EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+            );
             if !relevant_kind {
                 return;
             }
@@ -113,11 +116,12 @@ pub fn spawn_config_watcher(
                 Ok(raw) => match broker.apply_config_toml(&raw).await {
                     Ok(_) => info!(path = %config_path.display(), "hot-reloaded trellis config"),
                     Err(err) => {
-                        warn!(path = %config_path.display(), error = %err, "rejected invalid hot-reload config");
+                        warn!(path = %config_path.display(), error = %err, "rejected invalid hot-reload config; the AI may only look until it is valid");
                     }
                 },
                 Err(err) => {
-                    warn!(path = %config_path.display(), error = %err, "failed reading config during hot-reload");
+                    warn!(path = %config_path.display(), error = %err, "failed reading config during hot-reload; the AI may only look until it can be read");
+                    broker.suspend_ai_actions().await;
                 }
             }
         }
