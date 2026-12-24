@@ -513,6 +513,24 @@ fn the_model_conjures_a_widget_and_it_appears() -> TestResult {
 }
 
 #[test]
+fn a_new_theme_repaints_widgets_already_shown() -> TestResult {
+    let mut h = Harness::start("theme")?;
+    h.add("Test", "ui_label(\"hello\")")?;
+    h.run()?;
+    assert!(wait_until(|| h.at(FIRST)));
+    h.runtime
+        .block_on(h.broker.apply_config_toml("[theme]\nbackground = \"#223344\"\n"))?;
+    let new = RgbaColor {
+        r: 0x22,
+        g: 0x33,
+        b: 0x44,
+        a: 255,
+    };
+    assert!(wait_until(|| h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(new)));
+    Ok(())
+}
+
+#[test]
 fn turning_conjure_off_hides_the_widgets() -> TestResult {
     let mut h = Harness::start("off")?;
     h.add("Test", "ui_label(\"hello\")")?;

@@ -507,6 +507,13 @@ impl SupervisorBroker {
     /// Checks `action` and has the compositor do it. The report includes how to undo it.
     async fn carry_out(&self, action: &DesktopAction) -> ActionResult {
         let restore_volume = self.check_action(action).await?;
+        if let DesktopAction::Conjure { step } = action {
+            // Widgets are not the compositor's: the asking program goes on by itself.
+            return Ok(ActionReport {
+                summary: step.admitted().to_owned(),
+                undo: None,
+            });
+        }
         let mut report = self.actions.forward(action.clone()).await?;
         report.undo = report.undo.or(restore_volume);
         if matches!(action, DesktopAction::SetVolume { .. }) {

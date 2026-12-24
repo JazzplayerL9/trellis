@@ -17,6 +17,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use trellis_proto::conjure::ConjureStep;
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
 
 /// How long one call may take. Trying a script out is bounded to a few seconds even when every
@@ -121,11 +122,23 @@ fn spec(tool: &str) -> Option<Spec> {
     })
 }
 
+/// The change `tool` makes, or `None` for one that only reads.
+#[must_use]
+pub fn step(tool: &str) -> Option<ConjureStep> {
+    Some(match tool {
+        "create_widget" => ConjureStep::Create,
+        "update_widget" => ConjureStep::Update,
+        "remove_widget" => ConjureStep::Remove,
+        "restore_widget" => ConjureStep::Restore,
+        _ => return None,
+    })
+}
+
 /// The `tools/list` entry of `tool`, or `None` if it is not one of these.
 #[must_use]
 pub fn describe(tool: &str) -> Option<Value> {
     let (title, description, properties, required) = spec(tool)?;
-    let reads = matches!(tool, "widget_reference" | "list_widgets" | "read_widget");
+    let reads = step(tool).is_none();
     Some(json!({
         "name": tool,
         "title": title,

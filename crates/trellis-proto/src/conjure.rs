@@ -1,4 +1,5 @@
-//! `[conjure]`: the desktop widgets of `trellis-conjure`.
+//! The desktop widgets of `trellis-conjure`: their `[conjure]` settings and the steps the AI
+//! asks for.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,34 @@ impl ConjureConfig {
             field: "conjure.temporary_hours".to_owned(),
             reason: "must be 1 to 720 hours".to_owned(),
         })
+    }
+}
+
+/// One change to the desktop's widgets, as the supervisor admits and logs it. Which widget and
+/// its script stay out: they are text the model chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConjureStep {
+    /// Conjure a new widget.
+    Create,
+    /// Change a widget, or keep it.
+    Update,
+    /// Dismiss a widget.
+    Remove,
+    /// Bring a dismissed widget back.
+    Restore,
+}
+
+impl ConjureStep {
+    /// What the audit log says once it is admitted. The widget process does the rest.
+    #[must_use]
+    pub const fn admitted(self) -> &'static str {
+        match self {
+            Self::Create => "May conjure a widget.",
+            Self::Update => "May change a widget.",
+            Self::Remove => "May dismiss a widget.",
+            Self::Restore => "May bring a widget back.",
+        }
     }
 }
 

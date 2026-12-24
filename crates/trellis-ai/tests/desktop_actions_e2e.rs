@@ -685,6 +685,21 @@ fn widget_tools_reach_the_shell_only_when_conjure_is_allowed() -> TestResult {
         mcp.call("list_widgets", &json!({}))?,
         Ok("none yet".to_owned())
     );
+    // Every change is logged without the model's words, and too many are refused.
+    let args = json!({ "name": "My secret", "script": "1" });
+    let mut refused = None;
+    for _ in 0..30 {
+        if let Err(why) = mcp.call("create_widget", &args)?
+            && why.starts_with("Too many")
+        {
+            refused = Some(why);
+            break;
+        }
+    }
+    assert!(refused.is_some(), "never told to slow down");
+    let log = String::from_utf8(desktop.trellis_ai(&["log", "-n", "50"])?.stdout)?;
+    assert!(log.contains("conjure") && log.contains("create"), "{log}");
+    assert!(!log.contains("secret"), "{log}");
     let mut without = Mcp::start(&desktop, Some(ALL_BUT_CLOSE))?;
     assert!(!without.tool_names()?.contains(&"create_widget".to_owned()));
     assert!(

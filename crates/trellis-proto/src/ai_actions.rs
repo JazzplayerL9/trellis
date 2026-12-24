@@ -21,6 +21,7 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::conjure::ConjureStep;
 use crate::error::ProtoError;
 use crate::state::Rect;
 
@@ -312,6 +313,12 @@ pub enum DesktopAction {
         /// Percent, at least [`MIN_ACTION_BRIGHTNESS_PCT`].
         percent: u8,
     },
+    /// Change the desktop's widgets. The supervisor only admits and logs this; the caller then
+    /// has `trellis-shell --widget-tool` do it.
+    Conjure {
+        /// What kind of change.
+        step: ConjureStep,
+    },
 }
 
 impl DesktopAction {
@@ -327,6 +334,7 @@ impl DesktopAction {
             Self::CloseWindow { .. } => ActionGroup::Close,
             Self::SetVolume { .. } => ActionGroup::Volume,
             Self::SetBrightness { .. } => ActionGroup::Brightness,
+            Self::Conjure { .. } => ActionGroup::Conjure,
         }
     }
 
@@ -356,7 +364,8 @@ impl DesktopAction {
             | Self::CloseWindow { .. }
             | Self::LaunchApp { .. }
             | Self::SetVolume { .. }
-            | Self::SetBrightness { .. } => Ok(()),
+            | Self::SetBrightness { .. }
+            | Self::Conjure { .. } => Ok(()),
         }
     }
 

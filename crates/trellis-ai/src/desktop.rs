@@ -163,6 +163,11 @@ impl Desktop for LiveDesktop {
                     .to_owned(),
             );
         }
+        // A change goes by the supervisor's rate limit and into its audit log, as every action.
+        if let Some(step) = conjure_tools::step(tool) {
+            self.act(DesktopAction::Conjure { step })
+                .map_err(|e| e.message)?;
+        }
         self.widget_tool(snapshot, tool, args)
     }
 

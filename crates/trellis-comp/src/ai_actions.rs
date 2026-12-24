@@ -434,7 +434,8 @@ fn change_windows(core: &mut CompositorCore, action: &DesktopAction) -> ActionRe
         DesktopAction::LaunchApp { .. }
         | DesktopAction::CloseWindow { .. }
         | DesktopAction::SetVolume { .. }
-        | DesktopAction::SetBrightness { .. } => Err(ActionError::new(
+        | DesktopAction::SetBrightness { .. }
+        | DesktopAction::Conjure { .. } => Err(ActionError::new(
             ActionErrorCode::Unsupported,
             "That is not a window action.",
         )),
