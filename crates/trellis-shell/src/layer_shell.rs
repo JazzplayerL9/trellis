@@ -264,7 +264,7 @@ impl LayerBarState {
             |_| (StateSnapshot::default(), None),
             |g| (g.snapshot.clone(), g.stay_awake_label),
         );
-        let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        let theme = ResolvedTheme::current(&snapshot.config.theme);
         let text = match &self.text {
             TextSource::System => TextRenderer::system(&snapshot.config.bar.font_family),
             TextSource::Fixed(fixed) => Arc::clone(fixed),

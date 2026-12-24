@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Instant;
 
 use chrono::Local;
 use egui::Color32;
@@ -50,7 +51,7 @@ use crate::pam::{
     Authenticator, FprintEvent, FprintdWatcher, PamAuthenticator, current_username, zeroize_string,
 };
 use crate::text::{TextRenderer, font_px};
-use crate::theme::ResolvedTheme;
+use crate::theme::{LiveTheme, ResolvedTheme};
 
 const MAX_PASSWORD_BYTES: usize = 512;
 const MAX_KEYMAP_BYTES: usize = 4 * 1024 * 1024;
@@ -480,8 +481,8 @@ pub struct SessionLockOptions {
     pub wayland_socket: Option<String>,
     /// Username to authenticate.
     pub username: String,
-    /// Visual theme colors and font sizing.
-    pub theme: ResolvedTheme,
+    /// Visual theme colors, which may change with day and night, and font sizing.
+    pub theme: LiveTheme,
     /// Font engine for the lock card (production: `theme.font_family` via fontconfig).
     pub text: Arc<TextRenderer>,
     /// Authentication backend (production uses [`PamAuthenticator`]).
@@ -503,7 +504,7 @@ pub struct SessionLockOptions {
 /// Returns [`LockScreenError`] if the Wayland connection, session-lock global, or SHM pool fails.
 pub fn run_default_screen_locker() -> Result<(), LockScreenError> {
     let config = load_user_config_or_default();
-    let theme = ResolvedTheme::from_config(&config.theme);
+    let theme = LiveTheme::new(config.theme.clone());
     run_session_locker(SessionLockOptions {
         wayland_socket: None,
         username: current_username(),
@@ -553,7 +554,7 @@ struct LockApp {
     session_lock: Option<SessionLock>,
     surfaces: Vec<LockSurfaceEntry>,
     pool: SlotPool,
-    theme: ResolvedTheme,
+    theme: LiveTheme,
     text: Arc<TextRenderer>,
     ui: LockUiState,
     authenticator: Arc<dyn Authenticator>,
@@ -640,7 +641,7 @@ impl LockApp {
             render_lock_surface_bgra(
                 canvas,
                 (buf_w, buf_h, scale),
-                &self.theme,
+                self.theme.colors(),
                 &self.ui,
                 &self.text,
             );
@@ -856,6 +857,7 @@ fn run_event_loop(
             }
         }
         app.ui.refresh_clock();
+        app.ui.dirty |= app.theme.poll(Instant::now());
 
         if app.ui.is_unlocked() {
             app.redraw_dirty_surfaces()?;

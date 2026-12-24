@@ -1,8 +1,14 @@
 //! Live conversion from declarative TOML [`trellis_proto::config::ThemeConfig`] tokens
 //! to `egui` colors and visuals.
 
+use std::time::{Duration, Instant};
+
 use egui::{Color32, Context, FontId, TextStyle, Visuals};
 use trellis_proto::config::{RgbaColor, ThemeConfig};
+use trellis_proto::daylight::Daylight;
+
+/// How often [`LiveTheme`] looks whether it is day or night.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// Pre-resolved `egui::Color32` palette derived from [`ThemeConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +66,12 @@ impl ResolvedTheme {
         }
     }
 
+    /// The colors of `cfg` at this time of day (see [`trellis_proto::daylight`]).
+    #[must_use]
+    pub fn current(cfg: &ThemeConfig) -> Self {
+        Self::from_config(&cfg.now())
+    }
+
     /// Returns the resolved base font size in points.
     #[must_use]
     pub fn font_size_pt(&self) -> f32 {
@@ -89,6 +101,67 @@ impl ResolvedTheme {
     }
 }
 
+/// The colors of a config that change with day and night while a surface is open.
+#[derive(Debug, Clone)]
+pub struct LiveTheme {
+    config: ThemeConfig,
+    colors: ResolvedTheme,
+    next: Option<Instant>,
+}
+
+impl LiveTheme {
+    /// The colors of `config` now.
+    #[must_use]
+    pub fn new(config: ThemeConfig) -> Self {
+        Self {
+            colors: ResolvedTheme::current(&config),
+            config,
+            next: None,
+        }
+    }
+
+    /// What to draw with.
+    #[must_use]
+    pub const fn colors(&self) -> &ResolvedTheme {
+        &self.colors
+    }
+
+    /// Takes over another config, such as the bar's latest snapshot. Cheap if it is the same.
+    pub fn set_config(&mut self, config: &ThemeConfig) {
+        if self.config != *config {
+            self.config = config.clone();
+            self.next = None;
+        }
+    }
+
+    /// Looks at most once a second whether the colors have changed. `true`: draw again.
+    pub fn poll(&mut self, now: Instant) -> bool {
+        if self.next.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next = Some(now + LOOK_EVERY);
+        self.show(self.config.light_now())
+    }
+
+    /// The longest an event loop may sleep and still show the change in good time; `None`
+    /// (sleep as long as you like) if the colors never change.
+    #[must_use]
+    pub const fn longest_sleep(&self) -> Option<Duration> {
+        if self.config.follows_daylight() {
+            Some(Duration::from_secs(20))
+        } else {
+            None
+        }
+    }
+
+    fn show(&mut self, light: Daylight) -> bool {
+        let colors = ResolvedTheme::from_config(&self.config.under(light));
+        let changed = colors != self.colors;
+        self.colors = colors;
+        changed
+    }
+}
+
 fn parse_or(hex: &str, fallback: Color32) -> Color32 {
     RgbaColor::parse_hex("theme", hex).map_or(fallback, |c| {
         Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
@@ -97,6 +170,9 @@ fn parse_or(hex: &str, fallback: Color32) -> Color32 {
 
 #[cfg(test)]
 mod tests {
+    use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
+    use trellis_proto::daylight::Schedule;
+
     use super::*;
 
     #[test]
@@ -111,5 +187,58 @@ mod tests {
         let fallback = ResolvedTheme::from_config(&cfg);
         assert_eq!(fallback.accent, Color32::from_rgb(0x7e, 0xa8, 0x7b));
         assert_eq!(fallback.font_size_pt_tenths, 130);
+    }
+
+    /// The light at noon and at midnight.
+    fn lights() -> Option<[Daylight; 2]> {
+        let time = |h| NaiveTime::from_hms_opt(h, 0, 0);
+        let times = Schedule::Times {
+            day: time(7)?,
+            night: time(19)?,
+        };
+        let midnight = DateTime::from_timestamp(1_700_006_400, 0)?;
+        Some([
+            times.at(midnight + TimeDelta::hours(12), &Utc),
+            times.at(midnight, &Utc),
+        ])
+    }
+
+    #[test]
+    fn colors_follow_day_and_night() -> Result<(), &'static str> {
+        let [day, night] = lights().ok_or("times")?;
+        let mut live = LiveTheme::new(ThemeConfig::default());
+        let green = live.colors().accent;
+        assert!(!live.show(night) && live.longest_sleep().is_none());
+
+        live.set_config(&ThemeConfig {
+            accent_night: Some("#f0b067".to_owned()),
+            ..ThemeConfig::default()
+        });
+        assert!(live.longest_sleep().is_some());
+        let _ = live.show(day);
+        assert_eq!(live.colors().accent, green);
+        assert!(live.show(night));
+        assert_eq!(live.colors().accent, Color32::from_rgb(0xf0, 0xb0, 0x67));
+        assert!(!live.show(night), "nothing new to draw");
+        assert!(live.show(day));
+        assert_eq!(live.colors().accent, green);
+        Ok(())
+    }
+
+    #[test]
+    fn a_poll_looks_once_a_second_and_at_once_after_a_config_change() {
+        let mut live = LiveTheme::new(ThemeConfig::default());
+        let now = Instant::now();
+        assert!(!live.poll(now));
+        // As if the colors were out of date: seen only when the next look is due.
+        live.colors.accent = Color32::BLACK;
+        assert!(!live.poll(now + Duration::from_millis(900)));
+        assert!(live.poll(now + LOOK_EVERY));
+        live.set_config(&ThemeConfig {
+            accent: "#123456".to_owned(),
+            ..ThemeConfig::default()
+        });
+        assert!(live.poll(now + LOOK_EVERY));
+        assert_eq!(live.colors().accent, Color32::from_rgb(0x12, 0x34, 0x56));
     }
 }

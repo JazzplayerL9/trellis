@@ -17,7 +17,7 @@ use trellis_proto::{BatteryStatus, TrellisConfig};
 use trellis_shell::ipc_client::LiveShellState;
 use trellis_shell::pam::Authenticator;
 use trellis_shell::text::TextRenderer;
-use trellis_shell::theme::ResolvedTheme;
+use trellis_shell::theme::{LiveTheme, ResolvedTheme};
 use trellis_shell::{LayerShellClient, SessionLockOptions, run_session_locker};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -296,7 +296,7 @@ fn locking_closes_the_tooltip() -> TestResult {
         run_session_locker(SessionLockOptions {
             wayland_socket: Some(socket),
             username: "tester".into(),
-            theme: ResolvedTheme::from_config(&TrellisConfig::default().theme),
+            theme: LiveTheme::new(TrellisConfig::default().theme),
             text,
             authenticator: Arc::new(OneLetter),
             enable_fprintd: false,

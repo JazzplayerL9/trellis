@@ -15,7 +15,7 @@ use trellis_proto::TrellisConfig;
 use trellis_proto::config::ThemeConfig;
 use trellis_shell::pam::{PamAuthenticator, current_username};
 use trellis_shell::text::TextRenderer;
-use trellis_shell::{ResolvedTheme, SessionLockOptions, run_session_locker};
+use trellis_shell::{LiveTheme, SessionLockOptions, run_session_locker};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -88,7 +88,7 @@ fn rollback_config_file(path: &Path) -> io::Result<Option<PathBuf>> {
 
 fn run_fallback_locker(wayland_socket: Option<&Path>) -> ExitCode {
     let mut err_out = io::stderr();
-    let theme = ResolvedTheme::from_config(&ThemeConfig::default());
+    let theme = LiveTheme::new(ThemeConfig::default());
     let res = run_session_locker(SessionLockOptions {
         wayland_socket: wayland_socket.map(|p| p.to_string_lossy().into_owned()),
         username: current_username(),

@@ -49,4 +49,4 @@ pub use lock_screen::{
     AuthVisualState, LockScreenError, SessionLockOptions, run_default_screen_locker,
     run_session_locker,
 };
-pub use theme::ResolvedTheme;
+pub use theme::{LiveTheme, ResolvedTheme};
