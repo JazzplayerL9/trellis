@@ -27,6 +27,9 @@ use crate::watch::Watch;
 /// (a few MB); anything bigger is skipped, since the events read here are small.
 pub const MAX_LINE_BYTES: u64 = 32 * 1024 * 1024;
 
+/// How much of the end of a provider's stderr is kept, in bytes.
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+
 /// Where conversations are remembered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStore {
@@ -142,19 +145,40 @@ pub struct ProcessEnd {
     pub stderr_tail: String,
 }
 
-/// Asks with `provider`'s remembered conversation, and once more without it if the CLI no
-/// longer has it.
+/// Whether a CLI's failure `message` says that it does not have conversation `id`.
 ///
-/// The CLIs report a conversation they have lost in their own words, so the rule goes by what
-/// happened: a resumed run that failed without any reply text or tool call is repeated once,
-/// fresh. Failures that say the provider is unavailable (sign-in, quota, not installed) are
-/// not, as the conversation is not the cause; nor is a run that was stopped. If the fresh run
-/// fails the same silent way, the id was not to blame and is put back.
+/// The wording was seen by resuming a made-up id with an empty home (2026-12-23): Claude Code
+/// prints "No conversation found with session ID: ID", `agy` prints "conversation \"ID\" not
+/// found". The id has to be in the message, so nothing else that was "not found" counts.
+#[must_use]
+pub fn says_conversation_is_unknown(message: &str, id: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains(&id.to_lowercase())
+        && (lower.contains("no conversation found")
+            || (lower.contains("conversation") && lower.contains("not found")))
+}
+
+/// When a run's conversation id replaces the remembered one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// As soon as there is any reply, so a reply that is stopped can be followed up.
+    OnReply,
+    /// Only once it was answered.
+    OnSuccess,
+}
+
+/// Asks with `provider`'s remembered conversation, and once more without it if the CLI says it
+/// no longer has it. Remembers the conversation the CLI reports.
+///
+/// Only that one message leads to a retry: any other failure (network, overload, quota) says
+/// nothing about the conversation, and the next ask should continue it. For the same reason the
+/// old id stays until the fresh run has answered; a stopped or failed one changes nothing.
+/// [`BrainEvent::ConversationLost`] is reported before the retry.
 ///
 /// `attempt` gets the conversation to resume and where to report events.
 ///
 /// # Errors
-/// What `attempt` fails with, or [`ProviderError::Failed`] if the id cannot be changed.
+/// What `attempt` fails with, or [`ProviderError::Failed`] if the id cannot be saved.
 pub fn ask_resuming(
     store: &SessionStore,
     provider: AiProvider,
@@ -162,34 +186,48 @@ pub fn ask_resuming(
     on_event: &mut dyn FnMut(&BrainEvent),
     mut attempt: impl FnMut(Option<&str>, &mut dyn FnMut(&BrainEvent)) -> Result<Outcome, ProviderError>,
 ) -> Result<Outcome, ProviderError> {
-    let changing = |e: io::Error| failed("changing the remembered conversation", &e);
-    let mut try_once = |resume: Option<&str>| {
+    let mut try_once = |resume: Option<&str>, keep: Keep, on_event: &mut dyn FnMut(&BrainEvent)| {
         let mut replied = false;
+        let mut id: Option<String> = None;
+        let mut saved = Ok(());
+        let mut save = |id: String| {
+            if saved.is_ok() {
+                saved = store.save(provider, &id);
+            }
+        };
         let result = attempt(resume, &mut |event| {
             replied |= event.is_reply();
+            if let Some(new) = event.conversation_id().filter(|new| is_id(new)) {
+                id = Some(new.to_owned());
+            }
+            if replied && keep == Keep::OnReply {
+                id.take().into_iter().for_each(&mut save);
+            }
             on_event(event);
         });
-        let silent_failure = !replied
-            && watch.stopped().is_none()
-            && match &result {
-                Ok(outcome) => outcome.is_error && !reads_as_unavailable(&outcome.result),
-                Err(ProviderError::Failed(reason)) => !reads_as_unavailable(reason),
-                Err(ProviderError::Unavailable(_)) => false,
-            };
-        (result, silent_failure)
+        if result.as_ref().is_ok_and(|outcome| !outcome.is_error) {
+            id.take().into_iter().for_each(&mut save);
+        }
+        let result = result.and_then(|outcome| {
+            saved
+                .map(|()| outcome)
+                .map_err(|e| failed("saving the conversation id", &e))
+        });
+        (result, replied)
     };
     let resume = store.current(provider);
-    let (first, silent_failure) = try_once(resume.as_deref());
-    let Some(old) = resume.filter(|_| silent_failure) else {
-        return first;
+    let (first, replied) = try_once(resume.as_deref(), Keep::OnReply, on_event);
+    let failure = match &first {
+        Ok(outcome) if outcome.is_error => outcome.result.clone(),
+        Ok(_) => return first,
+        Err(error) => error.to_string(),
     };
-    tracing::warn!(%provider, "the last conversation could not be continued; starting a new one");
-    store.forget(provider).map_err(changing)?;
-    let (second, silent_failure) = try_once(None);
-    if silent_failure {
-        store.save(provider, &old).map_err(changing)?;
+    let lost = resume.is_some_and(|id| says_conversation_is_unknown(&failure, &id));
+    if !lost || replied || watch.stopped().is_some() {
+        return first;
     }
-    second
+    on_event(&BrainEvent::ConversationLost { provider });
+    try_once(None, Keep::OnSuccess, on_event).0
 }
 
 /// Runs `run` in its own process group, handing each stdout line to `on_line` as it arrives.
@@ -220,13 +258,10 @@ pub fn stream_process(
         // A provider that exits early closes stdin; its result (or lack of one) says why.
         let _ = stdin.write_all(run.stdin);
     }
-    let stderr = child.stderr.take().map(|pipe| {
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = pipe.take(64 * 1024).read_to_string(&mut text);
-            text
-        })
-    });
+    let stderr = child
+        .stderr
+        .take()
+        .map(|pipe| std::thread::spawn(move || read_tail(pipe)));
     let mut result = Ok(());
     if let Some(stdout) = child.stdout.take() {
         let mut reader = BufReader::new(stdout);
@@ -289,50 +324,44 @@ pub fn no_result(program: &str, end: &ProcessEnd) -> ProviderError {
     }
 }
 
-/// Saves the session id an event carries and records the outcome a `Done` event carries.
-/// Shared by the CLI providers.
-///
-/// # Errors
-/// [`ProviderError::Failed`] if the id cannot be saved.
-pub fn remember(
-    store: &SessionStore,
-    event: &BrainEvent,
-    outcome: &mut Option<Outcome>,
-) -> Result<(), ProviderError> {
-    let save = |provider: AiProvider, id: &str| {
-        if is_id(id) {
-            store
-                .save(provider, id)
-                .map_err(|e| ProviderError::Failed(format!("saving the conversation id: {e}")))
-        } else {
-            Ok(())
-        }
-    };
+/// The outcome a `Done` event carries. Shared by the CLI providers.
+#[must_use]
+pub fn outcome_of(event: &BrainEvent) -> Option<Outcome> {
     match event {
-        BrainEvent::Started {
-            provider,
-            session_id,
-        } => save(*provider, session_id),
         BrainEvent::Done {
             provider,
-            session_id,
             is_error,
             result,
             cost_usd,
-        } => {
-            if let Some(id) = session_id {
-                save(*provider, id)?;
-            }
-            *outcome = Some(Outcome {
-                provider: *provider,
-                result: result.clone(),
-                is_error: *is_error,
-                cost_usd: *cost_usd,
-            });
-            Ok(())
-        }
-        BrainEvent::TextDelta(_) | BrainEvent::Text(_) | BrainEvent::ToolUse { .. } => Ok(()),
+            ..
+        } => Some(Outcome {
+            provider: *provider,
+            result: result.clone(),
+            is_error: *is_error,
+            cost_usd: *cost_usd,
+        }),
+        _ => None,
     }
+}
+
+/// Reads `pipe` to its end and returns the last part of it as text. Reading on past the part
+/// that is kept matters: a full pipe would block the CLI, and a closed one could end it.
+fn read_tail(mut pipe: impl io::Read) -> String {
+    let mut tail = Vec::new();
+    let mut chunk = [0_u8; 8 * 1024];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                tail.extend_from_slice(chunk.get(..read).unwrap_or_default());
+                let extra = tail.len().saturating_sub(MAX_STDERR_BYTES);
+                tail.drain(..extra);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&tail).into_owned()
 }
 
 /// The next line (without its newline) or `None` at end of input. Lines over
@@ -459,40 +488,51 @@ mod tests {
         );
     }
 
-    /// Runs [`ask_resuming`] with the scripted attempts, each `(events, result)`, on a store
-    /// that remembers "old". Every attempt saves a new id, as the CLIs do when they start.
-    /// Returns the ids tried, the result and the id remembered afterwards.
-    fn resuming(
-        name: &str,
-        watch: &Watch,
-        attempts: Vec<(Vec<BrainEvent>, Result<Outcome, ProviderError>)>,
-    ) -> io::Result<Tried> {
-        let dir = std::env::temp_dir().join(format!("trellis-ai-{name}-{}", std::process::id()));
-        let store = SessionStore::new(dir.clone());
-        store.save(AiProvider::Claude, "old")?;
-        let mut script = attempts.into_iter();
-        let mut ids = Vec::new();
-        let result = ask_resuming(&store, AiProvider::Claude, watch, &mut |_| {}, |id, on| {
-            ids.push(id.map(str::to_owned));
-            store
-                .save(AiProvider::Claude, "new")
-                .map_err(|e| failed("saving", &e))?;
-            let (events, result) = script
-                .next()
-                .unwrap_or_else(|| (Vec::new(), Err(ProviderError::Failed("too many".into()))));
-            events.iter().for_each(on);
-            result
-        });
-        let left = store.current(AiProvider::Claude);
-        std::fs::remove_dir_all(dir)?;
-        Ok((ids, result, left))
-    }
+    type Script = Vec<(Vec<BrainEvent>, Result<Outcome, ProviderError>)>;
 
+    /// The ids tried, the events reported, the result, and the id remembered afterwards.
     type Tried = (
         Vec<Option<String>>,
+        Vec<BrainEvent>,
         Result<Outcome, ProviderError>,
         Option<String>,
     );
+
+    const OLD: &str = "0b6e1111-2222";
+
+    /// Runs [`ask_resuming`] with the scripted attempts on a store that remembers [`OLD`].
+    /// Every attempt first reports the id "new", as the CLIs do when they start.
+    fn resuming(name: &str, watch: &Watch, attempts: Script) -> io::Result<Tried> {
+        let dir = std::env::temp_dir().join(format!("trellis-ai-{name}-{}", std::process::id()));
+        let store = SessionStore::new(dir.clone());
+        store.save(AiProvider::Claude, OLD)?;
+        let mut script = attempts.into_iter();
+        let mut ids = Vec::new();
+        let mut seen = Vec::new();
+        let mut on_event = |event: &BrainEvent| seen.push(event.clone());
+        let result = ask_resuming(
+            &store,
+            AiProvider::Claude,
+            watch,
+            &mut on_event,
+            |id, on| {
+                ids.push(id.map(str::to_owned));
+                on(&BrainEvent::Started {
+                    provider: AiProvider::Claude,
+                    session_id: "new".into(),
+                });
+                let (events, result) = script
+                    .next()
+                    .unwrap_or_else(|| (Vec::new(), Err(ProviderError::Failed("too many".into()))));
+                events.iter().for_each(on);
+                result
+            },
+        );
+        let left = store.current(AiProvider::Claude);
+        std::fs::remove_dir_all(dir)?;
+        seen.retain(|e| !matches!(e, BrainEvent::Started { .. }));
+        Ok((ids, seen, result, left))
+    }
 
     fn outcome(is_error: bool, result: &str) -> Outcome {
         Outcome {
@@ -503,61 +543,124 @@ mod tests {
         }
     }
 
+    fn lost() -> String {
+        format!("No conversation found with session ID: {OLD}")
+    }
+
     #[test]
-    fn a_lost_conversation_is_retried_once_without_it() -> io::Result<()> {
+    fn a_lost_conversation_is_recognised_by_what_the_clis_say() {
+        assert!(says_conversation_is_unknown(&lost(), OLD));
+        let agy = format!("agy exited: error: conversation \"{OLD}\" not found");
+        assert!(says_conversation_is_unknown(&agy, OLD));
+        for other in [
+            "",
+            "No conversation found with session ID: other",
+            "API Error: 529 overloaded",
+            &format!("conversation {OLD}: API Error: Connection error."),
+            &format!("file {OLD} not found"),
+        ] {
+            assert!(!says_conversation_is_unknown(other, OLD), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_lost_conversation_is_replaced_once_and_reported() -> io::Result<()> {
         let watch = crate::watch::tests::clear();
-        let old = Some("old".to_owned());
-        let lost = || Err(ProviderError::Failed("no such conversation".into()));
         let hello = || Ok(outcome(false, "Hi"));
-        for (i, first) in [lost(), Ok(outcome(true, "no such conversation"))]
-            .into_iter()
-            .enumerate()
-        {
+        let firsts = [
+            Err(ProviderError::Failed(lost())),
+            Ok(outcome(true, &lost())),
+        ];
+        for (i, first) in firsts.into_iter().enumerate() {
             let script = vec![(Vec::new(), first), (Vec::new(), hello())];
-            let (ids, result, left) = resuming(&format!("lost{i}"), &watch, script)?;
-            assert_eq!(ids, [old.clone(), None]);
+            let (ids, seen, result, left) = resuming(&format!("lost{i}"), &watch, script)?;
+            assert_eq!(ids, [Some(OLD.to_owned()), None]);
+            assert_eq!(
+                seen,
+                [BrainEvent::ConversationLost {
+                    provider: AiProvider::Claude
+                }]
+            );
             assert_eq!(result, hello());
             assert_eq!(left.as_deref(), Some("new"));
         }
-
-        let script = vec![(Vec::new(), lost()), (Vec::new(), lost())];
-        let (ids, result, left) = resuming("twice", &watch, script)?;
+        let again = || (Vec::new(), Err(ProviderError::Failed(lost())));
+        let (ids, ..) = resuming("twice", &watch, vec![again(), again()])?;
         assert_eq!(ids.len(), 2, "never more than once");
-        assert_eq!(result, lost());
-        assert_eq!(left, old, "the id was not the reason, so it is kept");
         Ok(())
     }
 
     #[test]
-    fn nothing_is_retried_after_a_reply_or_for_other_reasons() -> io::Result<()> {
-        let broke = || Err(ProviderError::Failed("segfault".into()));
+    fn the_old_conversation_stays_until_a_new_one_has_answered() -> io::Result<()> {
+        let watch = crate::watch::tests::clear();
+        let half = vec![BrainEvent::Text("Half".into())];
+        let failed_retries = [
+            (Vec::new(), Err(ProviderError::Failed("network".into()))),
+            (Vec::new(), Ok(outcome(true, "API Error: 529"))),
+            // Stopped or broken off after it began to answer.
+            (half, Err(ProviderError::Failed("killed".into()))),
+        ];
+        for (i, retry) in failed_retries.into_iter().enumerate() {
+            let script = vec![(Vec::new(), Err(ProviderError::Failed(lost()))), retry];
+            let (ids, _, _, left) = resuming(&format!("kept{i}"), &watch, script)?;
+            assert_eq!(ids.len(), 2);
+            assert_eq!(left.as_deref(), Some(OLD), "retry {i}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn other_failures_neither_retry_nor_forget() -> io::Result<()> {
+        let broke = |why: &str| Err(ProviderError::Failed(why.into()));
+        let cases = [
+            (broke("segfault"), OLD),
+            (broke("API Error: Connection error."), OLD),
+            (Ok(outcome(true, "API Error: 529 overloaded")), OLD),
+            (Ok(outcome(true, "usage limit reached")), OLD),
+            (Err(ProviderError::Unavailable("missing".into())), OLD),
+            (Ok(outcome(false, "Hi")), "new"),
+        ];
+        for (i, (result, want)) in cases.into_iter().enumerate() {
+            let watch = crate::watch::tests::clear();
+            let script = vec![(Vec::new(), result.clone())];
+            let (ids, seen, got, left) = resuming(&format!("once{i}"), &watch, script)?;
+            assert_eq!((ids.len(), seen.len()), (1, 0), "case {i}");
+            assert_eq!(got, result);
+            assert_eq!(left.as_deref(), Some(want), "case {i}");
+        }
+        // A reply that broke off can be followed up in its own conversation, whatever it said.
         let tool = BrainEvent::ToolUse {
             name: "screenshot".into(),
             input: serde_json::json!({}),
         };
-        let quiet = Vec::new;
-        let cases = [
-            (vec![BrainEvent::TextDelta("H".into())], broke()),
-            (vec![BrainEvent::Text("Hi".into())], broke()),
-            (vec![tool], broke()),
-            (quiet(), Ok(outcome(false, "Hi"))),
-            (quiet(), Err(ProviderError::Unavailable("missing".into()))),
-            (quiet(), Ok(outcome(true, "usage limit reached"))),
-        ];
-        for (i, case) in cases.into_iter().enumerate() {
-            let want = case.1.clone();
+        for (i, reply) in [BrainEvent::TextDelta("H".into()), tool]
+            .into_iter()
+            .enumerate()
+        {
             let watch = crate::watch::tests::clear();
-            let (ids, result, _) = resuming(&format!("once{i}"), &watch, vec![case])?;
-            assert_eq!(ids.len(), 1, "case {i}");
-            assert_eq!(result, want);
+            let script = vec![(vec![reply], broke(&lost()))];
+            let (ids, _, _, left) = resuming(&format!("replied{i}"), &watch, script)?;
+            assert_eq!(ids.len(), 1);
+            assert_eq!(left.as_deref(), Some("new"));
         }
         let stopped = Watch::new(
             crate::watch::POLL,
             Box::new(|| Some(crate::watch::Paused::Blackout)),
         );
         assert!(stopped.check().is_err());
-        let (ids, ..) = resuming("stopped", &stopped, vec![(Vec::new(), broke())])?;
+        let (ids, ..) = resuming("stopped", &stopped, vec![(Vec::new(), broke(&lost()))])?;
         assert_eq!(ids.len(), 1, "a stopped run is not repeated");
         Ok(())
+    }
+
+    #[test]
+    fn stderr_is_read_to_its_end_and_keeps_the_last_words() {
+        let mut noisy = vec![b'x'; MAX_STDERR_BYTES * 3];
+        noisy.extend(b"\xff\xfe\nthe reason\n");
+        let mut pipe = io::Cursor::new(noisy);
+        let text = read_tail(&mut pipe);
+        assert!(text.ends_with("\nthe reason\n"));
+        assert!(text.len() < MAX_STDERR_BYTES + 16);
+        assert_eq!(read_tail(&mut pipe), "", "nothing is left unread");
     }
 }

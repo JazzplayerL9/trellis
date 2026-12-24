@@ -2,14 +2,13 @@
 //!
 //! From top to bottom: a header (title, Stop and New), the conversation, the message box, and
 //! a line of key hints or the current notice. Only the lines on screen are drawn, and laid-out
-//! messages are cached by id and revision, so a long conversation costs no more than a short
+//! messages are kept by id and revision, so a long conversation costs no more than a short
 //! one. [`View`] keeps the scroll position; [`render`] returns where the buttons are.
-
-use std::rc::Rc;
 
 use egui::Color32;
 
-use super::layout::{Fill, Fonts, Line, Tone, input_lines, message_lines};
+use super::input_layout::{InputLayout, InputRows};
+use super::layout::{Fill, Fonts, Line, MessageLayout, Tone, plain_lines};
 use super::model::{BLACKOUT_TEXT, Body, ChatModel, Message, Phase, Reply, ReplyState};
 use crate::canvas::Canvas;
 use crate::theme::ResolvedTheme;
@@ -53,11 +52,12 @@ pub fn hit_test(areas: &[HitArea], x: f64, y: f64) -> Option<Hit> {
 }
 
 /// A laid-out message.
-#[derive(Debug, Clone)]
+#[derive(Debug, Default)]
 struct Laid {
+    /// The message's id; those start at 1.
     id: u64,
     revision: u64,
-    lines: Rc<Vec<Line>>,
+    layout: MessageLayout,
     height: u32,
 }
 
@@ -67,13 +67,21 @@ pub struct View {
     laid: Vec<Laid>,
     /// Column width, scale and text size the cache was made for.
     laid_for: (u32, u32, u32),
+    input: InputLayout,
     /// Distance from the end of the conversation, in buffer pixels; 0 follows new text.
     scroll: u32,
     total: u32,
     page: u32,
+    /// A window has the keyboard, not the panel.
+    unfocused: bool,
 }
 
 impl View {
+    /// Shows whether typing goes to the panel. Returns whether that changed.
+    pub const fn set_focused(&mut self, focused: bool) -> bool {
+        std::mem::replace(&mut self.unfocused, !focused) == focused
+    }
+
     /// Scrolls by `lines` text lines; positive is towards older messages.
     pub fn scroll_lines(&mut self, lines: f64, fonts: &Fonts) {
         self.scroll_px(lines * f64::from(fonts.line_height()));
@@ -110,39 +118,45 @@ impl View {
         self.scroll
     }
 
+    /// Everything has to be laid out again; the place in the conversation is kept.
+    pub fn fonts_changed(&mut self) {
+        self.laid_for = (0, 0, 0);
+        self.input = InputLayout::default();
+    }
+
     /// Lays out what changed, and keeps the text in view where it is if the user scrolled up.
     fn update(&mut self, messages: &[Message], width: u32, page: u32, fonts: &Fonts) {
         let key = (width, fonts.scale, fonts.size_px.to_bits());
-        if self.laid_for != key {
+        let again = self.laid_for != key;
+        if again {
             self.laid.clear();
             self.laid_for = key;
-            self.scroll = 0;
         }
         let mut old = std::mem::take(&mut self.laid).into_iter().peekable();
         for message in messages {
             // Ids only grow, so both lists are sorted by id.
             while old.next_if(|l| l.id < message.id).is_some() {}
-            let laid = old
-                .next_if(|l| l.id == message.id)
-                .filter(|l| l.revision == message.revision)
-                .unwrap_or_else(|| {
-                    let lines = message_lines(message, width, fonts);
-                    Laid {
-                        id: message.id,
-                        revision: message.revision,
-                        height: lines
-                            .iter()
-                            .fold(0, |sum: u32, l| sum.saturating_add(l.height)),
-                        lines: Rc::new(lines),
-                    }
-                });
+            let mut laid = old.next_if(|l| l.id == message.id).unwrap_or_default();
+            if laid.id != message.id || laid.revision != message.revision {
+                laid.layout.update(message, width, fonts);
+                (laid.id, laid.revision) = (message.id, message.revision);
+                laid.height = laid
+                    .layout
+                    .sections()
+                    .flat_map(|section| section.iter())
+                    .fold(0, |sum: u32, l| sum.saturating_add(l.height));
+            }
             self.laid.push(laid);
         }
         let total = self
             .laid
             .iter()
             .fold(0, |sum: u32, l| sum.saturating_add(l.height));
-        if self.scroll > 0 {
+        if again {
+            // The same share of the conversation is below as before.
+            let scroll = u64::from(self.scroll) * u64::from(total) / u64::from(self.total.max(1));
+            self.scroll = u32::try_from(scroll).unwrap_or(u32::MAX);
+        } else if self.scroll > 0 {
             self.scroll = self.scroll.saturating_add(total).saturating_sub(self.total);
         }
         (self.total, self.page) = (total, page);
@@ -244,7 +258,6 @@ fn paint_conversation(
     // A conversation shorter than the page starts at the top.
     let hidden = view.total.saturating_sub(page).saturating_sub(view.scroll);
     let mut y = i64::from(top) - i64::from(hidden);
-    let theme = p.theme;
     for laid in &view.laid {
         if y >= i64::from(bottom) {
             break;
@@ -253,39 +266,58 @@ fn paint_conversation(
             y += i64::from(laid.height);
             continue;
         }
-        let mut line_y = y;
-        // Backgrounds first: one rounded box per run of lines with the same fill.
-        for run in laid.lines.chunk_by(|a, b| a.fill == b.fill) {
-            let height: i64 = run.iter().map(|l| i64::from(l.height)).sum();
-            let color = match run.first().map(|l| l.fill) {
-                Some(Fill::User) => Some(theme.panel_surface()),
-                Some(Fill::Code) => Some(code_surface(theme)),
-                _ => None,
-            };
-            let from = line_y.max(i64::from(top));
-            let to = (line_y + height).min(i64::from(bottom));
-            if let (Some(color), Ok(from), Ok(h)) =
-                (color, u32::try_from(from), u32::try_from(to - from))
-                && h > 0
+        for section in laid.layout.sections() {
+            let height: i64 = section.iter().map(|l| i64::from(l.height)).sum();
+            if y < i64::from(bottom) && y + height > i64::from(top) {
+                paint_section(p, section, y, laid.id, (left, width), (top, bottom));
+            }
+            y += height;
+        }
+    }
+}
+
+/// The lines of one section, the first at `y`, clipped to `top..bottom`.
+fn paint_section(
+    p: &mut Painter<'_, '_>,
+    lines: &[Line],
+    mut y: i64,
+    id: u64,
+    (left, width): (u32, u32),
+    (top, bottom): (u32, u32),
+) {
+    let theme = p.theme;
+    let mut line_y = y;
+    // Backgrounds first: one rounded box per run of lines with the same fill.
+    for run in lines.chunk_by(|a, b| a.fill == b.fill) {
+        let height: i64 = run.iter().map(|l| i64::from(l.height)).sum();
+        let color = match run.first().map(|l| l.fill) {
+            Some(Fill::User) => Some(theme.panel_surface()),
+            Some(Fill::Code) => Some(code_surface(theme)),
+            _ => None,
+        };
+        let from = line_y.max(i64::from(top));
+        let to = (line_y + height).min(i64::from(bottom));
+        if let (Some(color), Ok(from), Ok(h)) =
+            (color, u32::try_from(from), u32::try_from(to - from))
+            && h > 0
+        {
+            p.rounded((left, from, width, h), 6, color);
+        }
+        line_y += height;
+    }
+    for line in lines {
+        let below = y + i64::from(line.height);
+        if below > i64::from(top) && y < i64::from(bottom) {
+            p.line(left, y, line);
+            if line.copy
+                && let Ok(row) = u32::try_from(y)
+                && row >= top
+                && below <= i64::from(bottom)
             {
-                p.rounded((left, from, width, h), 6, color);
+                paint_copy(p, left.saturating_add(width), row, line.height, id);
             }
-            line_y += height;
         }
-        for line in laid.lines.iter() {
-            let below = y + i64::from(line.height);
-            if below > i64::from(top) && y < i64::from(bottom) {
-                p.line(left, y, line);
-                if line.copy
-                    && let Ok(row) = u32::try_from(y)
-                    && row >= top
-                    && below <= i64::from(bottom)
-                {
-                    paint_copy(p, left.saturating_add(width), row, line.height, laid.id);
-                }
-            }
-            y = below;
-        }
+        y = below;
     }
 }
 
@@ -318,11 +350,14 @@ fn is_answering(model: &ChatModel) -> bool {
         )
 }
 
-/// Draws the header and returns its height.
-fn paint_header(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32) -> u32 {
+fn header_height(fonts: &Fonts) -> u32 {
+    fonts.line_height().saturating_add(fonts.px(22))
+}
+
+/// Draws the header.
+fn paint_header(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32) {
     let pad = p.fonts.px(14);
-    let row = p.fonts.line_height();
-    let height = row.saturating_add(p.fonts.px(22));
+    let height = header_height(p.fonts);
     let theme = p.theme;
     p.canvas.fill_rect(0, 0, width, height, theme.background);
     let text_top = p.fonts.px(11);
@@ -342,29 +377,69 @@ fn paint_header(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32) -> u32 {
     let rule = height.saturating_sub(p.fonts.px(1));
     p.canvas
         .fill_rect(0, rule, width, p.fonts.px(1), theme.panel_surface());
-    height
 }
 
-/// Draws the message box and the footer, and returns where they start.
-fn paint_input(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32, height: u32) -> u32 {
+/// The message box and the footer, placed but not drawn.
+struct InputBox<'t> {
+    rows: InputRows<'t>,
+    /// Where they start, a little above the box.
+    start: u32,
+    box_top: u32,
+    box_h: u32,
+    box_w: u32,
+    footer_top: u32,
+    /// Whether typing goes to it.
+    focused: bool,
+}
+
+impl<'t> InputBox<'t> {
+    fn new(
+        model: &'t ChatModel,
+        layout: &mut InputLayout,
+        fonts: &Fonts,
+        (width, height): (u32, u32),
+    ) -> Self {
+        let inner = fonts.px(9);
+        let row = fonts.line_height();
+        let box_w = width.saturating_sub(fonts.px(14).saturating_mul(2));
+        let text_w = box_w.saturating_sub(inner.saturating_mul(2) + fonts.px(2));
+        let rows = layout.update(
+            model.editor.text(),
+            model.editor.cursor(),
+            text_w,
+            fonts,
+            MAX_INPUT_LINES,
+        );
+        let count = u32::try_from(rows.rows.len()).unwrap_or(1);
+        let box_h = row
+            .saturating_mul(count)
+            .saturating_add(inner.saturating_mul(2));
+        let footer_top = height.saturating_sub(row.saturating_add(fonts.px(8)));
+        let box_top = footer_top.saturating_sub(box_h.saturating_add(fonts.px(6)));
+        Self {
+            rows,
+            start: box_top.saturating_sub(fonts.px(8)),
+            box_top,
+            box_h,
+            box_w,
+            footer_top,
+            focused: true,
+        }
+    }
+}
+
+/// Draws the message box and the footer.
+fn paint_input(
+    p: &mut Painter<'_, '_>,
+    model: &ChatModel,
+    input: &InputBox<'_>,
+    (width, height): (u32, u32),
+) {
     let theme = p.theme;
     let pad = p.fonts.px(14);
     let inner = p.fonts.px(9);
     let row = p.fonts.line_height();
-    let box_w = width.saturating_sub(pad.saturating_mul(2));
-    let text_w = box_w.saturating_sub(inner.saturating_mul(2) + p.fonts.px(2));
-    let text = model.editor.text();
-    let input = input_lines(text, model.editor.cursor(), text_w, p.fonts);
-    let rows = input.lines.len().clamp(1, MAX_INPUT_LINES);
-    // Keep the cursor's line in view.
-    let first = (input.cursor_line + 1).saturating_sub(rows);
-    let rows_u32 = u32::try_from(rows).unwrap_or(1);
-    let box_h = row
-        .saturating_mul(rows_u32)
-        .saturating_add(inner.saturating_mul(2));
-    let footer_top = height.saturating_sub(row.saturating_add(p.fonts.px(8)));
-    let box_top = footer_top.saturating_sub(box_h.saturating_add(p.fonts.px(6)));
-    let start = box_top.saturating_sub(p.fonts.px(8));
+    let (start, box_top, focused) = (input.start, input.box_top, input.focused);
     p.canvas.fill_rect(
         0,
         start,
@@ -372,14 +447,18 @@ fn paint_input(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32, height: u
         height.saturating_sub(start),
         theme.background,
     );
-    p.rounded((pad, box_top, box_w, box_h), 8, theme.panel_surface());
+    p.rounded(
+        (pad, box_top, input.box_w, input.box_h),
+        8,
+        theme.panel_surface(),
+    );
     let x = pad.saturating_add(inner);
     let line_top = |i: usize| {
         box_top
             .saturating_add(inner)
             .saturating_add(row.saturating_mul(u32::try_from(i).unwrap_or(0)))
     };
-    if text.is_empty() {
+    if model.editor.text().is_empty() {
         let after_cursor = x.saturating_add(p.fonts.px(4));
         p.text(
             after_cursor,
@@ -389,19 +468,28 @@ fn paint_input(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32, height: u
             theme.muted,
         );
     }
-    for (i, line) in input.lines.iter().skip(first).take(rows).enumerate() {
-        p.text(x, line_top(i), line, false, theme.foreground);
+    let color = if focused {
+        theme.foreground
+    } else {
+        theme.muted
+    };
+    for (i, line) in input.rows.rows.iter().enumerate() {
+        p.text(x, line_top(i), line, false, color);
     }
-    p.canvas.fill_rect(
-        x.saturating_add(input.cursor_x),
-        line_top(input.cursor_line.saturating_sub(first)),
-        p.fonts.px(2),
-        row,
-        theme.accent,
-    );
+    if focused {
+        p.canvas.fill_rect(
+            x.saturating_add(input.rows.cursor_x),
+            line_top(input.rows.cursor_row),
+            p.fonts.px(2),
+            row,
+            theme.accent,
+        );
+    }
     let (hint, color) = model.notice().map_or_else(
         || {
-            let hint = if model.phase() == Phase::Idle {
+            let hint = if !focused {
+                "Click here or press Super+Space to type"
+            } else if model.phase() == Phase::Idle {
                 "Enter sends \u{b7} Shift+Enter new line \u{b7} Esc closes"
             } else {
                 "Ctrl+. stops \u{b7} Esc closes, the reply goes on"
@@ -410,9 +498,8 @@ fn paint_input(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32, height: u
         },
         |notice| (notice, theme.accent),
     );
-    let hint = p.fonts.body.ellipsize(hint, p.fonts.size_px, box_w);
-    p.text(pad, footer_top, &hint, false, color);
-    start
+    let hint = p.fonts.body.ellipsize(hint, p.fonts.size_px, input.box_w);
+    p.text(pad, input.footer_top, &hint, false, color);
 }
 
 /// Draws the whole panel into `pixels` (`width × height` buffer pixels, `Argb8888`) and returns
@@ -436,62 +523,55 @@ pub fn render(
     let column = width.saturating_sub(pad.saturating_mul(2));
     if model.blackout() {
         // The conversation may be about what the user is hiding, so it is not shown either.
-        let top = paint_header(&mut p, model, width).saturating_add(fonts.px(20));
-        let text = Message {
-            id: 0,
-            revision: 0,
-            body: Body::User(format!("{BLACKOUT_TEXT}\nSuper+Shift+P turns it off.")),
-        };
-        let mut y = i64::from(top);
-        let lines = message_lines(&text, column, fonts);
-        for line in &lines {
-            p.line(pad, y, line);
+        paint_header(&mut p, model, width);
+        let mut y = i64::from(header_height(fonts).saturating_add(fonts.px(26)));
+        let text = format!("{BLACKOUT_TEXT}\nSuper+Shift+P turns it off.");
+        let indent = fonts.px(10);
+        let room = column.saturating_sub(indent.saturating_mul(2));
+        for line in &plain_lines(&text, Tone::Normal, room, fonts) {
+            p.line(pad.saturating_add(indent), y, line);
             y += i64::from(line.height);
         }
         p.canvas
             .fill_rect(0, 0, fonts.px(3), height, theme.privacy_indicator);
         return Vec::new();
     }
-    // The page between header and message box is needed before the conversation is drawn, and
-    // both are drawn over it to cover lines cut by their edges: lay out first, paint after.
-    let header = paint_header(&mut p, model, width);
-    let input_top = paint_input(&mut p, model, width, height);
-    p.areas.clear();
-    let (top, bottom) = (header.saturating_add(fonts.px(8)), input_top);
+    let header = header_height(fonts);
+    let mut input_layout = std::mem::take(&mut view.input);
+    let input = InputBox {
+        focused: !view.unfocused,
+        ..InputBox::new(model, &mut input_layout, fonts, (width, height))
+    };
+    view.input = input_layout;
+    let (top, bottom) = (header.saturating_add(fonts.px(8)), input.start);
     view.update(model.messages(), column, bottom.saturating_sub(top), fonts);
-    p.canvas.fill_rect(
-        0,
-        header,
-        width,
-        input_top.saturating_sub(header),
-        theme.background,
-    );
     if model.messages().is_empty() {
         let hint = if model.is_fresh() {
             "New conversation."
         } else {
             "Ask about what you are doing. The conversation continues from last time."
         };
-        for (i, line) in hint_lines(hint, column, fonts).iter().enumerate() {
-            let row = fonts
-                .line_height()
-                .saturating_mul(u32::try_from(i).unwrap_or(0));
-            p.text(pad, top.saturating_add(row), line, false, theme.muted);
+        let mut y = i64::from(top);
+        for line in &plain_lines(hint, Tone::Muted, column, fonts) {
+            p.line(pad, y, line);
+            y += i64::from(line.height);
         }
     }
     paint_conversation(&mut p, view, (pad, column), (top, bottom));
     let copies = std::mem::take(&mut p.areas);
+    // Drawn over the conversation, to cover lines cut by their edges.
     paint_header(&mut p, model, width);
-    paint_input(&mut p, model, width, height);
-    p.canvas
-        .fill_rect(0, 0, fonts.px(1), height, theme.panel_surface());
+    paint_input(&mut p, model, &input, (width, height));
+    // The edge is lit while the panel has the keyboard.
+    let (edge, color) = if view.unfocused {
+        (1, theme.panel_surface())
+    } else {
+        (2, theme.accent)
+    };
+    p.canvas.fill_rect(0, 0, fonts.px(edge), height, color);
     // Buttons drawn over the conversation win.
     p.areas.extend(copies);
     p.areas
-}
-
-fn hint_lines(hint: &str, width: u32, fonts: &Fonts) -> Vec<String> {
-    input_lines(hint, 0, width, fonts).lines
 }
 
 #[cfg(test)]
@@ -583,7 +663,18 @@ mod tests {
         let accent = rig.theme.accent;
         assert_eq!(rig.areas, []);
         let row = usize::try_from(rig.fonts.line_height()).unwrap_or(0);
-        assert_eq!(rig.count(accent, (0, H)), row * 2, "only the 2 px cursor");
+        let edge = usize::try_from(2 * H).unwrap_or(0);
+        assert_eq!(
+            rig.count(accent, (0, H)),
+            edge + row * 2,
+            "the lit edge and the 2 px cursor"
+        );
+        // While a window has the keyboard there is neither.
+        assert!(rig.view.set_focused(false));
+        assert!(!rig.view.set_focused(false), "no change");
+        rig.draw();
+        assert_eq!(rig.count(accent, (0, H)), 0);
+        assert!(rig.view.set_focused(true));
         let surface = rig.theme.panel_surface();
         assert!(rig.count(surface, (H - 100, H)) > 5_000, "the message box");
         Ok(())
@@ -600,7 +691,11 @@ mod tests {
             let surface = rig.theme.panel_surface();
             sizes.push(rig.count(surface, (100, H)));
             let accent = rig.theme.accent;
-            assert!(rig.count(accent, (100, H)) > 0, "cursor with {lines} lines");
+            let edge = usize::try_from(2 * (H - 100)).unwrap_or(0);
+            assert!(
+                rig.count(accent, (100, H)) > edge,
+                "cursor with {lines} lines"
+            );
         }
         assert!(sizes.is_sorted_by(|a, b| a <= b), "{sizes:?}");
         assert!(sizes.first() < sizes.get(1) && sizes.get(1) < sizes.get(2));
@@ -730,6 +825,106 @@ mod tests {
                 &mut rig.view,
             );
         }
+        Ok(())
+    }
+
+    /// Mean and worst time of `frames`, in milliseconds.
+    fn frame_times(frames: &[std::time::Duration]) -> String {
+        let total: std::time::Duration = frames.iter().sum();
+        let mean = total.as_secs_f64() * 1e3 / f64::from(u32::try_from(frames.len()).unwrap_or(1));
+        let worst = frames.iter().max().map_or(0.0, |d| d.as_secs_f64() * 1e3);
+        format!("mean {mean:.2} ms, worst {worst:.2} ms\n")
+    }
+
+    impl Rig {
+        fn timed(&mut self) -> std::time::Duration {
+            let started = std::time::Instant::now();
+            self.draw();
+            started.elapsed()
+        }
+
+        /// Streams `text` in pieces and draws after every `every`-th; times the last 50 frames.
+        fn stream(&mut self, text: &str, every: usize) -> String {
+            self.model.editor.insert("q");
+            let _ = self.model.submit();
+            let mut frames = Vec::new();
+            let chars: Vec<char> = text.chars().collect();
+            for (i, piece) in chars.chunks(20).enumerate() {
+                let text = piece.iter().collect();
+                self.model.apply(AiEvent::Delta { text });
+                if i % every == 0 {
+                    frames.push(self.timed());
+                }
+            }
+            frame_times(frames.get(frames.len().saturating_sub(50)..).unwrap_or(&[]))
+        }
+    }
+
+    /// Frame times for long texts, written to `$TRELLIS_BENCH_OUT`:
+    /// `cargo test --release -p trellis-shell --lib frame_times_of_long_texts -- --ignored`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn frame_times_of_long_texts() -> Result<(), Box<dyn std::error::Error>> {
+        let mut report = String::new();
+        let line = "    let value = compute(value, 1234) + offset; // a step\n";
+        let code = line.repeat(1000);
+        report.push_str("1000-line code reply, last 50 frames: ");
+        report.push_str(&Rig::new(2)?.stream(&format!("```rust\n{code}"), 20));
+        report.push_str("50 KB unbroken token, last 50 frames: ");
+        report.push_str(&Rig::new(2)?.stream(&"abcdefghij".repeat(5_000), 20));
+        let mut rig = Rig::new(2)?;
+        rig.model.editor.insert(&"some pasted words ".repeat(3_640));
+        report.push_str("64 KB paste, first frame: ");
+        report.push_str(&frame_times(&[rig.timed()]));
+        rig.model
+            .editor
+            .delete(super::super::editor::Motion::WordLeft);
+        let typed: Vec<_> = (0..20)
+            .map(|_| {
+                rig.model.editor.insert("x");
+                rig.timed()
+            })
+            .collect();
+        report.push_str("64 KB paste, typing at its end: ");
+        report.push_str(&frame_times(&typed));
+        rig.model = ChatModel::default();
+        rig.model.editor.insert(&"abcdefghij".repeat(6_553));
+        report.push_str("64 KB paste without spaces, first frame: ");
+        report.push_str(&frame_times(&[rig.timed()]));
+        let links = "[a](b".repeat(10_000);
+        let started = std::time::Instant::now();
+        let blocks = super::super::markdown::parse(&links);
+        report.push_str("50 KB of unclosed links, parsing: ");
+        report.push_str(&frame_times(&[started.elapsed()]));
+        assert_eq!(blocks.len(), 1);
+        std::fs::write(std::env::var("TRELLIS_BENCH_OUT")?, report)?;
+        Ok(())
+    }
+
+    #[test]
+    fn new_fonts_keep_the_place_in_the_conversation() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        rig.model.editor.insert("q");
+        let _ = rig.model.submit();
+        rig.model.apply(AiEvent::Text {
+            text: "a line of text\n\n".repeat(100),
+        });
+        rig.draw();
+        rig.view.scroll_page(true);
+        rig.view.scroll_page(true);
+        let (scroll, total) = (rig.view.scroll(), rig.view.total);
+        assert!(scroll > 0);
+        rig.view.fonts_changed();
+        rig.draw();
+        assert_eq!(rig.view.scroll(), scroll, "the same fonts change nothing");
+        let face = Arc::clone(&rig.fonts.body);
+        rig.fonts = Fonts::new(Arc::clone(&face), face, rig.fonts.size_px * 1.5, 1);
+        rig.view.fonts_changed();
+        rig.draw();
+        let share = |scroll: u32, total: u32| f64::from(scroll) / f64::from(total);
+        assert!(rig.view.total > total);
+        let moved = share(rig.view.scroll(), rig.view.total) - share(scroll, total);
+        assert!(moved.abs() < 0.001, "{moved}");
         Ok(())
     }
 }
