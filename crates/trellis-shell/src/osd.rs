@@ -207,7 +207,7 @@ pub fn paint_osd(
     #[allow(clippy::cast_precision_loss)] // Small sizes.
     let radius = |logical: u32| px(logical) as f32;
     canvas.fill_rect(0, 0, w, h, Color32::TRANSPARENT);
-    canvas.fill_rounded_rect(0, 0, w, h, radius(12), theme.panel_surface());
+    canvas.fill_rounded_rect(0, 0, w, h, radius(10), theme.panel_surface());
     let (label, value) = match (view.kind, view.muted) {
         (OsdKind::Volume, false) => ("Volume", format!("{}%", view.percent)),
         (OsdKind::Volume, true) => ("Volume", "Muted".to_owned()),
