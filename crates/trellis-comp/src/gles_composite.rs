@@ -34,14 +34,18 @@ use crate::wayland_headless::{
     WindowCaptureScene,
 };
 
+mod shm_upload;
+
 /// Per-surface GPU texture cache for `wl_shm` windows and the software pointer cursor.
 ///
-/// Keyed by Wayland [`ObjectId`] and monotonic buffer revision so typing or scrolling in one
-/// `wl_shm` client (e.g. `foot` or the `trellis-shell` status bar) uploads only that single
-/// surface's pixels without re-rendering or re-uploading the full desktop base framebuffer.
+/// Keyed by Wayland [`ObjectId`]. Each texture follows its surface's stored frame and takes
+/// only the rectangles that changed since it was last drawn (see the `shm_upload` submodule),
+/// so typing in a `wl_shm` client (e.g. `foot`) uploads a character cell, not the window, and
+/// never the desktop base frame.
 #[derive(Default)]
 pub struct ShmTextureCache {
-    surfaces: HashMap<ObjectId, (u64, GlesTexture)>,
+    /// The texture of each surface's stored frame (`None`: its last upload failed).
+    surfaces: HashMap<ObjectId, Option<shm_upload::CachedShm>>,
     cursor: Option<(u32, GlesTexture)>,
     /// Compiled shaders for corners, borders and shadows.
     look: LookShaders,
@@ -77,27 +81,10 @@ impl ShmTextureCache {
         id: &ObjectId,
         buf: &CapturedShmBuffer,
     ) -> Option<GlesTexture> {
-        if let Some((rev, tex)) = self.surfaces.get(id)
-            && *rev == buf.revision
-        {
-            return Some(tex.clone());
-        }
-        let w = i32::try_from(buf.width).unwrap_or(1).max(1);
-        let h = i32::try_from(buf.height).unwrap_or(1).max(1);
-        match renderer.import_memory(&buf.rgba, Fourcc::Abgr8888, Size::from((w, h)), false) {
-            Ok(tex) => {
-                self.uploaded_bytes = self
-                    .uploaded_bytes
-                    .saturating_add(u64::try_from(buf.rgba.len()).unwrap_or(u64::MAX));
-                self.surfaces
-                    .insert(id.clone(), (buf.revision, tex.clone()));
-                Some(tex)
-            }
-            Err(err) => {
-                warn!(error = %err, "failed importing wl_shm surface into GLES");
-                None
-            }
-        }
+        let slot = self.surfaces.entry(id.clone()).or_default();
+        let (texture, uploaded) = shm_upload::sync(renderer, slot, buf)?;
+        self.uploaded_bytes = self.uploaded_bytes.saturating_add(uploaded);
+        Some(texture)
     }
 
     fn get_or_upload_cursor(
