@@ -50,7 +50,9 @@ use crate::gles_composite::{
 };
 use crate::reload::{
     consume_reload_trigger, save_reload_checkpoint_degrading, take_reload_checkpoint,
+    take_reload_request,
 };
+use crate::reload_guard::{ReloadGate, ReloadReply, ReloadRequest};
 use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::supervisor_bridge::SupervisorBridge;
@@ -249,6 +251,7 @@ fn plan_output_hotplug<C: Copy + Eq, K: Copy + Eq>(
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct DrmRuntime {
     session: LibSeatSession,
     drm: DrmDevice,
@@ -280,9 +283,26 @@ struct DrmRuntime {
     /// Whether the displays are off (DPMS) or need a retry.
     power: DisplayPower,
     exit_reason: Option<SessionExit>,
+    /// Whether the session wrapper still waits for `XWayland`'s `DISPLAY`.
+    x11_announce_due: bool,
+    reload_gate: ReloadGate,
 }
 
 impl DrmRuntime {
+    /// Tells `trellis-comp --session` it can start (or reconcile) autostart apps, and whether
+    /// `XWayland`'s `DISPLAY` will follow.
+    fn announce_ready(&mut self) {
+        let display = self.server.x11_display();
+        self.x11_announce_due = display.is_none() && self.xwayland.is_some();
+        if let Err(err) = crate::session_wrapper::write_ready_marker(
+            &self.runtime_dir,
+            display,
+            self.x11_announce_due,
+        ) {
+            warn!(error = %err, "could not write the compositor ready marker");
+        }
+    }
+
     /// Per-16 ms work: pump Wayland + `XWayland`, publish state, classify redraws, render.
     fn on_frame_tick(&mut self) {
         if let Err(err) = self.server.pump_once() {
@@ -292,6 +312,9 @@ impl DrmRuntime {
             && let Err(err) = self.server.pump_xwayland(xwl)
         {
             warn!(error = %err, "XWayland pump error");
+        }
+        if self.x11_announce_due && self.server.x11_display().is_some() {
+            self.announce_ready();
         }
         // Publish every tick, not only on redraw: a privacy change that couldn't be queued
         // last time is retried within 16 ms instead of at the next repaint.
@@ -421,10 +444,33 @@ impl DrmRuntime {
         }
     }
 
+    /// Leaves an answer for a waiting `trellis-reload`.
+    fn answer_reload_script(&self, reply: ReloadReply<'_>) {
+        if let Err(err) = crate::reload_guard::write_reply(&self.runtime_dir, reply) {
+            warn!(error = %err, "could not answer trellis-reload");
+        }
+    }
+
+    /// Reloads, unless that would end running programs and the user has not confirmed it
+    /// ([`crate::reload_guard`]).
+    ///
     /// Saves the reload checkpoint *before* committing to a reload. If it cannot be saved at
     /// all, the reload is refused and the session keeps running: restarting without a
     /// checkpoint would drop every window and any active Privacy Blackout.
-    fn request_reload(&mut self) {
+    fn request_reload(&mut self, request: ReloadRequest) {
+        let losses = self.server.reload_losses();
+        let allowed = self
+            .reload_gate
+            .allows(request, &losses, std::time::Instant::now());
+        self.answer_reload_script(if allowed {
+            ReloadReply::Reloading
+        } else {
+            ReloadReply::Refused(&losses)
+        });
+        if !allowed {
+            self.server.notify_reload_refused(&losses);
+            return;
+        }
         // A terminal closed just now must be really gone before the next compositor looks for
         // orphaned sessions to reattach.
         // Terminals that already closed their window but whose process hasn't exited yet are
@@ -1022,12 +1068,13 @@ impl DrmRuntime {
                 self.mark_scene_dirty();
             }
         }
-        if consume_reload_trigger(&self.runtime_dir) {
+        if let Some(request) = take_reload_request(&self.runtime_dir) {
             let state = self.server.state();
             if state.is_session_locked() || state.awaits_lock() {
                 warn!("ignoring trellis-reload trigger while the session is locked or locking");
+                self.answer_reload_script(ReloadReply::Locked);
             } else {
-                self.request_reload();
+                self.request_reload(request);
             }
         }
     }
@@ -1109,7 +1156,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                     ActionOutcome::ExitRequested => {
                         state.exit_reason = Some(SessionExit::Logout);
                     }
-                    ActionOutcome::ReloadRequested => state.request_reload(),
+                    ActionOutcome::ReloadRequested => state.request_reload(ReloadRequest::Chord),
                     _ => {}
                 }
                 state.mark_scene_dirty();
@@ -1327,13 +1374,6 @@ fn initialize_wayland_for_drm(
     Ok((server, xwayland))
 }
 
-/// Tells `trellis-comp --session` it can start (or reconcile) autostart apps now.
-fn announce_ready(runtime_dir: &Path, x11_display: Option<&str>) {
-    if let Err(err) = crate::session_wrapper::write_ready_marker(runtime_dir, x11_display) {
-        warn!(error = %err, "could not write the compositor ready marker");
-    }
-}
-
 /// Runs the bare-metal DRM/KMS + `libseat` + `libinput` Wayland compositor until clean exit
 /// (`Super+Shift+E` → [`SessionExit::Logout`]) or live reload (`Super+Ctrl+R` / `trellis-reload`
 /// → [`SessionExit::Reload`]).
@@ -1439,10 +1479,12 @@ pub fn run_drm_session(
         power: DisplayPower::default(),
         dirty: true,
         exit_reason: None,
+        x11_announce_due: false,
+        reload_gate: ReloadGate::default(),
     };
 
     runtime.render_all_outputs();
-    announce_ready(runtime_dir, runtime.server.x11_display());
+    runtime.announce_ready();
     info!(
         seat = %seat_name,
         gpu = %gpu_path.display(),

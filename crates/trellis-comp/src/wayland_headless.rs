@@ -122,6 +122,7 @@ mod layout_txn;
 mod motion_state;
 mod scene;
 mod screen_power;
+mod terminal_apps;
 
 pub use base_frame::BaseFrame;
 pub use capture_protocol::{
@@ -965,8 +966,12 @@ impl HeadlessWaylandState {
     }
 
     /// Topmost popup under the pointer (by its window geometry) and its surface origin.
+    /// `None` where a layer surface drawn above the popups takes the pointer.
     fn popup_under_pointer(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
         let (px, py) = self.pointer_pos;
+        if self.free_layer_under_pointer(px, py).is_some() {
+            return None;
+        }
         self.visible_popups()
             .into_iter()
             .rev()
@@ -1051,6 +1056,10 @@ impl HeadlessWaylandState {
                     self.output_size.1,
                 )
                 && let Some(mask) = TagMask::from_tag(tag)
+                // An overlay drawn over the bar (a menu, a launcher) gets the click instead.
+                && self
+                    .free_layer_under_pointer(self.pointer_pos.0, self.pointer_pos.1)
+                    .is_none()
             {
                 self.core.view_tags(mask);
                 self.release_on_demand_layer();
@@ -1129,6 +1138,11 @@ impl HeadlessWaylandState {
         }
 
         let (px, py) = self.pointer_pos;
+        // 0. Other `top`/`overlay` layer surfaces (the `Super+R` menu) are drawn last, above
+        // popups and everything else.
+        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py) {
+            return Some((None, surface, origin));
+        }
         if let Some((popup, origin)) = self.popup_under_pointer() {
             return Some((None, popup, origin));
         }
@@ -1153,12 +1167,7 @@ impl HeadlessWaylandState {
             }
         }
 
-        // 2a. Other `top`/`overlay` layer surfaces (the `Super+R` menu) sit above everything.
-        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py) {
-            return Some((None, surface, origin));
-        }
-
-        // 2b. Top/bottom `wlr-layer-shell` status bar (`trellis-shell --layer-shell`) so
+        // 2. Top/bottom `wlr-layer-shell` status bar (`trellis-shell --layer-shell`) so
         // clickable & scrollable right-side widgets (Audio, Power, Tools) receive `wl_pointer`.
         if let Some(ls) = self.trellis_bar_layer() {
             let bar_cfg = &self.core.config().bar;
@@ -2858,6 +2867,12 @@ pub struct HeadlessWaylandServer {
     /// Session terminals that have mapped a window. Only these end their session when they
     /// exit; a terminal that never came up (e.g. a failed reattach) leaves the shell alive.
     terminal_mapped: std::collections::HashSet<u32>,
+    /// Session terminals the launcher started, which are not our child processes.
+    launched_terminals: std::collections::HashSet<u32>,
+    /// Clients with a window whose command line was already looked at for a session.
+    inspected_clients: std::collections::HashSet<i32>,
+    /// Program run to end sessions (`shpool`; tests: a stand-in).
+    shpool_program: PathBuf,
     /// GUI relaunches waiting for their pre-reload instance to exit.
     deferred_launches: Vec<DeferredLaunch>,
     /// In-flight `shpool kill` processes (reaped in `pump_once`, awaited before a reload).
@@ -3006,6 +3021,9 @@ impl HeadlessWaylandServer {
             capture_rendering: CaptureRendering::Cpu,
             note_popup_program: PathBuf::from("trellis-shell"),
             chat_panel_program: PathBuf::from("trellis-shell"),
+            launched_terminals: std::collections::HashSet::new(),
+            inspected_clients: std::collections::HashSet::new(),
+            shpool_program: PathBuf::from("shpool"),
             chat_panel: chat_panel::ChatPanelLink::default(),
         })
     }
@@ -3363,10 +3381,7 @@ impl HeadlessWaylandServer {
         // so reloaded terminals and GUI apps keep their exact master/stack positions, tags, and focus.
         for (slot_index, summary) in wm.windows.iter().enumerate() {
             let app_lower = summary.app_id.to_ascii_lowercase();
-            if matches!(
-                app_lower.as_str(),
-                "trellis-launcher" | "trellis-drawer" | "trellis-shell" | NOTE_POPUP_APP_ID
-            ) {
+            if terminal_apps::is_own_window(&app_lower) {
                 continue;
             }
             let Some(pid) = self.client_pid_for_window(summary.id) else {
@@ -3376,12 +3391,11 @@ impl HeadlessWaylandServer {
             // A Trellis shpool session identifies a terminal regardless of its app_id.
             let owns_session =
                 u32::try_from(pid).is_ok_and(|p| self.terminal_sessions.contains_key(&p));
-            let is_terminal = owns_session
-                || matches!(
-                    app_lower.as_str(),
-                    "foot" | "footclient" | "kitty" | "alacritty" | "wezterm" | "org.kde.konsole"
-                );
-            if is_terminal {
+            let in_app_scope = crate::autostart::unit::pid_in_trellis_app_scope(pid);
+            let Some(kind) = crate::reload::saved_as(&app_lower, owns_session, in_app_scope) else {
+                continue;
+            };
+            if kind == crate::reload::SavedAs::Terminal {
                 let session = u32::try_from(pid)
                     .ok()
                     .and_then(|p| self.terminal_sessions.get(&p).cloned())
@@ -3396,11 +3410,10 @@ impl HeadlessWaylandServer {
                         session,
                     });
                 }
-            } else if !crate::autostart::unit::pid_in_trellis_app_scope(pid)
-                // Autostarted apps (polkit agent, XDG autostart) are skipped: `trellis-comp
-                // --session` restarts them itself, so checkpointing them would start them twice.
-                && let Some(argv) = resolve_client_cmdline(pid)
-            {
+            } else if let Some(mut argv) = resolve_client_cmdline(pid) {
+                if app_lower != terminal_apps::SAFE_SHELL_APP_ID {
+                    argv = crate::reload_guard::relaunch_argv(argv);
+                }
                 apps.push(SavedGuiApp {
                     app_id: summary.app_id.clone(),
                     argv,
@@ -3668,7 +3681,7 @@ impl HeadlessWaylandServer {
         if !crate::persistence::is_trellis_session_name(session) {
             return;
         }
-        match Command::new("shpool")
+        match Command::new(&self.shpool_program)
             .args(["kill", session])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -3871,6 +3884,7 @@ impl HeadlessWaylandServer {
         let plan = crate::launcher::plan_launcher(
             self.state.core.config(),
             usage_log.as_deref(),
+            self.terminal_persistence,
             |program| crate::launcher::program_on_path(program, path_var.as_deref()),
         );
         if let crate::launcher::LauncherKind::TerminalFallback { ref missing } = plan.kind
@@ -3901,6 +3915,12 @@ impl HeadlessWaylandServer {
             .stderr(Stdio::null());
         if let Some(ref disp) = self.state.x11_display {
             cmd.env("DISPLAY", disp);
+        }
+        if self.terminal_persistence {
+            cmd.env(
+                crate::terminal_app::RUNNER_ENV,
+                crate::terminal_app::RUNNER_PROGRAM,
+            );
         }
         match cmd.spawn() {
             Ok(child) => {
@@ -4310,6 +4330,7 @@ impl HeadlessWaylandServer {
             }
             alive
         });
+        self.track_launched_terminals();
         // A terminal that exited (window closed, shell exited) ends its shpool session, just
         // like closing a normal terminal. A reload never gets here: the compositor exits first.
         if !self.terminal_sessions.is_empty() {

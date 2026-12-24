@@ -16,11 +16,15 @@
 //!   gets it back as soon as that surface unmaps or is destroyed. The window-management focus
 //!   (`focused_window_id`, the `Super+N` note target) never moves. Compositor keybinds still
 //!   run first. The session lock always wins.
+//!   A surface whose content is a `dmabuf` is not drawn (above), so it never gets the
+//!   keyboard either: an invisible surface holding it would look like a dead session.
 //! - **On demand**: a `top`/`overlay` surface asking for `on_demand` gets the keyboard when it
 //!   is clicked, and gives it up when a window is clicked, a focus chord is used or the user
 //!   opens a window. It stays on screen meanwhile. Trellis's chat panel also gets it when it
 //!   appears. An `exclusive` surface comes first and hands the keyboard back afterwards.
-//! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar.
+//! - **Pointer**: a free surface on `top`/`overlay` is hit-tested first, before popups, windows
+//!   and the bar (its tag pills included), as it is drawn. Its input region is honored, so a
+//!   click-through overlay stays click-through.
 //!
 //! ## Research notes (Rule #5)
 //! - The protocol (`wlr-layer-shell-unstable-v1.xml` v4): "For the top and overlay layers, the
@@ -43,7 +47,7 @@ use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
-use smithay::wayland::compositor::with_states;
+use smithay::wayland::compositor::{SurfaceAttributes, with_states};
 use smithay::wayland::shell::wlr_layer::{
     Anchor, ExclusiveZone, KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceCachedState,
     LayerSurfaceData,
@@ -143,6 +147,29 @@ fn initial_configure_sent(surface: &LayerSurface) -> bool {
             .and_then(|attrs| attrs.lock().ok().map(|a| a.initial_configure_sent))
             .unwrap_or(false)
     })
+}
+
+/// Marks a surface about which [`HeadlessWaylandState::warn_about_undrawn_grabbers`] warned.
+struct UndrawnWarned;
+
+/// Whether `surface` accepts input at surface-local `(x, y)`.
+fn accepts_input_at(surface: &WlSurface, x: f64, y: f64) -> bool {
+    with_states(surface, |states| {
+        states
+            .cached_state
+            .get::<SurfaceAttributes>()
+            .current()
+            .input_region
+            .as_ref()
+            .is_none_or(|region| {
+                region.contains(Point::<f64, Logical>::from((x, y)).to_i32_floor())
+            })
+    })
+}
+
+/// Whether `state` asks for the keyboard on a layer that may take it.
+fn wants_keyboard(state: &LayerSurfaceCachedState) -> bool {
+    above_windows(state.layer) && state.keyboard_interactivity == KeyboardInteractivity::Exclusive
 }
 
 /// Whether `layer` is drawn above the windows.
@@ -301,14 +328,36 @@ impl HeadlessWaylandState {
             .collect()
     }
 
-    /// The surface that holds exclusive keyboard focus: the newest mapped free layer surface
-    /// on `overlay` (else `top`) with `exclusive` keyboard interactivity. One that is overdue
-    /// to close does not count, so a hung client cannot keep the keyboard.
+    /// Logs, once per surface, that a layer surface asking for the keyboard does not get it
+    /// because its `dmabuf` content is not drawn.
+    fn warn_about_undrawn_grabbers(&self) {
+        for ls in &self.layer_surfaces {
+            let surface = ls.wl_surface();
+            if self.dmabuf_buffers.contains_key(&surface.id())
+                && above_windows(cached_state(ls).layer)
+                && cached_state(ls).keyboard_interactivity != KeyboardInteractivity::None
+                && with_states(surface, |states| {
+                    states
+                        .data_map
+                        .insert_if_missing_threadsafe(|| UndrawnWarned)
+                })
+            {
+                tracing::warn!(
+                    "a layer surface asks for the keyboard but shows a dmabuf, which Trellis \
+                     does not draw on layer surfaces; not giving it the keyboard"
+                );
+            }
+        }
+    }
+
+    /// The surface that holds exclusive keyboard focus: the newest free layer surface that is
+    /// drawn (has a `wl_shm` buffer) on `overlay` (else `top`) with `exclusive` keyboard
+    /// interactivity. One that is overdue to close does not count, so a hung client cannot keep
+    /// the keyboard.
     pub(super) fn exclusive_keyboard_layer(&self) -> Option<WlSurface> {
         let mapped = |ls: &&LayerSurface| {
             let id = ls.wl_surface().id();
-            Some(&id) != self.overdue_layer.as_ref()
-                && (self.shm_buffers.contains_key(&id) || self.dmabuf_buffers.contains_key(&id))
+            Some(&id) != self.overdue_layer.as_ref() && self.shm_buffers.contains_key(&id)
         };
         [Layer::Overlay, Layer::Top].into_iter().find_map(|wanted| {
             self.layer_surfaces
@@ -317,8 +366,7 @@ impl HeadlessWaylandState {
                 .filter(mapped)
                 .find(|ls| {
                     let state = cached_state(ls);
-                    state.layer == wanted
-                        && state.keyboard_interactivity == KeyboardInteractivity::Exclusive
+                    state.layer == wanted && wants_keyboard(&state)
                 })
                 .map(|ls| ls.wl_surface().clone())
         })
@@ -334,11 +382,11 @@ impl HeadlessWaylandState {
         })
     }
 
-    /// Whether `surface` is a mapped `on_demand` layer surface that may have the keyboard.
+    /// Whether `surface` is a drawn `on_demand` layer surface that may have the keyboard.
     fn is_on_demand(&self, surface: &WlSurface) -> bool {
         let id = surface.id();
         Some(&id) != self.overdue_layer.as_ref()
-            && (self.shm_buffers.contains_key(&id) || self.dmabuf_buffers.contains_key(&id))
+            && self.shm_buffers.contains_key(&id)
             && self
                 .layer_surfaces
                 .iter()
@@ -382,6 +430,7 @@ impl HeadlessWaylandState {
         if self.session_locked {
             return;
         }
+        self.warn_about_undrawn_grabbers();
         let wanted = self.keyboard_layer();
         let current = self.keyboard.current_focus();
         let holds = |s: &Option<WlSurface>| {
@@ -409,7 +458,8 @@ impl HeadlessWaylandState {
                 let inside = px >= x0
                     && py >= y0
                     && px < x0 + f64::from(r.width)
-                    && py < y0 + f64::from(r.height);
+                    && py < y0 + f64::from(r.height)
+                    && accepts_input_at(ls.wl_surface(), px - x0, py - y0);
                 inside.then(|| (ls.wl_surface().clone(), Point::from((x0, y0))))
             })
     }

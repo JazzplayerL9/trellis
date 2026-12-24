@@ -84,6 +84,8 @@ position = "center"     # "center", "top" or "bottom"
 # command = ["fuzzel"]  # run any other launcher instead (argv, no shell)
 ```
 
+Terminal programs (`Terminal=true`, such as `btop`) picked in the launcher run in a `shpool` session of their own when `shpool` is installed, so they survive `trellis-reload` just like `Super+Enter` terminals. If a reload would end a program in any other terminal, `trellis-reload` refuses and names it (`--force` reloads anyway); so does `Super+Ctrl+R`, unless pressed again within 10 seconds.
+
 Without `bemenu` or `j4-dmenu-desktop` on `PATH`, `Super+R` falls back to the older terminal launcher (`foot` running `trellis-shell --launcher`).
 
 ### Startup Programs and the Polkit Agent
