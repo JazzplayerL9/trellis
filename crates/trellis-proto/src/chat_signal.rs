@@ -24,7 +24,8 @@ pub const CHAT_PANEL_NAMESPACE: &str = "trellis-chat";
 /// What the panel should do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatAction {
-    /// Open if closed, close if open (`Super+Space`).
+    /// Open if closed, close if open (`Super+Space`; the compositor only sends it to an open
+    /// panel that has the keyboard).
     Toggle,
     /// Close if open (another surface needs the keyboard).
     Hide,

@@ -1,7 +1,9 @@
 //! The chat panel (`Super+Space`, `trellis-shell --chat`): ask the desktop's AI from anywhere.
 //!
-//! A panel on the right edge, a `top` layer surface with exclusive keyboard focus while it is
-//! open. `Super+Space` or Escape closes it and the keyboard goes back to the previous window.
+//! A panel on the right edge, a `top` layer surface that gets the keyboard when it opens and
+//! shares it (`on_demand`): clicking a window or a focus chord hands the keyboard over while the
+//! panel stays open, drawn dimmed. Clicking it or `Super+Space` hands it back. `Super+Space` or
+//! Escape in the focused panel closes it and the previous window gets the keyboard.
 //!
 //! # How it fits together
 //! `trellis-comp` handles the chord and signals the resident panel process over a datagram
@@ -34,6 +36,8 @@
 //!   its keys work without a click. Trellis uses the same shape.
 //! - `fuzzel` (MIT, behaviour only): `wl_shm` drawing with no toolkit, key repeat on the
 //!   client with the compositor's `repeat_info`, a newer key taking the repeat over.
+//! - niri, sway and Hyprland give `on_demand` layer surfaces the keyboard when they map or are
+//!   clicked and take it when a window is focused; see `trellis-comp`'s `layer_shell.rs`.
 //! - GNOME Shell and KDE `KRunner` close their modal panels on Escape and on the chord that
 //!   opened them, and hand focus back to the window that had it.
 //! - `egui`/`eframe` (used by the drawer) was not used here: it brings up `wgpu` first, which
@@ -43,8 +47,10 @@ pub mod app;
 pub mod clean;
 pub mod control;
 pub mod editor;
+pub mod fonts;
 pub mod group;
 mod handlers;
+pub mod input_layout;
 pub mod keyboard;
 pub mod keys;
 pub mod layout;

@@ -61,6 +61,10 @@ use crate::wayland_headless::{
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
+mod screen_power;
+
+use self::screen_power::DisplayPower;
+
 /// Reason the bare-metal DRM session loop terminated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionExit {
@@ -191,6 +195,8 @@ struct ActiveDrmOutput {
     mm_height: u32,
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
     flip_pending: bool,
+    /// Seconds the pending flip has gone without completing (see the `screen_power` submodule).
+    flip_waits: u8,
 }
 
 /// Pure reconciliation plan between currently active outputs and a fresh DRM connector scan.
@@ -271,9 +277,8 @@ struct DrmRuntime {
     keys: EvdevKeyTracker,
     active: bool,
     dirty: bool,
-    /// The displays are powered off (DPMS) by [`crate::screen_power`]; nothing renders until
-    /// input wakes them.
-    screens_off: bool,
+    /// Whether the displays are off (DPMS) or need a retry.
+    power: DisplayPower,
     exit_reason: Option<SessionExit>,
 }
 
@@ -302,44 +307,9 @@ impl DrmRuntime {
             self.dirty = true;
         }
         self.fulfill_captures();
+        self.wake_screens_after_suspend();
         self.apply_screen_power();
         self.render_all_outputs();
-    }
-
-    /// Powers the displays off or back on to match [`crate::screen_power`]'s policy.
-    fn apply_screen_power(&mut self) {
-        if !self.active {
-            return;
-        }
-        let policy = crate::screen_power::ScreenPowerPolicy::from_config(&self.config.privacy);
-        let state = self.server.state();
-        // Stay-awake and app idle inhibitors hold off idle screen-off (not the lock screen's).
-        let want_off = policy.screens_off(state.session_locked(), state.idle_for_screen_power());
-        if want_off == self.screens_off {
-            return;
-        }
-        self.screens_off = want_off;
-        if want_off {
-            for out in self.outputs.values_mut() {
-                if let Err(err) = out.surface.surface().clear() {
-                    warn!(output = %out.name, error = %err, "powering the display off failed");
-                }
-                // No flip completes on a cleared CRTC.
-                out.flip_pending = false;
-            }
-            info!("displays powered off after inactivity");
-        } else {
-            for out in self.outputs.values_mut() {
-                if let Err(err) = out.surface.surface().reset_state() {
-                    warn!(output = %out.name, error = %err, "resetting the display state failed");
-                }
-                out.surface.reset_buffers();
-                out.flip_pending = false;
-            }
-            info!("displays powered on by input");
-            // The next frame re-enables each CRTC.
-            self.mark_scene_dirty();
-        }
     }
 
     /// Something on screen changed (layout, focus, bar, clock, privacy, a window, ...).
@@ -572,7 +542,7 @@ impl DrmRuntime {
     }
 
     fn render_all_outputs(&mut self) {
-        if !self.active || !self.dirty || self.screens_off {
+        if !self.active || !self.dirty || self.power.off {
             return;
         }
         let privacy = self.server.state().core.privacy_gate().state();
@@ -618,6 +588,7 @@ impl DrmRuntime {
                 privacy_border,
             ) {
                 warn!(output = %out.name, error = %err, "DRM output frame render failed");
+                self.power.render_failed = true;
             }
         }
 
@@ -784,6 +755,7 @@ fn create_drm_output_for_connector(
             mm_height,
             surface: gbm_surface,
             flip_pending: false,
+            flip_waits: 0,
         },
     ))
 }
@@ -926,6 +898,7 @@ fn initialize_outputs(
                 mm_height,
                 surface: gbm_surface,
                 flip_pending: false,
+                flip_waits: 0,
             },
         );
     }
@@ -959,12 +932,8 @@ fn register_event_sources(
                 if let Err(err) = state.drm.activate(true) {
                     warn!(error = %err, "DRM resume failed");
                 }
-                for out in state.outputs.values_mut() {
-                    out.flip_pending = false;
-                }
                 state.active = true;
-                // A VT switch reprograms the CRTCs; start lit and let the policy decide again.
-                state.screens_off = false;
+                state.screens_after_vt_switch();
                 state.reconcile_drm_outputs();
                 state.mark_scene_dirty();
             }
@@ -989,6 +958,7 @@ fn register_event_sources(
                 if let Some(out) = state.outputs.get_mut(&crtc_handle) {
                     let _ = out.surface.frame_submitted();
                     out.flip_pending = false;
+                    out.flip_waits = 0;
                 }
                 if state.dirty {
                     state.render_all_outputs();
@@ -1031,12 +1001,13 @@ fn register_event_sources(
 
 impl DrmRuntime {
     fn handle_one_second_tick(&mut self) {
+        self.recover_displays();
         let now_clock = format_local_clock_with(&self.config.bar.clock_format);
         if now_clock != self.last_clock_text {
             self.last_clock_text = now_clock;
             self.mark_scene_dirty();
         }
-        if let Some(updated_cfg) = self.config_poller.poll_changed() {
+        if let Some(updated_cfg) = self.config_poller.poll_changed(&self.config) {
             if let Err(err) = self.server.state_mut().apply_config(updated_cfg.clone()) {
                 warn!(error = %err, "failed applying hot-reloaded trellis.toml");
             } else {
@@ -1052,8 +1023,9 @@ impl DrmRuntime {
             }
         }
         if consume_reload_trigger(&self.runtime_dir) {
-            if self.server.state().is_session_locked() {
-                warn!("ignoring trellis-reload trigger while the session is locked");
+            let state = self.server.state();
+            if state.is_session_locked() || state.awaits_lock() {
+                warn!("ignoring trellis-reload trigger while the session is locked or locking");
             } else {
                 self.request_reload();
             }
@@ -1126,6 +1098,10 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 return;
             }
 
+            if state.swallow_waking_key(xkb_keycode, key_state) {
+                return;
+            }
+
             if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
                 && let Ok(Some(outcome)) = state.server.simulate_key(mods, sym)
             {
@@ -1176,7 +1152,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 .server
                 .handle_pointer_axis(horiz, vert, event.source());
         }
-        _ => {}
+        other => state.note_other_input(&other),
     }
 }
 
@@ -1217,6 +1193,12 @@ fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
         // not resurrect this session's windows at the next login.
         let _ = take_reload_checkpoint(&runtime.runtime_dir);
         info!("Trellis Desktop bare-metal DRM session exited cleanly");
+    } else if let Some(lock) = runtime.server.hand_over_stay_awake() {
+        // Between the two compositors a helper keeps sleep blocked, or a closed lid suspends.
+        let helper = crate::awake_reload::helper_program();
+        if let Err(err) = crate::awake_reload::spawn_holder(&helper, &runtime.runtime_dir, lock) {
+            warn!(error = %err, helper = %helper.display(), "sleep is not blocked during this reload");
+        }
     }
     reason
 }
@@ -1326,6 +1308,8 @@ fn initialize_wayland_for_drm(
         runtime_dir,
         Box::new(crate::stay_awake::ThreadedSleepBlocker::logind()),
     );
+    server.set_battery_reader(crate::awake_battery::sysfs_battery());
+    server.enable_screen_power();
     let _ = consume_reload_trigger(runtime_dir);
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {
         info!(
@@ -1452,7 +1436,7 @@ pub fn run_drm_session(
         input_devices: Vec::new(),
         keys: EvdevKeyTracker::default(),
         active: true,
-        screens_off: false,
+        power: DisplayPower::default(),
         dirty: true,
         exit_reason: None,
     };
