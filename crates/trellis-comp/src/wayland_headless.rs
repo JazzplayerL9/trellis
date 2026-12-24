@@ -350,6 +350,8 @@ pub struct HeadlessWaylandState {
     pub(crate) surface_dirty: bool,
     /// Redraws that do NOT need the CPU base frame rebuilt (GPU buffer commits, cursor moves).
     redraw_hints: RedrawHints,
+    /// Frame callbacks owed although nothing will be drawn.
+    frame_callbacks: frame_pacing::FrameCallbacks,
     /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
     placeholder_ids: Vec<u64>,
     /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
@@ -503,6 +505,7 @@ impl HeadlessWaylandState {
             start_time: Instant::now(),
             surface_dirty: true,
             redraw_hints: RedrawHints::default(),
+            frame_callbacks: frame_pacing::FrameCallbacks::default(),
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
             unmapped_toplevels: HashMap::new(),

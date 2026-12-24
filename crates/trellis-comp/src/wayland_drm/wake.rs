@@ -79,6 +79,8 @@ pub(super) struct TickActivity {
     pub(super) layout_transaction: bool,
     /// An animation is running.
     pub(super) animation: bool,
+    /// A visible client waits for a frame callback that no redraw will bring.
+    pub(super) frame_callback: bool,
     /// A screen capture is waiting to be rendered.
     pub(super) capture: bool,
     /// A relaunch waits for its old instance to exit.
@@ -100,6 +102,7 @@ impl TickActivity {
         self.redraw_wanted
             || self.layout_transaction
             || self.animation
+            || self.frame_callback
             || self.capture
             || self.deferred_launch
             || self.unsent_state
@@ -262,6 +265,7 @@ impl DrmRuntime {
             redraw_wanted: self.dirty && self.active && !self.power.off,
             layout_transaction: state.layout_transaction_pending(),
             animation: state.motion_active(),
+            frame_callback: state.frame_callbacks_owed(),
             capture: state.has_pending_captures(),
             deferred_launch: self.server.pending_relaunch_count() > 0,
             unsent_state: self.unsent_state,
@@ -391,6 +395,10 @@ mod tests {
             },
             TickActivity {
                 animation: true,
+                ..TickActivity::default()
+            },
+            TickActivity {
+                frame_callback: true,
                 ..TickActivity::default()
             },
             TickActivity {
