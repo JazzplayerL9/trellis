@@ -58,6 +58,10 @@ const MAX_SURFACE_DIM: u32 = 8192;
 /// Longest wait for the compositor's "draw now" before drawing anyway.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(50);
 
+/// Shortest time between two frames that only show more of a reply: about 15 a second, plenty
+/// for reading along. What the user does is shown at once.
+const STREAM_FRAME: Duration = Duration::from_millis(66);
+
 /// Text formats offered and accepted on the clipboard, best first.
 pub(super) const TEXT_MIMES: [&str; 4] = [
     "text/plain;charset=utf-8",
@@ -104,6 +108,29 @@ pub(super) struct Panel {
     pub(super) waiting_since: Option<Instant>,
 }
 
+/// When to draw next: `None` when nothing is owed, zero when it is time now.
+///
+/// `dirty` is a change to show at once, `streamed` more reply text. `drawn` is when the last
+/// frame was made, `waiting` the same while the compositor has not asked for the next.
+fn frame_wait(
+    now: Instant,
+    (dirty, streamed): (bool, bool),
+    drawn: Option<Instant>,
+    waiting: Option<Instant>,
+) -> Option<Duration> {
+    let left = |since: Option<Instant>, limit: Duration| {
+        since.map_or(Duration::ZERO, |since| {
+            limit.saturating_sub(now.saturating_duration_since(since))
+        })
+    };
+    let paced = match (dirty, streamed) {
+        (true, _) => Duration::ZERO,
+        (false, true) => left(drawn, STREAM_FRAME),
+        (false, false) => return None,
+    };
+    Some(paced.max(left(waiting, FRAME_TIMEOUT)))
+}
+
 /// Everything the panel is.
 pub(super) struct App {
     pub(super) registry_state: RegistryState,
@@ -127,6 +154,10 @@ pub(super) struct App {
     pub(super) panel: Option<Panel>,
     pub(super) scale: u32,
     pub(super) dirty: bool,
+    /// More of a reply arrived since the last frame.
+    streamed: bool,
+    /// When the last frame was drawn.
+    drawn: Option<Instant>,
     areas: Vec<HitArea>,
     model: ChatModel,
     view: View,
@@ -249,9 +280,9 @@ impl App {
         if self.run.as_ref().is_none_or(|run| run.id != id) {
             return;
         }
-        self.dirty = true;
         match message {
             RunMessage::Event(event) => {
+                self.streamed = true;
                 if let Some(reply) = self.model.apply(event)
                     && self.panel.is_some()
                     && let Err(why) = self.speaker.say(&self.voice_config, &reply)
@@ -260,6 +291,7 @@ impl App {
                 }
             }
             RunMessage::Ended(why) => {
+                self.dirty = true;
                 self.run = None;
                 self.model.run_ended(&why);
             }
@@ -432,19 +464,18 @@ impl App {
     /// wait at most before trying again, if a frame is still owed.
     fn draw_if_due(&mut self) -> Option<Duration> {
         let Some(panel) = &self.panel else {
-            self.dirty = false;
+            (self.dirty, self.streamed) = (false, false);
             return None;
         };
-        if !self.dirty || panel.size.is_none() {
-            return None;
+        panel.size?;
+        let now = Instant::now();
+        let changes = (self.dirty, self.streamed);
+        let wait = frame_wait(now, changes, self.drawn, panel.waiting_since)?;
+        if !wait.is_zero() {
+            return Some(wait);
         }
-        if let Some(since) = panel.waiting_since {
-            let left = FRAME_TIMEOUT.saturating_sub(since.elapsed());
-            if !left.is_zero() {
-                return Some(left);
-            }
-        }
-        self.dirty = false;
+        (self.dirty, self.streamed) = (false, false);
+        self.drawn = Some(now);
         if let Err(why) = self.draw() {
             tracing::warn!(why, "drawing the chat panel failed");
         }
@@ -588,6 +619,8 @@ fn connect(
         panel: None,
         scale: 1,
         dirty: false,
+        streamed: false,
+        drawn: None,
         areas: Vec::new(),
         model: ChatModel::default(),
         view: View::default(),
@@ -619,4 +652,34 @@ fn connect(
         .insert(event_loop.handle())
         .map_err(|e| ChatError::Loop(e.to_string()))?;
     Ok(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_text_is_paced_and_everything_else_is_not() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let wait = |ms, changes, waiting| {
+            frame_wait(after(ms), changes, Some(start), waiting).map(|d| d.as_millis())
+        };
+        assert_eq!(wait(10, (false, false), None), None);
+        assert_eq!(
+            wait(10, (true, true), None),
+            Some(0),
+            "typing shows at once"
+        );
+        assert_eq!(wait(10, (false, true), None), Some(56));
+        assert_eq!(wait(70, (false, true), None), Some(0));
+        // The compositor has not asked for a frame yet; that is waited for only so long.
+        assert_eq!(wait(10, (true, false), Some(start)), Some(40));
+        assert_eq!(wait(60, (true, false), Some(start)), Some(0));
+        assert_eq!(
+            frame_wait(start, (false, true), None, None),
+            Some(Duration::ZERO),
+            "the first frame never waits"
+        );
+    }
 }
