@@ -254,12 +254,14 @@ struct Terminal {
 
 impl Terminal {
     /// Draws the full frame into a released buffer, then attaches it with `damage` only.
+    /// The damage must name every pixel that differs from the last committed frame: the
+    /// compositor copies nothing else (and no compositor has to).
     fn draw(
         &self,
         client: &mut Client,
         cursor: CursorCell,
         focused: bool,
-        damage: (i32, i32, i32, i32),
+        damage: &[(i32, i32, i32, i32)],
     ) -> TestResult {
         let slot = client
             .released
@@ -279,8 +281,9 @@ impl Terminal {
             *flag = false;
         }
         self.surface.attach(Some(buffer), 0, 0);
-        let (dx, dy, dw, dh) = damage;
-        self.surface.damage_buffer(dx, dy, dw, dh);
+        for &(dx, dy, dw, dh) in damage {
+            self.surface.damage_buffer(dx, dy, dw, dh);
+        }
         self.surface.commit();
         Ok(())
     }
@@ -555,7 +558,7 @@ impl Scene {
             &mut client,
             START_CURSOR,
             true,
-            (0, 0, term.width, term.height),
+            &[(0, 0, term.width, term.height)],
         )?;
         queue.roundtrip(&mut client)?;
         let tile = window(&srv, "foot")?;
@@ -638,6 +641,7 @@ impl Scene {
         );
 
         // The terminal saw `leave`: redraw only the cursor (unfocused), half under the note.
+        // The cell the cursor left is damage too, as a real terminal reports it.
         let cursor = CursorCell {
             x: note_win.geometry.x - self.tile.geometry.x + 24,
             y: note_win.geometry.y - self.tile.geometry.y - 16,
@@ -648,7 +652,15 @@ impl Scene {
             &mut self.client,
             cursor,
             false,
-            (cursor.x, cursor.y, cursor.w, cursor.h),
+            &[
+                (
+                    START_CURSOR.x,
+                    START_CURSOR.y,
+                    START_CURSOR.w,
+                    START_CURSOR.h,
+                ),
+                (cursor.x, cursor.y, cursor.w, cursor.h),
+            ],
         )?;
         self.queue.roundtrip(&mut self.client)?;
         Ok((note, note_win, cursor))
@@ -731,7 +743,7 @@ fn floating_note_over_a_tiled_terminal_never_resizes_it_or_loses_its_pixels() ->
             &mut scene.client,
             cursor,
             true,
-            (cursor.x, cursor.y, cursor.w, cursor.h),
+            &[(cursor.x, cursor.y, cursor.w, cursor.h)],
         )?;
         scene.queue.roundtrip(&mut scene.client)?;
         let fb = composite(&srv)?;

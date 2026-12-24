@@ -50,7 +50,6 @@ use smithay::reexports::wayland_server::backend::{ClientData, ClientId, Disconne
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
-use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
@@ -59,11 +58,11 @@ use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle,
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
-    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, send_surface_state,
+    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction,
     with_states, with_surface_tree_upward,
 };
 use smithay::wayland::dmabuf::{
-    DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
+    DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
 };
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::data_device::{
@@ -86,7 +85,7 @@ use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
     XdgShellState, XdgToplevelSurfaceData,
 };
-use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
+use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::{X11Wm, XWaylandClientData};
@@ -114,6 +113,7 @@ use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_r
 
 mod ai_windows;
 mod base_frame;
+mod buffer_ingest;
 mod capture_protocol;
 mod chat_panel;
 mod idle_inhibit;
@@ -122,6 +122,7 @@ mod layout_txn;
 mod motion_state;
 mod scene;
 mod screen_power;
+mod shm_store;
 
 pub use base_frame::BaseFrame;
 pub use capture_protocol::{
@@ -129,6 +130,7 @@ pub use capture_protocol::{
     CaptureTarget, PendingCapture, ToplevelHandleData, WindowCaptureScene,
 };
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
+pub use shm_store::{BufRect, BufferDamage};
 
 /// Default virtual output name matching Hyprland's headless convention.
 pub const DEFAULT_HEADLESS_OUTPUT: &str = "HEADLESS-0";
@@ -183,8 +185,16 @@ pub struct CapturedShmBuffer {
     pub height: u32,
     /// `wl_surface.set_buffer_scale` reported by the client (`1` by default, `2` for `HiDPI` Retina).
     pub buffer_scale: u32,
-    /// Monotonic revision stamped on every capture so GPU texture caches upload only on change.
+    /// Stamped anew on every commit that changes the frame, in place or not.
     pub revision: u64,
+    /// Identity of this stored frame: unique among all frames ever stored, and kept through
+    /// in-place (damage-limited) updates. Two frames with the same `instance` and the same
+    /// [`BufferDamage::seq`] hold the same pixels.
+    pub instance: u64,
+    /// The client's buffer was `Xrgb8888`: every alpha byte is 255.
+    pub opaque: bool,
+    /// Which rectangles the last few in-place updates changed.
+    pub damage: BufferDamage,
     /// Tightly packed RGBA8 pixel bytes (`width * height * 4`).
     pub rgba: Vec<u8>,
 }
@@ -1744,78 +1754,6 @@ fn fire_surface_tree_frame_callbacks(root: &WlSurface, time_ms: u32) {
     );
 }
 
-/// Largest accepted `wl_shm` buffer side (pixels).
-const MAX_SHM_DIMENSION: usize = 16_384;
-/// Largest accepted `wl_shm` buffer area: an 8K (7680x4320) frame with headroom.
-const MAX_SHM_PIXELS: usize = 40_000_000;
-
-fn capture_shm_buffer(buffer: &WlBuffer, buffer_scale: u32) -> Option<CapturedShmBuffer> {
-    with_buffer_contents(buffer, |ptr, pool_len, data| {
-        let width = usize::try_from(data.width).ok()?;
-        let height = usize::try_from(data.height).ok()?;
-        let stride = usize::try_from(data.stride).ok()?;
-        let offset = usize::try_from(data.offset).ok()?;
-
-        if width == 0 || height == 0 || stride < width.saturating_mul(4) {
-            return None;
-        }
-        // Each commit copies the whole buffer into compositor memory, so refuse absurd sizes
-        // (a client could otherwise make us allocate gigabytes per surface).
-        if width > MAX_SHM_DIMENSION
-            || height > MAX_SHM_DIMENSION
-            || width.saturating_mul(height) > MAX_SHM_PIXELS
-        {
-            warn!(width, height, "ignoring oversized wl_shm buffer");
-            return None;
-        }
-        let required_end = offset
-            .checked_add(stride.checked_mul(height.saturating_sub(1))?)?
-            .checked_add(width.checked_mul(4)?)?;
-        if required_end > pool_len {
-            return None;
-        }
-
-        let opaque_xrgb = match data.format {
-            wl_shm::Format::Xrgb8888 => true,
-            wl_shm::Format::Argb8888 => false,
-            _ => return None,
-        };
-
-        let mut rgba = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
-        for row in 0..height {
-            let row_start = offset + row * stride;
-            for col in 0..width {
-                let px_off = row_start + col * 4;
-                // SAFETY: `required_end <= pool_len` was checked above, and we use volatile
-                // byte reads so concurrent client SHM mutations cannot create UB from `&[u8]`.
-                let (b, g, r, a) = unsafe {
-                    (
-                        std::ptr::read_volatile(ptr.add(px_off)),
-                        std::ptr::read_volatile(ptr.add(px_off + 1)),
-                        std::ptr::read_volatile(ptr.add(px_off + 2)),
-                        if opaque_xrgb {
-                            255
-                        } else {
-                            std::ptr::read_volatile(ptr.add(px_off + 3))
-                        },
-                    )
-                };
-                rgba.extend_from_slice(&[r, g, b, a]);
-            }
-        }
-
-        Some(CapturedShmBuffer {
-            width: u32::try_from(width).ok()?,
-            height: u32::try_from(height).ok()?,
-            buffer_scale: buffer_scale.max(1),
-            revision: 0,
-            rgba,
-        })
-    })
-    .ok()
-    .flatten()
-}
-
 impl BufferHandler for HeadlessWaylandState {
     fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
         self.dmabuf_buffers
@@ -1863,93 +1801,6 @@ impl DmabufHandler for HeadlessWaylandState {
 impl OutputHandler for HeadlessWaylandState {}
 
 impl HeadlessWaylandState {
-    fn ingest_surface_tree_buffers(&mut self, root: &WlSurface) {
-        let scale_i32 = i32::try_from(self.output_scale.max(1)).unwrap_or(1);
-        let mut updates: Vec<(ObjectId, Option<BufferAssignment>, u32)> = Vec::new();
-        with_surface_tree_upward(
-            root,
-            (),
-            |_surf, _states, ()| TraversalAction::DoChildren(()),
-            |surf, states, ()| {
-                self.output.enter(surf);
-                send_surface_state(surf, states, scale_i32, Transform::Normal);
-                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                let current = attrs.current();
-                let b_scale = u32::try_from(current.buffer_scale)
-                    .ok()
-                    .filter(|&s| s >= 1)
-                    .unwrap_or(1);
-                let assignment = current.buffer.take();
-                drop(attrs);
-                if assignment.is_some() {
-                    updates.push((surf.id(), assignment, b_scale));
-                }
-            },
-            |_surf, _states, ()| true,
-        );
-
-        // A transaction member keeps showing what it had when the transaction started.
-        let member = !updates.is_empty()
-            && self.layout_txn.is_pending()
-            && self
-                .window_id_for_surface_tree(root)
-                .is_some_and(|id| self.layout_txn.is_member(id));
-        for (surf_id, attached, buffer_scale) in updates {
-            if member {
-                self.save_member_buffer(&surf_id);
-            }
-            match attached {
-                Some(BufferAssignment::NewBuffer(buf)) => {
-                    if let Ok(dmabuf) = get_dmabuf(&buf) {
-                        let dmabuf_clone = dmabuf.clone();
-                        let _ = self.shm_buffers.remove(&surf_id);
-                        let replaced = self.dmabuf_buffers.insert(
-                            surf_id,
-                            CommittedDmabuf {
-                                dmabuf: dmabuf_clone,
-                                buffer: buf,
-                                buffer_scale,
-                            },
-                        );
-                        if let Some(old) = replaced {
-                            // A new frame of an existing GPU surface: only the GPU passes need
-                            // to run again; the CPU base frame is unchanged.
-                            self.retire_dmabuf(old.buffer);
-                            self.redraw_hints.gpu = true;
-                        } else {
-                            // First buffer of this surface: it may change what the base shows.
-                            self.surface_dirty = true;
-                        }
-                    } else {
-                        if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
-                            self.retire_dmabuf(old.buffer);
-                        }
-                        if let Some(mut captured) = capture_shm_buffer(&buf, buffer_scale) {
-                            self.perf.note_shm_commit(
-                                u64::try_from(captured.rgba.len()).unwrap_or(u64::MAX),
-                            );
-                            self.next_shm_revision = self.next_shm_revision.wrapping_add(1).max(1);
-                            captured.revision = self.next_shm_revision;
-                            self.shm_buffers.insert(surf_id, captured);
-                            // Per-surface GPU SHM texture cache uploads only this surface;
-                            // the static CPU backdrop base never needs rebuilding on SHM commits.
-                            self.redraw_hints.gpu = true;
-                        }
-                        buf.release();
-                    }
-                }
-                Some(BufferAssignment::Removed) => {
-                    let _ = self.shm_buffers.remove(&surf_id);
-                    if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
-                        self.retire_dmabuf(old.buffer);
-                    }
-                    self.redraw_hints.gpu = true;
-                }
-                None => {}
-            }
-        }
-    }
-
     /// Maps a toplevel into [`CompositorCore`] at its initial commit, when its `app_id` and
     /// title are known, and sends its first configure.
     ///
