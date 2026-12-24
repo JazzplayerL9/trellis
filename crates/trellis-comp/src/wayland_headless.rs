@@ -123,6 +123,7 @@ mod motion_state;
 mod scene;
 mod screen_power;
 mod shm_store;
+mod wake_fds;
 
 pub use base_frame::BaseFrame;
 pub use capture_protocol::{
