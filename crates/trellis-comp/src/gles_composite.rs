@@ -45,6 +45,8 @@ pub struct ShmTextureCache {
     cursor: Option<(u32, GlesTexture)>,
     /// Compiled shaders for corners, borders and shadows.
     look: LookShaders,
+    /// Bytes of `wl_shm` pixels uploaded since [`Self::take_uploaded_bytes`].
+    uploaded_bytes: u64,
 }
 
 impl ShmTextureCache {
@@ -59,6 +61,14 @@ impl ShmTextureCache {
     pub fn look_available(&mut self, renderer: &mut GlesRenderer) -> bool {
         self.look.prepare(renderer);
         self.look.available()
+    }
+
+    /// Bytes of `wl_shm` pixels uploaded to the GPU since the last call (for
+    /// [`crate::perf_stats`]).
+    pub const fn take_uploaded_bytes(&mut self) -> u64 {
+        let bytes = self.uploaded_bytes;
+        self.uploaded_bytes = 0;
+        bytes
     }
 
     fn get_or_upload(
@@ -76,6 +86,9 @@ impl ShmTextureCache {
         let h = i32::try_from(buf.height).unwrap_or(1).max(1);
         match renderer.import_memory(&buf.rgba, Fourcc::Abgr8888, Size::from((w, h)), false) {
             Ok(tex) => {
+                self.uploaded_bytes = self
+                    .uploaded_bytes
+                    .saturating_add(u64::try_from(buf.rgba.len()).unwrap_or(u64::MAX));
                 self.surfaces
                     .insert(id.clone(), (buf.revision, tex.clone()));
                 Some(tex)

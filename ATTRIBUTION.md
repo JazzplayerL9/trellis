@@ -255,3 +255,11 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **HarfBuzz** manual ("Clusters"), **parley** and **cosmic-text** | MIT; Apache-2.0 OR MIT *(behavior reference only; zero code copied)* | Shaping a stretch of text once and finding all its line breaks from the advances of its clusters. |
 | **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
 | **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |
+
+## Cheap redraws (`trellis-comp`: `perf_stats`, `wayland_headless::{shm_store, buffer_ingest, frame_pacing}`, `gles_composite::shm_upload`, `wayland_drm::wake`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **niri** and **cosmic-comp** (Tracy spans behind a cargo feature), **Mutter** (sysprof marks), **`KWin`** ("Show Paint") | GPL-3.0; GPL-2.0-or-later *(behavior reference only; zero code copied)* | Mature compositors measure their commit and render paths; Trellis keeps plain counters (`TRELLIS_PERF_LOG`) that a headless test can assert on. |

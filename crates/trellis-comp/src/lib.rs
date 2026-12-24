@@ -73,6 +73,7 @@ pub mod layer_geometry;
 pub mod layout;
 pub mod look;
 pub mod media_keys;
+pub mod perf_stats;
 pub mod persistence;
 pub mod privacy;
 pub mod reload;

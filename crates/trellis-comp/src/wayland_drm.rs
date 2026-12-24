@@ -61,6 +61,7 @@ use crate::wayland_headless::{
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
+mod perf;
 mod screen_power;
 
 use self::screen_power::DisplayPower;
@@ -279,12 +280,23 @@ struct DrmRuntime {
     dirty: bool,
     /// Whether the displays are off (DPMS) or need a retry.
     power: DisplayPower,
+    /// The optional ten-second `trellis_perf` log line.
+    perf_log: perf::PerfLog,
     exit_reason: Option<SessionExit>,
 }
 
 impl DrmRuntime {
     /// Per-16 ms work: pump Wayland + `XWayland`, publish state, classify redraws, render.
     fn on_frame_tick(&mut self) {
+        let started = std::time::Instant::now();
+        self.run_frame_tick();
+        self.server
+            .state_mut()
+            .perf_stats_mut()
+            .note_tick(started.elapsed());
+    }
+
+    fn run_frame_tick(&mut self) {
         if let Err(err) = self.server.pump_once() {
             warn!(error = %err, "Wayland client pump error");
         }
@@ -478,6 +490,7 @@ impl DrmRuntime {
         }
         match upload_base_texture(&mut self.renderer, &wanted.render()) {
             Ok(tex) => {
+                self.server.state_mut().perf_stats_mut().note_base_upload();
                 self.base_tex = Some((wanted, tex.clone()));
                 Some(tex)
             }
@@ -571,6 +584,7 @@ impl DrmRuntime {
         );
 
         let mut any_still_waiting = false;
+        let mut frame_times = Vec::new();
         let wayland_state = self.server.state();
 
         for out in self.outputs.values_mut() {
@@ -578,6 +592,7 @@ impl DrmRuntime {
                 any_still_waiting = true;
                 continue;
             }
+            let started = std::time::Instant::now();
             if let Err(err) = render_one_output(
                 &mut self.renderer,
                 out,
@@ -589,9 +604,17 @@ impl DrmRuntime {
             ) {
                 warn!(output = %out.name, error = %err, "DRM output frame render failed");
                 self.power.render_failed = true;
+            } else {
+                frame_times.push(started.elapsed());
             }
         }
 
+        let uploaded = self.shm_cache.take_uploaded_bytes();
+        let perf = self.server.state_mut().perf_stats_mut();
+        perf.note_shm_upload(uploaded);
+        for took in frame_times {
+            perf.note_frame(took);
+        }
         let _ = self.server.send_frame_callbacks();
         self.dirty = any_still_waiting;
     }
@@ -1001,6 +1024,7 @@ fn register_event_sources(
 
 impl DrmRuntime {
     fn handle_one_second_tick(&mut self) {
+        self.report_perf();
         self.recover_displays();
         let now_clock = format_local_clock_with(&self.config.bar.clock_format);
         if now_clock != self.last_clock_text {
@@ -1437,6 +1461,7 @@ pub fn run_drm_session(
         keys: EvdevKeyTracker::default(),
         active: true,
         power: DisplayPower::default(),
+        perf_log: perf::PerfLog::from_env(),
         dirty: true,
         exit_reason: None,
     };
@@ -1454,6 +1479,7 @@ pub fn run_drm_session(
         event_loop
             .dispatch(Some(Duration::from_millis(16)), &mut runtime)
             .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+        runtime.server.state_mut().perf_stats_mut().note_wake();
         // A lock confirmed after the reload was requested (e.g. lock-before-sleep in the same
         // dispatch) wins: a reload would restart the compositor unlocked.
         if runtime.exit_reason == Some(SessionExit::Reload)

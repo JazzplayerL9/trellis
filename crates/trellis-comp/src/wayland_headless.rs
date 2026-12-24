@@ -374,6 +374,8 @@ pub struct HeadlessWaylandState {
     idle_lock_requests: u64,
     /// Most recently committed `wl_shm` pixel snapshots keyed by unique surface [`ObjectId`].
     shm_buffers: HashMap<ObjectId, CapturedShmBuffer>,
+    /// What the compositor spent its work on; see [`crate::perf_stats`].
+    pub(crate) perf: crate::perf_stats::PerfStats,
     /// Monotonic counter stamped onto newly captured `wl_shm` buffers for GPU texture caching.
     next_shm_revision: u64,
     /// Most recently committed GPU `dmabuf` buffers keyed by unique surface [`ObjectId`].
@@ -496,6 +498,7 @@ impl HeadlessWaylandState {
             screen: crate::screen_power::ScreenPower::new(Instant::now()),
             idle_lock_requests: 0,
             shm_buffers: HashMap::new(),
+            perf: crate::perf_stats::PerfStats::default(),
             next_shm_revision: 0,
             dmabuf_buffers: HashMap::new(),
             retired_dmabuf_buffers: Vec::new(),
@@ -539,6 +542,17 @@ impl HeadlessWaylandState {
         for id in ids {
             self.core.unmap_window(id);
         }
+    }
+
+    /// The performance counters since they were last reported (see [`crate::perf_stats`]).
+    #[must_use]
+    pub const fn perf_stats(&self) -> &crate::perf_stats::PerfStats {
+        &self.perf
+    }
+
+    /// The performance counters, for backends to add to and to report.
+    pub const fn perf_stats_mut(&mut self) -> &mut crate::perf_stats::PerfStats {
+        &mut self.perf
     }
 
     /// Returns and clears whether a cheap redraw is needed (GPU buffer commit or cursor
@@ -1503,6 +1517,25 @@ impl HeadlessWaylandState {
         self.dmabuf_global.is_some()
     }
 
+    /// The `wl_shm` frame drawn for window `window_id`'s main surface right now (the saved
+    /// one while the window is a member of a pending layout transaction), if it has one.
+    #[must_use]
+    pub fn window_shm_buffer(&self, window_id: u64) -> Option<&CapturedShmBuffer> {
+        let surface_id = self
+            .toplevels
+            .iter()
+            .find_map(|(id, tracked)| (tracked.window_id == window_id).then(|| id.clone()))
+            .or_else(|| {
+                self.x11_windows.values().find_map(|x11| {
+                    x11.window_id
+                        .filter(|id| *id == window_id)
+                        .and_then(|_| x11.surface.wl_surface())
+                        .map(|wl| wl.id())
+                })
+            })?;
+        self.shm_for(&surface_id)
+    }
+
     /// Returns `true` if `surface_id` currently owns a captured `wl_shm` buffer (used to prune
     /// stale entries from the GPU SHM texture cache).
     #[must_use]
@@ -1892,6 +1925,9 @@ impl HeadlessWaylandState {
                             self.retire_dmabuf(old.buffer);
                         }
                         if let Some(mut captured) = capture_shm_buffer(&buf, buffer_scale) {
+                            self.perf.note_shm_commit(
+                                u64::try_from(captured.rgba.len()).unwrap_or(u64::MAX),
+                            );
                             self.next_shm_revision = self.next_shm_revision.wrapping_add(1).max(1);
                             captured.revision = self.next_shm_revision;
                             self.shm_buffers.insert(surf_id, captured);
