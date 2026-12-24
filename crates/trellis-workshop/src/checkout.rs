@@ -149,8 +149,9 @@ pub async fn ensure(
     Ok(dir)
 }
 
-/// Replaces the session's clone with a new one from the user's repository, at the same path. A
-/// run that was stopped may have committed something there, which must not be published with
+/// Replaces the session's clone with a new one from the user's repository, at the same path.
+///
+/// A run that was stopped may have committed something there, which must not be published with
 /// the work of the run that follows it.
 ///
 /// # Errors

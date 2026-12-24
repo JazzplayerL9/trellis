@@ -630,8 +630,9 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"W
     Ok(())
 }
 
-/// A run stopped for its tools is tried again without them. What the stopped run committed must
-/// not be published with the second run's work.
+/// A run stopped for its tools is tried again without them.
+///
+/// What the stopped run committed must not be published with the second run's work.
 #[tokio::test]
 async fn the_second_try_does_not_keep_the_stopped_runs_commits() -> TestResult {
     let fx = Fixture::new("retry")?;

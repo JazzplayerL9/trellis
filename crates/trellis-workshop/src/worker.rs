@@ -270,9 +270,10 @@ pub fn branch_for(now: DateTime<Local>) -> String {
     format!("workshop/{}", now.format("%Y-%m-%d-%H%M%S"))
 }
 
-/// A branch name for a session started at `now` whose clone does not exist yet. A second session
-/// in the same second would otherwise get the first one's clone, with whatever a stopped worker
-/// left in it.
+/// A branch name for a session started at `now` whose clone does not exist yet.
+///
+/// A second session in the same second would otherwise get the first one's clone, with whatever
+/// a stopped worker left in it.
 fn unused_branch(store: &Store, root: &Path, now: DateTime<Local>) -> String {
     let checkouts = store.project_dir(root).join("checkouts");
     let base = branch_for(now);
