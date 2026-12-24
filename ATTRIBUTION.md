@@ -268,3 +268,16 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **HarfBuzz** manual ("Clusters"), **parley** and **cosmic-text** | MIT; Apache-2.0 OR MIT *(behavior reference only; zero code copied)* | Shaping a stretch of text once and finding all its line breaks from the advances of its clusters. |
 | **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
 | **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |
+
+## Status bar icons and tooltips (`trellis-shell::status_icons`, `layer_shell/tooltip.rs`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `layer_shell/tooltip.rs`. Every shape was drawn for Trellis on its own 16-unit grid; no icon, path data or code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Lucide** (`github.com/lucide-icons/lucide`) | ISC *(visual style only; no path data copied)* | Open line icons with one stroke width and round caps and joins; a leaf, a gauge, a cup and a spark as the subjects. |
+| **waybar** (stock `resources/config.jsonc`) | MIT *(behavior reference only; zero code copied)* | An icon beside each number, chosen per level; the power profile and idle inhibitor as icons only, explained by a tooltip. |
+| **GNOME `adwaita-icon-theme`** symbolic icons | LGPL-3.0 / CC-BY-SA-3.0 *(convention only; no artwork copied)* | A 16 px one-colour grid tinted by the shell; separate level, charging and plugged-in battery states; dimmed volume waves; a leaf for the power saver. |
+| **KDE Plasma** battery and volume applets | GPL-2.0-or-later / LGPL *(behavior reference only)* | Per-level icons and a warning colour for a low battery. |
+| **Apple macOS** menu bar | Proprietary *(visual convention only)* | Marks set off from the shape under them by a clear outline; dimming part of a symbol to show a value. |
+| **GTK** tooltips | LGPL-2.1-or-later *(behavior reference only)* | A 500 ms delay, then moving between neighbouring items without a new delay. |

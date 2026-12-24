@@ -22,7 +22,7 @@ use smithay_client_toolkit::shm::slot::SlotPool;
 use trellis_proto::config::{BarConfig, NotificationPosition, NotificationsConfig, ThemeConfig};
 use wayland_client::protocol::{wl_shm, wl_surface};
 
-use super::{BarPainter, LayerBarState, MAX_BUFFER_SCALE, TextSource};
+use super::{LayerBarState, MAX_BUFFER_SCALE, TextSource};
 use crate::canvas::Canvas;
 use crate::notify::card_ui::{Hit, Layout, Metrics, Rect, layout, paint};
 use crate::notify::center::View;
@@ -506,60 +506,4 @@ impl LayerBarState {
         }
         on_bell
     }
-}
-
-/// Bell size in the bar (logical px).
-const BELL: u32 = 14;
-
-/// Draws the bell ending at `right` (buffer px), with the unread count beside it and struck
-/// through while do-not-disturb is on; returns the left edge.
-pub(super) fn paint_bell(p: &mut BarPainter<'_, '_>, right: u32, badge: Badge) -> u32 {
-    let mut right = right;
-    if badge.unread > 0 {
-        let count = if badge.unread > 99 {
-            "99+".to_owned()
-        } else {
-            badge.unread.to_string()
-        };
-        let color = p.theme.accent;
-        right = p.right_label(right, &count, color).saturating_sub(p.px(4));
-    }
-    let color = if badge.unread > 0 && !badge.dnd {
-        p.theme.accent
-    } else {
-        p.theme.muted
-    };
-    let left = right.saturating_sub(p.px(BELL));
-    let top = p.canvas.height().saturating_sub(p.px(BELL)) / 2;
-    #[allow(clippy::cast_precision_loss)] // Small sizes.
-    let radius = |logical: u32| p.px(logical) as f32;
-    let (dome_r, brim_r) = (radius(4), radius(1));
-    // Dome, straight sides, brim, clapper.
-    let x = |dx: u32| left.saturating_add(p.px(dx));
-    let y = |dy: u32| top.saturating_add(p.px(dy));
-    let parts = [
-        ((x(3), y(1), p.px(8), p.px(9)), dome_r),
-        ((x(3), y(6), p.px(8), p.px(4)), 0.0),
-        ((x(1), y(10), p.px(12), p.px(2)), brim_r),
-        ((x(6), y(12), p.px(2), p.px(2)), brim_r),
-    ];
-    for ((px, py, w, h), r) in parts {
-        p.canvas.fill_rounded_rect(px, py, w, h, r, color);
-    }
-    if badge.dnd {
-        // A slash with a gap of background beside it, so it reads on top of the bell.
-        for i in 0..p.px(BELL) {
-            for t in 0..p.px(3) {
-                let ink = if t < p.px(1) {
-                    p.theme.background
-                } else {
-                    p.theme.foreground
-                };
-                let px = i64::from(left.saturating_add(i).saturating_add(t));
-                let py = i64::from(top.saturating_add(p.px(BELL)).saturating_sub(i));
-                p.canvas.blend(px, py, ink, 255);
-            }
-        }
-    }
-    left
 }

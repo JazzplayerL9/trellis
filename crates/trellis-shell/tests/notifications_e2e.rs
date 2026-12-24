@@ -20,7 +20,7 @@ use smithay_client_toolkit::reexports::protocols::xdg::shell::client::{
 };
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
-use trellis_proto::config::{NotificationPosition, RgbaColor};
+use trellis_proto::config::{BarStyle, NotificationPosition, RgbaColor};
 use trellis_proto::{AudioState, TrellisConfig};
 use trellis_shell::LayerShellClient;
 use trellis_shell::ipc_client::LiveShellState;
@@ -572,33 +572,17 @@ fn the_configured_corner_and_count_apply_live() -> TestResult {
     })
 }
 
-/// Finds the bell by clicking along the bar until `button` on it changed something.
-fn click_bell(
-    desk: &mut Desk,
-    button: u32,
-    changed: impl Fn(&Desk) -> bool,
-) -> Result<u32, Box<dyn std::error::Error>> {
-    for x in (OUT_W / 2..OUT_W).step_by(8) {
-        desk.point(x, 14)?;
-        desk.comp(|c| {
-            c.handle_pointer_button(button, ButtonState::Pressed)?;
-            c.handle_pointer_button(button, ButtonState::Released)
-        })??;
-        desk.turn()?;
-        if changed(desk) {
-            return Ok(x);
-        }
-    }
-    Err("no bell in the bar".into())
+/// Clicks the middle of the bell, wherever the last frame put it.
+fn click_bell(desk: &mut Desk, button: u32) -> TestResult {
+    let (x0, x1) = desk.bar.hit_regions().notify.ok_or("no bell in the bar")?;
+    desk.click(u32::midpoint(x0, x1), 14, button)
 }
 
 #[test]
 fn the_bell_opens_the_history_and_toggles_do_not_disturb() -> TestResult {
     let mut desk = Desk::start("bell")?;
-    // Right clicks only: a left click on the audio or power widget would run a program.
-    let x = click_bell(&mut desk, RIGHT, |d| {
-        d.notify.read(|c| c.badge().dnd) == Some(true)
-    })?;
+    click_bell(&mut desk, RIGHT)?;
+    assert_eq!(desk.notify.read(|c| c.badge().dnd), Some(true));
     let id = desk.post(&[], -1)?;
     desk.settle()?;
     assert_eq!(desk.find(PINK)?, None, "do not disturb");
@@ -606,20 +590,36 @@ fn the_bell_opens_the_history_and_toggles_do_not_disturb() -> TestResult {
     assert_eq!(desk.signal()?, ("NotificationClosed".to_owned(), id));
     desk.settle()?;
     assert_eq!(desk.notify.read(|c| c.badge().unread), Some(1));
-    desk.click(x, 14, LEFT)?;
+    click_bell(&mut desk, LEFT)?;
     desk.until("the history", |d| Ok(d.find(PINK)? == Some(PICTURE)))?;
     assert_eq!(desk.notify.read(|c| c.badge().unread), Some(0));
 
     // Loud again, then a middle click clears the lot.
-    desk.click(x, 14, RIGHT)?;
+    click_bell(&mut desk, RIGHT)?;
     assert_eq!(desk.notify.read(|c| c.badge().dnd), Some(false));
     let open = [desk.post(&[], 0)?, desk.post(&[], 0)?];
     desk.settle()?;
-    desk.click(x, 14, MIDDLE)?;
+    click_bell(&mut desk, MIDDLE)?;
     for id in open {
         assert_eq!(desk.signal()?, ("NotificationClosed".to_owned(), id));
     }
     desk.until("an empty screen", |d| Ok(d.find(PINK)?.is_none()))
+}
+
+#[test]
+fn resting_on_the_bell_shows_a_tooltip_in_icon_and_text_style() -> TestResult {
+    for style in [BarStyle::Icons, BarStyle::Text] {
+        let mut desk = Desk::start("tooltip")?;
+        desk.with_state(|s| s.snapshot.config.bar.style = style)?;
+        desk.bar.redraw_and_flush()?;
+        desk.settle()?;
+        let (x0, x1) = desk.bar.hit_regions().notify.ok_or("no bell")?;
+        desk.point(u32::midpoint(x0, x1), 14)?;
+        desk.until("the tooltip", |d| Ok(d.bar.tooltip_open()))?;
+        desk.point(100, 400)?;
+        desk.until("the tooltip to close", |d| Ok(!d.bar.tooltip_open()))?;
+    }
+    Ok(())
 }
 
 #[test]

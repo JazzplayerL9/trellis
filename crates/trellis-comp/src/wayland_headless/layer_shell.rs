@@ -21,8 +21,8 @@
 //!   opens a window. It stays on screen meanwhile. Trellis's chat panel also gets it when it
 //!   appears. An `exclusive` surface comes first and hands the keyboard back afterwards.
 //! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar,
-//!   but only inside its `wl_surface.set_input_region`, so clicks next to a notification card
-//!   (or anywhere on a display-only overlay) reach what is below.
+//!   but only inside its input region, so clicks next to a notification card, or anywhere on a
+//!   display-only surface such as a tooltip, reach what is below.
 //!
 //! ## Research notes (Rule #5)
 //! - The protocol (`wlr-layer-shell-unstable-v1.xml` v4): "For the top and overlay layers, the
@@ -147,22 +147,6 @@ fn initial_configure_sent(surface: &LayerSurface) -> bool {
     })
 }
 
-/// Whether `surface` accepts pointer input at surface-local `(x, y)`: everywhere unless the
-/// client set an input region.
-fn accepts_input(surface: &WlSurface, x: f64, y: f64) -> bool {
-    with_states(surface, |states| {
-        states
-            .cached_state
-            .get::<SurfaceAttributes>()
-            .current()
-            .input_region
-            .as_ref()
-            .is_none_or(|region| {
-                region.contains(Point::<f64, Logical>::from((x, y)).to_i32_floor::<i32>())
-            })
-    })
-}
-
 /// Whether `layer` is drawn above the windows.
 const fn above_windows(layer: Layer) -> bool {
     matches!(layer, Layer::Top | Layer::Overlay)
@@ -185,6 +169,20 @@ fn logical_shm_size(surface: &WlSurface, buf: &CapturedShmBuffer) -> (u32, u32) 
     }
     let scale = buf.buffer_scale.max(1);
     ((buf.width / scale).max(1), (buf.height / scale).max(1))
+}
+
+/// Whether surface-local `point` is inside `surface`'s committed input region (no region set
+/// means the whole surface). Tooltips set an empty one so clicks pass through.
+fn accepts_input(surface: &LayerSurface, point: Point<f64, Logical>) -> bool {
+    with_states(surface.wl_surface(), |states| {
+        states
+            .cached_state
+            .get::<SurfaceAttributes>()
+            .current()
+            .input_region
+            .as_ref()
+            .is_none_or(|region| region.contains(point.to_i32_floor()))
+    })
 }
 
 impl HeadlessWaylandState {
@@ -428,7 +426,7 @@ impl HeadlessWaylandState {
                     && py >= y0
                     && px < x0 + f64::from(r.width)
                     && py < y0 + f64::from(r.height);
-                (inside && accepts_input(ls.wl_surface(), px - x0, py - y0))
+                (inside && accepts_input(ls, Point::from((px - x0, py - y0))))
                     .then(|| (ls.wl_surface().clone(), Point::from((x0, y0))))
             })
     }
