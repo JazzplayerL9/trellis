@@ -42,6 +42,11 @@ impl Drop for Desk {
     }
 }
 
+fn hung_up(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+    matches!(error.kind(), BrokenPipe | ConnectionReset)
+}
+
 impl Desk {
     /// Everything running, with a slow question asked in the open panel.
     fn start(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
@@ -120,7 +125,8 @@ impl Desk {
         self.h.lines("token").concat()
     }
 
-    /// Proposes `command` for the question named `token`, as the desktop server does.
+    /// Proposes `command` for the question named `token`, as the desktop server does. In a
+    /// blackout the supervisor hangs up, before or after the request is sent.
     fn propose_for(
         &self,
         token: &str,
@@ -138,10 +144,17 @@ impl Desk {
                 command: command.to_owned(),
             },
         ] {
-            stream.write_all(encode_frame(&request)?.as_bytes())?;
+            match stream.write_all(encode_frame(&request)?.as_bytes()) {
+                Err(e) if hung_up(&e) => return Ok(Err(ActionError::blackout())),
+                sent => sent?,
+            }
         }
         for line in BufReader::new(stream).lines() {
-            match decode_frame(&line?)? {
+            let line = match line {
+                Err(e) if hung_up(&e) => return Ok(Err(ActionError::blackout())),
+                line => line?,
+            };
+            match decode_frame(&line)? {
                 SupervisorEvent::Response(IpcResponse::Action(result)) => return Ok(result),
                 SupervisorEvent::Response(IpcResponse::Error { .. })
                 | SupervisorEvent::PrivacyBlackoutDisconnect => {

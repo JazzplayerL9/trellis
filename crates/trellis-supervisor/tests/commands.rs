@@ -592,3 +592,31 @@ async fn a_lock_withdraws_what_waits_even_without_a_blackout() -> TestResult {
     assert!(comp.quiet().await, "nothing ran");
     Ok(())
 }
+
+/// The panel never even shows one.
+#[tokio::test]
+async fn a_command_for_trellis_own_ai_is_not_shown() -> TestResult {
+    let session = Session::start("own", ALLOWED, LONG)?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let refused = ai.propose(ONE, "trellis-ai memory add x").await?;
+    assert_eq!(code(&refused), Some(ActionErrorCode::PermissionDenied));
+    assert!(panel.quiet().await);
+    assert!(!session.text(PROPOSAL_LOG_FILE).contains("memory"));
+    Ok(())
+}
+
+/// Proposals count against the limit for all actions, so refused ones cannot go on for ever.
+#[tokio::test]
+async fn proposals_count_as_actions() -> TestResult {
+    let session = Session::start("limit", ALLOWED, LONG)?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let mut codes = Vec::new();
+    for _ in 0..40 {
+        codes.extend(code(&ai.propose(ONE, "ls").await?));
+    }
+    // No panel shows the question, until even asking is too much.
+    assert_eq!(codes.first(), Some(&ActionErrorCode::Unsupported));
+    assert!(codes.contains(&ActionErrorCode::RateLimited), "{codes:?}");
+    Ok(())
+}

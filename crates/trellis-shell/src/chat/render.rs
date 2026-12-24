@@ -788,9 +788,13 @@ mod tests {
     }
 
     fn card(command: &str) -> Option<Card> {
+        card_in(command, "/home/me")
+    }
+
+    fn card_in(command: &str, dir: &str) -> Option<Card> {
         let what = trellis_proto::terminal_command::TerminalCommand {
             command: command.to_owned(),
-            dir: "/home/me".to_owned(),
+            dir: dir.to_owned(),
         };
         let offer = trellis_proto::confirm::Offer {
             id: 5,
@@ -815,20 +819,28 @@ mod tests {
                 cancel.1 + cancel.3 < (H - 60) * scale,
                 "above the message box"
             );
-            // Every character is there: as much more ink as two hundred of them have. Only
-            // cards of the same height are compared, as they cover the same part of the reply.
+            // Every character is there: as much more ink as two hundred of them have, counted
+            // from the card's upper edge down, as a higher card covers more of the reply. (An H
+            // does not touch its neighbours, which would add ink.)
             let ink = |rig: &mut Rig, command: &str| {
                 rig.card = card(command);
                 rig.draw();
-                rig.count(rig.theme.foreground, (0, H * scale))
+                let (edge, text) = (rig.theme.accent, rig.theme.foreground);
+                let top = (0..H * scale).find(|y| rig.count(edge, (*y, y + 1)) > 100);
+                top.map_or(0, |top| rig.count(text, (top, H * scale)))
             };
-            let one = ink(&mut rig, "W").saturating_sub(ink(&mut rig, "."));
-            assert!(one > 0);
-            let all = ink(&mut rig, &"W".repeat(200));
-            assert_eq!(
-                all.saturating_sub(ink(&mut rig, &".".repeat(200))),
-                one * 200
-            );
+            let first = ink(&mut rig, "H");
+            let each = ink(&mut rig, "HH").saturating_sub(first);
+            assert!(first > each && each > 0);
+            let all = ink(&mut rig, &"H".repeat(200));
+            assert_eq!(all.saturating_sub(first), each * 199);
+
+            // Too much for the panel: it can only be cancelled.
+            let long = "W".repeat(200);
+            rig.card = card_in(&long, &format!("/{}", "W".repeat(199)));
+            rig.draw();
+            assert_eq!(rig.area(Hit::Run(5)), None);
+            assert!(rig.area(Hit::Cancel(5)).is_some());
         }
         Ok(())
     }

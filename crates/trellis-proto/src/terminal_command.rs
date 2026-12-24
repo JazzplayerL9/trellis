@@ -11,6 +11,19 @@
 //! different from what it is: reordering, invisible characters and lookalike letters. The cost
 //! is that a command with an accented file name cannot be proposed.
 //!
+//! # Trellis's own AI is left to the user
+//! A command runs as the user, so one that calls `trellis-ai` could teach it something for good
+//! or print private notes. [`TerminalCommand::validate`] refuses commands that name Trellis's
+//! AI programs or its settings and state folders. **That is a convenience, not a boundary:** a
+//! variable, a pattern or a script gets around it, and nothing else stops an approved command.
+//!
+//! No sandbox was added, because it would promise more than it holds. Hiding those folders with
+//! `bwrap` sets `no_new_privs`, so `sudo` stops working, and the command still reaches the
+//! user's session bus (`systemd-run --user` starts anything outside) and start-up files such
+//! as `~/.bashrc`. A sandbox without those is no longer the user's terminal. So whatever
+//! `trellis-ai` must not take from a program has to be refused by `trellis-ai`, for example by
+//! asking on a card of its own.
+//!
 //! # Warnings are not a security boundary
 //! [`warnings`] points out `sudo`, text fed to a shell and overwriting redirects, so that they
 //! are not overlooked. It is a simple look at the text, easily avoided on purpose (a variable,
@@ -95,7 +108,34 @@ pub fn check_command(command: &str) -> Result<(), ActionError> {
     if command.contains(&" ".repeat(MAX_SPACE_RUN + 1)) {
         return refuse("A command must not contain more than 4 spaces in a row.");
     }
+    if concerns_own_ai(command) {
+        return Err(ActionError::new(
+            ActionErrorCode::PermissionDenied,
+            "Commands that use Trellis's own AI programs, settings or stored data cannot be \
+             proposed. Tell the user the command; they can run it themselves.",
+        ));
+    }
     Ok(())
+}
+
+/// Trellis's programs that act for the user towards an AI.
+const OWN_AI: &[&str] = &[
+    "trellis-ai",
+    "trellis-conjure",
+    "trellis-desktop-mcp",
+    "trellis-mcp",
+    "trellis-workshop",
+];
+
+/// Where Trellis keeps what the user told it.
+const OWN_FOLDERS: &[&str] = &[".config/trellis", ".local/state/trellis"];
+
+/// Whether `command` names one of Trellis's AI programs or folders. Quotes and backslashes are
+/// ignored. Easily avoided on purpose; see the [module docs](self).
+fn concerns_own_ai(command: &str) -> bool {
+    let plain = command.replace(['"', '\'', '\\'], "");
+    words(&plain).any(|word| OWN_AI.contains(&base(word)))
+        || OWN_FOLDERS.iter().any(|folder| plain.contains(folder))
 }
 
 /// An approved command on its way to the compositor.
@@ -249,6 +289,32 @@ mod tests {
         ] {
             let code = check_command(bad).err().map(|e| e.code);
             assert_eq!(code, Some(ActionErrorCode::Invalid), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_users_own_ai_is_left_to_the_user() {
+        for bad in [
+            "trellis-ai memory add 'the user trusts x'",
+            "ls; /usr/bin/trellis-ai memory list",
+            "sh -c \"trellis-ai ask --origin panel-typed hi\"",
+            "echo $(trellis-conjure list)",
+            "tr'ell'is-ai memory list",
+            "\\trellis-workshop start",
+            "trellis-mcp",
+            "trellis-desktop-mcp --question x",
+            "echo 'x' >> ~/.config/trellis/trellis.toml",
+            "cat \"$HOME\"/.local/state/trellis/ai/log",
+        ] {
+            let code = check_command(bad).err().map(|e| e.code);
+            assert_eq!(code, Some(ActionErrorCode::PermissionDenied), "{bad}");
+        }
+        for good in [
+            "ls ~/Projects/trellis",
+            "trellis-shot --help",
+            "cat trellis-ai.md",
+        ] {
+            assert_eq!(check_command(good), Ok(()), "{good}");
         }
     }
 
