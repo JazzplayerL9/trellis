@@ -10,10 +10,12 @@ use tracing::{debug, info, warn};
 use trellis_proto::StateDelta;
 use trellis_proto::line_reader::BoundedLineReader;
 use trellis_proto::{
-    ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent,
+    ActionRequest, ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES,
+    SupervisorEvent,
     ipc::{decode_frame, encode_frame},
 };
 
+use crate::actions::ServingLink;
 use crate::broker::SupervisorBroker;
 use crate::error::SupervisorError;
 use crate::role_verify::RoleVerifier;
@@ -225,6 +227,8 @@ struct ClientSession {
     peer_pid: Option<i32>,
     /// How the role is established (claimed on the public socket, or fixed by us).
     binding: ConnectionBinding,
+    /// Set once a compositor offered to carry out AI actions on this connection.
+    serving: Option<ServingLink>,
 }
 
 enum ClientControl {
@@ -322,7 +326,13 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
         session.subscribed = true;
     }
 
-    let resp = broker.handle_request(session.role, req).await;
+    let resp = if matches!(req, IpcRequest::ServeActions) && session.role == ClientRole::Compositor
+    {
+        session.serving = Some(broker.actions().open_link());
+        IpcResponse::Ok
+    } else {
+        broker.handle_request(session.role, req).await
+    };
     if send_event(write_half, &SupervisorEvent::Response(resp))
         .await
         .is_ok()
@@ -330,6 +340,14 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
         ClientControl::Continue
     } else {
         ClientControl::Disconnect
+    }
+}
+
+/// The next action for this connection; never resolves on one that does not serve actions.
+async fn next_action(serving: &mut Option<ServingLink>) -> Option<ActionRequest> {
+    match serving {
+        Some(link) => link.next().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -352,6 +370,7 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: Co
         hello_done: false,
         peer_pid,
         binding,
+        serving: None,
     };
     let mut delta_rx = broker.subscribe_deltas();
     let mut privacy_rx = broker.subscribe_privacy_active();
@@ -405,6 +424,17 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: Co
                         }
                     }
                     Err(RecvError::Closed) => break,
+                }
+            }
+            action = next_action(&mut session.serving) => {
+                match action {
+                    Some(request) => {
+                        if send_event(&mut write_half, &SupervisorEvent::Action(request)).await.is_err() {
+                            break;
+                        }
+                    }
+                    // A newer connection took over.
+                    None => session.serving = None,
                 }
             }
             read_res = reader.read_line() => {

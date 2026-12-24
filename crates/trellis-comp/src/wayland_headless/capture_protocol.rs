@@ -13,6 +13,7 @@
 //! a job is taken, and again right before pixels are written.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
 
 use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::{
@@ -44,7 +45,7 @@ use smithay::wayland::shm::with_buffer_contents_mut;
 use smithay::wayland::viewporter::ViewportCachedState;
 use tracing::debug;
 use trellis_proto::config::RgbaColor;
-use trellis_proto::{Rect, StateSnapshot};
+use trellis_proto::{AiStatusState, PrivacyState, Rect};
 
 use super::{
     DmabufSurfacePlacement, FloatingShmPlacement, HeadlessWaylandState, TrellisClientData,
@@ -55,8 +56,7 @@ use crate::capture::{
     ShmCaptureFormat, capture_size, check_capture_allowed, check_shm_layout, encode_for_shm,
     toplevel_list_allowed,
 };
-use crate::headless_render::{Framebuffer, render_desktop_snapshot};
-use crate::runtime_config::format_local_clock_with;
+use crate::headless_render::Framebuffer;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 /// Version advertised for every capture global (all four protocols are at version 1).
@@ -463,14 +463,8 @@ impl HeadlessWaylandState {
                 }
                 // The privacy state is left at its default (inactive): capture is refused
                 // during Privacy Blackout, so the blackout frame never appears in a capture.
-                let snapshot = StateSnapshot {
-                    config: self.core.config().clone(),
-                    wm: self.presented_wm_state(),
-                    ..StateSnapshot::default()
-                };
-                let clock = format_local_clock_with(&self.core.config().bar.clock_format);
-                let mut fb = render_desktop_snapshot(&snapshot, &clock)
-                    .upscale_integer(self.output_scale.max(1));
+                let base = self.base_frame(PrivacyState::default(), AiStatusState::default());
+                let mut fb = Arc::unwrap_or_clone(base.render());
                 self.composite_shm_windows_only(&mut fb);
                 if paint_cursors {
                     let (x, y, scale) = self.physical_cursor_geometry();

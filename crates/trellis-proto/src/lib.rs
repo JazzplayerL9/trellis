@@ -16,6 +16,8 @@
 //!   newline-delimited JSON encoding/decoding used over local Unix domain sockets.
 //! - **Stay awake ([`stay_awake`]):** the levels, trigger words, file paths and status format
 //!   shared by the compositor, `trellis-awake` and the bar.
+//! - **Look limits ([`look_config`]):** bounds and checks for the `[theme]` keys behind rounded
+//!   corners, shadows, wallpaper and animations.
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
 //! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
@@ -26,23 +28,31 @@
 //! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
 //!   expander for every launcher (`Super+R`, session autostart).
 //!
+//! - **AI actions ([`ai_actions`]):** the closed list of things the desktop's AI may do, the
+//!   `[ai.actions]` permission groups, and the audit-log entry.
+//! - **Installed applications ([`desktop_apps`]):** finding an application by desktop-file id.
+//!
 //! ## What This Crate Intentionally Does NOT Own
-//! - No I/O, sockets, threads, or Wayland protocol bindings. Keeping `trellis-proto` pure
+//! - No sockets, threads, or Wayland protocol bindings, and no I/O outside [`runtime_paths`]
+//!   and [`desktop_apps`]. Keeping `trellis-proto` pure
 //!   and deterministic makes it trivial to unit-test, fuzz, and mutation-test with
 //!   `cargo mutants`.
 
+pub mod ai_actions;
 pub mod ai_events;
 pub mod ai_voice_config;
 pub mod capture;
 pub mod chat_signal;
 pub mod config;
 pub mod contracts;
+pub mod desktop_apps;
 pub mod desktop_exec;
 pub mod error;
 pub mod ipc;
 pub mod launcher_config;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
+pub mod look_config;
 pub mod power;
 pub mod runtime_paths;
 pub mod session_config;
@@ -52,6 +62,10 @@ pub mod stay_awake;
 pub mod tool_lifecycle;
 pub mod xdg;
 
+pub use ai_actions::{
+    ActionError, ActionErrorCode, ActionGroup, ActionLogEntry, ActionReport, ActionRequest,
+    ActionResult, AiActionsConfig, DesktopAction,
+};
 pub use config::{
     DEFAULT_CLOCK_FORMAT, DEFAULT_WORKSHOP_NOTE_COMMAND, DisplayConfig, TrellisConfig,
     WorkshopConfig, format_clock, is_valid_clock_format,

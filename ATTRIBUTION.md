@@ -127,13 +127,26 @@ Surveyed 2026-12-23 per Rule #5 from the upstream sources before writing `crates
 | Project / Specification | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
 | **Model Context Protocol** (2026-07-28 *Lifecycle*, *Server → Tools*, *Transports → stdio*) | MIT (specification) | The desktop is served as an MCP server on stdio that answers both eras (`server/discover` and legacy `initialize`), annotates read-only tools with `readOnlyHint`, and reports tool failures as results with `isError` so the model can read them, keeping JSON-RPC errors for malformed requests. |
-| **Claude Code CLI** (`--print`, `--output-format stream-json` with `--verbose`, `--mcp-config`, `--strict-mcp-config`, `--allowedTools`/`--disallowedTools`, `--resume`) | Proprietary *(used as an external program; zero code copied)* | The brain runs headless with only the desktop server loaded and a read-only allow list; its `stream-json` events (`system/init`, `assistant` content blocks, `result`) become Trellis's provider-neutral `BrainEvent` stream. |
+| **Claude Code CLI** (`--print`, `--output-format stream-json` with `--verbose`, `--mcp-config`, `--strict-mcp-config`, `--allowedTools`/`--disallowedTools`, `--tools`, `--setting-sources`, `--permission-mode dontAsk`, `--resume`) | Proprietary *(used as an external program; zero code copied)* | The brain runs headless with only the desktop server's tools: built-in tools, user settings, hooks and other servers are off; its `stream-json` events (`system/init`, `assistant` content blocks, `result`) become Trellis's provider-neutral `BrainEvent` stream. |
 | **Antigravity CLI `agy`** (antigravity-cli 1.6.1: `--print`, `--input-format`/`--output-format stream-json`, `--settings`, `--conversation`, `--mode`; docs `cli/reference`, `cli/settings`, `cli/headless`, `mcp`, `permissions`) | Proprietary *(used as an external program; zero code copied)* | The Gemini provider runs `agy` headless with the prompt on stdin, in its own workspace folder whose `.agents/mcp_config.json` adds only the desktop server (`--settings` cannot carry `mcpServers`), and with per-run `permissions` that allow only the desktop's two tools and deny commands, writes, URL execution/downloads and the user's other MCP servers. Its `init` / `step_update` / `result` events map onto `BrainEvent`. |
 | **OpenAI Chat Completions API** (`tools`, `tool_calls`, `role: "tool"` messages, `image_url` content parts) | Proprietary specification *(protocol only)* | The local provider's agent loop: MCP tools offered as functions (their `inputSchema` as `parameters`), each tool call run against the desktop server and its result posted back, images only as user-message parts. |
 | **llama.cpp `llama-server`** (`tools/server/README.md`: `/v1/chat/completions`, `--jinja` tool calls, `GET /props` `modalities.vision`, 503 while loading) | MIT *(used over HTTP; zero code copied)* | The local provider's default endpoint and its availability rules: a refused connection or 503 means "not running yet", and screenshots go back as images only when a vision projector is loaded. |
 | **`LiteLLM` router fallbacks / `OpenRouter` provider routing** | MIT / proprietary *(behavior only)* | An ordered fallback chain that moves on when a provider errors with auth, quota or outage failures; Trellis adds that it never falls back once a reply has started, so one question never gets two answers. |
 | **`ureq`** 3.x | MIT OR Apache-2.0 | Blocking HTTP/1.1 client for the local provider (no TLS features: the endpoint is plain HTTP on this machine). |
 | **wayland-client** (`conn.rs`: `blocking_read`) | MIT | After a ready `poll`, a read that queues no events for this queue reports `WouldBlock`; wayland-client's own loop treats that as "0 events, retry". `trellis-shot`, the note popup and the lock screen now do the same instead of failing. |
+
+## The AI acting on the desktop (`trellis_proto::ai_actions`, `trellis-supervisor::actions`, `trellis-comp::ai_actions`, 2026-12-23)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Token bucket / GCRA** (ITU-T I.371 "virtual scheduling") | Published algorithm; no code copied | `trellis-supervisor::action_limits`: one "full again at" time per bucket, whole-number arithmetic, time passed in. |
+| **Mutter** and **KWin** focus stealing prevention | GPL-2.0-or-later *(behavior reference only, from general knowledge; zero code copied)* | A window opened without a recent user action does not take the focus from another application's. `trellis-comp::wayland_headless::ai_windows` applies it to windows of AI-started applications. |
+| **niri** (`niri-ipc`: `Request::Action`, `Action::{FocusWindow, MoveWindowToWorkspace, CloseWindow}`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | Typed actions with one reply each, windows named by an id that stays the same while the window is open, and its warning that "the focused window" can change between two requests. Trellis requires the id and leaves out niri's `Spawn { command }`. |
+| **sway** (`swaymsg`) / **Hyprland** (`hyprctl dispatch`) | MIT / BSD-3-Clause *(behavior reference only; zero code copied)* | Window addressing by id. Both also run commands over the same socket, which Trellis deliberately has no message for. |
+| **Desktop Entry Specification** ("Desktop File ID") and `gtk-launch` | Specification / LGPL-2.1-or-later *(behavior only)* | Launching by desktop-file id: `/` below `applications/` becomes `-`, the first data directory wins, `Hidden` hides. The id is the only thing a launch request can carry. |
+| **Model Context Protocol** (*Tools*, `ToolAnnotations`) | MIT (specification) | `readOnlyHint` / `destructiveHint` / `idempotentHint` on every tool, treated as hints only: permission is decided in the supervisor and compositor. |
+| **Antigravity CLI `agy`** (docs `permissions`; bundled `docs/rules.md`) | Proprietary *(used as an external program)* | Per-tool `mcp(trellis/TOOL)` allow rules from the user's tiers, and the workspace `AGENTS.md` as the way to give it the shared system prompt. |
+| **`logrotate`** | GPL-2.0-or-later *(behavior only)* | One rotated file bounds the audit log. |
 
 ## Shell text rendering (`trellis-shell::text`, 2026-12-23)
 
@@ -166,6 +179,20 @@ Surveyed per Rule #5 before writing `crates/trellis-comp/src/stay_awake.rs` and 
 | **Hyprland** (`src/input/IdleInhibitor.cpp`: `recheckIdleInhibitorStatus`, `isWindowInhibiting`) | BSD-3-Clause *(behavior reference only; zero code copied)* | Inhibitors are matched over a window's whole surface tree, so one on a video subsurface counts for its window (Trellis resolves subsurfaces to their root). Its `idleinhibit` window rules are a per-window manual mode; Trellis's manual mode is global. |
 | **KDE Plasma** (battery applet "Manually block sleep and screen locking", PowerDevil) and **GNOME** (Caffeine extension; `gnome-session` `Inhibit` `idle` vs `suspend` flags) | GPL-2.0-or-later *(behavior reference only)* | Two separate things to hold off, screen lock/blanking and suspend, which became the `idle` and `sleep` levels. |
 | **systemd-logind** (`systemd.io/INHIBITOR_LOCKS`, `org.freedesktop.login1(5)`) | LGPL-2.1-or-later *(public D-Bus API)* | `Manager.Inhibit(what, who, why, "block")` returns a file descriptor that holds the lock until closed, so a crashed compositor never leaks it; `handle-lid-switch` (block only) is needed because a plain `sleep` lock does not stop lid-close handling by default; the polkit check is never interactive, and a refused lock is reported, not retried in a loop. Same call shape as `trellis-supervisor`'s `delay` lock. |
+
+### Dark screens and the battery valve (`trellis-comp`, 2026-12-23)
+
+For `screen_power.rs`, `awake_battery.rs` and `awake_reload.rs` in `crates/trellis-comp/src/`; the full notes are in their `//!` docs. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **swayidle** with **swaylock** (`timeout … 'output * power off' resume …`) | MIT *(behavior reference only)* | Screen-off after input idleness, any input powers it back on; built into the compositor, which knows both the lock and the last input. |
+| **KWin** (`DpmsInputEventFilter`) | GPL-2.0-or-later *(behavior reference only)* | A key press, click or motion that wakes the displays is consumed instead of reaching a window; key releases pass and do not wake. Trellis does the same, on the lock screen too. |
+| **systemd-logind** (`src/login/logind-button.c`, `button_recheck`) | LGPL-2.1-or-later *(behavior reference only)* | logind keeps rechecking the lid while it is closed, so releasing the block with the lid already shut lets the machine suspend. |
+| **UPower** (`UPower.conf` percentage thresholds), **PowerDevil**, **gsd-power** | GPL-2.0-or-later *(behavior reference only)* | Separate falling warning and action thresholds, judged only while discharging, one warning per crossing, several batteries combined by energy. |
+| **systemd** `INHIBITOR_LOCKS` and **`systemd-inhibit`** | LGPL-2.1-or-later *(public documentation; behavior reference only)* | `crates/trellis-comp/src/awake_reload.rs`: a lock lasts until every copy of its descriptor is closed, so a short-lived helper process holding a duplicate keeps sleep blocked while the compositor reloads. |
+| **Linux** `Documentation/ABI/testing/sysfs-class-power` | GPL-2.0 *(public ABI)* | `/sys/class/power_supply` attributes; `scope` = `Device` marks peripheral batteries, which must not count. |
+
 ## `Super+R` bemenu launcher and free layer surfaces (`trellis-comp`, 2026-12-23)
 
 | Project / Specification | Upstream License | What Inspired Trellis |
@@ -201,6 +228,16 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **COSMIC** (`cosmic-applet-status-area`) and **GNOME Shell AppIndicator extension** | GPL-3.0-only / GPL-2.0-or-later *(behavior reference only; zero code copied)* | Start a watcher when none exists and draw the dbusmenu in the shell's own popup instead of asking the app to. |
 | **`system-tray` crate** (ironbar, `github.com/JakeStanger/system-tray`) | MIT *(behavior reference only; zero code copied)* | A Rust + `zbus` SNI client parsing dbusmenu layouts from `zvariant` values, confirming the property names and defaults. |
 | **XDG Icon Theme Specification** and **XDG Base Directory Specification** | Spec text *(public specification)* | Theme search order and roots (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `pixmaps`), `hicolor` as the final fallback; the user's theme from `gtk-icon-theme-name` (GTK `settings.ini`) or `[Icons] Theme` (`kdeglobals`). |
+
+## Look and Motion (`trellis-comp/src/look`)
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Hyprland** (`example/hyprland.conf`, v0.50.0) | BSD-3-Clause *(default values as reference; zero code copied)* | Corner radius 10, a 2 px gradient border on the focused window, a soft dark shadow, windows opening and closing with a small "pop" on an ease-out curve, and a plain fade between workspaces. |
+| **niri** (wiki: *Configuration: Animations*, *Configuration: Layout*) | GPL-3.0-or-later *(documented behavior only; zero code copied)* | 150 ms ease-out window animations, a downward-offset soft shadow, cutting the shadow out from behind the window, rounding animated sizes to physical pixels. |
+| **SwayFX** (`README.md`) | MIT *(option set as reference; zero code copied)* | `corner_radius` and `shadow_*` as plain per-theme settings; no compositor shadow around clients that draw their own. |
+| **J. Jimenez**, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH 2014) | Published formula | Interleaved gradient noise, used to dither the default backdrop so it shows no banding. |
+| **`zune-jpeg`** (`github.com/etemesi254/zune-image`) | MIT OR Apache-2.0 OR Zlib *(dependency)* | JPEG wallpapers. Already in the dependency tree through `image`. |
 
 ## Chat panel, event stream and spoken replies (`trellis-shell::chat`, `trellis-ai ask --events`, 2026-12-23)
 

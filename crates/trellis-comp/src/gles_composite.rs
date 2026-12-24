@@ -1,32 +1,37 @@
 //! Shared OpenGL ES multi-pass compositor for `wayland_drm` (`--drm`) and
 //! `wayland_nested` (`--nested`).
 //!
-//! Renders the desktop backdrop, status bar, and `wl_shm` clients (`foot`, `trellis-shell`),
-//! then composites hardware-accelerated `zwp_linux_dmabuf_v1` client surfaces (and their
-//! child subsurfaces) zero-copy on the GPU via `GlesRenderer::import_dmabuf`, followed by
-//! crisp window focus borders, the Privacy Blackout frame, and the software pointer cursor
-//! on top of all surfaces.
+//! Draws the uploaded base frame, then the scene shared with the CPU path
+//! ([`HeadlessWaylandState::scene`]): `wl_shm` surfaces through a per-surface texture cache and
+//! `zwp_linux_dmabuf_v1` surfaces zero-copy via `GlesRenderer::import_dmabuf`, each window with
+//! the corners, border and shadow of [`crate::look`]; then the Privacy Blackout frame and the
+//! software pointer cursor.
 
 use std::collections::HashMap;
 
 use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::gles::{GlesFrame, GlesRenderer, GlesTarget, GlesTexture};
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::renderer::gles::{
+    GlesError, GlesFrame, GlesRenderer, GlesTarget, GlesTexture,
+};
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{
     Bind as _, Color32F, ExportMem as _, Frame, ImportDma as _, ImportMem as _, Offscreen as _,
     Renderer as _, Texture as _, TextureMapping as _,
 };
 use smithay::reexports::wayland_server::backend::ObjectId;
-use smithay::utils::{Physical, Point, Rectangle, Size, Transform};
+use smithay::utils::{Buffer as BufferCoord, Physical, Point, Rectangle, Size, Transform};
 use tracing::warn;
 use trellis_proto::Rect;
 use trellis_proto::config::RgbaColor;
 
 use crate::capture::CapturedImage;
 use crate::headless_render::Framebuffer;
+use crate::look::shaders::{LookShaders, TexturePaint, draw_plain_ring};
+use crate::look::shape::RoundedRect;
 use crate::wayland_headless::{
-    CaptureLayer, CapturedShmBuffer, DmabufSurfacePlacement, FloatingShmPlacement,
-    HeadlessWaylandState, WindowBorderOverlay, WindowCaptureScene,
+    CaptureLayer, CapturedShmBuffer, HeadlessWaylandState, NodeKind, SceneNode, SurfaceContent,
+    WindowCaptureScene,
 };
 
 /// Per-surface GPU texture cache for `wl_shm` windows and the software pointer cursor.
@@ -38,6 +43,8 @@ use crate::wayland_headless::{
 pub struct ShmTextureCache {
     surfaces: HashMap<ObjectId, (u64, GlesTexture)>,
     cursor: Option<(u32, GlesTexture)>,
+    /// Compiled shaders for corners, borders and shadows.
+    look: LookShaders,
 }
 
 impl ShmTextureCache {
@@ -45,6 +52,13 @@ impl ShmTextureCache {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Compiles the look shaders if needed; `false` if this driver cannot (windows are then
+    /// drawn square, without shadows).
+    pub fn look_available(&mut self, renderer: &mut GlesRenderer) -> bool {
+        self.look.prepare(renderer);
+        self.look.available()
     }
 
     fn get_or_upload(
@@ -104,57 +118,6 @@ impl ShmTextureCache {
     }
 }
 
-/// Converts an `RgbaColor` (`0..=255`) into Smithay's normalized `Color32F` (`0.0..=1.0`).
-fn to_color32f(c: RgbaColor) -> Color32F {
-    Color32F::new(
-        f32::from(c.r) / 255.0,
-        f32::from(c.g) / 255.0,
-        f32::from(c.b) / 255.0,
-        f32::from(c.a) / 255.0,
-    )
-}
-
-/// Draws a 4-edge solid border rectangle directly on the GPU via `Frame::draw_solid`.
-fn draw_solid_border(
-    frame: &mut GlesFrame<'_, '_>,
-    rect: Rect,
-    thickness: u32,
-    color: RgbaColor,
-    output_bounds: Rectangle<i32, Physical>,
-) -> Result<(), String> {
-    if thickness == 0 || rect.width == 0 || rect.height == 0 {
-        return Ok(());
-    }
-    let t = thickness.min(rect.width / 2).min(rect.height / 2).max(1);
-    let t_i32 = i32::try_from(t).unwrap_or(1);
-    let w_i32 = i32::try_from(rect.width).unwrap_or(1);
-    let h_i32 = i32::try_from(rect.height).unwrap_or(1);
-    let col = to_color32f(color);
-
-    let edges = [
-        Rectangle::new(Point::from((rect.x, rect.y)), Size::from((w_i32, t_i32))),
-        Rectangle::new(
-            Point::from((rect.x, rect.y.saturating_add(h_i32.saturating_sub(t_i32)))),
-            Size::from((w_i32, t_i32)),
-        ),
-        Rectangle::new(Point::from((rect.x, rect.y)), Size::from((t_i32, h_i32))),
-        Rectangle::new(
-            Point::from((rect.x.saturating_add(w_i32.saturating_sub(t_i32)), rect.y)),
-            Size::from((t_i32, h_i32)),
-        ),
-    ];
-
-    for edge in edges {
-        if let Some(clipped) = edge.intersection(output_bounds) {
-            let local_damage = Rectangle::from_size(clipped.size);
-            frame
-                .draw_solid(clipped, &[local_damage], col)
-                .map_err(|err| format!("draw_solid border failed: {err}"))?;
-        }
-    }
-    Ok(())
-}
-
 /// Uploads a CPU base frame (backdrop, bar, `wl_shm` windows; no cursor) as a GLES texture.
 ///
 /// Live backends cache the result and re-upload only when the base actually changed, so
@@ -178,14 +141,113 @@ pub fn upload_base_texture(
         .map_err(|err| format!("import base framebuffer failed: {err}"))
 }
 
+/// One scene node with its textures imported.
+struct ImportedNode<'a> {
+    node: SceneNode<'a>,
+    surfaces: Vec<ImportedSurface>,
+}
+
+/// One surface, ready to draw.
+struct ImportedSurface {
+    texture: GlesTexture,
+    /// Part of the texture to show (`None`: all of it).
+    src: Option<Rectangle<f64, BufferCoord>>,
+    dst: Rect,
+    y_inverted: bool,
+}
+
+/// Imports a `dmabuf`, warning (and skipping the surface) if the GPU refuses it.
+fn import_client_dmabuf(renderer: &mut GlesRenderer, dmabuf: &Dmabuf) -> Option<GlesTexture> {
+    renderer
+        .import_dmabuf(dmabuf, None)
+        .map_err(|err| warn!(error = %err, "failed importing client dmabuf into GLES"))
+        .ok()
+}
+
+fn import_scene<'a>(
+    renderer: &mut GlesRenderer,
+    cache: &mut ShmTextureCache,
+    scene: Vec<SceneNode<'a>>,
+) -> Vec<ImportedNode<'a>> {
+    scene
+        .into_iter()
+        .map(|node| {
+            let surfaces = node
+                .surfaces
+                .iter()
+                .filter_map(|surface| {
+                    let (texture, src, y_inverted) = match &surface.content {
+                        SurfaceContent::Shm(buf) => (
+                            cache.get_or_upload(renderer, &surface.id, buf)?,
+                            None,
+                            false,
+                        ),
+                        SurfaceContent::Dmabuf(dmabuf, src) => (
+                            import_client_dmabuf(renderer, dmabuf)?,
+                            *src,
+                            dmabuf.y_inverted(),
+                        ),
+                    };
+                    Some(ImportedSurface {
+                        texture,
+                        src,
+                        dst: surface.dst,
+                        y_inverted,
+                    })
+                })
+                .collect();
+            ImportedNode { node, surfaces }
+        })
+        .collect()
+}
+
+fn whole_texture(texture: &GlesTexture) -> Rectangle<f64, BufferCoord> {
+    let size = texture.size();
+    Rectangle::from_size(Size::from((f64::from(size.w), f64::from(size.h))))
+}
+
+fn draw_node(
+    frame: &mut GlesFrame<'_, '_>,
+    look: &LookShaders,
+    imported: &ImportedNode<'_>,
+    output: Rect,
+) -> Result<(), GlesError> {
+    let node = &imported.node;
+    if imported.surfaces.is_empty() {
+        return Ok(());
+    }
+    if let Some(shadow) = &node.shadow {
+        look.draw_shadow(frame, shadow, output)?;
+    }
+    for surface in &imported.surfaces {
+        look.draw_texture(
+            frame,
+            &TexturePaint {
+                texture: &surface.texture,
+                src: surface
+                    .src
+                    .unwrap_or_else(|| whole_texture(&surface.texture)),
+                dst: surface.dst,
+                clip: node.clip,
+                alpha: node.alpha,
+                y_inverted: surface.y_inverted,
+            },
+            output,
+        )?;
+    }
+    if let Some(border) = &node.border {
+        look.draw_border(frame, border, output)?;
+    }
+    Ok(())
+}
+
 /// Composites a complete frame onto `target` from a cached base texture and per-surface
 /// `wl_shm` texture cache.
 ///
-/// Layers (painter's order): static base texture (backdrop + fallback bar, or black when
-/// session-locked), tiled `wl_shm` windows + borders (or the lock surface when locked),
-/// zero-copy GPU `dmabuf` windows + borders, `trellis-shell` layer bar, floating `wl_shm`
-/// windows/popups + borders, Privacy Blackout border, and (if `draw_cursor`) the cached
-/// software cursor.
+/// Layers (painter's order): the base texture (backdrop, stand-in cards and bar), the scene
+/// ([`HeadlessWaylandState::scene`]: every window, panel and menu with its shadow and border),
+/// the Privacy Blackout frame, and (if `draw_cursor`) the cached software cursor. While the
+/// session is locked the base is not drawn at all: the frame is black plus the lock surface.
 ///
 /// # Errors
 /// Returns a descriptive error string if texture import or GLES frame submission fails.
@@ -195,240 +257,86 @@ pub fn composite_frame_gles(
     target: &mut GlesTarget<'_>,
     phys_size: Size<i32, Physical>,
     output_transform: Transform,
-    base_tex: &GlesTexture,
+    base_tex: Option<&GlesTexture>,
     shm_cache: &mut ShmTextureCache,
     state: &HeadlessWaylandState,
     privacy_active: bool,
     privacy_border: (u32, RgbaColor),
     draw_cursor: bool,
 ) -> Result<SyncPoint, String> {
-    let base_size = base_tex.size();
-    let (fb_w, fb_h) = (base_size.w, base_size.h);
     let full_rect: Rectangle<i32, Physical> = Rectangle::from_size(phys_size);
-    let locked = state.is_session_locked();
-
-    let shm_scene = state.collect_shm_scene_placements();
-    let imported_tiled_shm = import_shm_placements(renderer, shm_cache, shm_scene.tiled);
-    let imported_layer_bar = import_shm_placements(renderer, shm_cache, shm_scene.layer_bar);
-    let imported_floating_shm = import_shm_placements(renderer, shm_cache, shm_scene.floating);
-
-    let (placements, borders) = if state.has_active_dmabuf_surfaces() {
-        state.collect_dmabuf_placements()
-    } else {
-        (Vec::new(), Vec::new())
+    let output = Rect {
+        x: 0,
+        y: 0,
+        width: u32::try_from(phys_size.w).unwrap_or(0),
+        height: u32::try_from(phys_size.h).unwrap_or(0),
     };
-    let imported_dmabuf: Vec<(DmabufSurfacePlacement, GlesTexture)> = placements
-        .into_iter()
-        .filter_map(|p| match renderer.import_dmabuf(&p.dmabuf, None) {
-            Ok(tex) => Some((p, tex)),
-            Err(err) => {
-                warn!(error = %err, "failed importing client dmabuf into GLES");
-                None
-            }
-        })
-        .collect();
-
+    let locked = state.is_session_locked();
+    shm_cache.look.prepare(renderer);
+    let scene = import_scene(renderer, shm_cache, state.scene());
     let (cursor_tex, cursor_x, cursor_y) = shm_cache.get_or_upload_cursor(renderer, state)?;
-    let cur_size = cursor_tex.size();
     shm_cache.prune(|id| state.has_shm_buffer(id));
 
     let mut frame = renderer
         .render(target, phys_size, output_transform)
         .map_err(|err| format!("render begin failed: {err}"))?;
-
-    // Pass 1: Static backdrop + fallback status bar (or black blank when session-locked).
-    Frame::render_texture_from_to(
-        &mut frame,
-        base_tex,
-        Rectangle::from_size(Size::from((f64::from(fb_w), f64::from(fb_h)))),
-        full_rect,
-        &[full_rect],
-        &[full_rect],
-        Transform::Normal,
-        1.0,
-    )
-    .map_err(|err| format!("render base texture failed: {err}"))?;
-
-    // Pass 2a: Tiled `wl_shm` windows + borders (or the active lock surface when locked).
-    render_shm_pass(&mut frame, &imported_tiled_shm, full_rect)?;
-    for b in &shm_scene.tiled_borders {
-        draw_solid_border(&mut frame, b.rect, b.thickness, b.color, full_rect)?;
+    if let Some(base) = base_tex.filter(|_| !locked) {
+        Frame::render_texture_from_to(
+            &mut frame,
+            base,
+            whole_texture(base),
+            full_rect,
+            &[full_rect],
+            &[full_rect],
+            Transform::Normal,
+            1.0,
+        )
+        .map_err(|err| format!("render base texture failed: {err}"))?;
+    } else {
+        // Fail closed: nothing but the lock client's own surface may appear.
+        frame
+            .clear(Color32F::BLACK, &[full_rect])
+            .map_err(|err| format!("clear failed: {err}"))?;
     }
-
-    // Pass 2b: Zero-copy GPU `zwp_linux_dmabuf_v1` client surfaces + borders.
-    render_dmabuf_pass(&mut frame, &imported_dmabuf, full_rect)?;
-    for b in &borders {
-        draw_solid_border(&mut frame, b.rect, b.thickness, b.color, full_rect)?;
+    for node in &scene {
+        draw_node(&mut frame, &shm_cache.look, node, output)
+            .map_err(|err| format!("drawing a {:?} failed: {err}", node.node.kind))?;
     }
-
-    // Pass 2c: Layer-shell status bar (`trellis-shell`), empty while session-locked.
-    render_shm_pass(&mut frame, &imported_layer_bar, full_rect)?;
-
-    // Pass 2d: Floating `wl_shm` windows, `xdg_popup` menus, and X11 override-redirect menus.
-    render_shm_pass(&mut frame, &imported_floating_shm, full_rect)?;
-
-    // Pass 3: Floating borders, Privacy Blackout frame, and cached software cursor on top.
-    render_gpu_overlays(
-        &mut frame,
-        &shm_scene.floating_borders,
-        privacy_active && !locked,
-        privacy_border,
-        draw_cursor.then_some(&cursor_tex),
-        (cursor_x, cursor_y, cur_size.w, cur_size.h),
-        full_rect,
-    )?;
-
+    if privacy_active && !locked {
+        let (thickness, color) = privacy_border;
+        draw_plain_ring(&mut frame, output, thickness, color, 1.0, output)
+            .map_err(|err| format!("privacy frame failed: {err}"))?;
+    }
+    if draw_cursor {
+        render_cursor(&mut frame, &cursor_tex, (cursor_x, cursor_y), full_rect)?;
+    }
     frame
         .finish()
         .map_err(|err| format!("frame finish failed: {err}"))
 }
 
-fn import_shm_placements<'a>(
-    renderer: &mut GlesRenderer,
-    shm_cache: &mut ShmTextureCache,
-    placements: impl IntoIterator<Item = FloatingShmPlacement<'a>>,
-) -> Vec<(FloatingShmPlacement<'a>, GlesTexture)> {
-    placements
-        .into_iter()
-        .filter_map(|p| {
-            let tex = shm_cache.get_or_upload(renderer, &p.surface_id, p.buffer)?;
-            Some((p, tex))
-        })
-        .collect()
-}
-
-fn render_shm_pass(
+fn render_cursor(
     frame: &mut GlesFrame<'_, '_>,
-    imported: &[(FloatingShmPlacement<'_>, GlesTexture)],
+    texture: &GlesTexture,
+    at: (i32, i32),
     full_rect: Rectangle<i32, Physical>,
 ) -> Result<(), String> {
-    for (placement, tex) in imported {
-        let tex_size = tex.size();
-        let src = Rectangle::from_size(Size::from((f64::from(tex_size.w), f64::from(tex_size.h))));
-        let dst = Rectangle::new(
-            Point::from((placement.phys_x, placement.phys_y)),
-            Size::from((
-                i32::try_from(placement.phys_w).unwrap_or(1),
-                i32::try_from(placement.phys_h).unwrap_or(1),
-            )),
-        );
-        let Some(allowed_bounds) = placement.clip_rect.intersection(full_rect) else {
-            continue;
-        };
-        if let Some(visible) = dst.intersection(allowed_bounds) {
-            let local_damage = Rectangle::new(
-                Point::from((
-                    visible.loc.x.saturating_sub(dst.loc.x),
-                    visible.loc.y.saturating_sub(dst.loc.y),
-                )),
-                visible.size,
-            );
-            Frame::render_texture_from_to(
-                frame,
-                tex,
-                src,
-                dst,
-                &[local_damage],
-                &[],
-                Transform::Normal,
-                1.0,
-            )
-            .map_err(|err| format!("render shm texture failed: {err}"))?;
-        }
+    let size = texture.size();
+    let dst = Rectangle::new(Point::from(at), Size::from((size.w, size.h)));
+    if dst.intersection(full_rect).is_none() {
+        return Ok(());
     }
-    Ok(())
-}
-
-fn render_dmabuf_pass(
-    frame: &mut GlesFrame<'_, '_>,
-    imported: &[(DmabufSurfacePlacement, GlesTexture)],
-    full_rect: Rectangle<i32, Physical>,
-) -> Result<(), String> {
-    for (placement, tex) in imported {
-        let tex_size = tex.size();
-        let src = placement.src_rect.unwrap_or_else(|| {
-            Rectangle::from_size(Size::from((f64::from(tex_size.w), f64::from(tex_size.h))))
-        });
-        let dst = Rectangle::new(
-            Point::from((placement.phys_x, placement.phys_y)),
-            Size::from((
-                i32::try_from(placement.phys_w).unwrap_or(1),
-                i32::try_from(placement.phys_h).unwrap_or(1),
-            )),
-        );
-        let Some(allowed_bounds) = placement.clip_rect.intersection(full_rect) else {
-            continue;
-        };
-        if let Some(visible) = dst.intersection(allowed_bounds) {
-            let local_damage = Rectangle::new(
-                Point::from((
-                    visible.loc.x.saturating_sub(dst.loc.x),
-                    visible.loc.y.saturating_sub(dst.loc.y),
-                )),
-                visible.size,
-            );
-            Frame::render_texture_from_to(
-                frame,
-                tex,
-                src,
-                dst,
-                &[local_damage],
-                &[],
-                Transform::Normal,
-                1.0,
-            )
-            .map_err(|err| format!("render dmabuf texture failed: {err}"))?;
-        }
-    }
-    Ok(())
-}
-
-fn render_gpu_overlays(
-    frame: &mut GlesFrame<'_, '_>,
-    borders: &[WindowBorderOverlay],
-    privacy_active: bool,
-    privacy_border: (u32, RgbaColor),
-    cursor_tex: Option<&GlesTexture>,
-    cursor: (i32, i32, i32, i32),
-    full_rect: Rectangle<i32, Physical>,
-) -> Result<(), String> {
-    for b in borders {
-        draw_solid_border(frame, b.rect, b.thickness, b.color, full_rect)?;
-    }
-
-    if privacy_active {
-        let (p_thickness, p_color) = privacy_border;
-        let out_rect = Rect {
-            x: 0,
-            y: 0,
-            width: u32::try_from(full_rect.size.w).unwrap_or(0),
-            height: u32::try_from(full_rect.size.h).unwrap_or(0),
-        };
-        draw_solid_border(frame, out_rect, p_thickness, p_color, full_rect)?;
-    }
-
-    let (cursor_x, cursor_y, cur_w, cur_h) = cursor;
-    let cursor_dst = Rectangle::new(
-        Point::from((cursor_x, cursor_y)),
-        Size::from((cur_w, cur_h)),
-    );
-    if let Some(cursor_tex) = cursor_tex
-        && cursor_dst.intersection(full_rect).is_some()
-    {
-        let local_damage = Rectangle::from_size(cursor_dst.size);
-        Frame::render_texture_from_to(
-            frame,
-            cursor_tex,
-            Rectangle::from_size(Size::from((f64::from(cur_w), f64::from(cur_h)))),
-            cursor_dst,
-            &[local_damage],
-            &[],
-            Transform::Normal,
-            1.0,
-        )
-        .map_err(|err| format!("render cursor sprite failed: {err}"))?;
-    }
-    Ok(())
+    Frame::render_texture_from_to(
+        frame,
+        texture,
+        whole_texture(texture),
+        dst,
+        &[Rectangle::from_size(dst.size)],
+        &[],
+        Transform::Normal,
+        1.0,
+    )
+    .map_err(|err| format!("render cursor sprite failed: {err}"))
 }
 
 /// Reads `size` pixels back from the bound offscreen `target` as top-row-first RGBA8.
@@ -495,7 +403,7 @@ fn capture_texture(
 pub fn render_output_capture_gles(
     renderer: &mut GlesRenderer,
     phys_size: Size<i32, Physical>,
-    base_tex: &GlesTexture,
+    base_tex: Option<&GlesTexture>,
     shm_cache: &mut ShmTextureCache,
     state: &HeadlessWaylandState,
     draw_cursor: bool,
@@ -530,10 +438,13 @@ pub fn render_output_capture_gles(
     read_back(renderer, target, phys_size)
 }
 
-/// One imported window layer, ready to draw.
-enum ImportedLayer<'a> {
-    Shm(FloatingShmPlacement<'a>, GlesTexture),
-    Dmabuf(DmabufSurfacePlacement, GlesTexture),
+const fn placed(x: i32, y: i32, width: u32, height: u32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
 }
 
 /// Renders one window's surfaces (`wl_shm` and `dmabuf`) into an offscreen texture of the
@@ -550,23 +461,45 @@ pub fn render_window_capture_gles(
         i32::try_from(scene.width).map_err(|_| "capture width".to_owned())?,
         i32::try_from(scene.height).map_err(|_| "capture height".to_owned())?,
     ));
+    let output = Rect {
+        x: 0,
+        y: 0,
+        width: scene.width,
+        height: scene.height,
+    };
     let mut imported = Vec::with_capacity(scene.layers.len());
     for layer in &scene.layers {
-        match layer {
-            CaptureLayer::Shm(p) => {
-                let tex = shm_cache
+        imported.push(match layer {
+            CaptureLayer::Shm(p) => ImportedSurface {
+                texture: shm_cache
                     .get_or_upload(renderer, &p.surface_id, p.buffer)
-                    .ok_or_else(|| "capture: wl_shm upload failed".to_owned())?;
-                imported.push(ImportedLayer::Shm(p.clone(), tex));
-            }
-            CaptureLayer::Dmabuf(p) => {
-                let tex = renderer
-                    .import_dmabuf(&p.dmabuf, None)
-                    .map_err(|err| format!("capture: dmabuf import failed: {err}"))?;
-                imported.push(ImportedLayer::Dmabuf(p.clone(), tex));
-            }
-        }
+                    .ok_or_else(|| "capture: wl_shm upload failed".to_owned())?,
+                src: None,
+                dst: placed(p.phys_x, p.phys_y, p.phys_w, p.phys_h),
+                y_inverted: false,
+            },
+            CaptureLayer::Dmabuf(p) => ImportedSurface {
+                texture: import_client_dmabuf(renderer, &p.dmabuf)
+                    .ok_or_else(|| "capture: dmabuf import failed".to_owned())?,
+                src: p.src_rect,
+                dst: placed(p.phys_x, p.phys_y, p.phys_w, p.phys_h),
+                y_inverted: p.dmabuf.y_inverted(),
+            },
+        });
     }
+    // The window's own pixels only: no corners, border, shadow or animation.
+    let window = ImportedNode {
+        node: SceneNode {
+            kind: NodeKind::Tiled,
+            window: None,
+            shadow: None,
+            surfaces: Vec::new(),
+            clip: RoundedRect::new(output, 0),
+            alpha: 1.0,
+            border: None,
+        },
+        surfaces: imported,
+    };
     let full_rect: Rectangle<i32, Physical> = Rectangle::from_size(size);
     let mut tex = capture_texture(renderer, size)?;
     let mut target = renderer
@@ -579,14 +512,8 @@ pub fn render_window_capture_gles(
         frame
             .clear(Color32F::new(0.0, 0.0, 0.0, 0.0), &[full_rect])
             .map_err(|err| format!("capture clear failed: {err}"))?;
-        for layer in imported {
-            match layer {
-                ImportedLayer::Shm(p, tex) => render_shm_pass(&mut frame, &[(p, tex)], full_rect)?,
-                ImportedLayer::Dmabuf(p, tex) => {
-                    render_dmabuf_pass(&mut frame, &[(p, tex)], full_rect)?;
-                }
-            }
-        }
+        draw_node(&mut frame, &shm_cache.look, &window, output)
+            .map_err(|err| format!("capture draw failed: {err}"))?;
         frame
             .finish()
             .map_err(|err| format!("capture frame finish failed: {err}"))?

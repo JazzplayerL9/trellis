@@ -415,6 +415,14 @@ fn isolated_runtime_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("trellis-wl-{label}-{}-{nanos}", std::process::id()))
 }
 
+/// The default config with 6 px gaps, which the tile sizes in these tests are computed from.
+fn six_px_gaps() -> TrellisConfig {
+    let mut config = TrellisConfig::default();
+    config.tiling.inner_gap_px = 6;
+    config.tiling.outer_gap_px = 6;
+    config
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "long linear E2E script; split in the unwrap-free rewrite"
@@ -426,7 +434,7 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
     let mut server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-test-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1920,
         1080,
     )?;
@@ -591,7 +599,7 @@ fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
     let server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-sim-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1920,
         1080,
     )?;
@@ -703,7 +711,7 @@ fn ext_session_lock_engages_privacy_configures_full_output_and_unlocks()
     let server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-lock-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1920,
         1080,
     )?;
@@ -843,7 +851,7 @@ fn rogue_session_lock_client_cannot_unlock_and_keybinds_are_inert_while_locked()
     let server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-lock-rogue-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1920,
         1080,
     )?;
@@ -949,7 +957,7 @@ fn real_wayland_client_receives_keyboard_pointer_and_frame_callbacks()
     let server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-input-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1920,
         1080,
     )?;
@@ -1041,7 +1049,7 @@ fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click
     let server = HeadlessWaylandServer::bind_in_dir_scaled(
         &runtime_dir,
         "wayland-trellis-hidpi-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         3000,
         2000,
         2,
@@ -1168,7 +1176,7 @@ fn dmabuf_v4_feedback_subcompositor_and_viewporter_advertise_for_gpu_clients()
     let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
         &runtime_dir,
         "wayland-trellis-dmabuf-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         3000,
         2000,
         2,
@@ -1252,7 +1260,7 @@ fn sloppy_focus_follows_mouse_and_toplevel_title_sync_work_end_to_end()
     let server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-ffm-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1500,
         1000,
     )?;
@@ -1387,7 +1395,7 @@ fn gui_relaunch_waits_for_the_pre_reload_instance_to_exit() -> Result<(), Box<dy
     let mut server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-relaunch-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1920,
         1080,
     )?;
@@ -1458,7 +1466,7 @@ fn cancelled_reload_unfreezes_spawning() -> Result<(), Box<dyn std::error::Error
     let mut server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-unfreeze-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1280,
         800,
     )?;
@@ -1515,7 +1523,7 @@ fn pointer_motion_requests_a_light_redraw_not_a_base_rebuild()
     let mut server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-light-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1280,
         800,
     )?;
@@ -1550,7 +1558,7 @@ fn output_hotplug_resize_updates_scale_and_relayouts_tiling()
     let mut server = HeadlessWaylandServer::bind_in_dir_scaled(
         &runtime_dir,
         "wayland-trellis-hotplug-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         3000,
         2000,
         2,
@@ -1596,7 +1604,7 @@ fn ext_idle_notify_fires_idled_after_timeout_and_resumed_on_input()
     let server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-idle-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1280,
         720,
     )?;
@@ -1718,7 +1726,7 @@ fn layer_shell_surface_never_changes_focused_window_or_note_target()
     let server = HeadlessWaylandServer::bind_in_dir(
         &runtime_dir,
         "wayland-trellis-layerfocus-0",
-        TrellisConfig::default(),
+        six_px_gaps(),
         1280,
         720,
     )?;

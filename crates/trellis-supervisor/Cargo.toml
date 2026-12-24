@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 clap.workspace = true
 futures-util.workspace = true
+libc.workspace = true
 notify.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -25,4 +26,5 @@ trellis-sandbox.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
+trellis-client.workspace = true
 trellis-test-support.workspace = true

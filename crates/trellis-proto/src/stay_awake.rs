@@ -8,11 +8,15 @@
 //! `$XDG_RUNTIME_DIR/trellis/` directory, exactly like `trellis-reload`'s `reload.trigger`.
 //!
 //! ## Levels
-//! - [`StayAwakeLevel::Idle`] (`on`): no automatic idle lock and no idle screen-off. This is
-//!   what an app's `zwp_idle_inhibitor_v1` also gets (video playback).
+//! - [`StayAwakeLevel::Idle`] (`on`): no automatic idle lock. The displays may still go dark
+//!   after `privacy.screen_off_awake_secs`, but they wake unlocked.
 //! - [`StayAwakeLevel::Sleep`]: the above, plus a `systemd-logind` *block* inhibitor for
 //!   `sleep:idle:handle-lid-switch`, so neither a suspend request nor closing the lid puts the
-//!   machine to sleep.
+//!   machine to sleep. On battery it turns itself off when the charge runs low
+//!   ([`AwakeBattery`]).
+//!
+//! An app's `zwp_idle_inhibitor_v1` (video playback) holds off the idle lock *and* keeps the
+//! displays on. `trellis-awake blank` ([`AwakeCommand::Blank`]) turns them off now.
 //!
 //! Two levels follow KDE Plasma's battery applet ("Manually block sleep and screen locking")
 //! and GNOME's Caffeine extension, which both separate "keep the screen on" from "never
@@ -33,7 +37,8 @@ pub enum StayAwakeLevel {
     /// Normal behaviour: idle lock, idle screen-off and sleep all happen as configured.
     #[default]
     Off,
-    /// No automatic idle lock or idle screen-off. Sleep (suspend, lid close) still happens.
+    /// No automatic idle lock; a screen that goes dark wakes unlocked. Sleep (suspend, lid
+    /// close) still happens.
     /// Accepted as `"on"` too, matching `trellis-awake on`.
     #[serde(alias = "on")]
     Idle,
@@ -64,8 +69,8 @@ impl StayAwakeLevel {
         }
     }
 
-    /// Whether automatic idle actions (idle lock, idle screen-off, `ext-idle-notify`
-    /// "idled") are held off.
+    /// Whether automatic idle actions (idle lock, `privacy.screen_off_idle_secs`,
+    /// `ext-idle-notify` "idled") are held off.
     #[must_use]
     pub const fn blocks_automatic_idle(self) -> bool {
         matches!(self, Self::Idle | Self::Sleep)
@@ -85,6 +90,8 @@ pub enum AwakeCommand {
     Set(StayAwakeLevel),
     /// Off → this level; any other level → off.
     Toggle(StayAwakeLevel),
+    /// Turn the displays off now; the level stays as it is.
+    Blank,
 }
 
 /// Longest trigger file the compositor reads (one word and a newline fit easily).
@@ -100,13 +107,14 @@ pub const MAX_REPORTED_APP_IDS: usize = 16;
 pub const MAX_REPORTED_APP_ID_CHARS: usize = 128;
 
 impl AwakeCommand {
-    /// Parses one trigger word: `off`, `on`/`idle`, `sleep`, `toggle` (toggles `idle`) or
-    /// `toggle-sleep`. Surrounding whitespace is ignored; anything else is `None`.
+    /// Parses one trigger word: `off`, `on`/`idle`, `sleep`, `toggle` (toggles `idle`),
+    /// `toggle-sleep` or `blank`. Surrounding whitespace is ignored; anything else is `None`.
     #[must_use]
     pub fn parse(word: &str) -> Option<Self> {
         match word.trim() {
             "toggle" => Some(Self::Toggle(StayAwakeLevel::Idle)),
             "toggle-sleep" => Some(Self::Toggle(StayAwakeLevel::Sleep)),
+            "blank" => Some(Self::Blank),
             other => StayAwakeLevel::parse_word(other).map(Self::Set),
         }
     }
@@ -120,6 +128,7 @@ impl AwakeCommand {
             Self::Set(StayAwakeLevel::Sleep) => "sleep",
             Self::Toggle(StayAwakeLevel::Sleep) => "toggle-sleep",
             Self::Toggle(StayAwakeLevel::Idle | StayAwakeLevel::Off) => "toggle",
+            Self::Blank => "blank",
         }
     }
 
@@ -131,9 +140,73 @@ impl AwakeCommand {
     pub const fn apply(self, current: StayAwakeLevel) -> StayAwakeLevel {
         match self {
             Self::Set(level) => level,
+            Self::Blank => current,
             Self::Toggle(_) if !matches!(current, StayAwakeLevel::Off) => StayAwakeLevel::Off,
             Self::Toggle(StayAwakeLevel::Sleep) => StayAwakeLevel::Sleep,
             Self::Toggle(StayAwakeLevel::Idle | StayAwakeLevel::Off) => StayAwakeLevel::Idle,
+        }
+    }
+}
+
+/// The displays: see `trellis_comp::screen_power`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct AwakeScreen {
+    /// Whether they are off right now (by timeout or `trellis-awake blank`).
+    pub dark: bool,
+    /// Whether a dark screen wakes to the lock screen: the session is locked, or stay-awake is
+    /// off.
+    pub wakes_locked: bool,
+    /// `privacy.screen_off_awake_secs`; `0` is never.
+    pub off_awake_secs: u64,
+}
+
+/// The battery rule of the `sleep` level: see `trellis_comp::awake_battery`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct AwakeBattery {
+    /// `privacy.awake_battery_warn_pct`; `0` is off.
+    pub warn_pct: u8,
+    /// `privacy.awake_battery_release_pct`; `0` is off.
+    pub release_pct: u8,
+    /// The battery's charge. Only read while the `sleep` level is on; `None` otherwise, without
+    /// a battery, or when it cannot be read.
+    pub pct: Option<u8>,
+    /// Whether the battery was discharging at that reading.
+    pub discharging: bool,
+    /// Whether the low-battery warning is showing: the charge fell to [`Self::warn_pct`] and is
+    /// still discharging.
+    pub warning: bool,
+    /// The charge at which stay-awake turned itself off, until it is next set by hand.
+    pub released_at_pct: Option<u8>,
+}
+
+impl AwakeBattery {
+    /// Lines for `trellis-awake status`.
+    fn describe(self, out: &mut String) {
+        let rule = match (self.warn_pct, self.release_pct) {
+            (0, 0) => "off".to_owned(),
+            (warn, 0) => format!("warn at {warn}%, never release sleep"),
+            (0, release) => format!("allow sleep again at {release}%"),
+            (warn, release) => format!("warn at {warn}%, allow sleep again at {release}%"),
+        };
+        let now = self.pct.map_or_else(String::new, |pct| {
+            let how = if self.discharging {
+                "discharging"
+            } else {
+                "not discharging"
+            };
+            format!(" (now {pct}%, {how})")
+        });
+        let _ = writeln!(out, "battery rule: {rule}{now}");
+        if self.warning {
+            out.push_str("battery warning: LOW, plug in to keep the machine awake\n");
+        }
+        if let Some(pct) = self.released_at_pct {
+            let _ = writeln!(
+                out,
+                "battery release: stay awake turned itself off at {pct}%"
+            );
         }
     }
 }
@@ -161,6 +234,14 @@ pub struct AwakeStatus {
     pub client_app_ids: Vec<String>,
     /// `true` when [`Self::client_app_ids`] was withheld for Privacy Blackout.
     pub client_app_ids_hidden: bool,
+    /// The compositor that wrote this. `None` when it handed the file to its successor during a
+    /// live reload: only then does the next compositor take [`Self::level`] over. A crash
+    /// leaves the pid behind, so a fresh login never inherits a stale level.
+    pub compositor_pid: Option<u32>,
+    /// The displays.
+    pub screen: AwakeScreen,
+    /// The battery rule and its state.
+    pub battery: AwakeBattery,
 }
 
 impl AwakeStatus {
@@ -186,10 +267,8 @@ impl AwakeStatus {
     pub fn describe(&self) -> String {
         let level = match self.level {
             StayAwakeLevel::Off => "off",
-            StayAwakeLevel::Idle => "on (no idle lock or idle screen-off; sleep still allowed)",
-            StayAwakeLevel::Sleep => {
-                "sleep (no idle lock, no idle screen-off, no suspend or lid-close sleep)"
-            }
+            StayAwakeLevel::Idle => "on (no idle lock; sleep still allowed)",
+            StayAwakeLevel::Sleep => "sleep (no idle lock, no suspend or lid-close sleep)",
         };
         let mut out = format!("stay awake: {level}\n");
         if self.level.blocks_sleep() {
@@ -212,7 +291,32 @@ impl AwakeStatus {
         } else {
             out.push_str("app inhibitor: none\n");
         }
+        self.describe_screen(&mut out);
+        self.battery.describe(&mut out);
         out
+    }
+
+    fn describe_screen(&self, out: &mut String) {
+        if self.screen.dark {
+            let how = if self.screen.wakes_locked {
+                "locked"
+            } else {
+                "unlocked"
+            };
+            let _ = writeln!(out, "screen: dark (any input wakes it, {how})");
+        } else if !self.level.blocks_automatic_idle() {
+            out.push_str("screen: on\n");
+        } else if self.client_inhibitor_active {
+            out.push_str("screen: on (kept on by the app)\n");
+        } else if self.screen.off_awake_secs == 0 {
+            out.push_str("screen: on (never goes dark by itself)\n");
+        } else {
+            let _ = writeln!(
+                out,
+                "screen: on (goes dark after {} s without input, wakes unlocked)",
+                self.screen.off_awake_secs
+            );
+        }
     }
 
     /// Serializes to the status file's JSON.
@@ -305,6 +409,7 @@ mod tests {
             AwakeCommand::Set(Sleep),
             AwakeCommand::Toggle(Idle),
             AwakeCommand::Toggle(Sleep),
+            AwakeCommand::Blank,
         ];
         for cmd in all {
             assert_eq!(AwakeCommand::parse(cmd.as_word()), Some(cmd));
@@ -332,6 +437,9 @@ mod tests {
             (AwakeCommand::Set(Idle), Sleep, Idle),
             (AwakeCommand::Set(Off), Sleep, Off),
             (AwakeCommand::Set(Off), Off, Off),
+            (AwakeCommand::Blank, Off, Off),
+            (AwakeCommand::Blank, Idle, Idle),
+            (AwakeCommand::Blank, Sleep, Sleep),
         ];
         for (cmd, from, want) in cases {
             assert_eq!(cmd.apply(from), want, "{cmd:?} from {from:?}");
@@ -364,7 +472,7 @@ mod tests {
             sleep_inhibitor_error: Some("access denied".to_owned()),
             client_inhibitor_active: true,
             client_app_ids: vec!["firefox".to_owned(), "mpv".to_owned()],
-            client_app_ids_hidden: false,
+            ..AwakeStatus::default()
         };
         let text = s.describe();
         assert!(text.starts_with("stay awake: sleep"), "{text}");
@@ -383,6 +491,67 @@ mod tests {
         assert!(text.starts_with("stay awake: on"));
         assert!(!text.contains("sleep inhibitor"), "{text}");
         assert!(text.contains("app inhibitor: none"));
+    }
+
+    #[test]
+    fn describe_shows_the_blank_state_and_how_it_wakes() {
+        let mut s = AwakeStatus {
+            level: StayAwakeLevel::Idle,
+            screen: AwakeScreen {
+                off_awake_secs: 600,
+                ..AwakeScreen::default()
+            },
+            ..AwakeStatus::default()
+        };
+        assert!(s.describe().contains("screen: on (goes dark after 600 s"));
+        s.client_inhibitor_active = true;
+        assert!(s.describe().contains("screen: on (kept on by the app)"));
+        s.client_inhibitor_active = false;
+        s.screen.off_awake_secs = 0;
+        assert!(s.describe().contains("never goes dark by itself"));
+        s.screen.dark = true;
+        assert!(
+            s.describe()
+                .contains("screen: dark (any input wakes it, unlocked)")
+        );
+        s.screen.wakes_locked = true;
+        assert!(
+            s.describe()
+                .contains("screen: dark (any input wakes it, locked)")
+        );
+        s.screen.dark = false;
+        s.level = StayAwakeLevel::Off;
+        assert!(s.describe().contains("screen: on\n"));
+    }
+
+    #[test]
+    fn describe_shows_the_battery_rule_reading_warning_and_release() {
+        let mut s = AwakeStatus::default();
+        assert!(s.describe().contains("battery rule: off\n"));
+        s.battery.warn_pct = 15;
+        assert!(s.describe().contains("warn at 15%, never release sleep\n"));
+        s.battery.release_pct = 10;
+        s.battery.pct = Some(14);
+        let text = s.describe();
+        assert!(
+            text.contains(
+                "battery rule: warn at 15%, allow sleep again at 10% (now 14%, not discharging)"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("LOW") && !text.contains("turned itself off"));
+        s.battery.discharging = true;
+        s.battery.warning = true;
+        let text = s.describe();
+        assert!(text.contains("(now 14%, discharging)") && text.contains("battery warning: LOW"));
+        s.battery = AwakeBattery {
+            release_pct: 10,
+            released_at_pct: Some(9),
+            ..AwakeBattery::default()
+        };
+        let text = s.describe();
+        assert!(text.contains("battery rule: allow sleep again at 10%\n"));
+        assert!(text.contains("turned itself off at 9%"));
     }
 
     #[test]

@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use smithay::backend::input::KeyState;
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
+use trellis_comp::wayland_headless::{NodeKind, SceneNode};
 use trellis_proto::TrellisConfig;
 use trellis_proto::config::RgbaColor;
 use wayland_client::protocol::{
@@ -358,6 +359,13 @@ fn last_configure(client: &Client, layer: &Layer) -> Option<(u32, u32)> {
         .map(|(_, w, h)| (*w, *h))
 }
 
+/// Animations and rounded corners off: these checks read whole pixels right after a change.
+const fn still(mut config: TrellisConfig) -> TrellisConfig {
+    config.theme.animations = false;
+    config.theme.corner_radius_px = 0;
+    config
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn exclusive_overlay_menu_is_centered_takes_and_returns_the_keyboard() -> TestResult {
@@ -366,7 +374,7 @@ fn exclusive_overlay_menu_is_centered_takes_and_returns_the_keyboard() -> TestRe
     let server = HeadlessWaylandServer::bind_in_dir(
         &dir,
         "wayland-trellis-layer-0",
-        TrellisConfig::default(),
+        still(TrellisConfig::default()),
         OUT_W,
         OUT_H,
     )?;
@@ -451,28 +459,26 @@ fn exclusive_overlay_menu_is_centered_takes_and_returns_the_keyboard() -> TestRe
         );
         assert_eq!(fb.get_pixel(640, 5), Some(rgb(0, 0, 255)));
         let gpu = with_server(&srv, |s| {
-            let scene = s.state().collect_shm_scene_placements();
-            let topmost = scene
-                .floating
-                .last()
-                .map(|p| (p.phys_x, p.phys_y, p.phys_w, p.phys_h));
+            let scene = s.state().scene();
+            let rect = |node: &SceneNode<'_>| {
+                node.surfaces
+                    .first()
+                    .map(|p| (p.dst.x, p.dst.y, p.dst.width, p.dst.height))
+            };
             (
-                topmost,
+                scene.last().and_then(rect),
                 scene
-                    .layer_bar
-                    .map(|b| (b.phys_x, b.phys_y, b.phys_w, b.phys_h)),
+                    .iter()
+                    .find(|n| n.kind == NodeKind::Bar)
+                    .and_then(rect),
             )
         })?;
         assert_eq!(
             gpu.0,
             Some((440, 364, 400, 100)),
-            "GPU pass draws the menu on top"
+            "the menu is drawn on top"
         );
-        assert_eq!(
-            gpu.1,
-            Some((0, 0, 1280, 28)),
-            "GPU bar pass still shows the bar"
-        );
+        assert_eq!(gpu.1, Some((0, 0, 1280, 28)), "the bar is still drawn");
 
         // The pointer over the menu targets the menu.
         with_server(&srv, |s| s.handle_pointer_absolute(640.0, 400.0))??;
@@ -542,7 +548,7 @@ fn layer_surfaces_without_keyboard_interactivity_never_take_the_keyboard() -> Te
     let server = HeadlessWaylandServer::bind_in_dir(
         &dir,
         "wayland-trellis-layer-1",
-        TrellisConfig::default(),
+        still(TrellisConfig::default()),
         OUT_W,
         OUT_H,
     )?;
@@ -600,6 +606,103 @@ fn layer_surfaces_without_keyboard_interactivity_never_take_the_keyboard() -> Te
         Ok(())
     })();
 
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// Two windows of applications the AI launched, and whose keyboard it is when they appear.
+/// The scope lookup is replaced, since every window here belongs to this one process.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_window_the_ai_opened_never_takes_the_keyboard_from_the_user() -> TestResult {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let dir = runtime_dir();
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &dir,
+        "wayland-trellis-layer-2",
+        TrellisConfig::default(),
+        OUT_W,
+        OUT_H,
+    )?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+    let opened_by = |scope: Option<&'static str>| {
+        with_server(&srv, |s| {
+            s.state_mut()
+                .set_ai_scope_lookup(Box::new(move |_| scope.map(str::to_owned)));
+        })
+    };
+    let focused = || with_server(&srv, |s| s.wm_state().focused_window_id);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let _keyboard = client
+            .seat
+            .clone()
+            .ok_or("no wl_seat")?
+            .get_keyboard(&qh, ());
+
+        // On an empty tag nobody loses the keyboard, so the AI's window gets it, and a second
+        // one of the same application may take it from the first.
+        opened_by(Some("app-trellisai-a-1.scope"))?;
+        let (first, first_toplevel) = map_window(&mut client, &mut queue, &dir, RED)?;
+        assert_eq!(client.keyboard_focus, Some(first.id()));
+        let (second, second_toplevel) = map_window(&mut client, &mut queue, &dir, RED)?;
+        assert_eq!(client.keyboard_focus, Some(second.id()));
+
+        // The user's own window takes it as always, and a late one of the AI's does not.
+        opened_by(None)?;
+        let (editor, _editor_toplevel) = map_window(&mut client, &mut queue, &dir, GREEN)?;
+        assert_eq!(client.keyboard_focus, Some(editor.id()));
+        let typing_in = focused()?;
+        tap_key(&srv, 30)?;
+        opened_by(Some("app-trellisai-b-2.scope"))?;
+        let (late, _late_toplevel) = map_window(&mut client, &mut queue, &dir, BLUE)?;
+        tap_key(&srv, 48)?;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keyboard_focus, Some(editor.id()));
+        assert_eq!(
+            client.keys,
+            [(Some(editor.id()), 30), (Some(editor.id()), 48)]
+        );
+        assert_eq!(focused()?, typing_in);
+        assert_eq!(with_server(&srv, |s| s.wm_state().windows.len())?, 4);
+
+        // While the chat panel holds the keyboard it keeps it, and closing it hands the
+        // keyboard to the window that was opened for the user meanwhile.
+        let panel = create_layer(
+            &mut client,
+            &mut queue,
+            "trellis-chat",
+            zwlr_layer_shell_v1::Layer::Overlay,
+            Anchor::Top | Anchor::Right,
+            (400, 100),
+            0,
+            KeyboardInteractivity::Exclusive,
+        )?;
+        fill_layer(&mut client, &mut queue, &dir, &panel, (400, 100), GREY)?;
+        assert_eq!(client.keyboard_focus, Some(panel.surface.id()));
+        opened_by(Some("app-trellisai-c-3.scope"))?;
+        let (asked_for, _asked_toplevel) = map_window(&mut client, &mut queue, &dir, BLUE)?;
+        assert_eq!(client.keyboard_focus, Some(panel.surface.id()));
+        panel.layer.destroy();
+        panel.surface.destroy();
+        queue.roundtrip(&mut client)?;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keyboard_focus, Some(asked_for.id()));
+        assert_ne!(client.keyboard_focus, Some(late.id()));
+        first_toplevel.destroy();
+        second_toplevel.destroy();
+        Ok(())
+    })();
     stop.store(true, Ordering::Relaxed);
     let _ = pump.join();
     let _ = std::fs::remove_dir_all(&dir);
