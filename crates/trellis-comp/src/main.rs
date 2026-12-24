@@ -257,7 +257,17 @@ async fn main() -> ExitCode {
     // `RUST_LOG` still overrides, e.g. `RUST_LOG=trellis_comp=debug`.
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    if std::env::args().any(|a| a == "--autostart-dry-run") {
+        // The report is the output: keep log lines off stdout and quiet by default.
+        let quiet = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+        tracing_subscriber::fmt()
+            .with_env_filter(quiet)
+            .with_writer(std::io::stderr)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
     match run_cli().await {
         Ok(code) => code,
         Err(err) => {

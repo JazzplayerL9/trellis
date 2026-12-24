@@ -473,6 +473,11 @@ fn an_xdg_entry_running_the_chosen_agent_is_not_started_twice() -> std::io::Resu
 fn unreadable_and_oversized_files_are_skipped_not_fatal() -> std::io::Result<()> {
     let s = Scratch::new("unreadable")?;
     s.write("a/big.desktop", &"#".repeat(70 * 1024))?;
+    // Just under the 64 KiB cap still counts.
+    s.write(
+        "a/padded.desktop",
+        &format!("[Desktop Entry]\nExec=insync\n#{}\n", "x".repeat(60 * 1024)),
+    )?;
     std::fs::create_dir_all(s.0.join("a/dir.desktop"))?;
     s.write("a/readme.txt", "[Desktop Entry]\nExec=insync\n")?;
     let plan = plan_with(
@@ -482,6 +487,7 @@ fn unreadable_and_oversized_files_are_skipped_not_fatal() -> std::io::Result<()>
     );
     assert_eq!(reason_for(&plan, "big"), Some(&SkipReason::Unreadable));
     assert_eq!(reason_for(&plan, "dir"), Some(&SkipReason::Unreadable));
+    assert!(plan.apps.iter().any(|a| a.key == "xdg:padded"));
     assert_eq!(
         reason_for(&plan, "readme"),
         None,
