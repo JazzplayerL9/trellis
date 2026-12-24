@@ -99,6 +99,8 @@ At login, `trellis-comp --session` (the process that outlives `trellis-reload`) 
 xdg_autostart = true                      # false: only the polkit agent and [[autostart]]
 autostart_skip = ["pam_kwallet_init"]     # desktop-file ids never started (default shown)
 polkit_agent = "/usr/lib/polkit-kde-authentication-agent-1"   # "" disables it
+keep_terminals_on_logout = false          # true: terminals survive logout and reopen at login
+                                          # (needs shpool and `loginctl enable-linger`)
 
 [[autostart]]
 name = "notes"
