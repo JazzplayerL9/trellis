@@ -27,8 +27,8 @@
 //!   `shadow_offset`; shadows on client-decorated windows are off by default because they do
 //!   not fit. Trellis likewise gives no shadow to a popup that brings its own.
 //!
-//! Differences: Trellis keeps borders *inside* the window rectangle (as it always has), so the
-//! look never changes a client's size; shadows are only for floating windows and popups; and
+//! Differences: a border is the outer edge of the window's own rectangle and the client gets
+//! what is inside it (`wayland_headless::content`), so gaps stay what they are set to; shadows are only for floating windows and popups; and
 //! a workspace switch adds a short slide to the fade so the direction is readable. No
 //! animation repeats, and no frame is drawn once the last one has settled.
 
@@ -167,9 +167,9 @@ impl WindowLook {
 
     /// The shape a window's surfaces are clipped to inside physical `rect`.
     ///
-    /// With rounded corners under an opaque border the clip sits in the middle of the border,
-    /// so the antialiased outer edge blends the border alone with what is behind it (clipping
-    /// content at the same edge would let it bleed through as a fringe).
+    /// Content never shows through the border: it ends at the border's inner edge, corners
+    /// included. Under an opaque border the clip sits in the middle of the border instead,
+    /// which looks the same but leaves no fringe where the two antialiased edges meet.
     #[must_use]
     pub fn content_clip(&self, rect: Rect, border: Option<&BorderPaint>) -> RoundedRect {
         let outer = RoundedRect::new(rect, self.radius);
@@ -177,7 +177,8 @@ impl WindowLook {
             Some(b) if outer.radius > 0.0 && b.start.a == 255 && b.end.a == 255 => {
                 outer.inset(shape::px(b.thickness / 2))
             }
-            _ => outer,
+            Some(b) => outer.inset(shape::px(b.thickness)),
+            None => outer,
         }
     }
 
@@ -260,6 +261,24 @@ mod tests {
             ..ThemeConfig::default()
         };
         assert_eq!(WindowLook::from_theme(&zero, 1).shadow(RECT, 1.0), None);
+    }
+
+    #[test]
+    fn content_ends_where_the_border_begins() {
+        let mut theme = ThemeConfig {
+            border_px: 4,
+            ..ThemeConfig::default()
+        };
+        let clip = |theme: &ThemeConfig| {
+            let look = WindowLook::from_theme(theme, 1);
+            let border = look.border(RECT, FrameState::Unfocused, 1.0);
+            look.content_clip(RECT, border.as_ref())
+        };
+        let outer = RoundedRect::new(RECT, 10);
+        // Hidden under an opaque border, cut at the inner edge of one that lets it through.
+        assert_eq!(clip(&theme), outer.inset(2.0));
+        theme.border_unfocused = "#363d3780".to_owned();
+        assert_eq!(clip(&theme), outer.inset(4.0));
     }
 
     #[test]

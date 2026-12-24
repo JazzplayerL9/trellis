@@ -492,7 +492,8 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
     queue.roundtrip(&mut state)?;
     assert_eq!(state.layer_sizes.last(), Some(&(1920, 28)));
 
-    // 2. Map Window 1 -> receives ServerSide decoration + full tiled work area (1908x1040).
+    // 2. Map Window 1 -> receives ServerSide decoration + the full tiled work area
+    //    (1908x1040) minus its 2px border on each side (1904x1036).
     let s1 = comp.create_surface(&qh, ());
     let x1 = wm_base.get_xdg_surface(&s1, &qh, 1);
     let t1 = x1.get_toplevel(&qh, 1);
@@ -512,11 +513,12 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
             .iter()
             .rev()
             .find(|(id, _, _)| *id == 1),
-        Some(&(1, 1908, 1040))
+        Some(&(1, 1904, 1036))
     );
 
     // 3. Map Window 2 -> master-stack splits 1908px (minus 6px inner gap = 1902px) at mfact=0.55!
-    //    Master = round(1902 * 0.55) = 1046px; Stack = 1902 - 1046 = 856px.
+    //    Master = round(1902 * 0.55) = 1046px; Stack = 1902 - 1046 = 856px,
+    //    each minus 4px of border.
     let s2 = comp.create_surface(&qh, ());
     let x2 = wm_base.get_xdg_surface(&s2, &qh, 2);
     let t2 = x2.get_toplevel(&qh, 2);
@@ -529,7 +531,7 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
             .iter()
             .rev()
             .find(|(id, _, _)| *id == 1),
-        Some(&(1, 1046, 1040))
+        Some(&(1, 1042, 1036))
     );
     assert_eq!(
         state
@@ -537,10 +539,10 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
             .iter()
             .rev()
             .find(|(id, _, _)| *id == 2),
-        Some(&(2, 856, 1040))
+        Some(&(2, 852, 1036))
     );
 
-    // 4. Destroy Window 2 -> Window 1 re-expands to full width (1908x1040)!
+    // 4. Destroy Window 2 -> Window 1 re-expands to full width.
     t2.destroy();
     x2.destroy();
     s2.destroy();
@@ -551,7 +553,7 @@ fn real_wayland_client_negotiates_ssd_tiling_and_layer_shell_headlessly()
             .iter()
             .rev()
             .find(|(id, _, _)| *id == 1),
-        Some(&(1, 1908, 1040))
+        Some(&(1, 1904, 1036))
     );
 
     bar_layer.destroy();
@@ -640,23 +642,24 @@ fn simulated_keybinds_drive_real_wayland_mfact_monocle_privacy_and_close()
     s2.commit();
     queue.roundtrip(&mut state)?;
 
-    // 1. Simulate Super+L (widen master by +0.05 -> mfact=0.60 -> 1141px + 761px).
+    // 1. Simulate Super+L (widen master by +0.05 -> mfact=0.60 -> 1141px + 761px,
+    //    each minus 4px of border).
     assert_eq!(
         press_key(&shared_srv, KeyModifiers::SUPER, KeySymbol::Letter('l'))?,
         Some(ActionOutcome::RelayoutRequired)
     );
     queue.roundtrip(&mut state)?;
-    assert_eq!(latest_size(&state, 1), Some((1141, 1040)));
-    assert_eq!(latest_size(&state, 2), Some((761, 1040)));
+    assert_eq!(latest_size(&state, 1), Some((1137, 1036)));
+    assert_eq!(latest_size(&state, 2), Some((757, 1036)));
 
-    // 2. Simulate Super+M (Monocle) -> both real Wayland windows expand to 1908x1040!
+    // 2. Simulate Super+M (Monocle) -> both real Wayland windows expand to 1908x1040 (minus the border).
     assert_eq!(
         press_key(&shared_srv, KeyModifiers::SUPER, KeySymbol::Letter('m'))?,
         Some(ActionOutcome::RelayoutRequired)
     );
     queue.roundtrip(&mut state)?;
-    assert_eq!(latest_size(&state, 1), Some((1908, 1040)));
-    assert_eq!(latest_size(&state, 2), Some((1908, 1040)));
+    assert_eq!(latest_size(&state, 1), Some((1904, 1036)));
+    assert_eq!(latest_size(&state, 2), Some((1904, 1036)));
 
     // 3. Simulate Super+Shift+P (Immutable Privacy Blackout chord) -> AI screencopy blocked!
     let privacy_outcome = press_key(
@@ -1089,7 +1092,7 @@ fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click
     queue_a.roundtrip(&mut state_a)?;
 
     let first_size_a = latest_size(&state_a, 1).ok_or("client A received initial configure")?;
-    assert_eq!(first_size_a, (1488, 960));
+    assert_eq!(first_size_a, (1484, 956));
 
     // Connect Client B (simulates pressing Super+Enter a second time for a second `foot`).
     // Both clients independently allocate identical Wayland `protocol_id()` numbers!
@@ -1120,8 +1123,8 @@ fn two_separate_wayland_clients_tile_without_protocol_id_collision_and_bar_click
         tiled_b.0 < first_size_a.0,
         "client B must occupy stack half, got {tiled_b:?}"
     );
-    assert_eq!(tiled_a.1, 960);
-    assert_eq!(tiled_b.1, 960);
+    assert_eq!(tiled_a.1, 956);
+    assert_eq!(tiled_b.1, 956);
 
     // Click workspace tag pill `2` in the top status bar -> switches active tag to Tag 2!
     {
