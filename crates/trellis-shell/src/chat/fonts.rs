@@ -3,7 +3,7 @@
 //! Shaping is the expensive part of layout, so each stretch of text is shaped once: a word's
 //! width is cached, and the breaks of a long stretch all come from the cluster positions of a
 //! single shaping ([`TextRenderer::advances`]) instead of measuring one candidate after
-//! another. Long text is shaped in chunks of [`CHUNK_BYTES`], and the breaks of a chunk are
+//! another. Long text is shaped in chunks of `CHUNK_BYTES`, and the breaks of a chunk are
 //! cached too, so text that grows at its end only costs its last chunk again.
 //!
 //! # Research (Rule #5)
