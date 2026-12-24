@@ -92,6 +92,17 @@ pub enum AiIcon {
     Off,
 }
 
+/// The state of the notification bell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BellIcon {
+    /// Nothing unread: a hollow bell.
+    Quiet,
+    /// Unread notifications: a filled bell.
+    Unread,
+    /// Do not disturb: a bell struck through.
+    Off,
+}
+
 /// One status bar icon in one state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
@@ -114,6 +125,8 @@ pub enum Icon {
     Ai(AiIcon),
     /// The tools drawer: four tiles.
     Tools,
+    /// Notifications.
+    Bell(BellIcon),
 }
 
 #[cfg(test)]

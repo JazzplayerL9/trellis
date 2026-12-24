@@ -103,6 +103,7 @@ fn run_probe(action: &str, home: &Path) -> std::io::Result<Vec<String>> {
                     active: false,
                     trigger: None,
                     clipboard_masked: false,
+                    session_locked: false,
                 }),
             )?;
             // The connection rightly stays open after a refusal: read the one reply only.
@@ -244,6 +245,7 @@ async fn engage_blackout(broker: &SupervisorBroker) {
                 active: true,
                 trigger: Some(PrivacyTrigger::UserHotkey),
                 clipboard_masked: true,
+                session_locked: false,
             }),
         )
         .await;

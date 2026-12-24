@@ -138,6 +138,22 @@ nm-applet --indicator
 
 Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and the app's own icon path; an icon that exists only as SVG is drawn as the app's initial for now. Remove `"tray"` from `[bar] modules` to turn the tray off (the bar then leaves the watcher name to another bar).
 
+### Notifications, Volume and Brightness Display
+
+The bar is also the notification daemon (`org.freedesktop.Notifications`): what `notify-send`, Discord and other apps send appears as cards under the bar, newest on top. Click a card for its default action, use its buttons for the others, and dismiss it with the X or a right click. Resting the pointer on the cards stops their timers; critical notifications stay until dismissed. While the session is locked nothing is shown, and what arrives appears after you unlock.
+
+The bell in the bar counts unread notifications. Left click shows the last ones (up to 50 are kept, in memory only); middle click dismisses everything at once; right click turns do-not-disturb on or off, which lets only critical notifications through.
+
+```toml
+[notifications]
+enabled = true           # false leaves the bus name to mako, dunst, ...
+timeout_secs = 6         # for notifications that do not set their own
+position = "top_right"   # top_left, bottom_right, bottom_left
+max_visible = 5
+```
+
+Text is shown plain (markup is removed, links are not opened), and icons must be PNG or raw pixels. Changing the volume, muting, or changing the screen brightness shows a small overlay in the middle of the screen for about a second.
+
 ### Compositor-Enforced Privacy Blackout Mode (`Super+Shift+P`)
 ![Trellis Desktop Privacy Blackout Mode](./docs/screenshots/trellis-privacy-blackout.png)
 
@@ -155,6 +171,7 @@ Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and
 | `trellis-shell` (`wlr-layer-shell` bar, `Super+R` terminal launcher fallback, `--exec-app` Chromium/Brave `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
 | `Super+R` themed bemenu launcher (`j4-dmenu-desktop` + `bemenu`, `[launcher]` config; general `wlr-layer-shell` placement and exclusive keyboard focus) | 2 | Headless E2E-tested; not yet verified on hardware |
 | `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
+| Desktop notifications (`org.freedesktop.Notifications`: popups, actions, history, do-not-disturb, held while locked) and the volume/brightness overlay | 2 | Tested on a private `dbus-daemon` and a headless compositor; not yet verified on hardware; no sounds or SVG icons |
 | Look and motion: rounded corners, gradient borders, shadows, generated backdrop or wallpaper, window and tag animations (`[theme]`) | 2 | Tested on the CPU compositor and software GLES, pixel-compared; not yet verified on hardware |
 | `Super+Space` AI chat panel (`trellis-shell --chat` → `trellis-ai ask --events`; streamed replies, stop, copy/paste, optional `[ai.voice]`; refused during Privacy Blackout) | 3 | Headless E2E-tested with a fake `trellis-ai`; not yet verified on hardware or with a real provider |
 | `trellis-speak` (`cadenzia`/Kokoro voice kept loaded; speaks chat replies sentence by sentence as they stream; one voice per session) | 3 | Tested with a fake voice and player; not yet heard through real speakers |

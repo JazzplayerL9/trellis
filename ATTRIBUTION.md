@@ -229,6 +229,19 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **`system-tray` crate** (ironbar, `github.com/JakeStanger/system-tray`) | MIT *(behavior reference only; zero code copied)* | A Rust + `zbus` SNI client parsing dbusmenu layouts from `zvariant` values, confirming the property names and defaults. |
 | **XDG Icon Theme Specification** and **XDG Base Directory Specification** | Spec text *(public specification)* | Theme search order and roots (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `pixmaps`), `hicolor` as the final fallback; the user's theme from `gtk-icon-theme-name` (GTK `settings.ini`) or `[Icons] Theme` (`kdeglobals`). |
 
+## Desktop notifications and on-screen display (`trellis-shell`, 2026-12-23)
+
+Surveyed per Rule #5 for `crates/trellis-shell/src/notify/` and `osd.rs`; notes are in their `//!` docs. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Desktop Notifications Specification** (`specifications.freedesktop.org/notification-spec/latest/`) | Public specification | The D-Bus interface: ids and `replaces_id`, hints, image precedence (`image-data`, `image-path`, `app_icon`, `icon_data`), close reasons, critical notifications not expiring, the default action. |
+| **mako** (`wayland.c`, `dbus/xdg.c`, `mako(5)`) | MIT *(behavior reference only; zero code copied)* | One layer surface with an input region covering only the notifications, and a placeholder counting hidden ones. |
+| **dunst** (`dunst(5)`) | BSD-3-Clause *(behavior reference only; zero code copied)* | Pausing the timeout under the pointer, critical notifications passing a pause, a bounded in-memory history. |
+| **GNOME Shell** (`js/ui/messageTray.js`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Only critical notifications pop up with banners off; lock-screen details are opt-in; notifications are capped, oldest dropped first. |
+| **KDE Plasma** and **GNOME Shell** on-screen displays | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Volume and brightness on a short-lived, non-interactive overlay separate from notifications. |
+| **Linux `sysfs-class-backlight` ABI** | Kernel documentation | `brightness` / `max_brightness` as the brightness source. |
+
 ## Look and Motion (`trellis-comp/src/look`)
 
 | Project | Upstream License | What Inspired Trellis |

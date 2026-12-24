@@ -4,6 +4,7 @@ use trellis_proto::{AiStatusState, AudioState, BatteryStatus, PowerProfile, Powe
 
 use super::state::{ai_icon, ai_name, awake_icon};
 use super::{AiIcon, AwakeIcon};
+use crate::notify::Badge;
 
 /// `Volume 80%`, `Muted (volume 80%)`, with the microphone when it is being recorded.
 #[must_use]
@@ -60,6 +61,21 @@ pub fn awake(label: &str) -> &'static str {
         AwakeIcon::NoSleep => "Staying awake: no idle lock, no sleep",
         AwakeIcon::Idle => "Staying awake: no idle lock, sleep still allowed",
         AwakeIcon::App => "Kept awake by an app",
+    }
+}
+
+/// `3 notifications`, with a note while do-not-disturb is on.
+#[must_use]
+pub fn notifications(badge: Badge) -> String {
+    let count = match badge.unread {
+        0 => "No new notifications".to_owned(),
+        1 => "1 notification".to_owned(),
+        n => format!("{n} notifications"),
+    };
+    if badge.dnd {
+        format!("{count} \u{b7} Do not disturb")
+    } else {
+        count
     }
 }
 
