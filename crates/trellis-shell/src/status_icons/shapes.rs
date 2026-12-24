@@ -11,7 +11,7 @@
 use trellis_proto::PowerProfile;
 use vello_cpu::kurbo::{Arc, BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
 
-use super::{AiIcon, AwakeIcon, GRID, Icon, PowerMark, VolumeLevel};
+use super::{AiIcon, AwakeIcon, BellIcon, GRID, Icon, PowerMark, VolumeLevel};
 
 /// Stroke width of the family, in grid units.
 pub const STROKE: f64 = 1.5;
@@ -65,7 +65,7 @@ impl Icon {
                 ..
             } => 22.0,
             Self::Battery { .. } => 31.0,
-            Self::Profile(_) | Self::Ai(_) | Self::Tools => GRID,
+            Self::Profile(_) | Self::Ai(_) | Self::Tools | Self::Bell(_) => GRID,
         }
     }
 
@@ -84,6 +84,7 @@ impl Icon {
             Self::Awake(state) => cup(state),
             Self::Ai(state) => ai(state),
             Self::Tools => tiles(),
+            Self::Bell(state) => bell(state),
         }
     }
 }
@@ -281,18 +282,36 @@ fn ai(state: AiIcon) -> Vec<Layer> {
         ],
         AiIcon::Offline => vec![stroked(star(Point::new(8.0, 8.0), 6.25, 1.75), 1.0)],
         AiIcon::Off => {
-            let slash = svg("M2.25 2.25l11.5 11.5");
-            vec![
-                solid(star(Point::new(8.0, 8.0), 6.25, 1.5)),
-                Layer {
-                    path: slash.clone(),
-                    pen: Pen::Stroke(HALO.mul_add(2.0, STROKE)),
-                    op: Op::Erase,
-                },
-                stroked(slash, 1.0),
-            ]
+            let mut out = vec![solid(star(Point::new(8.0, 8.0), 6.25, 1.5))];
+            out.extend(struck_through());
+            out
         }
     }
+}
+
+/// The diagonal over an icon that is switched off, clear of the shape under it.
+fn struck_through() -> [Layer; 2] {
+    let slash = svg("M2.25 2.25l11.5 11.5");
+    let gap = Layer {
+        path: slash.clone(),
+        pen: Pen::Stroke(HALO.mul_add(2.0, STROKE)),
+        op: Op::Erase,
+    };
+    [gap, stroked(slash, 1.0)]
+}
+
+/// A bell with its clapper: hollow, filled (unread) or struck through (do not disturb).
+fn bell(state: BellIcon) -> Vec<Layer> {
+    let body = svg(
+        "M2.75 11.25h10.5c-1.25-1.25-1.5-2.25-1.5-4.75a3.75 3.75 0 0 0-7.5 0c0 2.5-.25 3.5-1.5 4.75z",
+    );
+    let mut out = vec![stroked(body.clone(), 1.0), line("M6.75 14h2.5")];
+    match state {
+        BellIcon::Quiet => {}
+        BellIcon::Unread => out.push(filled(body)),
+        BellIcon::Off => out.extend(struck_through()),
+    }
+    out
 }
 
 /// Four tiles.

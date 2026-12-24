@@ -17,6 +17,10 @@
 //! [`TrayCommand`]s, and shows an open tray menu in a second, full-output `overlay` layer
 //! surface (`trellis-tray-menu`) that takes the keyboard; see [`crate::tray::menu_ui`].
 //!
+//! With a notification service attached ([`LayerShellClient::set_notifications`]) the bar also
+//! draws a bell and hosts the notification popups; [`LayerShellClient::sync_popups`] keeps them
+//! and the volume/brightness overlay current (`layer_shell/popups.rs`).
+//!
 //! `[bar] style` picks the look of the right-hand widgets: icons ([`crate::status_icons`],
 //! placed by `layer_shell/segments.rs`, with hover tooltips from `layer_shell/tooltip.rs`) or
 //! words (this module).
@@ -55,11 +59,13 @@ use crate::bar::{TagVisual, tag_visual_state};
 use crate::canvas::Canvas;
 use crate::drawer::{next_power_profile_name, set_power_profile_detached, spawn_detached};
 use crate::ipc_client::LiveShellState;
+use crate::notify::{Badge, Clock, NotifyHandle};
 use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
 use crate::tray::icon::scale_to_fit;
 use crate::tray::{ItemStatus, TrayButton, TrayCommand, TrayHandle, TrayItemView, click_command};
 
+mod popups;
 mod segments;
 mod tooltip;
 mod tray_menu;
@@ -110,6 +116,8 @@ pub struct BarHitRegions {
     pub awake: Option<(u32, u32)>,
     /// Tray icons, left to right.
     pub tray: Vec<TraySpan>,
+    /// The notification bell.
+    pub notify: Option<(u32, u32)>,
 }
 
 /// The tray icon under logical pointer `x`, if any.
@@ -212,6 +220,8 @@ struct LayerBarState {
     tray_icon_px: u32,
     /// The open tray menu, if any.
     menu: Option<tray_menu::MenuSurface>,
+    /// Notification popups and the on-screen display.
+    popups: popups::Popups,
     /// Serial of the menu the user dismissed (not reopened while the model still has it).
     dismissed_menu: Option<u64>,
     /// Pointer hover and the tooltip it may have opened.
@@ -273,6 +283,7 @@ impl LayerBarState {
         let clock = trellis_proto::format_clock(&Local::now(), &snapshot.config.bar.clock_format);
         self.tray_items = self.current_tray_items(&snapshot);
         self.report_tray_icon_px(buf_h, scale);
+        let notify = self.popups.badge();
         let Ok((buffer, canvas)) =
             self.pool
                 .create_buffer(w_i32, h_i32, stride, wl_shm::Format::Argb8888)
@@ -288,6 +299,7 @@ impl LayerBarState {
                 scale,
                 stay_awake,
                 tray: &self.tray_items,
+                notify,
                 hover: self.hover.highlight_x(),
             },
             &snapshot,
@@ -344,6 +356,8 @@ pub struct BarFrame<'a> {
     pub stay_awake: Option<&'static str>,
     /// Tray items to draw (`Passive` ones are skipped); empty for no tray.
     pub tray: &'a [TrayItemView],
+    /// Notification bell (`None`: this shell is not the notification daemon).
+    pub notify: Option<Badge>,
     /// Logical pointer x while it is over the bar, for the hover highlight (icon styles).
     pub hover: Option<u32>,
 }
@@ -437,8 +451,8 @@ impl BarPainter<'_, '_> {
 /// Layout, left to right: the nine tag pills (focused tag as an accent pill, urgent as an
 /// urgent pill, occupied tags in the foreground colour, empty ones muted), the layout symbol,
 /// and the focused window title (ellipsized to the free space). Right to left: the clock,
-/// the tray icons, battery, audio, the `Tools` drawer pill, AI status, and the Privacy
-/// Blackout pill while it is active. Secondary segments use the muted colour unless they carry an alert.
+/// the tray icons, the notification bell, battery, audio, the `Tools` drawer pill, AI status,
+/// and the Privacy Blackout pill while it is active. Secondary segments use the muted colour unless they carry an alert.
 pub fn render_bar_bgra(
     pixels: &mut [u8],
     frame: BarFrame<'_>,
@@ -510,6 +524,7 @@ pub fn render_bar_bgra(
                 x1: s.x1.div_ceil(scale),
             })
             .collect(),
+        notify: to_logical(regions.notify),
     }
 }
 
@@ -578,6 +593,10 @@ fn paint_right_segments(
         if left != right {
             right = left.saturating_sub(gap);
         }
+    }
+
+    if let Some(badge) = frame.notify {
+        right = segments::paint_bell(p, snapshot, frame, right, badge, &mut regions);
     }
 
     if snapshot.config.bar.style != BarStyle::Text {
@@ -866,8 +885,10 @@ impl LayerShellHandler for LayerBarState {
             self.close_menu(true);
         } else if self.is_tooltip_surface(layer.wl_surface()) {
             self.tooltip_closed();
-        } else {
+        } else if layer.wl_surface() == self.layer.wl_surface() {
             self.closed = true;
+        } else {
+            self.popups.closed(layer.wl_surface());
         }
     }
 
@@ -883,8 +904,15 @@ impl LayerShellHandler for LayerBarState {
             self.menu_configured(configure.new_size);
             return;
         }
+        if self.popups.configured(layer.wl_surface()) {
+            self.repaint_popups();
+            return;
+        }
         if self.is_tooltip_surface(layer.wl_surface()) {
             self.tooltip_configured();
+            return;
+        }
+        if layer.wl_surface() != self.layer.wl_surface() {
             return;
         }
         if configure.new_size.0 > 0 {
@@ -965,6 +993,10 @@ impl PointerHandler for LayerBarState {
                 self.menu_pointer(ev);
                 continue;
             }
+            if self.popups.is_cards(&ev.surface) {
+                self.cards_pointer(ev);
+                continue;
+            }
             // Events sent before the compositor learned that the menu closed still name the
             // menu's surface; their positions mean nothing on the bar.
             if ev.surface != *self.layer.wl_surface() {
@@ -977,7 +1009,9 @@ impl PointerHandler for LayerBarState {
                 PointerEventKind::Leave { .. } => self.bar_hover(None),
                 PointerEventKind::Press { button, .. } => {
                     self.dismiss_tooltip();
-                    if !self.tray_press(ev.position.0, button) && button == BTN_LEFT {
+                    let taken = self.bell_press(ev.position.0, button)
+                        || self.tray_press(ev.position.0, button);
+                    if !taken && button == BTN_LEFT {
                         self.bar_widget_click(ev.position.0);
                     }
                 }
@@ -1246,6 +1280,7 @@ impl LayerShellClient {
             tray_items: Vec::new(),
             tray_icon_px: 0,
             menu: None,
+            popups: popups::Popups::new(),
             dismissed_menu: None,
             hover: tooltip::Hover::default(),
         };
@@ -1287,6 +1322,36 @@ impl LayerShellClient {
     pub fn set_tray(&mut self, tray: TrayHandle) {
         self.state.tray = Some(tray);
         self.state.tray_icon_px = 0;
+    }
+
+    /// Attaches the notification service ([`crate::notify::spawn`]), or stops it (`None`):
+    /// dropping the handle releases the D-Bus name.
+    pub fn set_notifications(&mut self, notify: Option<NotifyHandle>) {
+        self.state.popups.set_notify(notify);
+    }
+
+    /// Whether a notification service is attached.
+    #[must_use]
+    pub const fn has_notifications(&self) -> bool {
+        self.state.popups.has_notify()
+    }
+
+    /// Makes the volume/brightness overlay use `clock` and read backlights under
+    /// `backlight_root`, so tests need neither real time nor the host's `/sys`.
+    pub fn set_osd_sources(&mut self, clock: Clock, backlight_root: std::path::PathBuf) {
+        self.state.popups.set_osd_sources(clock, backlight_root);
+    }
+
+    /// Brings the notification popups, the volume/brightness overlay and the bar's bell up to
+    /// date. Cheap when nothing changed; call it on every pass of the event loop.
+    ///
+    /// # Errors
+    /// Returns [`LayerShellError::Dispatch`] if flushing the Wayland connection fails.
+    pub fn sync_popups(&mut self) -> Result<(), LayerShellError> {
+        self.state.sync_popups();
+        self.queue
+            .flush()
+            .map_err(|e| LayerShellError::Dispatch(e.to_string()))
     }
 
     /// Where the bar's widgets were in the last frame (logical pixels).
@@ -1428,6 +1493,7 @@ mod tests {
                 scale,
                 stay_awake,
                 tray,
+                notify: None,
                 hover: None,
             },
             snap,
@@ -1668,6 +1734,7 @@ mod tests {
                 scale: 0,
                 stay_awake: None,
                 tray: &[],
+                notify: None,
                 hover: None,
             },
             &snap,
@@ -1683,6 +1750,7 @@ mod tests {
                 scale: u32::MAX,
                 stay_awake: Some("Awake"),
                 tray: &[],
+                notify: None,
                 hover: None,
             },
             &snap,

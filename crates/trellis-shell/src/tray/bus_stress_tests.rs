@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
+use trellis_test_support::PrivateBus;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::as_value::Serialize as AsValue;
 use zbus::{Connection, MessageStream};
 
 use super::bus_tests::{
-    FakeItem, PrivateBus, TestResult, connect_and_wait_for_watcher, empty_search, register,
-    runtime, serve_with_menu, wait_call, wait_model,
+    FakeItem, TestResult, connect_and_wait_for_watcher, empty_search, register, runtime,
+    serve_with_menu, wait_call, wait_model,
 };
 use super::host::{CALL_TIMEOUT, FALLBACK_WINDOW, MAX_PROPS_BYTES};
 use super::{ItemStatus, TrayCommand, TrayHandle, spawn_tray_on};
@@ -32,12 +33,12 @@ fn item(calls: &Arc<Mutex<Vec<String>>>, status: &Arc<Mutex<String>>) -> FakeIte
 fn a_flood_of_change_signals_neither_stalls_the_tray_nor_is_read_one_by_one() -> TestResult {
     const SIGNALS: usize = 600;
     let bus = PrivateBus::start("flood")?;
-    let tray = spawn_tray_on(Some(bus.address.clone()), empty_search(), || {});
+    let tray = spawn_tray_on(Some(bus.address().to_owned()), empty_search(), || {});
     let rt = runtime()?;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let status = Arc::new(Mutex::new("Active".to_owned()));
     let name = format!("org.kde.StatusNotifierItem-{}-7", std::process::id());
-    let conn = rt.block_on(serve_with_menu(&bus.address, item(&calls, &status), &name))?;
+    let conn = rt.block_on(serve_with_menu(bus.address(), item(&calls, &status), &name))?;
     wait_model(&tray, "item listed", |m| m.items.len() == 1)?;
 
     let started = Instant::now();
@@ -122,13 +123,13 @@ async fn serve_big_icon(address: &str, side: i32) -> zbus::Result<Connection> {
 #[test]
 fn big_icons_are_decoded_without_a_value_per_byte_and_huge_ones_refused() -> TestResult {
     let bus = PrivateBus::start("big")?;
-    let tray = spawn_tray_on(Some(bus.address.clone()), empty_search(), || {});
+    let tray = spawn_tray_on(Some(bus.address().to_owned()), empty_search(), || {});
     let rt = runtime()?;
     let huge_side = 1500;
     assert!(usize::try_from(huge_side * huge_side * 4)? > MAX_PROPS_BYTES);
-    let huge = rt.block_on(serve_big_icon(&bus.address, huge_side))?;
+    let huge = rt.block_on(serve_big_icon(bus.address(), huge_side))?;
     let before = peak_rss_kib()?;
-    let big = rt.block_on(serve_big_icon(&bus.address, 1024))?;
+    let big = rt.block_on(serve_big_icon(bus.address(), 1024))?;
     let m = wait_model(&tray, "the 1024 px icon", |m| !m.items.is_empty())?;
     let grown = peak_rss_kib()?.saturating_sub(before);
     assert!(grown < 120 * 1024, "decoding 4 MiB took {grown} KiB");
@@ -170,12 +171,12 @@ fn no_menu_for(tray: &TrayHandle, time: Duration, why: &str) -> TestResult {
 #[test]
 fn only_a_prompt_refusal_of_activate_opens_the_menu() -> TestResult {
     let bus = PrivateBus::start("slow")?;
-    let tray = spawn_tray_on(Some(bus.address.clone()), empty_search(), || {});
+    let tray = spawn_tray_on(Some(bus.address().to_owned()), empty_search(), || {});
     let rt = runtime()?;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let status = Arc::new(Mutex::new("Active".to_owned()));
     let name = format!("org.kde.StatusNotifierItem-{}-8", std::process::id());
-    let _conn = rt.block_on(serve_with_menu(&bus.address, item(&calls, &status), &name))?;
+    let _conn = rt.block_on(serve_with_menu(bus.address(), item(&calls, &status), &name))?;
     wait_model(&tray, "item listed", |m| m.items.len() == 1)?;
     let key = format!("{name}/StatusNotifierItem");
     // `x < 0`: the app refuses after `y` milliseconds.

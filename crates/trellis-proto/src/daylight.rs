@@ -1,9 +1,10 @@
 //! Day or night? The sun's position, or fixed times, for the `*_night` keys of `[theme]`.
 //!
 //! Everything is a function of the time: nothing is remembered and nothing is announced. The
-//! compositor, the bar, the chat panel and the lock screen each ask [`ThemeConfig::light_now`] and get the same
-//! answer, and a resume from suspend, a changed clock or a changed time zone needs no special
-//! handling, because the next question is simply answered for the new time and place.
+//! compositor, the bar, the chat panel and the lock screen each ask [`ThemeConfig::light_now`]
+//! or [`at`] and get the same answer. A resume from suspend, a changed clock or a changed time
+//! zone needs no special handling: the next question is simply answered for the new time and
+//! place.
 //!
 //! The place is, in order: `latitude`/`longitude` from the config, or the coordinates of the
 //! system time zone's city ([`crate::zone_place`]). Without either (a machine set to UTC) the

@@ -5,7 +5,8 @@ use trellis_proto::{
     AiProviderMode, AiStatusState, AudioState, BatteryStatus, PowerState, VoiceState,
 };
 
-use super::{AiIcon, AwakeIcon, Icon, PowerMark, VolumeLevel};
+use super::{AiIcon, AwakeIcon, BellIcon, Icon, PowerMark, VolumeLevel};
+use crate::notify::Badge;
 use crate::theme::ResolvedTheme;
 
 /// Charge at or below which a discharging battery takes the warning colour.
@@ -139,6 +140,24 @@ pub fn power_parts(p: &PowerState, theme: &ResolvedTheme) -> Option<Vec<Part>> {
     }
     parts.push(Part::Icon(Icon::Profile(p.profile), theme.muted));
     Some(parts)
+}
+
+/// The bell, and how many notifications are unread. Do-not-disturb keeps the count but not the
+/// accent colour.
+#[must_use]
+pub fn bell_parts(badge: Badge, theme: &ResolvedTheme) -> Vec<Part> {
+    let (icon, color) = match (badge.dnd, badge.unread) {
+        (true, _) => (BellIcon::Off, theme.muted),
+        (false, 0) => (BellIcon::Quiet, theme.muted),
+        (false, _) => (BellIcon::Unread, theme.accent),
+    };
+    let mut parts = vec![Part::Icon(Icon::Bell(icon), color)];
+    match badge.unread {
+        0 => {}
+        n @ 1..=99 => parts.push(Part::Text(n.to_string(), color)),
+        _ => parts.push(Part::Text("99+".to_owned(), color)),
+    }
+    parts
 }
 
 /// AI icon and name; the privacy colour while cut off.
