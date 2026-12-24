@@ -40,9 +40,11 @@ use trellis_mcp::jsonrpc::{
 use trellis_mcp::protocol::{LEGACY_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSION};
 
 use trellis_proto::desktop_apps::InstalledApp;
+use trellis_proto::widget_tool::WidgetReply;
 use trellis_proto::{ActionGroup, ActionResult, DesktopAction};
 
 use crate::action_tools;
+use crate::conjure_tools;
 use crate::image::{Png, scale_to_fit};
 
 /// The name this server reports, and the key Claude Code prefixes its tools with
@@ -87,6 +89,15 @@ pub trait Desktop {
     /// # Errors
     /// Why it was not shown; the message goes to the model.
     fn propose(&mut self, command: String) -> ActionResult;
+
+    /// Carries out one of the widget tools ([`crate::conjure_tools`]).
+    ///
+    /// # Errors
+    /// A sentence saying why it could not be tried.
+    fn conjure(&mut self, tool: &str, args: &Value) -> Result<WidgetReply, String> {
+        let _ = (tool, args);
+        Err("This desktop has no widgets.".to_owned())
+    }
 
     /// The installed applications.
     fn apps(&mut self) -> Vec<InstalledApp>;
@@ -231,7 +242,14 @@ impl McpServer {
         if self.actions.is_empty() {
             INSTRUCTIONS.to_owned()
         } else {
-            format!("{INSTRUCTIONS} {ACTION_INSTRUCTIONS}")
+            let conjure = if self.actions.contains(&ActionGroup::Conjure) {
+                conjure_tools::INSTRUCTIONS
+            } else {
+                ""
+            };
+            format!("{INSTRUCTIONS} {ACTION_INSTRUCTIONS} {conjure}")
+                .trim_end()
+                .to_owned()
         }
     }
 
@@ -285,6 +303,12 @@ fn act(tool: &str, args: &Value, desktop: &mut dyn Desktop) -> Value {
     if tool == "list_apps" {
         return action_tools::listed_apps(&desktop.apps(), args)
             .map_or_else(|reason| tool_error(&reason), |apps| structured(&apps));
+    }
+    if action_tools::group_of(tool) == Some(ActionGroup::Conjure) {
+        return desktop.conjure(tool, args).map_or_else(
+            |reason| tool_error(&reason),
+            |reply| conjure_tools::result(&reply),
+        );
     }
     let result = if tool == "run_in_terminal" {
         action_tools::proposed_command(args).map(|command| desktop.propose(command))

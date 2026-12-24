@@ -365,6 +365,28 @@ fn blackout_and_a_new_question_withdraw() -> TestResult {
     Ok(())
 }
 
+/// The reply's text is hidden only while its command waits.
+#[test]
+fn the_reply_comes_back_after_the_decision() -> TestResult {
+    let desk = Desk::start("cmd-back")?;
+    desk.propose();
+    let card_only = desk.h.count(code_background());
+    std::fs::write(desk.h.dir.join("go"), "")?;
+    thread::sleep(SETTLED);
+    assert_eq!(desk.h.count(code_background()), card_only, "hidden");
+    desk.h.key(ESCAPE)?;
+    assert!(wait_until(
+        || desk.proposals().last() == Some(&ConfirmEvent::Cancelled)
+    ));
+    // Long enough for the card to be off the screen: what is left is the reply's code block.
+    thread::sleep(SETTLED);
+    let reply_only = desk.h.count(code_background());
+    assert!(desk.h.shows_reply(), "it is back");
+    assert_ne!(reply_only, card_only, "and the card is gone");
+    assert!(!desk.ran());
+    Ok(())
+}
+
 /// Without the user's permission the panel does not even open a line for commands.
 #[test]
 fn without_the_permission_there_is_no_token() -> TestResult {

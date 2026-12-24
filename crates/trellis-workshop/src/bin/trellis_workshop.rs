@@ -8,8 +8,8 @@
 //! ```
 //!
 //! `note` is what the `Super+N` popup calls. Its first stdout line is `queued for ...` or
-//! `kept as unsorted ...` (the popup reads only that line). When pictures are on
-//! (`[worker] attach_screenshots`, the default) a later line says `picture attached` or
+//! `kept as unsorted ...` (the popup reads only that line). When the user turned
+//! pictures on for the project (`[worker] picture_projects`) a later line says `picture attached` or
 //! `no picture: <why>`. `run` is the long-running worker: it polls every few seconds, works on
 //! one project batch at a time, and sends a desktop notification (`notify-send`) when a batch
 //! finishes. `status` marks notes that carry a picture with `[picture]`.
@@ -129,7 +129,7 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
             project,
             text,
         } => {
-            let pictures = picture_source(load_config(), cli.capture_socket);
+            let pictures = pictures(load_config(), cli.capture_socket);
             let (captured, picture) = capture::capture(
                 &store,
                 &socket,
@@ -174,7 +174,7 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
             store.end_session(&root)?;
             writeln!(
                 out,
-                "session ended for {}; its branch and worktree stay until you merge or remove them",
+                "session ended for {}; its branch stays until you merge or delete it",
                 root.display()
             )
             .map_err(io)
@@ -182,25 +182,27 @@ async fn run(cli: Cli) -> Result<(), WorkshopError> {
     }
 }
 
-/// Where `note` takes its picture from. An unreadable `workshop.toml` means no picture: it is
-/// not known whether the user turned pictures off, so none is taken.
-fn picture_source(
+/// Which notes get a picture, and from where. An unreadable `workshop.toml` means none: it is
+/// not known which projects the user turned them on for.
+fn pictures(
     config: Result<WorkshopConfig, WorkshopError>,
     explicit: Option<PathBuf>,
-) -> capture::PictureSource {
-    use capture::PictureSource;
+) -> capture::Pictures {
+    use capture::{PictureSource, Pictures};
     match config {
-        Err(error) => PictureSource::Unavailable(error.to_string()),
-        Ok(config) if !config.worker.attach_screenshots => PictureSource::Off,
-        Ok(_) => explicit.map_or_else(
-            || {
-                trellis_shot::default_capture_socket().map_or_else(
+        Err(error) => Pictures {
+            source: PictureSource::Unavailable(error.to_string()),
+            config: None,
+        },
+        Ok(config) => Pictures {
+            source: explicit
+                .map_or_else(trellis_shot::default_capture_socket, Ok)
+                .map_or_else(
                     |e| PictureSource::Unavailable(e.to_string()),
                     PictureSource::Socket,
-                )
-            },
-            PictureSource::Socket,
-        ),
+                ),
+            config: Some(config.worker),
+        },
     }
 }
 

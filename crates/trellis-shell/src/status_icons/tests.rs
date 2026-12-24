@@ -439,8 +439,8 @@ fn ai_table() {
         (
             ai(AiProviderMode::Cloud, "gemini"),
             AiIcon::Ready,
-            Some("Gemini"),
-            "AI ready: Gemini",
+            Some("Gemini (chat only)"),
+            "AI ready: Gemini (chat only: it can't see or control the desktop)",
         ),
         (
             ai(AiProviderMode::Cloud, "x"),

@@ -347,18 +347,16 @@ impl CompositorCore {
             .or_else(|| self.outputs.keys().next().cloned())
             .unwrap_or_else(|| "default".to_owned());
 
-        let (selected_tags, work_area) = self.outputs.get(&output_name).map_or_else(
-            || {
-                (
-                    TagMask::TAG_ONE,
-                    Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1920,
-                        height: 1080,
-                    },
-                )
-            },
+        let (selected_tags, work_area) = self.outputs.get(&output_name).map_or(
+            (
+                TagMask::TAG_ONE,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+            ),
             |o| (o.selected_tags, self.work_area_for(o.geometry, o.insets)),
         );
 

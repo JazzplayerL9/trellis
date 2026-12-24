@@ -184,7 +184,9 @@ impl Mcp {
         command.arg("--supervisor-socket").arg(&desktop.socket);
         command
             .arg("--capture-socket")
-            .arg(desktop.dir.join("none"));
+            .arg(desktop.dir.join("none"))
+            .arg("--widget-program")
+            .arg(desktop.dir.join("shell"));
         if let Some(groups) = allow {
             command.args(["--allow-actions", groups]);
         }
@@ -665,5 +667,55 @@ fn without_allowed_actions_the_server_only_looks() -> TestResult {
     let reason = mcp.refusal("switch_tag", &json!({ "tag": 2 }))?;
     assert!(reason.contains("not allowed"), "{reason}");
     assert_eq!(desktop.selected_tags()?, 0b1);
+    Ok(())
+}
+
+/// The widget tools over real stdio, with a stand-in for `trellis-shell` (whose own tests run
+/// the real one behind the same server).
+#[test]
+fn widget_tools_reach_the_shell_only_when_conjure_is_allowed() -> TestResult {
+    let desktop = Desktop::start("conjure", &TrellisConfig::default())?;
+    trellis_test_support::install_executable(
+        &desktop.dir.join("shell"),
+        b"#!/bin/sh\ncase \"$1 $(cat)\" in *--widget-tool*list_widgets*) echo '{\"text\":\"none yet\"}';; esac\n",
+    )?;
+    let mut mcp = Mcp::start(&desktop, Some("conjure"))?;
+    assert!(mcp.tool_names()?.contains(&"create_widget".to_owned()));
+    assert_eq!(
+        mcp.call("list_widgets", &json!({}))?,
+        Ok("none yet".to_owned())
+    );
+    // What stays or covers windows is the user's: the shell never hears of it.
+    for args in [
+        json!({ "name": "a", "keep": true }),
+        json!({ "name": "a", "on_top": true }),
+    ] {
+        let why = mcp.refusal("update_widget", &args)?;
+        assert!(why.contains("Only the user"), "{why}");
+    }
+    // Every change is logged with the widget's name and nothing else the model wrote, and too
+    // many are refused.
+    let args = json!({ "name": "Tea <Timer>!", "script": "\"secret\"", "description": "secret" });
+    let mut refused = None;
+    for _ in 0..30 {
+        if let Err(why) = mcp.call("create_widget", &args)?
+            && why.starts_with("Too many")
+        {
+            refused = Some(why);
+            break;
+        }
+    }
+    assert!(refused.is_some(), "never told to slow down");
+    let log = String::from_utf8(desktop.trellis_ai(&["log", "-n", "50"])?.stdout)?;
+    assert!(log.contains("\"step\":\"create\""), "{log}");
+    assert!(log.contains("\"widget\":\"tea-timer\""), "{log}");
+    assert!(!log.contains("secret"), "{log}");
+    let mut without = Mcp::start(&desktop, Some(ALL_BUT_CLOSE))?;
+    assert!(!without.tool_names()?.contains(&"create_widget".to_owned()));
+    assert!(
+        without
+            .refusal("list_widgets", &json!({}))?
+            .contains("conjure")
+    );
     Ok(())
 }

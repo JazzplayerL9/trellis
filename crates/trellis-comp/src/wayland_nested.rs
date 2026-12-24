@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use smithay::backend::egl::EGLDevice;
 use smithay::backend::input::{
-    AbsolutePositionEvent as _, Axis, InputEvent, KeyState, KeyboardKeyEvent as _,
-    PointerAxisEvent as _, PointerButtonEvent as _,
+    AbsolutePositionEvent as _, InputEvent, KeyState, KeyboardKeyEvent as _,
+    PointerButtonEvent as _,
 };
 use smithay::backend::renderer::ImportDma as _;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
@@ -33,6 +33,7 @@ use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
 use crate::actions::{ActionOutcome, EvdevKeyTracker};
 use crate::gles_composite::{ShmTextureCache, composite_frame_gles, upload_base_texture};
 use crate::rules::WindowKind;
+use crate::scroll::Scroll;
 use crate::wayland_headless::{BaseFrame, HeadlessError, HeadlessWaylandServer};
 use crate::workspace::NewWindowSpec;
 
@@ -244,15 +245,7 @@ fn handle_nested_input(
             *dirty = true;
         }
         InputEvent::PointerAxis { event } => {
-            let horiz = event
-                .amount(Axis::Horizontal)
-                .or_else(|| event.amount_v120(Axis::Horizontal).map(|v| v / 8.0))
-                .unwrap_or(0.0);
-            let vert = event
-                .amount(Axis::Vertical)
-                .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 8.0))
-                .unwrap_or(0.0);
-            let _ = server.handle_pointer_axis(horiz, vert, event.source());
+            let _ = server.handle_pointer_axis(&Scroll::from_event(&event));
         }
         _ => {}
     }

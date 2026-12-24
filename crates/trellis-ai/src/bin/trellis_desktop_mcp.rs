@@ -24,12 +24,16 @@ struct Cli {
     /// The compositor's capture socket (default: the one for `$WAYLAND_DISPLAY`).
     #[arg(long)]
     capture_socket: Option<PathBuf>,
+    /// The `trellis-shell` that carries out the widget tools (default: the one next to this
+    /// program, else from `$PATH`).
+    #[arg(long)]
+    widget_program: Option<PathBuf>,
     /// How long a screenshot may take, in milliseconds.
     #[arg(long, default_value_t = 3000)]
     capture_timeout_ms: u64,
     /// Also offer the tools of these action groups, comma-separated (`focus,move,tags,arrange,
-    /// launch,volume,brightness,close,terminal`). Without it the server is read-only. The supervisor
-    /// still refuses whatever the user's `[ai.actions]` leaves out.
+    /// launch,volume,brightness,conjure,close,terminal`). Without it the server is read-only. The
+    /// supervisor still refuses whatever the user's `[ai.actions]` leaves out.
     #[arg(long, value_delimiter = ',')]
     allow_actions: Vec<ActionGroup>,
     /// The chat panel's token for the question being answered; needed to propose commands.
@@ -66,20 +70,24 @@ fn serve(cli: &Cli) -> std::io::Result<()> {
     let mut desktop = LiveDesktop::new(supervisor, capture)?
         .with_capture_timeout(std::time::Duration::from_millis(cli.capture_timeout_ms))
         .with_question(cli.question.clone());
+    if let Some(program) = &cli.widget_program {
+        desktop = desktop.with_widget_program(program.clone());
+    }
     let mut server = McpServer::with_actions(cli.allow_actions.clone());
     let limit = u64::try_from(MAX_MESSAGE_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
-    let mut input = std::io::BufReader::new(std::io::stdin());
+    // Its buffer outlives each lock.
+    let input = std::io::stdin();
     let mut out = std::io::stdout().lock();
     loop {
         let mut bytes = Vec::new();
-        if input.by_ref().take(limit).read_until(b'\n', &mut bytes)? == 0 {
+        if input.lock().take(limit).read_until(b'\n', &mut bytes)? == 0 {
             return Ok(());
         }
         if bytes.last() != Some(&b'\n') && u64::try_from(bytes.len()).is_ok_and(|n| n >= limit) {
             tracing::warn!("skipping an oversized message");
-            let _ = input.read_until(b'\n', &mut Vec::new())?;
+            let _ = input.lock().read_until(b'\n', &mut Vec::new())?;
             continue;
         }
         let line = String::from_utf8_lossy(&bytes);

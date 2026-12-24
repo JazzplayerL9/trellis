@@ -393,7 +393,7 @@ fn a_conversation_the_cli_lost_is_started_anew_once() -> TestResult {
         ),
         (
             "gemini",
-            "gemini-session",
+            "gemini-chat-session",
             "--conversation",
             r#"echo '{"event":"result","result":{"conversation_id":"old-1","status":"ERROR","response":"","error":"conversation \"old-1\" not found"}}'; echo 'error: conversation "old-1" not found' >&2"#,
             r#"{"event":"init","conversation_id":"new-1","init":{}}

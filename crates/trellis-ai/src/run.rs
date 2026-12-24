@@ -8,12 +8,13 @@
 //! | provider | file |
 //! | :-- | :-- |
 //! | claude | `session` (the name it had before there were other providers) |
-//! | gemini | `gemini-session` |
+//! | gemini | `gemini-chat-session` |
 //! | local  | `local-conversation.json` (the messages themselves; see [`crate::local`]) |
 //!
 //! `trellis-ai new` forgets them all. CLI providers run with their working directory in this
 //! folder (or a subfolder), so they never load a project's `CLAUDE.md`, `.agents/` or settings
-//! by accident.
+//! by accident. Claude's memory and `CLAUDE.md` files are turned off as well (see
+//! [`trellis_proto::claude_cli`]).
 
 use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
@@ -54,7 +55,7 @@ impl SessionStore {
     pub fn file(&self, provider: AiProvider) -> PathBuf {
         self.dir.join(match provider {
             AiProvider::Claude => "session",
-            AiProvider::Gemini => "gemini-session",
+            AiProvider::Gemini => "gemini-chat-session",
             AiProvider::Local => "local-conversation.json",
         })
     }
@@ -130,6 +131,8 @@ pub struct ProcessRun<'a> {
     pub args: Vec<std::ffi::OsString>,
     /// Its working directory.
     pub cwd: &'a Path,
+    /// Environment variables set on top of the inherited ones.
+    pub env: &'a [(&'a str, &'a str)],
     /// Written to its stdin, which is then closed.
     pub stdin: &'a [u8],
 }
@@ -244,6 +247,7 @@ pub fn stream_process(
     std::fs::create_dir_all(run.cwd).map_err(|e| failed("creating the working folder", &e))?;
     let mut child = Command::new(run.program)
         .args(&run.args)
+        .envs(run.env.iter().copied())
         .current_dir(run.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -416,7 +420,7 @@ mod tests {
             "only id-shaped text is used"
         );
         std::fs::write(
-            dir.join("gemini-session"),
+            dir.join("gemini-chat-session"),
             "--dangerously-skip-permissions\n",
         )?;
         assert_eq!(store.current(AiProvider::Gemini), None, "no flags");
@@ -460,6 +464,7 @@ mod tests {
                 program: missing,
                 args: Vec::new(),
                 cwd: &dir,
+                env: &[],
                 stdin: b"",
             },
             &crate::watch::tests::clear(),

@@ -29,6 +29,8 @@
 //!   the previously focused window to `trellis-workshop`.
 //! - [`chat`]: `Super+Space` chat panel (`--chat`), a resident process that asks `trellis-ai`
 //!   and shows, and optionally speaks, its replies.
+//! - [`widgets`]: desktop widgets (`--widgets`), a resident process that runs sandboxed scripts
+//!   and draws them on the desktop.
 
 pub mod bar;
 pub mod canvas;
@@ -48,6 +50,7 @@ pub mod text;
 pub mod theme;
 pub mod tray;
 pub mod wayland_connect;
+pub mod widgets;
 
 pub use layer_shell::{LayerShellClient, LayerShellError};
 pub use lock_screen::{

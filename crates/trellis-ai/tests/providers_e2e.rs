@@ -45,8 +45,8 @@ impl Sandbox {
         Ok(())
     }
 
-    /// A fake CLI at `bin/NAME` that records its arguments, working directory and stdin in
-    /// `NAME.args`, `NAME.cwd` and `NAME.stdin`, then prints `output` and exits with `code`.
+    /// A fake CLI at `bin/NAME` that records its arguments, working directory, environment and
+    /// stdin in `NAME.args`, `NAME.cwd`, `NAME.env` and `NAME.stdin`, then prints `output` and exits with `code`.
     fn fake(
         &self,
         name: &str,
@@ -56,7 +56,7 @@ impl Sandbox {
         let path = self.path(&format!("bin/{name}"));
         let log = self.path(name);
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\npwd > '{log}.cwd'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\npwd > '{log}.cwd'\nenv > '{log}.env'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
             log = log.display()
         );
         install_executable(&path, script.as_bytes())?;
@@ -170,18 +170,20 @@ fn the_chain_falls_through_a_missing_program_and_a_refused_endpoint() -> TestRes
         "{stderr}"
     );
     assert!(
-        stderr
-            .trim_end()
-            .ends_with("trellis-ai: answered by gemini"),
+        stderr.trim_end().ends_with(
+            "trellis-ai: answered by gemini (a plain chat: it can't see or control the desktop)"
+        ),
         "{stderr}"
     );
 
     // agy got the prompt on stdin, not argv, and ran in its own workspace.
     let stdin: Value = serde_json::from_str(&sb.read("agy.stdin")?)?;
-    assert_eq!(
-        stdin,
-        json!({ "event": "user", "message": { "content": "--model x" } })
-    );
+    let content = stdin
+        .pointer("/message/content")
+        .and_then(Value::as_str)
+        .ok_or("no content")?;
+    assert!(content.ends_with("\n\n--model x"), "{content}");
+    assert!(content.contains("cannot see or control"), "{content}");
     let args = sb.read("agy.args")?;
     let args: Vec<&str> = args.lines().collect();
     assert_eq!(args.last(), Some(&"--print="));
@@ -194,21 +196,20 @@ fn the_chain_falls_through_a_missing_program_and_a_refused_endpoint() -> TestRes
         !args.contains(&"x"),
         "user text never reaches argv: {args:?}"
     );
-    let workspace = sb.state("gemini");
+    let workspace = sb.state("gemini-chat");
     assert_eq!(sb.read("agy.cwd")?.trim(), workspace.display().to_string());
     let mcp: Value = serde_json::from_str(&std::fs::read_to_string(
         workspace.join(".agents/mcp_config.json"),
     )?)?;
+    assert_eq!(mcp, json!({ "mcpServers": {} }), "no desktop server");
     assert_eq!(
-        mcp.pointer("/mcpServers/trellis/args/0"),
-        Some(&json!("--supervisor-socket"))
-    );
-    assert_eq!(
-        std::fs::read_to_string(sb.state("gemini-session"))?,
+        std::fs::read_to_string(sb.state("gemini-chat-session"))?,
         "g-1\n"
     );
 
-    // The next ask resumes gemini's own conversation.
+    // The next ask resumes gemini's own conversation, but never one from when it could still
+    // see the screen (an older version's file).
+    std::fs::write(sb.state("gemini-session"), "g-old\n")?;
     let out = sb.trellis_ai(&[
         "ask",
         "--provider",
@@ -220,12 +221,17 @@ fn the_chain_falls_through_a_missing_program_and_a_refused_endpoint() -> TestRes
     assert!(out.status.success());
     let args = sb.read("agy.args")?;
     assert!(args.contains("--conversation\ng-1\n"), "{args}");
+    let stdin: Value = serde_json::from_str(&sb.read("agy.stdin")?)?;
+    assert_eq!(
+        stdin,
+        json!({ "event": "user", "message": { "content": "again" } })
+    );
 
     // `new` forgets every provider's conversation.
     std::fs::write(sb.state("session"), "c-1\n")?;
     std::fs::write(sb.state("local-conversation.json"), "{}")?;
     assert!(sb.trellis_ai(&["new"])?.status.success());
-    for file in ["session", "gemini-session", "local-conversation.json"] {
+    for file in ["session", "gemini-chat-session", "local-conversation.json"] {
         assert!(!sb.state(file).exists(), "{file} forgotten");
     }
     Ok(())
@@ -303,6 +309,14 @@ fn provider_overrides_the_chain_and_a_lone_unavailable_provider_says_so() -> Tes
     let args = sb.read("claude.args")?;
     assert!(args.contains("--model\nsonnet\n"), "{args}");
     assert_eq!(sb.read("claude.stdin")?, "hi");
+    let env = sb.read("claude.env")?;
+    for off in [
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
+        "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1",
+    ] {
+        assert!(env.lines().any(|line| line == off), "{off} in {env}");
+    }
 
     // `--model` needs `--provider`; an unknown provider is refused by the parser.
     let out = sb.trellis_ai(&["ask", "--model", "x", "hi"])?;
@@ -449,7 +463,14 @@ fn the_local_loop_runs_a_tool_on_the_real_desktop_server_and_sends_the_result_ba
             "list_apps",
             "launch_app",
             "set_volume",
-            "set_brightness"
+            "set_brightness",
+            "widget_reference",
+            "create_widget",
+            "update_widget",
+            "list_widgets",
+            "read_widget",
+            "remove_widget",
+            "restore_widget"
         ]
     );
     let second = seen
@@ -548,9 +569,9 @@ fn an_unreadable_gemini_config_moves_on_to_the_next_provider() -> TestResult {
     Ok(())
 }
 
-/// Every provider is told and allowed exactly what `[ai.actions]` says.
+/// Claude is told and allowed exactly what `[ai.actions]` says; Gemini never gets the desktop.
 #[test]
-fn each_provider_gets_only_the_actions_the_user_allows() -> TestResult {
+fn claude_gets_only_the_allowed_actions_and_gemini_no_desktop_at_all() -> TestResult {
     let sb = Sandbox::new("tiers")?;
     let claude = sb.fake("claude", CLAUDE_OK, 0)?.display().to_string();
     let agy = sb.fake("agy", GEMINI_OK, 0)?.display().to_string();
@@ -570,7 +591,7 @@ fn each_provider_gets_only_the_actions_the_user_allows() -> TestResult {
             let out = sb.trellis_ai(&args)?;
             assert!(out.status.success(), "{}", text(&out.stderr));
         }
-        let rules = std::fs::read_to_string(sb.state("gemini/AGENTS.md"))?;
+        let rules = std::fs::read_to_string(sb.state("gemini-chat/AGENTS.md"))?;
         Ok((sb.read("claude.args")?, sb.read("agy.args")?, rules))
     };
 
@@ -587,19 +608,17 @@ fn each_provider_gets_only_the_actions_the_user_allows() -> TestResult {
             allowed,
             "claude {tool}"
         );
-        // Gemini only looks, whatever the config allows.
-        assert_eq!(
-            agy_args.contains(&format!("mcp(trellis/{tool})")),
-            tool == "desktop_state",
-            "gemini {tool}"
-        );
+        assert!(!agy_args.contains(tool), "gemini {tool}");
     }
     assert!(claude_args.contains("tags,close"), "{claude_args}");
-    let agy_server = std::fs::read_to_string(sb.state("gemini/.agents/mcp_config.json"))?;
+    let agy_server = std::fs::read_to_string(sb.state("gemini-chat/.agents/mcp_config.json"))?;
     for text in [&agy_args, &agy_server] {
-        assert!(!text.contains("--allow-actions") && !text.contains("switch_tag"));
+        for word in ["trellis", "--allow-actions", "capture", "supervisor"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
     }
-    assert!(rules.contains("not act on it"), "{rules}");
+    assert!(rules.contains("cannot see or control"), "{rules}");
+    assert!(!rules.contains("desktop_state"), "{rules}");
 
     // Off, and unreadable, both mean looking only.
     for config in [
@@ -611,7 +630,8 @@ fn each_provider_gets_only_the_actions_the_user_allows() -> TestResult {
         for args in [&claude_args, &agy_args] {
             assert!(!args.contains("switch_tag") && !args.contains("--allow-actions"));
         }
-        assert!(rules.contains("not act on it"), "{rules}");
+        assert!(claude_args.contains("not act on it"), "{claude_args}");
+        assert!(rules.contains("cannot see or control"), "{rules}");
     }
     Ok(())
 }
@@ -688,5 +708,95 @@ fn commands_are_only_offered_to_an_answer_the_panel_shows() -> TestResult {
     assert!(!offered(allowed, None)?);
     assert!(!offered(allowed, Some("--allow-actions=terminal"))?);
     assert!(!offered("", Some(TOKEN))?, "off by default");
+    Ok(())
+}
+
+/// A fake `claude` that offers `NewThing` until it is denied by name, then goes on with `rest`.
+fn claude_with_a_new_tool(
+    sb: &Sandbox,
+    heeds: bool,
+    rest: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let path = sb.path("bin/claude");
+    let runs = sb.path("claude.runs");
+    let heed = if heeds {
+        "case \"$*\" in *,NewThing*) tools='';; esac"
+    } else {
+        ""
+    };
+    let script = format!(
+        r#"#!/bin/sh
+echo run >> '{runs}'
+cat > /dev/null
+tools='"NewThing"'
+{heed}
+printf '{{"type":"system","subtype":"init","session_id":"c-1","cwd":"/x","tools":[%s]}}\n' "$tools"
+cat <<'TRELLIS_EOF'
+{rest}
+TRELLIS_EOF
+"#,
+        runs = runs.display()
+    );
+    install_executable(&path, script.as_bytes())?;
+    Ok(path.display().to_string())
+}
+
+/// A tool added by a Claude Code update is left out and the question still answered; one that
+/// cannot be left out stops the run, by name, until the user accepts it.
+#[test]
+fn a_tool_trellis_did_not_allow_is_left_out_or_stops_the_run() -> TestResult {
+    let answer = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hi."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Hi.","session_id":"c-1"}"#;
+    let sb = Sandbox::new("newtool")?;
+    sb.config("[ai]\nproviders = [\"claude\", \"gemini\"]\n")?;
+    let agy = sb.fake("agy", GEMINI_OK, 0)?.display().to_string();
+    let runs = || sb.read("claude.runs").map(|text| text.lines().count());
+
+    let claude = claude_with_a_new_tool(&sb, true, answer)?;
+    let ask = ["ask", "--claude", &claude, "--agy", &agy, "hi"];
+    let out = sb.trellis_ai(&ask)?;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "Hi.\n");
+    assert_eq!(runs()?, 2);
+
+    claude_with_a_new_tool(&sb, false, answer)?;
+    let out = sb.trellis_ai(&ask)?;
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(text(&out.stdout), "", "nothing of that run is shown");
+    assert!(
+        stderr.contains("claude failed: stopped:") && stderr.contains("NewThing"),
+        "{stderr}"
+    );
+    assert_eq!(runs()?, 4, "one retry, not more");
+    assert!(!sb.ran("agy"), "not hidden by another provider's answer");
+
+    sb.config("[ai.claude]\naccept_tools = [\"NewThing\"]\n")?;
+    let out = sb.trellis_ai(&ask)?;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(runs()?, 5);
+    Ok(())
+}
+
+/// A tool that runs on the provider's servers is not in the list Claude Code prints; using it
+/// ends the run before what follows is shown.
+#[test]
+fn a_server_side_tool_call_ends_the_run() -> TestResult {
+    let sb = Sandbox::new("servertool")?;
+    sb.config("[ai]\nproviders = [\"claude\"]\n")?;
+    let claude = sb.fake(
+        "claude",
+        r#"{"type":"system","subtype":"init","session_id":"c-1","cwd":"/x","tools":["mcp__trellis__screenshot"]}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Let me search."}]}}
+{"type":"assistant","message":{"content":[{"type":"server_tool_use","name":"web_search","input":{}}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Found it."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"Found it.","session_id":"c-1"}"#,
+        0,
+    )?;
+    let out = sb.trellis_ai(&["ask", "--claude", &claude.display().to_string(), "hi"])?;
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(text(&out.stdout), "Let me search.\n");
+    assert!(stderr.contains("web_search"), "{stderr}");
     Ok(())
 }

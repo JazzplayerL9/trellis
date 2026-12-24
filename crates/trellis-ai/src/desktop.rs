@@ -15,8 +15,10 @@ use serde_json::{Value, json};
 use trellis_client::Answer;
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, list_apps};
 use trellis_proto::state::{OutputState, StateSnapshot, WindowSummary};
-use trellis_proto::{ActionError, ActionErrorCode, ActionResult, DesktopAction};
+use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
+use trellis_proto::{ActionError, ActionErrorCode, ActionGroup, ActionResult, DesktopAction};
 
+use crate::conjure_tools;
 use crate::image::Rgba;
 use crate::mcp_server::{Desktop, ShotTarget};
 
@@ -40,6 +42,7 @@ pub struct LiveDesktop {
     capture_socket: Option<PathBuf>,
     capture_timeout: Duration,
     question: Option<String>,
+    widget_program: PathBuf,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -61,6 +64,7 @@ impl LiveDesktop {
             capture_socket,
             capture_timeout: CAPTURE_TIMEOUT,
             question: None,
+            widget_program: conjure_tools::default_program(),
             runtime,
         })
     }
@@ -78,6 +82,36 @@ impl LiveDesktop {
     pub fn with_question(mut self, question: Option<String>) -> Self {
         self.question = question;
         self
+    }
+
+    /// The same desktop with another `trellis-shell` for the widget tools.
+    #[must_use]
+    pub fn with_widget_program(mut self, program: PathBuf) -> Self {
+        self.widget_program = program;
+        self
+    }
+
+    /// Carries out a widget tool for the user, whatever they allow the AI.
+    ///
+    /// # Errors
+    /// A sentence saying why it could not be tried: blackout, no session, no answer.
+    pub fn run_widget_tool(&self, tool: &str, args: &Value) -> Result<WidgetReply, String> {
+        let snapshot = self.snapshot()?.ok_or(NO_SESSION_REASON)?;
+        self.widget_tool(snapshot, tool, args)
+    }
+
+    fn widget_tool(
+        &self,
+        snapshot: StateSnapshot,
+        tool: &str,
+        args: &Value,
+    ) -> Result<WidgetReply, String> {
+        let request = WidgetRequest {
+            tool: tool.to_owned(),
+            args: args.clone(),
+            snapshot: Box::new(snapshot),
+        };
+        conjure_tools::run(&self.widget_program, &request, conjure_tools::DEADLINE)
     }
 
     /// The supervisor's snapshot, `None` when no supervisor runs. Blackout and an unreachable
@@ -142,6 +176,29 @@ impl Desktop for LiveDesktop {
             question,
             command,
         ))
+    }
+
+    fn conjure(&mut self, tool: &str, args: &Value) -> Result<WidgetReply, String> {
+        let snapshot = self.snapshot()?.ok_or(NO_SESSION_REASON)?;
+        // The supervisor's config counts, not what this server was started with.
+        if !snapshot.config.ai.actions.allows(ActionGroup::Conjure) {
+            return Err(
+                "The user does not allow the AI to conjure widgets. They can add \"conjure\" to \
+                 `allow` under [ai.actions] in trellis.toml."
+                    .to_owned(),
+            );
+        }
+        if let Some(why) = conjure_tools::refusal(args) {
+            return Err(why);
+        }
+        // A change goes by the supervisor's rate limit and into its audit log, as every action.
+        if let Some(step) = conjure_tools::step(tool) {
+            let name = args.get("name").and_then(Value::as_str);
+            let widget = name.and_then(trellis_proto::conjure::logged_name);
+            self.act(DesktopAction::Conjure { step, widget })
+                .map_err(|e| e.message)?;
+        }
+        self.widget_tool(snapshot, tool, args)
     }
 
     fn apps(&mut self) -> Vec<InstalledApp> {
@@ -227,7 +284,7 @@ mod tests {
     #[test]
     fn the_view_marks_focus_and_leaves_out_the_config() {
         let mut snapshot = StateSnapshot::default();
-        for (id, title) in [(4, "foot"), (9, "Tsiar Nomara")] {
+        for (id, title) in [(4, "foot"), (9, "Example Game")] {
             snapshot.wm.windows.push(WindowSummary {
                 id,
                 title: title.to_owned(),
@@ -252,7 +309,7 @@ mod tests {
         assert_eq!(v.pointer("/focused_window_id"), Some(&json!(9)));
         assert_eq!(v.pointer("/windows/0/focused"), Some(&json!(false)));
         assert_eq!(v.pointer("/windows/1/focused"), Some(&json!(true)));
-        assert_eq!(v.pointer("/windows/1/title"), Some(&json!("Tsiar Nomara")));
+        assert_eq!(v.pointer("/windows/1/title"), Some(&json!("Example Game")));
         assert_eq!(v.pointer("/windows/1/workspaces"), Some(&json!([2])));
         assert_eq!(v.pointer("/windows/1/geometry/height"), Some(&json!(4)));
     }
