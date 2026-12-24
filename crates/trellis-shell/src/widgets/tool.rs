@@ -55,7 +55,7 @@ pub const MAX_MEMORY: u64 = 256 * 1024 * 1024;
 /// desktop's state. Only for `trellis-shell --widget-tool`, before it reads anything.
 ///
 /// # Errors
-/// [`WidgetsError::Io`] if the kernel refuses.
+/// The I/O error (as [`WidgetsError::Lock`]) if the kernel refuses.
 pub fn limit_process() -> Result<(), WidgetsError> {
     use rustix::process::{Resource, Rlimit, setrlimit};
     for (what, most) in [(Resource::Data, MAX_MEMORY), (Resource::Core, 0)] {
