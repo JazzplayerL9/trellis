@@ -51,6 +51,7 @@ use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SYSTEM_PROMPT,
     SessionStore,
 };
+use crate::watch::Watch;
 
 /// Most messages kept in the remembered conversation.
 pub const MAX_HISTORY_MESSAGES: usize = 40;
@@ -453,10 +454,13 @@ impl Provider for LocalProvider {
         &self,
         store: &SessionStore,
         prompt: &str,
+        watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
         let agent = self.agent();
-        let vision = self.probe(&agent)?;
+        // Requests block for as long as the model thinks, so they run where they can be left.
+        let (provider, probing) = (self.clone(), agent.clone());
+        let vision = watch.or_stop(move || provider.probe(&probing))??;
         let mut desktop = DesktopSession::start(&self.desktop)?;
         let tools = openai_tools(&desktop.tools()?);
         let mut conversation = Conversation::load(store);
@@ -481,7 +485,9 @@ impl Provider for LocalProvider {
         let rounds = self.max_tool_rounds.max(1);
         let mut round = 0_u8;
         let (result, is_error) = loop {
-            let completion = self.post(&agent, &self.request(&messages, &tools))?;
+            let (provider, agent) = (self.clone(), agent.clone());
+            let body = self.request(&messages, &tools);
+            let completion = watch.or_stop(move || provider.post(&agent, &body))??;
             let reply = parse_reply(&completion).map_err(ProviderError::Failed)?;
             if !reply.text.is_empty() {
                 on_event(&BrainEvent::Text(reply.text.clone()));
@@ -518,7 +524,7 @@ impl Provider for LocalProvider {
             }
         };
         drop(desktop);
-        if !is_error {
+        if !is_error && watch.stopped().is_none() {
             conversation.messages.push(StoredMessage {
                 role: "user".into(),
                 content: prompt.to_owned(),

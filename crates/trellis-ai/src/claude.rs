@@ -6,7 +6,8 @@
 //! image handling. `trellis-ai` therefore drives `claude --print` the way the workshop's
 //! worker does (`trellis-workshop`'s `worker.rs`), with `--output-format stream-json` so text
 //! and tool calls arrive as they happen (Claude Code CLI reference: `--print`,
-//! `--output-format stream-json` needs `--verbose`, `--mcp-config`, `--strict-mcp-config`,
+//! `--output-format stream-json` needs `--verbose`, `--include-partial-messages` adds the
+//! text as it is generated in `stream_event` lines, `--mcp-config`, `--strict-mcp-config`,
 //! `--resume`).
 //!
 //! # What the brain may do
@@ -31,7 +32,8 @@ use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SYSTEM_PROMPT,
     SessionStore,
 };
-use crate::run::{ProcessRun, no_result, remember, stream_process};
+use crate::run::{ProcessRun, ask_resuming, no_result, remember, stream_process};
+use crate::watch::Watch;
 
 /// Tools the brain may use without asking: the desktop's read-only tools and read-only file
 /// and web tools.
@@ -85,6 +87,7 @@ impl ClaudeProvider {
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
+            "--include-partial-messages".into(),
             "--mcp-config".into(),
             mcp_config(&self.desktop.program, &self.desktop.args).into(),
             "--strict-mcp-config".into(),
@@ -114,26 +117,26 @@ impl Provider for ClaudeProvider {
         &self,
         store: &SessionStore,
         prompt: &str,
+        watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
-        let resume = store.current(AiProvider::Claude);
-        let mut outcome = None;
-        let end = stream_process(
-            &ProcessRun {
+        ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
+            let mut outcome = None;
+            let run = ProcessRun {
                 program: &self.claude,
-                args: self.args(resume.as_deref()),
+                args: self.args(resume),
                 cwd: store.dir(),
                 stdin: prompt.as_bytes(),
-            },
-            |line| {
+            };
+            let end = stream_process(&run, watch, |line| {
                 for event in parse_line(line) {
                     remember(store, &event, &mut outcome)?;
                     on_event(&event);
                 }
                 Ok(())
-            },
-        )?;
-        outcome.ok_or_else(|| no_result("claude", &end))
+            })?;
+            outcome.ok_or_else(|| no_result("claude", &end))
+        })
     }
 }
 
@@ -153,7 +156,7 @@ pub fn mcp_config(desktop_mcp: &Path, args: &[String]) -> String {
 }
 
 /// The events in one line of Claude Code's `stream-json` output. Lines it does not
-/// understand (hooks, partial messages, tool results, rate-limit notices) yield nothing.
+/// understand (hooks, tool input pieces, tool results, rate-limit notices) yield nothing.
 #[must_use]
 pub fn parse_line(line: &str) -> Vec<BrainEvent> {
     let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
@@ -178,6 +181,18 @@ pub fn parse_line(line: &str) -> Vec<BrainEvent> {
             .and_then(Value::as_array)
             .map(|blocks| blocks.iter().filter_map(content_event).collect())
             .unwrap_or_default(),
+        // Raw API events, for the main conversation only; the complete block still follows in
+        // an `assistant` line.
+        Some("stream_event")
+            if str_at("/event/type").as_deref() == Some("content_block_delta")
+                && str_at("/event/delta/type").as_deref() == Some("text_delta") =>
+        {
+            str_at("/event/delta/text")
+                .filter(|text| !text.is_empty())
+                .map(BrainEvent::TextDelta)
+                .into_iter()
+                .collect()
+        }
         Some("result") => vec![BrainEvent::Done {
             provider: AiProvider::Claude,
             session_id: str_at("/session_id"),
@@ -240,6 +255,7 @@ mod tests {
             args.contains(&"--verbose".to_owned()),
             "stream-json needs --verbose"
         );
+        assert!(args.contains(&"--include-partial-messages".to_owned()));
         let mcp: Value = serde_json::from_str(after(&args, "--mcp-config").ok_or("no mcp")?)
             .map_err(|e| e.to_string())?;
         assert_eq!(
@@ -287,6 +303,20 @@ mod tests {
                     input: json!({ "window_id": 4 })
                 }
             ]
+        );
+        let delta = |kind: &str| {
+            format!(
+                r#"{{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"{kind}","text":"Loo"}}}}}}"#
+            )
+        };
+        assert_eq!(
+            parse_line(&delta("text_delta")),
+            [BrainEvent::TextDelta("Loo".into())]
+        );
+        assert_eq!(parse_line(&delta("thinking_delta")), []);
+        assert_eq!(
+            parse_line(r#"{"type":"stream_event","event":{"type":"message_stop"}}"#),
+            []
         );
         assert_eq!(
             parse_line(

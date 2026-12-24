@@ -12,6 +12,8 @@
 use std::path::PathBuf;
 
 use serde_json::Value;
+
+use crate::watch::Watch;
 pub use trellis_proto::config::AiProvider;
 
 pub use crate::run::SessionStore;
@@ -35,7 +37,10 @@ pub enum BrainEvent {
         /// The provider's conversation id, kept to continue next time.
         session_id: String,
     },
-    /// A block of reply text.
+    /// A piece of reply text as it is generated. The whole block still comes as
+    /// [`Self::Text`], so callers that only want complete blocks ignore this.
+    TextDelta(String),
+    /// A complete block of reply text, replacing the deltas before it.
     Text(String),
     /// It called a tool.
     ToolUse {
@@ -57,6 +62,17 @@ pub enum BrainEvent {
         /// What the run cost, when reported.
         cost_usd: Option<f64>,
     },
+}
+
+impl BrainEvent {
+    /// Whether it shows that a reply is under way: text or a tool call.
+    #[must_use]
+    pub const fn is_reply(&self) -> bool {
+        matches!(
+            self,
+            Self::TextDelta(_) | Self::Text(_) | Self::ToolUse { .. }
+        )
+    }
 }
 
 /// How an exchange ended.
@@ -100,7 +116,8 @@ pub trait Provider {
     fn kind(&self) -> AiProvider;
 
     /// Asks `prompt`, continuing the conversation in `store`, calling `on_event` as things
-    /// happen. The conversation id is saved as soon as it is known.
+    /// happen. The conversation id is saved as soon as it is known. It runs its process
+    /// through `watch`, which ends it when the AI may no longer run.
     ///
     /// # Errors
     /// [`ProviderError::Unavailable`] when it could not start, [`ProviderError::Failed`]
@@ -109,6 +126,7 @@ pub trait Provider {
         &self,
         store: &SessionStore,
         prompt: &str,
+        watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError>;
 }
