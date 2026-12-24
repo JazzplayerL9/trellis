@@ -215,7 +215,7 @@ impl HeadlessWaylandServer {
     }
 
     /// Whether [`Self::pump_once`] must keep running promptly for the panel's sake: it was told
-    /// to close and its [`CLOSE_LIMIT`] has not been acted on yet, or a panel that just
+    /// to close and its close limit (500 ms) has not been acted on yet, or a panel that just
     /// started is still being told the privacy state. For backends that slow their tick down
     /// when nothing happens.
     #[must_use]
