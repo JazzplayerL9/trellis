@@ -1,248 +1,291 @@
 # Trellis Desktop
 
-> *A minimal, resilient Rust + Wayland frame upon which a living, user-steered desktop and application set can grow.*
+Trellis is a small Wayland desktop for Linux, written in Rust. It tiles your windows, and it has
+an AI built in that you can ask about what is on your screen and that can arrange windows, open
+apps and change the volume for you. One key turns the AI off and keeps it off.
 
-Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environment written in **Rust (2024 Edition)**. It explores a simple premise: what if a lean, `dwl`-inspired tiling compositor and an immediate-mode **`egui`** shell were architected from day one for safe human + AI co-development, composable MCP tooling, compositor-enforced privacy, and layered failure recovery?
+![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
 
-> **Status & Expectations:** Trellis runs as a **daily-driver experiment on bare metal** (`trellis-comp --session` / `--drm` on Arch Linux): master-stack tiling with per-workspace layouts and focus memory, per-surface GPU-cached `wl_shm` + zero-copy `dmabuf` compositing, `XWayland`, `xdg_popup` menus, a live `wlr-layer-shell` status bar, `Super+R` app launcher, KDE Wallet / GNOME Keyring integration for Chromium/Brave, `ext-session-lock-v1`, and in-session `trellis-reload` upgrades that preserve `shpool` terminals, Qt6 apps, and browser sessions cleanly. It is still young: X11 ↔ Wayland clipboard, live multi-monitor hotplug, interactive bar widgets, a lock-screen client, and the long-term AI/voice/Living App vision are next up. See [`STATUS.md`](./STATUS.md) for an honest, live view of what builds, what is tested, and what is next.
+> **State: an experiment that is used every day, on one laptop** (Arch Linux).
+> The tiling desktop, bar, launcher, lock screen and in-place upgrades work there. The AI
+> features are days old. Expect rough edges, and keep another desktop installed.
+> [What works](#what-works-and-what-is-experimental) says which is which.
 
----
+[Install](#install) · [First steps](#first-steps) · [Key bindings](#key-bindings) ·
+[Security and privacy](#security-and-privacy) · [Configuration](./docs/CONFIGURATION.md) ·
+[Status](./STATUS.md) · [Roadmap](./docs/ROADMAP.md)
 
-## What We're Aiming For (An Everyday Example)
+## What you can do with it
 
-> **Day 1:** *"Make me a status monitor for my system."*
-> Trellis spins up a lightweight, ephemeral immediate-mode tool in seconds—no 400 MB install, no clutter in your app menu. When you close it, it rests quietly in a tiny local tool archive instead of polluting your system.
->
-> **Three weeks later:** *"Hey, do you remember that status monitor you made? What if we used that as a network monitor too, and added X, Y, and Z to it?"*
->
-> **Trellis:** *"Sure, no problem. By the way, it seems like we're getting more use out of this monitor—did you want to make it a permanent feature for your desktop?"*
->
-> **You:** *"Sure!"*
->
-> **Trellis:** *"Cool, we'll make it a project so we can keep adding to it over time if you need. Creating a repository and committing the first iteration of... what did you want to call it?"*
->
-> **You:** *"You give it a name."*
->
-> **Trellis:** *"Rusty Window it is!"*
+- **Tile windows without a mouse.** Nine tags (workspaces) per screen, master-stack, one-window
+  and floating layouts, scratchpads, window rules. The model is
+  [`dwl`](https://codeberg.org/dwl/dwl), with rounded corners, shadows and short animations added.
+- **Ask about your screen.** `Super+Space` opens a chat panel. "Which window has the error?",
+  "Put the browser on tag 2 and turn it down a bit." `trellis-ai log` shows what the AI did and
+  `trellis-ai undo` reverses the last step. Replies can be spoken by a voice that runs on your
+  computer.
+- **Say what bothers you and keep going.** `Super+N` takes a short note about the window you are
+  in. The Workshop finds the project behind that window, and a coding agent (`trellis-workshop run`)
+  works on the note in a separate git branch. You decide what to merge.
+- **Upgrade without logging out.** `trellis-reload` swaps in a new version. Programs in
+  terminals keep running (with `shpool`), Qt 6 apps reconnect, and other apps are opened again.
+- **Go private.** `Super+Shift+P` starts Privacy Blackout: the AI is cut off and screen capture
+  is refused until you press it again.
+- **The everyday parts:** launcher, notifications, volume and brightness display, system tray,
+  lock screen with fingerprint, idle lock, stay-awake, startup programs, X11 apps, and a
+  wallpaper that changes at sunset.
 
-*(And just as easily: **"Status monitor slide-out please"** → **"Put that in cold storage so it doesn't confuse a new one"** moves the runnable app to a reference database and frees the name; **"Forget that app"** removes the app completely while keeping a tiny distilled concept card of what worked for a future rebuild.)*
+![The chat panel answering a question](./docs/screenshots/trellis-chat-panel.png)
 
-*(That organic lifecycle—**ephemeral sprout → slide-out / cold storage / composted concept → adapt on demand → graduate into a real standalone Rust + `egui` Git repository**—is our north star for Phases 3–4, already modeled as a versioned contract in `trellis-proto::tool_lifecycle`.)*
+## Install
 
----
+There are no releases or distribution packages yet; you build from source. You need Rust 1.95 or
+newer. The build downloads crates and ONNX Runtime (for the built-in voice).
 
-## Core Ideas Being Explored
+On Arch Linux:
 
-1. **Software Is Just a Tool (On-Demand Tooling):** Most everyday computing tasks don't need a permanent 400 MB application suite. Trellis treats software as lightweight, on-demand tooling: spin up a bespoke tool for today's task, adapt it to a new role tomorrow, discard/prune it cleanly when done, and solidify only the tools that genuinely earn a permanent home.
-2. **Boring Compositor, Malleable Shell:** Keep the Wayland compositor (`trellis-comp`, Smithay) small and `dwl`-minimal so UI experiments in the shell (`trellis-shell`, `egui` + `wgpu`) cannot bring down your open windows.
-3. **Process-Boundary Privacy Blackout:** Isolate AI, voice, craft, and local MCP services behind a single broker (`trellis-supervisor`). Toggling Privacy Blackout via a hardcoded compositor chord severs AI/MCP IPC connections today. AI/MCP helpers run in a Landlock + seccomp sandbox (`trellis-sandbox`) with no path to the desktop's sockets, config, or dotfiles, and get a supervisor-assigned connection instead of claiming a role. Severing Wayland/AT-SPI/PipeWire handles and freezing AI cgroups is planned.
-4. **Rule #2 — If There Is a Way to Break It, Someone Will:** Harsh Clippy lints (`pedantic`, `nursery`, no `unwrap`/`expect`/`panic`/unchecked indexing in production paths), adversarial unit & integration tests, `cargo mutants`, Miri UB checks, schema-validated hot-reload, Git/SQLite rollback ledgers, and planned boot-level A/B fallbacks.
-5. **Living Desktop & Application Set (Phases 3–4):** Start with instant TOML hot-reload and sandboxed Rhai `egui` widgets/ephemeral tools, promote keepers into manifest-sandboxed native Rust + `egui` apps sharing live themes and AccessKit/MCP introspection, and explore evidence-driven "Craft & Graft" tooling with explicit SPDX attribution.
+```sh
+sudo pacman -S --needed base-devel git rust dbus fontconfig libdrm libinput libxkbcommon \
+    mesa pam pipewire seatd sqlite systemd-libs wayland noto-fonts
+git clone https://github.com/JazzplayerL9/trellis.git
+cd trellis
+cargo build --release --locked --workspace
+```
 
----
+On other distributions, [the CI file](./.github/workflows/ci.yml) lists the Ubuntu packages the
+build needs. Trellis has only been run as a desktop on Arch Linux.
 
-## Live Compositor Screenshots
+**Look at it first.** This opens Trellis in a window on your current desktop, with `Alt` in
+place of `Super`:
 
-*Captured from isolated `trellis-comp` Wayland sessions compositing real `foot` terminals and the real `Super+R` bemenu launcher using the default Forest palette.*
+```sh
+./target/release/trellis-comp --nested
+```
 
-### Master-Stack Tiling (`[]=`) with Live `foot` Terminals
-![Trellis Desktop Master-Stack Tiling](./docs/screenshots/trellis-desktop-tiling.png)
+**Install it** so that your login screen (SDDM, GDM, greetd, Ly) offers "Trellis Desktop":
 
-### Look and Motion
-![Floating window with rounded corners, a soft shadow and a gradient border](./docs/screenshots/trellis-look-floating.png)
+```sh
+for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
+    trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
+    trellis-sandbox-exec trellis-boot-guard trellis-rescue-tui; do
+    sudo install -Dm755 "target/release/$bin" "/usr/bin/$bin"
+done
+sudo install -Dm755 -t /usr/bin systemd/trellis-session systemd/trellis-reload
+sudo install -Dm644 systemd/trellis-lock.pam /etc/pam.d/trellis-lock
+sudo install -Dm644 -t /usr/share/wayland-sessions systemd/trellis.desktop
+sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
+    systemd/trellis-supervisor.service systemd/trellis-shell.service
+```
 
-Windows have rounded corners and a thin gradient border on the focused one, floating windows and menus a soft shadow, and short animations show where windows go. All of it is set in `trellis.toml` and applies when you save (these are the defaults):
+**Optional programs**, and what is missing without them:
+
+| Program | For |
+| :-- | :-- |
+| `foot` | The default terminal. The launcher fallback and safe mode need it. |
+| `bemenu-wayland`, `j4-dmenu-desktop` | The `Super+R` launcher; without them it is a plain list in a terminal. |
+| `shpool` (AUR) | Programs in terminals survive `trellis-reload`. |
+| `xorg-xwayland` | X11 apps. |
+| `wireplumber`, `brightnessctl`, `playerctl` | Volume, brightness and media keys. |
+| `upower`, `power-profiles-daemon` | Battery and power profile in the bar. |
+| `fprintd` | Unlocking with a fingerprint. |
+| `claude`, `agy`, or a llama.cpp server | The AI: Claude Code, Google's Antigravity CLI, or a model of your own. |
+
+## First steps
+
+1. Choose "Trellis Desktop" on the login screen.
+2. `Super+Enter` opens a terminal, `Super+R` the launcher.
+3. `Super+2` shows tag 2; `Super+Shift+2` sends the window there.
+4. For the AI, sign in to [Claude Code](https://claude.com/claude-code) once (run `claude` in a
+   terminal), then press `Super+Space`. Read [Security and privacy](#security-and-privacy) first.
+5. `Super+Shift+E` logs out. If something breaks, `Super+Ctrl+Shift+R` opens safe mode, which
+   can restore the default settings.
+
+Settings go in `~/.config/trellis/trellis.toml` and most apply when you save. All keys are
+optional; [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) describes them.
 
 ```toml
 [theme]
-corner_radius_px = 10        # 0..=48; 0 = square
-border_gradient = true       # false = plain border_focused
-# border_focused_end = "#c0d8bd"   # where the gradient ends; default: a lighter tint
-shadow = true                # floating windows and menus
-shadow_size_px = 28          # 0..=96
-shadow_color = "#00000080"
-# wallpaper = "~/Pictures/forest.jpg"   # PNG or JPEG, scaled to cover; default: a quiet gradient
-# wallpaper_night = "~/Pictures/forest_night.jpg"   # from sunset to sunrise
-# accent_night = "#f0b067"              # accent and focused border from sunset to sunrise
-# border_focused_night = "#f5a855"
-animations = true
-animation_ms = 160           # 0..=500
+wallpaper = "~/Pictures/day.png"
+wallpaper_night = "~/Pictures/night.png"   # from sunset to sunrise
 
-# [theme.daylight]            # default: the sun at your time zone's city
-# latitude = 40.01            # your own place, north and east positive ...
-# longitude = -105.27
-# day_starts = "07:30"        # ... or fixed local times instead of the sun
-# night_starts = "18:00"
-
-[tiling]
-inner_gap_px = 8
-outer_gap_px = 10
+[ai.voice]
+enabled = true                             # speak replies; needs a voice model
 ```
 
-**Day and night.** Sunrise and sunset are computed on this machine: no network, no location service. The place is the city of your time zone in the system's time zone tables; a big zone can be an hour off, so set `latitude` and `longitude` if that matters. Without either (time zone `UTC`), the day is 07:00 to 19:00. The two pictures fade into each other in the minute after sunrise or sunset, and the colors of the borders, bar, chat panel and lock screen switch halfway through; after a resume or on a dark or locked screen the picture changes at once. Two crops of the same scene (equal width or height) are lined up with each other.
+## Key bindings
 
-Nothing moves unless something changed: once the last animation ends, no more frames are drawn. A window that fills the whole output is drawn plain. (Before: [`trellis-look-before.png`](./docs/screenshots/trellis-look-before.png), after: [`trellis-phase1-tiling.png`](./docs/screenshots/trellis-phase1-tiling.png).)
+These are fixed for now. Letters are positions on a US keyboard.
 
-### Application Launcher (`Super+R`)
-![Trellis Desktop bemenu Launcher](./docs/screenshots/trellis-launcher-bemenu.png)
+| Keys | Action |
+| :-- | :-- |
+| **Windows** | |
+| `Super+J` / `Super+K` | Focus the next / previous window |
+| `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
+| `Super+H` / `Super+L` | Make the master area narrower / wider |
+| `Super+I` / `Super+D` | One more / one fewer window in the master area |
+| `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
+| **Tags** | |
+| `Super+1` … `9` | Show a tag |
+| `Super+Ctrl+1` … `9` | Add a tag to the view, or remove it |
+| `Super+Shift+1` … `9` | Send the window to a tag |
+| **Open** | |
+| `Super+Enter` | Terminal |
+| `Super+R` | Launcher |
+| `Super+Space` | AI chat panel, open or close |
+| `Super+N` | Note about this window, for the Workshop |
+| `Super+Shift+D` | Tools drawer |
+| `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |
+| **Session** | |
+| `Super+Shift+P` | Privacy Blackout on or off |
+| `Super+Shift+L` | Lock |
+| `Super+Shift+A` | Stay awake: no idle lock |
+| `Super+Ctrl+A` | Stay awake: also no suspend, even with the lid closed |
+| `Super+Shift+B` | Screen off now |
+| `Super+Ctrl+R` | Reload Trellis (press twice if it warns that a program would end) |
+| `Super+Ctrl+Shift+R` | Safe mode |
+| `Super+Shift+E` | Log out, at once and without asking |
+| `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
+| Volume, mute, microphone mute, brightness, play, next, previous, stop | What the key says, also while locked |
+| **In the chat panel** | |
+| `Enter` / `Shift+Enter` | Send / new line |
+| `Ctrl+.` | Stop the reply |
+| `Ctrl+N` | New conversation |
+| `Ctrl+C` / `Ctrl+V` | Copy the newest reply / paste |
+| `Up` / `Down` | Move, or recall earlier messages |
+| `Page Up` / `Page Down` | Scroll |
+| `Escape` | Close the panel |
 
-`Super+R` opens **bemenu** fed by **`j4-dmenu-desktop`** (your installed `.desktop` apps, most used first), styled from `[bar]` (font, line height) and `[theme]` (colors) so it matches the bar. It appears as a `wlr-layer-shell` overlay that takes the keyboard and hands it back to your window when it closes. Configure it in `~/.config/trellis/trellis.toml`:
+`Super+Shift+Space` (voice) and `Super+Shift+G` (change this app) are reserved and do nothing yet.
 
-```toml
-[launcher]
-lines = 12              # rows in the list (1..=50)
-position = "center"     # "center", "top" or "bottom"
-# command = ["fuzzel"]  # run any other launcher instead (argv, no shell)
-```
+## What works, and what is experimental
 
-Terminal programs (`Terminal=true`, such as `btop`) picked in the launcher run in a `shpool` session of their own when `shpool` is installed, so they survive `trellis-reload` just like `Super+Enter` terminals. If a reload would end a program in any other terminal, `trellis-reload` refuses and names it (`--force` reloads anyway); so does `Super+Ctrl+R`, unless pressed again within 10 seconds.
+"Used daily" means it runs on the author's laptop. "Tested" means automated tests cover it, but it
+has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details and the open problems.
 
-Without `bemenu` or `j4-dmenu-desktop` on `PATH`, `Super+R` falls back to the older terminal launcher (`foot` running `trellis-shell --launcher`).
+| Part | State |
+| :-- | :-- |
+| Tiling, tags, window rules, X11 apps, clipboard | Used daily |
+| Bar, launcher, live settings, volume and brightness keys | Used daily |
+| `trellis-reload`, terminals that survive it | Used daily |
+| Lock screen with password and fingerprint, idle lock | Used daily |
+| Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit is only tested |
+| System tray | Icons seen working on hardware; menus and clicks only tested |
+| `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
+| Chat panel, AI desktop actions, `log` and `undo` | Tested, new |
+| Spoken replies (`trellis-speak`) | Tested with a stand-in voice |
+| Notifications, volume and brightness overlay | Tested, new; no sounds, no SVG icons |
+| Startup programs, polkit agent | Tested; not confirmed on hardware |
+| Day and night wallpaper; rounded corners, shadows, animations | Tested; not confirmed on hardware |
+| Partial redraws (only changed parts are copied to the GPU) | Tested, just merged; not measured on hardware |
+| Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
+| Tools drawer (`Super+Shift+D`) | Works, but shows little yet |
+| `trellis-mcp` with sandboxed MCP servers | Command line only; the AI does not use it yet |
+| `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
-### Startup Programs and the Polkit Agent
+**Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures, moving
+windows with the mouse, configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
+Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
-At login, `trellis-comp --session` (the process that outlives `trellis-reload`) starts, once the compositor is ready:
+**In progress:** AI memory, terminal commands that you approve one by one, push-to-talk, and MCP
+servers in separate workshop chats. See the [roadmap](./docs/ROADMAP.md).
 
-1. the **polkit authentication agent** (password prompts for NetworkManager, ProtonVPN, `pkexec`, ...): `/usr/lib/polkit-kde-authentication-agent-1` by default, falling back to polkit-gnome, lxqt-policykit or mate-polkit if it is missing;
-2. **XDG autostart** entries from `~/.config/autostart/` and `/etc/xdg/autostart/` (a file in your directory overrides the system file with the same name; `Hidden=true`, `X-GNOME-Autostart-enabled=false`, `OnlyShowIn` not listing `Trellis` or `NotShowIn` listing it, and a missing `TryExec` or program all skip an entry);
-3. your `[[autostart]]` entries.
+<!-- CONJURE: placeholder. When trellis-conjure is merged, replace this paragraph with what it
+     does, how to start it and its limits; add its row to the table above, its keys to the key
+     table, and what it may see and do to "Security and privacy". -->
+**Also in progress: widgets made by the AI (`trellis-conjure`).** Ask for a small tool, such as a
+network monitor, and get one. It is not in this version.
 
-```toml
-[session]
-xdg_autostart = true                      # false: only the polkit agent and [[autostart]]
-autostart_skip = ["pam_kwallet_init"]     # desktop-file ids never started (default shown)
-polkit_agent = "/usr/lib/polkit-kde-authentication-agent-1"   # "" disables it
-keep_terminals_on_logout = false          # true: terminals survive logout and reopen at login
-                                          # (needs shpool and `loginctl enable-linger`)
+## Security and privacy
 
-[[autostart]]
-name = "notes"
-command = "foot"
-args = ["-e", "nvim"]
-```
+Trellis has had no independent security audit. This section describes what the code does today.
 
-Each app runs in its own `systemd --user` scope (`app-trellis-<id>-<random>.scope` in `app.slice`) with the session environment (`XDG_CURRENT_DESKTOP=Trellis`, `WAYLAND_DISPLAY`, `DISPLAY`). After `trellis-reload`, apps that are still running (Qt6 apps reconnect) are left alone, and apps that died with the old compositor are started again, once; an app you quit stays closed until the next login (the polkit agent is always brought back at the next reload), and an app that keeps exiting within a minute of starting is given up on after 3 tries.
+**When the AI runs.** Only when you ask it something (chat panel or `trellis-ai ask`) or leave a
+Workshop note while its worker is running. It does not watch the screen or listen in between.
+
+**What the desktop AI can see.** For each question it may look at the list of all open windows
+(titles, app names, tags, positions) and take a screenshot of the screen or of any window, also
+one on a tag you are not looking at. You do not confirm each look; the panel shows it.
+
+**What it can do.** Focus, move and arrange windows, switch tags, start installed apps, and set
+volume and brightness. These run without asking. Closing windows is off by default. It has no way
+to type, click, run commands, or read files. `[ai.actions] allow = []` makes it read-only.
+Actions are rate-limited and logged on your computer without window titles.
+
+**What leaves your computer.** Your question, the window list and the screenshots go to the
+provider that answers: Anthropic for `claude`, Google for `gemini`. With `local` they go to the
+server address you configured, over plain HTTP. If the first provider is unavailable, the next in
+your list is asked, so remove those you do not want: `providers = ["claude"]`. Spoken replies are
+made on your computer. Trellis itself sends no usage data.
+
+`claude` gets no other tools: no files, no web, no commands, none of your Claude Code settings.
+`gemini` is limited to looking at the desktop, but its own web search cannot be turned off, so a
+search could carry something it saw on your screen.
+
+**The Workshop is different.** You start its worker yourself (`trellis-workshop run`). The worker
+is Claude Code, working in a copy of the project the note belongs to, on a branch of its own. It
+gets your note, the title of the window and, by default, a picture of it, and it can read and
+change files and run commands with your user's rights, without a sandbox. Pushing and `sudo` are
+on its list of refused commands; that list prevents accidents, not attacks. To leave out the
+picture, set `attach_screenshots = false` in
+[`workshop.toml`](./docs/CONFIGURATION.md#workshop).
+
+**Privacy Blackout** (`Super+Shift+P`, and automatically while the screen is locked) disconnects
+AI clients, stops a reply or Workshop batch that is running, refuses new questions and notes, and
+refuses screen capture. A coloured border shows that it is on. The AI cannot turn it off. It does **not** mute the
+microphone, block the network, or affect other programs such as your browser. What was already
+sent stays sent.
+
+**Limits you should know:**
+
+- *Text on your screen can mislead the AI.* A web page can contain instructions, and models
+  sometimes follow them. The AI is told not to, but that is no guarantee. The short list of
+  actions is what limits the damage.
+- *Programs you run are trusted.* Any program running as your user, outside a sandbox, can take
+  screenshots through Trellis's capture socket and can pretend to be part of Trellis. This is
+  much like other Wayland compositors that allow capture.
+- *The sandbox is only for MCP servers.* `trellis-sandbox` (Landlock and seccomp) confines
+  servers started with `trellis-mcp`. The AI programs and the Workshop worker do not run in it.
+
+Please report a security problem privately, through GitHub's "Report a vulnerability" if the
+repository offers it, or by asking for a private contact in an issue without details.
+
+## How it is built
+
+| Crate | What it is |
+| :-- | :-- |
+| `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake`. |
+| `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, reads battery and audio. |
+| `trellis-shell` | Everything you see besides windows: bar, tray, notifications, chat panel, note popup, drawer, lock screen. Also `trellis-safe-shell`. |
+| `trellis-ai` | Asks the AI providers, and gives them the desktop as tools (`trellis-desktop-mcp`). |
+| `trellis-speak` | The built-in voice. |
+| `trellis-workshop` | Notes and the background worker. |
+| `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
+| `trellis-shot` | Screenshots from the command line. |
+| `trellis-rhai-host` | Small sandboxed scripts for the tools drawer. |
+| `trellis-boot-guard` | Boot fallback and the rescue console `trellis-rescue-tui`. |
+| `trellis-proto`, `trellis-client`, `trellis-test-support` | Shared types and settings, a small client, test helpers. |
+
+The idea behind it: keep the compositor small and boring, so that everything on top can change
+quickly, crash or be replaced without taking your windows down. The long-term goal is a desktop
+that makes and adapts small tools for you, and forgets them when you are done.
+
+## Contributing
 
 ```sh
-trellis-session autostart --dry-run          # what would start at login, and why the rest is skipped
-journalctl --user -u 'app-trellis-*'         # the apps' output and start/stop messages
-systemctl --user list-units 'app-trellis-*'  # what is running now
+./scripts/verify.sh     # format, strict Clippy, all tests, documentation; run before every commit
+cargo doc --workspace --no-deps --open     # every crate is documented as a manual
 ```
 
-### Status Bar Icons
-![Trellis status bar icons](./docs/screenshots/trellis-bar-icons.png)
+Work happens on the `dev` branch, much of it by AI agents under the rules in
+[AGENTS.md](./AGENTS.md).
 
-Right to left, left of the clock and tray: the battery and power profile (click cycles saver, balanced, performance), the volume (click mutes, scroll changes it), the tools drawer, the AI that would answer, and a cup while something keeps the machine awake. The icons are drawn by Trellis itself, so no icon font or theme is needed. Rest the pointer on one for the full words.
+- [STATUS.md](./STATUS.md): current state, open problems, recent changes
+- [docs/ROADMAP.md](./docs/ROADMAP.md): what is done and what comes next
+- [docs/CONFIGURATION.md](./docs/CONFIGURATION.md): every setting
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md): the design, including parts that are only planned
+- [CONTRIBUTING.md](./CONTRIBUTING.md): standards for code and pull requests
 
-```toml
-[bar]
-style = "icons"   # the default; "text" for words only, "icons_and_text" for both
-```
+## License
 
-### System Tray (`StatusNotifierItem`)
-
-The bar shows tray icons just left of the clock: Insync, KeePassXC, Proton VPN, Discord, Steam and any other app that speaks `StatusNotifierItem` / `AppIndicator` over the session bus. Left click activates the app, middle click is its secondary action, scrolling is passed on, and right click opens the app's menu (labels, separators, checkboxes, radio items, submenus, disabled rows) as a popup that `Escape` or a click elsewhere closes. If no other program provides `org.kde.StatusNotifierWatcher`, the bar provides it. NetworkManager's applet needs its indicator mode to show up:
-
-```sh
-nm-applet --indicator
-```
-
-Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and the app's own icon path; an icon that exists only as SVG is drawn as the app's initial for now. Remove `"tray"` from `[bar] modules` to turn the tray off (the bar then leaves the watcher name to another bar).
-
-### Notifications, Volume and Brightness Display
-
-The bar is also the notification daemon (`org.freedesktop.Notifications`): what `notify-send`, Discord and other apps send appears as cards under the bar, newest on top. Click a card for its default action, use its buttons for the others, and dismiss it with the X or a right click. Resting the pointer on the cards stops their timers; critical notifications stay until dismissed. While the session is locked nothing is shown, and what arrives appears after you unlock.
-
-The bell in the bar counts unread notifications. Left click shows the last ones (up to 50 are kept, in memory only); middle click dismisses everything at once; right click turns do-not-disturb on or off, which lets only critical notifications through.
-
-```toml
-[notifications]
-enabled = true           # false leaves the bus name to mako, dunst, ...
-timeout_secs = 6         # for notifications that do not set their own
-position = "top_right"   # top_left, bottom_right, bottom_left
-max_visible = 5
-```
-
-Text is shown plain (markup is removed, links are not opened), and icons must be PNG or raw pixels. Changing the volume, muting, or changing the screen brightness shows a small overlay in the middle of the screen for about a second.
-
-### Compositor-Enforced Privacy Blackout Mode (`Super+Shift+P`)
-![Trellis Desktop Privacy Blackout Mode](./docs/screenshots/trellis-privacy-blackout.png)
-
----
-
-## Current Project Status
-
-| Area | Phase | Status |
-| :--- | :--- | :--- |
-| `trellis-proto` (TOML config, JSON Schema, State Graph, IPC, private runtime dirs) | 1 | Working, tested |
-| `trellis-supervisor` (config hot-reload, State Graph broker, Privacy gate, logind/UPower/PipeWire bridges) | 1–2 | Working, verified on hardware |
-| `trellis-comp` (`dwl` tiling, per-workspace layouts/focus, rules, scratchpads, popups, `XWayland`, `ext-session-lock-v1`, bare-metal `--drm`, `ShmTextureCache` + zero-copy `dmabuf`) | 1–2 | Daily-driver on bare metal |
-| `trellis-comp --session` live reloads (socket handover, `shpool` terminals, Qt6 reconnect, graceful browser close & relaunch) | 2 | Working, verified on hardware |
-| Session autostart (XDG autostart, `[[autostart]]`, polkit agent in `systemd --user` scopes; restarted after `trellis-reload` only if the reload killed them; `trellis-session autostart --dry-run`) | 2 | Tested with a fake spawner; not yet verified on hardware |
-| `trellis-shell` (`wlr-layer-shell` bar, `Super+R` terminal launcher fallback, `--exec-app` Chromium/Brave `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
-| `Super+R` themed bemenu launcher (`j4-dmenu-desktop` + `bemenu`, `[launcher]` config; general `wlr-layer-shell` placement and exclusive keyboard focus) | 2 | Headless E2E-tested; not yet verified on hardware |
-| `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
-| Desktop notifications (`org.freedesktop.Notifications`: popups, actions, history, do-not-disturb, held while locked) and the volume/brightness overlay | 2 | Tested on a private `dbus-daemon` and a headless compositor; not yet verified on hardware; no sounds or SVG icons |
-| Look and motion: rounded corners, gradient borders, shadows, generated backdrop or wallpaper, window and tag animations (`[theme]`) | 2 | Tested on the CPU compositor and software GLES, pixel-compared; not yet verified on hardware |
-| `Super+Space` AI chat panel (`trellis-shell --chat` → `trellis-ai ask --events`; streamed replies, stop, copy/paste, optional `[ai.voice]`; refused during Privacy Blackout) | 3 | Headless E2E-tested with a fake `trellis-ai`; not yet verified on hardware or with a real provider |
-| `trellis-speak` (`cadenzia`/Kokoro voice kept loaded; speaks chat replies sentence by sentence as they stream; one voice per session) | 3 | Tested with a fake voice and player; not yet heard through real speakers |
-| System tray: `StatusNotifierWatcher` (served when free) + host, item icons (pixmaps, PNG theme lookup), click dispatch, dbusmenu popup (overlay layer surface, keyboard + pointer) | 2 | Tested on a private `dbus-daemon` and a headless compositor; not yet verified on hardware; no SVG icons or tooltips |
-| Stay awake: app idle inhibitors (`zwp_idle_inhibit_manager_v1`), `trellis-awake on\|sleep\|off\|toggle\|blank\|status`, `Super+Shift+A` (no idle lock; the screen may go dark after `privacy.screen_off_awake_secs` and wakes unlocked) / `Super+Ctrl+A` (also a logind block on sleep and lid close, released at `privacy.awake_battery_release_pct` on battery), `Super+Shift+B` (screen off now), bar indicator, `privacy.stay_awake_default` | 2 | Headless E2E-tested with a fake logind; not yet verified on hardware |
-| `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |
-| `trellis-sandbox` (Landlock + seccomp launcher for AI/MCP helpers) + supervisor-assigned helper roles | 3 | Built and adversarially tested; no helpers wired to start yet |
-| `trellis-workshop` (remarks while playing/working → background fixes on a workshop branch; project found from the window's process) | 3 | Built and tested end to end with a fake Claude Code and supervisor; notes carry a picture of the window (end-to-end tested against a headless compositor; pictures are sent to the model, `attach_screenshots = false` turns them off) |
-| `trellis-mcp` (sandboxed stdio MCP client, `mcp.toml`, per-tool allow/confirm/deny, `trellis-mcp` CLI) | 3 | Built and tested against modern (`2026-07-28`) and legacy servers; no Streamable HTTP or keyring secrets yet |
-| Screen capture for trusted tools (`ext-image-copy-capture-v1` on a private capture socket, refused during blackout/lock) + `trellis-shot` PNG CLI | 3 | Pixel-exact headless tests; GPU (`--drm`) readback path compiles but is not yet verified on hardware |
-| `trellis-rhai-host` (sandboxed Rhai sprouts + SQLite tool archive) | 3 | Library tested; shell integration next |
-| X11 ↔ Wayland clipboard, live DRM output hotplug, interactive bar widgets / Rhai drawer, PAM/`fprintd` lock-screen client, AI Console & MCP | 2–3 | Up next |
-| Voice Workshop, Craft & Graft, Living App SDK | 4 | Planned |
-
-See [`STATUS.md`](./STATUS.md) for the granular task checklist and [`docs/ROADMAP.md`](./docs/ROADMAP.md) for full phase criteria.
-
----
-
-## Developer Quickstart
-
-### Prerequisites (GNU/Linux)
-- Rust toolchain supporting **Edition 2024** (`rustc >= 1.85`)
-- Wayland & graphics development libraries (`wayland-server`, `wayland-client`, `xkbcommon`, `libinput`, `libudev`, `gbm`, `libdrm`, `vulkan` / `egl`)
-- `libseat` (`seatd`) for the bare-metal `--drm` session
-- Optional: `xorg-xwayland` (X11 apps), `shpool` (terminals survive reloads), `foot` (default terminal), `bemenu-wayland` + `j4-dmenu-desktop` (the themed `Super+R` launcher)
-- Optional for mutation testing: `cargo install cargo-mutants`
-
-### Build, Lint, Test & Read the Manual
-Every crate is documented as a readable manual via `rustdoc`:
-
-```bash
-# The canonical gate: fmt check, strict Clippy, all tests, rustdoc (run before every commit)
-./scripts/verify.sh
-
-# Or individually:
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace
-
-# Generate and open the full crate-level developer manual
-cargo doc --workspace --no-deps --open
-
-# Mutation test a crate (verify tests actually catch logic bugs)
-cargo mutants -p trellis-proto
-
-# Check pure-Rust crates for undefined behavior with Miri (requires nightly + miri component)
-cargo +nightly miri test -p trellis-proto -p trellis-comp
-```
-
----
-
-## Documentation Map
-
-- [`STATUS.md`](./STATUS.md) — **Start here!** Live WIP, completed items, ordered next-up TODOs, and Session Handoff Log (designed for both human contributors and hopping between AI models).
-- [`AGENTS.md`](./AGENTS.md) — Operating manual for AI agents and contributors picking up tasks cleanly.
-- [`CONTRIBUTING.md`](./CONTRIBUTING.md) — Engineering standards, Rule #2 adversarial testing expectations, and PR/commit conventions.
-- [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — Complete system architecture, threat boundaries, and crate layout.
-- [`docs/ROADMAP.md`](./docs/ROADMAP.md) — Detailed Phase 1–4 task breakdown and acceptance criteria.
-
----
-
-## License & Attribution
-
-Licensed under the **MIT License** (see [`LICENSE`](./LICENSE)). Any ideas, algorithms, or grafted features inspired by third-party open-source software are tracked with explicit SPDX license review and upstream credit in [`ATTRIBUTION.md`](./ATTRIBUTION.md) (and per-app `ATTRIBUTION.md` files for future Living Apps).
+[MIT](./LICENSE). Projects that Trellis learned from are credited in
+[ATTRIBUTION.md](./ATTRIBUTION.md).
