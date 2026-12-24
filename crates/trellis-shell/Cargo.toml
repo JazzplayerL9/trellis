@@ -48,4 +48,3 @@ trellis-test-support.workspace = true
 smithay.workspace = true
 trellis-comp = { path = "../trellis-comp" }
 trellis-supervisor = { path = "../trellis-supervisor" }
-trellis-test-support.workspace = true
