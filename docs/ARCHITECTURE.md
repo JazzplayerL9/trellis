@@ -19,11 +19,11 @@ Our long-term hope is a desktop that grows organically around the user's workflo
 ### Core Design Principles
 1. **Software Is Just a Tool (On-Demand, Adaptable, Disposable):** Treat most software as lightweight on-demand tooling built for daily operations—easily spawned for the task at hand, adapted/grafted into a new role when needs shift, discarded cleanly without residue when finished, and promoted to a permanent app only when it truly earns its keep.
 2. **Boring Compositor, Malleable Shell:** Keep the Wayland compositor small, auditable, and free of user/AI script execution. If the shell crashes, open applications should stay alive and hardcoded recovery hotkeys should remain reachable (with a minimal `smithay-egui` in-compositor overlay as a last-resort fallback).
-2. **Privacy Blackout at the Process Boundary:** Rather than relying on prompt instructions, isolate AI, voice, craft, and local MCP daemons in restricted sandboxes with no direct access to Wayland, PipeWire, AT-SPI, `/proc`, or system logs. Route all capabilities through a single supervisor broker that can sever sockets and freeze cgroups when Privacy Mode is enabled.
-3. **Transactional & Recoverable by Default:** Track configs, widgets, window rules, crafted apps, and MCP definitions in a local Git repository; record typed inverses for runtime OS actions in an Action Ledger; guard binary and display swaps with a 15-second confirmation watchdog; and pair kernel/boot mutations with A/B fallback entries and TTY rescue tooling.
-4. **Evidence-Driven & Properly Attributed Crafting:** When crafting utilities or drawing inspiration from open-source software, separate observed behavior from guesses (`MECHANICS.md` / `mechanics.json`), verify builds with automated checks, and generate transparent SPDX license and `ATTRIBUTION.md` records.
-5. **Capability-Bounded Execution:** Run ephemeral UI inside op-budgeted Rhai; run promoted native Rust apps and AI-authored local MCP servers inside Bubblewrap/Landlock sandboxes governed by explicit `app.toml` manifests.
-6. **Local-First Voice & Offline Recovery:** Keep raw microphone audio local (local wake-word + PipeWire AEC/VAD + local Whisper STT + optional local TTS), and maintain an offline local LLM option alongside deterministic Safe-Mode and TTY rollback tools so recovery does not depend on network access.
+3. **Privacy Blackout at the Process Boundary:** Rather than relying on prompt instructions, isolate AI, voice, craft, and local MCP daemons in restricted sandboxes with no direct access to Wayland, PipeWire, AT-SPI, `/proc`, or system logs. Route all capabilities through a single supervisor broker that can sever sockets and freeze cgroups when Privacy Mode is enabled.
+4. **Transactional & Recoverable by Default:** Track configs, widgets, window rules, crafted apps, and MCP definitions in a local Git repository; record typed inverses for runtime OS actions in an Action Ledger; guard binary and display swaps with a 15-second confirmation watchdog; and pair kernel/boot mutations with A/B fallback entries and TTY rescue tooling.
+5. **Evidence-Driven & Properly Attributed Crafting:** When crafting utilities or drawing inspiration from open-source software, separate observed behavior from guesses (`MECHANICS.md` / `mechanics.json`), verify builds with automated checks, and generate transparent SPDX license and `ATTRIBUTION.md` records.
+6. **Capability-Bounded Execution:** Run ephemeral UI inside op-budgeted Rhai; run promoted native Rust apps and AI-authored local MCP servers inside Bubblewrap/Landlock sandboxes governed by explicit `app.toml` manifests.
+7. **Local-First Voice & Offline Recovery:** Keep raw microphone audio local (local wake-word + PipeWire AEC/VAD + local Whisper STT + optional local TTS), and maintain an offline local LLM option alongside deterministic Safe-Mode and TTY rollback tools so recovery does not depend on network access.
 
 ---
 
@@ -79,14 +79,15 @@ flowchart TB
 ## 3. Subsystem Specifications
 
 ### 3.1 `trellis-comp` — Rust `dwl`-Style Wayland Compositor & Window Behavior
-A deliberately minimal tiling compositor built on **Smithay**, modeled on `dwl` and intentionally skipping animation/blur complexity to stay small and debuggable.
+A deliberately minimal tiling compositor built on **Smithay**, modeled on `dwl`. Rounded corners, shadows and short animations are drawn by the compositor (`look/`); blur is left out to stay small and debuggable.
 
 * **Layouts & Tiling:** Master-stack (`nmaster`, `mfact`), monocle, and floating layouts, with independent per-workspace layout/`mfact`/`nmaster`. Rootless XWayland (Smithay `X11Wm`) is started with the `--drm`/`--nested` backends; lazy start on first X11 client is *(planned)*.
-* **Decorations, Borders & Gaps:** `dwl`-style **Server-Side Decorations (SSD)** via `xdg-decoration-unstable-v1` (no titlebars, clean 1–2px borders) + optional TOML gaps and live theme borders.
-* **Focus & Pointer Behavior:** **Focus-follows-mouse** (sloppy focus) with per-tag focus memory. Click-to-focus option, pointer warping, and `Super + LMB/RMB` drag move/resize are *(planned)*.
-* **Multi-Monitor Tags & Laptop Hotplug:** Independent per-monitor tag bitmasks (`1–9` per output, multi-tag viewing like `1+3`) and **dock/undock migration** logic in `CompositorCore` (tested). The `--drm` backend currently enumerates outputs once at startup with integer HiDPI scaling; live DRM hotplug and fractional scaling are *(planned)*.
+* **Decorations, Borders & Gaps:** `dwl`-style **Server-Side Decorations (SSD)** via `xdg-decoration-unstable-v1` (no titlebars) with rounded corners, a border (2 px by default) that lies outside the client's content, gaps and live theme colors.
+* **Focus & Pointer Behavior:** **Focus-follows-mouse** (sloppy focus) with per-tag focus memory. `input.focus_follows_mouse = false` means click to focus. Pointer warping and `Super + LMB/RMB` drag move/resize are *(planned)*.
+* **Multi-Monitor Tags & Laptop Hotplug:** Independent per-monitor tag bitmasks (`1–9` per output, multi-tag viewing like `1+3`) and **dock/undock migration** logic in `CompositorCore` (tested). The `--drm` backend follows monitors being plugged and unplugged (`udev`, not yet confirmed on hardware) and scales by whole numbers; fractional scaling is *(planned)*.
+* **Drawing cost:** Only the parts a client marks as changed are copied and uploaded to the GPU, windows that are not visible cause no redraw, and the compositor sleeps until a file descriptor wakes it. `TRELLIS_PERF_LOG=1` logs counters. *(Tested; not yet measured on hardware.)*
 * **Window Rules & Daily-Driver Behaviors:**
-  * Hot-reloadable TOML window rules (`app_id`/`title` regex → tag, float, fullscreen, sticky/pin; editable manually or via AI).
+  * Hot-reloadable TOML window rules (`app_id`/`title` regex → tag, float, sticky, scratchpad).
   * Auto-float & center for dialogs, modals, Polkit prompts, and Picture-in-Picture windows.
   * **Named Scratchpads** (hotkey-toggled persistent floating windows across tags, e.g., dropdown terminal or `btop2`).
   * **Terminal Window Swallowing** (GUI app launched from a terminal temporarily takes its tile until closed).
@@ -98,12 +99,12 @@ A deliberately minimal tiling compositor built on **Smithay**, modeled on `dwl` 
   * Compositor-owned `privacy_mode` toggled **only** by hardcoded keybind (or automatically on `ext-session-lock-v1`), not writable via AI IPC.
   * Compositor-rendered border drawn in the final scanout pass. Per-client protocol gating for capture/clipboard/toplevel/virtual-input exists as a tested policy (`PrivacyGate::allows_protocol`). Screen capture and the window list use it *(implemented)*; clipboard control and virtual input are not exposed yet and must be wired in as they land.
   * Minimal in-compositor **`smithay-egui` emergency overlay** as a last-resort unlock/rollback prompt if `trellis-safe-shell` cannot spawn *(planned)*.
-  * Hardcoded fallback hotkeys: AI Text Console, Voice Listen / Workshop toggle, Privacy Blackout toggle, Contextual "Modify / Graft Focused App" chord, and Safe-Mode / Rollback chord.
+  * Hardcoded hotkeys that no setting can change: AI chat panel, Privacy Blackout, lock, reload, logout and safe mode. The chords for voice (`Super+Shift+Space`) and "Modify / Graft Focused App" (`Super+Shift+G`) are reserved and do nothing yet *(planned)*.
 
 ---
 
 ### 3.2 Reactive State Graph & Capability Broker (`trellis-supervisor`)
-A single typed pub/sub daemon mediating between GNU/Linux, local UI, Living Apps, and AI/MCP clients:
+A single typed pub/sub daemon mediating between GNU/Linux, local UI, Living Apps, and AI/MCP clients. *(Implemented today: the window manager's state, settings, privacy, audio, power, the AI label and health events. `ui.a11y.*`, `net.*`, `mcp.*`, `pipe.*` and most of `sys.*` are planned.)*
 * **Typed State Streams:**
   * `wm.*` — outputs, tags, layouts, urgency flags, focused window (`app_id`, `title`, geometry), scratchpads
   * `ui.a11y.*` — **AT-SPI & AccessKit semantic widget trees** for focused/visible apps (allowing structured UI reading across GTK, Qt, Electron, Firefox, and `egui` without relying solely on screenshots; gated by Privacy Blackout)
@@ -127,7 +128,7 @@ Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repa
 
 | Tier | Mechanism | Target Reload Speed | Safety Mechanism |
 | :--- | :--- | :--- | :--- |
-| **1. Declarative Config** | **TOML** (`serde` + `schemars` + `toml_edit`) for themes, bar layout, window rules, input/gestures, keybinds, autostart, voice/wake-word, idle timers | Near-instant (`< 10 ms`) | Validated against JSON schema in memory before applying; structured validation errors returned on failure. |
+| **1. Declarative Config** | **TOML** (`serde` + `schemars`) for themes, bar, window rules, input, autostart, idle timers and the AI ([all settings](./CONFIGURATION.md)). Keybinds are fixed for now | Near-instant (`< 10 ms`) | Validated against JSON schema in memory before applying; structured validation errors returned on failure. |
 | **2. Sandboxed Dynamic UI** | Embedded **Rhai** scripts (`trellis-rhai-host`) bound to `egui` + `egui_plot` + State Graph (`sys.*`, `audio.*`, `mcp.*`) | Rapid (`< 50 ms`) | Per-frame Rhai op-count cap (~2ms target budget) + panic isolation; failing widgets fall back to an inline error badge + trace in `health.*`. |
 | **3. Compiled Native Rust** | Promoted standalone Rust + `egui` Living Apps (or shell updates) compiled via `cargo build --release` | Seconds (async) | Background build → headless screenshot + AccessKit/mechanics check → **15s watchdog** + Bubblewrap/Landlock sandbox per `app.toml`. |
 
@@ -258,12 +259,12 @@ Triggered via hardcoded compositor hotkey or automatically upon screen lock (`ex
 * **Living Apps & MCP Manager UI:** Native `egui` registry to browse crafted apps/widgets/MCPs, inspect source, `craft.json` checks, `ATTRIBUTION.md`, capability manifests, trigger Stage-2 native compile, rollback, or uninstall.
 * **Thin System Package Bridge (Tier-2 Gated):** Flatpak + auto-detected distro package manager (`pacman`/`dnf`/`apt`) search/install/update/remove via AI/CLI bridge.
 * **Built-In Shell Surfaces & Ergonomics:**
-  * Configurable TOML/Rhai **Status Bar** + **System Tray (`StatusNotifierItem` / SNI)** + built-in **AI Status & Quota Pill** (active Cloud vs. Local model, Workshop/mic state, Privacy Blackout status, rate-limit/token headroom)
+  * Configurable TOML/Rhai **Status Bar** + **System Tray (`StatusNotifierItem` / SNI)** + built-in **AI Status & Quota Pill** (which provider would answer *(implemented)*; Workshop/mic state and token headroom *(planned)*)
   * **Unified Live Theming** (compositor borders, `egui` shell, Living Apps, and GTK/Qt dark-mode portals)
-  * **Wallpaper Daemon** (solid, per-output image, or live `wgpu`/Rhai shaders, idle-paused when occluded/on battery)
+  * **Wallpaper** *(implemented in `trellis-comp`)*: one image by day and one by night, or a gradient. Per-output images and live shaders are *(planned)*
   * **Night Light** (`wlr-gamma-control-unstable-v1`, sunset schedule + Quick Settings slider)
   * **Screenshot & Screen Recording** (region/window/output, clipboard or file, Privacy-Mode aware)
-  * **Notification Daemon** (`org.freedesktop.Notifications` toasts, actions, history, DND)
+  * **Notification Daemon** *(implemented)* (`org.freedesktop.Notifications` toasts, actions, history, DND)
   * **Quick Settings Popover** (PipeWire mixer, NetworkManager Wi-Fi, BlueZ Bluetooth, brightness, night light, power profiles)
   * **Clipboard History Manager** (`ext-data-control-v1` with Privacy Mode masking)
   * **Polkit Authentication Agent** (native `egui` dialog) & **XDG Desktop Portals** (screen share, file picker)
@@ -281,6 +282,12 @@ Triggered via hardcoded compositor hotkey or automatically upon screen lock (`ex
 ---
 
 ## 4. Proposed Rust Workspace Layout
+
+This is the target. Today's crates are listed in the [README](../README.md#how-it-is-built):
+`trellis-client`, `trellis-sandbox`, `trellis-shot`, `trellis-speak`, `trellis-workshop` and
+`trellis-test-support` have been added; `trellis-rescue-tui` and `trellis-safe-shell` are programs
+inside `trellis-boot-guard` and `trellis-shell`; and `trellis-craft`, `trellis-app-sdk`,
+`trellis-voice` and `trellis-greeter` do not exist yet.
 
 ```text
 trellis/
@@ -307,6 +314,8 @@ trellis/
 ---
 
 ## 5. Phased Implementation Roadmap
+
+The original plan. What is done and the order agreed since are in the [roadmap](./ROADMAP.md).
 
 Each phase is scoped to produce a working, testable milestone rather than waiting for the whole stack before delivering value.
 
