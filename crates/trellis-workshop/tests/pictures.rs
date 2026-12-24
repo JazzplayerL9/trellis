@@ -734,7 +734,7 @@ async fn assign_moves_an_unsorted_notes_picture_into_its_project() -> TestResult
     );
     assert_eq!(
         png_size(&loose_png)?,
-        (win.geometry.width, win.geometry.height)
+        (win.geometry.width - 4, win.geometry.height - 4)
     );
     Ok(())
 }

@@ -367,12 +367,7 @@ fn assert_terminal_tile(
             let expected = match note {
                 Some((_, fill)) if rect_contains(fill, x, y)? => argb_to_rgba(NOTE_FILL),
                 Some((outer, _)) if rect_contains(outer, x, y)? => continue,
-                _ => argb_to_rgba(terminal_pixel(
-                    x - tile.x,
-                    y - tile.y,
-                    cursor,
-                    focused,
-                )),
+                _ => argb_to_rgba(terminal_pixel(x - tile.x, y - tile.y, cursor, focused)),
             };
             let got = fb.get_pixel(u32::try_from(x)?, u32::try_from(y)?);
             if got != Some(expected) {
@@ -623,10 +618,10 @@ impl Scene {
                 .iter()
                 .find(|(tag, _, _)| *tag == NOTE)
                 .map(|&(_, w, h)| (w, h)),
-            Some((640, 140)),
-            "the note's very first configure is already its floating size"
+            Some((636, 136)),
+            "the note's very first configure is already its floating size, inside the border"
         );
-        note.show(&mut self.client, &mut self.queue, &self.dir, (640, 140))?;
+        note.show(&mut self.client, &mut self.queue, &self.dir, (636, 136))?;
         assert_eq!(window(&self.srv, "foot")?.geometry, self.tile.geometry);
         assert_eq!(
             self.client
@@ -824,7 +819,7 @@ fn floating_note_sends_no_configure_to_windows_it_does_not_concern() -> TestResu
             (count(&client, BYSTANDER), count(&client, FOCUSED));
 
         let note = open_note(&mut client, &mut queue)?;
-        note.show(&mut client, &mut queue, &dir, (640, 140))?;
+        note.show(&mut client, &mut queue, &dir, (636, 136))?;
         note.toplevel.destroy();
         note.xdg.destroy();
         note.surface.destroy();

@@ -146,7 +146,7 @@ fn pointer_coordinates_start_at_the_content_and_the_border_still_focuses() -> Te
     scene.roundtrip()?;
     let first = scene.client.pointer_at.clone();
     check(
-        first == Some((left.surface.clone(), 0.0, 0.0)),
+        first == Some((left.surface, 0.0, 0.0)),
         format!("the content's first pixel is {first:?}"),
     )?;
 

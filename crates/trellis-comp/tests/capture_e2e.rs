@@ -580,11 +580,7 @@ const fn content_size(win: &trellis_proto::WindowSummary) -> (u32, u32) {
 
 /// Asserts that `image` is exactly the [`pattern`] window, each source pixel shown as a
 /// `scale` x `scale` block starting at `(ox, oy)`.
-fn assert_pattern_at(
-    image: &trellis_shot::Image,
-    (ox, oy): (u32, u32),
-    scale: u32,
-) -> TestResult {
+fn assert_pattern_at(image: &trellis_shot::Image, (ox, oy): (u32, u32), scale: u32) -> TestResult {
     for y in 0..u32::try_from(WIN_H)? {
         for x in 0..u32::try_from(WIN_W)? {
             for (dx, dy) in [
