@@ -142,6 +142,7 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Commits |
 | :-- | :-- |
+| Touchpad scrolls are ended with `axis_stop` and wheel steps are passed on (Firefox stopped scrolling on hardware; not yet confirmed there) | `fix(comp): end touchpad scrolls` |
 | Video no longer freezes: a frame request without a new buffer is answered without a redraw (hardware: 46 fps shown instead of 30, longest gap 100 ms instead of 850, under build load) | `bda5ebc` |
 | Cheaper redraws: only damaged parts of `wl_shm` buffers are copied and uploaded, wake-ups instead of a 16 ms timer, `TRELLIS_PERF_LOG` | `434539e` |
 | Day and night wallpaper and colours | `a319dfa` |
