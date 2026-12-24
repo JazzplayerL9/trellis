@@ -10,10 +10,10 @@ use vello_cpu::kurbo::Shape as _;
 use super::raster::{MAX_ICON_PX, draw_icon, icon_mask, icon_width};
 use super::shapes::{Op, Pen};
 use super::state::{
-    Part, ai_icon, ai_parts, audio_parts, awake_icon, battery_color, power_mark, power_parts,
-    volume_level,
+    Part, ai_icon, ai_parts, audio_parts, awake_icon, battery_color, bell_parts, power_mark,
+    power_parts, volume_level,
 };
-use super::{AiIcon, AwakeIcon, GRID, Icon, PowerMark, VolumeLevel, describe};
+use super::{AiIcon, AwakeIcon, BellIcon, GRID, Icon, PowerMark, VolumeLevel, describe};
 use crate::canvas::Canvas;
 use crate::theme::ResolvedTheme;
 
@@ -50,6 +50,7 @@ fn every_state() -> Vec<Icon> {
     );
     all.extend([AwakeIcon::Idle, AwakeIcon::NoSleep, AwakeIcon::App].map(Icon::Awake));
     all.extend([AiIcon::Ready, AiIcon::Local, AiIcon::Offline, AiIcon::Off].map(Icon::Ai));
+    all.extend([BellIcon::Quiet, BellIcon::Unread, BellIcon::Off].map(Icon::Bell));
     all
 }
 
@@ -174,6 +175,67 @@ fn charge_level_shows_and_extreme_sizes_are_safe() {
     assert_eq!(ink(100), ink(u8::MAX), "more than full is full");
     assert_eq!(icon_mask(Icon::Tools, 0).alpha, Vec::<u8>::new());
     assert_eq!(icon_mask(Icon::Tools, u32::MAX).height, MAX_ICON_PX);
+}
+
+#[test]
+fn bell_table() {
+    let t = theme();
+    for (unread, dnd, icon, color, count, words) in [
+        (
+            0,
+            false,
+            BellIcon::Quiet,
+            t.muted,
+            None,
+            "No new notifications",
+        ),
+        (
+            1,
+            false,
+            BellIcon::Unread,
+            t.accent,
+            Some("1"),
+            "1 notification",
+        ),
+        (
+            3,
+            false,
+            BellIcon::Unread,
+            t.accent,
+            Some("3"),
+            "3 notifications",
+        ),
+        (
+            120,
+            false,
+            BellIcon::Unread,
+            t.accent,
+            Some("99+"),
+            "120 notifications",
+        ),
+        (
+            0,
+            true,
+            BellIcon::Off,
+            t.muted,
+            None,
+            "No new notifications \u{b7} Do not disturb",
+        ),
+        (
+            2,
+            true,
+            BellIcon::Off,
+            t.muted,
+            Some("2"),
+            "2 notifications \u{b7} Do not disturb",
+        ),
+    ] {
+        let badge = crate::notify::Badge { unread, dnd };
+        let mut want = vec![Part::Icon(Icon::Bell(icon), color)];
+        want.extend(count.map(|c| Part::Text(c.to_owned(), color)));
+        assert_eq!(bell_parts(badge, &t), want);
+        assert_eq!(describe::notifications(badge), words);
+    }
 }
 
 #[test]

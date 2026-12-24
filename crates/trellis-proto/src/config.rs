@@ -16,6 +16,7 @@ pub use crate::launcher_config::{
     DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
     MAX_LAUNCHER_ARGS, MAX_LAUNCHER_LINES,
 };
+pub use crate::notifications_config::{NotificationPosition, NotificationsConfig};
 pub use crate::session_config::SessionConfig;
 
 /// Minimum supported master-area fraction in master-stack tiling.
@@ -159,6 +160,8 @@ pub struct TrellisConfig {
     pub ai: AiConfig,
     /// What `Super+R` runs (`[launcher]`): the themed bemenu launcher or a custom command.
     pub launcher: LauncherConfig,
+    /// Desktop notification popups (`[notifications]`), shown by `trellis-shell`.
+    pub notifications: NotificationsConfig,
 }
 
 impl Default for TrellisConfig {
@@ -224,6 +227,7 @@ impl Default for TrellisConfig {
             workshop: WorkshopConfig::default(),
             ai: AiConfig::default(),
             launcher: LauncherConfig::default(),
+            notifications: NotificationsConfig::default(),
         }
     }
 }
@@ -273,6 +277,7 @@ impl TrellisConfig {
         self.workshop.validate()?;
         self.ai.validate()?;
         self.launcher.validate()?;
+        self.notifications.validate()?;
         Ok(())
     }
 
