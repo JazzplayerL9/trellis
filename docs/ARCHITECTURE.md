@@ -51,7 +51,7 @@ flowchart TB
     end
 
     subgraph Sandbox["Sandboxed AI, Voice, Craft & MCP (cgroup v2 / Bubblewrap)"]
-        AI["trellis-ai<br/>• Cloud Providers + Local Ollama/llama.cpp<br/>• Workshop Dialogue Manager<br/>• MCP Client (stdio & Streamable HTTP)<br/>• Local Markdown/SQLite Memory"]
+        AI["trellis-ai<br/>• Cloud Providers + Local Ollama/llama.cpp<br/>• Workshop Dialogue Manager<br/>• MCP Client (stdio & Streamable HTTP)<br/>• Local TOML Memory"]
         Voice["trellis-voice<br/>• Local Wake-Word (openWakeWord/rustpotter)<br/>• PipeWire AEC + VAD + Barge-In<br/>• Local whisper.cpp STT & Piper/Kokoro TTS"]
         Craft["trellis-craft<br/>• CraftAnything + REA-Style MCP Inspector<br/>• MECHANICS.md / mechanics.json / ATTRIBUTION.md<br/>• Build + Headless Screencopy + AccessKit Checks"]
         MCP["External & AI-Authored Local MCP Servers<br/>(mcp.toml + Keyring Secrets + Sandbox)"]
@@ -167,7 +167,12 @@ Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repa
     * Configurable **hotkey listen mode** OR **auto-listen mode** with a user-configurable wake word/phrase (`openWakeWord` / `rustpotter`).
     * **Workshop / Co-Build Session Mode (Goal):** Speaking the wake word (or pressing the Workshop hotkey) starts a continuous back-and-forth voice dialogue using PipeWire Acoustic Echo Cancellation (AEC), local Voice Activity Detection (VAD), and **barge-in interruption**—narrating background builds, screenshot checks, and milestones concisely until you say *"stand down"*, hit the hotkey, or toggle Privacy Mode.
     * Local **`whisper.cpp`** (`whisper-rs`) STT + optional local **`Piper` / `Kokoro`** TTS so raw mic audio stays on the machine.
-* **Transparent Local Memory:** User-editable Markdown/TOML preferences (`~/.local/share/trellis/ai/preferences.md`) + local SQLite chat history (`history.db`), easily inspectable/wipeable and paused during Privacy Mode.
+* **Memory (implemented, `trellis_ai::memory`):** what the AI knows about the user across conversations is one private TOML file, `$XDG_STATE_HOME/trellis/memory/memory.toml` (`0700` folder, `0600` file, no symbolic links followed, atomic writes), that belongs to Trellis and not to a provider: Claude, Gemini and the local model are given the same entries, and `trellis-ai new` keeps it.
+  * **Who may write:** no model can. There is no memory tool and replies are never parsed for it. An entry is saved only when the user's own message begins with "remember ..." (recognised by code before any provider runs, and saved word for word), through `trellis-ai memory`, or by editing the file. "Forget ..." and "what do you remember?" work the same way. Reason: the AI reads window titles and screenshots that strangers control, and published attacks plant "preferences" exactly there.
+  * **Whose words:** only a message typed key by key in the chat panel counts as the user's own. Pasted or recalled text, and anything from `trellis-ai ask` outside the panel, is labelled `untrusted` and waits on a review list that is never given to a model; accepting it does not change that, typing it again (`trellis-ai memory edit N --text`) does. Every entry records its source, time, labels (`private`, `untrusted`; missing or unknown means both) and the labels of the conversation it was saved from, ready for the supervisor's conversation ledger (`memory::labels::Ledger`).
+  * **Data, not instructions:** entries are prepended to the user's turn as quoted lines under a heading saying so, never to the system prompt, and nothing that decides permissions reads memory.
+  * **Privacy:** memory given to a cloud provider leaves the laptop. An entry marked local only ("remember privately ...", `--local-only`) goes only to the local model; `[ai.memory] cloud = false` does that for all of them. Passwords, keys and tokens that look like ones are refused (and such a message is not passed on to a provider); a secret in ordinary words cannot be detected. Nothing is read or written during Privacy Blackout or while locked, and no memory text reaches the logs.
+  * **Control:** `trellis-ai memory` (`list`, `show`, `add`, `edit`, `approve`, `forget`, `forget --all`, `undo`, `path`); the chat panel shows "Remembered: ..." / "Forgot: ..." with `Ctrl+Z` to undo; `[ai.memory]` has `enabled`, `cloud`, `max_entries`, `max_entry_chars`, `prompt_chars`. Chat history in SQLite is *(planned)*.
 
 ---
 

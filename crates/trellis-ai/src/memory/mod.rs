@@ -13,19 +13,19 @@
 //! | [`store`] | the file's format, limits, merging of duplicates, undo |
 //! | [`intent`] | recognising "remember ..." and "forget ..." in the user's own message |
 //! | [`context`] | choosing entries for a prompt and writing them as data |
-//! | [`turn`] | one `ask`: **the write rule**, approval, who answers, blackout |
+//! | [`turn`] | one `ask`: **the write rule**, the review list, who answers, blackout |
 //! | [`cli`] | `trellis-ai memory`: list, show, add, edit, approve, forget, undo |
 //!
 //! # The rules, and where each one is enforced
 //! 1. **A model cannot write memory.** No tool, no parsing of replies ([`turn`]). Text gets
 //!    in only as the user's own message beginning with "remember", through `trellis-ai
 //!    memory`, or by editing the file.
-//! 2. **Only the user's own, accepted words are given to a model**
-//!    ([`context::may_give`]). Text typed in the chat panel in a conversation that has
-//!    read nothing from outside is in use as typed. Text typed after the conversation read
-//!    window titles or screenshots waits until the user confirms the exact text. Text
-//!    that was pasted, or whose origin is outside or unknown, goes to a review list and is
-//!    never given to a model, whatever is clicked: a planted "preference" cannot become
+//! 2. **Only the user's own words are given to a model** ([`context::may_give`]). A
+//!    "remember ..." typed key by key in the chat panel is saved by code from the typed
+//!    text alone, so it is in use at once whatever the conversation has read (the plan's
+//!    "clean run", done without a model). Text that was pasted or recalled, that did not
+//!    come from the panel, or whose origin is unknown goes to a **review list** and is
+//!    never given to a model, whatever is accepted: a planted "preference" cannot become
 //!    trusted text. The user can always type a note themselves.
 //! 3. **Every entry records where it came from** and carries labels set by code
 //!    ([`labels`]); missing or unknown labels mean the most restrictive ones.
@@ -39,15 +39,22 @@
 //!    ([`turn::MemorySession::begin`], [`cli::run`]).
 //! 7. **Local only means local only** ([`context::may_give`]): such an entry is given to
 //!    the local model and to nobody else, and `[ai.memory] cloud = false` makes that true
-//!    of all of them.
+//!    of all of them. It is a property of the stored entry, set by the user's words
+//!    ("remember privately ...") or command, which nothing in a conversation can flip.
 //!
 //! # What this does not do (yet), honestly
 //! * Memory given to a cloud provider has left the laptop, and "forget" cannot call it
 //!   back: the provider's own transcript (Claude Code and `agy` keep theirs on disk, and
 //!   on their servers under their terms) and Trellis's `local-conversation.json` may still
 //!   hold the block until `trellis-ai new`.
-//! * The model never proposes memories. That needs the confirmation card the terminal
-//!   tool is getting; the `pending` event and `approve --check` here are shaped to use it.
+//! * The model never proposes memories, so memory learns nothing by itself. That needs
+//!   the confirmation card the terminal tool is getting and the supervisor's ledger; the
+//!   `pending` event, the review list and [`store::Store::approve`] (bound to the
+//!   fingerprint of the text shown) are shaped for it.
+//! * A local-only entry given to the local model sits in that conversation; if a later
+//!   message in it is answered by a cloud provider, Trellis sends that provider only its
+//!   own conversation, but the plan's "local conversations started on purpose" are the
+//!   real answer and are not built. [`labels::GivenMemory::local_only`] tells the ledger.
 //! * Claude Code has an automatic memory of its own, separate from this one. Trellis
 //!   neither reads nor relies on it; turning it off for these runs is done where the
 //!   provider is started.

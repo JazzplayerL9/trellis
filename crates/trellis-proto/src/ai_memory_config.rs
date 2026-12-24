@@ -2,7 +2,7 @@
 //!
 //! ```toml
 //! [ai.memory]
-//! enabled = true        # false: nothing is read, saved or sent
+//! enabled = true        # false: the AI neither reads nor saves memory
 //! cloud = true          # false: memory only ever goes to the local model
 //! max_entries = 200     # the store refuses more than this
 //! max_entry_chars = 300 # longest single entry
@@ -31,8 +31,9 @@ pub const MEMORY_PROMPT_CHARS: std::ops::RangeInclusive<u16> = 200..=8000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiMemoryConfig {
-    /// Whether memory is used at all (default: on). Off means the file is neither read nor
-    /// written and no prompt carries memory.
+    /// Whether the AI uses memory at all (default: on). Off means an `ask` neither reads
+    /// nor writes the file and no prompt carries memory. `trellis-ai memory` still works,
+    /// so that what was saved can be looked at and erased.
     pub enabled: bool,
     /// Whether memory may be given to providers that run off this machine (default: yes).
     /// `false` treats every entry as local only.

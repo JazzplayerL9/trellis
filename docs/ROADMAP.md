@@ -79,7 +79,8 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [ ] `trellis-mcp` (part 2): keyring secrets, Streamable HTTP transport, inbound policy-gated Desktop MCP Server, `mcp.<server>.*` State Graph feeds
 - [ ] Git Auto-Commit + SQLite Action Ledger (`InverseAction`) + 3-tier Grant Pills + 15s dead-man's-switch watchdog + thin Tier-2 Flatpak/distro bridge + Reboot Continuation Checkpoints (`pending_reboot.json`)
 - [x] Chat panel: `Super+Space` opens `trellis-shell --chat` on the right edge (streamed replies from `trellis-ai ask --events`, stop, copy/paste, optional spoken replies through `[ai.voice]`; refused during Privacy Blackout)
-- [ ] `trellis-ai`: cloud providers + local `ollama`/`llama.cpp` fallback + local Markdown/SQLite memory
+- [x] AI memory: one private TOML file the user can read and edit (`trellis-ai memory`), written only from the user's own typed "remember ..." or the command, never by a model; labels and a review list for text of outside origin; local-only entries; refused secrets; panel line with `Ctrl+Z` undo
+- [ ] `trellis-ai`: cloud providers + local `ollama`/`llama.cpp` fallback + SQLite chat history; model-proposed memories behind a confirmation card
 
 ---
 
