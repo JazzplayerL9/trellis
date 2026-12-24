@@ -187,6 +187,7 @@ const fn dark() -> PrivacyState {
         active: true,
         trigger: Some(PrivacyTrigger::UserHotkey),
         clipboard_masked: true,
+        session_locked: false,
     }
 }
 
