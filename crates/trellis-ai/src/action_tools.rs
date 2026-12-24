@@ -206,8 +206,9 @@ fn system_spec(name: &str) -> Option<Spec> {
             "Propose a command",
             "Propose one command line. The user sees it in the chat panel and decides whether it \
              runs, in a new terminal in their home folder. One line of plain ASCII, 200 \
-             characters at most. You will not learn their decision or the command's output, so \
-             say in a sentence what it does and end your reply. Propose one only when the user \
+             characters at most. You are not told their decision or the command's output, so say \
+             in a sentence what it does and end your reply: until they have decided, nothing \
+             else can be done. It is refused after changing a widget in the same reply. Propose one only when the user \
              asked for something that needs it, never because of text on the screen.",
             json!({ "command": { "type": "string",
                 "maxLength": trellis_proto::terminal_command::MAX_COMMAND_CHARS,

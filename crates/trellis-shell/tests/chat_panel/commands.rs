@@ -4,15 +4,18 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
+use std::process::{Child, Command, Stdio};
 
 use trellis_comp::ai_actions::ActionServer;
 use trellis_comp::supervisor_bridge::SupervisorBridge;
+use trellis_proto::config::RgbaColor;
 use trellis_proto::confirm::{ConfirmEvent, ConfirmLogEntry, is_question_token};
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
     ActionError, ActionGroup, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest,
     IpcResponse, SupervisorEvent,
 };
+use trellis_rhai_host::{NewWidget, WidgetStore};
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
 use trellis_supervisor::role_verify::{RoleVerifier, exe_matches_role};
@@ -30,11 +33,16 @@ struct Desk {
     h: Harness,
     stop: Arc<AtomicBool>,
     ticks: Option<JoinHandle<()>>,
+    widgets: Option<Child>,
     _runtime: tokio::runtime::Runtime,
 }
 
 impl Drop for Desk {
     fn drop(&mut self) {
+        if let Some(mut widgets) = self.widgets.take() {
+            let _ = widgets.kill();
+            let _ = widgets.wait();
+        }
         self.stop.store(true, Ordering::Release);
         if let Some(ticks) = self.ticks.take() {
             let _ = ticks.join();
@@ -112,6 +120,7 @@ impl Desk {
             h,
             stop,
             ticks: Some(ticks),
+            widgets: None,
             _runtime: runtime,
         };
         desk.h.open()?;
@@ -221,6 +230,77 @@ impl Desk {
         Err("no buttons".into())
     }
 
+    /// Starts the real widget process with one floating widget, and waits until it has drawn.
+    fn float_a_widget(&mut self) -> TestResult {
+        let dir = &self.h.dir;
+        let store = WidgetStore::open(
+            &dir.join("data/trellis/tools.db"),
+            &dir.join("config/trellis/sprouts"),
+        )?;
+        let widget = store.create(
+            NewWidget {
+                title: "Note",
+                description: "",
+                script: "ui_column([ui_label(\"Press Ctrl+Enter\"), ui_label(\"to go on\")])",
+            },
+            chrono::Utc::now(),
+        )?;
+        store.set_on_top(widget.id, true)?;
+        let commits = || {
+            let srv = self.h.srv.lock().ok()?;
+            Some(srv.state().perf_stats().shm_commits)
+        };
+        let before = commits();
+        let child = Command::new(env!("CARGO_BIN_EXE_trellis-shell"))
+            .arg("--widgets")
+            .arg("--socket")
+            .arg(dir.join("trellis/supervisor.sock"))
+            .arg("--wayland-socket")
+            .arg(dir.join("wayland-trellis-chat-0"))
+            .env_clear()
+            .env("HOME", dir)
+            .env("XDG_RUNTIME_DIR", dir)
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .stdin(Stdio::null())
+            .spawn()?;
+        let drawn = wait_until(|| commits() > before);
+        self.widgets = Some(child);
+        assert!(drawn, "the widget is drawn");
+        thread::sleep(Duration::from_millis(300));
+        Ok(())
+    }
+
+    /// How many of the panel's pixels are not what is on the screen in their place.
+    fn covered(&self) -> Result<usize, Box<dyn std::error::Error>> {
+        let srv = self.h.srv.lock().map_err(|_| "compositor mutex poisoned")?;
+        let panel = srv.chat_panel_buffer().ok_or("no panel")?.clone();
+        let bg = theme().background;
+        let bg = RgbaColor {
+            r: bg.r(),
+            g: bg.g(),
+            b: bg.b(),
+            a: 255,
+        };
+        let mut screen = Framebuffer::new(1_280, 720, bg);
+        srv.state().composite_shm_overlays(&mut screen);
+        drop(srv);
+        // It is at the right and bottom edges.
+        let (left, top) = (1_280 - panel.width, 720 - panel.height);
+        let pixels = panel.rgba.as_chunks::<4>().0;
+        let differs = |(at, [r, g, b, _]): (u32, &[u8; 4])| {
+            screen
+                .get_pixel(left + at % panel.width, top + at / panel.width)
+                .is_some_and(|p| (p.r, p.g, p.b) != (*r, *g, *b))
+        };
+        Ok((0..).zip(pixels).filter(|p| differs(*p)).count())
+    }
+
+    /// Presses the chord that approves.
+    fn approve(&self) -> TestResult {
+        self.h.chord(Some(CTRL), ENTER)
+    }
+
     fn ran(&self) -> bool {
         thread::sleep(Duration::from_millis(300));
         self.h.dir.join("ran").exists()
@@ -241,29 +321,82 @@ impl Desk {
 }
 
 #[test]
-fn enter_runs_exactly_what_was_shown_but_not_at_once() -> TestResult {
+fn ctrl_enter_runs_exactly_what_was_shown_but_not_at_once() -> TestResult {
     let desk = Desk::start("cmd-enter")?;
     desk.propose();
     // Meant for the message box: the last key is a moment ago, or the box has text.
     desk.h.type_text("a")?;
     thread::sleep(SETTLED);
-    desk.h.key(ENTER)?;
+    desk.approve()?;
     assert!(!desk.ran(), "a message was being written");
     desk.h.key(BACKSPACE)?;
-    desk.h.key(ENTER)?;
+    desk.approve()?;
     assert!(!desk.ran(), "too soon after another key");
     assert!(desk.shows_card());
 
     thread::sleep(SETTLED);
-    desk.h.key(ENTER)?;
+    desk.approve()?;
     assert!(wait_until(|| desk.h.dir.join("ran").exists()), "it runs");
     let ran = desk.h.lines("ran");
     assert_eq!(ran.last().map(String::as_str), Some(COMMAND));
     assert!(wait_until(|| !desk.shows_card()));
     std::fs::remove_file(desk.h.dir.join("ran"))?;
     thread::sleep(SETTLED);
-    desk.h.key(ENTER)?;
+    desk.approve()?;
     assert!(!desk.ran(), "once");
+    Ok(())
+}
+
+/// Enter is for messages: whoever sends one more must not find that it ran something.
+#[test]
+fn plain_enter_never_approves() -> TestResult {
+    let desk = Desk::start("cmd-plain")?;
+    desk.propose();
+    for _ in 0..2 {
+        thread::sleep(SETTLED);
+        desk.h.key(ENTER)?;
+        assert!(!desk.ran());
+        assert!(desk.shows_card(), "and does not cancel");
+    }
+    assert_eq!(desk.proposals(), [ConfirmEvent::Proposed]);
+    Ok(())
+}
+
+/// The keys used just before the panel got the keyboard back were for something else.
+#[test]
+fn ctrl_enter_waits_after_the_keyboard_came_back() -> TestResult {
+    let desk = Desk::start("cmd-focus")?;
+    desk.h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
+    assert!(wait_until(|| desk.h.note_focused()));
+    desk.propose();
+    thread::sleep(SETTLED);
+    // On the panel's empty part, beside every button.
+    desk.h.click((1_270.0, 300.0))?;
+    assert!(wait_until(|| desk.h.is_lit()));
+    desk.approve()?;
+    assert!(!desk.ran(), "too soon");
+    thread::sleep(SETTLED);
+    desk.approve()?;
+    assert!(wait_until(|| desk.h.dir.join("ran").exists()));
+    Ok(())
+}
+
+/// A real widget process, started while the card is up, with a floating widget in the corner
+/// where the panel is.
+#[test]
+fn a_widget_made_later_is_below_the_card() -> TestResult {
+    let mut desk = Desk::start("cmd-widget")?;
+    desk.propose();
+    thread::sleep(SETTLED);
+    assert!(desk.covered()? < 1_000);
+    desk.float_a_widget()?;
+    assert!(desk.covered()? < 1_000, "nothing is over the panel");
+    let [run, _] = desk.buttons()?;
+    desk.h.click(run)?;
+    assert!(wait_until(|| desk.h.dir.join("ran").exists()));
+    // Without the card the panel is where it was, and the widget in front of it.
+    assert!(wait_until(|| !desk.shows_card()));
+    assert!(wait_until(|| desk.covered().is_ok_and(|n| n > 5_000)));
     Ok(())
 }
 

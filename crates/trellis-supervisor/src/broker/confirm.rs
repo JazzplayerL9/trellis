@@ -27,8 +27,9 @@ fn user_can_decide(privacy: &PrivacyState) -> Result<(), ActionError> {
 }
 
 impl SupervisorBroker {
-    /// Shows a command from the AI in the chat panel. The answer says only that it is shown:
-    /// what the user decides, and what the command prints, stays with the user.
+    /// Shows a command from the AI in the chat panel. The answer says only that it is shown.
+    /// The AI is not told the decision or the output, but it may see both later like anything
+    /// on the desktop: `desktop_state` lists the new window, `screenshot` shows it.
     pub(super) async fn propose_command(
         &self,
         role: ClientRole,
@@ -37,6 +38,8 @@ impl SupervisorBroker {
     ) -> ActionResult {
         self.may_act(role).await?;
         self.admit(None).await?;
+        // Not while an action is still under way: it would happen beside the proposal.
+        let _turn = self.actions.take_turn().await;
         let shown = self.show_command(question, command).await;
         if let Err(error) = &shown
             && error.code != ActionErrorCode::PrivacyBlackout
@@ -47,8 +50,8 @@ impl SupervisorBroker {
         }
         shown.map(|()| ActionReport {
             summary: "The command is shown to the user, who decides whether it runs in a new \
-                      terminal. You will not learn the decision or the output. Say in one \
-                      sentence what it does."
+                      terminal. You are not told the decision or the output. Say in one sentence \
+                      what it does, and end your reply: you can do nothing else until then."
                 .to_owned(),
             undo: None,
         })

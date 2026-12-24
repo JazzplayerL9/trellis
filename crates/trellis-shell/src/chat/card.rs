@@ -3,7 +3,8 @@
 //! It has a frame of its own colour and its own place, outside the conversation, so it cannot
 //! be taken for part of a reply, or a reply for it. It names the question it belongs to in the
 //! user's own words; the rest is Trellis's text and the exact content
-//! ([`trellis_proto::confirm::CardText`]), whatever its kind. That content is drawn character by
+//! ([`trellis_proto::confirm::CardText`]), whatever its kind, and always that Trellis does not
+//! judge it: no warning is not a good sign. That content is drawn character by
 //! character in the code font: no ligature can merge characters, and every character of it is
 //! on screen or there is no button to approve it. The same goes for a font that cannot tell all
 //! characters apart ([`crate::text::TextRenderer::shows_ascii`]).
@@ -77,7 +78,8 @@ impl CardBox {
             details: code_rows(&text.details, code, fonts),
             title: label(
                 &format!(
-                    "{} The AI proposed it; only this box says what it does.",
+                    "{} The AI proposed it; only this box says what it does. Trellis cannot \
+                     tell whether it is safe.",
                     text.title
                 ),
                 Tone::Normal,
@@ -173,7 +175,7 @@ impl CardBox {
             let run = cancel.saturating_sub(gap);
             let run = p.button(run, y, self.approve, theme.accent, Hit::Run(self.id));
             let room = run.saturating_sub(gap).saturating_sub(x);
-            let hint = format!("Enter: {} \u{b7} Esc: Cancel", self.approve);
+            let hint = format!("Ctrl+Enter: {} \u{b7} Esc: Cancel", self.approve);
             let hint = fonts.face(false).ellipsize(&hint, fonts.size_px, room);
             p.text(x, y.saturating_add(fonts.px(3)), &hint, false, theme.muted);
         }

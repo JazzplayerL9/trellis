@@ -302,10 +302,12 @@ allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
 - **Commands.** `terminal`, also off by default, lets the AI propose a command in the chat panel.
-  Each one runs only if you choose Run, in a new terminal, **with all your rights and no sandbox**.
-  Read it first: the warnings on the card, and the refusal of commands that name Trellis's own AI
-  programs or folders, only look at the text and protect against nothing deliberate. An approved
-  command can change your settings and what the AI remembers.
+  Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it), in a new
+  terminal, **with all your rights and no sandbox**. Read it first: the warnings on the card, and
+  the refusal of commands that name Trellis's own AI programs or folders, only look at the text and
+  protect against nothing deliberate, and a card without a warning is not a safe one. An approved
+  command can change your settings and what the AI remembers. The AI is not told what the command
+  printed, but it can look at the new window like at any other.
 
 What the AI can see and do is described under
 [Security and privacy](../README.md#security-and-privacy) in the README.

@@ -161,6 +161,7 @@ From general knowledge of these projects; no code was copied.
 | **`polkit`** (`pkexec` and its authentication agents) | LGPL-2.0-or-later *(behavior only)* | The dialog names the exact program, and the decision goes from the user's agent to the authority, never through the program that asked. |
 | **Firefox** (`security.dialog_enable_delay`) and **Chromium** permission prompts | MPL-2.0 / BSD-3-Clause *(behavior only)* | Security prompts ignore input for a moment after they appear. |
 | **POSIX Shell Command Language** (`sh -c` operands, *Quoting*, *Redirection*) | Specification | The command is one argument of a fixed script; which redirects overwrite. |
+| **Claude Code CLI reference** (`--mcp-config`) | Proprietary *(used as an external program)* | It takes a file as well as JSON, and a server's `env` is set for that server only, which keeps the question's token off the command line. |
 | **`shpool`** (`attach --cmd`) | Apache-2.0 *(used as an external program)* | A session that starts with a program of its own; its value is split by POSIX quoting. |
 
 ## Shell text rendering (`trellis-shell::text`, 2026-12-23)

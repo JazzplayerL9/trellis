@@ -12,11 +12,13 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use trellis_proto::confirm::{
     APPROVAL_LOG_FILE, ConfirmEvent, ConfirmLogEntry, Offer, Origin, PROPOSAL_LOG_FILE, Proposal,
 };
+use trellis_proto::conjure::ConjureStep;
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::terminal_command::{CommandRequest, TerminalCommand};
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionReport, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
-    IpcRequest, IpcResponse, PrivacyState, PrivacyTrigger, SupervisorEvent, TrellisConfig,
+    DesktopAction, IpcRequest, IpcResponse, PrivacyState, PrivacyTrigger, SupervisorEvent,
+    TrellisConfig,
 };
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
@@ -30,6 +32,7 @@ type TestResult = Result<(), AnyError>;
 const ONE: &str = "11111111111111111111111111111111";
 const TWO: &str = "22222222222222222222222222222222";
 const ALLOWED: &str = "[ai.actions]\nallow = [\"terminal\"]\n";
+const MORE: &str = "[ai.actions]\nallow = [\"terminal\", \"conjure\", \"focus\", \"volume\"]\n";
 
 struct Client {
     reader: BufReader<OwnedReadHalf>,
@@ -262,7 +265,7 @@ async fn an_approved_command_runs_once_and_is_logged() -> TestResult {
 
     let told = ai.propose(ONE, "echo \"hi\" > 'a b'").await??;
     assert!(
-        told.summary.contains("not learn the decision"),
+        told.summary.contains("not told the decision"),
         "{}",
         told.summary
     );
@@ -618,5 +621,104 @@ async fn proposals_count_as_actions() -> TestResult {
     // No panel shows the question, until even asking is too much.
     assert_eq!(codes.first(), Some(&ActionErrorCode::Unsupported));
     assert!(codes.contains(&ActionErrorCode::RateLimited), "{codes:?}");
+    Ok(())
+}
+
+fn widget(step: ConjureStep) -> IpcRequest {
+    IpcRequest::PerformAction(DesktopAction::Conjure {
+        step,
+        widget: Some("note".to_owned()),
+    })
+}
+
+/// The AI cannot put text or a window beside what the user is deciding about.
+#[tokio::test]
+async fn nothing_else_is_done_while_a_command_waits() -> TestResult {
+    let session = Session::start("alone", MORE, LONG)?;
+    let mut comp = session.compositor().await?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let volume = IpcRequest::PerformAction(DesktopAction::SetVolume { percent: 30 });
+    // Something to undo later.
+    ai.send(&volume).await?;
+    let SupervisorEvent::Action(request) = comp.event().await? else {
+        return Err("no action".into());
+    };
+    comp.send(&IpcRequest::AnswerAction {
+        id: request.id,
+        outcome: Ok(ActionReport {
+            summary: "Set.".to_owned(),
+            undo: Some(DesktopAction::SetVolume { percent: 50 }),
+        }),
+    })
+    .await?;
+    assert_eq!(comp.event().await?, ok());
+    assert!(matches!(
+        ai.event().await?,
+        SupervisorEvent::Response(IpcResponse::Action(Ok(_)))
+    ));
+
+    ai.propose(ONE, "ls").await??;
+    let offer = panel.offer().await?;
+    let mut another = session.connect(ClientRole::AiActions).await?;
+    for request in [
+        widget(ConjureStep::Create),
+        widget(ConjureStep::Update),
+        volume,
+        IpcRequest::UndoAction,
+    ] {
+        for client in [&mut ai, &mut another] {
+            let refused = client.result(&request).await?;
+            assert_eq!(
+                code(&refused),
+                Some(ActionErrorCode::RateLimited),
+                "{request:?}"
+            );
+        }
+    }
+    assert!(comp.quiet().await, "nothing reached the compositor");
+
+    // The refusals changed nothing, and after the decision all is as before.
+    panel.result(&answer(&offer, false)).await??;
+    ai.send(&IpcRequest::UndoAction).await?;
+    assert!(matches!(
+        comp.event().await?,
+        SupervisorEvent::Action(request)
+            if request.action == DesktopAction::SetVolume { percent: 50 }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_is_proposed_after_a_widget_was_changed_for_the_question() -> TestResult {
+    let session = Session::start("widget", MORE, LONG)?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    ai.result(&widget(ConjureStep::Create)).await??;
+    let refused = ai.propose(ONE, "ls").await?;
+    assert_eq!(code(&refused), Some(ActionErrorCode::RateLimited));
+    assert!(panel.quiet().await, "it is not shown");
+    // The next question starts afresh.
+    let mut next = session.panel(TWO).await?;
+    ai.propose(TWO, "ls").await??;
+    let _ = next.offer().await?;
+    Ok(())
+}
+
+/// A press meant for the one that just expired must not find another.
+#[tokio::test]
+async fn an_expired_command_is_the_last_one_for_its_question() -> TestResult {
+    let session = Session::start("last", ALLOWED, Duration::from_millis(300))?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    ai.propose(ONE, "ls").await??;
+    let first = panel.offer().await?;
+    assert_eq!(panel.event().await?, SupervisorEvent::OfferGone(first.id));
+    let second = ai.propose(ONE, "rm x").await?;
+    assert_eq!(code(&second), Some(ActionErrorCode::RateLimited));
+    assert!(panel.quiet().await, "it is not shown");
+    let mut next = session.panel(TWO).await?;
+    ai.propose(TWO, "ls").await??;
+    let _ = next.offer().await?;
     Ok(())
 }

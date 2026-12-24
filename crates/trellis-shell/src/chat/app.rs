@@ -185,7 +185,8 @@ pub(super) struct App {
     link: Option<Link>,
     /// What waits for the user's decision, always from question number [`Self::runs`].
     card: Option<Card>,
-    /// When a key was last used.
+    /// When a key was last used (Control alone does not count: the chord that approves starts
+    /// with it), or the keyboard came to the panel.
     last_key: Option<Instant>,
     speaker: Speaker,
 }
@@ -257,7 +258,10 @@ impl App {
 
     /// The panel got or lost the keyboard. Nothing but its look changes.
     pub(super) fn set_focused(&mut self, focused: bool) {
-        if !focused {
+        if focused {
+            // What was typed until now was for another window.
+            self.last_key = Some(Instant::now());
+        } else {
             self.keyboard.release_all();
         }
         if self.view.set_focused(focused) {
@@ -347,6 +351,7 @@ impl App {
                 self.dirty = true;
                 self.run = None;
                 self.model.run_ended(&why);
+                self.end_question_if_done();
             }
         }
     }
@@ -355,6 +360,14 @@ impl App {
     fn end_question(&mut self) {
         self.link = None;
         self.drop_card();
+    }
+
+    /// Ends the question once its run is over and no card waits: whatever still has its token
+    /// can then propose nothing.
+    fn end_question_if_done(&mut self) {
+        if self.run.is_none() && self.card.is_none() {
+            self.end_question();
+        }
     }
 
     /// Takes the card away and shows the reply's text again.
@@ -371,7 +384,11 @@ impl App {
         };
         let question = self.model.question().unwrap_or_default();
         let (id, what) = (offer.id, offer.what.clone());
-        self.card = Card::new(offer, (link.token(), question), Instant::now());
+        // Not from this reply if that has ended.
+        self.card = self
+            .run
+            .as_ref()
+            .and_then(|_| Card::new(offer, (link.token(), question), Instant::now()));
         if self.card.is_none() {
             let _ = link.answer(id, what, false);
             return;
@@ -394,9 +411,15 @@ impl App {
                     self.drop_card();
                     self.model.set_notice("The proposal has expired");
                 }
+                self.end_question_if_done();
             }
-            ConfirmMessage::Answered(Ok(report)) => self.model.set_notice(&report.summary),
-            ConfirmMessage::Answered(Err(error)) => self.model.set_notice(&error.message),
+            ConfirmMessage::Answered(result) => {
+                match result {
+                    Ok(report) => self.model.set_notice(&report.summary),
+                    Err(error) => self.model.set_notice(&error.message),
+                }
+                self.end_question_if_done();
+            }
             ConfirmMessage::Closed => self.end_question(),
         }
     }
@@ -416,7 +439,7 @@ impl App {
         }
     }
 
-    /// Takes Enter and Escape while a command waits. Returns whether the key was for it.
+    /// Takes the keys that decide while a proposal waits. Returns whether the key was for it.
     fn decide_by_key(&mut self, command: &Command, before: Option<Instant>) -> bool {
         let Some(card) = &self.card else {
             return false;
@@ -424,13 +447,18 @@ impl App {
         let box_empty = self.model.editor.text().is_empty();
         match command {
             Command::Close => self.decide(false),
-            Command::Send if box_empty => {
+            Command::Approve => {
                 let on_screen = self.areas.iter().any(|a| a.hit == Hit::Run(card.id()));
-                if on_screen && card.takes_enter(Instant::now(), before, box_empty) {
+                if on_screen && card.takes_chord(Instant::now(), before, box_empty) {
                     self.decide(true);
-                } else {
+                } else if box_empty {
                     self.too_soon();
+                } else {
+                    self.say("There is a message in the box: click the button to approve");
                 }
+            }
+            Command::Send if box_empty => {
+                self.say("Enter only sends messages: click the button or press Ctrl+Enter");
             }
             _ => return false,
         }
@@ -438,9 +466,12 @@ impl App {
     }
 
     fn too_soon(&mut self) {
+        self.say("Read the proposal first, then decide again");
+    }
+
+    fn say(&mut self, notice: &str) {
         self.dirty = true;
-        self.model
-            .set_notice("Read the proposal first, then decide again");
+        self.model.set_notice(notice);
     }
 
     fn send(&mut self) {
@@ -489,7 +520,10 @@ impl App {
 
     /// A key went down (`code` is its evdev code).
     pub(super) fn key_pressed(&mut self, code: u32) {
-        let before = self.last_key.replace(Instant::now());
+        let before = self.last_key;
+        if !self.keyboard.is_control(code) {
+            self.last_key = Some(Instant::now());
+        }
         let Some(command) = self.keyboard.command(code) else {
             return;
         };
@@ -548,7 +582,8 @@ impl App {
             Command::Page(up) => self.view.scroll_page(up),
             Command::Edge(true) => self.view.scroll_to_start(),
             Command::Edge(false) => self.view.scroll_to_end(),
-            Command::Close => {}
+            // Without a proposal there is nothing to approve.
+            Command::Approve | Command::Close => {}
         }
     }
 
@@ -705,6 +740,12 @@ impl App {
             (&self.model, self.card.as_ref()),
             &mut self.view,
         );
+        // With the frame that shows the card, so that nothing is above it from the start.
+        panel.layer.set_layer(if self.card.is_some() {
+            Layer::Overlay
+        } else {
+            Layer::Top
+        });
         let surface = panel.layer.wl_surface();
         surface.set_buffer_scale(scale);
         surface.damage_buffer(0, 0, wi, hi);

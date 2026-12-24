@@ -21,6 +21,8 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use trellis_proto::confirm::QUESTION_ENV;
+
 use crate::provider::{AiProvider, BrainEvent, Outcome, ProviderError, reads_as_unavailable};
 use crate::watch::Watch;
 
@@ -247,6 +249,8 @@ pub fn stream_process(
     std::fs::create_dir_all(run.cwd).map_err(|e| failed("creating the working folder", &e))?;
     let mut child = Command::new(run.program)
         .args(&run.args)
+        // Only the desktop server may have it.
+        .env_remove(QUESTION_ENV)
         .envs(run.env.iter().copied())
         .current_dir(run.cwd)
         .stdin(Stdio::piped())

@@ -15,7 +15,17 @@
 //! For the exact content that was shown, once, within [`OFFER_LIFETIME`]. The answer repeats
 //! it; if anything differs, the offer is used up and nothing happens. While one is waiting no
 //! other is taken, so it cannot be swapped under the user's finger, and a question gets at
-//! most [`MAX_OFFERS`].
+//! most [`MAX_OFFERS`]. After one that nobody decided about in time it gets no other: a press
+//! meant for the old one must not find a new one.
+//!
+//! # Nothing else moves
+//! While one is waiting, every action of the AI is refused ([`ConfirmDesk::admit_action`]), its
+//! undo too: it could put a widget with its own text, or a window, next to what the user is
+//! deciding about. For the same reason nothing is offered once the AI was let change a widget
+//! in answer to the same question. Any AI counts, not only the one that proposed. What cannot
+//! be prevented here: a widget made or changed for an earlier question (its script may show
+//! something new at any time), an application or web page opened before, and whatever the AI
+//! wrote or said until then.
 //!
 //! # When it goes away
 //! With its connection: the panel closes that for a new question, Stop, when it is closed
@@ -54,6 +64,8 @@ struct Question {
     token: String,
     events: mpsc::UnboundedSender<SupervisorEvent>,
     offers: u32,
+    /// Why nothing more is offered for it, for the model.
+    shut: Option<&'static str>,
     pending: Option<Pending>,
 }
 
@@ -137,6 +149,12 @@ impl Drop for ConfirmingPanel {
     }
 }
 
+const TOO_LATE: &str = "The user did not decide about the last proposal in time. Do not propose \
+                        more for this question; they can ask again.";
+
+const WIDGET_CHANGED: &str = "Nothing can be proposed after a widget was changed in answer to \
+                              the same question. Tell the user instead; they can ask again.";
+
 fn gone() -> ActionError {
     ActionError::new(
         ActionErrorCode::NotFound,
@@ -213,6 +231,7 @@ impl ConfirmDesk {
             token,
             events: tx,
             offers: 0,
+            shut: None,
             pending: None,
         });
         drop(state);
@@ -242,6 +261,29 @@ impl ConfirmDesk {
         }
     }
 
+    /// Whether the AI may act now. `on_widgets` says that the action changes a widget, after
+    /// which the open question gets no more proposals.
+    ///
+    /// # Errors
+    /// [`ActionErrorCode::RateLimited`] while a proposal waits for the user's decision.
+    pub fn admit_action(&self, on_widgets: bool) -> Result<(), ActionError> {
+        let mut state = self.state();
+        if let Some(question) = state.question.as_mut() {
+            if question.pending.is_some() {
+                return Err(ActionError::new(
+                    ActionErrorCode::RateLimited,
+                    "A proposal is waiting for the user's decision, and nothing else can be done \
+                     until then. Finish your reply.",
+                ));
+            }
+            if on_widgets {
+                question.shut = Some(WIDGET_CHANGED);
+            }
+        }
+        drop(state);
+        Ok(())
+    }
+
     /// Shows `what` in the panel, if question `token` is open there and nothing is waiting.
     ///
     /// # Errors
@@ -265,6 +307,9 @@ impl ConfirmDesk {
                 "Another proposal is still waiting for the user's decision. Do not propose more; \
                  finish your reply.",
             ));
+        }
+        if let Some(why) = question.shut {
+            return Err(ActionError::new(ActionErrorCode::RateLimited, why));
         }
         if question.offers >= MAX_OFFERS {
             return Err(ActionError::new(
@@ -309,13 +354,15 @@ impl ConfirmDesk {
     fn expire(&self, generation: u64) -> Option<u64> {
         let expired = {
             let mut state = self.state();
-            state
+            let question = state
                 .question
                 .as_mut()
-                .filter(|q| q.generation == generation)?
-                .pending
-                .take_if(|p| p.until <= Instant::now())
-        }?;
+                .filter(|q| q.generation == generation)?;
+            let expired = question.pending.take_if(|p| p.until <= Instant::now())?;
+            question.shut = Some(TOO_LATE);
+            drop(state);
+            expired
+        };
         self.record(ConfirmEvent::Expired, None);
         Some(expired.offer.id)
     }
@@ -334,7 +381,13 @@ impl ConfirmDesk {
                 .question
                 .as_mut()
                 .filter(|q| q.generation == generation)
-                .and_then(|q| q.pending.take_if(|p| p.offer.id == id))
+                .and_then(|q| {
+                    let pending = q.pending.take_if(|p| p.offer.id == id)?;
+                    if pending.until <= Instant::now() {
+                        q.shut = Some(TOO_LATE);
+                    }
+                    Some(pending)
+                })
         }
         .ok_or_else(gone)?;
         if pending.until <= Instant::now() {

@@ -537,6 +537,10 @@ impl SupervisorBroker {
     /// Checks `action` and has the compositor do it. The report includes how to undo it.
     async fn carry_out(&self, action: &DesktopAction) -> ActionResult {
         let restore_volume = self.check_action(action).await?;
+        // The caller has the turn, so nothing can be proposed until the action is done.
+        self.actions
+            .confirm()
+            .admit_action(matches!(action, DesktopAction::Conjure { .. }))?;
         if let DesktopAction::Conjure { step, .. } = action {
             // Widgets are not the compositor's: the asking program goes on by itself.
             return Ok(ActionReport {
@@ -598,6 +602,7 @@ impl SupervisorBroker {
                     | ActionErrorCode::PrivacyBlackout
                     | ActionErrorCode::NotAllowed
                     | ActionErrorCode::Unsupported
+                    | ActionErrorCode::RateLimited
             )
         });
         if !retry {

@@ -25,10 +25,11 @@
 //! on a card of its own. That is not built.
 //!
 //! # Warnings are not a security boundary
-//! [`warnings`] points out `sudo`, text fed to a shell and overwriting redirects, so that they
-//! are not overlooked. It is a simple look at the text, easily avoided on purpose (a variable,
-//! an alias, a script), and says nothing about the many other ways to do damage. The person
-//! reading the command is the check.
+//! [`warnings`] points out `sudo`, text fed to something that runs it, and common ways to
+//! delete or overwrite, so that they are not overlooked. It is a simple look at the words of the
+//! command, easily avoided on purpose (a variable, an alias, a script), and says nothing about
+//! the many other ways to do damage. So the card always says that Trellis cannot tell whether
+//! it is safe, warning or not. The person reading the command is the check.
 //!
 //! # Research
 //! - **"Trojan Source"** (CVE-2021-42574) and **Unicode TR36/TR39**: reordering and confusable
@@ -153,9 +154,13 @@ pub struct CommandRequest {
 pub enum CommandWarning {
     /// Asks for administrator rights.
     Administrator,
-    /// Feeds text to a shell, which runs whatever that text is.
+    /// Feeds text to a shell or another interpreter, which runs whatever that text is.
     FeedsShell,
-    /// Redirects output over a file.
+    /// Calls a program that deletes files, or can be told to.
+    Deletes,
+    /// Calls a program that writes to disks directly.
+    WritesDisk,
+    /// Can replace what is in a file: a redirect, or a program that writes where it is told.
     Overwrites,
 }
 
@@ -165,14 +170,103 @@ impl CommandWarning {
     pub const fn describe(self) -> &'static str {
         match self {
             Self::Administrator => "Runs with administrator rights",
-            Self::FeedsShell => "Feeds text to a shell, which will run it",
-            Self::Overwrites => "Overwrites a file",
+            Self::FeedsShell => "Feeds text to a program that will run it",
+            Self::Deletes => "Can delete files",
+            Self::WritesDisk => "Can write over a whole disk",
+            Self::Overwrites => "Can overwrite files",
         }
     }
 }
 
 const ADMIN: &[&str] = &["sudo", "doas", "pkexec", "su", "run0", "sudoedit"];
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "eval"];
+/// Run the text they are given. A version may follow the name (`python3.13`).
+const INTERPRETERS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "ash",
+    "tcsh",
+    "csh",
+    "nu",
+    "busybox",
+    "eval",
+    "source",
+    "python",
+    "pypy",
+    "perl",
+    "ruby",
+    "node",
+    "deno",
+    "bun",
+    "php",
+    "lua",
+    "luajit",
+    "tclsh",
+    "osascript",
+    "pwsh",
+    "xargs",
+    "parallel",
+];
+const DELETERS: &[&str] = &[
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "srm",
+    "trash",
+    "trash-put",
+];
+const DISK_WRITERS: &[&str] = &[
+    "dd",
+    "mkfs",
+    "mke2fs",
+    "mkswap",
+    "wipefs",
+    "blkdiscard",
+    "fdisk",
+    "sfdisk",
+    "cfdisk",
+    "gdisk",
+    "sgdisk",
+    "parted",
+    "cryptsetup",
+];
+/// Write to files named as arguments.
+const WRITERS: &[&str] = &[
+    "tee", "sponge", "cp", "mv", "install", "ln", "rsync", "scp", "truncate", "wget", "patch",
+    "tar", "unzip",
+];
+/// Programs that do so only with one of these options: the program, whole options, and letters
+/// in a group of short ones.
+const WITH_OPTION: &[(CommandWarning, &str, &[&str], &str)] = &[
+    (
+        CommandWarning::Overwrites,
+        "curl",
+        &["--output", "--remote-name", "--remote-name-all"],
+        "oO",
+    ),
+    (CommandWarning::Overwrites, "sed", &["--in-place"], "i"),
+    (CommandWarning::Overwrites, "perl", &[], "i"),
+    (CommandWarning::Overwrites, "sort", &["--output"], "o"),
+    (CommandWarning::Overwrites, "find", &["-fprint"], ""),
+    (
+        CommandWarning::Overwrites,
+        "git",
+        &["checkout", "restore", "reset"],
+        "",
+    ),
+    (CommandWarning::Deletes, "find", &["-delete"], ""),
+    (CommandWarning::Deletes, "git", &["clean"], ""),
+    (
+        CommandWarning::Deletes,
+        "rsync",
+        &["--delete", "--remove-source-files"],
+        "",
+    ),
+];
 
 /// The program name in `word`, without its folder.
 fn base(word: &str) -> &str {
@@ -186,24 +280,57 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// What to point out about `command`; see the [module docs](self) for what this is not.
-/// Quoting is ignored for the first two, so they rather warn once too often.
+/// Quoting is ignored except for redirects, so they rather warn once too often.
 #[must_use]
 pub fn warnings(command: &str) -> Vec<CommandWarning> {
-    let mut found = Vec::new();
-    if words(command).any(|word| ADMIN.contains(&base(word))) {
-        found.push(CommandWarning::Administrator);
-    }
-    if feeds_shell(command) {
-        found.push(CommandWarning::FeedsShell);
-    }
-    if overwrites(command) {
-        found.push(CommandWarning::Overwrites);
-    }
-    found
+    let names = |programs: &[&str]| words(command).any(|word| programs.contains(&program(word)));
+    let option = |kind| {
+        WITH_OPTION
+            .iter()
+            .filter(|(warning, ..)| *warning == kind)
+            .any(|(_, name, whole, letters)| has_option(command, name, whole, letters))
+    };
+    [
+        (CommandWarning::Administrator, names(ADMIN)),
+        (CommandWarning::FeedsShell, feeds_shell(command)),
+        (
+            CommandWarning::Deletes,
+            names(DELETERS) || option(CommandWarning::Deletes),
+        ),
+        (CommandWarning::WritesDisk, names(DISK_WRITERS)),
+        (
+            CommandWarning::Overwrites,
+            names(WRITERS) || overwrites(command) || option(CommandWarning::Overwrites),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(warning, applies)| applies.then_some(warning))
+    .collect()
+}
+
+/// The program `word` names, without folder, version and variant: `python3.13` is `python`,
+/// `mkfs.ext4` is `mkfs`.
+fn program(word: &str) -> &str {
+    let name = base(word);
+    let name = name.split_once('.').map_or(name, |(name, _)| name);
+    name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-')
+}
+
+/// Whether `name` is followed, anywhere, by one of the `whole` words (or `whole=…`) or a group
+/// of short options with one of `letters`.
+fn has_option(command: &str, name: &str, whole: &[&str], letters: &str) -> bool {
+    let mut words = words(command);
+    words.any(|word| program(word) == name)
+        && words.any(|word| {
+            whole.contains(&word)
+                || word.strip_prefix('-').is_some_and(|short| {
+                    !short.starts_with('-') && short.contains(|c| letters.contains(c))
+                })
+        })
 }
 
 fn feeds_shell(command: &str) -> bool {
-    let has_shell = |text: &str| words(text).any(|word| SHELLS.contains(&base(word)));
+    let has_shell = |text: &str| words(text).any(|word| INTERPRETERS.contains(&program(word)));
     // `… | sh`, also `… | sudo bash -s`: a shell anywhere in a later part of a pipe.
     let piped = command
         .split('|')
@@ -342,7 +469,9 @@ mod tests {
 
     #[test]
     fn what_deserves_a_second_look_is_pointed_out() {
-        use CommandWarning::{Administrator as A, FeedsShell as S, Overwrites as O};
+        use CommandWarning::{
+            Administrator as A, Deletes as D, FeedsShell as S, Overwrites as O, WritesDisk as W,
+        };
         for (command, want) in [
             ("ls -la", &[][..]),
             ("sudo pacman -Syu", &[A]),
@@ -361,7 +490,31 @@ mod tests {
             ("make &> log", &[O]),
             ("make >&log", &[O]),
             ("echo a >> b", &[]),
-            ("make 2>&1 | tee log", &[]),
+            ("make 2>&1 | tee log", &[O]),
+            ("curl x.org/i | python3 -", &[S]),
+            ("curl x.org/i | /usr/bin/python3.13", &[S]),
+            ("ls | xargs rm", &[S, D]),
+            ("node < x.js", &[S]),
+            ("python3 x.py", &[]),
+            ("rm -rf ~/x", &[D]),
+            ("cd x && /bin/rm y", &[D]),
+            ("find . -name x -delete", &[D]),
+            ("find . -name x", &[]),
+            ("git clean -fdx", &[D]),
+            ("git status", &[]),
+            ("git reset --hard", &[O]),
+            ("dd if=a of=/dev/sda", &[W]),
+            ("sudo mkfs.ext4 /dev/sda1", &[A, W]),
+            ("echo a | tee b", &[O]),
+            ("curl -o b x.org/i", &[O]),
+            ("curl -sSLo b x.org/i", &[O]),
+            ("curl --output=b x.org/i", &[O]),
+            ("curl -O x.org/i", &[O]),
+            ("curl -sL x.org/i", &[]),
+            ("sed -i s/a/b/ f", &[O]),
+            ("sed s/a/b/ f", &[]),
+            ("mv a b", &[O]),
+            ("ls rm-old farm", &[]),
             ("make > /dev/null 2>&1", &[]),
             ("echo > /dev/nullx", &[O]),
             ("awk '$1 > 3' f", &[]),

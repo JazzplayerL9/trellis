@@ -41,7 +41,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
@@ -62,9 +62,7 @@ use trellis_proto::{
 use crate::action_limits::{ActionLimits, TooFast};
 use crate::confirm::ConfirmDesk;
 
-/// How long the compositor gets to answer. Longer than its own limit for `wpctl` and
-/// `brightnessctl`, so their failures are reported as such.
-pub const ACTION_TIMEOUT: Duration = Duration::from_secs(3);
+pub use trellis_proto::ai_actions::ACTION_TIMEOUT;
 
 /// Largest size of one audit log file; there are at most four.
 pub const MAX_LOG_BYTES: u64 = 256 * 1024;

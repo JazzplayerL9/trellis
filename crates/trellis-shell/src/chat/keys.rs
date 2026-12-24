@@ -16,6 +16,9 @@ pub enum Command {
     Close,
     /// Send the message.
     Send,
+    /// Approve the proposal on screen. Its own chord, so that sending can never approve; it
+    /// does nothing else.
+    Approve,
     /// Stop the running reply.
     Stop,
     /// Start a new conversation.
@@ -79,6 +82,9 @@ pub fn command_for(sym: u32, text: &str, mods: Mods) -> Option<Command> {
     let command = match sym {
         k::KEY_Escape => C::Close,
         k::KEY_Return | k::KEY_KP_Enter if mods.shift => C::Insert("\n".to_owned()),
+        k::KEY_Return | k::KEY_KP_Enter if mods.ctrl => {
+            return (!mods.alt).then_some(C::Approve);
+        }
         k::KEY_Return | k::KEY_KP_Enter => C::Send,
         k::KEY_Up | k::KEY_KP_Up => C::Up,
         k::KEY_Down | k::KEY_KP_Down => C::Down,
@@ -155,6 +161,8 @@ mod tests {
     #[test]
     fn control_chords_never_type() {
         for (sym, want) in [
+            (k::KEY_Return, Some(Command::Approve)),
+            (k::KEY_KP_Enter, Some(Command::Approve)),
             (k::KEY_period, Some(Command::Stop)),
             (k::KEY_n, Some(Command::New)),
             (k::KEY_c, Some(Command::Copy)),

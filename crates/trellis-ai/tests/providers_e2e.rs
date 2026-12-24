@@ -56,7 +56,7 @@ impl Sandbox {
         let path = self.path(&format!("bin/{name}"));
         let log = self.path(name);
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\npwd > '{log}.cwd'\nenv > '{log}.env'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\nfor a; do case $a in */ai-mcp-*.json) cat \"$a\";; esac; done > '{log}.mcp'\npwd > '{log}.cwd'\nenv > '{log}.env'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
             log = log.display()
         );
         install_executable(&path, script.as_bytes())?;
@@ -695,11 +695,16 @@ fn commands_are_only_offered_to_an_answer_the_panel_shows() -> TestResult {
         sb.config(config)?;
         let out = sb.trellis_ai_for(token, &args)?;
         assert!(out.status.success(), "{}", text(&out.stderr));
-        let given = sb
-            .read("bin/claude.args")
-            .or_else(|_| sb.read("claude.args"))?;
+        let given = sb.read("claude.args")?;
         let tool = given.contains("mcp__trellis__run_in_terminal");
-        assert_eq!(given.contains(TOKEN), tool, "{given}");
+        // Only the desktop server gets the token: not on a command line, which every program
+        // can read, and not in the environment of `claude`.
+        assert!(!given.contains(TOKEN), "{given}");
+        assert!(!sb.read("claude.env")?.contains(QUESTION_ENV));
+        let server = format!(r#""env":{{"{QUESTION_ENV}":"{TOKEN}"}}"#);
+        assert_eq!(sb.read("claude.mcp")?.contains(&server), tool);
+        let left = std::fs::read_dir(sb.path("run/trellis")).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "the file is gone");
         assert_eq!(given.contains("propose one with"), tool, "{given}");
         Ok::<bool, Box<dyn std::error::Error>>(tool)
     };

@@ -18,6 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use trellis_proto::confirm::QUESTION_ENV;
 use trellis_proto::conjure::ConjureStep;
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
 
@@ -240,6 +241,7 @@ pub fn run(
     let mut child = Running(
         Command::new(program)
             .arg("--widget-tool")
+            .env_remove(QUESTION_ENV)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

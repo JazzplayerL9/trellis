@@ -166,6 +166,12 @@ pub struct DesktopServer {
     pub program: PathBuf,
     /// Its arguments (the sockets it reads).
     pub args: Vec<String>,
+    /// The chat panel's token for the question being answered, without which no command can be
+    /// proposed. It goes to the server in its environment ([`QUESTION_ENV`]), never as an
+    /// argument, which every program can read, and never to the provider's own program.
+    ///
+    /// [`QUESTION_ENV`]: trellis_proto::confirm::QUESTION_ENV
+    pub question: Option<String>,
     /// The action groups the user allows. Decides which tools the server offers, which of
     /// them the provider may call without asking, and what the model is told.
     pub actions: Vec<ActionGroup>,
@@ -347,6 +353,7 @@ mod tests {
         let server = |actions: &[ActionGroup]| DesktopServer {
             program: "x".into(),
             args: vec!["--a".to_owned()],
+            question: None,
             actions: actions.to_vec(),
         };
         let off = server(&[]);

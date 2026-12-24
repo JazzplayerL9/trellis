@@ -2,7 +2,8 @@
 //!
 //! Started by the model's client (Claude Code or `agy` run by `trellis-ai`, or `trellis-ai`'s
 //! own local loop), never by hand. Reads one JSON-RPC message per line on stdin and answers on
-//! stdout; logs go to stderr.
+//! stdout; logs go to stderr. The chat panel's token for the question being answered, needed to
+//! propose commands, comes in [`QUESTION_ENV`]: arguments can be read by every program.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::PathBuf;
@@ -13,6 +14,7 @@ use trellis_ai::desktop::LiveDesktop;
 use trellis_ai::mcp_server::McpServer;
 use trellis_mcp::jsonrpc::MAX_MESSAGE_BYTES;
 use trellis_proto::ActionGroup;
+use trellis_proto::confirm::QUESTION_ENV;
 
 /// Serve the Trellis desktop to an AI model over MCP (stdio).
 #[derive(Debug, Parser)]
@@ -36,9 +38,6 @@ struct Cli {
     /// supervisor still refuses whatever the user's `[ai.actions]` leaves out.
     #[arg(long, value_delimiter = ',')]
     allow_actions: Vec<ActionGroup>,
-    /// The chat panel's token for the question being answered; needed to propose commands.
-    #[arg(long)]
-    question: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -69,7 +68,7 @@ fn serve(cli: &Cli) -> std::io::Result<()> {
         .or_else(|| trellis_shot::default_capture_socket().ok());
     let mut desktop = LiveDesktop::new(supervisor, capture)?
         .with_capture_timeout(std::time::Duration::from_millis(cli.capture_timeout_ms))
-        .with_question(cli.question.clone());
+        .with_question(std::env::var(QUESTION_ENV).ok());
     if let Some(program) = &cli.widget_program {
         desktop = desktop.with_widget_program(program.clone());
     }

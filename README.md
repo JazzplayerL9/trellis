@@ -235,9 +235,10 @@ to type, click, or read files. `[ai.actions] allow = []` makes it read-only.
 Actions are rate-limited and logged on your computer without window titles.
 
 It cannot run commands. If you add `"terminal"` to `[ai.actions] allow`, it can propose one in the
-chat panel, and you choose Run or Cancel each time. A command you run is **not sandboxed**: it has
+chat panel, and you choose Run (click, or Ctrl+Enter) or Cancel each time. A command you run is **not sandboxed**: it has
 all your rights, also over Trellis's settings and what the AI remembers. The warnings on the card
-only look at the text, so reading the command is the protection.
+only look at the text, and no warning does not mean it is safe: reading the command is the
+protection. The AI can look at the terminal it opens like at any other window.
 
 `gemini` is a plain chat: it gets your words only, no window list, no screenshots and no actions.
 

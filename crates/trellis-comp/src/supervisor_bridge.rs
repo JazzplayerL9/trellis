@@ -24,6 +24,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info};
+use trellis_proto::ai_actions::MAX_ACTION_AGE;
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
     ActionResult, ClientRole, IpcRequest, MAX_IPC_FRAME_BYTES, PrivacyState, SupervisorEvent,
@@ -42,10 +43,6 @@ enum BridgeMsg {
 /// Most actions waiting for the frame loop. The supervisor hands over one at a time, so this
 /// only bounds a misbehaving one; the excess is dropped and times out there.
 const MAX_WAITING_ACTIONS: usize = 16;
-
-/// An action that waited this long is dropped: the supervisor has reported a timeout by then,
-/// and nothing should move long after it was asked for.
-const MAX_ACTION_AGE: Duration = Duration::from_secs(3);
 
 /// Non-blocking handle used by `trellis-comp` to stream live state into `trellis-supervisor`.
 pub struct SupervisorBridge {
@@ -309,6 +306,13 @@ mod tests {
         action_tx.send((Instant::now(), request(2)))?;
         assert_eq!(bridge.take_actions(), [request(2)]);
         Ok(())
+    }
+
+    /// What the supervisor reports as failed must not happen after that.
+    #[test]
+    fn a_late_action_is_done_before_the_supervisor_gives_up() {
+        let slowest = MAX_ACTION_AGE + crate::ai_actions::LEVEL_TIMEOUT;
+        assert!(slowest < trellis_proto::ai_actions::ACTION_TIMEOUT);
     }
 
     /// Whoever asked for a change looks at the desktop next, and must find it changed.

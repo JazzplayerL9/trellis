@@ -269,6 +269,13 @@ impl HeadlessWaylandState {
 
     /// Mapped free layer surfaces on the requested side of the windows, in paint order
     /// (background before bottom, top before overlay, older before newer).
+    ///
+    /// On `overlay` two surfaces come after the others, whenever those were made: the chat
+    /// panel, which moves there while a proposal waits for the user's decision, so that nothing
+    /// can cover what the user is about to approve; and above it only a surface that holds the
+    /// keyboard exclusively (a menu), because then the panel gets no keys. Both painting and
+    /// the pointer use this order. A client is known by its namespace alone, so another program
+    /// that calls itself the chat panel gets the same place.
     fn free_layers_in_paint_order(
         &self,
         above: bool,
@@ -289,8 +296,14 @@ impl HeadlessWaylandState {
             Layer::Top => 2,
             Layer::Overlay => 3,
         };
-        // Stable: surfaces on the same layer keep creation order.
-        found.sort_by_key(|(_, _, layer)| rank(*layer));
+        let menu = self.exclusive_keyboard_layer();
+        let raised = |ls: &LayerSurface, layer: Layer| match layer {
+            Layer::Overlay if menu.as_ref() == Some(ls.wl_surface()) => 2_u8,
+            Layer::Overlay if has_namespace(ls, CHAT_PANEL_NAMESPACE) => 1,
+            _ => 0,
+        };
+        // Stable: other surfaces on the same layer keep creation order.
+        found.sort_by_key(|(ls, _, layer)| (rank(*layer), raised(ls, *layer)));
         found
     }
 

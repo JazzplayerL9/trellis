@@ -12,17 +12,27 @@
 //! (background jobs, one day) must never appear here; they need a list of their own.
 //!
 //! # Nobody talks the user into it
-//! Reply text could explain the card away ("a reference number will appear, press Enter").
+//! Reply text could explain the card away ("a reference number will appear, confirm it").
 //! While a card waits the panel hides the text of that reply ([`super::model::Reply::hidden`]),
 //! does not read it aloud, and the card holds only Trellis's own words, the user's question
-//! and the exact content. Earlier replies stay readable: this narrows the way in, it does not
-//! close it.
+//! and the exact content. The panel is above every widget and notification meanwhile
+//! (`overlay`, see `trellis-comp`'s `layer_shell`), and the supervisor lets the AI act on
+//! nothing (`trellis-supervisor`'s `confirm`). What was there before the card stays: earlier
+//! replies, speech, an older widget, a web page beside the panel. This narrows the way in, it
+//! does not close it.
 //!
 //! # A decision, not a slip
 //! A card appears while the user may be typing or clicking. So nothing counts in the first
-//! [`SETTLE`] after it was drawn, and Enter counts only if no key was used for as long before
-//! it and the message box is empty: whoever is writing a message sends the message.
+//! [`SETTLE`] after it was drawn. A click on the button approves, or Ctrl+Enter; plain Enter,
+//! which sends messages, never does. Ctrl+Enter counts only if no other key was used and the
+//! keyboard did not come to the panel for as long before it, and if the message box is empty:
+//! elsewhere that chord sends a message. Without a card it does nothing.
 //! There is no way to approve anything in advance.
+//!
+//! # After the reply
+//! A card outlives the reply it came with, for the user to decide in peace, but once that
+//! reply has ended no other gets one: the connection ends with the reply, or with the
+//! decision about the card that is still waiting then.
 //!
 //! # Research
 //! - **Firefox** (`security.dialog_enable_delay`, 1000 ms) and **Chromium** (permission prompts
@@ -257,9 +267,10 @@ impl Card {
                 .is_some_and(|since| now.saturating_duration_since(since) >= SETTLE)
     }
 
-    /// Whether Enter at `now` counts. `last_key` is when a key was last used before it.
+    /// Whether Ctrl+Enter at `now` counts. `last_key` is when another key was last used, or
+    /// the keyboard came to the panel.
     #[must_use]
-    pub fn takes_enter(&self, now: Instant, last_key: Option<Instant>, box_empty: bool) -> bool {
+    pub fn takes_chord(&self, now: Instant, last_key: Option<Instant>, box_empty: bool) -> bool {
         box_empty
             && self.takes_click(now)
             && last_key.is_none_or(|last| now.saturating_duration_since(last) >= SETTLE)
@@ -301,11 +312,11 @@ mod tests {
         card.drawn(at(900), true);
         assert!(!card.takes_click(at(999)));
         assert!(card.takes_click(at(1_000)));
-        assert!(card.takes_enter(at(1_000), None, true));
-        assert!(!card.takes_enter(at(999), None, true));
-        assert!(!card.takes_enter(at(5_000), None, false), "a message");
-        assert!(!card.takes_enter(at(5_000), Some(at(4_001)), true));
-        assert!(card.takes_enter(at(5_000), Some(at(4_000)), true));
+        assert!(card.takes_chord(at(1_000), None, true));
+        assert!(!card.takes_chord(at(999), None, true));
+        assert!(!card.takes_chord(at(5_000), None, false), "a message");
+        assert!(!card.takes_chord(at(5_000), Some(at(4_001)), true));
+        assert!(card.takes_chord(at(5_000), Some(at(4_000)), true));
         // Its button went out of view and came back.
         card.drawn(at(6_000), false);
         assert!(!card.takes_click(at(7_000)));

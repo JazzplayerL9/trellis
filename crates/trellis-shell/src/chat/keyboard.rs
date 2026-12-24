@@ -136,6 +136,15 @@ impl Keyboard {
         command_for(sym.raw(), &text, mods)
     }
 
+    /// Whether `code` is a Control key, which a chord has to start with.
+    #[must_use]
+    pub fn is_control(&self, code: u32) -> bool {
+        self.state.as_ref().is_some_and(|state| {
+            let sym = state.key_get_one_sym(xkb::Keycode::new(code.saturating_add(8)));
+            matches!(sym, xkb::Keysym::Control_L | xkb::Keysym::Control_R)
+        })
+    }
+
     /// Notes that `code` went down with `command`. Returns the repeat to schedule: this
     /// press's number, the delay and the interval.
     pub fn pressed(&mut self, code: u32, command: &Command) -> Option<(u64, Duration, Duration)> {

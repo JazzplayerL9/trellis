@@ -191,22 +191,19 @@ fn desktop_mcp_path() -> PathBuf {
 /// The desktop server to attach. Commands can only be proposed for a question the chat panel is
 /// showing, which it names in [`QUESTION_ENV`]; without that the model is not offered it.
 fn desktop_server(supervisor: &Path, mut actions: Vec<ActionGroup>) -> DesktopServer {
-    let mut args = vec![
-        "--supervisor-socket".to_owned(),
-        supervisor.display().to_string(),
-    ];
-    match std::env::var(QUESTION_ENV)
+    let question = std::env::var(QUESTION_ENV)
         .ok()
-        .filter(|q| is_question_token(q))
-    {
-        Some(question) if actions.contains(&ActionGroup::Terminal) => {
-            args.extend(["--question".to_owned(), question]);
-        }
-        _ => actions.retain(|group| *group != ActionGroup::Terminal),
+        .filter(|q| is_question_token(q) && actions.contains(&ActionGroup::Terminal));
+    if question.is_none() {
+        actions.retain(|group| *group != ActionGroup::Terminal);
     }
     DesktopServer {
         program: desktop_mcp_path(),
-        args,
+        args: vec![
+            "--supervisor-socket".to_owned(),
+            supervisor.display().to_string(),
+        ],
+        question,
         actions,
     }
 }
