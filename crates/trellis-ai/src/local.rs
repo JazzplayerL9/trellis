@@ -48,8 +48,8 @@ use trellis_mcp::{CallToolResult, Tool};
 
 use crate::desktop_client::DesktopSession;
 use crate::provider::{
-    AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SYSTEM_PROMPT,
-    SessionStore,
+    AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
+    system_prompt,
 };
 use crate::watch::Watch;
 
@@ -469,7 +469,7 @@ impl Provider for LocalProvider {
             session_id: conversation.id.clone(),
         });
 
-        let mut system = SYSTEM_PROMPT.to_owned();
+        let mut system = system_prompt(&self.desktop.actions);
         if let Some(instructions) = desktop.instructions() {
             system.push_str("\n\n");
             system.push_str(instructions);
@@ -668,6 +668,7 @@ mod tests {
             DesktopServer {
                 program: "x".into(),
                 args: Vec::new(),
+                actions: Vec::new(),
             },
         );
         assert_eq!(provider.url("/props"), "http://127.0.0.1:8080/props");

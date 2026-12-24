@@ -3114,6 +3114,14 @@ impl HeadlessWaylandState {
         }
     }
 
+    /// Shows a change just made to [`Self::core`]: focus, client sizes, and the next frame.
+    pub(crate) fn after_core_change(&mut self) {
+        self.sync_keyboard_focus();
+        self.sync_pointer_focus();
+        self.push_all_toplevel_configures();
+        self.surface_dirty = true;
+    }
+
     pub(crate) fn purge_surface_tree_buffers(&mut self, root: &WlSurface) {
         let mut ids: Vec<ObjectId> = Vec::new();
         with_surface_tree_upward(
@@ -4286,27 +4294,10 @@ impl HeadlessWaylandServer {
         let outcome = self.state.core.execute_action(action);
         match outcome {
             ActionOutcome::RelayoutRequired => {
-                self.state.sync_keyboard_focus();
-                self.state.sync_pointer_focus();
-                self.state.push_all_toplevel_configures();
-                self.state.surface_dirty = true;
+                self.state.after_core_change();
             }
             ActionOutcome::CloseWindowRequested(target_id) => {
-                if let Some(tracked) = self
-                    .state
-                    .toplevels
-                    .values()
-                    .find(|t| t.window_id == target_id)
-                {
-                    tracked.surface.send_close();
-                } else if let Some(x11) = self
-                    .state
-                    .x11_windows
-                    .values()
-                    .find(|x| x.window_id == Some(target_id))
-                {
-                    let _ = x11.surface.close();
-                }
+                let _ = self.request_close(target_id);
             }
             ActionOutcome::SpawnTerminalRequested => {
                 self.hide_chat_panel();
@@ -4347,6 +4338,22 @@ impl HeadlessWaylandServer {
         }
         self.display.flush_clients()?;
         Ok(Some(outcome))
+    }
+
+    /// Politely asks window `id` to close (`xdg_toplevel::close`, or `WM_DELETE_WINDOW` for
+    /// X11 windows that support it). Returns `false` if it has no such window.
+    #[must_use]
+    pub fn request_close(&self, id: u64) -> bool {
+        let state = &self.state;
+        if let Some(tracked) = state.toplevels.values().find(|t| t.window_id == id) {
+            tracked.surface.send_close();
+            return true;
+        }
+        state
+            .x11_windows
+            .values()
+            .find(|x| x.window_id == Some(id))
+            .is_some_and(|x11| x11.surface.close().is_ok())
     }
 
     /// Sends a polite `close` event to saved non-reconnecting GUI apps (such as Firefox and

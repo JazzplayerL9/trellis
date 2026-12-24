@@ -3631,6 +3631,7 @@ name = "trellis-ai"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "clap",
  "png",
  "rustix 1.1.6",
@@ -3646,8 +3647,11 @@ dependencies = [
  "trellis-mcp",
  "trellis-proto",
  "trellis-shot",
+ "trellis-supervisor",
  "trellis-test-support",
  "ureq",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
@@ -3688,6 +3692,7 @@ dependencies = [
  "tracing-subscriber",
  "trellis-proto",
  "trellis-shot",
+ "trellis-test-support",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
@@ -3811,6 +3816,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "trellis-client",
  "trellis-proto",
  "trellis-sandbox",
  "trellis-test-support",

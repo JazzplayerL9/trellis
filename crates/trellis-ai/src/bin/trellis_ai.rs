@@ -13,13 +13,17 @@
 //! ([`trellis_proto::ai_events`]), for programs such as the shell's chat panel. It then also
 //! stops itself and the provider if whoever was reading goes away.
 //!
+//! What the AI may do on the desktop is the user's `[ai.actions]`. `trellis-ai log` shows what
+//! it did, and `trellis-ai undo` puts the last reversible action back.
+//!
 //! Exit status: 0 answered, 1 failed, 3 paused (Privacy Blackout, lock), 4 no provider available.
 
 use std::io::{Read as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use trellis_ai::action_log;
 use trellis_ai::chain::{ChainError, ChainObserver, ask_chain};
 use trellis_ai::claude::ClaudeProvider;
 use trellis_ai::events::{EventStream, outcome_event, stop_when_reader_leaves};
@@ -30,6 +34,7 @@ use trellis_ai::run::SessionStore;
 use trellis_ai::watch::{POLL, Paused, Watch, supervisor_check};
 use trellis_proto::ai_events::{AiErrorKind, AiEvent};
 use trellis_proto::config::AiConfig;
+use trellis_proto::{ActionErrorCode, AiActionsConfig};
 
 /// Exit status when Privacy Blackout refuses the request.
 const EXIT_BLACKOUT: u8 = 3;
@@ -78,6 +83,18 @@ enum Command {
     },
     /// Forget every provider's conversation; the next ask starts fresh.
     New,
+    /// Show what the AI did on the desktop, newest last.
+    Log {
+        /// How many actions to show.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        lines: usize,
+    },
+    /// Put the AI's last reversible action back (window moves, focus, tags, layout, volume).
+    Undo {
+        /// The supervisor's socket (default: the session's).
+        #[arg(long)]
+        supervisor_socket: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -107,10 +124,56 @@ fn main() -> ExitCode {
     }
 }
 
-fn store() -> Result<SessionStore, String> {
+fn state_dir() -> Result<PathBuf, String> {
     trellis_proto::xdg::trellis_path(trellis_proto::xdg::BaseDir::State, "ai")
-        .map(SessionStore::new)
         .ok_or_else(|| "cannot find a state directory (is HOME set?)".to_owned())
+}
+
+fn store() -> Result<SessionStore, String> {
+    state_dir().map(SessionStore::new)
+}
+
+fn supervisor_path(given: Option<PathBuf>) -> Result<PathBuf, String> {
+    given.map_or_else(
+        || {
+            trellis_proto::runtime_paths::default_supervisor_socket_path()
+                .map_err(|e| e.to_string())
+        },
+        Ok,
+    )
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn show_log(lines: usize) -> Result<ExitCode, String> {
+    let entries = action_log::last_entries(&state_dir()?, lines).map_err(|e| e.to_string())?;
+    let mut out = std::io::stdout();
+    if entries.is_empty() {
+        let _ = writeln!(out, "The AI has not done anything on the desktop.");
+    }
+    for entry in &entries {
+        let _ = writeln!(out, "{}", action_log::render(entry));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn undo(supervisor: &Path) -> Result<ExitCode, String> {
+    match runtime()?.block_on(trellis_client::undo(supervisor)) {
+        Ok(report) => {
+            let _ = writeln!(std::io::stdout(), "Undone: {}", report.summary);
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(error) if error.code == ActionErrorCode::PrivacyBlackout => {
+            let _ = writeln!(std::io::stderr(), "trellis-ai: {error}");
+            Ok(ExitCode::from(EXIT_BLACKOUT))
+        }
+        Err(error) => Err(error.message),
+    }
 }
 
 /// `trellis-desktop-mcp` next to this executable, else from `$PATH`.
@@ -122,7 +185,8 @@ fn desktop_mcp_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("trellis-desktop-mcp"))
 }
 
-/// The configured `[ai]` section; on a bad section, a warning and the defaults.
+/// The configured `[ai]` section; on a bad section, a warning and the defaults without any
+/// desktop actions, since what the user meant to allow is unknown.
 fn ai_config() -> AiConfig {
     let Some(path) = trellis_ai::settings::user_config_path() else {
         return AiConfig::default();
@@ -130,9 +194,12 @@ fn ai_config() -> AiConfig {
     trellis_ai::settings::load_ai_config(&path).unwrap_or_else(|error| {
         let _ = writeln!(
             std::io::stderr(),
-            "trellis-ai: ignoring the [ai] config: {error}"
+            "trellis-ai: ignoring the [ai] config, and not acting on the desktop: {error}"
         );
-        AiConfig::default()
+        AiConfig {
+            actions: AiActionsConfig { allow: Vec::new() },
+            ..AiConfig::default()
+        }
     })
 }
 
@@ -142,6 +209,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             store()?.forget_all().map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Log { lines } => show_log(lines),
+        Command::Undo { supervisor_socket } => undo(&supervisor_path(supervisor_socket)?),
         Command::Ask {
             new,
             events,
@@ -169,17 +238,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 trellis_proto::config::validate_ai_model(model)
                     .map_err(|e| format!("--model: {e}"))?;
             }
-            let supervisor = match supervisor_socket {
-                Some(path) => path,
-                None => trellis_proto::runtime_paths::default_supervisor_socket_path()
-                    .map_err(|e| e.to_string())?,
-            };
+            let supervisor = supervisor_path(supervisor_socket)?;
+            let mut config = ai_config();
             let mut desktop = DesktopServer {
                 program: desktop_mcp_path(),
                 args: vec![
                     "--supervisor-socket".to_owned(),
                     supervisor.display().to_string(),
                 ],
+                actions: config.actions.allow.clone(),
             };
             if let Some(socket) =
                 capture_socket.or_else(|| trellis_shot::default_capture_socket().ok())
@@ -188,7 +255,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     .args
                     .extend(["--capture-socket".to_owned(), socket.display().to_string()]);
             }
-            let mut config = ai_config();
             let chain = provider.map_or_else(|| config.providers.clone(), |p| vec![p]);
             if let (Some(p), Some(m)) = (provider, model) {
                 match p {

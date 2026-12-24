@@ -1,0 +1,551 @@
+//! What the desktop's AI may *do*: the typed actions, the `[ai.actions]` permission tiers and
+//! the audit-log entry.
+//!
+//! # The path of one action
+//! ```text
+//! model ─MCP→ trellis-desktop-mcp ─DesktopAction→ trellis-supervisor ─ActionRequest→ trellis-comp
+//!        text ←──────────────────  ActionReport ←───── audit log, undo ←───── ActionReport
+//! ```
+//! * Only [`crate::ClientRole::AiActions`] may ask, and the supervisor checks the asking
+//!   program the same way it checks every privileged role.
+//! * The supervisor refuses during Privacy Blackout and refuses groups the user's
+//!   `[ai.actions]` leaves out; the compositor, which owns the session lock and the blackout,
+//!   checks all of that again in the same step that carries the action out.
+//! * There is no action for typing, clicking, running a command line or reading a file, so
+//!   no caller can ask for one: the enum is the whole vocabulary.
+//!
+//! Windows are named by the id `desktop_state` reports, never by "the focused window": focus
+//! can change between two requests (niri's IPC documentation warns about exactly this).
+
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::ProtoError;
+use crate::state::Rect;
+
+/// All nine tags, as a mask.
+pub const ALL_TAGS_MASK: u16 = 0b1_1111_1111;
+
+/// Highest output volume the AI may set, in percent.
+pub const MAX_ACTION_VOLUME_PCT: u8 = 100;
+
+/// Lowest brightness the AI may set, in percent: the screen must stay readable, or the user
+/// could not see how to undo it.
+pub const MIN_ACTION_BRIGHTNESS_PCT: u8 = 5;
+
+/// Smallest and largest master-area share, in percent (the compositor's own `mfact` bounds).
+pub const MASTER_PCT_RANGE: std::ops::RangeInclusive<u8> = 10..=90;
+
+/// Fewest and most windows in the master area.
+pub const MASTER_COUNT_RANGE: std::ops::RangeInclusive<u8> = 1..=16;
+
+/// A group of actions the user allows or refuses together (`[ai.actions] allow`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionGroup {
+    /// Give a window the focus.
+    Focus,
+    /// Move a window to a tag, float or tile it, or reorder it.
+    Move,
+    /// Switch the tag being viewed.
+    Tags,
+    /// Change the master area's size and window count.
+    Arrange,
+    /// Start an installed application.
+    Launch,
+    /// Set the output volume.
+    Volume,
+    /// Set the screen brightness.
+    Brightness,
+    /// Ask a window to close (off by default: an app may discard unsaved work).
+    #[serde(alias = "close_window")]
+    Close,
+}
+
+impl ActionGroup {
+    /// Every group.
+    pub const ALL: [Self; 8] = [
+        Self::Focus,
+        Self::Move,
+        Self::Tags,
+        Self::Arrange,
+        Self::Launch,
+        Self::Volume,
+        Self::Brightness,
+        Self::Close,
+    ];
+
+    /// The groups allowed when the user's config says nothing: everything but [`Self::Close`].
+    pub const DEFAULT: [Self; 7] = [
+        Self::Focus,
+        Self::Move,
+        Self::Tags,
+        Self::Arrange,
+        Self::Launch,
+        Self::Volume,
+        Self::Brightness,
+    ];
+
+    /// The name used in config files and on command lines.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Focus => "focus",
+            Self::Move => "move",
+            Self::Tags => "tags",
+            Self::Arrange => "arrange",
+            Self::Launch => "launch",
+            Self::Volume => "volume",
+            Self::Brightness => "brightness",
+            Self::Close => "close",
+        }
+    }
+}
+
+impl std::fmt::Display for ActionGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ActionGroup {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|group| group.as_str() == s)
+            .ok_or_else(|| {
+                let names = Self::ALL.map(Self::as_str).join(", ");
+                format!("unknown action group `{s}` (expected one of: {names})")
+            })
+    }
+}
+
+/// What the AI may do without asking (`[ai.actions]`).
+///
+/// ```toml
+/// [ai.actions]
+/// allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness"]
+/// ```
+///
+/// `allow = []` makes the AI read-only again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiActionsConfig {
+    /// Allowed groups, each at most once.
+    pub allow: Vec<ActionGroup>,
+}
+
+impl Default for AiActionsConfig {
+    fn default() -> Self {
+        Self {
+            allow: ActionGroup::DEFAULT.to_vec(),
+        }
+    }
+}
+
+impl AiActionsConfig {
+    /// Whether `group` is allowed.
+    #[must_use]
+    pub fn allows(&self, group: ActionGroup) -> bool {
+        self.allow.contains(&group)
+    }
+
+    /// Refuses a group listed twice (most likely a slip while editing the list).
+    ///
+    /// # Errors
+    /// Returns [`ProtoError::Validation`] on `ai.actions.allow`.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        for (idx, group) in self.allow.iter().enumerate() {
+            if self.allow.iter().take(idx).any(|g| g == group) {
+                return Err(ProtoError::Validation {
+                    field: "ai.actions.allow".to_owned(),
+                    reason: format!("`{group}` is listed more than once"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `action` may go ahead: well-formed, and in an allowed group.
+    ///
+    /// # Errors
+    /// The [`ActionError`] to answer with.
+    pub fn check(&self, action: &DesktopAction) -> Result<(), ActionError> {
+        action.validate()?;
+        let group = action.group();
+        if self.allows(group) {
+            Ok(())
+        } else {
+            Err(ActionError::new(
+                ActionErrorCode::NotAllowed,
+                format!(
+                    "The user has not allowed the AI's `{group}` actions. Tell them what you \
+                     would do instead; they can add \"{group}\" to `allow` under [ai.actions] in \
+                     trellis.toml."
+                ),
+            ))
+        }
+    }
+}
+
+/// What the audit log records instead of text that is not an application id or output name.
+const NOT_A_NAME: &str = "(invalid)";
+
+/// Whether `name` can be an output name (`eDP-1`): short, printable, no spaces.
+fn is_output_name(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// Which view of which output something applies to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TagView {
+    /// Output name; the focused output when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// Tag bitmask (`bit 0` = tag 1).
+    pub tag_mask: u16,
+}
+
+impl TagView {
+    fn validate(&self) -> Result<(), ActionError> {
+        if !mask_ok(self.tag_mask) {
+            return invalid(BAD_TAG);
+        }
+        if self.output.as_deref().is_some_and(|o| !is_output_name(o)) {
+            return invalid("That is not an output name; use one desktop_state reports.");
+        }
+        Ok(())
+    }
+
+    fn scrub(&mut self) {
+        if let Some(output) = &mut self.output
+            && !is_output_name(output)
+        {
+            NOT_A_NAME.clone_into(output);
+        }
+    }
+}
+
+const BAD_TAG: &str = "Tags are numbered 1 to 9.";
+
+const fn mask_ok(mask: u16) -> bool {
+    mask != 0 && mask & !ALL_TAGS_MASK == 0
+}
+
+fn invalid(message: &str) -> Result<(), ActionError> {
+    Err(ActionError::new(ActionErrorCode::Invalid, message))
+}
+
+/// Where a window should go. Absent fields stay as they are.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WindowMove {
+    /// The window, by its `desktop_state` id.
+    pub window_id: u64,
+    /// New tags (bitmask).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_mask: Option<u16>,
+    /// `true` floats the window, `false` tiles it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floating: Option<bool>,
+    /// 1-based place among the tiled windows sharing its tags (1 is the first master window);
+    /// past the end means last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u16>,
+    /// Geometry of a floating window. Only undo sets this; the compositor keeps the window
+    /// reachable on its output whatever it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<Rect>,
+}
+
+/// How a tag's tiled windows share the screen. Absent fields stay as they are.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Arrangement {
+    /// The view to change; what the focused output shows now when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<TagView>,
+    /// The master area's share of the width, in percent ([`MASTER_PCT_RANGE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_pct: Option<u8>,
+    /// Windows in the master area ([`MASTER_COUNT_RANGE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_count: Option<u8>,
+}
+
+/// One thing the AI asks the desktop to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", content = "args", rename_all = "snake_case")]
+pub enum DesktopAction {
+    /// Focus a window, switching its output to a tag that shows it.
+    FocusWindow {
+        /// The window, by its `desktop_state` id.
+        window_id: u64,
+    },
+    /// Move, float, tile or reorder a window.
+    MoveWindow(WindowMove),
+    /// View other tags.
+    SwitchTag(TagView),
+    /// Change the master area.
+    Arrange(Arrangement),
+    /// Start an installed application.
+    LaunchApp {
+        /// Desktop-file id without `.desktop` (`firefox`, `org.kde.dolphin`).
+        app_id: String,
+    },
+    /// Politely ask a window to close; the app may ask the user first.
+    CloseWindow {
+        /// The window, by its `desktop_state` id.
+        window_id: u64,
+    },
+    /// Set the default output's volume.
+    SetVolume {
+        /// Percent, at most [`MAX_ACTION_VOLUME_PCT`].
+        percent: u8,
+        /// Whether the output ends up muted. Only undo sets this.
+        #[serde(default)]
+        muted: bool,
+    },
+    /// Set the screen brightness.
+    SetBrightness {
+        /// Percent, at least [`MIN_ACTION_BRIGHTNESS_PCT`].
+        percent: u8,
+    },
+}
+
+impl DesktopAction {
+    /// The permission group this belongs to.
+    #[must_use]
+    pub const fn group(&self) -> ActionGroup {
+        match self {
+            Self::FocusWindow { .. } => ActionGroup::Focus,
+            Self::MoveWindow(_) => ActionGroup::Move,
+            Self::SwitchTag(_) => ActionGroup::Tags,
+            Self::Arrange(_) => ActionGroup::Arrange,
+            Self::LaunchApp { .. } => ActionGroup::Launch,
+            Self::CloseWindow { .. } => ActionGroup::Close,
+            Self::SetVolume { .. } => ActionGroup::Volume,
+            Self::SetBrightness { .. } => ActionGroup::Brightness,
+        }
+    }
+
+    /// Checks everything that can be checked without the desktop: masks, ranges, and the shape
+    /// of names.
+    ///
+    /// # Errors
+    /// [`ActionErrorCode::Invalid`] with a sentence saying what is accepted.
+    pub fn validate(&self) -> Result<(), ActionError> {
+        match self {
+            Self::MoveWindow(to) => to.validate(),
+            Self::SwitchTag(view) => view.validate(),
+            Self::Arrange(arrangement) => arrangement.validate(),
+            Self::LaunchApp { app_id } if !crate::desktop_apps::is_app_id(app_id) => invalid(
+                "That is not an application id. Call list_apps and use one of its ids; commands \
+                 and paths cannot be launched.",
+            ),
+            Self::SetVolume { percent, .. } if *percent > MAX_ACTION_VOLUME_PCT => {
+                invalid("Volume is 0 to 100 percent.")
+            }
+            Self::SetBrightness { percent }
+                if !(MIN_ACTION_BRIGHTNESS_PCT..=100).contains(percent) =>
+            {
+                invalid("Brightness is 5 to 100 percent.")
+            }
+            Self::FocusWindow { .. }
+            | Self::CloseWindow { .. }
+            | Self::LaunchApp { .. }
+            | Self::SetVolume { .. }
+            | Self::SetBrightness { .. } => Ok(()),
+        }
+    }
+
+    /// This action as the audit log records it: free text that is not a valid name is left
+    /// out, since it could be anything the model has read.
+    #[must_use]
+    pub fn for_log(&self) -> Self {
+        let mut action = self.clone();
+        match &mut action {
+            Self::LaunchApp { app_id } if !crate::desktop_apps::is_app_id(app_id) => {
+                NOT_A_NAME.clone_into(app_id);
+            }
+            Self::SwitchTag(view)
+            | Self::Arrange(Arrangement {
+                view: Some(view), ..
+            }) => view.scrub(),
+            _ => {}
+        }
+        action
+    }
+}
+
+impl WindowMove {
+    fn validate(&self) -> Result<(), ActionError> {
+        if self.tag_mask.is_some_and(|mask| !mask_ok(mask)) {
+            return invalid(BAD_TAG);
+        }
+        if self.position == Some(0) {
+            return invalid("Positions start at 1 (the first master window).");
+        }
+        if self.tag_mask.is_none()
+            && self.floating.is_none()
+            && self.position.is_none()
+            && self.geometry.is_none()
+        {
+            return invalid("Say where to move it: a tag, floating or tiled, or a position.");
+        }
+        Ok(())
+    }
+}
+
+impl Arrangement {
+    fn validate(&self) -> Result<(), ActionError> {
+        if let Some(view) = &self.view {
+            view.validate()?;
+        }
+        if self
+            .master_pct
+            .is_some_and(|p| !MASTER_PCT_RANGE.contains(&p))
+        {
+            return invalid("The master area takes 10 to 90 percent.");
+        }
+        if self
+            .master_count
+            .is_some_and(|n| !MASTER_COUNT_RANGE.contains(&n))
+        {
+            return invalid("The master area holds 1 to 16 windows.");
+        }
+        if self.master_pct.is_none() && self.master_count.is_none() {
+            return invalid("Give a master percentage, a master count, or both.");
+        }
+        Ok(())
+    }
+}
+
+/// Why an action was refused, for programs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionErrorCode {
+    /// Malformed or out of range.
+    Invalid,
+    /// The caller's role may not act.
+    PermissionDenied,
+    /// The user's `[ai.actions]` leaves this group out.
+    NotAllowed,
+    /// Privacy Blackout is on.
+    PrivacyBlackout,
+    /// The session is locked.
+    Locked,
+    /// No such window, output or application.
+    NotFound,
+    /// No running compositor carries out actions.
+    Unsupported,
+    /// The compositor did not answer in time.
+    TimedOut,
+    /// It was tried and failed.
+    Failed,
+    /// Nothing left to undo.
+    NothingToUndo,
+}
+
+/// A refused or failed action. The message is a sentence for the model or the user, says what
+/// to do instead, and never contains a window title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+#[error("{message}")]
+pub struct ActionError {
+    /// For programs.
+    pub code: ActionErrorCode,
+    /// For people and models.
+    pub message: String,
+}
+
+impl ActionError {
+    /// An error with this code and sentence.
+    #[must_use]
+    pub fn new(code: ActionErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// Refused because Privacy Blackout is on.
+    #[must_use]
+    pub fn blackout() -> Self {
+        Self::new(
+            ActionErrorCode::PrivacyBlackout,
+            "Privacy Blackout is on: the AI cannot act until the user turns it off.",
+        )
+    }
+}
+
+/// A carried-out action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ActionReport {
+    /// What changed, in a sentence without window titles.
+    pub summary: String,
+    /// The action that puts things back, when there is one. Travels only from the compositor
+    /// to the supervisor, which keeps it and never sends it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<DesktopAction>,
+}
+
+/// How an action ended.
+pub type ActionResult = Result<ActionReport, ActionError>;
+
+/// An action the supervisor hands to the compositor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ActionRequest {
+    /// Echoed in the answer.
+    pub id: u64,
+    /// What to do.
+    pub action: DesktopAction,
+}
+
+/// One line of the audit log (`$XDG_STATE_HOME/trellis/ai/actions.jsonl`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionLogEntry {
+    /// When it finished.
+    pub time: DateTime<Utc>,
+    /// Whether this was `trellis-ai undo` putting an earlier action back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undo: bool,
+    /// The action. It names windows by id only, so no title can end up here.
+    #[serde(flatten)]
+    pub action: DesktopAction,
+    /// How it ended.
+    pub result: LoggedResult,
+}
+
+/// How a logged action ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoggedResult {
+    /// Done, with the summary.
+    Done(String),
+    /// Refused or failed.
+    Refused(ActionError),
+}
+
+impl From<&ActionResult> for LoggedResult {
+    fn from(result: &ActionResult) -> Self {
+        match result {
+            Ok(report) => Self::Done(report.summary.clone()),
+            Err(error) => Self::Refused(error.clone()),
+        }
+    }
+}
+
+/// The audit log's file name, under the AI's state folder.
+pub const ACTION_LOG_FILE: &str = "actions.jsonl";
+
+/// The previous audit log, kept when the current one fills up.
+pub const ACTION_LOG_OLD_FILE: &str = "actions.old.jsonl";
+
+#[cfg(test)]
+mod tests;

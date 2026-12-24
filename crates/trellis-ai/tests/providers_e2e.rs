@@ -424,7 +424,21 @@ fn the_local_loop_runs_a_tool_on_the_real_desktop_server_and_sends_the_result_ba
         .iter()
         .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
         .collect();
-    assert_eq!(tool_names, ["desktop_state", "screenshot"]);
+    assert_eq!(
+        tool_names,
+        [
+            "desktop_state",
+            "screenshot",
+            "focus_window",
+            "move_window",
+            "switch_tag",
+            "arrange",
+            "list_apps",
+            "launch_app",
+            "set_volume",
+            "set_brightness"
+        ]
+    );
     let second = seen
         .get(2)
         .ok_or("no second post")?
@@ -459,6 +473,91 @@ fn the_local_loop_runs_a_tool_on_the_real_desktop_server_and_sends_the_result_ba
             { "role": "assistant", "content": "No session is running." }
         ]))
     );
+    Ok(())
+}
+
+/// If the user's other MCP servers can't be named, they can't be denied: `agy` never starts.
+#[test]
+fn an_unreadable_gemini_config_moves_on_to_the_next_provider() -> TestResult {
+    let sb = Sandbox::new("agyconfig")?;
+    sb.config("[ai]\nproviders = [\"gemini\", \"claude\"]\n")?;
+    std::fs::create_dir_all(sb.path("home/.gemini/config"))?;
+    let global = sb.path("home/.gemini/config/mcp_config.json");
+    std::fs::write(global, "{ \"mcpServers\": { \"files\": {} }, } // mine")?;
+    let claude = sb.fake("claude", CLAUDE_OK, 0)?.display().to_string();
+    let agy = sb.fake("agy", GEMINI_OK, 0)?.display().to_string();
+    let out = sb.trellis_ai(&["ask", "--claude", &claude, "--agy", &agy, "hi"])?;
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("skipped gemini"), "{stderr}");
+    assert!(!sb.ran("agy"));
+    assert_eq!(text(&out.stdout), "Hi from claude.\n");
+    Ok(())
+}
+
+/// Every provider is told and allowed exactly what `[ai.actions]` says.
+#[test]
+fn each_provider_gets_only_the_actions_the_user_allows() -> TestResult {
+    let sb = Sandbox::new("tiers")?;
+    let claude = sb.fake("claude", CLAUDE_OK, 0)?.display().to_string();
+    let agy = sb.fake("agy", GEMINI_OK, 0)?.display().to_string();
+    let ask = |config: &str| -> Result<(String, String, String), Box<dyn std::error::Error>> {
+        sb.config(config)?;
+        for provider in ["claude", "gemini"] {
+            let args = [
+                "ask",
+                "--provider",
+                provider,
+                "--claude",
+                &claude,
+                "--agy",
+                &agy,
+                "hi",
+            ];
+            let out = sb.trellis_ai(&args)?;
+            assert!(out.status.success(), "{}", text(&out.stderr));
+        }
+        let rules = std::fs::read_to_string(sb.state("gemini/AGENTS.md"))?;
+        Ok((sb.read("claude.args")?, sb.read("agy.args")?, rules))
+    };
+
+    let (claude_args, agy_args, rules) = ask("[ai.actions]\nallow = [\"tags\", \"close\"]\n")?;
+    for (tool, allowed) in [
+        ("desktop_state", true),
+        ("switch_tag", true),
+        ("close_window", true),
+        ("move_window", false),
+        ("launch_app", false),
+    ] {
+        assert_eq!(
+            claude_args.contains(&format!("mcp__trellis__{tool}")),
+            allowed,
+            "claude {tool}"
+        );
+        assert_eq!(
+            agy_args.contains(&format!("mcp(trellis/{tool})")),
+            allowed,
+            "gemini {tool}"
+        );
+    }
+    assert!(claude_args.contains("tags,close"), "{claude_args}");
+    assert!(
+        rules.contains("never act on your own initiative"),
+        "{rules}"
+    );
+
+    // Off, and unreadable, both mean looking only.
+    for config in [
+        "[ai.actions]\nallow = []\n",
+        "[ai.actions]\nallow = [\"everything\"]\n",
+    ] {
+        let (claude_args, agy_args, rules) = ask(config)?;
+        assert!(claude_args.contains("mcp__trellis__screenshot"));
+        for args in [&claude_args, &agy_args] {
+            assert!(!args.contains("switch_tag") && !args.contains("--allow-actions"));
+        }
+        assert!(rules.contains("not act on it"), "{rules}");
+    }
     Ok(())
 }
 

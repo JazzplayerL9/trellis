@@ -7,21 +7,26 @@
 //!
 //! Two invariants keep the link healthy for the whole session:
 //! - **Replies are drained.** The supervisor answers every publish; a dedicated reader thread
-//!   per connection discards those replies so the socket buffer never fills (which would
-//!   otherwise block the supervisor and stall publishing after a few thousand updates).
+//!   per connection reads those replies so the socket buffer never fills (which would
+//!   otherwise block the supervisor and stall publishing after a few thousand updates). The
+//!   only thing it keeps is [`SupervisorEvent::Action`], the AI's actions, which wait for
+//!   [`SupervisorBridge::take_actions`] ([`crate::ai_actions`]).
 //! - **State is re-pushed on reconnect.** While disconnected the bridge retries every
 //!   [`RECONNECT_INTERVAL`] and, once connected, sends the latest snapshots even if nothing
 //!   changed, so a restarted supervisor/shell never shows stale (e.g. privacy) state.
 
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::time::{Duration, Instant};
 
 use tracing::{debug, info};
-use trellis_proto::ipc::encode_frame;
-use trellis_proto::{ClientRole, IpcRequest, PrivacyState, WmState};
+use trellis_proto::ipc::{decode_frame, encode_frame};
+use trellis_proto::{
+    ActionRequest, ActionResult, ClientRole, IpcRequest, MAX_IPC_FRAME_BYTES, PrivacyState,
+    SupervisorEvent, WmState,
+};
 
 /// How often a disconnected bridge retries the supervisor socket.
 pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
@@ -29,13 +34,23 @@ pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
 enum BridgeMsg {
     Wm(WmState),
     Privacy(PrivacyState),
+    Answer(u64, ActionResult),
 }
+
+/// Most actions waiting for the frame loop. The supervisor hands over one at a time, so this
+/// only bounds a misbehaving one; the excess is dropped and times out there.
+const MAX_WAITING_ACTIONS: usize = 16;
+
+/// An action that waited this long is dropped: the supervisor has reported a timeout by then,
+/// and nothing should move long after it was asked for.
+const MAX_ACTION_AGE: Duration = Duration::from_secs(3);
 
 /// Non-blocking handle used by `trellis-comp` to stream live state into `trellis-supervisor`.
 pub struct SupervisorBridge {
     tx: SyncSender<BridgeMsg>,
     last_wm: Option<WmState>,
     last_privacy: Option<PrivacyState>,
+    actions: Receiver<(Instant, ActionRequest)>,
 }
 
 impl SupervisorBridge {
@@ -43,14 +58,32 @@ impl SupervisorBridge {
     #[must_use]
     pub fn spawn(socket_path: PathBuf) -> Self {
         let (tx, rx) = mpsc::sync_channel::<BridgeMsg>(32);
+        let (action_tx, actions) = mpsc::sync_channel(MAX_WAITING_ACTIONS);
         let _ = std::thread::Builder::new()
             .name("trellis-sup-bridge".to_owned())
-            .spawn(move || run_bridge_loop(&socket_path, &rx));
+            .spawn(move || run_bridge_loop(&socket_path, &rx, &action_tx));
         Self {
             tx,
             last_wm: None,
             last_privacy: None,
+            actions,
         }
+    }
+
+    /// The AI actions that arrived since the last call. Never blocks.
+    #[must_use]
+    pub fn take_actions(&self) -> Vec<ActionRequest> {
+        self.actions
+            .try_iter()
+            .filter(|(arrived, _)| arrived.elapsed() < MAX_ACTION_AGE)
+            .map(|(_, request)| request)
+            .collect()
+    }
+
+    /// Answers action `id`, after everything published before this call. An answer that cannot
+    /// be queued is dropped; the supervisor then reports a timeout.
+    pub fn answer(&self, id: u64, result: ActionResult) {
+        let _ = enqueue_nonblocking(&self.tx, BridgeMsg::Answer(id, result));
     }
 
     /// Publishes `wm` and `privacy` only when either has changed since the last broadcast.
@@ -79,7 +112,32 @@ fn enqueue_nonblocking(tx: &SyncSender<BridgeMsg>, msg: BridgeMsg) -> bool {
     }
 }
 
-fn connect_and_handshake(socket_path: &PathBuf) -> Option<UnixStream> {
+/// Reads one connection until it ends, passing on actions and discarding everything else.
+fn read_supervisor(stream: UnixStream, actions: &SyncSender<(Instant, ActionRequest)>) {
+    let limit = u64::try_from(MAX_IPC_FRAME_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.by_ref().take(limit).read_until(b'\n', &mut line) {
+            Ok(n) if n > 0 => {}
+            _ => return,
+        }
+        // An oversized frame is read in pieces, none of which decodes.
+        if let Ok(text) = std::str::from_utf8(&line)
+            && let Ok(SupervisorEvent::Action(request)) = decode_frame(text)
+        {
+            let _ = actions.try_send((Instant::now(), request));
+        }
+    }
+}
+
+fn connect_and_handshake(
+    socket_path: &PathBuf,
+    actions: &SyncSender<(Instant, ActionRequest)>,
+) -> Option<UnixStream> {
     if let Some(parent) = socket_path.parent() {
         trellis_proto::runtime_paths::verify_private_dir(parent).ok()?;
     }
@@ -91,27 +149,25 @@ fn connect_and_handshake(socket_path: &PathBuf) -> Option<UnixStream> {
     })
     .ok()?;
     stream.write_all(hello.as_bytes()).ok()?;
+    // A supervisor too old to know this answers with an error, which is discarded.
+    let serve = encode_frame(&IpcRequest::ServeActions).ok()?;
+    stream.write_all(serve.as_bytes()).ok()?;
     stream.flush().ok()?;
-    // Drain and discard every supervisor reply/event on this connection; exits on EOF/error.
-    if let Ok(mut reader) = stream.try_clone() {
+    if let Ok(reader) = stream.try_clone() {
+        let actions = actions.clone();
         let _ = std::thread::Builder::new()
             .name("trellis-sup-drain".to_owned())
-            .spawn(move || {
-                let mut sink = [0_u8; 8192];
-                while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
-            });
+            .spawn(move || read_supervisor(reader, &actions));
     }
     info!(socket = %socket_path.display(), "trellis-comp connected to trellis-supervisor IPC");
     Some(stream)
 }
 
-fn send_request(stream: &mut Option<UnixStream>, socket_path: &PathBuf, req: &IpcRequest) {
+/// Writes `req` if connected; a failed write drops the connection.
+fn send_request(stream: &mut Option<UnixStream>, req: &IpcRequest) {
     let Ok(frame) = encode_frame(req) else {
         return;
     };
-    if stream.is_none() {
-        *stream = connect_and_handshake(socket_path);
-    }
     if let Some(s) = stream.as_mut()
         && (s.write_all(frame.as_bytes()).is_err() || s.flush().is_err())
     {
@@ -120,7 +176,11 @@ fn send_request(stream: &mut Option<UnixStream>, socket_path: &PathBuf, req: &Ip
     }
 }
 
-fn run_bridge_loop(socket_path: &PathBuf, rx: &mpsc::Receiver<BridgeMsg>) {
+fn run_bridge_loop(
+    socket_path: &PathBuf,
+    rx: &Receiver<BridgeMsg>,
+    actions: &SyncSender<(Instant, ActionRequest)>,
+) {
     let mut stream: Option<UnixStream> = None;
     let mut latest_wm: Option<WmState> = None;
     let mut latest_privacy: Option<PrivacyState> = None;
@@ -132,41 +192,54 @@ fn run_bridge_loop(socket_path: &PathBuf, rx: &mpsc::Receiver<BridgeMsg>) {
         } else {
             RECONNECT_INTERVAL
         };
-        match rx.recv_timeout(timeout) {
-            Ok(msg) => match msg {
-                BridgeMsg::Wm(wm) => latest_wm = Some(wm),
-                BridgeMsg::Privacy(p) => latest_privacy = Some(p),
-            },
+        let mut changed = false;
+        let mut answers: Vec<IpcRequest> = Vec::new();
+        let first = match rx.recv_timeout(timeout) {
+            Ok(msg) => Some(msg),
             Err(RecvTimeoutError::Timeout) => {
                 if stream.is_some() || (latest_wm.is_none() && latest_privacy.is_none()) {
                     continue;
                 }
+                None
             }
             Err(RecvTimeoutError::Disconnected) => return,
-        }
+        };
         // Coalesce any queued updates so we always send only the freshest snapshot.
-        while let Ok(more) = rx.try_recv() {
-            match more {
-                BridgeMsg::Wm(wm) => latest_wm = Some(wm),
-                BridgeMsg::Privacy(p) => latest_privacy = Some(p),
+        for msg in first.into_iter().chain(rx.try_iter()) {
+            match msg {
+                BridgeMsg::Wm(wm) => {
+                    latest_wm = Some(wm);
+                    changed = true;
+                }
+                BridgeMsg::Privacy(p) => {
+                    latest_privacy = Some(p);
+                    changed = true;
+                }
+                BridgeMsg::Answer(id, outcome) => {
+                    answers.push(IpcRequest::AnswerAction { id, outcome });
+                }
             }
         }
-        // `send_request` (re)connects as needed, so after a reconnect both halves are
-        // re-pushed here even if they did not change. Privacy goes FIRST: if a blackout began
-        // in this batch, AI/MCP clients are severed before any window titles are published.
-        if let Some(ref p) = latest_privacy {
-            send_request(
-                &mut stream,
-                socket_path,
-                &IpcRequest::SetPrivacyState(p.clone()),
-            );
+        // (Re)connect as needed; after a reconnect both halves are re-pushed even if they did
+        // not change. Privacy goes FIRST: if a blackout began in this batch, AI/MCP clients are
+        // severed before any window titles are published.
+        if stream.is_none() {
+            stream = connect_and_handshake(socket_path, actions);
+            changed = true;
+            // Whoever asked was connected to the supervisor that is gone.
+            answers.clear();
         }
-        if let Some(ref wm) = latest_wm {
-            send_request(
-                &mut stream,
-                socket_path,
-                &IpcRequest::PublishWmState(wm.clone()),
-            );
+        if changed {
+            if let Some(ref p) = latest_privacy {
+                send_request(&mut stream, &IpcRequest::SetPrivacyState(p.clone()));
+            }
+            if let Some(ref wm) = latest_wm {
+                send_request(&mut stream, &IpcRequest::PublishWmState(wm.clone()));
+            }
+        }
+        // Answers go last, so whoever asked finds the new state in the next snapshot.
+        for answer in answers {
+            send_request(&mut stream, &answer);
         }
     }
 }

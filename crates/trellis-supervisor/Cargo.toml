@@ -25,4 +25,5 @@ trellis-sandbox.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
+trellis-client.workspace = true
 trellis-test-support.workspace = true

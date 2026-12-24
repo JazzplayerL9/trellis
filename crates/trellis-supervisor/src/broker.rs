@@ -4,11 +4,14 @@ use std::sync::Arc;
 
 use tokio::sync::{RwLock, broadcast, watch};
 use trellis_proto::{
-    AiStatusState, AudioState, BatteryStatus, CURRENT_PROTOCOL_VERSION, ClientRole, HealthEvent,
+    ActionError, ActionErrorCode, ActionReport, ActionResult, AiStatusState, AudioState,
+    BatteryStatus, CURRENT_PROTOCOL_VERSION, ClientRole, DesktopAction, HealthEvent,
     HealthRingBuffer, HealthSeverity, IpcRequest, IpcResponse, PowerProfile, PowerState,
     PrivacyState, PrivacyTrigger, ProtoError, SleepLockDirective, SleepLockEvent, SleepLockMachine,
     SleepLockPhase, StateDelta, StateSnapshot, TrellisConfig, VoiceState, WmState,
 };
+
+use crate::actions::ActionDesk;
 
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
 const BROADCAST_CAPACITY: usize = 256;
@@ -46,6 +49,14 @@ impl SleepLockStatus {
     }
 }
 
+/// The answer to a request the caller's role may not make.
+fn denied(message: &str) -> IpcResponse {
+    IpcResponse::Error {
+        code: "permission_denied".to_owned(),
+        message: message.to_owned(),
+    }
+}
+
 /// Thread-safe State Graph and capability broker shared across IPC connections and watchers.
 #[derive(Debug, Clone)]
 pub struct SupervisorBroker {
@@ -56,6 +67,7 @@ pub struct SupervisorBroker {
     /// blackout that started and ended while a connection task was busy is never missed.
     privacy_active_tx: watch::Sender<u64>,
     sleep_lock_tx: watch::Sender<SleepLockStatus>,
+    actions: ActionDesk,
 }
 
 impl SupervisorBroker {
@@ -91,7 +103,21 @@ impl SupervisorBroker {
             delta_tx,
             privacy_active_tx,
             sleep_lock_tx,
+            actions: ActionDesk::default(),
         }
+    }
+
+    /// Uses `actions` as the desk for AI actions (the default one keeps no log).
+    #[must_use]
+    pub fn with_actions(mut self, actions: ActionDesk) -> Self {
+        self.actions = actions;
+        self
+    }
+
+    /// The desk AI actions pass through.
+    #[must_use]
+    pub const fn actions(&self) -> &ActionDesk {
+        &self.actions
     }
 
     /// Subscribes to [`SleepLockStatus`] changes (phase and inhibitor bookkeeping).
@@ -349,11 +375,7 @@ impl SupervisorBroker {
             }
             IpcRequest::PublishWmState(wm) => {
                 if role != ClientRole::Compositor {
-                    return IpcResponse::Error {
-                        code: "permission_denied".to_owned(),
-                        message: "only the compositor may publish authoritative WM state"
-                            .to_owned(),
-                    };
+                    return denied("only the compositor may publish authoritative WM state");
                 }
                 {
                     let mut guard = self.inner.write().await;
@@ -371,10 +393,7 @@ impl SupervisorBroker {
                             format!("blocked unauthorized privacy toggle attempt from `{role:?}`"),
                         )
                         .await;
-                    return IpcResponse::Error {
-                        code: "permission_denied".to_owned(),
-                        message: "only the compositor may change Privacy Blackout state".to_owned(),
-                    };
+                    return denied("only the compositor may change Privacy Blackout state");
                 }
                 // Phase check, sleep-lock transition and privacy write all happen under ONE write
                 // guard, so a PrepareForSleep landing in between can never be overwritten by a
@@ -387,8 +406,128 @@ impl SupervisorBroker {
                 drop(guard);
                 IpcResponse::Ok
             }
+            IpcRequest::AnswerAction { id, outcome } if role == ClientRole::Compositor => {
+                self.actions.answer(id, outcome);
+                IpcResponse::Ok
+            }
+            // The server itself takes `ServeActions` from a compositor connection.
+            IpcRequest::ServeActions | IpcRequest::AnswerAction { .. } => {
+                denied("only the compositor may carry out actions")
+            }
+            IpcRequest::PerformAction(action) => {
+                IpcResponse::Action(self.perform_action(role, action).await)
+            }
+            IpcRequest::UndoAction => IpcResponse::Action(self.undo_action(role).await),
             IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
             IpcRequest::PublishPowerState(power) => self.publish_power_state(role, power).await,
+        }
+    }
+
+    async fn may_act(&self, role: ClientRole) -> Result<(), ActionError> {
+        if role.may_request_actions() {
+            return Ok(());
+        }
+        let _ = self
+            .record_health(
+                "ai",
+                HealthSeverity::Warning,
+                format!("blocked a desktop action from `{role:?}`"),
+            )
+            .await;
+        Err(ActionError::new(
+            ActionErrorCode::PermissionDenied,
+            "Only Trellis's own AI tools may act on the desktop.",
+        ))
+    }
+
+    /// Checks blackout and the user's `[ai.actions]` as they are now, together. Also returns
+    /// the action that would restore the volume, if `action` changes it.
+    async fn check_action(
+        &self,
+        action: &DesktopAction,
+    ) -> Result<Option<DesktopAction>, ActionError> {
+        let guard = self.inner.read().await;
+        if guard.privacy.active {
+            return Err(ActionError::blackout());
+        }
+        guard.config.ai.actions.check(action)?;
+        let audio = &guard.audio;
+        // Without a known sink the reported volume is only a default.
+        let restore_volume = (matches!(action, DesktopAction::SetVolume { .. })
+            && audio.default_sink_name.is_some())
+        .then(|| DesktopAction::SetVolume {
+            percent: u8::try_from(audio.sink_volume_pct.min(100)).unwrap_or(100),
+            muted: audio.sink_muted,
+        });
+        drop(guard);
+        Ok(restore_volume)
+    }
+
+    /// Carries out one AI action; see [`crate::actions`] for the order of checks.
+    async fn perform_action(&self, role: ClientRole, action: DesktopAction) -> ActionResult {
+        self.may_act(role).await?;
+        let _turn = self.actions.take_turn().await;
+        let mut undo = None;
+        let result = match self.check_action(&action).await {
+            Ok(restore_volume) => self.actions.forward(action.clone()).await.map(|report| {
+                undo = report.undo.or(restore_volume);
+                ActionReport {
+                    summary: report.summary,
+                    undo: None,
+                }
+            }),
+            Err(error) => Err(error),
+        };
+        if let Some(undo) = undo {
+            self.actions.push_undo(undo);
+        }
+        self.log_action(&action, false, &result);
+        result
+    }
+
+    /// Puts the last reversible action back, under the same checks as any action.
+    async fn undo_action(&self, role: ClientRole) -> ActionResult {
+        self.may_act(role).await?;
+        let _turn = self.actions.take_turn().await;
+        let Some(action) = self.actions.last_undo() else {
+            return Err(ActionError::new(
+                ActionErrorCode::NothingToUndo,
+                "There is no AI action left to undo.",
+            ));
+        };
+        let result = match self.check_action(&action).await {
+            Ok(_) => {
+                let result = self.actions.forward(action.clone()).await;
+                // A refusal that can pass keeps the step; anything else would fail again.
+                let retry = result.as_ref().is_err_and(|e| {
+                    matches!(
+                        e.code,
+                        ActionErrorCode::Locked
+                            | ActionErrorCode::PrivacyBlackout
+                            | ActionErrorCode::NotAllowed
+                            | ActionErrorCode::Unsupported
+                    )
+                });
+                if !retry {
+                    self.actions.drop_last_undo();
+                }
+                result.map(|report| ActionReport {
+                    summary: report.summary,
+                    undo: None,
+                })
+            }
+            Err(error) => Err(error),
+        };
+        self.log_action(&action, true, &result);
+        result
+    }
+
+    fn log_action(&self, action: &DesktopAction, undo: bool, result: &ActionResult) {
+        let in_blackout = result
+            .as_ref()
+            .is_err_and(|e| e.code == ActionErrorCode::PrivacyBlackout);
+        if !in_blackout {
+            self.actions.record(action, undo, result);
         }
     }
 
