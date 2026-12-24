@@ -1,0 +1,509 @@
+//! The MCP tools that change the desktop: their schemas, which of them the user's
+//! `[ai.actions]` offers, and turning a call's arguments into a
+//! [`DesktopAction`].
+//!
+//! [`crate::mcp_server`] serves them next to its read-only tools when it is told which
+//! [`ActionGroup`]s are allowed. The list here decides what the model is *shown*; what it may
+//! *do* is decided again by the supervisor and the compositor
+//! ([`trellis_proto::ai_actions`]).
+//!
+//! # Research
+//! - **MCP 2025-06-18 *Tools*, `ToolAnnotations`**: `readOnlyHint`, `destructiveHint` and
+//!   `idempotentHint` are hints a client may use for approval, never a security control;
+//!   invalid input is reported as a tool result with `isError` so the model can correct it.
+//! - **`niri-ipc`, `swaymsg`**: see `trellis-comp`'s `ai_actions` for how other desktops
+//!   address windows.
+//!
+//! Arguments are parsed strictly: an unknown field or a wrong type is refused rather than
+//! ignored, so a model that invents `"command"` learns it has no effect.
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use trellis_proto::ActionGroup;
+use trellis_proto::DesktopAction;
+use trellis_proto::ai_actions::{Arrangement, TagView, WindowMove};
+use trellis_proto::desktop_apps::InstalledApp;
+
+/// Most applications `list_apps` returns at once.
+pub const MAX_LISTED_APPS: usize = 150;
+
+/// Every tool here with the group that allows it.
+const TOOLS: &[(&str, ActionGroup)] = &[
+    ("focus_window", ActionGroup::Focus),
+    ("move_window", ActionGroup::Move),
+    ("switch_tag", ActionGroup::Tags),
+    ("arrange", ActionGroup::Arrange),
+    ("list_apps", ActionGroup::Launch),
+    ("launch_app", ActionGroup::Launch),
+    ("set_volume", ActionGroup::Volume),
+    ("set_brightness", ActionGroup::Brightness),
+    ("close_window", ActionGroup::Close),
+];
+
+/// The group that allows `tool`, or `None` if it is not one of these tools.
+#[must_use]
+pub fn group_of(tool: &str) -> Option<ActionGroup> {
+    TOOLS
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .map(|(_, group)| *group)
+}
+
+/// The names of the tools `groups` allow.
+pub fn tool_names(groups: &[ActionGroup]) -> impl Iterator<Item = &'static str> + '_ {
+    TOOLS
+        .iter()
+        .filter(|(_, group)| groups.contains(group))
+        .map(|(name, _)| *name)
+}
+
+/// The `tools/list` entries for the tools `groups` allow.
+#[must_use]
+pub fn tool_list(groups: &[ActionGroup]) -> Vec<Value> {
+    tool_names(groups).filter_map(describe).collect()
+}
+
+fn window_id() -> Value {
+    json!({ "type": "integer", "minimum": 0, "description": "The window's id from desktop_state." })
+}
+
+fn tag(description: &str) -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": 9, "description": description })
+}
+
+fn output() -> Value {
+    json!({ "type": "string", "maxLength": 64,
+            "description": "Output name from desktop_state; omit for the focused one." })
+}
+
+/// One tool: title, description, properties, required properties.
+type Spec = (&'static str, &'static str, Value, Value);
+
+fn describe(name: &str) -> Option<Value> {
+    let (title, description, properties, required) =
+        window_spec(name).or_else(|| system_spec(name))?;
+    let annotations = json!({
+        "title": title,
+        "readOnlyHint": name == "list_apps",
+        "destructiveHint": name == "close_window",
+        "idempotentHint": !matches!(name, "launch_app" | "close_window"),
+        "openWorldHint": false,
+    });
+    Some(json!({
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        },
+        "annotations": annotations,
+    }))
+}
+
+fn window_spec(name: &str) -> Option<Spec> {
+    Some(match name {
+        "focus_window" => (
+            "Focus a window",
+            "Give a window the focus, switching to its tag if that is not on screen.",
+            json!({ "window_id": window_id() }),
+            json!(["window_id"]),
+        ),
+        "move_window" => (
+            "Move a window",
+            "Send a window to a tag (workspace), float or tile it, or change its place in the \
+             tiling order. Give at least one of tag, floating and position; the rest stays as \
+             it is. The view does not follow the window: use switch_tag for that.",
+            json!({
+                "window_id": window_id(),
+                "tag": tag("The tag to send it to."),
+                "floating": { "type": "boolean", "description": "true floats it, false tiles it." },
+                "position": { "type": "integer", "minimum": 1, "maximum": 1000,
+                    "description": "Place among the tiled windows on its tag: 1 is the large \
+                                    master area on the left, higher numbers stack on the right." },
+            }),
+            json!(["window_id"]),
+        ),
+        "switch_tag" => (
+            "Switch tag",
+            "Show another tag (workspace) on an output.",
+            json!({ "tag": tag("The tag to show."), "output": output() }),
+            json!(["tag"]),
+        ),
+        "arrange" => (
+            "Arrange tiled windows",
+            "Set how a tag's tiled windows share the screen: how wide the master area on the \
+             left is, and how many windows it holds. Give at least one of the two.",
+            json!({
+                "master_percent": { "type": "integer", "minimum": 10, "maximum": 90,
+                    "description": "Width of the master area in percent of the screen." },
+                "master_count": { "type": "integer", "minimum": 1, "maximum": 16,
+                    "description": "Windows in the master area." },
+                "tag": tag("The tag to arrange; omit for the one on screen."),
+                "output": output(),
+            }),
+            json!([]),
+        ),
+        "close_window" => (
+            "Close a window",
+            "Ask a window to close, as its close button would. The app may lose unsaved work \
+             or ask the user first, so only close what the user named.",
+            json!({ "window_id": window_id() }),
+            json!(["window_id"]),
+        ),
+        _ => return None,
+    })
+}
+
+fn system_spec(name: &str) -> Option<Spec> {
+    Some(match name {
+        "list_apps" => (
+            "List applications",
+            "The installed applications launch_app can start, with their ids.",
+            json!({ "query": { "type": "string", "maxLength": 100,
+                "description": "Only apps whose id, name or description contains this." } }),
+            json!([]),
+        ),
+        "launch_app" => (
+            "Launch an application",
+            "Start an installed application by its id from list_apps. It opens on the tag being \
+             shown, so switch_tag first if it belongs elsewhere. Commands, paths and arguments \
+             are not accepted.",
+            json!({ "app_id": { "type": "string", "maxLength": 240,
+                "description": "An id from list_apps, such as org.kde.dolphin." } }),
+            json!(["app_id"]),
+        ),
+        "set_volume" => (
+            "Set the volume",
+            "Set the output volume in percent. A muted output stays muted; only the user unmutes it.",
+            json!({ "percent": { "type": "integer", "minimum": 0, "maximum": 100 } }),
+            json!(["percent"]),
+        ),
+        "set_brightness" => (
+            "Set the brightness",
+            "Set the screen brightness in percent.",
+            json!({ "percent": { "type": "integer", "minimum": 5, "maximum": 100 } }),
+            json!(["percent"]),
+        ),
+        _ => return None,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowArgs {
+    window_id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveArgs {
+    window_id: u64,
+    tag: Option<u64>,
+    floating: Option<bool>,
+    position: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TagArgs {
+    tag: u64,
+    output: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArrangeArgs {
+    master_percent: Option<u8>,
+    master_count: Option<u8>,
+    tag: Option<u64>,
+    output: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaunchArgs {
+    app_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PercentArgs {
+    percent: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListArgs {
+    query: Option<String>,
+}
+
+fn parse<T: DeserializeOwned>(args: &Value) -> Result<T, String> {
+    T::deserialize(args).map_err(|e| format!("Those arguments do not fit the tool: {e}."))
+}
+
+fn mask(tag: u64) -> Result<u16, String> {
+    u8::try_from(tag)
+        .ok()
+        .filter(|tag| (1..=9).contains(tag))
+        .map(|tag| 1_u16 << (tag - 1))
+        .ok_or_else(|| "Tags are numbered 1 to 9.".to_owned())
+}
+
+/// The action `tool` called with `args` asks for.
+///
+/// # Errors
+/// A sentence for the model when the arguments don't fit, or `tool` is not an action.
+pub fn action(tool: &str, args: &Value) -> Result<DesktopAction, String> {
+    let action = match tool {
+        "focus_window" => {
+            let WindowArgs { window_id } = parse(args)?;
+            DesktopAction::FocusWindow { window_id }
+        }
+        "close_window" => {
+            let WindowArgs { window_id } = parse(args)?;
+            DesktopAction::CloseWindow { window_id }
+        }
+        "move_window" => {
+            let to: MoveArgs = parse(args)?;
+            DesktopAction::MoveWindow(WindowMove {
+                window_id: to.window_id,
+                tag_mask: to.tag.map(mask).transpose()?,
+                floating: to.floating,
+                position: to.position,
+                geometry: None,
+            })
+        }
+        "switch_tag" => {
+            let view: TagArgs = parse(args)?;
+            DesktopAction::SwitchTag(TagView {
+                output: view.output,
+                tag_mask: mask(view.tag)?,
+            })
+        }
+        "arrange" => arrange(parse(args)?)?,
+        "launch_app" => {
+            let LaunchArgs { app_id } = parse(args)?;
+            DesktopAction::LaunchApp { app_id }
+        }
+        "set_volume" => {
+            let PercentArgs { percent } = parse(args)?;
+            DesktopAction::SetVolume { percent }
+        }
+        "set_brightness" => {
+            let PercentArgs { percent } = parse(args)?;
+            DesktopAction::SetBrightness { percent }
+        }
+        other => return Err(format!("{other} is not an action.")),
+    };
+    action.validate().map_err(|e| e.message)?;
+    Ok(action)
+}
+
+fn arrange(args: ArrangeArgs) -> Result<DesktopAction, String> {
+    let view = match (args.tag, args.output) {
+        (Some(tag), output) => Some(TagView {
+            output,
+            tag_mask: mask(tag)?,
+        }),
+        (None, None) => None,
+        (None, Some(_)) => return Err("Give the tag together with the output.".to_owned()),
+    };
+    Ok(DesktopAction::Arrange(Arrangement {
+        view,
+        master_pct: args.master_percent,
+        master_count: args.master_count,
+    }))
+}
+
+/// `list_apps`'s result: the applications in `apps` matching the call's query.
+///
+/// # Errors
+/// A sentence for the model when the arguments don't fit.
+pub fn listed_apps(apps: &[InstalledApp], args: &Value) -> Result<Value, String> {
+    let ListArgs { query } = parse(args)?;
+    let query = query.unwrap_or_default().trim().to_lowercase();
+    let matching: Vec<&InstalledApp> = apps
+        .iter()
+        .filter(|app| {
+            [&app.id, &app.name, &app.description]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&query))
+        })
+        .collect();
+    let shown: Vec<Value> = matching
+        .iter()
+        .take(MAX_LISTED_APPS)
+        .map(|app| {
+            let description: String = app.description.chars().take(100).collect();
+            json!({ "id": app.id, "name": app.name, "description": description })
+        })
+        .collect();
+    Ok(json!({ "total": matching.len(), "apps": shown }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_is_described_and_annotated() -> Result<(), String> {
+        let tools = tool_list(&ActionGroup::ALL);
+        assert_eq!(tools.len(), TOOLS.len());
+        for tool in &tools {
+            let name = tool.get("name").and_then(Value::as_str).ok_or("no name")?;
+            let hint = |key: &str| tool.pointer(&format!("/annotations/{key}")).cloned();
+            assert_eq!(hint("readOnlyHint"), Some(json!(name == "list_apps")));
+            assert_eq!(hint("destructiveHint"), Some(json!(name == "close_window")));
+            assert_eq!(
+                tool.pointer("/inputSchema/additionalProperties"),
+                Some(&json!(false)),
+                "{name}"
+            );
+            let properties = tool
+                .pointer("/inputSchema/properties")
+                .and_then(Value::as_object)
+                .ok_or("no properties")?;
+            for required in tool
+                .pointer("/inputSchema/required")
+                .and_then(Value::as_array)
+                .ok_or("no required")?
+            {
+                assert!(properties.contains_key(required.as_str().unwrap_or_default()));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_allowed_groups_are_offered() {
+        let names = |groups: &[ActionGroup]| tool_names(groups).collect::<Vec<_>>();
+        assert_eq!(names(&[]), Vec::<&str>::new());
+        assert_eq!(names(&[ActionGroup::Launch]), ["list_apps", "launch_app"]);
+        let default = names(&ActionGroup::DEFAULT);
+        assert_eq!(default.len(), 8);
+        assert!(!default.contains(&"close_window"));
+    }
+
+    #[test]
+    fn calls_become_actions() {
+        let ok = |tool: &str, args: Value| action(tool, &args);
+        assert_eq!(
+            ok(
+                "move_window",
+                json!({ "window_id": 4, "tag": 3, "position": 1 })
+            ),
+            Ok(DesktopAction::MoveWindow(WindowMove {
+                window_id: 4,
+                tag_mask: Some(0b100),
+                position: Some(1),
+                ..WindowMove::default()
+            }))
+        );
+        assert_eq!(
+            ok("switch_tag", json!({ "tag": 9, "output": null })),
+            Ok(DesktopAction::SwitchTag(TagView {
+                output: None,
+                tag_mask: 1 << 8
+            }))
+        );
+        assert_eq!(
+            ok("arrange", json!({ "master_percent": 60 })),
+            Ok(DesktopAction::Arrange(Arrangement {
+                master_pct: Some(60),
+                ..Arrangement::default()
+            }))
+        );
+        assert_eq!(
+            ok("set_volume", json!({ "percent": 30 })),
+            Ok(DesktopAction::SetVolume { percent: 30 })
+        );
+        // Each tool's action belongs to the group that offers the tool.
+        for (tool, args) in [
+            ("focus_window", json!({ "window_id": 1 })),
+            ("close_window", json!({ "window_id": 1 })),
+            ("move_window", json!({ "window_id": 1, "floating": true })),
+            ("switch_tag", json!({ "tag": 1 })),
+            ("arrange", json!({ "master_count": 2 })),
+            ("launch_app", json!({ "app_id": "foot" })),
+            ("set_volume", json!({ "percent": 0 })),
+            ("set_brightness", json!({ "percent": 5 })),
+        ] {
+            assert_eq!(
+                action(tool, &args).ok().map(|a| a.group()),
+                group_of(tool),
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn hostile_arguments_are_refused() {
+        for (tool, args) in [
+            ("focus_window", json!({})),
+            ("focus_window", json!({ "window_id": "4" })),
+            ("focus_window", json!({ "window_id": -4 })),
+            ("focus_window", json!({ "window_id": 4, "command": "sh" })),
+            ("move_window", json!({ "window_id": 4 })),
+            ("move_window", json!({ "window_id": 4, "tag": 0 })),
+            ("move_window", json!({ "window_id": 4, "tag": 10 })),
+            ("move_window", json!({ "window_id": 4, "tag": u64::MAX })),
+            ("move_window", json!({ "window_id": 4, "position": 0 })),
+            (
+                "move_window",
+                json!({ "window_id": 4, "geometry": { "x": 0 } }),
+            ),
+            ("switch_tag", json!({ "tag": 1, "output": "a b\n" })),
+            ("arrange", json!({})),
+            ("arrange", json!({ "master_percent": 5 })),
+            (
+                "arrange",
+                json!({ "master_percent": 50, "output": "eDP-1" }),
+            ),
+            ("launch_app", json!({ "app_id": "/bin/sh" })),
+            ("launch_app", json!({ "app_id": "../sh" })),
+            ("launch_app", json!({ "app_id": "" })),
+            (
+                "launch_app",
+                json!({ "app_id": "foot", "args": ["-e", "sh"] }),
+            ),
+            ("launch_app", json!({ "app_id": ["foot"] })),
+            ("set_volume", json!({ "percent": 101 })),
+            ("set_volume", json!({ "percent": 20, "muted": true })),
+            ("set_brightness", json!({ "percent": 0 })),
+            ("run_command", json!({ "command": "sh" })),
+        ] {
+            assert!(action(tool, &args).is_err(), "{tool} {args}");
+        }
+    }
+
+    #[test]
+    fn apps_are_searched_and_bounded() -> Result<(), String> {
+        let app = |id: &str, name: &str, description: &str| InstalledApp {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            argv: vec!["secret-argv".to_owned()],
+            terminal: false,
+        };
+        let mut apps = vec![
+            app("foot", "Foot", "Terminal"),
+            app("firefox", "Firefox", &"Web Browser ".repeat(100)),
+        ];
+        let found = listed_apps(&apps, &json!({ "query": "BROWSER" }))?;
+        assert_eq!(found.pointer("/total"), Some(&json!(1)));
+        assert_eq!(found.pointer("/apps/0/id"), Some(&json!("firefox")));
+        assert!(!found.to_string().contains("secret-argv"));
+        assert!(found.to_string().len() < 300);
+        apps.extend((0..500).map(|n| app(&format!("a{n}"), "A", "")));
+        let all = listed_apps(&apps, &json!({}))?;
+        assert_eq!(all.pointer("/total"), Some(&json!(502)));
+        let shown = all.get("apps").and_then(Value::as_array).map(Vec::len);
+        assert_eq!(shown, Some(MAX_LISTED_APPS));
+        assert!(listed_apps(&apps, &json!({ "query": 3 })).is_err());
+        Ok(())
+    }
+}

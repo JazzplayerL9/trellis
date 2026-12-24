@@ -10,6 +10,7 @@ use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::ai_actions::AiActionsConfig;
 use crate::error::ProtoError;
 pub use crate::launcher_config::{
     DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
@@ -1123,6 +1124,8 @@ pub struct AiConfig {
     pub gemini: AiModelConfig,
     /// Local model settings (`[ai.local]`).
     pub local: LocalAiConfig,
+    /// What the AI may do on the desktop (`[ai.actions]`).
+    pub actions: AiActionsConfig,
     /// Speaking replies aloud (`[ai.voice]`).
     pub voice: crate::ai_voice_config::AiVoiceConfig,
 }
@@ -1134,6 +1137,7 @@ impl Default for AiConfig {
             claude: AiModelConfig::default(),
             gemini: AiModelConfig::default(),
             local: LocalAiConfig::default(),
+            actions: AiActionsConfig::default(),
             voice: crate::ai_voice_config::AiVoiceConfig::default(),
         }
     }
@@ -1193,7 +1197,8 @@ impl AiConfig {
                 format!("must be between 1 and {MAX_LOCAL_AI_TOOL_ROUNDS}"),
             ));
         }
-        self.voice.validate()
+        self.voice.validate()?;
+        self.actions.validate()
     }
 }
 

@@ -8,6 +8,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::ai_actions::{ActionRequest, ActionResult, DesktopAction};
 use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
 use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
@@ -34,6 +35,10 @@ pub enum ClientRole {
     SystemDaemon,
     /// Sandboxed AI agent daemon (`trellis-ai`).
     AiAgent,
+    /// The desktop server an AI acts through (`trellis-desktop-mcp`), and `trellis-ai undo`:
+    /// the only role that may send [`IpcRequest::PerformAction`]. Verified like the privileged
+    /// roles, and severed by Privacy Blackout like the AI ones.
+    AiActions,
     /// External client connected via the inbound desktop MCP server.
     ExternalMcp,
     /// Local user CLI utility (`trellisctl`).
@@ -46,17 +51,27 @@ impl ClientRole {
     /// Fail-closed: every role that is *not* verified by the supervisor (`AiAgent`,
     /// `ExternalMcp`, and `Cli`, which is also the default for clients that never send
     /// `Hello`) is severed. Otherwise any process could claim `Cli` (or skip `Hello`) and keep
-    /// receiving window titles through a blackout. Only the verified local components
+    /// receiving window titles through a blackout. `AiActions` is verified, but it is the AI, so
+    /// it is severed too. Only the verified local components
     /// (`Compositor`, `Shell`, `SystemDaemon`) stay connected.
     #[must_use]
     pub const fn blocked_in_privacy_mode(self) -> bool {
-        matches!(self, Self::AiAgent | Self::ExternalMcp | Self::Cli)
+        matches!(
+            self,
+            Self::AiAgent | Self::AiActions | Self::ExternalMcp | Self::Cli
+        )
     }
 
     /// Returns `true` if this client role is authoritative over Privacy Blackout transitions.
     #[must_use]
     pub const fn may_control_privacy(self) -> bool {
         matches!(self, Self::Compositor)
+    }
+
+    /// Returns `true` if this client role may ask for desktop actions.
+    #[must_use]
+    pub const fn may_request_actions(self) -> bool {
+        matches!(self, Self::AiActions)
     }
 
     /// Returns `true` if this client role may publish system audio/power telemetry.
@@ -91,6 +106,23 @@ pub enum IpcRequest {
     PublishAudioState(AudioState),
     /// Publish updated `UPower` / power-profile state (compositor or system daemon only).
     PublishPowerState(PowerState),
+    /// Offer to carry out [`crate::SupervisorEvent::Action`] requests on this connection
+    /// (compositor role only). Added in protocol 0.1.2; an older supervisor answers
+    /// `bad_frame` and carries on, so the compositor may always send it.
+    ServeActions,
+    /// How an action the supervisor handed over ended (compositor role only).
+    AnswerAction {
+        /// The [`ActionRequest::id`] being answered.
+        id: u64,
+        /// The result.
+        outcome: ActionResult,
+    },
+    /// Do something on the desktop ([`ClientRole::AiActions`] only); answered with
+    /// [`IpcResponse::Action`].
+    PerformAction(DesktopAction),
+    /// Put the last reversible action back ([`ClientRole::AiActions`] only); answered with
+    /// [`IpcResponse::Action`].
+    UndoAction,
     /// Validate a candidate TOML string without applying it, returning ok or exact error.
     ValidateConfigToml {
         /// Raw candidate TOML document.
@@ -114,6 +146,8 @@ pub enum IpcResponse {
     Snapshot(Box<StateSnapshot>),
     /// JSON Schema string in reply to [`IpcRequest::GetConfigSchema`].
     ConfigSchema(String),
+    /// How a [`IpcRequest::PerformAction`] or [`IpcRequest::UndoAction`] ended.
+    Action(ActionResult),
     /// Request was rejected due to validation failure, wrong role, or Privacy Blackout.
     Error {
         /// Machine-readable error category (e.g., `"permission_denied"`, `"privacy_blackout"`).
@@ -131,6 +165,9 @@ pub enum SupervisorEvent {
     Response(IpcResponse),
     /// Asynchronous State Graph delta pushed to subscribed clients.
     Delta(StateDelta),
+    /// An action for the compositor to carry out and answer with [`IpcRequest::AnswerAction`].
+    /// Sent only to a connection that sent [`IpcRequest::ServeActions`].
+    Action(ActionRequest),
     /// Notice sent immediately before the supervisor disconnects a client due to Privacy Blackout.
     PrivacyBlackoutDisconnect,
 }
@@ -222,6 +259,21 @@ mod tests {
         assert!(!ClientRole::AiAgent.may_publish_system_telemetry());
         assert!(!ClientRole::ExternalMcp.may_publish_system_telemetry());
         assert!(!ClientRole::Cli.may_publish_system_telemetry());
+
+        assert!(ClientRole::AiActions.blocked_in_privacy_mode());
+        assert!(!ClientRole::AiActions.may_control_privacy());
+        assert!(!ClientRole::AiActions.may_publish_system_telemetry());
+        assert!(ClientRole::AiActions.may_request_actions());
+        for role in [
+            ClientRole::Compositor,
+            ClientRole::Shell,
+            ClientRole::SystemDaemon,
+            ClientRole::AiAgent,
+            ClientRole::ExternalMcp,
+            ClientRole::Cli,
+        ] {
+            assert!(!role.may_request_actions(), "{role:?}");
+        }
 
         assert!(ClientRole::AiAgent.blocked_in_privacy_mode());
         assert!(ClientRole::ExternalMcp.blocked_in_privacy_mode());

@@ -289,21 +289,22 @@ impl XwmHandler for HeadlessWaylandState {
             .and_then(|tracked| tracked.window_id);
         // `true` when a post-reload restore already placed and focused this window.
         let mut restored = false;
+        let class = window.class();
+        let app_id = if class.is_empty() {
+            window.instance()
+        } else {
+            class
+        };
+        let pid = window.pid().and_then(|p| i32::try_from(p).ok());
+        let (may_focus, owner) = self.focus_on_map(pid, &app_id);
         let win_id = if let Some(id) = existing_win_id {
             id
         } else {
             let geo = window.geometry();
             let init_w = u32::try_from(geo.size.w).unwrap_or(800).clamp(240, 1400);
             let init_h = u32::try_from(geo.size.h).unwrap_or(600).clamp(160, 900);
-            let class = window.class();
-            let app_id = if class.is_empty() {
-                window.instance()
-            } else {
-                class
-            };
             let title = window.title();
             let kind = classify_x11_window_kind(&window);
-            let pid = window.pid().and_then(|p| i32::try_from(p).ok());
             let (id, was_restored) = self.map_window_with_pending_restore(
                 NewWindowSpec {
                     app_id,
@@ -313,7 +314,9 @@ impl XwmHandler for HeadlessWaylandState {
                     parent_terminal_id: None,
                 },
                 pid,
+                may_focus,
             );
+            self.note_window_owner(id, owner);
             restored = was_restored;
             self.x11_windows.insert(
                 xid,
@@ -329,7 +332,7 @@ impl XwmHandler for HeadlessWaylandState {
         if let Err(err) = window.set_mapped(true) {
             warn!(x11_id = xid, error = %err, "failed mapping X11 window");
         }
-        if !restored {
+        if may_focus && !restored {
             self.core.focus_window(Some(win_id));
         }
         self.push_all_toplevel_configures();
