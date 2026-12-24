@@ -19,6 +19,10 @@ pub enum SpeechRequest {
     Say {
         /// Plain sentences, without markup.
         text: String,
+        /// Smooth speech matters more than an early start: nobody is waiting for an answer.
+        /// (A voice from before this existed ignores it and speaks the text all the same.)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        announcement: bool,
     },
     /// Be silent at once and forget what was still to be said.
     Stop,
@@ -64,6 +68,7 @@ mod tests {
         for request in [
             SpeechRequest::Say {
                 text: "One \"line\"\nand é".into(),
+                announcement: true,
             },
             SpeechRequest::Stop,
         ] {
@@ -77,6 +82,14 @@ mod tests {
         assert_eq!(parse(&encode(&failed)), Some(failed));
         assert_eq!(encode(&SpeechEvent::Ready), "{\"event\":\"ready\"}\n");
         assert_eq!(encode(&SpeechRequest::Stop), "{\"do\":\"stop\"}\n");
+        // What the panel and an older `trellis-speak` write.
+        let plain = "{\"do\":\"say\",\"text\":\"Hi.\"}\n";
+        let request = SpeechRequest::Say {
+            text: "Hi.".into(),
+            announcement: false,
+        };
+        assert_eq!(encode(&request), plain);
+        assert_eq!(parse(plain), Some(request));
     }
 
     #[test]
@@ -86,6 +99,7 @@ mod tests {
         let say = |len: usize| {
             encode(&SpeechRequest::Say {
                 text: "x".repeat(len),
+                announcement: false,
             })
         };
         assert!(parse::<SpeechRequest>(&say(1000)).is_some());

@@ -157,7 +157,10 @@ mod tests {
     }
 
     fn say(text: &str) -> SpeechRequest {
-        SpeechRequest::Say { text: text.into() }
+        SpeechRequest::Say {
+            text: text.into(),
+            announcement: true,
+        }
     }
 
     #[test]

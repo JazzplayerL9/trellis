@@ -58,6 +58,8 @@ struct Queue {
     closed: bool,
     /// When the first sample was handed over since [`Output::silence`] or the last pause.
     first_sound: Option<Instant>,
+    /// Samples of silence played since the queue ran empty.
+    dry: usize,
 }
 
 /// Audio on its way to the listener.
@@ -89,12 +91,16 @@ impl Output {
         out
     }
 
-    /// Adds samples (`-1.0..=1.0`) and then `pause` of silence.
-    pub fn push(&self, samples: &[f32], pause: Duration) {
+    /// Adds samples (`-1.0..=1.0`) and then `pause` of silence. Returns how long the player has
+    /// been waiting for them, with nothing left to play.
+    pub fn push(&self, samples: &[f32], pause: Duration) -> Duration {
         let pause = self.samples_in(pause);
         let mut queue = lock(&self.queue);
         queue.samples.extend(samples.iter().map(|s| to_i16(*s)));
         queue.samples.extend(std::iter::repeat_n(0, pause));
+        let dry = std::mem::take(&mut queue.dry);
+        drop(queue);
+        self.length_of(dry)
     }
 
     /// How long the queued audio lasts.
@@ -116,6 +122,7 @@ impl Output {
             queue.samples.clear();
             queue.silenced += 1;
             queue.first_sound = None;
+            queue.dry = 0;
         }
         self.kill_player();
     }
@@ -139,7 +146,9 @@ impl Output {
         usize::try_from(samples).unwrap_or(0)
     }
 
-    fn length_of(&self, samples: usize) -> Duration {
+    /// How long `samples` samples last.
+    #[must_use]
+    pub fn length_of(&self, samples: usize) -> Duration {
         let nanos = u128::try_from(samples).unwrap_or(0) * 1_000_000_000;
         Duration::from_nanos(
             u64::try_from(nanos / u128::from(self.sample_rate)).unwrap_or(u64::MAX),
@@ -190,6 +199,9 @@ impl Output {
         let mut out: Vec<i16> = queue.samples.drain(..take).collect();
         if take > 0 && queue.first_sound.is_none() {
             queue.first_sound = Some(Instant::now());
+        }
+        if queue.first_sound.is_some() {
+            queue.dry += step - take;
         }
         drop(queue);
         out.resize(step, 0);
@@ -245,7 +257,9 @@ impl Output {
             if sound {
                 quiet_since = None;
             } else if quiet_since.get_or_insert_with(Instant::now).elapsed() >= QUIET {
-                lock(&self.queue).first_sound = None;
+                let mut queue = lock(&self.queue);
+                (queue.first_sound, queue.dry) = (None, 0);
+                drop(queue);
                 self.finish_player(stdin);
                 return Ok(());
             }
