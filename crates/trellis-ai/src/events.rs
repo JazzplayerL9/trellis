@@ -88,7 +88,7 @@ pub fn outcome_event(answer: &Result<Outcome, ChainError>) -> AiEvent {
             },
         },
         Ok(outcome) => AiEvent::Done {
-            provider: outcome.provider,
+            provider: Some(outcome.provider),
             result: outcome.result.clone(),
             cost_usd: outcome.cost_usd,
         },
@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(
             outcome_event(&outcome(false, "Hi")),
             AiEvent::Done {
-                provider: AiProvider::Claude,
+                provider: Some(AiProvider::Claude),
                 result: "Hi".into(),
                 cost_usd: Some(0.5)
             }

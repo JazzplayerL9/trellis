@@ -1218,6 +1218,8 @@ pub struct AiConfig {
     pub actions: AiActionsConfig,
     /// Speaking replies aloud (`[ai.voice]`).
     pub voice: crate::ai_voice_config::AiVoiceConfig,
+    /// What it remembers between conversations (`[ai.memory]`).
+    pub memory: crate::ai_memory_config::AiMemoryConfig,
 }
 
 impl Default for AiConfig {
@@ -1229,6 +1231,7 @@ impl Default for AiConfig {
             local: LocalAiConfig::default(),
             actions: AiActionsConfig::default(),
             voice: crate::ai_voice_config::AiVoiceConfig::default(),
+            memory: crate::ai_memory_config::AiMemoryConfig::default(),
         }
     }
 }
@@ -1288,6 +1291,7 @@ impl AiConfig {
             ));
         }
         self.voice.validate()?;
+        self.memory.validate()?;
         self.actions.validate()
     }
 }

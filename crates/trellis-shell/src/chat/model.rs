@@ -458,7 +458,7 @@ mod tests {
 
     fn done(result: &str) -> AiEvent {
         AiEvent::Done {
-            provider: AiProvider::Claude,
+            provider: Some(AiProvider::Claude),
             result: result.into(),
             cost_usd: None,
         }

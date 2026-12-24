@@ -73,7 +73,7 @@ impl Harness {
         // `asked` gets one line per question. A question with "slow" in it waits for `go`.
         let text = encode_line(&AiEvent::Text { text: reply.into() });
         let done = encode_line(&AiEvent::Done {
-            provider: AiProvider::Local,
+            provider: Some(AiProvider::Local),
             result: reply.into(),
             cost_usd: None,
         });

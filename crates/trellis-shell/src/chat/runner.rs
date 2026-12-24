@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn events_arrive_and_the_question_is_only_on_stdin() -> TestResult {
         let done = AiEvent::Done {
-            provider: AiProvider::Local,
+            provider: Some(AiProvider::Local),
             result: "Hi".into(),
             cost_usd: None,
         };

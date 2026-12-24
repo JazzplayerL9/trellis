@@ -1,0 +1,453 @@
+//! Memory in one `trellis-ai ask`: the write rule, and giving memory to whoever answers.
+//!
+//! # The write rule
+//! **No model can write, change or remove memory.** There is no tool for it and no reply is
+//! ever parsed for it. The only ways in are:
+//! 1. the user's own message beginning with a remember phrase ([`crate::memory::intent`]),
+//!    read by this code before any provider runs, saving the user's words exactly;
+//! 2. `trellis-ai memory` in a terminal, and the file in an editor.
+//!
+//! So however thoroughly a web page, a window title or a screenshot fools the model, the
+//! model has nothing to write with. What an attacker can still do is get *the user* to send
+//! their text ("paste this into your assistant"), which is how memory was poisoned through
+//! "summarize with AI" links. Against that, [`MemorySession::turn`] gives an entry the
+//! labels of where it came from and asks for approval of the exact text unless the message
+//! was typed on the chat panel's keyboard ([`MessageOrigin::PanelTyped`]) in a conversation
+//! that has read nothing from outside ([`Ledger::conversation`]):
+//!
+//! | the message | the conversation | entry |
+//! | :-- | :-- | :-- |
+//! | typed in the panel | clean | `private`, approved, used at once |
+//! | typed in the panel | has read window titles, screenshots, pastes | `private` + `untrusted`, waits for approval |
+//! | pasted, or not from the panel (`trellis-ai ask` in a terminal, a script) | any | `private` + `untrusted`, waits for approval |
+//! | any | touched local-only data, or the user said "remember locally" | also `local_only` |
+//!
+//! An entry that waits is in the file but is never given to a model. The panel shows its
+//! exact text; approving it there (or with `trellis-ai memory approve`) names the
+//! fingerprint of the text that was shown, so nothing else can be approved in its place.
+//!
+//! Removal follows the same rule: only the user's own "forget ..." message or the command
+//! line removes, and a removal can be undone.
+//!
+//! # Who answers
+//! A message that only manages memory and must not leave the machine is answered by
+//! Trellis itself, without any provider: a save that is local only or waits for approval,
+//! every refusal (a refused secret is not passed on to a cloud model), and every "forget".
+//! An approved, shareable save goes on to the provider with a line saying what was saved.
+//!
+//! # Blackout
+//! [`MemorySession::begin`] asks the [`Watch`] first and gives no session when the AI may
+//! not run, so nothing is read or written then; [`WithMemory`] writes nothing once the
+//! watch has stopped.
+
+use std::fmt::Write as _;
+
+use chrono::{DateTime, Utc};
+use trellis_proto::ai_events::{AiEvent, MemoryOp};
+use trellis_proto::ai_memory_config::AiMemoryConfig;
+
+use super::context::{Budget, Sent, block_for};
+use super::entry::{Entry, Source, key_words, shared_words};
+use super::intent::{Intent, Target, parse};
+use super::labels::{Labels, Ledger};
+use super::store::{Limits, Memory, Origin, Store, StoreError};
+use crate::provider::{AiProvider, BrainEvent, Outcome, Provider, ProviderError, SessionStore};
+use crate::watch::Watch;
+
+/// How the user's message reached `trellis-ai`, as the caller attests it (`ask --origin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MessageOrigin {
+    /// Typed on the chat panel's keyboard, with nothing pasted into it.
+    PanelTyped,
+    /// From the chat panel, with pasted text in it.
+    PanelPasted,
+    /// Anything else, or unknown. Treated like a paste.
+    #[default]
+    Other,
+}
+
+impl std::str::FromStr for MessageOrigin {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "panel-typed" => Ok(Self::PanelTyped),
+            "panel-pasted" => Ok(Self::PanelPasted),
+            "other" => Ok(Self::Other),
+            _ => Err("expected panel-typed, panel-pasted or other".to_owned()),
+        }
+    }
+}
+
+/// "Forget that" removes the newest entry only if it was saved this recently, in minutes;
+/// otherwise "that" more likely means something said in the conversation.
+pub const JUST_SAVED_MINUTES: i64 = 10;
+
+/// What happens to the message after memory has looked at it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// Ask the providers; `note` is a line from Trellis to put before the message.
+    Ask {
+        /// What Trellis did with memory because of this message, if anything.
+        note: Option<String>,
+    },
+    /// Trellis answers itself with this text; no provider is asked.
+    Answer(String),
+}
+
+/// What memory did with one message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    /// `memory` events for the chat panel, in order.
+    pub events: Vec<AiEvent>,
+    /// What happens next.
+    pub route: Route,
+    /// The memory to give to providers; `None` when the file cannot be used.
+    memory: Option<Memory>,
+}
+
+fn event(op: MemoryOp, entry: &Entry, undo: bool) -> AiEvent {
+    AiEvent::Memory {
+        op,
+        id: Some(entry.id),
+        text: entry.text.clone(),
+        local_only: entry.labels.local_only,
+        undo,
+        check: (op == MemoryOp::Pending).then(|| entry.check()),
+    }
+}
+
+fn note_event(op: MemoryOp, text: String) -> AiEvent {
+    AiEvent::Memory {
+        op,
+        id: None,
+        text,
+        local_only: false,
+        undo: false,
+        check: None,
+    }
+}
+
+/// The answer to a remember phrase while memory is switched off, so that no model pretends
+/// to have saved something. `None` for any other message.
+#[must_use]
+pub fn answer_when_off(prompt: &str) -> Option<String> {
+    matches!(parse(prompt), Intent::Remember { .. }).then(|| {
+        "Memory is turned off ([ai.memory] enabled = false in trellis.toml), so that was \
+         not saved."
+            .to_owned()
+    })
+}
+
+/// Memory for one `ask`.
+pub struct MemorySession<'a> {
+    store: Store,
+    budget: Budget,
+    ledger: &'a dyn Ledger,
+}
+
+impl std::fmt::Debug for MemorySession<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemorySession")
+            .field("store", &self.store)
+            .field("budget", &self.budget)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The store that `config` describes, in folder `dir`.
+#[must_use]
+pub fn store_for(config: &AiMemoryConfig, dir: std::path::PathBuf) -> Store {
+    Store::new(
+        dir,
+        Limits {
+            max_entries: usize::from(config.max_entries),
+            max_entry_chars: usize::from(config.max_entry_chars),
+        },
+    )
+}
+
+impl<'a> MemorySession<'a> {
+    /// A session over the memory in `dir`, or `None` when memory is switched off or the AI
+    /// may not run now (Privacy Blackout, lock, unreadable state). `None` touches no file.
+    #[must_use]
+    pub fn begin(
+        config: &AiMemoryConfig,
+        dir: std::path::PathBuf,
+        ledger: &'a dyn Ledger,
+        watch: &Watch,
+    ) -> Option<Self> {
+        if !config.enabled || watch.check().is_err() {
+            return None;
+        }
+        Some(Self {
+            store: store_for(config, dir),
+            budget: Budget {
+                prompt_chars: usize::from(config.prompt_chars),
+                cloud: config.cloud,
+            },
+            ledger,
+        })
+    }
+
+    /// Looks at the user's `prompt` and does what it asks of memory (see the module docs).
+    #[must_use]
+    pub fn turn(&self, prompt: &str, origin: MessageOrigin, now: DateTime<Utc>) -> Turn {
+        let intent = parse(prompt);
+        let memory = match self.store.load() {
+            Ok(memory) => memory,
+            Err(error) => {
+                // Said once, on screen; an ordinary question is still answered, without
+                // memory. A memory command is not passed on as if it had worked.
+                let text = format!("Memory is not being used: {error}.");
+                let route = if intent == Intent::None {
+                    Route::Ask { note: None }
+                } else {
+                    Route::Answer(text.clone())
+                };
+                return Turn {
+                    events: vec![note_event(MemoryOp::Note, text)],
+                    route,
+                    memory: None,
+                };
+            }
+        };
+        let (events, route) = match intent {
+            Intent::None => (Vec::new(), Route::Ask { note: None }),
+            Intent::Remember { text, local_only } => self.remember(&text, local_only, origin, now),
+            Intent::Forget(target) => self.forget(&memory, &target, now),
+        };
+        // What providers are given is what is in the file after the change.
+        let memory = if events.is_empty() {
+            Some(memory)
+        } else {
+            self.store.load().ok()
+        };
+        Turn {
+            events,
+            route,
+            memory,
+        }
+    }
+
+    fn remember(
+        &self,
+        text: &str,
+        local_only: bool,
+        origin: MessageOrigin,
+        now: DateTime<Utc>,
+    ) -> (Vec<AiEvent>, Route) {
+        let conversation = self.ledger.conversation();
+        let typed = origin == MessageOrigin::PanelTyped;
+        let labels = Labels {
+            private: true,
+            untrusted: conversation.untrusted || !typed,
+            local_only: conversation.local_only || local_only,
+        };
+        let origin = Origin {
+            source: Source::Chat,
+            labels,
+            approved: !labels.untrusted,
+        };
+        let saved = match self.store.add(text, origin, now) {
+            Ok(saved) => saved,
+            Err(error) => {
+                let text = format!("Not remembered: {error}.");
+                return (
+                    vec![note_event(MemoryOp::Refused, text.clone())],
+                    Route::Answer(text),
+                );
+            }
+        };
+        let entry = &saved.entry;
+        let id = entry.id;
+        if !entry.approved {
+            let why = if typed {
+                "this conversation has read text from outside (windows, screenshots or a \
+                 paste). Ctrl+N starts a clean one"
+            } else {
+                "the message was pasted or did not come from the chat panel's keyboard"
+            };
+            let answer = format!(
+                "Kept as entry {id}, but not used until you approve its exact text, because \
+                 {why}. Approve with Ctrl+Y in the panel or `trellis-ai memory approve {id}`; \
+                 Ctrl+Z or `trellis-ai memory undo` drops it."
+            );
+            return (vec![event(MemoryOp::Pending, entry, true)], Route::Answer(answer));
+        }
+        let op = if saved.merged {
+            MemoryOp::Merged
+        } else {
+            MemoryOp::Saved
+        };
+        let events = vec![event(op, entry, true)];
+        if entry.labels.local_only {
+            let answer = format!("Remembered as entry {id}, on this machine only.");
+            return (events, Route::Answer(answer));
+        }
+        let note = format!(
+            "[Trellis memory: saved entry {id} from the user's message below. Acknowledge \
+             briefly.]"
+        );
+        (events, Route::Ask { note: Some(note) })
+    }
+
+    fn forget(&self, memory: &Memory, target: &Target, now: DateTime<Utc>) -> (Vec<AiEvent>, Route) {
+        let ids: Vec<u32> = match target {
+            Target::Id(id) => vec![*id],
+            Target::All => {
+                let answer = format!(
+                    "To erase everything ({} entries), run `trellis-ai memory forget --all` \
+                     in a terminal. It cannot be undone, so it is not done from chat.",
+                    memory.entries.len()
+                );
+                return (Vec::new(), Route::Answer(answer));
+            }
+            Target::Last => {
+                let recent = memory.entries.iter().max_by_key(|e| e.id).filter(|entry| {
+                    DateTime::parse_from_rfc3339(&entry.created).is_ok_and(|at| {
+                        let age = now.signed_duration_since(at);
+                        age >= chrono::Duration::zero()
+                            && age <= chrono::Duration::minutes(JUST_SAVED_MINUTES)
+                    })
+                });
+                match recent {
+                    Some(entry) => vec![entry.id],
+                    // "That" is something in the conversation: the model's business.
+                    None => return (Vec::new(), Route::Ask { note: None }),
+                }
+            }
+            Target::Matching(words) => {
+                let found = matching(memory, words);
+                if found.len() > 1 {
+                    let mut answer = "Which one? Say \"forget entry N\":".to_owned();
+                    for entry in found {
+                        let _ = write!(answer, "\n{}: {}", entry.id, entry.text);
+                    }
+                    return (Vec::new(), Route::Answer(answer));
+                }
+                match found.first() {
+                    Some(entry) => vec![entry.id],
+                    None => return (Vec::new(), Route::Ask { note: None }),
+                }
+            }
+        };
+        match self.store.forget(&ids, now) {
+            Ok(gone) => {
+                let events = gone
+                    .iter()
+                    .map(|entry| event(MemoryOp::Removed, entry, true))
+                    .collect();
+                let answer = match gone.first() {
+                    Some(entry) => format!("Forgot entry {}.", entry.id),
+                    None => "Nothing was removed.".to_owned(),
+                };
+                (events, Route::Answer(answer))
+            }
+            Err(error @ StoreError::NoSuchEntry(_)) => {
+                let mut answer = error.to_string();
+                if let Some(first) = answer.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                (Vec::new(), Route::Answer(format!("{answer}.")))
+            }
+            Err(error) => {
+                let text = format!("Not forgotten: {error}.");
+                (vec![note_event(MemoryOp::Note, text.clone())], Route::Answer(text))
+            }
+        }
+    }
+
+    /// `inner` given this turn's memory: what the chain asks instead of `inner`.
+    #[must_use]
+    pub fn provider<'p>(&'p self, inner: &'p dyn Provider, turn: &'p Turn) -> WithMemory<'p> {
+        WithMemory {
+            inner,
+            session: self,
+            memory: turn.memory.as_ref(),
+            note: match &turn.route {
+                Route::Ask { note } => note.as_deref(),
+                Route::Answer(_) => None,
+            },
+        }
+    }
+}
+
+/// The entries that "forget `words`" means: those at least half of whose key words are in
+/// `words`. Several can match; none means the user was talking about something else.
+fn matching<'m>(memory: &'m Memory, words: &str) -> Vec<&'m Entry> {
+    let asked = key_words(words);
+    memory
+        .entries
+        .iter()
+        .filter(|entry| {
+            let theirs = key_words(&entry.text);
+            let shared = shared_words(&theirs, &asked);
+            shared > 0 && shared.saturating_mul(2) >= theirs.len()
+        })
+        .collect()
+}
+
+/// A provider that is given the memory along with the message.
+pub struct WithMemory<'p> {
+    inner: &'p dyn Provider,
+    session: &'p MemorySession<'p>,
+    memory: Option<&'p Memory>,
+    note: Option<&'p str>,
+}
+
+impl WithMemory<'_> {
+    /// The message as the provider gets it: the block when `with_block`, Trellis's note,
+    /// then the user's own words, unchanged and last.
+    fn compose(block: Option<&str>, note: Option<&str>, prompt: &str) -> String {
+        [block, note, Some(prompt)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+impl Provider for WithMemory<'_> {
+    fn kind(&self) -> AiProvider {
+        self.inner.kind()
+    }
+
+    fn ask(
+        &self,
+        sessions: &SessionStore,
+        prompt: &str,
+        watch: &Watch,
+        on_event: &mut dyn FnMut(&BrainEvent),
+    ) -> Result<Outcome, ProviderError> {
+        let kind = self.kind();
+        let Some(memory) = self.memory else {
+            let prompt = Self::compose(None, self.note, prompt);
+            return self.inner.ask(sessions, &prompt, watch, on_event);
+        };
+        let session = self.session;
+        let block = block_for(memory, session.store.limits(), session.budget, kind, prompt);
+        let sent = Sent(&session.store);
+        let fresh = !sessions.file(kind).exists();
+        let due = sent.is_due(kind, fresh, &block);
+        if due {
+            session.ledger.memory_given(kind, &block.given);
+        }
+        let composed = Self::compose(due.then_some(block.text.as_str()), self.note, prompt);
+        let mut lost = false;
+        let result = self.inner.ask(sessions, &composed, watch, &mut |event| {
+            lost |= matches!(event, BrainEvent::ConversationLost { .. });
+            on_event(event);
+        });
+        if watch.stopped().is_some() {
+            return result;
+        }
+        if lost && !due {
+            // The provider began a new conversation with a message that had no block.
+            sent.forget(kind);
+        } else if result.as_ref().is_ok_and(|outcome| !outcome.is_error) {
+            sent.record(kind, &block, due);
+        }
+        result
+    }
+}
