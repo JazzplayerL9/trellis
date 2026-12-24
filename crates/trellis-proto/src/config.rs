@@ -225,6 +225,7 @@ impl Default for TrellisConfig {
             session: SessionConfig::default(),
             workshop: WorkshopConfig::default(),
             ai: AiConfig::default(),
+            conjure: crate::conjure::ConjureConfig::default(),
             launcher: LauncherConfig::default(),
         }
     }
