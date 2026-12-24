@@ -10,6 +10,9 @@
 //! - Dispatches live `libinput` keyboard chords through [`crate::actions::EvdevKeyTracker`]
 //!   (`Super+Shift+E` cleanly exits `0` back to the login manager; `Super+Shift+P` toggles
 //!   Privacy Blackout; `Super+M/T/F`, `Super+H/L`, `Super+1..9` drive `dwl` tiling).
+//! - Sleeps until a client, input, a page flip or a deadline needs it; there is no frame
+//!   timer. When a wake-up runs the tick, and how slowly it ticks when idle, is in the `wake`
+//!   submodule; the `perf` submodule logs what the loop costs (`TRELLIS_PERF_LOG=1`).
 
 use std::collections::{HashMap, HashSet};
 use std::os::unix::net::UnixListener;
@@ -63,7 +66,9 @@ use crate::wayland_headless::{
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
+mod perf;
 mod screen_power;
+mod wake;
 
 use self::screen_power::DisplayPower;
 
@@ -282,6 +287,12 @@ struct DrmRuntime {
     dirty: bool,
     /// Whether the displays are off (DPMS) or need a retry.
     power: DisplayPower,
+    /// The optional ten-second `trellis_perf` log line.
+    perf_log: perf::PerfLog,
+    /// When the loop wakes and ticks (see the `wake` submodule).
+    wake: wake::WakeState,
+    /// The supervisor could not be handed the current state; the fast tick retries.
+    unsent_state: bool,
     exit_reason: Option<SessionExit>,
     /// Whether the session wrapper still waits for `XWayland`'s `DISPLAY`.
     x11_announce_due: bool,
@@ -303,8 +314,18 @@ impl DrmRuntime {
         }
     }
 
-    /// Per-16 ms work: pump Wayland + `XWayland`, publish state, classify redraws, render.
+    /// One full tick: pump Wayland + `XWayland`, publish state, classify redraws, render. When
+    /// it runs is decided in the `wake` submodule.
     fn on_frame_tick(&mut self) {
+        let started = std::time::Instant::now();
+        self.run_frame_tick();
+        self.server
+            .state_mut()
+            .perf_stats_mut()
+            .note_tick(started.elapsed());
+    }
+
+    fn run_frame_tick(&mut self) {
         if let Err(err) = self.server.pump_once() {
             warn!(error = %err, "Wayland client pump error");
         }
@@ -317,11 +338,15 @@ impl DrmRuntime {
             self.announce_ready();
         }
         // Publish every tick, not only on redraw: a privacy change that couldn't be queued
-        // last time is retried within 16 ms instead of at the next repaint.
+        // last time keeps the fast tick and is retried within 16 ms.
         let wm = self.server.wm_state();
         let privacy = self.server.state().core.privacy_gate().state();
-        self.supervisor.publish_if_changed(&wm, &privacy);
+        self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
         self.ai_actions.tick(&mut self.server, &mut self.supervisor);
+        // Hidden clients are not paced by drawn frames; they advance about once a second.
+        if let Err(err) = self.server.send_overdue_frame_callbacks() {
+            warn!(error = %err, "sending overdue frame callbacks failed");
+        }
         if self.server.state_mut().take_surface_dirty() {
             self.mark_scene_dirty();
         }
@@ -524,6 +549,7 @@ impl DrmRuntime {
         }
         match upload_base_texture(&mut self.renderer, &wanted.render()) {
             Ok(tex) => {
+                self.server.state_mut().perf_stats_mut().note_base_upload();
                 self.base_tex = Some((wanted, tex.clone()));
                 Some(tex)
             }
@@ -593,7 +619,7 @@ impl DrmRuntime {
         }
         let privacy = self.server.state().core.privacy_gate().state();
         let wm = self.server.wm_state();
-        self.supervisor.publish_if_changed(&wm, &privacy);
+        self.unsent_state = !self.supervisor.publish_if_changed(&wm, &privacy);
         // Animations are drawn for the moment of this frame, not of the last pump.
         self.server.state_mut().tick_look();
         let locked = self.server.state().is_session_locked();
@@ -617,6 +643,7 @@ impl DrmRuntime {
         );
 
         let mut any_still_waiting = false;
+        let mut frame_times = Vec::new();
         let wayland_state = self.server.state();
 
         for out in self.outputs.values_mut() {
@@ -624,6 +651,7 @@ impl DrmRuntime {
                 any_still_waiting = true;
                 continue;
             }
+            let started = std::time::Instant::now();
             if let Err(err) = render_one_output(
                 &mut self.renderer,
                 out,
@@ -635,9 +663,17 @@ impl DrmRuntime {
             ) {
                 warn!(output = %out.name, error = %err, "DRM output frame render failed");
                 self.power.render_failed = true;
+            } else {
+                frame_times.push(started.elapsed());
             }
         }
 
+        let uploaded = self.shm_cache.take_uploaded_bytes();
+        let perf = self.server.state_mut().perf_stats_mut();
+        perf.note_shm_upload(uploaded);
+        for took in frame_times {
+            perf.note_frame(took);
+        }
         let _ = self.server.send_frame_callbacks();
         self.dirty = any_still_waiting;
     }
@@ -1022,16 +1058,8 @@ fn register_event_sources(
         })
         .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
 
-    handle
-        .insert_source(
-            Timer::from_duration(Duration::from_millis(16)),
-            |_, (), state| {
-                state.on_frame_tick();
-                TimeoutAction::ToDuration(Duration::from_millis(16))
-            },
-        )
-        .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
-
+    // No frame timer: the main loop ticks when something wakes it or a tick falls due (see
+    // the `wake` submodule).
     handle
         .insert_source(
             Timer::from_duration(Duration::from_secs(1)),
@@ -1047,6 +1075,7 @@ fn register_event_sources(
 
 impl DrmRuntime {
     fn handle_one_second_tick(&mut self) {
+        self.report_perf();
         self.recover_displays();
         let now_clock = format_local_clock_with(&self.config.bar.clock_format);
         if now_clock != self.last_clock_text {
@@ -1454,6 +1483,8 @@ pub fn run_drm_session(
         libinput_backend,
     )?;
 
+    let wake = wake::new_wake_state(&event_loop.handle())?;
+    let waker = wake.waker();
     let mut runtime = DrmRuntime {
         session,
         drm,
@@ -1464,7 +1495,10 @@ pub fn run_drm_session(
         libinput,
         server,
         xwayland,
-        supervisor: SupervisorBridge::spawn(runtime_dir.join("trellis").join("supervisor.sock")),
+        supervisor: SupervisorBridge::spawn_with_waker(
+            runtime_dir.join("trellis").join("supervisor.sock"),
+            move || waker.ping(),
+        ),
         ai_actions: crate::ai_actions::ActionServer::live(),
         runtime_dir: runtime_dir.to_path_buf(),
         config: config.clone(),
@@ -1477,12 +1511,16 @@ pub fn run_drm_session(
         keys: EvdevKeyTracker::default(),
         active: true,
         power: DisplayPower::default(),
+        perf_log: perf::PerfLog::from_env(),
+        wake,
+        unsent_state: false,
         dirty: true,
         exit_reason: None,
         x11_announce_due: false,
         reload_gate: ReloadGate::default(),
     };
 
+    wake::register_wake_sources(&event_loop.handle(), &mut runtime);
     runtime.render_all_outputs();
     runtime.announce_ready();
     info!(
@@ -1492,10 +1530,22 @@ pub fn run_drm_session(
         "Trellis Desktop bare-metal DRM session running (Super+Shift+E logout, Super+Ctrl+R reload)"
     );
 
+    run_until_exit(&mut event_loop, &mut runtime)?;
+    Ok(finalize_drm_exit(&mut runtime))
+}
+
+/// Sleeps, dispatches and ticks (see the `wake` submodule) until the session is told to end.
+fn run_until_exit(
+    event_loop: &mut EventLoop<'_, DrmRuntime>,
+    runtime: &mut DrmRuntime,
+) -> Result<(), DrmBackendError> {
+    let loop_handle = event_loop.handle();
     while runtime.exit_reason.is_none() {
+        let wait = runtime.next_wait();
         event_loop
-            .dispatch(Some(Duration::from_millis(16)), &mut runtime)
+            .dispatch(Some(wait), runtime)
             .map_err(|err| DrmBackendError::EventLoop(err.to_string()))?;
+        runtime.after_dispatch(&loop_handle);
         // A lock confirmed after the reload was requested (e.g. lock-before-sleep in the same
         // dispatch) wins: a reload would restart the compositor unlocked.
         if runtime.exit_reason == Some(SessionExit::Reload)
@@ -1508,8 +1558,7 @@ pub fn run_drm_session(
             runtime.server.unfreeze_spawns();
         }
     }
-
-    Ok(finalize_drm_exit(&mut runtime))
+    Ok(())
 }
 
 #[cfg(test)]
