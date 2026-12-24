@@ -1,7 +1,7 @@
 //! The popup stack: layout, drawing and hit-testing of notification cards.
 //!
 //! Pure functions over a [`View`]: [`layout`] places everything in buffer pixels relative to
-//! the popup surface, [`paint`] draws it, [`hit`] maps a pointer position to a card part.
+//! the popup surface, [`paint`] draws it, [`Layout::hit`] maps a pointer position to a card part.
 //! The surface is as large as the stack; the space around the cards is transparent and not in
 //! [`Layout::input_rects`], so clicks there reach the windows below.
 //!
