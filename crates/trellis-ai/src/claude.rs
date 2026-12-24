@@ -19,6 +19,9 @@
 //! query alone can carry what a screenshot showed. So neither is offered, by default or by
 //! configuration.
 //!
+//! In a workshop chat ([`crate::workshop`]) the workshop's server takes the place of the
+//! desktop's; everything else here is the same.
+//!
 //! `--allowedTools` only decides what runs without asking: it does not take tools away, and
 //! the user's own settings can allow more. What closes the set is ([`ISOLATION_ARGS`]):
 //! * `--tools ""`: no built-in tools (MCP tools are unaffected);
@@ -56,6 +59,7 @@ use crate::provider::{
 };
 use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
 use crate::watch::Watch;
+use crate::workshop::WorkshopServer;
 
 /// Flags that keep everything but the desktop server out (see the module docs).
 pub const ISOLATION_ARGS: &[&str] = &[
@@ -96,6 +100,8 @@ pub struct ClaudeProvider {
     pub claude: PathBuf,
     /// The desktop server it attaches.
     pub desktop: DesktopServer,
+    /// The server it attaches instead, in a workshop chat.
+    pub workshop: Option<WorkshopServer>,
     /// Model alias or id, or `None` for Claude Code's default.
     pub model: Option<String>,
 }
@@ -107,12 +113,16 @@ impl ClaudeProvider {
         Self {
             claude,
             desktop,
+            workshop: None,
             model: None,
         }
     }
 
-    /// `--allowedTools`: the desktop's tools by name, never a wildcard.
+    /// `--allowedTools`: the one server's tools by name, never a wildcard.
     fn allow_list(&self) -> String {
+        if let Some(workshop) = &self.workshop {
+            return workshop.allow_list().join(",");
+        }
         self.desktop
             .tool_names()
             .iter()
@@ -121,10 +131,37 @@ impl ClaudeProvider {
             .join(",")
     }
 
+    /// The `--mcp-config` with the one server of this chat, and what the model is told.
+    fn server(&self) -> (String, String) {
+        self.workshop.as_ref().map_or_else(
+            || {
+                (
+                    mcp_config(
+                        SERVER_NAME,
+                        &self.desktop.program,
+                        &self.desktop.command_args(),
+                    ),
+                    system_prompt(&self.desktop.actions),
+                )
+            },
+            |workshop| {
+                (
+                    mcp_config(
+                        trellis_workbench::SERVER_NAME,
+                        &workshop.program,
+                        &workshop.args,
+                    ),
+                    workshop.prompt().to_owned(),
+                )
+            },
+        )
+    }
+
     /// Arguments for `claude`. The prompt goes on stdin, so no user text is ever parsed as a
     /// flag.
     #[must_use]
     pub fn args(&self, resume: Option<&str>) -> Vec<OsString> {
+        let (mcp_config, prompt) = self.server();
         let mut args: Vec<OsString> = vec![
             "--print".into(),
             "--output-format".into(),
@@ -132,13 +169,13 @@ impl ClaudeProvider {
             "--verbose".into(),
             "--include-partial-messages".into(),
             "--mcp-config".into(),
-            mcp_config(&self.desktop.program, &self.desktop.command_args()).into(),
+            mcp_config.into(),
             "--allowedTools".into(),
             self.allow_list().into(),
             "--disallowedTools".into(),
             DISALLOWED_TOOLS.join(",").into(),
             "--append-system-prompt".into(),
-            system_prompt(&self.desktop.actions).into(),
+            prompt.into(),
             "--max-turns".into(),
             MAX_TURNS.into(),
         ];
@@ -185,14 +222,14 @@ impl Provider for ClaudeProvider {
     }
 }
 
-/// The `--mcp-config` JSON that loads only the desktop server.
+/// The `--mcp-config` JSON that loads only the server `program`, called `name`.
 #[must_use]
-pub fn mcp_config(desktop_mcp: &Path, args: &[String]) -> String {
+pub fn mcp_config(name: &str, program: &Path, args: &[String]) -> String {
     json!({
         "mcpServers": {
-            SERVER_NAME: {
+            name: {
                 "type": "stdio",
-                "command": desktop_mcp,
+                "command": program,
                 "args": args,
             }
         }

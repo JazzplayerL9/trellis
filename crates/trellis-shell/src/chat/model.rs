@@ -11,11 +11,14 @@
 //! spoken from here is clean. The unfinished tail of a block is cleaned when read
 //! ([`Reply::pending_text`]), since an escape sequence may still be arriving in pieces.
 
+use std::path::{Path, PathBuf};
+
 use trellis_proto::ai_events::{AiErrorKind, AiEvent};
 use trellis_proto::config::AiProvider;
 
 use super::clean::{clean_line, clean_text};
 use super::editor::Editor;
+use super::workshop::Switch;
 
 /// Most messages kept; the oldest go first.
 pub const MAX_MESSAGES: usize = 200;
@@ -185,6 +188,8 @@ pub struct Ask {
     pub prompt: String,
     /// Whether to start a new conversation with it.
     pub new: bool,
+    /// The project folder, in a workshop chat.
+    pub workshop: Option<PathBuf>,
 }
 
 /// The panel's conversation and message box.
@@ -198,6 +203,8 @@ pub struct ChatModel {
     notice: Option<String>,
     /// The next question starts a new conversation.
     fresh: bool,
+    /// The project folder of a workshop chat.
+    workshop: Option<PathBuf>,
     next_id: u64,
 }
 
@@ -275,6 +282,7 @@ impl ChatModel {
         Some(Ask {
             prompt,
             new: std::mem::take(&mut self.fresh),
+            workshop: self.workshop.clone(),
         })
     }
 
@@ -409,6 +417,40 @@ impl ChatModel {
         self.messages.clear();
         self.fresh = true;
         self.notice = None;
+    }
+
+    /// The project folder, in a workshop chat.
+    #[must_use]
+    pub fn workshop(&self) -> Option<&Path> {
+        self.workshop.as_deref()
+    }
+
+    /// Takes the message box as `switch` instead of sending it. The conversation shown makes
+    /// way for the other one, which continues where it was. Refused, with a notice and the
+    /// text left in place, while a reply is running.
+    pub fn switch(&mut self, switch: Switch) {
+        if self.blackout {
+            return;
+        }
+        let to = match switch {
+            _ if self.phase != Phase::Idle => {
+                self.set_notice("Still answering. Ctrl+. stops it.");
+                return;
+            }
+            Switch::Refused(why) => {
+                self.set_notice(why);
+                return;
+            }
+            Switch::Workshop(folder) => Some(folder),
+            Switch::Chat => None,
+        };
+        let _ = self.editor.take();
+        self.notice = None;
+        if self.workshop != to {
+            self.messages.clear();
+            self.fresh = false;
+            self.workshop = to;
+        }
     }
 
     /// Whether the panel is waiting to start a new conversation.
@@ -554,7 +596,8 @@ mod tests {
             m.submit(),
             Some(Ask {
                 prompt: "next".into(),
-                new: false
+                new: false,
+                workshop: None,
             })
         );
         Ok(())
@@ -611,6 +654,34 @@ mod tests {
         assert_eq!(m.messages().len(), 0);
         assert!(m.set_blackout(false));
         assert!(m.submit().is_some());
+    }
+
+    #[test]
+    fn switching_shows_the_other_conversation_and_waits_for_a_reply() {
+        let mut m = asked("normal");
+        m.editor.insert("/workshop /p");
+        m.switch(Switch::Workshop("/p".into()));
+        assert_eq!((m.workshop(), m.messages().len()), (None, 2));
+        assert!(m.notice().is_some() && !m.editor.text().is_empty());
+        m.run_ended("x");
+        m.new_conversation();
+        m.switch(Switch::Workshop("/p".into()));
+        assert!(m.messages().is_empty() && m.editor.text().is_empty());
+        assert!(!m.is_fresh(), "that was meant for the normal conversation");
+        m.editor.insert("a");
+        let ask = m.submit();
+        assert_eq!(ask.and_then(|a| a.workshop), Some(PathBuf::from("/p")));
+        m.run_ended("x");
+        m.new_conversation();
+        assert_eq!(m.workshop(), Some(Path::new("/p")), "New stays in it");
+        m.switch(Switch::Refused("no"));
+        assert_eq!((m.notice(), m.workshop().is_some()), (Some("no"), true));
+        m.set_blackout(true);
+        m.switch(Switch::Chat);
+        assert!(m.workshop().is_some(), "nothing is taken during blackout");
+        m.set_blackout(false);
+        m.switch(Switch::Chat);
+        assert_eq!(m.workshop(), None);
     }
 
     #[test]

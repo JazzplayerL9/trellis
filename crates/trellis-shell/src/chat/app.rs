@@ -335,6 +335,11 @@ impl App {
     }
 
     fn send(&mut self) {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Some(switch) = super::workshop::parse(self.model.editor.text(), home.as_deref()) {
+            self.model.switch(switch);
+            return;
+        }
         let Some(ask) = self.model.submit() else {
             return;
         };

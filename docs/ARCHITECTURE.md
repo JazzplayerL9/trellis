@@ -176,6 +176,9 @@ Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repa
 
 ---
 
+### 3.4a Workshop Chats: One Project Folder and Nothing Else (`trellis-workbench`) *(part implemented)*
+`trellis-ai ask --workshop FOLDER` is a separate conversation, one per project folder. `/workshop FOLDER` typed in the chat panel switches to it and `/chat` goes back. Claude's only MCP server is then `trellis-workbench-mcp`, which decides about every call; there is no web, screen, memory or desktop tool. The project folder is reached through one directory handle with `openat2` (`RESOLVE_BENEATH`, no links, no mounts). Reading and creating files is free; overwriting and deleting need an approval card. The cards are not connected yet, so those calls are refused. Hidden files and names that usually hold secrets are kept from the AI. Threats, tool lists and limits: [`research/workshop-chats.md`](research/workshop-chats.md).
+
 ### 3.4b The Workshop: Remarks Become Background Fixes (`trellis-workshop`) *(part implemented)*
 1. **Capture:** while playing, listening or modeling, the user makes a remark (`trellis-workshop note`, bound to `Super+N`). It is filed against the project the focused window belongs to.
 2. **Project discovery without configuration:** the compositor publishes each window's client process id (`WindowSummary.pid`, protocol 0.1.1). The project is the git repository holding, in order: the process's executable, its working directory, the files it has open, or paths on its command line, for it and its descendants. Failing that, a remembered answer is used: naming a project once with `--project` teaches it for that application. Titles are never matched. When nothing identifies a project (for example a terminal sitting in `~`), the remark is kept as **unsorted**, neither refused nor guessed. `trellis-workshop assign <PROJECT> [IDs]` files it, and `--remember` also teaches the application; that is opt-in because shared tools like terminals serve many projects.
@@ -297,6 +300,7 @@ trellis/
 │   ├── trellis-rhai-host/         # Sandboxed Rhai -> egui + egui_plot + State Graph runtime & ephemeral app host
 │   ├── trellis-app-sdk/           # Shared Living App SDK (live theme sync, AccessKit/egui_mcp endpoint, pipe API, Bubblewrap/Landlock manifest harness)
 │   ├── trellis-safe-shell/        # Minimal recovery shell & fallback screen locker
+│   ├── trellis-workbench/         # Workshop chats: MCP gateway to one project folder (confined file tools, approvals)
 │   ├── trellis-ai/                # Provider-agnostic LLM client, Workshop dialogue manager, tool runner, local Markdown/SQLite memory
 │   ├── trellis-voice/             # Local PipeWire wake-word + AEC/VAD/barge-in + whisper.cpp STT + Piper/Kokoro TTS daemon
 │   └── trellis-greeter/           # Optional egui greetd login greeter sharing lock-screen components

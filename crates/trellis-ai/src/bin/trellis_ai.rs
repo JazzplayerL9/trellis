@@ -13,6 +13,9 @@
 //! ([`trellis_proto::ai_events`]), for programs such as the shell's chat panel. It then also
 //! stops itself and the provider if whoever was reading goes away.
 //!
+//! `ask --workshop FOLDER` is a separate kind of conversation ([`trellis_ai::workshop`]): Claude
+//! gets the tools for that one project folder and nothing of the desktop.
+//!
 //! What the AI may do on the desktop is the user's `[ai.actions]`. `trellis-ai log` shows what
 //! it did, and `trellis-ai undo` puts the last reversible action back.
 //!
@@ -32,6 +35,7 @@ use trellis_ai::local::LocalProvider;
 use trellis_ai::provider::{AiProvider, BrainEvent, DesktopServer, Provider, describe_tool};
 use trellis_ai::run::SessionStore;
 use trellis_ai::watch::{POLL, Paused, Watch, supervisor_check};
+use trellis_ai::workshop::{self, WorkshopServer};
 use trellis_proto::ai_actions::ACTION_LOG_DIR;
 use trellis_proto::ai_events::{AiErrorKind, AiEvent};
 use trellis_proto::config::AiConfig;
@@ -58,6 +62,9 @@ enum Command {
         /// Start new conversations instead of continuing the last ones.
         #[arg(long)]
         new: bool,
+        /// A workshop chat about this project folder, apart from the normal conversation.
+        #[arg(long, value_name = "FOLDER")]
+        workshop: Option<PathBuf>,
         /// Write the exchange as JSON lines (see `trellis_proto::ai_events`) instead of text.
         #[arg(long)]
         events: bool,
@@ -83,7 +90,11 @@ enum Command {
         words: Vec<String>,
     },
     /// Forget every provider's conversation; the next ask starts fresh.
-    New,
+    New {
+        /// Forget only the workshop chat about this project folder.
+        #[arg(long, value_name = "FOLDER")]
+        workshop: Option<PathBuf>,
+    },
     /// Show what the AI did on the desktop, newest last.
     Log {
         /// How many actions to show.
@@ -178,13 +189,13 @@ fn undo(supervisor: &Path) -> Result<ExitCode, String> {
     }
 }
 
-/// `trellis-desktop-mcp` next to this executable, else from `$PATH`.
-fn desktop_mcp_path() -> PathBuf {
+/// The Trellis program `name` next to this executable, else from `$PATH`.
+fn own_program(name: &str) -> PathBuf {
     std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name("trellis-desktop-mcp"))
+        .map(|exe| exe.with_file_name(name))
         .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("trellis-desktop-mcp"))
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// The configured `[ai]` section; on a bad section, a warning and the defaults without any
@@ -205,16 +216,38 @@ fn ai_config() -> AiConfig {
     })
 }
 
+/// The question: `words`, or stdin if there are none or only `-`.
+fn question(words: &[String]) -> Result<String, String> {
+    let prompt = if words.is_empty() || words == ["-"] {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|e| e.to_string())?;
+        text
+    } else {
+        words.join(" ")
+    };
+    if prompt.trim().is_empty() {
+        return Err("nothing to ask".to_owned());
+    }
+    Ok(prompt)
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
-        Command::New => {
-            store()?.forget_all().map_err(|e| e.to_string())?;
+        Command::New { workshop } => {
+            let mut store = store()?;
+            if let Some(folder) = workshop {
+                store = workshop::store(&store, &workshop::project(&folder)?);
+            }
+            store.forget_all().map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Log { lines } => show_log(lines),
         Command::Undo { supervisor_socket } => undo(&supervisor_path(supervisor_socket)?),
         Command::Ask {
             new,
+            workshop,
             events,
             provider,
             model,
@@ -224,18 +257,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             capture_socket,
             words,
         } => {
-            let prompt = if words.is_empty() || words == ["-"] {
-                let mut text = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut text)
-                    .map_err(|e| e.to_string())?;
-                text
-            } else {
-                words.join(" ")
-            };
-            if prompt.trim().is_empty() {
-                return Err("nothing to ask".to_owned());
-            }
+            let prompt = question(&words)?;
             if let Some(model) = &model {
                 trellis_proto::config::validate_ai_model(model)
                     .map_err(|e| format!("--model: {e}"))?;
@@ -243,7 +265,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let supervisor = supervisor_path(supervisor_socket)?;
             let mut config = ai_config();
             let mut desktop = DesktopServer {
-                program: desktop_mcp_path(),
+                program: own_program("trellis-desktop-mcp"),
                 args: vec![
                     "--supervisor-socket".to_owned(),
                     supervisor.display().to_string(),
@@ -257,7 +279,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     .args
                     .extend(["--capture-socket".to_owned(), socket.display().to_string()]);
             }
-            let chain = provider.map_or_else(|| config.providers.clone(), |p| vec![p]);
+            let mut chain = provider.map_or_else(|| config.providers.clone(), |p| vec![p]);
             if let (Some(p), Some(m)) = (provider, model) {
                 match p {
                     AiProvider::Claude => config.claude.model = Some(m),
@@ -265,15 +287,26 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     AiProvider::Local => config.local.model = Some(m),
                 }
             }
-            let providers = Providers::new(&config, &desktop, claude, agy);
+            // The chat panel runs in a session, where there is always a supervisor.
+            let in_session = events && std::env::var_os("WAYLAND_DISPLAY").is_some();
+            let mut providers = Providers::new(&config, &desktop, claude, agy);
+            let mut store = store()?;
+            if let Some(folder) = workshop {
+                if provider.is_some_and(|p| p != AiProvider::Claude) {
+                    return Err("only claude can be asked in a workshop chat".to_owned());
+                }
+                let project = workshop::project(&folder)?;
+                store = workshop::store(&store, &project);
+                let server = own_program("trellis-workbench-mcp");
+                let server = WorkshopServer::new(server, &project, &supervisor, in_session);
+                providers.claude.workshop = Some(server);
+                chain = vec![AiProvider::Claude];
+            }
             let chain: Vec<&dyn Provider> = chain.iter().map(|p| providers.get(*p)).collect();
 
-            let store = store()?;
             if new {
                 store.forget_all().map_err(|e| e.to_string())?;
             }
-            // The chat panel runs in a session, where there is always a supervisor.
-            let in_session = events && std::env::var_os("WAYLAND_DISPLAY").is_some();
             let check = supervisor_check(supervisor, in_session).map_err(|e| e.to_string())?;
             let watch = Watch::new(POLL, check);
             watch.end_on_signals().map_err(|e| e.to_string())?;

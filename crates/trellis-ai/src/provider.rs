@@ -244,6 +244,9 @@ pub fn reads_as_unavailable(message: &str) -> bool {
 /// and Antigravity routes them through `call_mcp_tool`.
 #[must_use]
 pub fn describe_tool(name: &str, input: &Value) -> String {
+    if let Some(label) = crate::workshop::describe_tool(name, input) {
+        return label;
+    }
     let short = name
         .strip_prefix(&format!("mcp__{}__", crate::mcp_server::SERVER_NAME))
         .unwrap_or(name);

@@ -12,6 +12,7 @@
 //! * [`events`]: the chain as versioned JSON lines (`ask --events`), for the chat panel;
 //! * [`watch`]: stops a running provider when the user locks or turns on Privacy Blackout;
 //! * [`run`]: remembered conversations, one per provider, and running CLI providers;
+//! * [`workshop`]: the separate chat about one project folder, without the desktop;
 //! * [`image`]: screenshots scaled and encoded for the model.
 //!
 //! It owns talking to models, showing them the desktop and offering them its actions. It does
@@ -36,3 +37,4 @@ pub mod provider;
 pub mod run;
 pub mod settings;
 pub mod watch;
+pub mod workshop;

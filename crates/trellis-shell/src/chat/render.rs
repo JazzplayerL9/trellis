@@ -7,6 +7,7 @@
 
 use egui::Color32;
 
+use super::clean::clean_line;
 use super::input_layout::{InputLayout, InputRows};
 use super::layout::{Fill, Fonts, Line, MessageLayout, Tone, plain_lines};
 use super::model::{BLACKOUT_TEXT, Body, ChatModel, Message, Phase, Reply, ReplyState};
@@ -350,6 +351,9 @@ fn is_answering(model: &ChatModel) -> bool {
         )
 }
 
+/// Longest title in the header, so that it stays clear of the buttons.
+const MAX_TITLE_CHARS: usize = 28;
+
 fn header_height(fonts: &Fonts) -> u32 {
     fonts.line_height().saturating_add(fonts.px(22))
 }
@@ -362,7 +366,17 @@ fn paint_header(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32) {
     p.canvas.fill_rect(0, 0, width, height, theme.background);
     let text_top = p.fonts.px(11);
     let button_top = p.fonts.px(8);
-    p.text(pad, text_top, "Trellis", false, theme.foreground);
+    match model.workshop() {
+        // Its name is hidden with the conversation.
+        Some(folder) if !model.blackout() => {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            let title = clean_line(&format!("Workshop: {name}"), MAX_TITLE_CHARS);
+            p.text(pad, text_top, &title, false, theme.accent);
+        }
+        _ => {
+            p.text(pad, text_top, "Trellis", false, theme.foreground);
+        }
+    }
     if !model.blackout() {
         let mut right = width.saturating_sub(pad);
         if !model.messages().is_empty() {
@@ -463,7 +477,11 @@ fn paint_input(
         p.text(
             after_cursor,
             line_top(0),
-            "Ask anything\u{2026}",
+            if model.workshop().is_some() {
+                "Ask about this project\u{2026}"
+            } else {
+                "Ask anything\u{2026}"
+            },
             false,
             theme.muted,
         );
@@ -546,10 +564,16 @@ pub fn render(
     let (top, bottom) = (header.saturating_add(fonts.px(8)), input.start);
     view.update(model.messages(), column, bottom.saturating_sub(top), fonts);
     if model.messages().is_empty() {
-        let hint = if model.is_fresh() {
-            "New conversation."
-        } else {
-            "Ask about what you are doing. The conversation continues from last time."
+        let hint = match (model.workshop().is_some(), model.is_fresh()) {
+            (true, true) => "New conversation about this project. /chat goes back.",
+            (true, false) => {
+                "The AI can work on the files in this folder and has nothing else: no web, no \
+                 screen. The conversation continues from last time. /chat goes back."
+            }
+            (false, true) => "New conversation.",
+            (false, false) => {
+                "Ask about what you are doing. The conversation continues from last time."
+            }
         };
         let mut y = i64::from(top);
         for line in &plain_lines(hint, Tone::Muted, column, fonts) {

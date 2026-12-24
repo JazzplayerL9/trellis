@@ -78,6 +78,9 @@ impl Run {
         if ask.new {
             command.arg("--new");
         }
+        if let Some(folder) = &ask.workshop {
+            command.arg("--workshop").arg(folder);
+        }
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -253,6 +256,7 @@ mod tests {
         Ask {
             prompt: prompt.to_owned(),
             new,
+            workshop: None,
         }
     }
 

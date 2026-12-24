@@ -650,3 +650,67 @@ fn blackout_stops_every_provider_before_it_starts_including_local() -> TestResul
     );
     Ok(())
 }
+
+#[test]
+fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() -> TestResult {
+    let sb = Sandbox::new("workshop")?;
+    sb.config("[ai]\nproviders = [\"gemini\", \"claude\"]\n")?;
+    let claude = sb.fake("claude", CLAUDE_OK, 0)?;
+    let agy = sb.fake("agy", GEMINI_OK, 0)?;
+    let (claude, agy) = (claude.display().to_string(), agy.display().to_string());
+    let programs = ["--claude", &claude, "--agy", &agy];
+    let project = sb.path("home/lamp");
+    std::fs::create_dir_all(&project)?;
+    let folder = project.canonicalize()?.display().to_string();
+    let ask = |rest: &[&str]| sb.trellis_ai(&[&["ask"], &programs[..], rest].concat());
+
+    // The normal conversation first, so there is something to mix up.
+    assert!(ask(&["--provider", "claude", "hi"])?.status.success());
+    let normal = std::fs::read_to_string(sb.state("session"))?;
+    let out = ask(&["--workshop", &folder, "make a lamp"])?;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!sb.ran("agy"), "gemini is first, but not for this");
+    let args = sb.read("claude.args")?;
+    assert!(
+        !args.contains("--resume"),
+        "not the normal conversation: {args}"
+    );
+    assert!(!args.contains("trellis-desktop-mcp") && !args.contains("mcp__trellis__"));
+    assert!(args.contains("trellis-workbench-mcp") && args.contains(&folder));
+    let tools: Vec<&str> = args
+        .lines()
+        .find(|line| line.starts_with("mcp__"))
+        .ok_or("no tools allowed")?
+        .split(',')
+        .collect();
+    let expected: Vec<String> = trellis_workbench::tool_names()
+        .iter()
+        .map(|tool| format!("mcp__workshop__{tool}"))
+        .collect();
+    assert_eq!(tools, expected);
+    assert_eq!(sb.read("claude.stdin")?.trim(), "make a lamp");
+    let cwd = sb.read("claude.cwd")?;
+    assert!(cwd.contains("/ai/workshop/"), "not in the project: {cwd}");
+
+    // It continues itself, and forgetting it leaves the normal one alone.
+    assert!(ask(&["--workshop", &folder, "taller"])?.status.success());
+    assert!(sb.read("claude.args")?.contains("--resume"));
+    let forgot = sb.trellis_ai(&["new", "--workshop", &folder])?;
+    assert!(forgot.status.success());
+    assert!(ask(&["--workshop", &folder, "again"])?.status.success());
+    assert!(!sb.read("claude.args")?.contains("--resume"));
+    assert_eq!(std::fs::read_to_string(sb.state("session"))?, normal);
+
+    std::fs::remove_file(sb.path("claude.args"))?;
+    for refused in [
+        vec!["--provider", "gemini", "--workshop", &folder, "x"],
+        vec!["--workshop", "/usr", "x"],
+        vec!["--workshop", "/", "x"],
+    ] {
+        assert!(!ask(&refused)?.status.success(), "{refused:?}");
+    }
+    let home = sb.path("home").display().to_string();
+    assert!(!ask(&["--workshop", &home, "x"])?.status.success());
+    assert!(!sb.ran("claude") && !sb.ran("agy"));
+    Ok(())
+}

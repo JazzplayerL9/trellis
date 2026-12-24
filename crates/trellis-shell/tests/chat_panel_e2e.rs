@@ -37,6 +37,8 @@ const ENTER: u32 = 28;
 const CTRL: u32 = 29;
 const KEY_C: u32 = 46;
 const KEY_V: u32 = 47;
+const LEFT_SHIFT: u32 = 42;
+const GRAVE: u32 = 41;
 const WAIT: Duration = Duration::from_secs(10);
 
 /// The reply of the fake `trellis-ai`, and what is spoken of it.
@@ -346,9 +348,40 @@ const fn evdev(ch: char) -> Option<u32> {
         's' => 31,
         't' => 20,
         'w' => 17,
+        'k' => 37,
+        'p' => 25,
+        '/' => 53,
         ' ' => 57,
         _ => return None,
     })
+}
+
+/// `/workshop FOLDER` and `/chat` switch the conversation, and neither reaches the AI.
+#[test]
+fn typing_workshop_binds_the_panel_to_a_folder() -> TestResult {
+    let h = Harness::start("workshop", "", REPLY)?;
+    let folder = h.dir.join("lamp");
+    std::fs::create_dir(&folder)?;
+    h.open()?;
+    h.type_text("/workshop ")?;
+    h.chord(Some(LEFT_SHIFT), GRAVE)?;
+    h.type_text("/lamp")?;
+    h.key(ENTER)?;
+    h.type_text("a")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.shows_reply()));
+    h.type_text("/chat")?;
+    h.key(ENTER)?;
+    assert!(
+        wait_until(|| !h.shows_reply()),
+        "the workshop's conversation is put away"
+    );
+    h.type_text("b")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.lines("asked").len() == 2));
+    let in_workshop = format!("ask --events --workshop {}|a", folder.display());
+    assert_eq!(h.lines("asked"), [in_workshop.as_str(), "ask --events|b"]);
+    Ok(())
 }
 
 #[test]

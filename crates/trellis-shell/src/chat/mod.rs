@@ -21,6 +21,7 @@
 //! | [`clean`], [`markdown`], [`layout`], [`render`] | from untrusted text to pixels |
 //! | [`runner`], [`group`] | running and stopping `trellis-ai` with everything it started |
 //! | [`voice`] | speaking replies (`[ai.voice]`), with the built-in voice or a command |
+//! | [`workshop`] | `/workshop FOLDER` and `/chat`: which kind of conversation this is |
 //! | [`sentences`], [`resident`] | sentences of a reply as they complete; the `trellis-speak` process |
 //!
 //! # Privacy
@@ -62,5 +63,6 @@ pub mod resident;
 pub mod runner;
 pub mod sentences;
 pub mod voice;
+pub mod workshop;
 
 pub use app::{ChatError, run_chat_panel};
