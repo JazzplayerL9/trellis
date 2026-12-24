@@ -78,7 +78,7 @@ pub struct View {
 
 impl View {
     /// Shows whether typing goes to the panel. Returns whether that changed.
-    pub fn set_focused(&mut self, focused: bool) -> bool {
+    pub const fn set_focused(&mut self, focused: bool) -> bool {
         std::mem::replace(&mut self.unfocused, !focused) == focused
     }
 
@@ -866,9 +866,8 @@ mod tests {
     #[ignore = "a measurement, not a check"]
     fn frame_times_of_long_texts() -> Result<(), Box<dyn std::error::Error>> {
         let mut report = String::new();
-        let code: String = (0..1000)
-            .map(|i| format!("    let value_{i} = compute(value, {i}) + offset; // step {i}\n"))
-            .collect();
+        let line = "    let value = compute(value, 1234) + offset; // a step\n";
+        let code = line.repeat(1000);
         report.push_str("1000-line code reply, last 50 frames: ");
         report.push_str(&Rig::new(2)?.stream(&format!("```rust\n{code}"), 20));
         report.push_str("50 KB unbroken token, last 50 frames: ");
@@ -894,9 +893,10 @@ mod tests {
         report.push_str(&frame_times(&[rig.timed()]));
         let links = "[a](b".repeat(10_000);
         let started = std::time::Instant::now();
-        super::super::markdown::parse(&links);
+        let blocks = super::super::markdown::parse(&links);
         report.push_str("50 KB of unclosed links, parsing: ");
         report.push_str(&frame_times(&[started.elapsed()]));
+        assert_eq!(blocks.len(), 1);
         std::fs::write(std::env::var("TRELLIS_BENCH_OUT")?, report)?;
         Ok(())
     }

@@ -280,7 +280,7 @@ impl Provider for GeminiProvider {
             let end = stream_process(&run, watch, |line| {
                 for event in stream.parse_line(line) {
                     on_event(&event);
-                    outcome = outcome_of(&event).or(outcome.take());
+                    outcome = outcome_of(&event).or_else(|| outcome.take());
                 }
                 Ok(())
             })?;

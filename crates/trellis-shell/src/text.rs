@@ -1400,7 +1400,7 @@ mod tests {
     #[test]
     fn advances_end_where_measuring_ends() -> Result<(), TextError> {
         for face in [test_renderer()?, TextRenderer::pixel_fallback()] {
-            assert!(face.advances("", 16.0).is_empty());
+            assert_eq!(face.advances("", 16.0), []);
             let text = "Wide \u{e9}t\u{e9} text, twice";
             let advances = face.advances(text, 16.0);
             assert_eq!(advances.len(), text.chars().count());
