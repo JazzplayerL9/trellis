@@ -1,10 +1,10 @@
 //! Declarative TOML configuration, semantic validation, and JSON Schema export.
 //!
 //! Trellis keeps all hot-reloadable user preferences in a single declarative TOML document
-//! (`~/.config/trellis/config.toml`). Before a new configuration is applied to the live
-//! desktop, [`TrellisConfig::parse_and_validate`] runs strict semantic checks (color
-//! syntax, numeric bounds, regex validity, tag bounds) so a typo by a human or an AI agent
-//! can never leave the compositor or shell in an inconsistent state.
+//! (`~/.config/trellis/trellis.toml`, or `config.toml` beside it). Before a new configuration
+//! is applied to the live desktop, [`TrellisConfig::parse_and_validate`] runs strict semantic
+//! checks (color syntax, numeric bounds, regex validity, tag bounds) so a typo by a human or
+//! an AI agent can never leave the compositor or shell in an inconsistent state.
 
 use regex::Regex;
 use schemars::JsonSchema;
@@ -128,7 +128,7 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-/// Top-level declarative configuration for Trellis Desktop (`~/.config/trellis/config.toml`).
+/// Top-level declarative configuration for Trellis Desktop (`~/.config/trellis/trellis.toml`).
 ///
 /// Every subsection implements `Default`, so an empty TOML file produces a clean,
 /// valid baseline configuration inspired by calm natural palettes and `dwl` defaults.
@@ -652,9 +652,10 @@ pub struct TilingConfig {
     pub inner_gap_px: u16,
     /// Outer gap between tiled windows and output edges in logical pixels (`0..=128`).
     pub outer_gap_px: u16,
-    /// Focus activation policy.
+    /// Focus activation policy. Not used yet: see [`InputConfig::focus_follows_mouse`].
     pub focus_policy: FocusPolicy,
-    /// Whether keyboard focus navigation warps the pointer to the target window center.
+    /// Whether keyboard focus navigation warps the pointer to the target window center. Not used
+    /// yet.
     pub warp_pointer: bool,
     /// Whether GUI applications launched from a terminal temporarily swallow that terminal tile.
     pub enable_window_swallowing: bool,
@@ -739,7 +740,8 @@ pub enum TouchpadClickMethod {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
-    /// XKB layout string (e.g., `"us"` or `"us,de"`).
+    /// XKB layout string (e.g., `"us"` or `"us,de"`). Not used yet: the compositor takes the
+    /// layout from the `XKB_DEFAULT_*` environment variables.
     pub xkb_layout: String,
     /// Key repeat rate in keys per second (`1..=200`).
     pub repeat_rate: u16,
@@ -751,7 +753,7 @@ pub struct InputConfig {
     pub touchpad_natural_scroll: bool,
     /// Clickpad click method (`"default"`, `"button_areas"`, or `"clickfinger"`).
     pub touchpad_click_method: TouchpadClickMethod,
-    /// Enable 3-finger horizontal touchpad swipe for tag navigation.
+    /// Enable 3-finger horizontal touchpad swipe for tag navigation. Not used yet.
     pub three_finger_tag_swipe: bool,
     /// Automatically focus windows when the pointer enters them (sloppy focus-follows-mouse).
     pub focus_follows_mouse: bool,

@@ -170,9 +170,10 @@ pub enum CompositorAction {
     EnterSafeModeRollback,
     /// Open or close the AI chat panel (`Super+Space`, `trellis-shell --chat`).
     ToggleAiConsole,
-    /// Start/stop Jarvis Workshop voice dialogue (`Super+Shift+Space`).
+    /// Start/stop Workshop voice dialogue (`Super+Shift+Space`). Reserved: does nothing yet.
     ToggleVoiceWorkshop,
     /// Open AI pre-scoped to the focused Living App's source/provenance (`Super+Shift+G`).
+    /// Reserved: does nothing yet.
     ModifyOrGraftFocusedApp,
     /// Cleanly exit the Trellis compositor and return to the display manager (`Super+Shift+E`).
     ExitSession,
