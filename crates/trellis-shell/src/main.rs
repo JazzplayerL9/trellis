@@ -38,7 +38,7 @@ struct Cli {
     #[arg(long)]
     launcher: bool,
 
-    /// Run the Rhai `UiNode` slide-out drawer (triggered by `Super+D` or clicking `TOOLS`).
+    /// Run the Rhai `UiNode` slide-out drawer (triggered by `Super+Shift+D` or clicking `TOOLS`).
     #[arg(long)]
     drawer: bool,
 
