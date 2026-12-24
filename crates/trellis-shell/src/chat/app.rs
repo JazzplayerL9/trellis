@@ -42,7 +42,8 @@ use super::keys::Command;
 use super::layout::Fonts;
 use super::model::{ChatModel, Phase};
 use super::render::{Hit, HitArea, View, render};
-use super::runner::{Run, RunMessage, ai_program};
+use super::resident::SPEAK_COMMAND_ENV;
+use super::runner::{Run, RunMessage, ai_program, own_program};
 use super::voice::Speaker;
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::lock_screen::load_user_config_or_default;
@@ -92,6 +93,8 @@ pub(super) enum Incoming {
     Run(u64, RunMessage),
     /// Clipboard text.
     Pasted(String),
+    /// Why the built-in voice cannot speak.
+    VoiceProblem(String),
 }
 
 /// The open panel's surface.
@@ -176,6 +179,9 @@ impl App {
             return;
         }
         self.load_look();
+        if let Err(why) = self.speaker.prepare(&self.voice_config) {
+            self.model.set_notice(&why);
+        }
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
@@ -215,6 +221,10 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Incoming::VoiceProblem(why) => {
+                self.model.set_notice(&why);
+                self.dirty = true;
+            }
         }
     }
 
@@ -252,10 +262,20 @@ impl App {
         self.dirty = true;
         match message {
             RunMessage::Event(event) => {
+                let open = self.panel.is_some();
+                // A stopped reply may still have events under way.
+                let mut spoken = if self.model.phase() == Phase::Running {
+                    self.speaker.hear(&self.voice_config, &event, open)
+                } else {
+                    Ok(())
+                };
                 if let Some(reply) = self.model.apply(event)
-                    && self.panel.is_some()
-                    && let Err(why) = self.speaker.say(&self.voice_config, &reply)
+                    && open
+                    && spoken.is_ok()
                 {
+                    spoken = self.speaker.say(&self.voice_config, &reply);
+                }
+                if let Err(why) = spoken {
                     self.model.set_notice(&why);
                 }
             }
@@ -270,7 +290,7 @@ impl App {
         let Some(ask) = self.model.submit() else {
             return;
         };
-        self.speaker.stop();
+        self.speaker.new_reply();
         self.view.scroll_to_end();
         self.runs += 1;
         let sender = self.sender.clone();
@@ -568,6 +588,13 @@ fn connect(
     let qh = queue.handle();
     let missing = |e: &dyn std::fmt::Display| ChatError::MissingGlobal(e.to_string());
     let body = Arc::new(TextRenderer::pixel_fallback());
+    let problems = sender.clone();
+    let speaker = Speaker::new(
+        own_program("trellis-speak", SPEAK_COMMAND_ENV),
+        Arc::new(move |why| {
+            let _ = problems.send(Incoming::VoiceProblem(why));
+        }),
+    );
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -599,7 +626,7 @@ fn connect(
         ai: ai_program(),
         run: None,
         runs: 0,
-        speaker: Speaker::default(),
+        speaker,
     };
     // Seats, keyboard and output scale first, so the first frame is right and gets the focus.
     for _ in 0..2 {

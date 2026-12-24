@@ -216,3 +216,13 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **Trojan Source** (CVE-2021-42574) and **ECMA-48** | Paper / standard | Why bidirectional overrides and escape sequences are removed from replies, not only C0 control characters. |
 | **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
 | **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |
+
+## Resident voice (`trellis-speak`, `chat::sentences`, `chat::resident`, 2026-12-23)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **cadenzia** 0.2 (`crates.io/crates/cadenzia`) | MIT *(dependency)* | The speech engine. Its `examples/live_stream.rs` showed streaming to a player's stdin, and `TextStreamBuffer` waiting for a character after a sentence end. |
+| **ONNX Runtime** through **ort** 2.0.0-rc.15 | MIT; MIT OR Apache-2.0 *(dependencies; prebuilt runtime downloaded at build time)* | Runs the model on the CPU. |
+| **misaki-rs** (`crates.io/crates/misaki-rs`) | MIT *(dependency of cadenzia)* | Text to phonemes, and the `[word](/IPA/)` marks pronunciation fixes are written as. |
+| **Kokoro-82M** (`huggingface.co/hexgrad/Kokoro-82M`) | Apache-2.0 *(model weights; not shipped)* | The voice itself; the user supplies the files. |
+| **PipeWire** `pw-cat` (`src/tools/pw-cat.c`) | MIT *(run as a program)* | `--raw … -` plays samples from stdin; it waits for a full buffer, hence silence after the last word. |

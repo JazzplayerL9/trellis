@@ -18,7 +18,8 @@
 //! | [`editor`], [`keys`], [`keyboard`] | the message box, key bindings, xkb and repeat |
 //! | [`clean`], [`markdown`], [`layout`], [`render`] | from untrusted text to pixels |
 //! | [`runner`], [`group`] | running and stopping `trellis-ai` with everything it started |
-//! | [`voice`] | speaking final replies (`[ai.voice]`) |
+//! | [`voice`] | speaking replies (`[ai.voice]`), with the built-in voice or a command |
+//! | [`sentences`], [`resident`] | sentences of a reply as they complete; the `trellis-speak` process |
 //!
 //! # Privacy
 //! During Privacy Blackout the panel opens only to say so: the conversation is hidden, nothing
@@ -51,7 +52,9 @@ pub mod layout;
 pub mod markdown;
 pub mod model;
 pub mod render;
+pub mod resident;
 pub mod runner;
+pub mod sentences;
 pub mod voice;
 
 pub use app::{ChatError, run_chat_panel};

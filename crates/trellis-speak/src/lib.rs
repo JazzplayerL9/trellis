@@ -1,0 +1,39 @@
+//! # trellis-speak
+//!
+//! The built-in voice for spoken AI replies. It loads the speech model once, stays resident
+//! while the chat panel is in use, and plays each sentence as soon as it is handed over.
+//!
+//! ## Why a process of its own
+//! Starting a speech program for every reply cost 2.5 s before the first sound, nearly all of it
+//! loading the model. The model also takes a few hundred MB and brings ONNX Runtime with it,
+//! neither of which belongs in `trellis-shell`: here they go away with the process, after a few
+//! idle minutes ([`worker::IDLE_EXIT`]).
+//!
+//! ## What it owns
+//! - [`settings`] and [`lexicon`]: the user's voice (`~/.config/cadenzia/say.conf`) and
+//!   pronunciations (`lexicon.tsv`), the same files `trellis-say` reads. Changes are heard from
+//!   the next sentence on.
+//! - [`pieces`]: cutting a sentence so the first sound comes early and the rest is ready in time.
+//! - [`player`]: feeding audio to a player process in real time, and silencing it at once.
+//! - [`worker`]: the queue between requests, the model and the player.
+//! - [`share`]: being the session's only voice, so the panel and `trellis-say` never talk over
+//!   each other.
+//!
+//! ## What it does not own
+//! What to say. The panel sends plain sentences ([`trellis_proto::speech`]) and decides about
+//! privacy, muting and replies. This process has no network access code and never records.
+//!
+//! ## Research (Rule #5); see `ATTRIBUTION.md`
+//! - `cadenzia` (MIT): the synthesis itself, and the idea of its `live_stream` example that a
+//!   reply is spoken clause by clause while it is still being written.
+//! - Speech Dispatcher: output modules are resident processes per synthesizer, told `STOP` on a
+//!   pipe; a stop drops the queue as well as the current sentence.
+//! - `pw-cat` (`PipeWire`, MIT): plays raw samples from stdin. It reads whole buffers and blocks
+//!   until they are full, which is why [`player`] keeps it fed with silence between sentences.
+
+pub mod lexicon;
+pub mod pieces;
+pub mod player;
+pub mod settings;
+pub mod share;
+pub mod worker;
