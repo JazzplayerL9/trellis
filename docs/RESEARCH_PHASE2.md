@@ -82,7 +82,7 @@ A classic Wayland security bug occurs when a laptop wakes from suspend and brief
 ## 4. Arch Linux Packaging & Display Manager Session Lifecycle (Planned)
 
 To support real-machine testing on Arch Linux without polluting `/usr` manually:
-- Maintain a sibling packaging directory (`/home/zajones/Projects/TrellisDesktop-pkgbuilds`) with clean Arch `PKGBUILD` definitions (e.g., `trellis-desktop-git` or split packages for `trellis-comp`, `trellis-supervisor`, `trellis-shell`, `trellis-boot-guard`).
+- Maintain a sibling packaging directory (`../TrellisDesktop-pkgbuilds`) with clean Arch `PKGBUILD` definitions (e.g., `trellis-desktop-git` or split packages for `trellis-comp`, `trellis-supervisor`, `trellis-shell`, `trellis-boot-guard`).
 - Ship a thin `trellis-session` launcher wrapper referenced by `/usr/share/wayland-sessions/trellis.desktop` that:
   1. Exports `XDG_CURRENT_DESKTOP=Trellis`, `XDG_SESSION_DESKTOP=Trellis`, `DESKTOP_SESSION=trellis`, `XDG_SESSION_TYPE=wayland` into `systemd --user` and D-Bus activation environments (`dbus-update-activation-environment --systemd`).
   2. Starts `trellis-session.target` (`trellis-supervisor`, `trellis-shell`) and `trellis-comp`.

@@ -13,7 +13,7 @@
 
 ## Completed
 - [x] Full architectural blueprint finalized in [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and roadmap in [`docs/ROADMAP.md`](./docs/ROADMAP.md)
-- [x] Git repo initialized at `/home/zajones/Projects/TrellisDesktop` with remote `git@github.com:JazzplayerL9/trellis.git`
+- [x] Git repo initialized at `/home/user/Projects/TrellisDesktop` with remote `git@github.com:JazzplayerL9/trellis.git`
 - [x] Engineering & model-handoff rules documented in [`README.md`](./README.md), [`AGENTS.md`](./AGENTS.md), and [`CONTRIBUTING.md`](./CONTRIBUTING.md) (including Rule #2 adversarial testing, Rule #5 Research-First surveying GNOME/KDE/Hyprland/XFCE/Niri/COSMIC/`dwl`, Rule #6 Versioned Swappable Contracts, and Rule #7 Isolated Headless Sandbox Self-Testing)
 - [x] Workspace `Cargo.toml` configured for **Rust 2024 Edition** (`rust-version = "1.95"`) with harsh workspace Clippy lints and latest compatible crate versions
 - [x] **`trellis-proto`** (`crates/trellis-proto`):
@@ -55,7 +55,7 @@
   - `crates/trellis-supervisor/src/dbus.rs`: live `zbus 5.19` system-bus bridge (`org.freedesktop.login1.Manager` sleep `delay` inhibitor + `PrepareForSleep` + 4s fail-closed safety timeout, `org.freedesktop.UPower`, and `UPower.PowerProfiles` / `net.hadess.PowerProfiles`)
   - `crates/trellis-supervisor/src/pipewire.rs`: live `PipeWire` (`pw-dump --monitor`) bounded JSON framer, incremental object graph tracker, cubic volume conversion, and active mic capture-stream counter (`--no-system-bus` / `--no-pipewire` flags for isolated runs)
   - `crates/trellis-comp`: real `ext-session-lock-v1` (`SessionLockManagerState`, `SessionLockHandler`, auto-Privacy Blackout + lock-surface commit tracking + isolated Wayland E2E test), `Super+Shift+E` (`ExitSession`), `EvdevKeyTracker`, and interactive `trellis-comp --nested` (`winit 0.30` + Smithay `GlesRenderer` with live `wl_shm` client compositing)
-  - `systemd/trellis-session` + `/usr/bin/...` unit updates + sibling Arch packaging folder `/home/zajones/Projects/TrellisDesktop-pkgbuilds` (`trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s)
+  - `systemd/trellis-session` + `/usr/bin/...` unit updates + sibling Arch packaging folder `../TrellisDesktop-pkgbuilds` (`trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s)
 - [x] **Daily-driver session persistence (Session 13):** per-tag focus memory, deterministic reload ordering, independent per-workspace layout/`mfact`/`nmaster`, and GUI app (Firefox/Brave/…) save & restore in exact slots/tags across `trellis-reload`
 - [x] **`XWayland` support (Session 14):** rootless `Xwayland` + Smithay `X11Wm` bridge (`crates/trellis-comp/src/xwayland_bridge.rs`), X11 windows tiled/auto-floated by `CompositorCore`, override-redirect menus rendered on top, `DISPLAY` propagated to spawned apps, X11 apps restored across `trellis-reload` via `_NET_WM_PID`, and an isolated `tests/xwayland_e2e.rs`
 - [x] **Reload persistence & review round 1 (Session 15):** `trellis-comp --session` socket handover (Qt6 apps survive), `shpool` terminals reattach across reloads, PID-aware GUI relaunch, compositor restarts only on upgrade; `xdg_popup` menus; hardened `ext-session-lock-v1`; private runtime dirs; fail-closed reload checkpoints; consistent stacking/focus; `scripts/verify.sh`
@@ -90,7 +90,7 @@
 *Sessions 1–15: see [`docs/SESSION_LOG_ARCHIVE.md`](./docs/SESSION_LOG_ARCHIVE.md).*
 
 ### 2026-12-23 — Session 19 (Branch `dev`: Milestone 7 part 2 — `trellis-mcp`, `trellis-client`, window PIDs; Workshop started)
-- **Author:** Claude (Opus 5.5) + User (`zajones`).
+- **Author:** Claude (Opus 5.5) + User.
 - **Direction from the user:** build toward a co-developer that is always present: commentary while playing or working becomes background fixes in the right project, and suggestions come only on request. Projects are discovered from the window's process, never from hardcoded titles.
 - **Delivered:**
   1. **`crates/trellis-mcp`:** an MCP stdio client.
@@ -246,7 +246,7 @@
   - The runner kernel reports Landlock ABI 8 (`fully_enforced=false resolve_unix=false`), and the sandbox suite passes there.
 
 ### 2026-12-23 — Session 18 (Branch `dev`: Milestone 7 part 1 — AI/MCP Helper Sandbox & Role-by-Connection)
-- **Author:** Claude (Opus 5.5) + User (`zajones`).
+- **Author:** Claude (Opus 5.5) + User.
 - **Why:** the supervisor only checked a privileged `Hello` against `/proc/<pid>/exe`, which any same-UID process defeats. No IPC check can fix that for unsandboxed code, so the boundary moved: model-written helpers run sandboxed and get a connection whose role the supervisor assigns.
 - **Delivered:**
   1. **`crates/trellis-sandbox`** (new crate + `trellis-sandbox-exec` binary): policy validation, Landlock (`ResolveUnix` on ABI ≥ 9; host reports ABI 11), seccomp (incl. x32 guard; the zen kernel has `CONFIG_X86_X32_ABI=y` and the unsandboxed x32 control call succeeds), descriptor handoff and sealing, versioned launcher contract, scrubbed env, no core dumps.
@@ -257,17 +257,17 @@
 - **Next recommended step:** wire the first real helper: `trellis-mcp` running MCP servers as `HelperSpec`s (or a config-driven autostart), then the restricted Wayland listener and cgroup freezing listed in Next Up.
 
 ### 2026-12-11 — Session 17c (Branch `dev`: Bare-Metal Screen-Lock, Socket Discovery & Idle Hot-Reload Hotfixes)
-- **Author:** Antigravity + User (`zajones`).
+- **Author:** Antigravity + User.
 - **Delivered:**
   1. **Continuous `fprintd` retry (`crates/trellis-shell/src/pam.rs`):** updated `FprintdWatcher` to re-arm `fprintd-verify` after `verify-no-match` or sensor timeout (650 ms cadence, cleanly stopped in `Drop`, while keeping instant `Unavailable` bailout when no reader/prints exist).
   2. **Lock focus & Wayland socket discovery (`crates/trellis-shell/src/lock_screen.rs`, `src/bin/safe_shell.rs`):** bound keyboard/seat state via an initial `roundtrip` before claiming `ext-session-lock-v1`, seeded a default XKB `Keymap::new_from_names` state fallback + `SeekFrom::Start(0)` on compositor keymap fds, added an active vertical caret inside the password field, added `--wayland-socket` to `trellis-safe-shell`, and added `discover_wayland_socket_in_dirs` fallback across `$XDG_RUNTIME_DIR` / `/run/user/<uid>` / `/tmp/trellis-<uid>`.
   3. **Compositor focus & idle hot-reload hardening (`crates/trellis-comp`):** released held modifier keys (`Super+Shift+L`) on `SessionLockHandler::lock()`, re-synced keyboard/pointer focus on first `LockSurface` commit, re-armed `idle_tracker` on unlock and `apply_config()`, ignored `0,0` pointer deltas, updated `ConfigFilePoller::for_user_config()` to detect file creation + size changes, and added `apply_config_idle_lock_timeout_arms_latches_and_rearms_on_input`.
 - **Verification:** `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings`, `cargo test -p trellis-shell --test session_lock_e2e --offline` (5/5 consecutive runs), `cargo test -p trellis-comp --lib --test headless_wayland --test popup_e2e --offline` (111 passed), `cargo test --workspace --exclude trellis-comp --offline` (113 passed), and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` all passed cleanly.
-- **Live Bare-Metal Confirmation:** Verified on Arch Linux `--drm` (`trellis-desktop-local-0.1.0.r91.gb8bb97e-1`): continuous `fprintd` fingerprint retries after mismatches, reliable password entry/focus, `trellis-safe-shell --lock` socket discovery, and live hot-reloaded `idle_lock_timeout_secs` auto-lock all confirmed working by `zajones`.
+- **Live Bare-Metal Confirmation:** Verified on Arch Linux `--drm` (`trellis-desktop-local-0.1.0.r91.gb8bb97e-1`): continuous `fprintd` fingerprint retries after mismatches, reliable password entry/focus, `trellis-safe-shell --lock` socket discovery, and live hot-reloaded `idle_lock_timeout_secs` auto-lock all confirmed working by the user.
 - **Voice/AI Note:** Noted `cadenzia` (user-authored Rust text-to-speech crate on crates.io) as a native-Rust TTS candidate for the upcoming Voice Workshop / AI phase (`VoiceState` / `Super+Shift+Space`, gated by `PrivacyGate`).
 
 ### 2026-12-11 — Session 17b (Branch `dev`: Milestone 6 `ext-idle-notify-v1`, `trellis-safe-shell`, & `trellis-rescue-tui`)
-- **Author:** Antigravity + User (`zajones`).
+- **Author:** Antigravity + User.
 - **Delivered:**
   1. **Idle Configuration & Safe-Shell Rule (`crates/trellis-proto/src/config.rs`):** added `PrivacyConfig::idle_lock_timeout_secs` (default `300`, validated `0..=86_400`, backwards-compatible TOML) and floating rule for `^trellis-safe-shell$`.
   2. **Wayland `ext-idle-notify-v1` & Safe-Mode Wiring (`crates/trellis-comp/src/wayland_headless.rs`, `tests/headless_wayland.rs`):** implemented `Send`-safe `IdleTracker` + `ExtIdleNotifierV1` global (`v2`), activity resets on keyboard/pointer input, `pump_once()` idle auto-lock trigger, automatic `trellis-safe-shell --lock` fallback in `spawn_screen_locker`, `Super+Ctrl+Shift+R` (`safe_mode`) floating terminal launcher (`spawn_safe_shell`), and isolated E2E test `ext_idle_notify_fires_idled_after_timeout_and_resumed_on_input`.
@@ -276,7 +276,7 @@
 - **Verification:** `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings`, `cargo test -p trellis-comp --lib --test headless_wayland --test popup_e2e --offline` (110 passed), `cargo test --workspace --exclude trellis-comp --offline` (112 passed), and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` all passed cleanly.
 
 ### 2026-12-11 — Session 17 (Branch `dev`: Milestone 5 PAM / `fprintd` `ext-session-lock-v1` Screen Locker Client)
-- **Author:** Antigravity + User (`zajones`).
+- **Author:** Antigravity + User.
 - **Delivered:**
   1. **PAM + `fprintd` Auth Backend (`crates/trellis-shell/src/pam.rs` & `systemd/trellis-lock.pam`):** volatile byte zeroization (`zeroize_string`), PAM service fallback (`trellis-lock` -> `vlock` -> `login`), direct `libpam` FFI + C-heap conversation callback with `pam_acct_mgmt` validation and RAII `pam_end`, and non-blocking `fprintd-verify` `FprintdWatcher` killed cleanly on `Drop`.
   2. **Wayland Session-Lock Client (`crates/trellis-shell/src/lock_screen.rs`, `main.rs --lock`):** multi-output `ext-session-lock-v1` surface creation via SCTK `SessionLockState`, direct `wl_keyboard` + `xkbcommon 0.8` key/UTF-8 handling, `LockUiState` password zeroization on submit/unlock/drop, themed BGRA lock card (`TRELLIS LOCKED`, clock, masked dots, denial highlights, `fprintd` status), `event_queue.roundtrip` unlock sync, and PAM verification on a worker thread.
@@ -285,7 +285,7 @@
 - **Verification:** `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features --offline -- -D warnings`, `cargo test -p trellis-comp --lib --test headless_wayland --test popup_e2e --offline` (109 passed), `cargo test --workspace --exclude trellis-comp --offline` (107 passed, including `session_lock_e2e` passing 5/5 consecutive runs), and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --offline` all passed cleanly.
 
 ### 2026-12-01 — Session 16 (Branch `dev`: Keyring Compatibility, Graceful Browser Reload Close & Per-Surface `wl_shm` GPU Texture Cache)
-- **Author:** Antigravity + User (`zajones`).
+- **Author:** Antigravity + User.
 - **Delivered:**
   1. **Brave/Chromium keyring compatibility across KDE Plasma ↔ Trellis:** added `/usr/lib/pam_kwallet_init` to `systemd/trellis-session`, and auto-detected existing `kwallet6` (`~/.local/share/kwalletd/kdewallet.kwl` + `kwalletd6`) or `gnome-libsecret` in both `trellis-shell` (`launcher.rs`) and `trellis-comp` (`persistence.rs`), injecting `--password-store=<store>` unless explicitly specified.
   2. **Graceful GUI close before `trellis-reload`:** `should_gracefully_close_on_reload` + `HeadlessWaylandServer::gracefully_close_relaunch_apps` sends polite `xdg_toplevel.close` / `X11Surface::close` to saved browsers/non-reconnecting GUI apps after checkpointing & freezing spawns (waiting up to 3s for clean exit so Firefox flushes session state without crash dialogs, while sparing `QT_WAYLAND_RECONNECT=1` Qt6 apps).
