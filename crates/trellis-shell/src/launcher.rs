@@ -261,6 +261,33 @@ pub fn exec_app(argv: Vec<std::ffi::OsString>) -> io::Error {
     cmd.exec()
 }
 
+/// Set by the compositor when terminal programs should survive reloads: the program to start
+/// them through (`trellis-comp`, see `trellis_comp::terminal_app`).
+const TERMINAL_RUNNER_ENV: &str = "TRELLIS_TERMINAL_RUNNER";
+
+/// The program and arguments that run `bin args` in a terminal titled `name`: through `runner`
+/// if given, else directly in `foot`.
+fn terminal_command<'a>(
+    runner: Option<&'a str>,
+    name: &str,
+    bin: &str,
+    args: Vec<String>,
+) -> (&'a str, Vec<String>) {
+    let (program, mut full) = runner.filter(|r| !r.is_empty()).map_or_else(
+        || ("foot", vec!["-e".to_owned()]),
+        |runner| {
+            let flag = "--run-in-terminal".to_owned();
+            (
+                runner,
+                vec![flag, format!("--title={name}"), "--".to_owned()],
+            )
+        },
+    );
+    full.push(bin.to_owned());
+    full.extend(args);
+    (program, full)
+}
+
 /// Spawns `app` in a detached session with native Wayland environment variables.
 ///
 /// Uses `setsid --fork` so the launched app survives the launcher terminal closing its PTY
@@ -276,12 +303,9 @@ pub fn spawn_desktop_app(app: &DesktopApp) -> io::Result<()> {
     let mut args: Vec<String> = app.argv.iter().skip(1).cloned().collect();
     add_chromium_wayland_flags(bin, &mut args, detect_chromium_password_store);
 
+    let runner = std::env::var(TERMINAL_RUNNER_ENV).ok();
     let (target_bin, target_args): (&str, Vec<String>) = if app.terminal {
-        let mut full = Vec::with_capacity(args.len().saturating_add(2));
-        full.push("-e".to_owned());
-        full.push(bin.clone());
-        full.extend(args);
-        ("foot", full)
+        terminal_command(runner.as_deref(), &app.name, bin, args)
     } else {
         (bin.as_str(), args)
     };
@@ -474,6 +498,36 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn terminal_programs_start_through_the_runner_if_there_is_one() {
+        let args = || vec!["a b".to_owned(), "$(x)".to_owned()];
+        assert_eq!(
+            terminal_command(Some("trellis-comp"), "Odd", "prog", args()),
+            (
+                "trellis-comp",
+                [
+                    "--run-in-terminal",
+                    "--title=Odd",
+                    "--",
+                    "prog",
+                    "a b",
+                    "$(x)"
+                ]
+                .map(str::to_owned)
+                .to_vec()
+            )
+        );
+        for none in [None, Some("")] {
+            assert_eq!(
+                terminal_command(none, "Odd", "prog", args()),
+                (
+                    "foot",
+                    ["-e", "prog", "a b", "$(x)"].map(str::to_owned).to_vec()
+                )
+            );
+        }
     }
 
     #[test]

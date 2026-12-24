@@ -3772,6 +3772,7 @@ dependencies = [
  "libc",
  "png",
  "rustix 1.1.6",
+ "serde",
  "skrifa",
  "smithay",
  "smithay-client-toolkit",
