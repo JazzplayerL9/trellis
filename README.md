@@ -171,12 +171,15 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit is only tested |
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
-| Chat panel, AI desktop actions, `log` and `undo` | Tested, new |
+| Chat panel, AI desktop actions, undo | Used live with Claude; new |
+| Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
 | Spoken replies (`trellis-speak`) | Tested with a stand-in voice |
-| Notifications, volume and brightness overlay | Tested, new; no sounds, no SVG icons |
+| Notifications | Cards and bell seen on hardware; buttons and history only tested; no sounds, no SVG icons |
+| Volume and brightness overlay | Tested; not confirmed on hardware |
 | Startup programs, polkit agent | Tested; not confirmed on hardware |
-| Day and night wallpaper; rounded corners, shadows, animations | Tested; not confirmed on hardware |
-| Partial redraws (only changed parts are copied to the GPU) | Tested, just merged; not measured on hardware |
+| Day and night wallpaper | Night picture and colours seen on hardware; the change at sunrise and sunset only tested |
+| Rounded corners, shadows, animations | Run on hardware; windows drawn by the GPU not checked separately |
+| Partial redraws (only changed parts are copied to the GPU) | Runs on hardware, just merged |
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
 | Tools drawer (`Super+Shift+D`) | Works, but shows little yet |
 | `trellis-mcp` with sandboxed MCP servers | Command line only; the AI does not use it yet |
@@ -231,9 +234,12 @@ picture, set `attach_screenshots = false` in
 
 **Privacy Blackout** (`Super+Shift+P`, and automatically while the screen is locked) disconnects
 AI clients, stops a reply or Workshop batch that is running, refuses new questions and notes, and
-refuses screen capture. A coloured border shows that it is on. The AI cannot turn it off. It does **not** mute the
-microphone, block the network, or affect other programs such as your browser. What was already
-sent stays sent.
+refuses screen capture. A coloured border shows that it is on. The AI cannot turn it off.
+
+It does **not** stop other programs that are already running: a coding agent in a terminal can
+still read your files. It does not mute the microphone or cut the network, copy and paste between
+your apps keeps working, and what was already sent stays sent. (Trellis has no Wayland interface
+for watching the clipboard or faking key presses, with or without Blackout.)
 
 **Limits you should know:**
 

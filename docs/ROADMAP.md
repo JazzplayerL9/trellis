@@ -65,7 +65,7 @@ In this order:
 - [x] `xdg_popup` menus/dropdowns rendered, hit-tested and dismissed (pixel-checked E2E)
 - [x] X11 clipboard bridge and live DRM output hotplug (hotplug not yet confirmed on hardware)
 - [x] Look and motion: rounded corners, borders, shadows, animations, wallpaper by day and night; layout transactions
-- [x] Copy and upload only what changed, and sleep until something happens (`TRELLIS_PERF_LOG`; not yet measured on hardware)
+- [x] Copy and upload only what changed, and sleep until something happens (`TRELLIS_PERF_LOG`)
 - [ ] Lazy XWayland start, fractional scaling, keyboard layouts from the settings, touchpad gestures, moving and resizing with the mouse, configurable keys
 - [ ] `smithay-egui` last-resort overlay
 

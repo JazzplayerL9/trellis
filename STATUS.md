@@ -39,17 +39,25 @@ been seen working on a real machine:
 - Stay-awake: the logind block is held, also across a full reload; the dark screen
 - System tray: the `nm-applet` icon appears, draws and disappears
 - Claude lists the open windows and sees the screen; its reply streams through `ask --events`
-- Window capture with `trellis-shot` (upside-down GPU captures were found and fixed there)
+- `trellis-shot` with GPU readback on `--drm`, used many times (upside-down captures were found and fixed there)
+
+On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
+
+- Privacy Blackout with `Super+Shift+P`: red border, conversation hidden, `Super+N` did not open; `trellis-shot`, `trellis-ai ask`, and `desktop_state` and `screenshot` of `trellis-desktop-mcp` were refused. Capture worked again afterwards.
+- Cheaper redraws on the real GPU and DRM loop. Compositor CPU with the same two terminals open: 16.6% of a core before (`e2850f1`), 4.9% after; one 20 s sample each.
+- Notifications: a card from `notify-send`, and the bell
+- Night wallpaper and night accent, before sunrise
+- Chat panel with real Claude, including actions and undo
 
 ### Not yet confirmed on hardware
 
-- Damage-limited uploads and event-driven wake-ups on the real GPU and DRM loop
-- Rounded corners, shadows and animations on the real GPU, with dmabuf windows; borders outside window content
+- Lock and unlock on `9d03ad5` (earlier versions were confirmed), and so Privacy Blackout through the lock
+- Rounded corners, shadows, animations and borders with dmabuf windows
 - Layout transactions with dmabuf windows
-- Day and night wallpaper
-- Notifications on the live session bus; volume and brightness overlay
+- The wallpaper and accent change at sunrise and sunset
+- Notification buttons and clicks in the history; volume and brightness overlay
 - Tray menus and clicks
-- The chat panel and AI desktop actions in the live session; Gemini calling a Trellis tool; a real `llama-server`
+- Gemini calling a Trellis tool; a real `llama-server`
 - `trellis-speak` through real speakers
 - Startup programs and polkit agent after a fresh login; logout and cold login with the new scopes
 - The battery limit of stay-awake
@@ -65,7 +73,7 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - Programs of the same user outside a sandbox can use the capture socket and can defeat the supervisor's check of who is connecting (`role_verify.rs`).
 - Window ids start again after a compositor restart.
 - Of the deliberate breaks prepared for the AI actions (62 left) and the chat panel (33 of 34 left), the rest had not been reported as run.
-- Privacy Blackout cuts connections but does not freeze helper processes (cgroups). `trellis-sandbox` sets no memory, CPU or process limits.
+- Privacy Blackout does not freeze helper processes (cgroups), mute the microphone, cut the network or stop other programs. `PrivacyGate` has rules for clipboard observation (data-control) and synthetic input (virtual keyboard and pointer), but the compositor offers neither protocol, so nothing uses those rules yet; whoever adds the protocols must connect them. `trellis-sandbox` sets no memory, CPU or process limits.
 
 **Compositor**
 - Fractional or mismatched `wl_shm` buffer scale; popup keyboard grabs; no question before `Super+Shift+E`.
@@ -127,6 +135,7 @@ checked. The full text of Session 19 and earlier is in the
 - README rewritten for newcomers. Settings moved to [`docs/CONFIGURATION.md`](./docs/CONFIGURATION.md), checked against the code. New: one table of key bindings, and a section on security and privacy.
 - STATUS shortened: open problems and "not run" notes from all sessions collected above, full entries moved to the archive.
 - ROADMAP with the agreed order; ARCHITECTURE corrected where the code had moved on.
+- Hardware results of the day added above.
 - Personal paths and private project names removed from documentation and test data.
 
 ### 2026-12-23 and 24 — Session 19 (branch `dev`)
