@@ -210,6 +210,26 @@ const fn still(mut config: TrellisConfig) -> TrellisConfig {
     config
 }
 
+/// Size of the shape that the open menu's shadow surrounds. The menu draws none of its own,
+/// so the compositor must add one; it must not add a border.
+fn popup_shadow_size(
+    srv: &Arc<Mutex<HeadlessWaylandServer>>,
+) -> Result<Option<(u32, u32)>, Box<dyn std::error::Error>> {
+    let s = srv.lock().map_err(|_| "server mutex poisoned")?;
+    let popup = s
+        .state()
+        .scene()
+        .into_iter()
+        .find(|n| n.kind == NodeKind::Popup)
+        .map(|n| (n.shadow, n.border));
+    drop(s);
+    let (shadow, border) = popup.ok_or("no popup in the scene")?;
+    if border.is_some() {
+        return Err("a menu must not get a window border".into());
+    }
+    Ok(shadow.map(|s| (s.rect.width, s.rect.height)))
+}
+
 #[test]
 fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -> TestResult {
     let dir = runtime_dir();
@@ -290,18 +310,7 @@ fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -
             "window content outside the menu stays visible"
         );
 
-        // The menu draws no shadow of its own, so it gets one, around the menu alone.
-        {
-            let s = srv.lock().map_err(|_| "server mutex poisoned")?;
-            let scene = s.state().scene();
-            let popup = scene
-                .iter()
-                .find(|n| n.kind == NodeKind::Popup)
-                .ok_or("no popup in the scene")?;
-            let shadow = popup.shadow.map(|s| (s.rect.width, s.rect.height));
-            assert_eq!(shadow, Some((40, 30)));
-            assert_eq!(popup.border, None);
-        }
+        assert_eq!(popup_shadow_size(&srv)?, Some((40, 30)));
 
         // Click outside the menu (inside the window) -> popup_done.
         {

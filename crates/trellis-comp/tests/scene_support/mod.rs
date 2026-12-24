@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use trellis_comp::headless_render::Framebuffer;
 use trellis_comp::HeadlessWaylandServer;
+use trellis_comp::headless_render::Framebuffer;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{Rect, TrellisConfig};
 use wayland_client::protocol::{

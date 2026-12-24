@@ -368,5 +368,8 @@ fn a_window_covering_the_output_is_plain() -> TestResult {
         format!("must cover the output: {rect:?}"),
     )?;
     let (wrong, at) = wrong_pixels(&scene.frame()?, rect, RED)?;
-    check(wrong == 0, format!("{wrong} pixels are not the window's, {at:?}"))
+    check(
+        wrong == 0,
+        format!("{wrong} pixels are not the window's, {at:?}"),
+    )
 }

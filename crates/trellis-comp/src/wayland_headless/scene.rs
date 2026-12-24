@@ -611,24 +611,30 @@ impl HeadlessWaylandState {
             let surfaces = self.tree_surfaces(&root, origin);
             let mut node = SceneNode::bare(NodeKind::Popup, surfaces, self.output_rect_physical());
             let geometry = self.popups.find_popup(&root).map(|p| p.geometry());
-            if let Some(geo) = geometry
-                && let (Ok(width), Ok(height)) =
-                    (u32::try_from(geo.size.w), u32::try_from(geo.size.h))
-            {
-                let rect = physical_rect(
-                    Rect {
+            let rect = geometry
+                .and_then(|geo| {
+                    let width = u32::try_from(geo.size.w).ok().filter(|w| *w > 0)?;
+                    let height = u32::try_from(geo.size.h).ok().filter(|h| *h > 0)?;
+                    let logical = Rect {
                         x: origin.x.saturating_add(geo.loc.x),
                         y: origin.y.saturating_add(geo.loc.y),
                         width,
                         height,
-                    },
-                    scale,
-                );
-                let inside = |s: &SceneSurface<'_>| intersect(s.dst, rect) == Some(s.dst);
-                if node.surfaces.iter().all(inside) {
-                    node.shadow = look.shadow(rect, 1.0);
-                    node.clip = look.content_clip(rect, None);
-                }
+                    };
+                    Some(physical_rect(logical, scale))
+                })
+                // A client that sets no window geometry means its whole surface.
+                .or_else(|| {
+                    let root = root.id();
+                    node.surfaces.iter().find(|s| s.id == root).map(|s| s.dst)
+                });
+            let inside =
+                |rect: Rect| move |s: &SceneSurface<'_>| intersect(s.dst, rect) == Some(s.dst);
+            if let Some(rect) = rect
+                && node.surfaces.iter().all(inside(rect))
+            {
+                node.shadow = look.shadow(rect, 1.0);
+                node.clip = look.content_clip(rect, None);
             }
             nodes.push(node);
         }

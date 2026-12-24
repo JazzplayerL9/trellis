@@ -328,6 +328,8 @@ mod tests {
         });
         let at = |x, y| fb.get_pixel(x, y).map(|p| p.r).ok_or("pixel");
         assert_eq!(at(40, 30)?, 255, "inside the window");
+        assert_eq!(at(40, 10)?, 255, "the window's own first row");
+        assert_eq!(at(69, 30)?, 255, "the window's own last column");
         let (near, far) = (at(40, 50)?, at(40, 56)?);
         assert!(near < far && far < 255, "{near} {far}");
         assert!(at(40, 50)? < at(40, 9)?, "must fall downwards");
