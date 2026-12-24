@@ -548,8 +548,10 @@ impl Store {
         })
     }
 
-    /// Changes entry `id` on the user's word (`trellis-ai memory edit`): new text is theirs,
-    /// so it counts as approved and no longer as untrusted.
+    /// Changes entry `id` from the command line (`trellis-ai memory edit`). New text no
+    /// longer counts as pasted, but it **waits**: a command the model proposed can run
+    /// `trellis-ai memory` as the user, so nothing that arrives that way is in use until
+    /// the user accepts its exact text ([`Self::approve`]).
     ///
     /// # Errors
     /// [`StoreError::NoSuchEntry`], what [`Self::admit`] refuses, or a file problem.
@@ -562,7 +564,8 @@ impl Store {
                 entry.provider = None;
                 entry.labels.untrusted = false;
                 entry.conversation = Labels::NONE;
-                entry.approved = true;
+                // Whoever ran the command, the new text waits until it is accepted.
+                entry.approved = false;
             }
             if let Some(local_only) = edit.local_only {
                 entry.local_only = local_only;

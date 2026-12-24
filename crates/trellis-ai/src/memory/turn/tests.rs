@@ -1,6 +1,7 @@
 //! Tests of memory in one ask: who may write, what waits, who answers, and blackout.
 
 use std::cell::RefCell;
+use std::path::Path;
 
 use chrono::Duration;
 
@@ -365,6 +366,45 @@ fn a_privacy_word_anywhere_keeps_the_message_from_every_provider() -> TestResult
     }
     assert!(session.store.load()?.entries.iter().all(|e| e.local_only));
     Ok(())
+}
+
+/// `--origin panel-typed` is a word anyone can pass; it counts only from the panel.
+#[test]
+fn a_panel_origin_is_believed_only_from_the_panels_own_program() {
+    let own = Path::new("/usr/bin/trellis-ai");
+    let panel = Path::new("/usr/bin/trellis-shell");
+    for origin in [TYPED, MessageOrigin::PanelPasted, MessageOrigin::Other] {
+        assert_eq!(origin.believed(Some(own), Some(panel)), origin);
+        assert_eq!(
+            origin.believed(
+                Some(own),
+                Some(Path::new("/usr/bin/trellis-shell (deleted)"))
+            ),
+            origin,
+            "the panel was updated while it ran"
+        );
+        for parent in [
+            "/usr/bin/bash",
+            "/usr/bin/trellis-ai",
+            "/tmp/x/trellis-shell",
+            "/usr/bin/trellis-shell-helper",
+            "/usr/bin/trellis-shell (deleted) (deleted)",
+            "trellis-shell",
+            "",
+        ] {
+            assert_eq!(
+                origin.believed(Some(own), Some(Path::new(parent))),
+                MessageOrigin::Other,
+                "{parent}"
+            );
+        }
+        assert_eq!(origin.believed(Some(own), None), MessageOrigin::Other);
+        assert_eq!(origin.believed(None, Some(panel)), MessageOrigin::Other);
+        assert_eq!(
+            origin.believed(Some(Path::new("/")), Some(panel)),
+            MessageOrigin::Other
+        );
+    }
 }
 
 /// A message that is no command but may hold a note meant to stay here is answered with

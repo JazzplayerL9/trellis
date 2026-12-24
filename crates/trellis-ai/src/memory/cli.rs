@@ -4,8 +4,8 @@
 //! | :-- | :-- |
 //! | `memory` or `memory list` | every entry, those that need attention first |
 //! | `memory show N` | one entry with all its fields |
-//! | `memory add [--local-only] TEXT` | saves TEXT (approved: the user typed it here) |
-//! | `memory edit N [--text T] [--local-only \| --shared]` | changes one entry |
+//! | `memory add [--local-only] TEXT` | puts TEXT on the review list; it is not used until accepted |
+//! | `memory edit N [--text T] [--local-only \| --shared]` | changes one entry; new text waits like `add`; `--shared` asks first |
 //! | `memory edit` | opens the file in `$VISUAL`/`$EDITOR`, then checks it |
 //! | `memory approve N` | shows entry N's exact text and asks; puts the user's own waiting words in use (text of outside origin stays unused) |
 //! | `memory forget N...` | removes entries (undoable) |
@@ -17,9 +17,23 @@
 //! inspected and erased, but not during Privacy Blackout or while locked: [`run`] asks the
 //! [`Watch`] before it touches anything.
 //!
-//! The terminal is trusted UI: text typed here is the user's own, so `add` and `edit
-//! --text` save approved entries without the `untrusted` label. `approve` prints the exact
-//! text and asks; the acceptance is bound to the fingerprint of what was printed.
+//! # The command line is not the user's keyboard
+//! Once the AI can propose commands that the user approves, a command can call `trellis-ai
+//! memory` as the user. So text that arrives here is **never put in use directly**: `add`
+//! and `edit --text` leave an entry on the review list with source `cli`, where no model is
+//! given it, and say so. Only a message typed in the chat panel is stored in use at once.
+//!
+//! Putting an entry in use (`approve`) and letting a local-only entry travel (`edit
+//! --shared`) ask a question on the terminal and are refused when stdin is not one;
+//! `approve` prints the exact text first, and the acceptance is bound to the fingerprint
+//! of what was printed. These two belong in the chat panel and will move there.
+//!
+//! What this is worth: a hurdle and a visible trace, not a boundary. A program running as
+//! the user can answer a terminal question through a pseudo-terminal, and can edit
+//! `memory.toml` itself. What a command can still do without any question: add entries to
+//! the review list (up to `max_entries`), take an entry out of use (`forget N`, undoable;
+//! `edit --text`; `forget --all --yes`, not undoable), mark entries local only, and `undo`
+//! the last change. None of these puts words in front of a model.
 
 use std::io::Write;
 use std::path::Path;
@@ -200,11 +214,14 @@ fn show(store: &Store, id: u32, term: &mut Terminal<'_>) -> Result<Entry, CliErr
             .to_owned(),
         None => "given to whichever provider answers".to_owned(),
         Some(Held::Unapproved) if entry.labels.untrusted => {
-            "on the review list; never used unless you type it yourself (edit --text)".to_owned()
+            "on the review list; never used unless you type it yourself (edit --text) and \
+             accept it (approve)"
+                .to_owned()
         }
         Some(Held::Unapproved) => "not used until you approve it (memory approve)".to_owned(),
         Some(Held::Outside) => {
-            "never used: it may not be your words. Type it yourself to use it (edit --text)"
+            "never used: it may not be your words. Type it yourself (edit --text) and accept \
+             it (approve) to use it"
                 .to_owned()
         }
         Some(Held::Secret(kind)) => format!("never used: it looks like {kind}"),
@@ -262,7 +279,8 @@ fn approve(
     if held(&entry, store.limits()).is_some() {
         term.say(&format!(
             "Accepted entry {id}, but it is still not given to the AI: it may not be your \
-             own words. To use it, type it yourself: trellis-ai memory edit {id} --text \"...\""
+             own words. To use it, type it yourself (trellis-ai memory edit {id} --text \
+             \"...\") and accept that"
         ));
     } else {
         term.say(&format!("Entry {} is now in use: {}", entry.id, entry.text));
@@ -313,17 +331,15 @@ pub fn run(
                 labels: Labels::PRIVATE,
                 conversation: Labels::NONE,
                 local_only,
-                approved: true,
+                // See the module docs: the command line is not the user's keyboard.
+                approved: false,
             };
-            let saved = store.add(&words.join(" "), origin, now)?;
-            let verb = if saved.merged {
-                "Updated"
-            } else {
-                "Remembered as"
-            };
+            let entry = store.add(&words.join(" "), origin, now)?.entry;
             term.say(&format!(
-                "{verb} entry {}: {}",
-                saved.entry.id, saved.entry.text
+                "Kept for review as entry {id} (not used until you accept it: trellis-ai \
+                 memory approve {id}): {}",
+                entry.text,
+                id = entry.id
             ));
             Ok(())
         }
@@ -344,6 +360,20 @@ pub fn run(
                 return Err(CliError::Failed(
                     "say what to change: --text, --local-only or --shared".to_owned(),
                 ));
+            }
+            if shared {
+                // Letting an entry leave this machine is the user's call, asked here.
+                match (term.confirm)(&format!(
+                    "Let entry {id} be given to cloud providers too? [y/N] "
+                )) {
+                    Some(true) => {}
+                    Some(false) => return Err(CliError::Failed("not shared".to_owned())),
+                    None => {
+                        return Err(CliError::Failed(
+                            "sharing a local-only entry needs a terminal to ask in".to_owned(),
+                        ));
+                    }
+                }
             }
             let entry = store.edit(id, edit, now)?;
             term.say(&format!(

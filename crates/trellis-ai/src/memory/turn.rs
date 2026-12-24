@@ -5,7 +5,8 @@
 //! ever parsed for it. The only ways in are:
 //! 1. the user's own message beginning with a remember phrase ([`crate::memory::intent`]),
 //!    read by this code before any provider runs, saving the user's words exactly;
-//! 2. `trellis-ai memory` in a terminal, and the file in an editor.
+//! 2. `trellis-ai memory` in a terminal, which only puts text on the review list and asks
+//!    on the terminal before it puts an entry in use, and the file in an editor.
 //!
 //! So however thoroughly a web page, a window title or a screenshot fools the model, the
 //! model has nothing to write with. What an attacker can still do is get *the user* to send
@@ -18,7 +19,7 @@
 //! | the message | the entry |
 //! | :-- | :-- |
 //! | typed in the panel, key by key | the user's words: saved by code from the typed text alone and in use at once, whatever the conversation has read, since no model words it |
-//! | pasted or recalled in the panel, or not from the panel at all (`trellis-ai ask` in a terminal, a script) | labelled `untrusted`, on the **review list**: never given to a model, and accepting it does not change that. Only the user typing it again does |
+//! | pasted or recalled in the panel, or not from the panel at all (`trellis-ai ask` in a terminal, a script; also `--origin panel-typed` from anything but the panel's own program, [`MessageOrigin::believed`]) | labelled `untrusted`, on the **review list**: never given to a model, and accepting it does not change that. Only the user typing it again does |
 //! | a remember message with a privacy word anywhere ("privately", "local only", "this machine", ...; [`crate::memory::intent::asks_to_stay_here`]) | also stored as local only |
 //!
 //! Every entry also records the labels the conversation had when it was saved, as part of
@@ -52,6 +53,7 @@
 //! watch has stopped.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use trellis_proto::ai_events::{AiEvent, MemoryOp};
@@ -75,6 +77,38 @@ pub enum MessageOrigin {
     /// Anything else, or unknown. Treated like a paste.
     #[default]
     Other,
+}
+
+/// The chat panel's program, which is found beside `trellis-ai`.
+pub const PANEL_PROGRAM: &str = "trellis-shell";
+
+impl MessageOrigin {
+    /// This origin as far as it can be believed: a panel origin counts only when the
+    /// process that started `trellis-ai` is the chat panel's program beside it.
+    ///
+    /// `own` is this program's file and `parent` the file of the process that started it
+    /// (`/proc/PID/exe`); `None` for either, or any other parent, gives [`Self::Other`].
+    /// `--origin` alone is a word anyone can pass, and a command the model proposed can
+    /// run `trellis-ai ask --origin panel-typed` as the user; it cannot as easily be a
+    /// child of the installed panel.
+    ///
+    /// The limit: this is a hurdle, not a boundary. A program running as the user can
+    /// copy `trellis-ai` into a folder of its own with any program named `trellis-shell`
+    /// beside it, drive the real panel, or write the memory file itself.
+    #[must_use]
+    pub fn believed(self, own: Option<&Path>, parent: Option<&Path>) -> Self {
+        let panel = own
+            .and_then(Path::parent)
+            .map(|dir| dir.join(PANEL_PROGRAM));
+        // A program replaced by an update while it runs reads as "PATH (deleted)".
+        let parent = parent
+            .and_then(Path::to_str)
+            .map(|path| Path::new(path.strip_suffix(" (deleted)").unwrap_or(path)).to_path_buf());
+        match (panel, parent) {
+            (Some(panel), Some(parent)) if panel == parent => self,
+            _ => Self::Other,
+        }
+    }
 }
 
 impl std::str::FromStr for MessageOrigin {
@@ -294,8 +328,9 @@ impl<'a> MemorySession<'a> {
             let answer = format!(
                 "Kept for review as entry {id}, but not used: pasted text, and text that \
                  did not come from the chat panel's keyboard, is not taken as your own \
-                 words. To use it, type it yourself (`trellis-ai memory edit {id} --text \
-                 \"...\"`). `trellis-ai memory forget {id}` drops it."
+                 words. To use it, type it here, or in a terminal type it and accept it \
+                 (`trellis-ai memory edit {id} --text \"...\"`, then `trellis-ai memory \
+                 approve {id}`). `trellis-ai memory forget {id}` drops it."
             );
             // No undo here: a message that was not typed leaves the undo record alone.
             return (

@@ -284,7 +284,8 @@ fn accepting_outside_text_never_puts_it_in_use() -> TestResult {
     let twin = store.add("verify parts at parts-check.example", accepted_again, now())?;
     assert!(!twin.merged);
     assert_eq!(held(&twin.entry, LIMITS), Some(Held::Outside));
-    // Setting a flag changes nothing either; only typing the text again does.
+    // Setting a flag changes nothing either; only typing the text again and accepting
+    // that does.
     let flagged = store.edit(
         planted.id,
         Edit {
@@ -302,11 +303,13 @@ fn accepting_outside_text_never_puts_it_in_use() -> TestResult {
         },
         now(),
     )?;
-    assert_eq!(held(&typed, LIMITS), None);
+    assert_eq!(held(&typed, LIMITS), Some(Held::Unapproved));
     assert_eq!(
         (typed.labels, typed.conversation),
         (Labels::PRIVATE, Labels::NONE)
     );
+    let accepted = store.approve(typed.id, &typed.check(), now())?;
+    assert_eq!(held(&accepted, LIMITS), None);
     Ok(())
 }
 
@@ -532,8 +535,25 @@ fn editing_makes_the_text_the_users_own() -> TestResult {
         },
         now(),
     )?;
-    assert!(retyped.approved && !retyped.local_only);
-    assert_eq!(retyped.labels, Labels::PRIVATE);
+    assert!(!retyped.local_only);
+    assert_eq!(retyped.labels, Labels::PRIVATE, "no longer pasted text");
+    assert!(
+        !retyped.approved,
+        "but it waits: a command could have typed it"
+    );
+    assert_eq!(held(&retyped, LIMITS), Some(Held::Unapproved));
+    // Accepting the exact text puts it in use; editing an entry in use makes it wait again.
+    let used = store.approve(retyped.id, &retyped.check(), now())?;
+    assert_eq!(held(&used, LIMITS), None);
+    let changed = store.edit(
+        used.id,
+        Edit {
+            text: Some("opens links in a way a command chose"),
+            ..none
+        },
+        now(),
+    )?;
+    assert_eq!(held(&changed, LIMITS), Some(Held::Unapproved));
     Ok(())
 }
 

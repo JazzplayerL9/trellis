@@ -83,28 +83,66 @@ fn failed(result: Result<String, CliError>) -> String {
     }
 }
 
+/// Part of the test below: entry 2 is local only and in use when this begins.
+fn sharing_asks_and_new_text_waits(desk: &mut Desk) -> TestResult {
+    // Letting a local-only entry travel is asked on the terminal; a script cannot.
+    assert!(failed(desk.run(&["edit", "2", "--shared"])).contains("needs a terminal"));
+    desk.answer = Some(false);
+    assert_eq!(failed(desk.run(&["edit", "2", "--shared"])), "not shared");
+    assert!(desk.store.load()?.get(2).is_some_and(|e| e.local_only));
+    desk.answer = Some(true);
+    // New text makes the entry wait again.
+    assert_eq!(
+        desk.run(&[
+            "edit",
+            "2",
+            "--shared",
+            "--text",
+            "I see Dr. Imani on Tuesdays"
+        ])?,
+        "Entry 2 now: [to review, not used] I see Dr. Imani on Tuesdays\n"
+    );
+    desk.answer = None;
+    assert_eq!(
+        desk.run(&["edit", "2", "--local-only"])?,
+        "Entry 2 now: [to review, not used] [local only] I see Dr. Imani on Tuesdays\n"
+    );
+    Ok(())
+}
+
 #[test]
 fn add_list_show_edit_forget_and_undo() -> TestResult {
     let temp = Temp::new("cli-basics")?;
-    let desk = Desk::new(&temp);
+    let mut desk = Desk::new(&temp);
     assert_eq!(desk.run(&["list"])?, "Nothing is remembered.\n");
+    // What arrives on the command line waits: a command the model proposed could be the
+    // one calling. No model is given it until the user accepts the exact text.
     assert_eq!(
         desk.run(&["add", "I", "prefer", "dark wallpapers"])?,
-        "Remembered as entry 1: I prefer dark wallpapers\n"
+        "Kept for review as entry 1 (not used until you accept it: trellis-ai memory approve \
+         1): I prefer dark wallpapers\n"
     );
-    assert_eq!(
-        desk.run(&["add", "--local-only", "I see Dr. Imani on Mondays"])?,
-        "Remembered as entry 2: I see Dr. Imani on Mondays\n"
-    );
-    assert_eq!(
-        desk.run(&["add", "i prefer DARK wallpapers"])?,
-        "Updated entry 1: i prefer DARK wallpapers\n"
+    assert!(
+        desk.run(&["add", "--local-only", "I see Dr. Imani on Mondays"])?
+            .starts_with("Kept for review as entry 2 (not used")
     );
     assert_eq!(
         desk.run(&["list"])?,
-        "   1  2026-12-23  cli   i prefer DARK wallpapers\n   \
-         2  2026-12-23  cli   [local only] I see Dr. Imani on Mondays\n"
+        "   1  2026-12-23  cli   [to review, not used] I prefer dark wallpapers\n   \
+         2  2026-12-23  cli   [to review, not used] [local only] I see Dr. Imani on Mondays\n"
     );
+    for entry in desk.store.load()?.entries {
+        assert_eq!(held(&entry, desk.store.limits()), Some(Held::Unapproved));
+        assert_eq!(entry.source, Source::Cli);
+    }
+    assert!(failed(desk.run(&["approve", "1"])).contains("needs a terminal"));
+    desk.answer = Some(true);
+    assert!(
+        desk.run(&["approve", "1"])?
+            .ends_with("Entry 1 is now in use: I prefer dark wallpapers\n")
+    );
+    desk.run(&["approve", "2"])?;
+    desk.answer = None;
     let shown = desk.run(&["show", "2"])?;
     for line in [
         "entry:    2",
@@ -128,20 +166,7 @@ fn add_list_show_edit_forget_and_undo() -> TestResult {
         "a local model on another machine does not get it"
     );
     assert_eq!(failed(desk.run(&["show", "9"])), "there is no entry 9");
-    assert_eq!(
-        desk.run(&[
-            "edit",
-            "2",
-            "--shared",
-            "--text",
-            "I see Dr. Imani on Tuesdays"
-        ])?,
-        "Entry 2 now: I see Dr. Imani on Tuesdays\n"
-    );
-    assert_eq!(
-        desk.run(&["edit", "2", "--local-only"])?,
-        "Entry 2 now: [local only] I see Dr. Imani on Tuesdays\n"
-    );
+    sharing_asks_and_new_text_waits(&mut desk)?;
     assert!(failed(desk.run(&["edit", "2"])).contains("say what to change"));
     assert!(
         desk.run(&["edit", "2", "--shared", "--local-only"])
@@ -149,7 +174,7 @@ fn add_list_show_edit_forget_and_undo() -> TestResult {
     );
     assert_eq!(
         desk.run(&["forget", "1", "2"])?,
-        "Forgot entry 1: i prefer DARK wallpapers\nForgot entry 2: I see Dr. Imani on Tuesdays\n"
+        "Forgot entry 1: I prefer dark wallpapers\nForgot entry 2: I see Dr. Imani on Tuesdays\n"
     );
     assert_eq!(
         desk.run(&["undo"])?,
@@ -159,10 +184,11 @@ fn add_list_show_edit_forget_and_undo() -> TestResult {
         failed(desk.run(&["undo"])),
         "there is no recent memory change to undo"
     );
+    // A save that waits leaves the undo record alone, so there is nothing to undo.
     desk.run(&["add", "likes tea"])?;
     assert_eq!(
-        desk.run(&["undo"])?,
-        "Undone: entry 3 is forgotten again.\n"
+        failed(desk.run(&["undo"])),
+        "there is no recent memory change to undo"
     );
     assert_eq!(
         failed(desk.run(&["forget", "1", "7"])),
@@ -191,7 +217,10 @@ fn secrets_are_refused_here_too() -> TestResult {
     desk.run(&["add", "likes tea"])?;
     let why = failed(desk.run(&["edit", "1", "--text", "ghp_abcdefghijklmnopqrstuvwxyz0123"]));
     assert!(why.contains("an access token or API key") && !why.contains("ghp_"));
-    assert_eq!(desk.run(&["list"])?, "   1  2026-12-23  cli   likes tea\n");
+    assert_eq!(
+        desk.run(&["list"])?,
+        "   1  2026-12-23  cli   [to review, not used] likes tea\n"
+    );
     Ok(())
 }
 

@@ -66,8 +66,14 @@
 //!   and a file another program wrote cannot stand in for it. `agy` (Gemini) is run as
 //!   a plain chat; Trellis has no switch for a memory of its own there.
 //! * `trellis-ai memory` and the memory folder are in reach of any program of the user,
-//!   and so of a command the model proposes and the user confirms. Keeping them out of
-//!   reach of such commands belongs to the terminal tool's sandbox and is not done here.
+//!   and so of a command the model proposes and the user confirms. What is done here is a
+//!   hurdle and a visible trace: text from the command line only waits ([`cli`]), putting
+//!   an entry in use or sharing a local-only one asks on a terminal, and "typed in the
+//!   panel" is believed only from the panel's own program
+//!   ([`turn::MessageOrigin::believed`]). It is not a boundary: such a program can fake a
+//!   terminal, run a copy of `trellis-ai` beside its own `trellis-shell`, or write the
+//!   file. Keeping the folder out of reach belongs to the terminal tool's sandbox.
+//!   Accepting and sharing are to move into the chat panel (not built).
 //! * The stand-in ledger ([`labels::AskLedger`]) and the panel's "typed, not pasted" word
 //!   are honest records, not boundaries: another program running as the user can forge
 //!   both, and can edit the file itself. Same-user programs are outside what memory

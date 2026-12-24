@@ -19,7 +19,8 @@
 //! `trellis-ai memory` shows and changes what the AI remembers about the user across
 //! conversations ([`trellis_ai::memory`]). `ask` reads the user's message for "remember ..."
 //! and "forget ..." before any provider runs, and gives the approved memory to whichever
-//! provider answers. `--origin` is how the chat panel says that a message was typed on its
+//! provider answers. `--origin` is believed only when the chat panel's own program started
+//! this one (`MessageOrigin::believed`); it is how the chat panel says that a message was typed on its
 //! keyboard; without it a "remember" waits for approval.
 //!
 //! Exit status: 0 answered, 1 failed, 3 paused (Privacy Blackout, lock), 4 no provider available.
@@ -256,6 +257,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             origin,
             words,
         } => {
+            // `--origin` is believed only from the chat panel itself.
+            let origin = origin.believed(
+                std::env::current_exe().ok().as_deref(),
+                std::fs::read_link(format!("/proc/{}/exe", std::os::unix::process::parent_id()))
+                    .ok()
+                    .as_deref(),
+            );
             let prompt = if words.is_empty() || words == ["-"] {
                 let mut text = String::new();
                 std::io::stdin()
