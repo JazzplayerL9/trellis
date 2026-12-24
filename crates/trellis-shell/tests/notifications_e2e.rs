@@ -613,10 +613,10 @@ fn the_bell_opens_the_history_and_toggles_do_not_disturb() -> TestResult {
     // Loud again, then a middle click clears the lot.
     desk.click(x, 14, RIGHT)?;
     assert_eq!(desk.notify.read(|c| c.badge().dnd), Some(false));
-    let (first, second) = (desk.post(&[], 0)?, desk.post(&[], 0)?);
+    let open = [desk.post(&[], 0)?, desk.post(&[], 0)?];
     desk.settle()?;
     desk.click(x, 14, MIDDLE)?;
-    for id in [first, second] {
+    for id in open {
         assert_eq!(desk.signal()?, ("NotificationClosed".to_owned(), id));
     }
     desk.until("an empty screen", |d| Ok(d.find(PINK)?.is_none()))
