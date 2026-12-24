@@ -20,7 +20,8 @@
 //!   is clicked, and gives it up when a window is clicked, a focus chord is used or the user
 //!   opens a window. It stays on screen meanwhile. Trellis's chat panel also gets it when it
 //!   appears. An `exclusive` surface comes first and hands the keyboard back afterwards.
-//! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar.
+//! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar,
+//!   inside its input region (an empty one, as tooltips set, lets everything through).
 //!
 //! ## Research notes (Rule #5)
 //! - The protocol (`wlr-layer-shell-unstable-v1.xml` v4): "For the top and overlay layers, the
@@ -43,7 +44,7 @@ use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
-use smithay::wayland::compositor::with_states;
+use smithay::wayland::compositor::{SurfaceAttributes, with_states};
 use smithay::wayland::shell::wlr_layer::{
     Anchor, ExclusiveZone, KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceCachedState,
     LayerSurfaceData,
@@ -167,6 +168,20 @@ fn logical_shm_size(surface: &WlSurface, buf: &CapturedShmBuffer) -> (u32, u32) 
     }
     let scale = buf.buffer_scale.max(1);
     ((buf.width / scale).max(1), (buf.height / scale).max(1))
+}
+
+/// Whether surface-local `point` is inside `surface`'s committed input region (no region set
+/// means the whole surface). Tooltips set an empty one so clicks pass through.
+fn accepts_input(surface: &LayerSurface, point: Point<f64, Logical>) -> bool {
+    with_states(surface.wl_surface(), |states| {
+        states
+            .cached_state
+            .get::<SurfaceAttributes>()
+            .current()
+            .input_region
+            .as_ref()
+            .is_none_or(|region| region.contains(point.to_i32_floor()))
+    })
 }
 
 impl HeadlessWaylandState {
@@ -410,7 +425,8 @@ impl HeadlessWaylandState {
                     && py >= y0
                     && px < x0 + f64::from(r.width)
                     && py < y0 + f64::from(r.height);
-                inside.then(|| (ls.wl_surface().clone(), Point::from((x0, y0))))
+                (inside && accepts_input(ls, Point::from((px - x0, py - y0))))
+                    .then(|| (ls.wl_surface().clone(), Point::from((x0, y0))))
             })
     }
 
