@@ -119,6 +119,7 @@ Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and
 | `trellis-shell` (`wlr-layer-shell` bar, `Super+R` terminal launcher fallback, `--exec-app` Chromium/Brave `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
 | `Super+R` themed bemenu launcher (`j4-dmenu-desktop` + `bemenu`, `[launcher]` config; general `wlr-layer-shell` placement and exclusive keyboard focus) | 2 | Headless E2E-tested; not yet verified on hardware |
 | `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
+| Desktop widgets (`trellis-shell --widgets`; sandboxed Rhai scripts, made on request by the AI or dropped into `~/.config/trellis/sprouts/`; drag, float, keep, forget; hidden during Privacy Blackout) | 3 | Headless E2E-tested; new |
 | `Super+Space` AI chat panel (`trellis-shell --chat` → `trellis-ai ask --events`; streamed replies, stop, copy/paste, optional `[ai.voice]`; refused during Privacy Blackout) | 3 | Headless E2E-tested with a fake `trellis-ai`; not yet verified on hardware or with a real provider |
 | System tray: `StatusNotifierWatcher` (served when free) + host, item icons (pixmaps, PNG theme lookup), click dispatch, dbusmenu popup (overlay layer surface, keyboard + pointer) | 2 | Tested on a private `dbus-daemon` and a headless compositor; not yet verified on hardware; no SVG icons or tooltips |
 | Stay awake: app idle inhibitors (`zwp_idle_inhibit_manager_v1`), `trellis-awake on\|sleep\|off\|toggle\|status`, `Super+Shift+A` (no idle lock/screen-off) / `Super+Ctrl+A` (also a logind block on sleep and lid close), bar indicator, `privacy.stay_awake_default` | 2 | Headless E2E-tested with a fake logind; not yet verified on hardware |
@@ -127,7 +128,7 @@ Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and
 | `trellis-workshop` (remarks while playing/working → background fixes on a workshop branch; project found from the window's process) | 3 | Built and tested end to end with a fake Claude Code and supervisor; notes carry a picture of the window (end-to-end tested against a headless compositor; pictures are sent to the model, `attach_screenshots = false` turns them off) |
 | `trellis-mcp` (sandboxed stdio MCP client, `mcp.toml`, per-tool allow/confirm/deny, `trellis-mcp` CLI) | 3 | Built and tested against modern (`2026-07-28`) and legacy servers; no Streamable HTTP or keyring secrets yet |
 | Screen capture for trusted tools (`ext-image-copy-capture-v1` on a private capture socket, refused during blackout/lock) + `trellis-shot` PNG CLI | 3 | Pixel-exact headless tests; GPU (`--drm`) readback path compiles but is not yet verified on hardware |
-| `trellis-rhai-host` (sandboxed Rhai sprouts + SQLite tool archive) | 3 | Library tested; shell integration next |
+| `trellis-rhai-host` (sandboxed Rhai sprouts + SQLite tool archive) | 3 | Tested; runs the desktop widgets |
 | X11 ↔ Wayland clipboard, live DRM output hotplug, interactive bar widgets / Rhai drawer, PAM/`fprintd` lock-screen client, AI Console & MCP | 2–3 | Up next |
 | Voice Workshop, Craft & Graft, Living App SDK | 4 | Planned |
 

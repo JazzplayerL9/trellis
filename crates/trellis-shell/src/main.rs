@@ -16,6 +16,7 @@ use trellis_shell::layer_shell::LayerShellClient;
 use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
 use trellis_shell::theme::ResolvedTheme;
+use trellis_shell::widgets::{run_widget_tool, run_widgets};
 
 /// Command-line flags for `trellis-shell`.
 #[allow(clippy::struct_excessive_bools)]
@@ -71,7 +72,16 @@ struct Cli {
     #[arg(long, requires = "chat")]
     blackout: bool,
 
-    /// Explicit Wayland socket path for `--layer-shell` and `--chat` (defaults to `WAYLAND_DISPLAY`).
+    /// Show the desktop widgets (started with the session; see `trellis_shell::widgets`).
+    #[arg(long)]
+    widgets: bool,
+
+    /// Carry out one widget request of the desktop's AI: JSON on stdin and stdout (started by
+    /// `trellis-desktop-mcp`; see `trellis_shell::widgets::tool`).
+    #[arg(long)]
+    widget_tool: bool,
+
+    /// Explicit Wayland socket path for `--layer-shell`, `--widgets` and `--chat` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
     wayland_socket: Option<PathBuf>,
 
@@ -316,8 +326,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(err) = exec_app_if_requested() {
         return Err(Box::new(err));
     }
-    tracing_subscriber::fmt::init();
     let cli = Cli::parse();
+    // Before logging starts: that would mix with the reply on stdout.
+    if cli.widget_tool {
+        run_widget_tool(std::io::stdin().lock(), std::io::stdout().lock())?;
+        return Ok(());
+    }
+    tracing_subscriber::fmt::init();
 
     if cli.launcher {
         run_terminal_launcher()?;
@@ -343,6 +358,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => path,
         None => trellis_proto::runtime_paths::default_supervisor_socket_path()?,
     };
+    if cli.widgets {
+        run_widgets(socket_path, cli.wayland_socket.as_deref())?;
+        return Ok(());
+    }
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
 
     if cli.drawer {

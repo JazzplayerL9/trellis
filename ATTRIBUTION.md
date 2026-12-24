@@ -216,3 +216,16 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **Trojan Source** (CVE-2021-42574) and **ECMA-48** | Paper / standard | Why bidirectional overrides and escape sequences are removed from replies, not only C0 control characters. |
 | **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
 | **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |
+
+## Desktop widgets (`trellis-shell::widgets`, `trellis-rhai-host::{api,widgets,storage}`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of `trellis-shell/src/widgets/mod.rs`, `widgets/system.rs` and `trellis-rhai-host/src/widgets/mod.rs`. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **KDE Plasma** (desktop containment and applets) | LGPL-2.0-or-later / GPL-2.0-or-later *(behavior reference only)* | Widgets on the desktop under the windows; a handle with the name and actions only under the pointer; places kept per screen; each applet's own small configuration; removed widgets stay restorable. |
+| **eww** (`github.com/elkowar/eww`) | MIT *(behavior reference only; zero code copied)* | Free placement as `bottom`-layer surfaces anchored to one corner with margins. |
+| **Übersicht** and **Conky** | GPL-3.0 *(behavior reference only)* | One watched folder of scripts, reloaded on change. Unlike Conky's fixed interval, a script here runs only when what it reads may have changed. |
+| **wlr-layer-shell-unstable-v1** (v4 protocol text) | MIT *(public protocol)* | `bottom` for the desktop, `top` for floating widgets, `set_layer` between them, exclusive zone 0 to keep clear of the bar, no keyboard interactivity. |
+| **Rhai book** (*Safety and protection*, `on_progress`) | MIT / Apache-2.0 | Operation, size and depth limits, disabled symbols, and ending a script from the progress callback, used for the time limit. |
+| **Linux** `proc(5)` and hwmon documentation | Documentation | Processor, memory, load, uptime and temperature readings. |

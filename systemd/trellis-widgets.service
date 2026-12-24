@@ -1,0 +1,21 @@
+[Unit]
+Description=Trellis Desktop widgets
+# Restarts together with the shell, so trellis-reload picks up a new version.
+PartOf=trellis-shell.service trellis-session.target
+After=trellis-supervisor.service
+StartLimitBurst=3
+StartLimitIntervalSec=30
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/trellis-shell --widgets
+Restart=on-failure
+RestartSec=2
+# Widget scripts are untrusted; the sandbox limits each run, this limits the whole process.
+MemoryMax=256M
+TasksMax=32
+CPUWeight=20
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=trellis-session.target

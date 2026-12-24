@@ -21,6 +21,26 @@ pub enum RhaiHostError {
         limit: u64,
     },
 
+    /// Rhai script ran for too long.
+    #[error("the script took longer than {} ms", limit.as_millis())]
+    TimeLimitExceeded {
+        /// Configured time limit.
+        limit: std::time::Duration,
+    },
+
+    /// Trying one of the widget's buttons or checkboxes failed.
+    #[error("pressing \"{label}\": {source}")]
+    InControl {
+        /// The control's label.
+        label: String,
+        /// What went wrong.
+        source: Box<Self>,
+    },
+
+    /// A widget limit was reached.
+    #[error("{0}")]
+    WidgetLimit(String),
+
     /// Rhai script failed during runtime evaluation or panicked inside the sandbox.
     #[error("Rhai runtime error: {0}")]
     ScriptRuntime(String),

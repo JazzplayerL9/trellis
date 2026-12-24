@@ -1175,7 +1175,7 @@ impl HeadlessWaylandState {
         }
 
         // 2a. Other `top`/`overlay` layer surfaces (the `Super+R` menu) sit above everything.
-        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py) {
+        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py, true) {
             return Some((None, surface, origin));
         }
 
@@ -1238,7 +1238,9 @@ impl HeadlessWaylandState {
                 }
             }
         }
-        None
+        // 4. `bottom`/`background` layer surfaces (the desktop widgets), under every window.
+        self.free_layer_under_pointer(px, py, false)
+            .map(|(surface, origin)| (None, surface, origin))
     }
 
     /// Fires pending `wl_surface::frame` callbacks across all mapped surface trees (including

@@ -1,0 +1,161 @@
+//! Desktop widgets: scripts from the tool archive that live on the desktop.
+//!
+//! A widget is a tool ([`crate::archive`]) shown with [`ToolSurfaceMode::Desktop`]. This module
+//! adds what only a widget has: who made it, whether it floats, where it sits on each output,
+//! what it stored, its last error, and when it goes away.
+//!
+//! # Life of a widget
+//! ```text
+//!            create                keep                       put away
+//! (AI) ─────────────▶ temporary ─────────▶ kept, a file ─────────────▶ stored ──▶ (restore)
+//!                         │  a day without a change                      ▲
+//!                         └──────────────────────────────────────────────┘
+//!            forget (the user only): the code goes, a concept card stays
+//! ```
+//! A temporary widget survives reloads and logins, and is put away [`TEMPORARY_LIFETIME`] after
+//! its last change. Nothing the AI can do loses a script: replacing one keeps the version
+//! before it ([`WidgetStore::undo`]), and removing a widget stores it.
+//!
+//! # The folder
+//! Every kept widget is a file in `~/.config/trellis/sprouts/`, exactly as written, and the
+//! file wins: editing it changes the widget, adding one makes a widget, deleting one puts the
+//! widget away ([`WidgetStore::sync_folder`]). Temporary widgets exist only in the archive.
+//!
+//! # Several processes
+//! The widget host and the AI's tool process use the archive at the same time. Everything that
+//! touches both the database and the folder runs inside one immediate `SQLite` transaction, so
+//! neither can see the other half way.
+//!
+//! # Research (Rule #5); see `ATTRIBUTION.md`
+//! - KDE Plasma keeps applet positions per screen and activity and leaves an applet's own
+//!   configuration to it, within the applet's config group; Übersicht and Conky read widget
+//!   scripts from one folder and reload on change. Trellis takes the per-output place, the
+//!   per-widget storage and the watched folder.
+//! - Plasma's removed widgets linger in the trash with an undo; stored widgets are that, kept
+//!   for good.
+
+mod folder;
+mod store;
+
+pub use store::WidgetStore;
+
+use chrono::{DateTime, Utc};
+#[cfg(doc)]
+use trellis_proto::ToolSurfaceMode;
+
+use crate::storage::WidgetStorage;
+
+/// How long a temporary widget stays after its last change.
+pub const TEMPORARY_LIFETIME: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// Most temporary widgets the AI may have on the desktop at once.
+pub const MAX_AI_TEMPORARY: usize = 8;
+
+/// Most widgets on the desktop at once, whoever made them.
+pub const MAX_WIDGETS: usize = 32;
+
+/// Most stored widgets that were never kept. Older ones are dropped, so an AI making widgets
+/// all day cannot fill the disk.
+pub const MAX_STORED_TEMPORARY: usize = 100;
+
+/// Earlier versions remembered for each widget.
+pub const MAX_VERSIONS: usize = 10;
+
+/// Longest widget title, in characters.
+pub const MAX_TITLE_CHARS: usize = 40;
+
+/// Longest description, in characters.
+pub const MAX_DESCRIPTION_CHARS: usize = 300;
+
+/// Who made a widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The desktop's AI, through its tools.
+    Ai,
+    /// The user, with a file in the sprouts folder.
+    User,
+}
+
+impl Origin {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ai => "ai",
+            Self::User => "user",
+        }
+    }
+}
+
+/// A widget to create.
+#[derive(Debug, Clone, Copy)]
+pub struct NewWidget<'a> {
+    /// Name shown on the widget; its slug is derived from it.
+    pub title: &'a str,
+    /// What it is for, in a sentence.
+    pub description: &'a str,
+    /// The Rhai script.
+    pub script: &'a str,
+}
+
+/// A widget on the desktop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Widget {
+    /// Id of its tool record.
+    pub id: i64,
+    /// Its unique name (`battery-and-countdown`).
+    pub slug: String,
+    /// The name people see.
+    pub title: String,
+    /// What it is for.
+    pub description: String,
+    /// The script.
+    pub script: String,
+    /// Kept by the user, as opposed to temporary.
+    pub kept: bool,
+    /// Who made it.
+    pub origin: Origin,
+    /// Whether it floats above windows.
+    pub on_top: bool,
+    /// What it has stored.
+    pub storage: WidgetStorage,
+    /// Why it last failed on the desktop, if it is failing.
+    pub error: Option<String>,
+    /// When it is put away unless the user keeps it. `None` once kept.
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// A widget that has been put away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWidget {
+    /// Id to restore it by.
+    pub id: i64,
+    /// The name people saw.
+    pub title: String,
+    /// What it was for.
+    pub description: String,
+    /// When it was put away (RFC 3339).
+    pub stored_at: String,
+}
+
+/// A position on an output: the top-left corner in logical pixels from the corner of the area
+/// the bar leaves free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    /// Pixels from the left.
+    pub x: i32,
+    /// Pixels from the top.
+    pub y: i32,
+}
+
+/// `text` as one trimmed line of at most `max` characters, without control characters or the
+/// direction overrides that can make a name read as something else.
+fn clean_line(text: &str, max: usize) -> String {
+    crate::archive::sanitize_for_line_comment(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}

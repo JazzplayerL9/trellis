@@ -49,6 +49,7 @@ pub mod state;
 pub mod stay_awake;
 pub mod tool_lifecycle;
 pub mod xdg;
+pub mod widget_tool;
 
 pub use config::{
     DEFAULT_CLOCK_FORMAT, DEFAULT_WORKSHOP_NOTE_COMMAND, DisplayConfig, TrellisConfig,

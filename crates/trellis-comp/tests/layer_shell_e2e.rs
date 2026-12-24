@@ -592,6 +592,18 @@ fn layer_surfaces_without_keyboard_interactivity_never_take_the_keyboard() -> Te
         queue.roundtrip(&mut client)?;
         assert_eq!(client.keys.last(), Some(&(Some(window.id()), 30)));
 
+        // The pointer reaches the bottom-layer surface only where the window leaves it bare,
+        // here in the gap at the screen's edge.
+        let _pointer = seat.get_pointer(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let middle = f64::from(OUT_W) / 2.0;
+        for (above_edge, over) in [(2.0, low.surface.id()), (30.0, window.id())] {
+            let y = f64::from(OUT_H) - above_edge;
+            with_server(&srv, |s| s.handle_pointer_absolute(middle, y))??;
+            queue.roundtrip(&mut client)?;
+            assert_eq!(client.pointer_focus, Some(over), "{above_edge} above the edge");
+        }
+
         // The corner overlay is drawn in the corner, above the window.
         let fb = frame(&srv)?;
         assert_eq!(fb.get_pixel(OUT_W - 1, 0), Some(rgb(0, 255, 0)));

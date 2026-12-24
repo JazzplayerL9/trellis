@@ -59,6 +59,8 @@ impl ReconnectBackoff {
 pub struct LiveShellState {
     /// Latest merged State Graph snapshot.
     pub snapshot: StateSnapshot,
+    /// Whether [`Self::snapshot`] came from the supervisor, rather than being the default.
+    pub received_snapshot: bool,
     /// Whether the shell is currently connected to `trellis-supervisor`.
     pub connected: bool,
     /// The bar's stay-awake indicator, read from the compositor's status file
@@ -180,6 +182,7 @@ async fn run_connection<F: Fn() + Send + Sync>(
                     }
                     if let Ok(mut guard) = shared.lock() {
                         guard.snapshot = *snap;
+                        guard.received_snapshot = true;
                     }
                     notify();
                 }

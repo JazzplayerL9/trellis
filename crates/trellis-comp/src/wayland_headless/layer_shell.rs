@@ -16,7 +16,8 @@
 //!   gets it back as soon as that surface unmaps or is destroyed. The window-management focus
 //!   (`focused_window_id`, the `Super+N` note target) never moves. Compositor keybinds still
 //!   run first. The session lock always wins.
-//! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar.
+//! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar,
+//!   one on `bottom`/`background` (the desktop widgets) after them, where no window covers it.
 //!
 //! ## Research notes (Rule #5)
 //! - The protocol (`wlr-layer-shell-unstable-v1.xml` v4): "For the top and overlay layers, the
@@ -356,14 +357,15 @@ impl HeadlessWaylandState {
         }
     }
 
-    /// The free `top`/`overlay` layer surface under logical point `(px, py)`, topmost first,
-    /// with its surface origin.
+    /// The free layer surface above (`above = true`) or below the windows under logical point
+    /// `(px, py)`, topmost first, with its surface origin.
     pub(super) fn free_layer_under_pointer(
         &self,
         px: f64,
         py: f64,
+        above: bool,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.free_layers_in_paint_order(true)
+        self.free_layers_in_paint_order(above)
             .into_iter()
             .rev()
             .find_map(|(ls, buf, _)| {
