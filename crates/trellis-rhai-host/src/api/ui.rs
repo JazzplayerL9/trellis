@@ -149,7 +149,8 @@ fn register_controls(r: &mut Registrar<'_>, frame: &SharedFrame) {
     r.add(
         "ui_button",
         move |label: Dynamic, action: &str, arg: Dynamic| {
-            let arg = from_dynamic(&arg).map_err(|_| "ui_button: the third argument must be a string, number or boolean")?;
+            let arg = from_dynamic(&arg)
+                .map_err(|_| "ui_button: the third argument must be a string, number or boolean")?;
             button(&label, action, Some(arg))
         },
     );

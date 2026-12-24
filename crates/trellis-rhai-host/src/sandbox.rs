@@ -422,7 +422,10 @@ fn provide_state(engine: &mut Engine, frame: &SharedFrame) {
     let frame = frame.clone();
     #[allow(deprecated)] // "NOT deprecated, but volatile", says Rhai.
     engine.on_var(move |name, _, context| {
-        Ok((name == "state" && !context.scope().contains(name)).then(|| frame.lock().state.clone()))
+        Ok(
+            (name == "state" && !context.scope().contains(name))
+                .then(|| frame.lock().state.clone()),
+        )
     });
 }
 

@@ -23,13 +23,13 @@ pub mod storage;
 pub mod ui_tree;
 pub mod widgets;
 
+pub use api::reference::reference;
+pub use api::state::SystemReadings;
 pub use archive::{
     AdaptationOutcome, ArchivedTool, DEFAULT_GRADUATION_THRESHOLD, GraduatedScaffold,
     ReferenceSearchResult, ToolArchiveStore, normalize_package_name,
 };
 pub use error::{Result, RhaiHostError};
-pub use api::reference::reference;
-pub use api::state::SystemReadings;
 pub use sandbox::{
     DEFAULT_MAX_OPERATIONS, RhaiHost, SandboxLimits, WidgetInput, WidgetOutput, WidgetScript,
 };

@@ -76,7 +76,10 @@ fn a_widget_is_temporary_until_kept_and_then_a_readable_file() -> TestResult {
     let now = Utc::now();
     let made = store.create(new("Battery & Countdown", "ui_label(1)"), now)?;
     assert_eq!(made.slug, "battery-countdown");
-    assert_eq!((made.kept, made.origin, made.on_top), (false, Origin::Ai, false));
+    assert_eq!(
+        (made.kept, made.origin, made.on_top),
+        (false, Origin::Ai, false)
+    );
     assert_eq!(made.expires_at, Some(now + TEMPORARY_LIFETIME));
     assert_eq!(home.files(), Vec::<String>::new());
 
@@ -89,9 +92,17 @@ fn a_widget_is_temporary_until_kept_and_then_a_readable_file() -> TestResult {
     assert_eq!(fs::read_to_string(&file)?, "ui_label(1)");
 
     store.set_script(&made.slug, "ui_label(2)", now)?;
-    assert_eq!(fs::read_to_string(&file)?, "ui_label(2)", "the file follows");
+    assert_eq!(
+        fs::read_to_string(&file)?,
+        "ui_label(2)",
+        "the file follows"
+    );
     store.sync_folder()?;
-    assert_eq!(slugs(&store)?, ["battery-countdown"], "its own file is no new widget");
+    assert_eq!(
+        slugs(&store)?,
+        ["battery-countdown"],
+        "its own file is no new widget"
+    );
     Ok(())
 }
 
@@ -103,9 +114,15 @@ fn keeping_never_overwrites_someone_elses_file() -> TestResult {
     fs::create_dir_all(home.sprouts())?;
     let file = home.sprouts().join("clock.rhai");
     fs::write(&file, "mine")?;
-    assert!(matches!(store.keep("clock"), Err(RhaiHostError::WidgetLimit(_))));
+    assert!(matches!(
+        store.keep("clock"),
+        Err(RhaiHostError::WidgetLimit(_))
+    ));
     assert_eq!(fs::read_to_string(&file)?, "mine");
-    assert!(!store.find("clock")?.kept, "the archive did not change either");
+    assert!(
+        !store.find("clock")?.kept,
+        "the archive did not change either"
+    );
     Ok(())
 }
 
@@ -145,7 +162,10 @@ fn a_stored_widget_comes_back_with_its_memory_and_place() -> TestResult {
 
     let stored = store.put_away("list")?;
     assert_eq!(home.files(), Vec::<String>::new());
-    assert!(matches!(store.find("list"), Err(RhaiHostError::ToolNotFound(_))));
+    assert!(matches!(
+        store.find("list"),
+        Err(RhaiHostError::ToolNotFound(_))
+    ));
     assert_eq!(store.stored(10)?.first().map(|s| s.id), Some(stored.id));
 
     // Its name is free, and taken by the time it returns.
@@ -156,7 +176,10 @@ fn a_stored_widget_comes_back_with_its_memory_and_place() -> TestResult {
     assert_eq!(back.storage, storage);
     assert_eq!(store.place(back.id, "eDP-1")?, Some(place));
     assert_eq!(store.place(back.id, "DP-2")?, None);
-    assert!(store.restore(stored.id, now).is_err(), "it is not stored any more");
+    assert!(
+        store.restore(stored.id, now).is_err(),
+        "it is not stored any more"
+    );
     assert!(store.restore(9999, now).is_err());
     Ok(())
 }
@@ -196,7 +219,10 @@ fn earlier_versions_can_be_gone_back_to() -> TestResult {
         store.undo("v", now)?;
         assert_eq!(store.find("v")?.script, (last - back).to_string());
     }
-    assert!(store.undo("v", now).is_err(), "only the newest are remembered");
+    assert!(
+        store.undo("v", now).is_err(),
+        "only the newest are remembered"
+    );
     Ok(())
 }
 
@@ -222,7 +248,10 @@ fn the_ai_cannot_flood_the_desktop_or_the_archive() -> TestResult {
     }
     let stored = store.stored(1000)?;
     assert_eq!(stored.len(), MAX_STORED_TEMPORARY + 1);
-    assert!(stored.iter().any(|s| s.title == "W 0"), "one the user had kept is not dropped");
+    assert!(
+        stored.iter().any(|s| s.title == "W 0"),
+        "one the user had kept is not dropped"
+    );
     Ok(())
 }
 
@@ -254,7 +283,10 @@ fn the_folder_is_the_users() -> TestResult {
     store.sync_folder()?;
     let widget = store.find("my-cpu")?;
     assert_eq!(slugs(&store)?, ["my-cpu"]);
-    assert_eq!((widget.title.as_str(), widget.kept, widget.origin), ("My CPU", true, Origin::User));
+    assert_eq!(
+        (widget.title.as_str(), widget.kept, widget.origin),
+        ("My CPU", true, Origin::User)
+    );
 
     write("My CPU.rhai", "ui_label(2)")?;
     store.sync_folder()?;

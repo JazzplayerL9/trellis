@@ -91,10 +91,15 @@ fn the_examples_work_and_can_be_drawn() -> TestResult {
     focus.hovered = true;
     focus.menu = Menu::Open;
     let mut problem = ready.clone();
-    problem.contents = Contents::Problem("Rhai runtime error: Function not found: nope (i64) (line 2, position 1)".to_owned());
+    problem.contents = Contents::Problem(
+        "Rhai runtime error: Function not found: nope (i64) (line 2, position 1)".to_owned(),
+    );
     let pictures = [
         ("trellis-widgets.png", vec![&day, &resting, &machine]),
-        ("trellis-widget-menu.png", vec![&focus, &ready, &done, &problem]),
+        (
+            "trellis-widget-menu.png",
+            vec![&focus, &ready, &done, &problem],
+        ),
     ];
     let dir = std::env::var_os("TRELLIS_WIDGET_PICTURES").map(PathBuf::from);
     for (name, cards) in pictures {

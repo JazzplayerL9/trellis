@@ -117,7 +117,16 @@ impl Card {
         let mut chrome = Scene::default();
         let mut height = body_h;
         if self.hovered {
-            self.footer(look, &mut chrome, Area { x: pad, y: height, w: width - pad * 2, h: look.px(FOOTER_HEIGHT) });
+            self.footer(
+                look,
+                &mut chrome,
+                Area {
+                    x: pad,
+                    y: height,
+                    w: width - pad * 2,
+                    h: look.px(FOOTER_HEIGHT),
+                },
+            );
             height += look.px(FOOTER_HEIGHT);
             if self.menu != Menu::Closed {
                 height = self.menu_rows(look, &mut chrome, width, height) + look.px(6);
@@ -438,9 +447,7 @@ mod tests {
             action: label.to_owned(),
             arg: None,
         };
-        let row = |children| {
-            card(UiNode::Row { children }).compose(&look)
-        };
+        let row = |children| card(UiNode::Row { children }).compose(&look);
         let scene = row(vec![button("a"), button("b")]);
         let areas: Vec<Area> = scene.hits.iter().map(|(a, _)| *a).collect();
         let [a, b] = areas.as_slice() else {

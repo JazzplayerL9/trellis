@@ -257,8 +257,9 @@ impl UiNode {
                 validate_text(label, "button.label")?;
                 validate_name(action, "button.action")?;
                 match arg {
-                    None
-                    | Some(serde_json::Value::Bool(_) | serde_json::Value::Number(_)) => Ok(()),
+                    None | Some(serde_json::Value::Bool(_) | serde_json::Value::Number(_)) => {
+                        Ok(())
+                    }
                     Some(serde_json::Value::String(text)) => validate_text(text, "button.arg"),
                     Some(_) => Err(RhaiHostError::InvalidUiTree(
                         "button.arg must be a string, number or boolean".to_owned(),

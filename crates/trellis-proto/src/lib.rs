@@ -56,8 +56,8 @@ pub mod session_config;
 pub mod state;
 pub mod stay_awake;
 pub mod tool_lifecycle;
-pub mod xdg;
 pub mod widget_tool;
+pub mod xdg;
 
 pub use ai_actions::{
     ActionError, ActionErrorCode, ActionGroup, ActionLogEntry, ActionReport, ActionRequest,

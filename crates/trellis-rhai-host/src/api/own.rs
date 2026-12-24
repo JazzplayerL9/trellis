@@ -15,19 +15,24 @@ pub const WIDTH_RANGE: std::ops::RangeInclusive<u32> = 120..=480;
 /// Registers the storage and settings functions.
 pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     let f = frame.clone();
-    r.add("load", move |key: &str, default: Dynamic| -> ApiResult<Dynamic> {
-        let stored = f.lock().storage.get(key).cloned();
-        stored.map_or(Ok(default), to_dynamic)
-    });
+    r.add(
+        "load",
+        move |key: &str, default: Dynamic| -> ApiResult<Dynamic> {
+            let stored = f.lock().storage.get(key).cloned();
+            stored.map_or(Ok(default), to_dynamic)
+        },
+    );
     let f = frame.clone();
     r.add("save", move |key: &str, value: Dynamic| -> ApiResult<()> {
         let value: Value = from_dynamic(&value)
             .map_err(|_| "save: only text, numbers, booleans, arrays and maps can be stored")?;
         let mut frame = f.lock();
         if frame.phase == Phase::Drawing {
-            return Err("save: only a handler may save (a function a ui_button calls), \
+            return Err(
+                "save: only a handler may save (a function a ui_button calls), \
                         not the drawing part of the script"
-                .into());
+                    .into(),
+            );
         }
         frame
             .storage
@@ -46,19 +51,18 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
         f.lock().width = Some(pixels);
         Ok(())
     });
-    r.add("fmt", |number: Dynamic, decimals: i64| -> ApiResult<String> {
-        let number = number_of("fmt", &number)?;
-        let decimals = usize::try_from(decimals.clamp(0, 6)).unwrap_or(0);
-        Ok(format!("{number:.decimals$}"))
-    });
+    r.add(
+        "fmt",
+        |number: Dynamic, decimals: i64| -> ApiResult<String> {
+            let number = number_of("fmt", &number)?;
+            let decimals = usize::try_from(decimals.clamp(0, 6)).unwrap_or(0);
+            Ok(format!("{number:.decimals$}"))
+        },
+    );
 }
 
 /// `value` as a whole number, clamped into `range`.
-fn whole(
-    function: &str,
-    value: &Dynamic,
-    range: &std::ops::RangeInclusive<u32>,
-) -> ApiResult<u32> {
+fn whole(function: &str, value: &Dynamic, range: &std::ops::RangeInclusive<u32>) -> ApiResult<u32> {
     let number = number_of(function, value)?;
     let clamped = number.clamp(f64::from(*range.start()), f64::from(*range.end()));
     if clamped.is_nan() {

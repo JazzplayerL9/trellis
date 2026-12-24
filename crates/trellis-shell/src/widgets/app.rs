@@ -171,13 +171,10 @@ impl App {
 
     /// Takes the supervisor's newest state, and the look and output size that depend on it.
     fn take_state(&mut self, now: Instant) {
-        let (snapshot, live) = self
-            .shared
-            .lock()
-            .map_or_else(
-                |_| (None, false),
-                |s| (s.received_snapshot.then(|| s.snapshot.clone()), s.connected),
-            );
+        let (snapshot, live) = self.shared.lock().map_or_else(
+            |_| (None, false),
+            |s| (s.received_snapshot.then(|| s.snapshot.clone()), s.connected),
+        );
         let Some(snapshot) = snapshot else {
             return;
         };
@@ -282,7 +279,12 @@ impl App {
             return;
         };
         for surface in &mut self.surfaces {
-            if self.pointer.press.as_ref().is_some_and(|p| p.id == surface.id) {
+            if self
+                .pointer
+                .press
+                .as_ref()
+                .is_some_and(|p| p.id == surface.id)
+            {
                 continue;
             }
             if let Ok(Some(place)) = self.desk.store().place(surface.id, &output.name) {
@@ -667,7 +669,8 @@ fn open_lock(path: &Path) -> std::io::Result<File> {
 #[must_use]
 pub fn is_running(path: &Path) -> bool {
     path.exists()
-        && open_lock(path).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+        && open_lock(path)
+            .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 /// `trellis-shell --widgets`: shows the widgets until the compositor goes away. A second start
@@ -693,8 +696,10 @@ pub fn run_widgets(
         }
         Err(TryLockError::Error(err)) => return Err(err.into()),
     }
-    let (Some(db), Some(folder)) = (WidgetStore::default_db_path(), WidgetStore::default_folder())
-    else {
+    let (Some(db), Some(folder)) = (
+        WidgetStore::default_db_path(),
+        WidgetStore::default_folder(),
+    ) else {
         return Err(WidgetsError::NoHome);
     };
     let desk = Desk::new(WidgetStore::open(&db, &folder)?, Sampler::default());

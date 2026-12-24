@@ -170,17 +170,27 @@ fn clicks_change_the_widget_and_are_remembered() -> TestResult {
 #[test]
 fn a_runaway_script_is_paused_and_a_click_or_change_wakes_it() -> TestResult {
     let mut f = Fixture::new("runaway")?;
-    let id = f.add("Loop", "if !load(\"ok\", false) { loop { } } ui_label(state.wm.window_count)")?;
+    let id = f.add(
+        "Loop",
+        "if !load(\"ok\", false) { loop { } } ui_label(state.wm.window_count)",
+    )?;
     let mut at = 0;
     for run in 0..MAX_LIMIT_HITS {
         f.run(at);
-        assert!(f.text(id).contains("operation"), "run {run}: {}", f.text(id));
+        assert!(
+            f.text(id).contains("operation"),
+            "run {run}: {}",
+            f.text(id)
+        );
         at = f.next().and_then(|n| u32::try_from(n).ok()).unwrap_or(at);
     }
     assert_eq!(f.next(), None, "paused");
     f.desk.set_snapshot(volume(1), f.at(at));
     assert_eq!(f.next(), None, "the state does not wake it");
-    assert!(f.desk.store().find("loop")?.error.is_some(), "the AI can see why");
+    assert!(
+        f.desk.store().find("loop")?.error.is_some(),
+        "the AI can see why"
+    );
     f.click(
         id,
         &Control::Checkbox {
@@ -196,7 +206,9 @@ fn a_runaway_script_is_paused_and_a_click_or_change_wakes_it() -> TestResult {
     f.run(0);
     assert!(f.text(broken).contains("line 1"), "{}", f.text(broken));
     assert_eq!(f.next(), None);
-    f.desk.store().set_script("broken", "ui_label(1)", Utc::now())?;
+    f.desk
+        .store()
+        .set_script("broken", "ui_label(1)", Utc::now())?;
     f.desk.reload(f.at(0))?;
     f.run(0);
     assert_eq!(f.text(broken), "1");

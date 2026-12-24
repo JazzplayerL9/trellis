@@ -187,9 +187,7 @@ impl Mark {
             Self::Text { baseline, .. } => *baseline,
             Self::Rounded { area, .. } => area.y.saturating_add(area.h),
             Self::Ring { ring, .. } => whole(ring.center.1 + ring.radius),
-            Self::Line { points, .. } => {
-                whole(points.iter().map(|p| p.1).fold(0.0, f64::max))
-            }
+            Self::Line { points, .. } => whole(points.iter().map(|p| p.1).fold(0.0, f64::max)),
             Self::Chart { floor, .. } => whole(*floor),
         }
     }
@@ -578,7 +576,14 @@ impl<'l> Layout<'l> {
     }
 
     /// One line, cut with an ellipsis if needed, placed by `align` (0 left, 1 centre, 2 right).
-    pub(super) fn line(&self, text: &str, size: f32, color: Color32, area: Area, align: u32) -> Mark {
+    pub(super) fn line(
+        &self,
+        text: &str,
+        size: f32,
+        color: Color32,
+        area: Area,
+        align: u32,
+    ) -> Mark {
         let one_line = clean_text(text).replace('\n', " ");
         let text = self.look.text.ellipsize(&one_line, size, area.w);
         let spare = area.w.saturating_sub(self.look.text.measure(&text, size));
@@ -640,7 +645,13 @@ impl<'l> Layout<'l> {
             && !unit.is_empty()
         {
             let after = look.text.measure(text, value_size) + look.px(3);
-            let mut unit = self.line(unit, small, look.theme.muted, row(0, 1, pad + after, unit_w), 0);
+            let mut unit = self.line(
+                unit,
+                small,
+                look.theme.muted,
+                row(0, 1, pad + after, unit_w),
+                0,
+            );
             if let Mark::Text { baseline: b, .. } = &mut unit {
                 *b = *baseline;
             }
@@ -658,7 +669,12 @@ impl<'l> Layout<'l> {
         let (small, muted) = (self.look.size(0.82), self.look.theme.muted);
         let height = self.look.text.metrics(small).height();
         let right_w = self.measure(right, small).min(width);
-        let area = |x, w| Area { x, y: 0, w, h: height };
+        let area = |x, w| Area {
+            x,
+            y: 0,
+            w,
+            h: height,
+        };
         let left_w = width.saturating_sub(right_w + self.look.px(6));
         Scene {
             size: (width, height + self.look.px(4)),
@@ -749,7 +765,12 @@ impl<'l> Layout<'l> {
         let (inset, dot) = (f64::from(look.px(3)), f64::from(look.px(5)));
         let floor = f64::from(top + height);
         if values.len() < 2 {
-            let area = Area { x: 0, y: top, w: width, h: height };
+            let area = Area {
+                x: 0,
+                y: top,
+                w: width,
+                h: height,
+            };
             scene.marks.push(self.line(
                 "collecting\u{2026}",
                 look.size(0.82),

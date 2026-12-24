@@ -148,19 +148,34 @@ pub fn state_map(snapshot: &StateSnapshot, system: &SystemReadings) -> Dynamic {
 
 /// Every field of `state` as `(path, what it is)`, for the reference.
 pub const STATE_FIELDS: &[(&str, &str)] = &[
-    ("state.power.battery_pct", "battery charge 0-100, or () on a machine without one"),
+    (
+        "state.power.battery_pct",
+        "battery charge 0-100, or () on a machine without one",
+    ),
     ("state.power.charging", "true while the battery charges"),
     ("state.power.on_ac_power", "true when plugged in"),
     ("state.power.lid_closed", "true when the lid is closed"),
-    ("state.power.profile", "\"PowerSaver\", \"Balanced\" or \"Performance\""),
-    ("state.audio.sink_volume_pct", "output volume in percent, up to 150"),
+    (
+        "state.power.profile",
+        "\"PowerSaver\", \"Balanced\" or \"Performance\"",
+    ),
+    (
+        "state.audio.sink_volume_pct",
+        "output volume in percent, up to 150",
+    ),
     ("state.audio.sink_muted", "true when the output is muted"),
     ("state.audio.sink_name", "name of the output device"),
-    ("state.audio.mic_hot", "true while something records the microphone"),
+    (
+        "state.audio.mic_hot",
+        "true while something records the microphone",
+    ),
     ("state.wm.window_count", "number of open windows"),
     ("state.wm.output_count", "number of screens"),
     ("state.wm.workspace", "workspace on display, 1-9"),
-    ("state.wm.focused_title", "title of the active window, or \"\""),
+    (
+        "state.wm.focused_title",
+        "title of the active window, or \"\"",
+    ),
     ("state.system.cpu_pct", "processor use 0-100"),
     ("state.system.memory_pct", "memory use 0-100"),
     ("state.system.memory_used_gb", "memory in use, GiB"),
@@ -168,9 +183,15 @@ pub const STATE_FIELDS: &[(&str, &str)] = &[
     ("state.system.temperature_c", "processor temperature, °C"),
     ("state.system.load", "one-minute load average"),
     ("state.system.uptime_secs", "seconds since boot"),
-    ("state.system.cpu_history", "array of the last 60 cpu_pct samples, oldest first"),
+    (
+        "state.system.cpu_history",
+        "array of the last 60 cpu_pct samples, oldest first",
+    ),
     ("state.system.memory_history", "the same for memory_pct"),
-    ("state.system.temperature_history", "the same for temperature_c"),
+    (
+        "state.system.temperature_history",
+        "the same for temperature_c",
+    ),
 ];
 
 #[cfg(test)]

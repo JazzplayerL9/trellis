@@ -12,16 +12,18 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use smithay::backend::input::ButtonState;
 use serde_json::{Value, json};
+use smithay::backend::input::ButtonState;
 use tokio::runtime::Runtime;
 use trellis_ai::desktop::LiveDesktop;
 use trellis_ai::mcp_server::McpServer;
-use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::DEFAULT_HEADLESS_OUTPUT;
+use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
 use trellis_proto::config::RgbaColor;
-use trellis_proto::{ActionGroup, ClientRole, IpcRequest, IpcResponse, PrivacyState, TrellisConfig};
+use trellis_proto::{
+    ActionGroup, ClientRole, IpcRequest, IpcResponse, PrivacyState, TrellisConfig,
+};
 use trellis_rhai_host::widgets::Place;
 use trellis_rhai_host::{BadgeTone, NewWidget, UiNode, WidgetStore};
 use trellis_shell::ResolvedTheme;
@@ -153,7 +155,11 @@ impl Harness {
 
     fn pixel(&self, x: i32, y: i32) -> Option<RgbaColor> {
         let mut fb = Framebuffer::new(1280, 720, EMPTY);
-        self.srv.lock().ok()?.state().composite_shm_overlays(&mut fb);
+        self.srv
+            .lock()
+            .ok()?
+            .state()
+            .composite_shm_overlays(&mut fb);
         fb.get_pixel(u32::try_from(x).ok()?, u32::try_from(y).ok()?)
     }
 
@@ -275,9 +281,15 @@ fn widgets_appear_can_be_dragged_and_stay_where_they_were_put() -> TestResult {
 
     // A new one appears without a restart, below the first.
     h.add("Second", "ui_label(\"hello\")")?;
-    assert!(wait_until(|| (60..200).any(|y| h.at((FIRST.0, y)))), "the second");
+    assert!(
+        wait_until(|| (60..200).any(|y| h.at((FIRST.0, y)))),
+        "the second"
+    );
     h.store()?.put_away("second")?;
-    assert!(wait_until(|| !(60..200).any(|y| h.at((FIRST.0, y)))), "gone");
+    assert!(
+        wait_until(|| !(60..200).any(|y| h.at((FIRST.0, y)))),
+        "gone"
+    );
 
     // Pressed on the frame, moved in steps, released.
     h.hover(FIRST.0 + 6, FIRST.1 + 20)?;
@@ -346,7 +358,10 @@ fn buttons_checkboxes_and_the_menu_work_with_the_mouse() -> TestResult {
     let store = h.store()?;
     let storage = || store.find("test").map(|w| w.storage).unwrap_or_default();
     assert!(wait_until(|| storage().is_on("done")));
-    assert_eq!(storage().get("n").and_then(serde_json::Value::as_i64), Some(2));
+    assert_eq!(
+        storage().get("n").and_then(serde_json::Value::as_i64),
+        Some(2)
+    );
 
     // The menu: keep it, then float it.
     h.click(RIGHT, FIRST.0 + 130, FIRST.1 + 6)?;
@@ -364,11 +379,16 @@ fn a_blackout_or_a_lost_supervisor_hides_everything() -> TestResult {
     h.add("Test", "ui_label(\"hello\")")?;
     h.run()?;
     thread::sleep(Duration::from_secs(1));
-    assert!(!h.at(FIRST), "nothing is shown when it starts in a blackout");
+    assert!(
+        !h.at(FIRST),
+        "nothing is shown when it starts in a blackout"
+    );
     h.privacy(false)?;
     assert!(wait_until(|| h.at(FIRST)));
     h.privacy(true)?;
-    assert!(wait_until(|| h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(EMPTY)));
+    assert!(wait_until(
+        || h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(EMPTY)
+    ));
     h.privacy(false)?;
     assert!(wait_until(|| h.at(FIRST)), "and it comes back");
     Ok(())
@@ -452,7 +472,10 @@ fn the_model_conjures_a_widget_and_it_appears() -> TestResult {
     assert!(!error && reference.contains("ui_ring"), "{reference}");
 
     let script = "ui_column([ui_big(\"x\")";
-    let (error, why, _) = model.call("create_widget", &json!({ "name": "Test", "script": script }))?;
+    let (error, why, _) = model.call(
+        "create_widget",
+        &json!({ "name": "Test", "script": script }),
+    )?;
     assert!(error && why.contains("line 1"), "{why}");
     assert!(h.store()?.active()?.is_empty());
 
@@ -464,7 +487,10 @@ fn the_model_conjures_a_widget_and_it_appears() -> TestResult {
     let args = json!({ "name": "test", "place": "top-left", "keep": true });
     let (error, text, _) = model.call("update_widget", &args)?;
     assert!(!error, "{text}");
-    assert!(wait_until(|| h.at((24, 24)) && !h.at(FIRST)), "it moves: {text}");
+    assert!(
+        wait_until(|| h.at((24, 24)) && !h.at(FIRST)),
+        "it moves: {text}"
+    );
     assert!(h.dir.join("config/trellis/sprouts/test.rhai").exists());
 
     let (error, text, _) = model.call("remove_widget", &json!({ "name": "test" }))?;
@@ -494,7 +520,9 @@ fn turning_conjure_off_hides_the_widgets() -> TestResult {
     assert!(wait_until(|| h.at(FIRST)));
     h.runtime
         .block_on(h.broker.apply_config_toml("[conjure]\nenabled = false\n"))?;
-    assert!(wait_until(|| h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(EMPTY)));
+    assert!(wait_until(
+        || h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(EMPTY)
+    ));
     Ok(())
 }
 

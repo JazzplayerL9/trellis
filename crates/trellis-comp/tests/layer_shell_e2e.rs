@@ -601,7 +601,11 @@ fn layer_surfaces_without_keyboard_interactivity_never_take_the_keyboard() -> Te
             let y = f64::from(OUT_H) - above_edge;
             with_server(&srv, |s| s.handle_pointer_absolute(middle, y))??;
             queue.roundtrip(&mut client)?;
-            assert_eq!(client.pointer_focus, Some(over), "{above_edge} above the edge");
+            assert_eq!(
+                client.pointer_focus,
+                Some(over),
+                "{above_edge} above the edge"
+            );
         }
 
         // The corner overlay is drawn in the corner, above the window.

@@ -178,7 +178,10 @@ impl Desk {
     ///
     /// # Errors
     /// A storage error.
-    pub fn put_away_expired(&mut self, now: Instant) -> trellis_rhai_host::Result<Option<Duration>> {
+    pub fn put_away_expired(
+        &mut self,
+        now: Instant,
+    ) -> trellis_rhai_host::Result<Option<Duration>> {
         let wall = Utc::now();
         let next = self.store.put_away_expired(wall)?;
         self.reload(now)?;
@@ -225,7 +228,9 @@ impl Desk {
         }
         let is_due = |item: &Item| item.due.is_some_and(|due| due <= now);
         if self.items.iter().any(|i| is_due(i) && i.reads_system())
-            && self.sampled.is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_GAP)
+            && self
+                .sampled
+                .is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_GAP)
         {
             self.sampler.sample();
             self.sampled = Some(now);
@@ -305,9 +310,7 @@ impl Desk {
                 self.host
                     .act(script, &self.input(item, wall), action, arg.as_ref())
             }
-            (Control::Checkbox { key, checked }, _) => {
-                toggled(&item.widget.storage, key, *checked)
-            }
+            (Control::Checkbox { key, checked }, _) => toggled(&item.widget.storage, key, *checked),
             _ => return,
         };
         let Some(item) = self.items.get_mut(index) else {

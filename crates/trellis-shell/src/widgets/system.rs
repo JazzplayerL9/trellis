@@ -131,9 +131,13 @@ fn cpu_times(stat: &str) -> Option<(u64, u64)> {
 /// Used and total memory in KiB.
 fn memory_kib(meminfo: &str) -> Option<(u64, u64)> {
     let field = |name: &str| {
-        meminfo
-            .lines()
-            .find_map(|line| line.strip_prefix(name)?.split_whitespace().next()?.parse().ok())
+        meminfo.lines().find_map(|line| {
+            line.strip_prefix(name)?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
     };
     let total: u64 = field("MemTotal:")?;
     let available: u64 = field("MemAvailable:")?;
@@ -169,8 +173,14 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap_or(&root))?;
             std::fs::write(path, text)
         };
-        write("proc/stat", "cpu  100 0 100 700 100 0 0 0 50 0\ncpu0 1 1 1 1\n")?;
-        write("proc/meminfo", "MemTotal: 16777216 kB\nMemFree: 1 kB\nMemAvailable: 12582912 kB\n")?;
+        write(
+            "proc/stat",
+            "cpu  100 0 100 700 100 0 0 0 50 0\ncpu0 1 1 1 1\n",
+        )?;
+        write(
+            "proc/meminfo",
+            "MemTotal: 16777216 kB\nMemFree: 1 kB\nMemAvailable: 12582912 kB\n",
+        )?;
         write("proc/loadavg", "1.25 0.9 0.8 1/900 1234\n")?;
         write("proc/uptime", "7509.55 1000.00\n")?;
         write("sys/class/hwmon/hwmon0/name", "nvme\n")?;
@@ -182,13 +192,20 @@ mod tests {
         let r = sampler.readings().clone();
         assert_eq!(r.cpu_pct, Some(20.0), "average since boot");
         assert_eq!(r.memory_pct, Some(25.0));
-        assert_eq!((r.memory_used_gb, r.memory_total_gb), (Some(4.0), Some(16.0)));
+        assert_eq!(
+            (r.memory_used_gb, r.memory_total_gb),
+            (Some(4.0), Some(16.0))
+        );
         assert_eq!((r.load, r.uptime_secs), (Some(1.25), Some(7509)));
         assert_eq!(r.temperature_c, Some(61.3));
 
         write("proc/stat", "cpu  150 0 100 750 100 0 0 0 50 0\n")?;
         sampler.sample();
-        assert_eq!(sampler.readings().cpu_pct, Some(50.0), "since the last sample");
+        assert_eq!(
+            sampler.readings().cpu_pct,
+            Some(50.0),
+            "since the last sample"
+        );
         assert_eq!(sampler.readings().cpu_history, [20.0, 50.0]);
         for _ in 0..100 {
             sampler.sample();

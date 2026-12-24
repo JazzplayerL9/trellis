@@ -18,8 +18,8 @@ use std::path::Path;
 
 use base64::Engine as _;
 use chrono::Utc;
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use trellis_proto::widget_tool::{WidgetReply as Reply, WidgetRequest};
 use trellis_proto::{OutputState, StateSnapshot};
@@ -56,15 +56,17 @@ pub fn run_widget_tool(input: impl Read, mut output: impl Write) -> Result<(), W
     let mut text = String::new();
     input.take(MAX_REQUEST).read_to_string(&mut text)?;
     let request: WidgetRequest = serde_json::from_str(&text).map_err(RhaiHostError::from)?;
-    let (Some(db), Some(folder)) = (WidgetStore::default_db_path(), WidgetStore::default_folder())
-    else {
+    let (Some(db), Some(folder)) = (
+        WidgetStore::default_db_path(),
+        WidgetStore::default_folder(),
+    ) else {
         return Err(WidgetsError::NoHome);
     };
     let config = &request.snapshot.config.theme;
     let tools = Tools {
-        store: WidgetStore::open(&db, &folder)?.with_lifetime(chrono::TimeDelta::hours(
-            i64::from(request.snapshot.config.conjure.temporary_hours),
-        )),
+        store: WidgetStore::open(&db, &folder)?.with_lifetime(chrono::TimeDelta::hours(i64::from(
+            request.snapshot.config.conjure.temporary_hours,
+        ))),
         host: RhaiHost::default(),
         look: preview::look(
             TextRenderer::system(&config.font_family),
@@ -179,12 +181,7 @@ impl Tools {
     }
 
     /// Tries `script` with `storage`; the card it makes, or what is wrong with it.
-    fn try_out(
-        &self,
-        title: &str,
-        script: &str,
-        storage: WidgetStorage,
-    ) -> Result<Card, Refusal> {
+    fn try_out(&self, title: &str, script: &str, storage: WidgetStorage) -> Result<Card, Refusal> {
         let script = self.host.compile(script).map_err(|e| sentence(&e))?;
         let mut sampler = Sampler::default();
         if script.reads_system() {
@@ -531,7 +528,8 @@ mod tests {
             &json!({ "name": "Tea Timer", "script": "ui_big(\"3:00\")", "place": "top-left" }),
         )?;
         assert!(made.text.contains("tea-timer"), "{}", made.text);
-        let png = base64::engine::general_purpose::STANDARD.decode(made.png.ok_or("no picture")?)?;
+        let png =
+            base64::engine::general_purpose::STANDARD.decode(made.png.ok_or("no picture")?)?;
         assert!(png.starts_with(b"\x89PNG"));
         let id = f.tools.store.find("tea-timer")?.id;
         let place = f.tools.store.place(id, "default")?.ok_or("no place")?;
@@ -547,15 +545,25 @@ mod tests {
         assert_eq!(widget.title, "Tea");
         let file = std::fs::read_to_string(f.dir.join("sprouts/tea-timer.rhai"))?;
         assert_eq!(file, "ui_big(\"4:00\")");
-        f.ok("update_widget", &json!({ "name": "tea-timer", "undo": true }))?;
+        f.ok(
+            "update_widget",
+            &json!({ "name": "tea-timer", "undo": true }),
+        )?;
         assert_eq!(f.tools.store.find("tea-timer")?.script, "ui_big(\"3:00\")");
 
         let read = f.ok("read_widget", &json!({ "name": "tea-timer" }))?;
         assert!(read.text.contains("ui_big(\"3:00\")") && read.png.is_some());
         let removed = f.ok("remove_widget", &json!({ "name": "tea-timer" }))?;
         assert!(removed.text.contains("tea-timer"), "{}", removed.text);
-        assert!(f.refused("read_widget", &json!({ "name": "tea-timer" })).contains("list_widgets"));
-        assert!(f.ok("list_widgets", &json!({}))?.text.contains("\"dismissed\""));
+        assert!(
+            f.refused("read_widget", &json!({ "name": "tea-timer" }))
+                .contains("list_widgets")
+        );
+        assert!(
+            f.ok("list_widgets", &json!({}))?
+                .text
+                .contains("\"dismissed\"")
+        );
         f.ok("restore_widget", &json!({ "name": "Tea" }))?;
         assert_eq!(f.tools.store.active()?.len(), 1);
         Ok(())
@@ -564,9 +572,8 @@ mod tests {
     #[test]
     fn a_script_that_does_not_work_changes_nothing_and_says_where() -> TestResult {
         let f = Fixture::new("bad")?;
-        let create = |script: &str| {
-            f.refused("create_widget", &json!({ "name": "Bad", "script": script }))
-        };
+        let create =
+            |script: &str| f.refused("create_widget", &json!({ "name": "Bad", "script": script }));
         assert!(create("let x = 1;\nlet y = ;").contains("line 2"));
         assert!(create("let x = 1;\n\nnope()").contains("line 3"));
         assert!(create("loop { }").contains("operation"));
@@ -583,7 +590,10 @@ mod tests {
         let bad = json!({ "name": "good", "script": "nope()", "title": "New" });
         f.refused("update_widget", &bad);
         let widget = f.tools.store.find("good")?;
-        assert_eq!((widget.script.as_str(), widget.title.as_str()), ("ui_label(\"a\")", "Good"));
+        assert_eq!(
+            (widget.script.as_str(), widget.title.as_str()),
+            ("ui_label(\"a\")", "Good")
+        );
         Ok(())
     }
 
@@ -592,11 +602,23 @@ mod tests {
         let f = Fixture::new("args")?;
         for (tool, args) in [
             ("create_widget", json!({ "name": "A" })),
-            ("create_widget", json!({ "name": "A", "script": "ui_label(1)", "path": "/etc" })),
-            ("create_widget", json!({ "name": "A", "script": "ui_label(1)", "place": "moon" })),
-            ("create_widget", json!({ "name": "", "script": "ui_label(1)" })),
+            (
+                "create_widget",
+                json!({ "name": "A", "script": "ui_label(1)", "path": "/etc" }),
+            ),
+            (
+                "create_widget",
+                json!({ "name": "A", "script": "ui_label(1)", "place": "moon" }),
+            ),
+            (
+                "create_widget",
+                json!({ "name": "", "script": "ui_label(1)" }),
+            ),
             ("update_widget", json!({ "name": "../../x", "keep": true })),
-            ("update_widget", json!({ "name": "a", "undo": true, "script": "1" })),
+            (
+                "update_widget",
+                json!({ "name": "a", "undo": true, "script": "1" }),
+            ),
             ("restore_widget", json!({ "name": "a" })),
             ("remove_widget", json!({ "name": "a" })),
             ("list_widgets", json!({ "all": true })),
@@ -612,8 +634,11 @@ mod tests {
     fn the_model_hears_why_the_user_may_not_see_it() -> TestResult {
         let mut f = Fixture::new("seen")?;
         let make = |f: &Fixture, name: &str| {
-            f.ok("create_widget", &json!({ "name": name, "script": "ui_label(1)" }))
-                .map(|r| r.text)
+            f.ok(
+                "create_widget",
+                &json!({ "name": name, "script": "ui_label(1)" }),
+            )
+            .map(|r| r.text)
         };
         assert!(!make(&f, "One")?.contains("cover"));
         f.tools.snapshot.wm.windows = vec![WindowSummary {

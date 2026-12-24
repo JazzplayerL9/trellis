@@ -39,14 +39,21 @@ fn a_handler_changes_the_widgets_own_state_and_only_that() -> TestResult {
         input.storage = host.act(&script, &input, "add", Some(&json!(2)))?;
     }
     assert_eq!(input.storage.get("n"), Some(&json!(6)));
-    assert_eq!(input.storage.get("cpu"), Some(&json!(12.5)), "state works in functions");
+    assert_eq!(
+        input.storage.get("cpu"),
+        Some(&json!(12.5)),
+        "state works in functions"
+    );
     let UiNode::Row { children } = host.draw(&script, &input)?.tree else {
         return Err("no row".into());
     };
     assert!(matches!(children.first(), Some(UiNode::Big { text, .. }) if text == "6"));
     // Only the script's own functions can be called, with the right number of arguments.
     for (action, arg) in [("add", None), ("print", Some(json!("x"))), ("", None)] {
-        assert!(host.act(&script, &input, action, arg.as_ref()).is_err(), "{action}");
+        assert!(
+            host.act(&script, &input, action, arg.as_ref()).is_err(),
+            "{action}"
+        );
     }
     Ok(())
 }
@@ -54,7 +61,10 @@ fn a_handler_changes_the_widgets_own_state_and_only_that() -> TestResult {
 #[test]
 fn drawing_cannot_store() {
     let why = failure("save(\"a\", 1);\nui_label(\"x\")");
-    assert!(why.contains("only a handler may save") && why.contains("line 1"), "{why}");
+    assert!(
+        why.contains("only a handler may save") && why.contains("line 1"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -64,7 +74,8 @@ fn a_failed_handler_keeps_nothing() -> TestResult {
     let input = WidgetInput::default();
     assert!(host.act(&script, &input, "go", None).is_err());
     // The next run starts from its own input, not from what the failed one left.
-    let kept = host.compile("fn look() { save(\"b\", load(\"a\", 0)) }\nui_button(\"L\", \"look\")")?;
+    let kept =
+        host.compile("fn look() { save(\"b\", load(\"a\", 0)) }\nui_button(\"L\", \"look\")")?;
     let storage = host.act(&kept, &input, "look", None)?;
     assert_eq!(storage.get("a"), None);
     assert_eq!(storage.get("b"), Some(&json!(0)));
@@ -80,12 +91,21 @@ fn trying_a_script_out_presses_every_control() -> TestResult {
             .and_then(|script| host.check(&script, &input))
             .map_or_else(|e| e.to_string(), |_| "fine".to_owned())
     };
-    assert_eq!(check(r#"fn go() { save("a", 1); } ui_button("Go", "go")"#), "fine");
+    assert_eq!(
+        check(r#"fn go() { save("a", 1); } ui_button("Go", "go")"#),
+        "fine"
+    );
     let why = check("fn go() {\n  save(\"a\", nope);\n}\nui_button(\"Go\", \"go\")");
-    assert!(why.contains("pressing \"Go\"") && why.contains("nope") && why.contains("line 2"), "{why}");
+    assert!(
+        why.contains("pressing \"Go\"") && why.contains("nope") && why.contains("line 2"),
+        "{why}"
+    );
     // It draws, but not once the box is ticked.
     let why = check("if load(\"on\", false) { oops() }\nui_checkbox(\"On\", \"on\")");
-    assert!(why.contains("pressing \"On\"") && why.contains("oops"), "{why}");
+    assert!(
+        why.contains("pressing \"On\"") && why.contains("oops"),
+        "{why}"
+    );
     let why = check("ui_button(\"Go\", \"gone\")");
     assert!(why.contains("fn gone()"), "{why}");
     Ok(())
@@ -96,16 +116,27 @@ fn mistakes_are_explained_with_their_line() {
     for (script, line, says) in [
         ("let x = 1;\nui_labl(\"a\")", "line 2", "ui_labl"),
         ("let x = ;\nui_label(1)", "line 1", ""),
-        ("ui_column([\n  ui_label(\"a\"),\n  ui_badge(\"b\", \"red\")\n])", "line 3", "unknown tone \"red\""),
+        (
+            "ui_column([\n  ui_label(\"a\"),\n  ui_badge(\"b\", \"red\")\n])",
+            "line 3",
+            "unknown tone \"red\"",
+        ),
         ("\nui_column([1, [2]])", "line 2", "item 2"),
         ("ui_label(\"a\");", "", "semicolon"),
         ("ui_progress(\"x\", ())", "line 1", "expected a number"),
-        ("ui_label(format_time(\"%Q\"))", "line 1", "not a valid pattern"),
+        (
+            "ui_label(format_time(\"%Q\"))",
+            "line 1",
+            "not a valid pattern",
+        ),
         ("let b = ();\nui_progress(\"x\", b / 100.0)", "line 2", ""),
         ("ui_label(\"x\".sleep())", "line 1", ""),
     ] {
         let why = failure(script);
-        assert!(why.contains(line) && why.contains(says), "{script:?} gave {why:?}");
+        assert!(
+            why.contains(line) && why.contains(says),
+            "{script:?} gave {why:?}"
+        );
         assert!(!why.starts_with("it drew"), "{why}");
     }
 }
@@ -115,9 +146,19 @@ fn a_timer_is_set_only_for_what_needs_one() -> TestResult {
     let refresh = |script: &str| draw(script).map(|o| o.refresh.map(|r| r.as_secs()));
     assert_eq!(refresh("ui_label(state.power.profile)")?, None);
     assert_eq!(refresh("ui_label(format_time(\"%H:%M\"))")?, Some(1));
-    assert_eq!(refresh("ui_sparkline(\"\", state.system.cpu_history)")?, Some(2));
-    assert_eq!(refresh("refresh_every(30); ui_label(now().hour)")?, Some(30));
-    assert_eq!(refresh("refresh_every(0.001); ui_label(1)")?, Some(1), "never faster");
+    assert_eq!(
+        refresh("ui_sparkline(\"\", state.system.cpu_history)")?,
+        Some(2)
+    );
+    assert_eq!(
+        refresh("refresh_every(30); ui_label(now().hour)")?,
+        Some(30)
+    );
+    assert_eq!(
+        refresh("refresh_every(0.001); ui_label(1)")?,
+        Some(1),
+        "never faster"
+    );
     assert_eq!(refresh("refresh_every(1e30); ui_label(1)")?, Some(3600));
     assert_eq!(draw("widget_width(9999); ui_label(1)")?.width, Some(480));
     Ok(())
@@ -164,12 +205,18 @@ fn work_that_is_cheap_to_count_but_slow_to_do_hits_the_time_limit() -> TestResul
     let started = Instant::now();
     let script = host.compile("loop { }")?;
     let result = host.draw(&script, &WidgetInput::default());
-    assert!(matches!(result, Err(RhaiHostError::TimeLimitExceeded { .. })), "{result:?}");
+    assert!(
+        matches!(result, Err(RhaiHostError::TimeLimitExceeded { .. })),
+        "{result:?}"
+    );
     assert!(started.elapsed() < Duration::from_secs(2));
     // Inside a function the limit is still recognised for what it is.
     let script = host.compile("fn spin() { loop { } } ui_button(\"S\", \"spin\")")?;
     let result = host.act(&script, &WidgetInput::default(), "spin", None);
-    assert!(matches!(result, Err(RhaiHostError::TimeLimitExceeded { .. })), "{result:?}");
+    assert!(
+        matches!(result, Err(RhaiHostError::TimeLimitExceeded { .. })),
+        "{result:?}"
+    );
     Ok(())
 }
 
@@ -202,7 +249,10 @@ fn nothing_runs_in_a_blackout() -> TestResult {
     };
     let input = WidgetInput::new(&snapshot, &SystemReadings::default());
     let blocked = |r: Result<(), RhaiHostError>| {
-        assert!(matches!(r, Err(RhaiHostError::BlockedByPrivacyBlackout)), "{r:?}");
+        assert!(
+            matches!(r, Err(RhaiHostError::BlockedByPrivacyBlackout)),
+            "{r:?}"
+        );
     };
     blocked(host.draw(&script, &input).map(drop));
     blocked(host.act(&script, &input, "go", None).map(drop));
@@ -226,7 +276,10 @@ fn stored_values_reach_the_script_and_a_checkbox_shows_its_key() -> TestResult {
     let UiNode::Column { children } = host.draw(&script, &input)?.tree else {
         return Err("no column".into());
     };
-    assert!(matches!(children.first(), Some(UiNode::Checkbox { checked: true, .. })));
+    assert!(matches!(
+        children.first(),
+        Some(UiNode::Checkbox { checked: true, .. })
+    ));
     assert!(matches!(children.get(1), Some(UiNode::Label { text, .. }) if text == "first"));
     Ok(())
 }

@@ -136,11 +136,7 @@ pub fn text_of(function: &str, value: &Dynamic) -> ApiResult<String> {
         let text = text.trim_end_matches('0').trim_end_matches('.');
         return Ok(text.to_owned());
     }
-    Err(format!(
-        "{function}: expected text or a number, got {}",
-        kind(value)
-    )
-    .into())
+    Err(format!("{function}: expected text or a number, got {}", kind(value)).into())
 }
 
 /// `value` as a number.

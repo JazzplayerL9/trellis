@@ -3743,6 +3743,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "tracing",
  "trellis-proto",
 ]
 
@@ -3762,6 +3763,7 @@ dependencies = [
 name = "trellis-shell"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "clap",
  "eframe",
@@ -3769,8 +3771,11 @@ dependencies = [
  "futures-util",
  "harfrust",
  "libc",
+ "notify",
  "png",
  "rustix 1.1.6",
+ "serde",
+ "serde_json",
  "skrifa",
  "smithay",
  "smithay-client-toolkit",
@@ -3778,6 +3783,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "trellis-ai",
  "trellis-comp",
  "trellis-proto",
  "trellis-rhai-host",

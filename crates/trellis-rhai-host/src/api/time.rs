@@ -6,7 +6,9 @@
 
 use std::fmt::Write as _;
 
-use chrono::{DateTime, Datelike as _, Days, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike as _};
+use chrono::{
+    DateTime, Datelike as _, Days, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike as _,
+};
 use rhai::{Dynamic, Map};
 
 use super::{ApiResult, Frame, Registrar, SharedFrame, number_of};
@@ -23,7 +25,9 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     let now = clock(frame);
     r.add("now", move || now_map(&now()));
     let now = clock(frame);
-    r.add("format_time", move |pattern: &str| format_time(&now(), pattern));
+    r.add("format_time", move |pattern: &str| {
+        format_time(&now(), pattern)
+    });
     r.add("format_time", |unix: i64, pattern: &str| {
         let time = DateTime::from_timestamp(unix, 0)
             .ok_or("format_time: that time is out of range")?
@@ -46,12 +50,15 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     r.add("format_duration", |seconds: Dynamic| -> ApiResult<String> {
         Ok(format_duration(whole_seconds("format_duration", &seconds)?))
     });
-    r.add("describe_duration", |seconds: Dynamic| -> ApiResult<String> {
-        Ok(describe_duration(whole_seconds(
-            "describe_duration",
-            &seconds,
-        )?))
-    });
+    r.add(
+        "describe_duration",
+        |seconds: Dynamic| -> ApiResult<String> {
+            Ok(describe_duration(whole_seconds(
+                "describe_duration",
+                &seconds,
+            )?))
+        },
+    );
 }
 
 const fn read_clock(frame: &mut Frame) -> DateTime<Local> {
@@ -68,17 +75,16 @@ fn now_map(now: &DateTime<Local>) -> Map {
     put("hour", i64::from(now.hour()));
     put("minute", i64::from(now.minute()));
     put("second", i64::from(now.second()));
-    put(
-        "weekday",
-        i64::from(now.weekday().number_from_monday()),
-    );
+    put("weekday", i64::from(now.weekday().number_from_monday()));
     put("unix", now.timestamp());
     map
 }
 
 fn format_time(time: &DateTime<Local>, pattern: &str) -> ApiResult<String> {
     if pattern.len() > MAX_PATTERN_LEN {
-        return Err(format!("format_time: the pattern is longer than {MAX_PATTERN_LEN} bytes").into());
+        return Err(
+            format!("format_time: the pattern is longer than {MAX_PATTERN_LEN} bytes").into(),
+        );
     }
     let mut out = String::new();
     // chrono reports an unknown specifier as a formatting error.
@@ -234,7 +240,10 @@ mod tests {
     #[test]
     fn patterns_are_checked() -> TestResult {
         let now = afternoon()?;
-        assert_eq!(format_time(&now, "%A %-d %B, %H:%M")?, "Wednesday 23 December, 14:30");
+        assert_eq!(
+            format_time(&now, "%A %-d %B, %H:%M")?,
+            "Wednesday 23 December, 14:30"
+        );
         assert!(format_time(&now, "%Q").is_err());
         assert!(format_time(&now, &"%A".repeat(40)).is_err());
         Ok(())

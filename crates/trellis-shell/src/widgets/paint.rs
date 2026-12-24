@@ -102,7 +102,12 @@ impl Ring {
                         .map(|cap| half - (p.0 - cap.0).hypot(p.1 - cap.1) + 0.5)
                         .fold(0.0, f64::max)
                 };
-                marks.push((x, y, coverage(band), coverage(band.min(1.0) * filled.min(1.0))));
+                marks.push((
+                    x,
+                    y,
+                    coverage(band),
+                    coverage(band.min(1.0) * filled.min(1.0)),
+                ));
             },
         );
         for (x, y, band, filled) in marks {
