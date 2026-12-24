@@ -5,6 +5,13 @@
 //! single shaping ([`TextRenderer::advances`]) instead of measuring one candidate after
 //! another. Long text is shaped in chunks of [`CHUNK_BYTES`], and the breaks of a chunk are
 //! cached too, so text that grows at its end only costs its last chunk again.
+//!
+//! # Research (Rule #5)
+//! The `HarfBuzz` manual ("Clusters") defines the cluster value of a glyph as the first
+//! character it stands for, never decreasing within a left-to-right run; that is what maps
+//! advances back to text. `parley` and `cosmic-text` also shape a paragraph once and then break
+//! lines over cluster advances. Neither is used here: they bring their own font stack, and the
+//! panel needs only this one step of them.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

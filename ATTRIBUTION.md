@@ -204,7 +204,7 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 
 ## Chat panel, event stream and spoken replies (`trellis-shell::chat`, `trellis-ai ask --events`, 2026-12-23)
 
-Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.rs`, `chat/markdown.rs`, `chat/group.rs` and `trellis_proto::ai_events`. No code was copied.
+Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.rs`, `chat/markdown.rs`, `chat/fonts.rs`, `chat/group.rs` and `trellis_proto::ai_events`. No code was copied.
 
 | Project / Specification | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
@@ -214,5 +214,6 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **Claude Code** headless and streaming documentation (`code.claude.com/docs`) | Documentation *(interface only)* | `--include-partial-messages` and the `stream_event` → `content_block_delta` → `text_delta` shape that become `delta` events. |
 | **CommonMark** 0.31 specification | CC-BY-SA-4.0 *(specification)* | Which characters delimit emphasis, code spans, fences, lists and links in the small subset the panel lays out. HTML is shown as text. |
 | **Trojan Source** (CVE-2021-42574) and **ECMA-48** | Paper / standard | Why bidirectional overrides and escape sequences are removed from replies, not only C0 control characters. |
+| **HarfBuzz** manual ("Clusters"), **parley** and **cosmic-text** | MIT; Apache-2.0 OR MIT *(behavior reference only; zero code copied)* | Shaping a stretch of text once and finding all its line breaks from the advances of its clusters. |
 | **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
 | **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |
