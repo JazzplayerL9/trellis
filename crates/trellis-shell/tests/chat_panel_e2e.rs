@@ -43,6 +43,14 @@ const WAIT: Duration = Duration::from_secs(10);
 const REPLY: &str = "All **good**.\n\n```\nmake test\n```";
 const SPOKEN: &str = "All good.";
 
+/// A reply the built-in voice speaks, the part of it that is streamed first, and its requests.
+const LONG_REPLY: &str = "The first part. Then the second.";
+const STREAMED: &str = "The first part. Then the";
+const FIRST: &str = r#"{"do":"say","text":"The first part."}"#;
+const SECOND: &str = r#"{"do":"say","text":"Then the second."}"#;
+const SILENCE: &str = r#"{"do":"stop"}"#;
+const BUILT_IN: &str = "[ai.voice]\nenabled = true\n";
+
 struct Harness {
     dir: PathBuf,
     srv: Shared,
@@ -72,6 +80,10 @@ impl Harness {
         };
         // `asked` gets one line per question. A question with "slow" in it waits for `go`.
         let text = encode_line(&AiEvent::Text { text: reply.into() });
+        // "stream" shows the start of the reply at once and the rest after `go`.
+        let delta = encode_line(&AiEvent::Delta {
+            text: STREAMED.into(),
+        });
         let done = encode_line(&AiEvent::Done {
             provider: AiProvider::Local,
             result: reply.into(),
@@ -82,9 +94,15 @@ impl Harness {
             &format!(
                 "cd '{at}'\nq=$(cat)\nprintf '%s|%s\\n' \"$*\" \"$(printf %s \"$q\" | tr '\\n' '/')\" >> asked\n\
                  case \"$q\" in *slow*) sleep 60 & echo $! > provider\n\
-                 while [ ! -e go ]; do sleep 0.02; done; kill $!;; esac\n\
+                 while [ ! -e go ]; do sleep 0.02; done; kill $!;; \
+                 stream*) printf '%s' '{delta}'; while [ ! -e go ]; do sleep 0.02; done;; esac\n\
                  cat <<'E'\n{text}{done}E"
             ),
+        )?;
+        // The built-in voice: notes what it is asked, in order.
+        script(
+            "speak",
+            &format!("echo $$ > '{at}/speaker'; exec 3>&1; exec cat >> '{at}/spoken'"),
         )?;
         script("say", &format!("printf '%s\\n' \"$1\" >> '{at}/said'"))?;
         script(
@@ -95,7 +113,7 @@ impl Harness {
             "panel",
             &format!(
                 "echo $$ > '{at}/panel.pid'\nexec env -i PATH=/usr/bin:/bin HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
-                 TRELLIS_AI_CMD='{at}/trellis-ai' XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" \
+                 TRELLIS_AI_CMD='{at}/trellis-ai' TRELLIS_SPEAK_CMD='{at}/speak' XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" \
                  WAYLAND_DISPLAY=\"$WAYLAND_DISPLAY\" '{}' \"$@\"",
                 env!("CARGO_BIN_EXE_trellis-shell")
             ),
@@ -321,6 +339,7 @@ const fn evdev(ch: char) -> Option<u32> {
         'h' => 35,
         'i' => 23,
         'l' => 38,
+        'm' => 50,
         'n' => 49,
         'o' => 24,
         'r' => 19,
@@ -536,6 +555,69 @@ fn a_reply_goes_on_while_the_panel_is_closed() -> TestResult {
     assert!(
         wait_until(|| h.lines("said") == [SPOKEN]),
         "an open one does"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_built_in_voice_speaks_while_the_reply_is_written() -> TestResult {
+    let h = Harness::start("speak", BUILT_IN, LONG_REPLY)?;
+    h.open()?;
+    assert!(
+        wait_until(|| h.lines("speaker").len() == 1),
+        "loading begins when the panel opens"
+    );
+    let voice = h.lines("speaker").concat();
+    h.type_text("stream")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.lines("spoken") == [FIRST]));
+    std::fs::write(h.dir.join("go"), "")?;
+    assert!(wait_until(|| h.lines("spoken") == [FIRST, SECOND]));
+
+    h.type_text("a")?;
+    h.key(ENTER)?;
+    let again = [FIRST, SECOND, SILENCE, FIRST, SECOND];
+    assert!(
+        wait_until(|| h.lines("spoken") == again),
+        "a new question ends the old answer: {:?}",
+        h.lines("spoken")
+    );
+    h.close()?;
+    assert!(wait_until(|| h.lines("spoken").len() == 6));
+    assert_eq!(h.lines("spoken").last().map(String::as_str), Some(SILENCE));
+    assert!(running(&voice), "ready for the next time");
+    drop(h);
+    assert!(wait_until(|| !running(&voice)), "it goes with the panel");
+    Ok(())
+}
+
+#[test]
+fn blackout_and_closing_silence_the_built_in_voice() -> TestResult {
+    let h = Harness::start("hush", BUILT_IN, LONG_REPLY)?;
+    h.open()?;
+    h.type_text("stream")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.lines("spoken") == [FIRST]));
+    h.press(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
+    assert!(wait_until(|| h.lines("spoken") == [FIRST, SILENCE]));
+    std::fs::write(h.dir.join("go"), "")?;
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(h.lines("spoken").len(), 2, "nothing more is said");
+    std::fs::remove_file(h.dir.join("go"))?;
+    h.press(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
+    assert!(wait_until(|| h.count(blackout_stripe()) == 0));
+
+    h.type_text("stream")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.lines("spoken").len() == 3));
+    h.close()?;
+    assert!(wait_until(|| h.lines("spoken").len() == 4));
+    std::fs::write(h.dir.join("go"), "")?;
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        h.lines("spoken"),
+        [FIRST, SILENCE, FIRST, SILENCE],
+        "a closed panel does not speak"
     );
     Ok(())
 }
