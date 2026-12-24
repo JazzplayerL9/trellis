@@ -103,12 +103,14 @@ impl DrmRuntime {
     }
 
     /// The seat is ours again after a VT switch. Whatever ran there reprogrammed the CRTCs:
-    /// start lit, with a fresh idle countdown.
+    /// start lit, with a fresh idle countdown (or dark until the session locks, if it must).
     pub(super) fn screens_after_vt_switch(&mut self) {
         self.server.state_mut().forget_swallowed_input();
         self.server.state_mut().wake_screens();
         self.power.off = false;
         self.relight_displays();
+        // Before anything renders: the desktop must not flash up ahead of a pending lock.
+        self.apply_screen_power();
     }
 
     /// Lights the screen when the machine wakes from sleep: opening the lid is not input, and

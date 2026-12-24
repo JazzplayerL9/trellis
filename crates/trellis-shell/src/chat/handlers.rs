@@ -219,7 +219,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 fd,
                 size,
             } => app.keyboard.load_keymap(fd, size),
-            wl_keyboard::Event::Leave { .. } => app.keyboard.release_all(),
+            wl_keyboard::Event::Enter { .. } => app.set_focused(true),
+            wl_keyboard::Event::Leave { .. } => app.set_focused(false),
             wl_keyboard::Event::Modifiers {
                 mods_depressed,
                 mods_latched,

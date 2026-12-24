@@ -663,13 +663,21 @@ const START_CURSOR: CursorCell = CursorCell {
     h: 32,
 };
 
+/// Animations, rounded corners and shadows off: these checks read whole pixels right after a change.
+const fn still(mut config: TrellisConfig) -> TrellisConfig {
+    config.theme.animations = false;
+    config.theme.corner_radius_px = 0;
+    config.theme.shadow = false;
+    config
+}
+
 #[test]
 fn floating_note_over_a_tiled_terminal_never_resizes_it_or_loses_its_pixels() -> TestResult {
     let dir = runtime_dir();
     let server = HeadlessWaylandServer::bind_in_dir(
         &dir,
         "wayland-trellis-float-0",
-        TrellisConfig::default(),
+        still(TrellisConfig::default()),
         OUT_W,
         OUT_H,
     )?;
@@ -789,7 +797,7 @@ fn floating_note_sends_no_configure_to_windows_it_does_not_concern() -> TestResu
     let server = HeadlessWaylandServer::bind_in_dir(
         &dir,
         "wayland-trellis-float-1",
-        TrellisConfig::default(),
+        still(TrellisConfig::default()),
         OUT_W,
         OUT_H,
     )?;

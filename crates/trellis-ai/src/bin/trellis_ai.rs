@@ -272,7 +272,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if new {
                 store.forget_all().map_err(|e| e.to_string())?;
             }
-            let check = supervisor_check(supervisor).map_err(|e| e.to_string())?;
+            // The chat panel runs in a session, where there is always a supervisor.
+            let in_session = events && std::env::var_os("WAYLAND_DISPLAY").is_some();
+            let check = supervisor_check(supervisor, in_session).map_err(|e| e.to_string())?;
             let watch = Watch::new(POLL, check);
             watch.end_on_signals().map_err(|e| e.to_string())?;
             if events {
@@ -342,6 +344,12 @@ impl ChainObserver for Terminal {
             }
             BrainEvent::ToolUse { name, input } => {
                 let _ = writeln!(std::io::stderr(), "  · {}", describe_tool(name, input));
+            }
+            BrainEvent::ConversationLost { provider } => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "trellis-ai: {provider} no longer has the last conversation; starting a new one"
+                );
             }
             BrainEvent::Started { .. } | BrainEvent::TextDelta(_) | BrainEvent::Done { .. } => {}
         }

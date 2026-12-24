@@ -72,7 +72,7 @@ use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
     system_prompt,
 };
-use crate::run::{ProcessRun, ask_resuming, no_result, remember, stream_process};
+use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
 use crate::watch::Watch;
 
 /// Permission rules denied on every run, whatever the user's settings allow.
@@ -279,8 +279,8 @@ impl Provider for GeminiProvider {
             };
             let end = stream_process(&run, watch, |line| {
                 for event in stream.parse_line(line) {
-                    remember(store, &event, &mut outcome)?;
                     on_event(&event);
+                    outcome = outcome_of(&event).or_else(|| outcome.take());
                 }
                 Ok(())
             })?;

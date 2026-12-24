@@ -297,8 +297,9 @@ impl SupervisorBroker {
     /// Validates a candidate TOML string in memory and atomically swaps the live config
     /// if valid.
     ///
-    /// If parsing or validation fails, the existing active configuration remains untouched
-    /// and a structured [`HealthSeverity::Warning`] event is recorded and broadcast.
+    /// If parsing or validation fails, the active configuration stays, except that the AI may
+    /// not act any more ([`Self::suspend_ai_actions`]), and a structured
+    /// [`HealthSeverity::Warning`] event is recorded and broadcast.
     ///
     /// # Errors
     /// Returns [`ProtoError`] describing the exact syntax or semantic validation failure.
@@ -328,9 +329,33 @@ impl SupervisorBroker {
                         format!("rejected invalid configuration (retained previous): {err}"),
                     )
                     .await;
+                self.suspend_ai_actions().await;
                 Err(err)
             }
         }
+    }
+
+    /// Empties `[ai.actions] allow` until a valid configuration is applied. For a file that
+    /// cannot be read: it may ask for less than the list in force, and nobody can tell.
+    pub async fn suspend_ai_actions(&self) {
+        let config = {
+            let mut guard = self.inner.write().await;
+            if guard.config.ai.actions.allow.is_empty() {
+                return;
+            }
+            guard.config.ai.actions.allow.clear();
+            guard.config.clone()
+        };
+        let _ = self
+            .delta_tx
+            .send(StateDelta::ConfigUpdated(Box::new(config)));
+        let _ = self
+            .record_health(
+                "ai",
+                HealthSeverity::Warning,
+                "the configuration cannot be read: the AI may only look until it is valid again",
+            )
+            .await;
     }
 
     /// Evaluates an [`IpcRequest`] under the caller's [`ClientRole`] and current Privacy

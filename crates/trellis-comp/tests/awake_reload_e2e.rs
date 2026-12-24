@@ -107,7 +107,7 @@ fn pump_until_held(server: &mut HeadlessWaylandServer) -> TestResult {
     Ok(server.pump_once()?)
 }
 
-/// Waits for the helper to exit by itself, well before its 30 s timeout.
+/// Waits for the helper to exit by itself, well before its 45 s timeout.
 fn wait_exit(helper: &mut Child) -> TestResult {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {

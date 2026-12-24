@@ -4,10 +4,10 @@
 use std::time::{Duration, Instant};
 
 use smithay::backend::input::{ButtonState, KeyState};
-use tracing::info;
+use tracing::{info, warn};
 
 use super::{HeadlessWaylandServer, HeadlessWaylandState};
-use crate::screen_power::{ScreenPowerPolicy, SessionFacts};
+use crate::screen_power::{ScreenPowerPolicy, SessionFacts, lock_due};
 
 impl HeadlessWaylandState {
     /// Whether the displays should be powered off right now.
@@ -39,11 +39,26 @@ impl HeadlessWaylandState {
     }
 
     /// Lights the displays and restarts their idle countdown: on input, on unlock, and when the
-    /// DRM backend regains the seat or resumes from sleep.
+    /// DRM backend regains the seat or resumes from sleep. If the session must lock first, they
+    /// light up when it has (see [`crate::screen_power`]).
     pub fn wake_screens(&mut self) {
-        if self.screen.wake(Instant::now()) {
+        let lock_due = lock_due(self.session_locked, self.stay_awake.level());
+        if self.screen.wake(lock_due, Instant::now()) {
             self.surface_dirty = true;
         }
+    }
+
+    /// Lights the displays because the session was just unlocked.
+    pub(super) fn light_unlocked_screens(&mut self) {
+        if self.screen.unlocked(Instant::now()) {
+            self.surface_dirty = true;
+        }
+    }
+
+    /// Whether the screen is dark and the session is about to lock, but has not yet.
+    #[must_use]
+    pub const fn awaits_lock(&self) -> bool {
+        self.screen.awaits_lock()
     }
 
     /// The keyboard and pointer went to another VT: releases of swallowed presses will never
@@ -62,7 +77,14 @@ impl HeadlessWaylandState {
             level: self.stay_awake.level(),
             last_input: self.idle_tracker.last_input_activity,
         };
+        let was_dark = self.screens_dark();
         let lock = self.screen.tick(policy, session, Instant::now());
+        if was_dark && !self.screens_dark() {
+            self.surface_dirty = true;
+            if lock_due(session.locked, session.level) {
+                warn!("the locker did not lock in time; lighting the unlocked desktop");
+            }
+        }
         if lock {
             info!("locking the session: the screen is dark and stay-awake is off");
             self.idle_tracker.lock_triggered = true;
@@ -97,7 +119,7 @@ impl HeadlessWaylandState {
     /// As [`Self::key_wakes_or_is_swallowed`], for a pointer button.
     pub(super) fn button_wakes_or_is_swallowed(&mut self, button: u32, state: ButtonState) -> bool {
         let pressed = state == ButtonState::Pressed;
-        let swallowed = self.screen.swallow_button(button, pressed);
+        let swallowed = self.screen.swallow_button(button, pressed, Instant::now());
         if pressed || !self.screens_dark() {
             self.notify_input_activity();
         }

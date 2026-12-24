@@ -1,5 +1,5 @@
 //! Layer surfaces other than the Trellis bar ("free" layer surfaces): where they go, how
-//! they are drawn, and exclusive keyboard focus.
+//! they are drawn, and their keyboard focus.
 //!
 //! Trellis's own bar (`trellis-shell --layer-shell`, namespace [`TRELLIS_BAR_NAMESPACE`]) keeps
 //! its long-standing path in `wayland_headless.rs`: stretched across the output at the
@@ -16,6 +16,10 @@
 //!   gets it back as soon as that surface unmaps or is destroyed. The window-management focus
 //!   (`focused_window_id`, the `Super+N` note target) never moves. Compositor keybinds still
 //!   run first. The session lock always wins.
+//! - **On demand**: a `top`/`overlay` surface asking for `on_demand` gets the keyboard when it
+//!   is clicked, and gives it up when a window is clicked, a focus chord is used or the user
+//!   opens a window. It stays on screen meanwhile. Trellis's chat panel also gets it when it
+//!   appears. An `exclusive` surface comes first and hands the keyboard back afterwards.
 //! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar,
 //!   but only inside its `wl_surface.set_input_region`, so clicks next to a notification card
 //!   (or anywhere on a display-only overlay) reach what is below.
@@ -27,10 +31,13 @@
 //!   used.
 //! - sway (`sway/desktop/layer_shell.c`, MIT) and `dwl` (`dwl.c` `arrangelayers`, GPL;
 //!   behavior only) both give exclusive focus on map, keep the previously focused window
-//!   recorded, and refocus it when the layer unmaps; niri does the same and additionally
-//!   lets `on_demand` surfaces take focus on click. Trellis does exclusive only for now:
-//!   an `on_demand` surface gets no keyboard (known limit, recorded in STATUS.md's open
-//!   items when it matters).
+//!   recorded, and refocus it when the layer unmaps; niri does the same.
+//! - `on_demand` (behavior only): niri (`src/handlers/layer_shell.rs`,
+//!   `layer_shell_on_demand_focus`), sway (`handle_map`) and Hyprland (`LayerSurface::onMap`)
+//!   focus such a surface when it maps and when it is clicked, until something else is
+//!   focused; an exclusive one still wins. Trellis differs in one point: when one maps, only
+//!   its own chat panel gets the focus, because the user asked for that with a chord. Any
+//!   other client could appear in the middle of typing.
 //! - Hyprland and `KWin` render `overlay` above fullscreen windows and `top` below them;
 //!   Trellis has no separate fullscreen layer yet, so both go above all windows.
 
@@ -45,6 +52,7 @@ use smithay::wayland::shell::wlr_layer::{
 };
 use smithay::wayland::viewporter::ViewportCachedState;
 use trellis_proto::Rect;
+use trellis_proto::chat_signal::CHAT_PANEL_NAMESPACE;
 
 use super::{CapturedShmBuffer, FloatingShmPlacement, HeadlessWaylandState};
 use crate::layer_geometry::{
@@ -181,7 +189,7 @@ fn logical_shm_size(surface: &WlSurface, buf: &CapturedShmBuffer) -> (u32, u32) 
 
 impl HeadlessWaylandState {
     /// The output as a logical rectangle at the origin.
-    const fn output_rect(&self) -> Rect {
+    pub(super) const fn output_rect(&self) -> Rect {
         Rect {
             x: 0,
             y: 0,
@@ -311,37 +319,14 @@ impl HeadlessWaylandState {
             .collect()
     }
 
-    /// CPU path: blits the free layer surfaces above or below the windows onto `fb`.
-    pub(super) fn blit_free_layers(
-        &self,
-        fb: &mut crate::headless_render::Framebuffer,
-        above: bool,
-    ) {
-        for p in self.free_layer_placements(above) {
-            let blit_scale = (self.output_scale.max(1) / p.buffer.buffer_scale.max(1)).max(1);
-            fb.blit_rgba_scaled_clipped(
-                p.phys_x,
-                p.phys_y,
-                p.buffer.width,
-                p.buffer.height,
-                &p.buffer.rgba,
-                blit_scale,
-                Rect {
-                    x: p.phys_x,
-                    y: p.phys_y,
-                    width: p.phys_w,
-                    height: p.phys_h,
-                },
-            );
-        }
-    }
-
     /// The surface that holds exclusive keyboard focus: the newest mapped free layer surface
-    /// on `overlay` (else `top`) with `exclusive` keyboard interactivity.
+    /// on `overlay` (else `top`) with `exclusive` keyboard interactivity. One that is overdue
+    /// to close does not count, so a hung client cannot keep the keyboard.
     pub(super) fn exclusive_keyboard_layer(&self) -> Option<WlSurface> {
         let mapped = |ls: &&LayerSurface| {
             let id = ls.wl_surface().id();
-            self.shm_buffers.contains_key(&id) || self.dmabuf_buffers.contains_key(&id)
+            Some(&id) != self.overdue_layer.as_ref()
+                && (self.shm_buffers.contains_key(&id) || self.dmabuf_buffers.contains_key(&id))
         };
         [Layer::Overlay, Layer::Top].into_iter().find_map(|wanted| {
             self.layer_surfaces
@@ -357,13 +342,65 @@ impl HeadlessWaylandState {
         })
     }
 
-    /// Re-syncs keyboard focus if the exclusive layer surface changed (one just mapped,
-    /// unmapped, or changed its interactivity).
+    /// The layer surface that has the keyboard: the exclusive one, else the `on_demand` one the
+    /// user last chose, as long as it is on screen.
+    pub(super) fn keyboard_layer(&self) -> Option<WlSurface> {
+        self.exclusive_keyboard_layer().or_else(|| {
+            self.on_demand_layer
+                .clone()
+                .filter(|s| self.is_on_demand(s))
+        })
+    }
+
+    /// Whether `surface` is a mapped `on_demand` layer surface that may have the keyboard.
+    fn is_on_demand(&self, surface: &WlSurface) -> bool {
+        let id = surface.id();
+        Some(&id) != self.overdue_layer.as_ref()
+            && (self.shm_buffers.contains_key(&id) || self.dmabuf_buffers.contains_key(&id))
+            && self
+                .layer_surfaces
+                .iter()
+                .find(|ls| ls.wl_surface() == surface)
+                .map(cached_state)
+                .is_some_and(|state| {
+                    matches!(state.layer, Layer::Top | Layer::Overlay)
+                        && state.keyboard_interactivity == KeyboardInteractivity::OnDemand
+                })
+    }
+
+    /// Gives `surface` the keyboard if it is an `on_demand` layer surface.
+    pub(super) fn focus_on_demand_layer(&mut self, surface: &WlSurface) {
+        if self.is_on_demand(surface) {
+            self.on_demand_layer = Some(surface.clone());
+            self.sync_keyboard_focus();
+        }
+    }
+
+    /// Lets the focused window have the keyboard instead of an `on_demand` layer surface.
+    /// Returns whether one had it; the caller then syncs the focus.
+    pub(crate) fn release_on_demand_layer(&mut self) -> bool {
+        self.on_demand_layer.take().is_some()
+    }
+
+    /// Focuses the chat panel when it appears (its first commit with content).
+    pub(super) fn focus_new_chat_panel(&mut self, layer: &LayerSurface) {
+        let surface = layer.wl_surface();
+        if has_namespace(layer, CHAT_PANEL_NAMESPACE)
+            && self.seen_chat_panel.as_ref() != Some(&surface.id())
+            && self.is_on_demand(surface)
+        {
+            self.seen_chat_panel = Some(surface.id());
+            self.on_demand_layer = Some(surface.clone());
+        }
+    }
+
+    /// Re-syncs keyboard focus if the layer surface that has the keyboard changed (one just
+    /// mapped, unmapped, or changed its interactivity).
     pub(super) fn refresh_exclusive_layer_focus(&mut self) {
         if self.session_locked {
             return;
         }
-        let wanted = self.exclusive_keyboard_layer();
+        let wanted = self.keyboard_layer();
         let current = self.keyboard.current_focus();
         let holds = |s: &Option<WlSurface>| {
             s.as_ref()

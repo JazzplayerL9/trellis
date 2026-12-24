@@ -18,7 +18,8 @@ use clap::{Parser, ValueEnum};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tracing::{info, warn};
-use trellis_comp::headless_render::render_desktop_snapshot;
+use trellis_comp::headless_render::{render_desktop_over, render_desktop_snapshot};
+use trellis_comp::look::backdrop::gradient;
 use trellis_comp::runtime_config::{default_user_config_path, load_config_or_default};
 use trellis_comp::{CompositorCore, HeadlessWaylandServer, NewWindowSpec, TagMask, WindowKind};
 use trellis_proto::{
@@ -105,6 +106,44 @@ struct Cli {
     render_preview: Option<PathBuf>,
 }
 
+/// Renders the tiled preview layout plus a floating note at scale 2, to show corners, the
+/// shadow and the focused border at the resolution they are meant for.
+fn write_look_preview(
+    config: &TrellisConfig,
+    tiled: &CompositorCore,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    const SCALE: u32 = 2;
+    let mut wm = tiled.export_wm_state();
+    let note = trellis_proto::WindowSummary {
+        id: u64::MAX,
+        app_id: "trellis-note".to_owned(),
+        title: "FLOATING NOTE".to_owned(),
+        output: "HEADLESS-0".to_owned(),
+        tag_mask: 1,
+        floating: true,
+        fullscreen: false,
+        urgent: false,
+        pid: None,
+        geometry: Rect {
+            x: 430,
+            y: 210,
+            width: 420,
+            height: 300,
+        },
+    };
+    wm.focused_window_id = Some(note.id);
+    wm.windows.push(note);
+    let snapshot = StateSnapshot {
+        config: config.clone(),
+        wm,
+        ..StateSnapshot::default()
+    };
+    let backdrop = gradient(1280 * SCALE, 720 * SCALE, &config.theme);
+    render_desktop_over(backdrop, &snapshot, "SAT NOV 28  22:15", SCALE).write_png(path)?;
+    Ok(())
+}
+
 fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let config = TrellisConfig::default();
     let mut core = CompositorCore::new(config.clone())?;
@@ -153,6 +192,8 @@ fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         core.focus_window(Some(term));
         core.set_urgent(bg, true);
     }
+
+    write_look_preview(&config, &core, &out_dir.join("trellis-look-floating.png"))?;
 
     let normal_snap = StateSnapshot {
         config,

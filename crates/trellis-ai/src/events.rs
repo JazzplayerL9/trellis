@@ -65,6 +65,9 @@ impl<W: Write> ChainObserver for EventStream<W> {
                 name: name.clone(),
                 label: describe_tool(name, input),
             },
+            BrainEvent::ConversationLost { provider } => AiEvent::NewConversation {
+                provider: *provider,
+            },
             BrainEvent::Done { .. } => return,
         };
         self.emit(&line);
@@ -93,9 +96,8 @@ pub fn outcome_event(answer: &Result<Outcome, ChainError>) -> AiEvent {
             kind: match error {
                 ChainError::Paused(Paused::Blackout | Paused::Unreadable) => AiErrorKind::Blackout,
                 ChainError::NoneAvailable(_) => AiErrorKind::Unavailable,
-                ChainError::Paused(Paused::Interrupted) | ChainError::Failed { .. } => {
-                    AiErrorKind::Failed
-                }
+                ChainError::Paused(Paused::Interrupted | Paused::TooLong)
+                | ChainError::Failed { .. } => AiErrorKind::Failed,
             },
             provider: match error {
                 ChainError::Failed { provider, .. } => Some(*provider),

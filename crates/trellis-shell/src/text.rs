@@ -375,6 +375,10 @@ struct Placed {
     glyph: u32,
     x: f32,
     y: f32,
+    /// Its advance.
+    advance: f32,
+    /// Byte offset of the characters it stands for.
+    cluster: usize,
 }
 
 enum Engine {
@@ -425,7 +429,7 @@ const fn sanitize_size(size_px: f32) -> f32 {
 }
 
 /// Rounds a non-negative pixel length up to a whole pixel count.
-const fn ceil_px(v: f32) -> u32 {
+pub(crate) const fn ceil_px(v: f32) -> u32 {
     let c = v.max(0.0).ceil();
     if c.is_finite() {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -585,6 +589,57 @@ impl TextRenderer {
             Engine::Pixel => text_pixel_width(text, pixel_scale(size_px)),
             Engine::Outline(engine) => ceil_px(engine.layout(text, size_px).1),
         }
+    }
+
+    /// Where `text` can be cut and how wide it is up to there: for every group of characters
+    /// drawn as a unit, in order, the byte offset of its end and the advance up to it in
+    /// pixels. One shaping for the whole text, so finding many line breaks stays cheap.
+    #[must_use]
+    pub fn advances(&self, text: &str, size_px: f32) -> Vec<(usize, f32)> {
+        let size_px = sanitize_size(size_px);
+        // `(start, advance)` of each group.
+        let mut groups: Vec<(usize, f32)> = match &self.engine {
+            Engine::Pixel => {
+                let each = text_pixel_width("ab", pixel_scale(size_px))
+                    .saturating_sub(text_pixel_width("a", pixel_scale(size_px)));
+                // A few dozen pixels.
+                #[allow(clippy::cast_precision_loss)]
+                let each = each as f32;
+                text.char_indices().map(|(at, _)| (at, each)).collect()
+            }
+            Engine::Outline(engine) => engine
+                .layout(text, size_px)
+                .0
+                .iter()
+                .map(|glyph| (glyph.cluster, glyph.advance))
+                .collect(),
+        };
+        // Right-to-left runs come in visual order.
+        groups.sort_by_key(|(start, _)| *start);
+        groups.dedup_by(|next, group| {
+            let same = next.0 == group.0;
+            if same {
+                group.1 += next.1;
+            }
+            same
+        });
+        let ends = groups
+            .iter()
+            .skip(1)
+            .map(|(start, _)| *start)
+            .chain(std::iter::once(text.len()));
+        let mut x = 0.0;
+        let mut out: Vec<(usize, f32)> = ends
+            .zip(&groups)
+            .map(|(end, (_, advance))| {
+                x += advance;
+                (end, x)
+            })
+            .collect();
+        if out.is_empty() && !text.is_empty() {
+            out.push((text.len(), 0.0));
+        }
+        out
     }
 
     /// `text` shortened to fit `max_width` pixels, ending in an ellipsis when cut.
@@ -807,6 +862,10 @@ impl OutlineEngine {
                     glyph: info.glyph_id,
                     x: dx.mul_add(k, pen),
                     y: -dy * k,
+                    advance: adv * k,
+                    cluster: usize::try_from(info.cluster)
+                        .unwrap_or(usize::MAX)
+                        .saturating_add(start),
                 });
                 pen = adv.mul_add(k, pen);
             }
@@ -1335,6 +1394,24 @@ mod tests {
         let _ = t.draw(&mut c, u32::MAX, u32::MAX, "text", f32::NAN, FG);
         let _ = t.draw(&mut c, 0, 1, "\u{0}\u{200d}\t", 1.0e9, FG);
         assert_eq!(t.measure("x", f32::INFINITY), t.measure("x", 13.0));
+        Ok(())
+    }
+
+    #[test]
+    fn advances_end_where_measuring_ends() -> Result<(), TextError> {
+        for face in [test_renderer()?, TextRenderer::pixel_fallback()] {
+            assert_eq!(face.advances("", 16.0), []);
+            let text = "Wide \u{e9}t\u{e9} text, twice";
+            let advances = face.advances(text, 16.0);
+            assert_eq!(advances.len(), text.chars().count());
+            assert_eq!(advances.last().map(|a| a.0), Some(text.len()));
+            for (end, x) in &advances {
+                let measured = face.measure(text.get(..*end).unwrap_or("?"), 16.0);
+                // Kerning with the next letter, rounding, and the pixel font's last gap.
+                assert!(ceil_px(*x).abs_diff(measured) <= 2, "{end}: {x} {measured}");
+            }
+            assert!(advances.is_sorted_by(|a, b| a.0 < b.0 && a.1 <= b.1));
+        }
         Ok(())
     }
 }

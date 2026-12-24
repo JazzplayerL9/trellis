@@ -16,6 +16,8 @@
 //!   newline-delimited JSON encoding/decoding used over local Unix domain sockets.
 //! - **Stay awake ([`stay_awake`]):** the levels, trigger words, file paths and status format
 //!   shared by the compositor, `trellis-awake` and the bar.
+//! - **Look limits ([`look_config`]):** bounds and checks for the `[theme]` keys behind rounded
+//!   corners, shadows, wallpaper and animations.
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
 //! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
@@ -49,6 +51,7 @@ pub mod ipc;
 pub mod launcher_config;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
+pub mod look_config;
 pub mod notifications_config;
 pub mod power;
 pub mod runtime_paths;

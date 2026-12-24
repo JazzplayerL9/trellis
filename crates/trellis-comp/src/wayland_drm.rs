@@ -41,14 +41,13 @@ use smithay::utils::{DeviceFd, Physical, Size, Transform};
 use thiserror::Error;
 use tracing::{info, warn};
 use trellis_proto::config::RgbaColor;
-use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
+use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker, KeyModifiers};
 use crate::gles_composite::{
     ShmTextureCache, composite_frame_gles, render_output_capture_gles, render_window_capture_gles,
     upload_base_texture,
 };
-use crate::headless_render::render_desktop_snapshot;
 use crate::reload::{
     consume_reload_trigger, save_reload_checkpoint_degrading, take_reload_checkpoint,
 };
@@ -56,8 +55,8 @@ use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::wayland_headless::{
-    CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError, HeadlessWaylandServer,
-    HeadlessWaylandState,
+    BaseFrame, CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError,
+    HeadlessWaylandServer, HeadlessWaylandState,
 };
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
@@ -268,10 +267,9 @@ struct DrmRuntime {
     config: TrellisConfig,
     config_poller: ConfigFilePoller,
     last_clock_text: String,
-    /// Cached GPU upload of the static CPU base frame (backdrop + fallback bar, or black when
-    /// locked). `None` means layout/theme/clock/lock changed and the base must be re-rendered;
-    /// cursor motion, `wl_shm` commits, and GPU-client frames reuse it as is.
-    base_tex: Option<GlesTexture>,
+    /// GPU upload of the base frame (the backdrop, usually nothing else) and what it shows. It
+    /// is uploaded again only when that changes, not on every layout or focus change.
+    base_tex: Option<(BaseFrame, GlesTexture)>,
     /// Per-surface cached GPU textures for `wl_shm` windows and the software cursor.
     shm_cache: ShmTextureCache,
     outputs: HashMap<crtc::Handle, ActiveDrmOutput>,
@@ -314,10 +312,8 @@ impl DrmRuntime {
         self.render_all_outputs();
     }
 
-    /// Something the CPU base frame shows changed (layout, focus, bar, clock, privacy, a
-    /// `wl_shm` window, ...): re-render and re-upload it on the next frame.
-    fn mark_scene_dirty(&mut self) {
-        self.base_tex = None;
+    /// Something on screen changed (layout, focus, bar, clock, privacy, a window, ...).
+    const fn mark_scene_dirty(&mut self) {
         self.dirty = true;
     }
 
@@ -459,45 +455,30 @@ impl DrmRuntime {
         }
     }
 
-    /// The cached GPU base frame (backdrop + fallback bar, or black while locked), rendering
-    /// and uploading it first if the scene changed. `None` if the upload failed.
+    /// The GPU base frame, rendering and uploading it first if what it shows changed. `None`
+    /// if the upload failed. Not used while the session is locked.
     fn base_texture(&mut self) -> Option<GlesTexture> {
-        if let Some(tex) = &self.base_tex {
+        let privacy = self.server.state().core.privacy_gate().state();
+        let ai = AiStatusState {
+            provider_mode: AiProviderMode::Local,
+            model_label: "drm".to_owned(),
+            voice_state: if privacy.active {
+                VoiceState::BlackoutSevered
+            } else {
+                VoiceState::Off
+            },
+            quota_remaining_pct: None,
+        };
+        self.last_clock_text = format_local_clock_with(&self.config.bar.clock_format);
+        let wanted = self.server.state().base_frame(privacy, ai);
+        if let Some((shown, tex)) = &self.base_tex
+            && *shown == wanted
+        {
             return Some(tex.clone());
         }
-        let privacy = self.server.state().core.privacy_gate().state();
-        let snapshot = StateSnapshot {
-            config: self.config.clone(),
-            // What is on screen: a pending layout transaction keeps resized tiles (and
-            // their window cards in this base frame) at their previous geometry.
-            wm: self.server.state().presented_wm_state(),
-            privacy: privacy.clone(),
-            ai: AiStatusState {
-                provider_mode: AiProviderMode::Local,
-                model_label: "drm".to_owned(),
-                voice_state: if privacy.active {
-                    VoiceState::BlackoutSevered
-                } else {
-                    VoiceState::Off
-                },
-                quota_remaining_pct: None,
-            },
-            ..StateSnapshot::default()
-        };
-        let output_scale = self.server.state().output_scale();
-        let clock_text = format_local_clock_with(&self.config.bar.clock_format);
-        self.last_clock_text.clone_from(&clock_text);
-        let mut logical_fb = render_desktop_snapshot(&snapshot, &clock_text);
-        if self.server.state().is_session_locked() {
-            // Fail closed: never show window titles/bar behind (or before) the lock surface.
-            logical_fb.blank_for_session_lock();
-        }
-        let base_fb = logical_fb.upscale_integer(output_scale);
-        // Static backdrop + fallback bar only: `wl_shm` windows and the cursor are
-        // composited on the GPU via `ShmTextureCache` so SHM commits never rebuild `base_tex`.
-        match upload_base_texture(&mut self.renderer, &base_fb) {
+        match upload_base_texture(&mut self.renderer, &wanted.render()) {
             Ok(tex) => {
-                self.base_tex = Some(tex.clone());
+                self.base_tex = Some((wanted, tex.clone()));
                 Some(tex)
             }
             Err(err) => {
@@ -541,7 +522,7 @@ impl DrmRuntime {
                         render_output_capture_gles(
                             &mut self.renderer,
                             phys,
-                            &base_tex,
+                            Some(&base_tex),
                             &mut self.shm_cache,
                             state,
                             job.paint_cursors(),
@@ -567,9 +548,13 @@ impl DrmRuntime {
         let privacy = self.server.state().core.privacy_gate().state();
         let wm = self.server.wm_state();
         self.supervisor.publish_if_changed(&wm, &privacy);
-        let Some(base_tex) = self.base_texture() else {
+        // Animations are drawn for the moment of this frame, not of the last pump.
+        self.server.state_mut().tick_look();
+        let locked = self.server.state().is_session_locked();
+        let base_tex = if locked { None } else { self.base_texture() };
+        if base_tex.is_none() && !locked {
             return;
-        };
+        }
         let output_scale = self.server.state().output_scale();
 
         let privacy_col =
@@ -596,7 +581,7 @@ impl DrmRuntime {
             if let Err(err) = render_one_output(
                 &mut self.renderer,
                 out,
-                &base_tex,
+                base_tex.as_ref(),
                 &mut self.shm_cache,
                 wayland_state,
                 privacy.active,
@@ -615,7 +600,7 @@ impl DrmRuntime {
 fn render_one_output(
     renderer: &mut GlesRenderer,
     out: &mut ActiveDrmOutput,
-    base_tex: &GlesTexture,
+    base_tex: Option<&GlesTexture>,
     shm_cache: &mut ShmTextureCache,
     state: &HeadlessWaylandState,
     privacy_active: bool,
@@ -1022,7 +1007,7 @@ impl DrmRuntime {
             self.last_clock_text = now_clock;
             self.mark_scene_dirty();
         }
-        if let Some(updated_cfg) = self.config_poller.poll_changed() {
+        if let Some(updated_cfg) = self.config_poller.poll_changed(&self.config) {
             if let Err(err) = self.server.state_mut().apply_config(updated_cfg.clone()) {
                 warn!(error = %err, "failed applying hot-reloaded trellis.toml");
             } else {
@@ -1038,8 +1023,9 @@ impl DrmRuntime {
             }
         }
         if consume_reload_trigger(&self.runtime_dir) {
-            if self.server.state().is_session_locked() {
-                warn!("ignoring trellis-reload trigger while the session is locked");
+            let state = self.server.state();
+            if state.is_session_locked() || state.awaits_lock() {
+                warn!("ignoring trellis-reload trigger while the session is locked or locking");
             } else {
                 self.request_reload();
             }
