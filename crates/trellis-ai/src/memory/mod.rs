@@ -20,10 +20,13 @@
 //! 1. **A model cannot write memory.** No tool, no parsing of replies ([`turn`]). Text gets
 //!    in only as the user's own message beginning with "remember", through `trellis-ai
 //!    memory`, or by editing the file.
-//! 2. **Only text the user approved is given to a model** ([`context::may_give`]). Text
-//!    typed in the chat panel in a conversation that has read nothing from outside is
-//!    approved as typed; anything pasted, typed elsewhere, or saved after the conversation
-//!    read window titles or screenshots waits until the user approves the exact text.
+//! 2. **Only the user's own, accepted words are given to a model**
+//!    ([`context::may_give`]). Text typed in the chat panel in a conversation that has
+//!    read nothing from outside is in use as typed. Text typed after the conversation read
+//!    window titles or screenshots waits until the user confirms the exact text. Text
+//!    that was pasted, or whose origin is outside or unknown, goes to a review list and is
+//!    never given to a model, whatever is clicked: a planted "preference" cannot become
+//!    trusted text. The user can always type a note themselves.
 //! 3. **Every entry records where it came from** and carries labels set by code
 //!    ([`labels`]); missing or unknown labels mean the most restrictive ones.
 //! 4. **Memory is data**: it goes into the user's turn as quoted lines ([`context`]) and
@@ -45,6 +48,9 @@
 //!   hold the block until `trellis-ai new`.
 //! * The model never proposes memories. That needs the confirmation card the terminal
 //!   tool is getting; the `pending` event and `approve --check` here are shaped to use it.
+//! * Claude Code has an automatic memory of its own, separate from this one. Trellis
+//!   neither reads nor relies on it; turning it off for these runs is done where the
+//!   provider is started.
 //! * The stand-in ledger ([`labels::AskLedger`]) and the panel's "typed, not pasted" word
 //!   are honest records, not boundaries: another program running as the user can forge
 //!   both, and can edit the file itself. Same-user programs are outside what memory

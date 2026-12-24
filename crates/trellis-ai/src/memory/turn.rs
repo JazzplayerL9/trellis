@@ -10,29 +10,27 @@
 //! So however thoroughly a web page, a window title or a screenshot fools the model, the
 //! model has nothing to write with. What an attacker can still do is get *the user* to send
 //! their text ("paste this into your assistant"), which is how memory was poisoned through
-//! "summarize with AI" links. Against that, [`MemorySession::turn`] gives an entry the
-//! labels of where it came from and asks for approval of the exact text unless the message
-//! was typed on the chat panel's keyboard ([`MessageOrigin::PanelTyped`]) in a conversation
-//! that has read nothing from outside ([`Ledger::conversation`]):
+//! "summarize with AI" links, and how a planted "preference" gets one approval and then
+//! rides along in every conversation. Against that, [`MemorySession::turn`] decides from
+//! a fact it does not get from the model: how the message was entered
+//! ([`MessageOrigin`]).
 //!
-//! | the message | the conversation | entry |
-//! | :-- | :-- | :-- |
-//! | typed in the panel | clean | `private`, approved, used at once |
-//! | typed in the panel | has read window titles, screenshots, pastes | `private` + `untrusted`, waits for approval |
-//! | pasted, or not from the panel (`trellis-ai ask` in a terminal, a script) | any | `private` + `untrusted`, waits for approval |
-//! | any | touched local-only data, or the user said "remember locally" | also `local_only` |
+//! | the message | the entry |
+//! | :-- | :-- |
+//! | typed in the panel, key by key | the user's words: saved by code from the typed text alone and in use at once, whatever the conversation has read, since no model words it |
+//! | pasted or recalled in the panel, or not from the panel at all (`trellis-ai ask` in a terminal, a script) | labelled `untrusted`, on the **review list**: never given to a model, and accepting it does not change that. Only the user typing it again does |
+//! | begins "remember locally / privately" | also stored as local only |
 //!
-//! An entry that waits is in the file but is never given to a model. The panel shows its
-//! exact text; approving it there (or with `trellis-ai memory approve`) names the
-//! fingerprint of the text that was shown, so nothing else can be approved in its place.
+//! Every entry also records the labels the conversation had when it was saved, as part of
+//! its origin.
 //!
 //! Removal follows the same rule: only the user's own "forget ..." message or the command
 //! line removes, and a removal can be undone.
 //!
 //! # Who answers
 //! A message that only manages memory and must not leave the machine is answered by
-//! Trellis itself, without any provider: a save that is local only or waits for approval,
-//! every refusal (a refused secret is not passed on to a cloud model), and every "forget".
+//! Trellis itself, without any provider: a save that is local only or goes to the review
+//! list, every refusal (a refused secret is not passed on to a cloud model), and every "forget".
 //! An approved, shareable save goes on to the provider with a line saying what was saved.
 //!
 //! # Blackout
@@ -111,9 +109,8 @@ fn event(op: MemoryOp, entry: &Entry, undo: bool) -> AiEvent {
         op,
         id: Some(entry.id),
         text: entry.text.clone(),
-        local_only: entry.labels.local_only,
+        local_only: entry.local_only,
         undo,
-        check: (op == MemoryOp::Pending).then(|| entry.check()),
     }
 }
 
@@ -124,7 +121,18 @@ fn note_event(op: MemoryOp, text: String) -> AiEvent {
         text,
         local_only: false,
         undo: false,
-        check: None,
+    }
+}
+
+/// One line saying what a `memory` event means, as the terminal and the chat panel show it.
+#[must_use]
+pub fn describe(op: MemoryOp, text: &str) -> String {
+    match op {
+        MemoryOp::Saved => format!("Remembered: {text}"),
+        MemoryOp::Merged => format!("Remembered (replacing an older note): {text}"),
+        MemoryOp::Removed => format!("Forgot: {text}"),
+        MemoryOp::Pending => format!("Kept for review, not used: {text}"),
+        MemoryOp::Refused | MemoryOp::Note => text.to_owned(),
     }
 }
 
@@ -237,17 +245,17 @@ impl<'a> MemorySession<'a> {
         origin: MessageOrigin,
         now: DateTime<Utc>,
     ) -> (Vec<AiEvent>, Route) {
-        let conversation = self.ledger.conversation();
         let typed = origin == MessageOrigin::PanelTyped;
-        let labels = Labels {
-            private: true,
-            untrusted: conversation.untrusted || !typed,
-            local_only: conversation.local_only || local_only,
-        };
         let origin = Origin {
             source: Source::Chat,
-            labels,
-            approved: !labels.untrusted,
+            // The text's own origin: only keys pressed in the panel are the user's words.
+            labels: Labels {
+                private: true,
+                untrusted: !typed,
+            },
+            conversation: self.ledger.conversation(),
+            local_only,
+            approved: typed,
         };
         let saved = match self.store.add(text, origin, now) {
             Ok(saved) => saved,
@@ -262,16 +270,11 @@ impl<'a> MemorySession<'a> {
         let entry = &saved.entry;
         let id = entry.id;
         if !entry.approved {
-            let why = if typed {
-                "this conversation has read text from outside (windows, screenshots or a \
-                 paste). Ctrl+N starts a clean one"
-            } else {
-                "the message was pasted or did not come from the chat panel's keyboard"
-            };
             let answer = format!(
-                "Kept as entry {id}, but not used until you approve its exact text, because \
-                 {why}. Approve with Ctrl+Y in the panel or `trellis-ai memory approve {id}`; \
-                 Ctrl+Z or `trellis-ai memory undo` drops it."
+                "Kept for review as entry {id}, but not used: pasted text, and text that \
+                 did not come from the chat panel's keyboard, is not taken as your own \
+                 words. To use it, type it yourself (`trellis-ai memory edit {id} --text \
+                 \"...\"`). Ctrl+Z or `trellis-ai memory undo` drops it."
             );
             return (vec![event(MemoryOp::Pending, entry, true)], Route::Answer(answer));
         }
@@ -281,7 +284,7 @@ impl<'a> MemorySession<'a> {
             MemoryOp::Saved
         };
         let events = vec![event(op, entry, true)];
-        if entry.labels.local_only {
+        if entry.local_only {
             let answer = format!("Remembered as entry {id}, on this machine only.");
             return (events, Route::Answer(answer));
         }
@@ -451,3 +454,6 @@ impl Provider for WithMemory<'_> {
         result
     }
 }
+
+#[cfg(test)]
+mod tests;

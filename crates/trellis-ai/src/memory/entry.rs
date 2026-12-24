@@ -58,15 +58,30 @@ pub struct Entry {
     /// proposed (a later version) can never be mistaken for one the user wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<AiProvider>,
-    /// Its labels ([`Labels`]), set by code. Missing means every label.
+    /// The labels of the text itself ([`Labels`]), set by code. `untrusted` means the words
+    /// may not be the user's own (pasted, recalled, from outside the panel, unknown), and
+    /// such an entry is never given to a model, approved or not. Missing means every label.
     #[serde(default)]
     pub labels: Labels,
-    /// Whether the user approved this exact text in trusted UI (typed it themselves into a
-    /// conversation that had read nothing from outside, used `trellis-ai memory`, or
-    /// confirmed it in the panel). Only approved entries are ever given to a model.
-    /// Missing means no.
+    /// The labels of the conversation it was saved from, as the ledger knew them: the
+    /// record of what that conversation had read. Missing means every label.
+    #[serde(default)]
+    pub conversation: Labels,
+    /// Whether it is kept from providers that run off this machine. A property of the
+    /// stored entry, not a label: nothing in a conversation changes it. Missing means yes.
+    #[serde(default = "yes")]
+    pub local_only: bool,
+    /// Whether the user has accepted this exact text in trusted UI. Text typed in the panel
+    /// in a conversation that had read nothing from outside is accepted as typed, and so is
+    /// text typed into `trellis-ai memory`; anything else waits on the review list.
+    /// Accepting never removes a label. Missing means no.
     #[serde(default)]
     pub approved: bool,
+}
+
+/// The careful default for a missing `local_only`.
+const fn yes() -> bool {
+    true
 }
 
 impl Entry {
@@ -208,6 +223,8 @@ mod tests {
             source: Source::Chat,
             provider: None,
             labels: Labels::PRIVATE,
+            conversation: Labels::NONE,
+            local_only: false,
             approved: true,
         }
     }
@@ -235,6 +252,8 @@ mod tests {
         let entry: Entry = toml::from_str("text = \"x\"\n")?;
         assert_eq!((entry.id, entry.source, entry.provider), (0, Source::File, None));
         assert_eq!(entry.labels, Labels::ALL, "no labels means all of them");
+        assert_eq!(entry.conversation, Labels::ALL);
+        assert!(entry.local_only, "and it stays on this machine");
         assert!(!entry.approved, "and it waits for approval");
         assert!(toml::from_str::<Entry>("text = \"x\"\nallow = [\"close\"]\n").is_err());
         Ok(())

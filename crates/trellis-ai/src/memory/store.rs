@@ -14,13 +14,18 @@
 //! created = "2026-12-24T07:15:02Z"
 //! source = "chat"
 //! labels = ["private"]
+//! conversation = []
+//! local_only = false
 //! approved = true
 //! ```
 //!
 //! Only `text` is required in an entry written by hand. Such an entry gets a number when
-//! the file is next saved, and the careful defaults until then: every label (so it stays on
-//! this machine) and not approved (so no model sees it) until `trellis-ai memory approve`.
-//! Writing `labels = ["private"]` and `approved = true` by hand says the same thing.
+//! the file is next saved, and the careful defaults: every label, local only and not
+//! approved, so no model sees it. Writing `labels = ["private"]` and `approved = true`
+//! beside it by hand is the user saying "these are my words", and puts it in use (with
+//! `local_only = false`, for cloud providers too); so does retyping it with
+//! `trellis-ai memory edit N --text ...`. `trellis-ai memory approve` alone does not: it
+//! cannot know where text in a file came from.
 //! Comments are not kept across a save. A file that is not valid TOML, has a field this
 //! build does not know, or uses one number twice is **never used and never overwritten**:
 //! memory stays off, with a message, until the user fixes it (or runs
@@ -30,11 +35,12 @@
 //! # Keeping it small
 //! * [`Limits`]: saving is refused at `max_entries`, and an entry longer than
 //!   `max_entry_chars` is refused. Nothing is evicted silently.
-//! * Duplicates merge: a new approved entry whose key words are at least
-//!   [`SAME_ENOUGH_PERCENT`] the same as an approved one's replaces its text and keeps its
-//!   number. Newer wording wins. ("... light wallpapers" after "... dark wallpapers" differs
-//!   too much to merge; both stay until one is forgotten.) An entry waiting for approval
-//!   never merges, so it cannot change what a model is given.
+//! * Duplicates merge: a new entry that is in use, whose key words are at least
+//!   [`SAME_ENOUGH_PERCENT`] the same as those of another in use, replaces its text and
+//!   keeps its number. Newer wording wins. ("... light wallpapers" after "... dark
+//!   wallpapers" differs too much to merge; both stay until one is forgotten.) An entry on
+//!   the review list or of outside origin never merges, so it cannot change what a model
+//!   is given.
 //!
 //! # Undo
 //! The last change (save, merge, edit, approval or removal) is kept in `undo.toml` beside
@@ -72,9 +78,11 @@ const HEADER: &str = "\
 # What the Trellis AI remembers about you. You can edit this file.
 # `trellis-ai memory list` shows how it was understood; `trellis-ai memory edit` checks it.
 # Never put passwords or keys here.
-# labels: \"private\" always; \"local_only\" keeps an entry from cloud providers; \"untrusted\"
-# marks text that may not be your own words. An entry without labels has all of them.
-# approved: only approved entries are given to the AI (`trellis-ai memory approve N`).
+# An entry is given to the AI only with approved = true and without the label \"untrusted\"
+# (text that may not be your own words). An entry without labels has all of them, so for
+# an entry you write here yourself add:  labels = [\"private\"]  and  approved = true
+# local_only = true keeps an entry from cloud providers; that is also what a missing
+# local_only means.
 ";
 
 /// The store's size limits (from `[ai.memory]`).
@@ -243,8 +251,11 @@ impl Memory {
 /// Why an entry is never put into a prompt, though it is in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
-    /// The user has not approved its exact text.
+    /// The user has not accepted its exact text: it is on the review list.
     Unapproved,
+    /// Its words may not be the user's own (`untrusted`). Accepting it does not change
+    /// that; the user typing it again does (`trellis-ai memory edit N --text ...`).
+    Outside,
     /// It looks like a secret.
     Secret(Secret),
     /// It is longer than `max_entry_chars`.
@@ -257,6 +268,9 @@ pub fn held(entry: &Entry, limits: Limits) -> Option<Held> {
     if !entry.approved {
         return Some(Held::Unapproved);
     }
+    if entry.labels.untrusted {
+        return Some(Held::Outside);
+    }
     if entry.text.chars().count() > limits.max_entry_chars {
         return Some(Held::TooLong);
     }
@@ -268,9 +282,13 @@ pub fn held(entry: &Entry, limits: Limits) -> Option<Held> {
 pub struct Origin {
     /// The way it arrived.
     pub source: Source,
-    /// Its labels.
+    /// The labels of the text itself.
     pub labels: Labels,
-    /// Whether the user's approval of the exact text is already given.
+    /// The labels of the conversation it was saved from.
+    pub conversation: Labels,
+    /// Whether it is kept from providers off this machine.
+    pub local_only: bool,
+    /// Whether the user's acceptance of the exact text is already given.
     pub approved: bool,
 }
 
@@ -442,18 +460,23 @@ impl Store {
     ) -> Result<Saved, StoreError> {
         let text = self.admit(text)?;
         let labels = origin.labels.with(Labels::PRIVATE);
+        // Only text that is in use merges, and only into text that is in use: what waits
+        // or came from outside can never change what a model is given.
+        let mergeable = origin.approved && !labels.untrusted;
         self.change(now, |memory| {
             let twin = memory
                 .entries
                 .iter_mut()
-                .filter(|old| origin.approved && old.approved)
+                .filter(|old| mergeable && held(old, self.limits).is_none())
                 .find(|old| same_enough(&text, &old.text));
             if let Some(old) = twin {
                 let before = old.clone();
                 old.text = text;
                 old.source = origin.source;
-                // Labels only grow: a merge never makes an entry travel further.
+                // A merge never makes an entry travel further, and labels only grow.
+                old.local_only |= origin.local_only;
                 old.labels = old.labels.with(labels);
+                old.conversation = old.conversation.with(origin.conversation);
                 let saved = Saved {
                     entry: old.clone(),
                     merged: true,
@@ -470,6 +493,8 @@ impl Store {
                 source: origin.source,
                 provider: None,
                 labels,
+                conversation: origin.conversation,
+                local_only: origin.local_only,
                 approved: origin.approved,
             };
             memory.entries.push(entry.clone());
@@ -513,18 +538,20 @@ impl Store {
                 entry.source = Source::Cli;
                 entry.provider = None;
                 entry.labels.untrusted = false;
+                entry.conversation = Labels::NONE;
                 entry.approved = true;
             }
             if let Some(local_only) = edit.local_only {
-                entry.labels.local_only = local_only;
+                entry.local_only = local_only;
             }
             Ok(())
         })
     }
 
-    /// Records the user's approval of entry `id`. `check` is the fingerprint of the text
-    /// they were shown ([`Entry::check`]); the approval counts only for that exact text.
-    /// The labels stay: approval says the user has read it, not where it came from.
+    /// Records the user's acceptance of entry `id`. `check` is the fingerprint of the text
+    /// they were shown ([`Entry::check`]); the acceptance counts only for that exact text.
+    /// The labels stay: acceptance says the user has read it, not where it came from, so
+    /// an `untrusted` entry is still not given to any model afterwards ([`held`]).
     ///
     /// # Errors
     /// [`StoreError::NoSuchEntry`], [`StoreError::Changed`], what [`Self::admit`] refuses
@@ -606,6 +633,20 @@ impl Store {
         dir.write(FILE_NAME, memory.render()?.as_bytes())?;
         dir.remove(UNDO_NAME)?;
         Ok(done)
+    }
+
+    /// Makes an empty memory file if there is none, so that an editor has one to open.
+    ///
+    /// # Errors
+    /// [`StoreError::Io`].
+    pub fn ensure_file(&self) -> Result<(), StoreError> {
+        let dir = PrivateDir::open(&self.dir, true)?
+            .ok_or_else(|| StoreError::Io("the folder is missing".to_owned()))?;
+        dir.lock()?;
+        if dir.read(FILE_NAME, MAX_FILE_BYTES)?.is_none() {
+            dir.write(FILE_NAME, Memory::default().render()?.as_bytes())?;
+        }
+        Ok(())
     }
 
     /// Reads the small file `name` kept beside the memory (see [`crate::memory::context`]).

@@ -14,7 +14,7 @@
 //! | `tool` | `name`, `label` | it used a tool; `label` is a short human phrase |
 //! | `new_conversation` | `provider` | it no longer has the last conversation; what follows is a new one |
 //! | `skipped` | `provider`, `reason` | this provider was unavailable, the next one is tried |
-//! | `memory` | `op`, `id`?, `text`, `local_only`, `undo`, `check`? | Trellis changed (or refused to change) what it remembers; see [`MemoryOp`] |
+//! | `memory` | `op`, `id`?, `text`, `local_only`, `undo` | Trellis changed (or refused to change) what it remembers; see [`MemoryOp`] |
 //! | `done` | `provider`?, `result`, `cost_usd`? | answered; `result` is the final reply. No `provider` means Trellis answered itself (a memory command), and no model was asked |
 //! | `error` | `kind`, `provider`?, `message` | no answer; `kind` is `blackout`, `unavailable` or `failed` |
 //!
@@ -70,8 +70,8 @@ pub enum MemoryOp {
     Merged,
     /// An entry was removed; `text` is what it said.
     Removed,
-    /// An entry was kept but is not used until the user approves its exact `text`
-    /// (`trellis-ai memory approve ID --check CHECK`).
+    /// An entry was kept on the review list and is not used: its `text` may not be the
+    /// user's own words (it was pasted, or did not come from the chat panel's keyboard).
     Pending,
     /// Nothing was saved; `text` is the reason.
     Refused,
@@ -135,10 +135,6 @@ pub enum AiEvent {
         /// Whether `trellis-ai memory undo` would put this change back.
         #[serde(default)]
         undo: bool,
-        /// For [`MemoryOp::Pending`]: the fingerprint of `text`, which an approval must
-        /// name so that it counts for this text only.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        check: Option<String>,
     },
     /// The question was answered.
     Done {
@@ -343,7 +339,6 @@ mod tests {
                 text: "I prefer dark wallpapers".into(),
                 local_only: true,
                 undo: true,
-                check: Some("af63dc4c8601ec8c".into()),
             },
             AiEvent::Done {
                 provider: Some(AiProvider::Local),
@@ -388,7 +383,6 @@ mod tests {
                 text: "x".into(),
                 local_only: false,
                 undo: true,
-                check: None,
             }),
             "{\"v\":1,\"event\":\"memory\",\"op\":\"removed\",\"id\":7,\"text\":\"x\",\"local_only\":false,\"undo\":true}\n"
         );
@@ -410,7 +404,6 @@ mod tests {
                 text: "t".into(),
                 local_only: false,
                 undo: false,
-                check: None,
             }))
         );
     }

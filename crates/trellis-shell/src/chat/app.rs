@@ -96,6 +96,8 @@ pub(super) enum Incoming {
     Run(u64, RunMessage),
     /// Clipboard text.
     Pasted(String),
+    /// What a memory command (undo) said.
+    Memory(String),
 }
 
 /// The open panel's surface.
@@ -262,6 +264,12 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Incoming::Memory(said) => {
+                if !self.model.blackout() {
+                    self.model.set_notice(&said);
+                    self.dirty = true;
+                }
+            }
         }
     }
 
@@ -331,6 +339,16 @@ impl App {
         }
     }
 
+    /// Runs `trellis-ai memory ARGS` on a thread; what it says becomes the notice.
+    fn memory(&self, args: Vec<String>) {
+        let sender = self.sender.clone();
+        let program = self.ai.clone();
+        std::thread::spawn(move || {
+            let said = super::runner::memory_command(&program, &args);
+            let _ = sender.send(Incoming::Memory(said));
+        });
+    }
+
     fn stop_run(&mut self) {
         if self.model.stop()
             && let Some(run) = &self.run
@@ -378,6 +396,7 @@ impl App {
             Command::New => self.click(Hit::New),
             Command::Copy => self.copy(None),
             Command::Paste => self.paste(),
+            Command::MemoryUndo => self.memory(vec!["undo".to_owned()]),
             Command::Insert(text) => {
                 self.model.editor.insert(&text);
             }

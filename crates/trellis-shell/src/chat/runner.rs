@@ -36,6 +36,33 @@ pub fn ai_program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("trellis-ai"))
 }
 
+/// Runs `program memory ARGS` and returns the line it printed, or why it did not work.
+/// Memory commands are quick (one small file), so this simply waits for the process.
+#[must_use]
+pub fn memory_command(program: &Path, args: &[String]) -> String {
+    let output = Command::new(program)
+        .arg("memory")
+        .args(args)
+        .stdin(Stdio::null())
+        .output();
+    match output {
+        Ok(output) => {
+            let said = if output.status.success() {
+                output.stdout
+            } else {
+                output.stderr
+            };
+            let text = String::from_utf8_lossy(&said);
+            let line = text.lines().rev().find(|line| !line.trim().is_empty());
+            line.unwrap_or("The memory command said nothing.")
+                .trim()
+                .trim_start_matches("trellis-ai: ")
+                .to_owned()
+        }
+        Err(e) => format!("cannot run {}: {e}", program.display()),
+    }
+}
+
 /// What a run reports, in order; [`Self::Ended`] is last.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunMessage {
@@ -71,6 +98,15 @@ impl Run {
         if ask.new {
             command.arg("--new");
         }
+        // Memory takes only a message typed here as the user's own words.
+        command.args([
+            "--origin",
+            if ask.typed {
+                "panel-typed"
+            } else {
+                "panel-pasted"
+            },
+        ]);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -246,6 +282,7 @@ mod tests {
         Ask {
             prompt: prompt.to_owned(),
             new,
+            typed: true,
         }
     }
 

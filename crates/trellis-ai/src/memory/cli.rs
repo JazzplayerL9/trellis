@@ -7,7 +7,7 @@
 //! | `memory add [--local-only] TEXT` | saves TEXT (approved: the user typed it here) |
 //! | `memory edit N [--text T] [--local-only \| --shared]` | changes one entry |
 //! | `memory edit` | opens the file in `$VISUAL`/`$EDITOR`, then checks it |
-//! | `memory approve N` | shows entry N's exact text and asks before it is used |
+//! | `memory approve N` | shows entry N's exact text and asks; puts the user's own waiting words in use (text of outside origin stays unused) |
 //! | `memory forget N...` | removes entries (undoable) |
 //! | `memory forget --all` | erases everything, after asking; no undo |
 //! | `memory undo` | puts the last change back |
@@ -18,9 +18,8 @@
 //! [`Watch`] before it touches anything.
 //!
 //! The terminal is trusted UI: text typed here is the user's own, so `add` and `edit
-//! --text` save approved entries without the `untrusted` label. `approve` never takes the
-//! user's word for granted, though: it prints the exact text and asks, or (for the chat
-//! panel) needs the fingerprint of the text that was shown.
+//! --text` save approved entries without the `untrusted` label. `approve` prints the exact
+//! text and asks; the acceptance is bound to the fingerprint of what was printed.
 
 use std::io::Write;
 use std::path::Path;
@@ -67,13 +66,10 @@ pub enum MemoryCommand {
         #[arg(long, requires = "id")]
         shared: bool,
     },
-    /// Approve an entry that waits: its exact text is shown first.
+    /// Accept an entry that waits: its exact text is shown first.
     Approve {
         /// The entry's number.
         id: u32,
-        /// The fingerprint of the text that was shown (used by the chat panel).
-        #[arg(long)]
-        check: Option<String>,
     },
     /// Forget entries by number, or everything with --all.
     Forget {
@@ -134,15 +130,13 @@ impl Terminal<'_> {
 fn marks(entry: &Entry, store: &Store) -> String {
     let mut marks = String::new();
     match held(entry, store.limits()) {
-        Some(Held::Unapproved) => marks.push_str("[waits for approval] "),
+        Some(Held::Unapproved) => marks.push_str("[to review, not used] "),
+        Some(Held::Outside) => marks.push_str("[not used: may not be your words] "),
         Some(Held::Secret(_)) => marks.push_str("[held back: looks like a secret] "),
         Some(Held::TooLong) => marks.push_str("[held back: too long] "),
         None => {}
     }
-    if entry.labels.untrusted {
-        marks.push_str("[may not be your words] ");
-    }
-    if entry.labels.local_only {
+    if entry.local_only {
         marks.push_str("[local only] ");
     }
     marks
@@ -178,11 +172,20 @@ fn show(store: &Store, id: u32, term: &mut Terminal<'_>) -> Result<Entry, CliErr
     term.say(&format!("saved:    {}", if entry.created.is_empty() { "-" } else { &entry.created }));
     term.say(&format!("source:   {}", entry.source.as_str()));
     term.say(&format!("labels:   {}", entry.labels.names().join(", ")));
+    term.say(&format!("saved in: a conversation labelled [{}]", entry.conversation.names().join(", ")));
+    term.say(&format!("local:    {}", if entry.local_only { "yes" } else { "no" }));
     term.say(&format!("approved: {}", if entry.approved { "yes" } else { "no" }));
     let state = match held(entry, store.limits()) {
-        None if entry.labels.local_only => "given to the local model only".to_owned(),
+        None if entry.local_only => "given to the local model only".to_owned(),
         None => "given to whichever provider answers".to_owned(),
-        Some(Held::Unapproved) => "not used until you approve it".to_owned(),
+        Some(Held::Unapproved) if entry.labels.untrusted => {
+            "on the review list; never used unless you type it yourself (edit --text)".to_owned()
+        }
+        Some(Held::Unapproved) => "not used until you approve it (memory approve)".to_owned(),
+        Some(Held::Outside) => {
+            "never used: it may not be your words. Type it yourself to use it (edit --text)"
+                .to_owned()
+        }
         Some(Held::Secret(kind)) => format!("never used: it looks like {kind}"),
         Some(Held::TooLong) => "never used: it is too long".to_owned(),
     };
@@ -190,17 +193,8 @@ fn show(store: &Store, id: u32, term: &mut Terminal<'_>) -> Result<Entry, CliErr
     Ok(entry.clone())
 }
 
-fn edit_file(store: &Store, term: &mut Terminal<'_>, now: DateTime<Utc>) -> Result<(), CliError> {
-    if store.load().is_ok_and(|memory| memory.entries.is_empty()) && !store.path().exists() {
-        // Something to open: an empty, valid file.
-        let placeholder = Origin {
-            source: Source::Cli,
-            labels: Labels::PRIVATE,
-            approved: true,
-        };
-        let first = store.add("(placeholder)", placeholder, now)?;
-        store.forget(&[first.entry.id], now)?;
-    }
+fn edit_file(store: &Store, term: &mut Terminal<'_>) -> Result<(), CliError> {
+    store.ensure_file()?;
     (term.edit)(&store.path()).map_err(CliError::Failed)?;
     let memory = store.load()?;
     let waiting: Vec<String> = memory
@@ -222,30 +216,33 @@ fn edit_file(store: &Store, term: &mut Terminal<'_>, now: DateTime<Utc>) -> Resu
 fn approve(
     store: &Store,
     id: u32,
-    check: Option<String>,
     term: &mut Terminal<'_>,
     now: DateTime<Utc>,
 ) -> Result<(), CliError> {
-    let check = if let Some(check) = check {
-        check
+    let shown = show(store, id, term)?;
+    if shown.approved {
+        term.say("It is already accepted.");
+        return Ok(());
+    }
+    match (term.confirm)("Accept this exact text? [y/N] ") {
+        Some(true) => {}
+        Some(false) => return Err(CliError::Failed("not accepted".to_owned())),
+        None => {
+            return Err(CliError::Failed(
+                "accepting needs a terminal to ask in".to_owned(),
+            ));
+        }
+    }
+    // The fingerprint of what was shown: if the entry changed meanwhile, this fails.
+    let entry = store.approve(id, &shown.check(), now)?;
+    if held(&entry, store.limits()).is_some() {
+        term.say(&format!(
+            "Accepted entry {id}, but it is still not given to the AI: it may not be your \
+             own words. To use it, type it yourself: trellis-ai memory edit {id} --text \"...\""
+        ));
     } else {
-        let entry = show(store, id, term)?;
-        if entry.approved {
-            term.say("It is already approved.");
-            return Ok(());
-        }
-        match (term.confirm)("Use this exact text from now on? [y/N] ") {
-            Some(true) => entry.check(),
-            Some(false) => return Err(CliError::Failed("not approved".to_owned())),
-            None => {
-                return Err(CliError::Failed(
-                    "approving needs a terminal to ask in".to_owned(),
-                ));
-            }
-        }
-    };
-    let entry = store.approve(id, &check, now)?;
-    term.say(&format!("Approved entry {}: {}", entry.id, entry.text));
+        term.say(&format!("Entry {} is now in use: {}", entry.id, entry.text));
+    }
     Ok(())
 }
 
@@ -286,10 +283,9 @@ pub fn run(
         MemoryCommand::Add { local_only, words } => {
             let origin = Origin {
                 source: Source::Cli,
-                labels: Labels {
-                    local_only,
-                    ..Labels::PRIVATE
-                },
+                labels: Labels::PRIVATE,
+                conversation: Labels::NONE,
+                local_only,
                 approved: true,
             };
             let saved = store.add(&words.join(" "), origin, now)?;
@@ -297,7 +293,7 @@ pub fn run(
             term.say(&format!("{verb} entry {}: {}", saved.entry.id, saved.entry.text));
             Ok(())
         }
-        MemoryCommand::Edit { id: None, .. } => edit_file(store, term, now),
+        MemoryCommand::Edit { id: None, .. } => edit_file(store, term),
         MemoryCommand::Edit {
             id: Some(id),
             text,
@@ -317,7 +313,7 @@ pub fn run(
             term.say(&format!("Entry {} now: {}{}", entry.id, marks(&entry, store), entry.text));
             Ok(())
         }
-        MemoryCommand::Approve { id, check } => approve(store, id, check, term, now),
+        MemoryCommand::Approve { id } => approve(store, id, term, now),
         MemoryCommand::Forget { all: true, yes, .. } => forget_all(store, yes, term),
         MemoryCommand::Forget { ids, .. } => {
             for entry in store.forget(&ids, now)? {
@@ -339,3 +335,6 @@ pub fn run(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
