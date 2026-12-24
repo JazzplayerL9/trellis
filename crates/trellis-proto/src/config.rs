@@ -11,11 +11,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ai_actions::AiActionsConfig;
+use crate::daylight::DaylightConfig;
 use crate::error::ProtoError;
 pub use crate::launcher_config::{
     DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
     MAX_LAUNCHER_ARGS, MAX_LAUNCHER_LINES,
 };
+pub use crate::notifications_config::{NotificationPosition, NotificationsConfig};
 pub use crate::session_config::SessionConfig;
 
 /// Minimum supported master-area fraction in master-stack tiling.
@@ -161,6 +163,8 @@ pub struct TrellisConfig {
     pub conjure: crate::conjure::ConjureConfig,
     /// What `Super+R` runs (`[launcher]`): the themed bemenu launcher or a custom command.
     pub launcher: LauncherConfig,
+    /// Desktop notification popups (`[notifications]`), shown by `trellis-shell`.
+    pub notifications: NotificationsConfig,
 }
 
 impl Default for TrellisConfig {
@@ -227,6 +231,7 @@ impl Default for TrellisConfig {
             ai: AiConfig::default(),
             conjure: crate::conjure::ConjureConfig::default(),
             launcher: LauncherConfig::default(),
+            notifications: NotificationsConfig::default(),
         }
     }
 }
@@ -277,6 +282,7 @@ impl TrellisConfig {
         self.ai.validate()?;
         self.conjure.validate()?;
         self.launcher.validate()?;
+        self.notifications.validate()?;
         Ok(())
     }
 
@@ -310,8 +316,13 @@ pub struct ThemeConfig {
     pub muted: String,
     /// Primary accent color (active tags, focused highlights, interactive controls).
     pub accent: String,
+    /// `accent` from sunset to sunrise (`#RRGGBB[AA]`). Unset: `accent` day and night.
+    pub accent_night: Option<String>,
     /// Compositor border color for the focused window.
     pub border_focused: String,
+    /// `border_focused` from sunset to sunrise (`#RRGGBB[AA]`); its gradient then ends in a
+    /// lighter tint of it. Unset: `border_focused` day and night.
+    pub border_focused_night: Option<String>,
     /// Compositor border color for unfocused windows.
     pub border_unfocused: String,
     /// Highlight color for urgent/attention-requesting windows and error badges.
@@ -338,6 +349,10 @@ pub struct ThemeConfig {
     /// Picture behind the windows (PNG or JPEG; absolute or `~/...`), scaled to cover the
     /// output. Unset, or if it cannot be read: a gradient made from `background` and `accent`.
     pub wallpaper: Option<String>,
+    /// Picture behind the windows from sunset to sunrise; the two fade into each other within a
+    /// minute. Unset: `wallpaper` day and night. If the pictures show the same scene and one is
+    /// a cropped version of the other (same width or same height), they are lined up.
+    pub wallpaper_night: Option<String>,
     /// Animate windows opening, closing, moving and resizing, and tag switches.
     pub animations: bool,
     /// Length of those animations in milliseconds (`0..=500`; `0` is the same as
@@ -351,6 +366,10 @@ pub struct ThemeConfig {
     pub font_family: String,
     /// Base UI font size in points (`8.0..=36.0`).
     pub font_size_pt: f32,
+    /// What counts as day and night for the `*_night` keys (default: sunrise and sunset at the
+    /// time zone's city).
+    #[serde(skip_serializing_if = "crate::daylight::is_default")]
+    pub daylight: DaylightConfig,
 }
 
 impl Default for ThemeConfig {
@@ -361,7 +380,9 @@ impl Default for ThemeConfig {
             foreground: "#e6ebe4".to_owned(),
             muted: "#8f9b8e".to_owned(),
             accent: "#7ea87b".to_owned(),
+            accent_night: None,
             border_focused: "#7ea87b".to_owned(),
+            border_focused_night: None,
             border_unfocused: "#363d37".to_owned(),
             urgent: "#d97757".to_owned(),
             privacy_indicator: "#c45c5c".to_owned(),
@@ -373,10 +394,12 @@ impl Default for ThemeConfig {
             shadow_size_px: 28,
             shadow_color: "#00000080".to_owned(),
             wallpaper: None,
+            wallpaper_night: None,
             animations: true,
             animation_ms: 160,
             font_family: "sans-serif".to_owned(),
             font_size_pt: 13.0,
+            daylight: DaylightConfig::default(),
         }
     }
 }

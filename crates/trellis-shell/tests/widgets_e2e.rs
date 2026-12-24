@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{Local, TimeDelta, Utc};
 use serde_json::{Value, json};
 use smithay::backend::input::ButtonState;
 use tokio::runtime::Runtime;
@@ -535,6 +535,76 @@ fn a_new_theme_repaints_widgets_already_shown() -> TestResult {
     assert!(wait_until(
         || h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(new)
     ));
+    Ok(())
+}
+
+/// A config whose accent changes from green to amber at night, and whose night starts and ends
+/// so many minutes from now.
+fn night_config(starts: i64, ends: i64) -> String {
+    let at = |minutes| {
+        let (time, _) = Local::now()
+            .time()
+            .overflowing_add_signed(TimeDelta::minutes(minutes));
+        time.format("%H:%M")
+    };
+    format!(
+        "[theme]\naccent = \"#11aa22\"\naccent_night = \"#f0b067\"\n\
+         [theme.daylight]\nnight_starts = \"{}\"\nday_starts = \"{}\"\n",
+        at(starts),
+        at(ends)
+    )
+}
+
+const DAY: RgbaColor = RgbaColor {
+    r: 0x11,
+    g: 0xaa,
+    b: 0x22,
+    a: 255,
+};
+const NIGHT: RgbaColor = RgbaColor {
+    r: 0xf0,
+    g: 0xb0,
+    b: 0x67,
+    a: 255,
+};
+
+/// A widget that is mostly accent: a full progress bar.
+fn shows_accent(h: &Harness, color: RgbaColor) -> bool {
+    (0..60).any(|dy| h.pixel(FIRST.0 + 130, FIRST.1 + dy) == Some(color))
+}
+
+#[test]
+fn widgets_use_the_accent_of_the_time_of_day() -> TestResult {
+    let mut h = Harness::start("night")?;
+    h.add("Test", "ui_progress(\"\", 1.0)")?;
+    let night = |h: &Harness, starts, ends| {
+        h.runtime
+            .block_on(h.broker.apply_config_toml(&night_config(starts, ends)))
+    };
+    night(&h, 120, -120)?;
+    h.run()?;
+    assert!(wait_until(|| shows_accent(&h, DAY)));
+    night(&h, -120, 120)?;
+    assert!(wait_until(|| shows_accent(&h, NIGHT)));
+    assert!(!shows_accent(&h, DAY));
+    Ok(())
+}
+
+/// Nothing tells the widgets that evening has come: they have to look themselves.
+#[test]
+#[ignore = "waits up to two minutes for a real change from day to night"]
+fn the_accent_changes_when_night_falls() -> TestResult {
+    let mut h = Harness::start("dusk")?;
+    h.add("Test", "ui_progress(\"\", 1.0)")?;
+    h.runtime
+        .block_on(h.broker.apply_config_toml(&night_config(1, 120)))?;
+    h.run()?;
+    assert!(wait_until(|| shows_accent(&h, DAY)));
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !shows_accent(&h, NIGHT) {
+        assert!(Instant::now() < deadline, "still in the day's accent");
+        thread::sleep(Duration::from_millis(200));
+    }
     Ok(())
 }
 

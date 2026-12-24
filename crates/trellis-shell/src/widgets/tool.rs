@@ -70,7 +70,7 @@ pub fn run_widget_tool(input: impl Read, mut output: impl Write) -> Result<(), W
         host: RhaiHost::default(),
         look: preview::look(
             TextRenderer::system(&config.font_family),
-            ResolvedTheme::from_config(config),
+            ResolvedTheme::current(config),
         ),
         showing: is_showing(),
         snapshot: *request.snapshot,

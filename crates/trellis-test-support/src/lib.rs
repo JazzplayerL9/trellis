@@ -12,10 +12,17 @@
 //! in-process and having `install` copy it still raced in practice, so nothing is written
 //! in-process at all.)
 //! Running the file afterwards is then deterministic, with no sleeps or retries.
+//!
+//! ## A private D-Bus
+//! [`PrivateBus`] runs a throwaway `dbus-daemon`, so bus tests never see the host session bus.
+
+mod dbus;
 
 use std::io;
 use std::path::Path;
 use std::process::Command;
+
+pub use dbus::PrivateBus;
 
 /// Writes `contents` to `dest` with mode `0755`, race-free with respect to other test threads
 /// spawning processes (see the crate docs).

@@ -56,7 +56,7 @@ use super::system::Sampler;
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::text::TextRenderer;
-use crate::theme::ResolvedTheme;
+use crate::theme::LiveTheme;
 
 /// Namespace of the widgets' layer surfaces.
 pub const WIDGET_NAMESPACE: &str = "trellis-widget";
@@ -140,6 +140,8 @@ pub(super) struct App {
     pub(super) surfaces: Vec<Surface>,
     pointer: PointerState,
     look: Look,
+    /// The theme's colours, which change with day and night.
+    colors: LiveTheme,
     look_version: u64,
     font_family: String,
     output: Option<Output>,
@@ -173,7 +175,7 @@ impl App {
     fn take_state(&mut self, now: Instant) {
         let (snapshot, live) = self.shared.lock().map_or_else(
             |_| (None, false),
-            |s| (s.received_snapshot.then(|| s.snapshot.clone()), s.connected),
+            |s| (s.synced.then(|| s.snapshot.clone()), s.connected),
         );
         let Some(snapshot) = snapshot else {
             return;
@@ -181,21 +183,26 @@ impl App {
         if live {
             self.supervisor_seen = Some(now);
         }
-        self.restyle(&snapshot);
+        self.restyle(&snapshot, now);
         self.desk.set_snapshot(snapshot, now);
         self.choose_output();
     }
 
-    fn restyle(&mut self, snapshot: &StateSnapshot) {
+    fn restyle(&mut self, snapshot: &StateSnapshot, now: Instant) {
         let config = &snapshot.config.theme;
-        let theme = ResolvedTheme::from_config(config);
-        let new_font = config.font_family != self.font_family;
-        if new_font {
+        if config.font_family != self.font_family {
             self.look.text = TextRenderer::system(&config.font_family);
             self.font_family.clone_from(&config.font_family);
+            self.look_version += 1;
         }
-        if new_font || theme != self.look.theme {
-            self.look.theme = theme;
+        self.colors.set_config(config);
+        self.recolor(now);
+    }
+
+    /// Takes the theme's colours of this moment; new ones repaint every widget.
+    fn recolor(&mut self, now: Instant) {
+        if self.colors.poll(now) {
+            self.look.theme = self.colors.colors().clone();
             self.look_version += 1;
         }
     }
@@ -302,6 +309,7 @@ impl App {
             self.pointer = PointerState::default();
             return;
         }
+        self.recolor(now);
         self.desk.run_due(now, Local::now());
         let desk = &self.desk;
         self.surfaces
@@ -331,7 +339,9 @@ impl App {
         let gone = (!self.shared.lock().is_ok_and(|s| s.connected))
             .then(|| self.supervisor_seen.map(|at| until(at + SUPERVISOR_GRACE)))
             .flatten();
-        [sync, self.desk.next_due().map(until), frame, gone]
+        // So does the evening.
+        let colors = self.colors.longest_sleep();
+        [sync, self.desk.next_due().map(until), frame, gone, colors]
             .into_iter()
             .flatten()
             .min()
@@ -775,7 +785,7 @@ fn connect(
         registry_queue_init::<App>(&conn).map_err(|e| WidgetsError::Connect(e.to_string()))?;
     let qh = queue.handle();
     let missing = |e: &dyn std::fmt::Display| WidgetsError::MissingGlobal(e.to_string());
-    let config = trellis_proto::config::ThemeConfig::default();
+    let colors = LiveTheme::new(trellis_proto::config::ThemeConfig::default());
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -791,9 +801,10 @@ fn connect(
         pointer: PointerState::default(),
         look: Look {
             text: Arc::new(TextRenderer::pixel_fallback()),
-            theme: ResolvedTheme::from_config(&config),
+            theme: colors.colors().clone(),
             scale: 1,
         },
+        colors,
         look_version: 0,
         font_family: String::new(),
         output: None,

@@ -9,8 +9,6 @@
 //! locking the session closes the menu. Nothing touches the host session bus or the live desktop.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,58 +21,12 @@ use trellis_shell::pam::Authenticator;
 use trellis_shell::text::TextRenderer;
 use trellis_shell::tray::icon::IconSearch;
 use trellis_shell::tray::spawn_tray_on;
-use trellis_shell::{LayerShellClient, ResolvedTheme, SessionLockOptions, run_session_locker};
+use trellis_shell::{LayerShellClient, LiveTheme, SessionLockOptions, run_session_locker};
+use trellis_test_support::PrivateBus;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, StructureBuilder, Value};
 use zbus::{Connection, interface};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-/// A throwaway `dbus-daemon` (minimal config, socket in a temp dir), killed on drop.
-struct PrivateBus {
-    child: Child,
-    dir: PathBuf,
-    address: String,
-}
-
-impl PrivateBus {
-    fn start(dir: PathBuf) -> Result<Self, Box<dyn std::error::Error>> {
-        std::fs::create_dir_all(&dir)?;
-        let socket = dir.join("bus");
-        let config = dir.join("bus.conf");
-        std::fs::write(
-            &config,
-            format!(
-                "<busconfig><type>session</type><listen>unix:path={}</listen>\
-                 <auth>EXTERNAL</auth><policy context=\"default\">\
-                 <allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/>\
-                 <allow own=\"*\"/></policy></busconfig>\n",
-                socket.display()
-            ),
-        )?;
-        let child = Command::new("dbus-daemon")
-            .arg(format!("--config-file={}", config.display()))
-            .arg("--nofork")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let bus = Self {
-            child,
-            address: format!("unix:path={}", socket.display()),
-            dir,
-        };
-        wait_until("dbus-daemon socket", || socket.exists())?;
-        Ok(bus)
-    }
-}
-
-impl Drop for PrivateBus {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
 
 fn wait_until(what: &str, mut cond: impl FnMut() -> bool) -> TestResult {
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -229,7 +181,7 @@ fn tray_icon_is_drawn_and_its_menu_opens_closes_and_clicks() -> TestResult {
         .map_or(0, |d| d.subsec_nanos());
     let dir = std::env::temp_dir().join(format!("trellis-tray-e2e-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
-    let bus = PrivateBus::start(dir.join("dbus"))?;
+    let bus = PrivateBus::start_in(dir.join("dbus"))?;
 
     let cfg = TrellisConfig::default();
     let comp = HeadlessWaylandServer::bind_in_dir(
@@ -263,7 +215,7 @@ fn tray_icon_is_drawn_and_its_menu_opens_closes_and_clicks() -> TestResult {
     let mut bar =
         LayerShellClient::connect_with_text(Some(&wl_sock), shared, Some(Arc::new(text)))?;
     bar.set_tray(spawn_tray_on(
-        Some(bus.address.clone()),
+        Some(bus.address().to_owned()),
         IconSearch::new(Vec::new(), Vec::new(), None),
         || {},
     ));
@@ -273,7 +225,7 @@ fn tray_icon_is_drawn_and_its_menu_opens_closes_and_clicks() -> TestResult {
         .enable_all()
         .build()?;
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let app = start_app(&rt, &bus.address, &calls)?;
+    let app = start_app(&rt, bus.address(), &calls)?;
     let result = drive(&mut bar, &comp, &calls);
 
     drop(app);
@@ -418,7 +370,7 @@ fn lock_closes_the_menu(
         run_session_locker(SessionLockOptions {
             wayland_socket: Some(socket),
             username: "testuser".to_owned(),
-            theme: ResolvedTheme::from_config(&TrellisConfig::default().theme),
+            theme: LiveTheme::new(TrellisConfig::default().theme),
             text: Arc::new(TextRenderer::pixel_fallback()),
             font_loader: None,
             authenticator: Arc::new(NoAuth),

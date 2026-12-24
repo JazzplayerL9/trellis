@@ -553,6 +553,7 @@ mod tests {
                 active: true,
                 trigger: Some(PrivacyTrigger::UserHotkey),
                 clipboard_masked: true,
+                session_locked: false,
             },
             ..snap
         };

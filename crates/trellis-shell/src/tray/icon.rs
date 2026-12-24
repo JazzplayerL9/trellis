@@ -312,9 +312,19 @@ pub fn decode_png(bytes: &[u8]) -> Option<IconImage> {
     IconImage::new(width, height, bgra)
 }
 
-/// Reads at most `limit` bytes of `path` (`None` if missing, unreadable or larger).
+/// Reads at most `limit` bytes of the regular file `path` (`None` if missing, unreadable,
+/// larger or something else). Clients name these files, so opening never waits (a FIFO would)
+/// and the type is checked on the open file, which nobody can swap any more.
 fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)

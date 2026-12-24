@@ -2,16 +2,16 @@
 
 use super::*;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+pub(super) type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const JPEG: &[u8] = include_bytes!("red_blue.jpg");
 
-fn temp(name: &str) -> PathBuf {
+pub(super) fn temp(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("trellis-backdrop-{}-{name}", std::process::id()))
 }
 
 /// A `width` x 2 PNG whose left half is red and right half blue.
-fn png_bytes(width: u32, color: png::ColorType) -> Result<Vec<u8>, png::EncodingError> {
+pub(super) fn png_bytes(width: u32, color: png::ColorType) -> Result<Vec<u8>, png::EncodingError> {
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, width, 2);
     enc.set_color(color);
@@ -39,12 +39,12 @@ fn png_bytes(width: u32, color: png::ColorType) -> Result<Vec<u8>, png::Encoding
 fn load(name: &str, bytes: &[u8], w: u32, h: u32) -> Result<Framebuffer, String> {
     let path = temp(name);
     std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
-    let result = load_wallpaper(&path, w, h);
+    let result = load_wallpaper(&path, None, w, h);
     let _ = std::fs::remove_file(&path);
     result
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> RgbaColor {
+pub(super) const fn rgb(r: u8, g: u8, b: u8) -> RgbaColor {
     RgbaColor { r, g, b, a: 255 }
 }
 
@@ -60,22 +60,6 @@ fn gradient_is_quiet_opaque_and_repeatable() {
     assert!(max.is_some_and(|&m| m < 90), "too bright: {max:?}");
     assert!(max.zip(min).is_some_and(|(a, b)| a - b > 15), "flat");
     assert_eq!(fb.as_rgba(), gradient(320, 200, &theme).as_rgba());
-}
-
-#[test]
-fn frame_is_made_once_and_again_when_something_changes() {
-    let backdrop = Backdrop::default();
-    let mut theme = ThemeConfig::default();
-    let first = backdrop.frame(64, 40, &theme);
-    assert!(Arc::ptr_eq(&first, &backdrop.frame(64, 40, &theme)));
-    assert!(!Arc::ptr_eq(&first, &backdrop.frame(64, 41, &theme)));
-    let before = backdrop.frame(64, 40, &theme);
-    theme.accent = "#ff0000".to_owned();
-    assert!(!Arc::ptr_eq(&before, &backdrop.frame(64, 40, &theme)));
-    // Unrelated keys do not repaint.
-    let same = backdrop.frame(64, 40, &theme);
-    theme.border_px = 7;
-    assert!(Arc::ptr_eq(&same, &backdrop.frame(64, 40, &theme)));
 }
 
 #[test]
@@ -124,8 +108,8 @@ fn unusable_files_are_refused_with_a_reason() -> TestResult {
     for (name, bytes) in cases {
         assert!(load(name, bytes, 8, 8).is_err(), "{name} accepted");
     }
-    assert!(load_wallpaper(Path::new("/nonexistent/x.png"), 8, 8).is_err());
-    assert!(load_wallpaper(&std::env::temp_dir(), 8, 8).is_err());
+    assert!(load_wallpaper(Path::new("/nonexistent/x.png"), None, 8, 8).is_err());
+    assert!(load_wallpaper(&std::env::temp_dir(), None, 8, 8).is_err());
     Ok(())
 }
 
@@ -138,27 +122,75 @@ fn size_limits_are_exact() {
     assert!(check_size(0, 5).is_err());
 }
 
+/// A picture whose row `y` (counted from `first`) is the gray `y * 10`, so a row can be told by
+/// its color.
+fn rows(width: u32, height: u32, first: u32) -> Picture {
+    let rgb = (first..first + height)
+        .flat_map(|y| {
+            let gray = u8::try_from(y * 10).unwrap_or(0);
+            (0..width).flat_map(move |_| [gray; 3])
+        })
+        .collect();
+    Picture { width, height, rgb }
+}
+
 #[test]
-fn wallpaper_replaces_the_gradient_when_ready() -> TestResult {
-    let path = temp("ready.png");
-    std::fs::write(&path, png_bytes(8, png::ColorType::Rgb)?)?;
-    let theme = ThemeConfig {
-        wallpaper: path.to_str().map(str::to_owned),
-        ..ThemeConfig::default()
-    };
-    let backdrop = Backdrop::default();
-    let gradient = backdrop.frame(8, 2, &theme);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !backdrop.poll() {
-        assert!(std::time::Instant::now() < deadline, "never loaded");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let _ = std::fs::remove_file(&path);
-    let picture = backdrop.frame(8, 2, &theme);
-    assert!(!Arc::ptr_eq(&gradient, &picture));
-    assert_eq!(picture.get_pixel(0, 0), Some(rgb(255, 0, 0)));
-    // Loaded once: nothing more to report, and the file is not needed again.
-    assert!(!backdrop.poll());
-    assert!(Arc::ptr_eq(&picture, &backdrop.frame(8, 2, &theme)));
+fn two_crops_of_a_scene_line_up() -> TestResult {
+    // The same scene, 24 wide: all 20 rows of it, and without the outer two on each side.
+    let (tall, short) = (rows(24, 20, 0), rows(24, 16, 2));
+    // On a 24x16 output the short one fits exactly; the tall one must not shrink to fit.
+    let a = short.cover(24, 16, Some((24, 20)))?;
+    let b = tall.cover(24, 16, Some((24, 16)))?;
+    assert_eq!(a.as_rgba(), b.as_rgba());
+    assert_eq!(a.get_pixel(0, 0), Some(rgb(20, 20, 20)));
+    // Enlarged for an output of another shape, too.
+    let a = short.cover(60, 48, Some((24, 20)))?;
+    let b = tall.cover(60, 48, Some((24, 16)))?;
+    assert_eq!(a.as_rgba(), b.as_rgba());
+    // Alone, or beside an unrelated picture, each shows as much of itself as it can.
+    let alone = tall.cover(18, 15, None)?;
+    assert_eq!(
+        alone.as_rgba(),
+        tall.cover(18, 15, Some((30, 16)))?.as_rgba()
+    );
+    assert_eq!(alone.get_pixel(0, 0).map(|p| p.r < 10), Some(true));
+    assert_ne!(
+        alone.as_rgba(),
+        tall.cover(18, 15, Some((24, 16)))?.as_rgba()
+    );
+    Ok(())
+}
+
+/// A PNG of two rows, brighter to the right.
+fn ramp(width: u8) -> Result<Vec<u8>, png::EncodingError> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, u32::from(width), 2);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.set_depth(png::BitDepth::Eight);
+    let row: Vec<u8> = (0..width).map(|x| x * 30).collect();
+    let mut writer = enc.write_header()?;
+    writer.write_image_data(&row.repeat(2))?;
+    writer.finish()?;
+    Ok(out)
+}
+
+#[test]
+fn a_partner_is_read_from_its_file_and_may_be_missing() -> TestResult {
+    let (wide, narrow) = (temp("wide.png"), temp("narrow.png"));
+    std::fs::write(&wide, ramp(8)?)?;
+    std::fs::write(&narrow, ramp(4)?)?;
+    // On 8x2 the wide one fits as it is, but the narrow one must be doubled, so both are: the
+    // wide one then starts at its third column.
+    let with = load_wallpaper(&wide, Some(&narrow), 8, 2);
+    let without = load_wallpaper(&wide, None, 8, 2);
+    let missing = load_wallpaper(&wide, Some(Path::new("/nonexistent/x.png")), 8, 2);
+    let _ = (std::fs::remove_file(&wide), std::fs::remove_file(&narrow));
+    let (with, without) = (with?, without?);
+    assert_eq!(missing?.as_rgba(), without.as_rgba());
+    assert_eq!(without.get_pixel(0, 0), Some(rgb(0, 0, 0)));
+    let first = with.get_pixel(0, 0).ok_or("pixel")?.r;
+    assert!((45..=75).contains(&first), "{first}");
+    assert_eq!(picture_size(JPEG).map(|(w, h)| w > 0 && h > 0), Some(true));
+    assert_eq!(picture_size(b"text"), None);
     Ok(())
 }

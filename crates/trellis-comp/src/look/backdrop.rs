@@ -1,25 +1,31 @@
 //! What is behind the windows: a quiet generated gradient, or the `[theme] wallpaper`.
 //!
-//! The picture is made once per output size and theme and then reused; the GPU path uploads it
-//! once. A wallpaper is read, decoded and scaled on its own thread, so neither a large photo
-//! nor a stalled network mount can hold up the compositor; the gradient shows until it is
-//! ready, and for good if the file cannot be used (a warning says why).
+//! This module makes the pictures; [`Backdrop`] (`changing`) decides which one shows, loads
+//! wallpapers on their own thread, and fades from the day's to the night's.
 //!
 //! Limits on a wallpaper: a regular file of at most [`MAX_WALLPAPER_BYTES`], at most
 //! [`MAX_WALLPAPER_SIDE`] pixels a side and [`MAX_WALLPAPER_PIXELS`] in all, PNG (`png`) or
 //! JPEG (`zune-jpeg`; both crates were already in the dependency tree). It is scaled to cover
 //! the output, cropping what does not fit, by averaging source pixels.
+//!
+//! **Lining up day and night:** a pair such as `forest_day.jpg` and `forest_night.jpg` often is
+//! one scene in two crops: the same width (or height), but one keeps more sky. Scaled to cover
+//! one by one, the two would differ in size and everything would swim during the fade. If the
+//! pictures share a side they are therefore both scaled by the larger of their two factors, so
+//! the same detail lands on the same pixel. Both are cropped around their centre, which is
+//! right for pictures cropped evenly.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
 
-use tracing::{info, warn};
 use trellis_proto::config::{RgbaColor, ThemeConfig};
 
 use super::shape::px;
 use crate::headless_render::Framebuffer;
+
+mod changing;
+
+pub use changing::Backdrop;
 
 /// Largest wallpaper file read.
 pub const MAX_WALLPAPER_BYTES: u64 = 64 * 1024 * 1024;
@@ -27,86 +33,6 @@ pub const MAX_WALLPAPER_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_WALLPAPER_SIDE: u32 = 16_384;
 /// Most pixels in a wallpaper (an 8K picture with headroom).
 pub const MAX_WALLPAPER_PIXELS: u64 = 40_000_000;
-
-/// Everything the backdrop depends on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Key {
-    width: u32,
-    height: u32,
-    background: String,
-    accent: String,
-    wallpaper: Option<String>,
-}
-
-#[derive(Debug, Default)]
-struct Cache {
-    ready: Option<(Key, Arc<Framebuffer>)>,
-    /// A wallpaper being decoded, and what for.
-    loading: Option<(Key, Receiver<Result<Framebuffer, String>>)>,
-}
-
-/// The backdrop of one output, cached.
-#[derive(Debug, Default)]
-pub struct Backdrop {
-    cache: Mutex<Cache>,
-}
-
-impl Backdrop {
-    /// The backdrop for an output of `width` x `height` physical pixels under `theme`.
-    /// The same [`Arc`] is returned until something it depends on changes.
-    #[must_use]
-    pub fn frame(&self, width: u32, height: u32, theme: &ThemeConfig) -> Arc<Framebuffer> {
-        let key = Key {
-            width,
-            height,
-            background: theme.background.clone(),
-            accent: theme.accent.clone(),
-            wallpaper: theme.wallpaper.clone(),
-        };
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((have, fb)) = &cache.ready
-            && *have == key
-        {
-            return Arc::clone(fb);
-        }
-        let fb = Arc::new(gradient(width, height, theme));
-        cache.loading = key.wallpaper.as_deref().and_then(|path| {
-            let rx = spawn_loader(expand_home(path)?, width, height)?;
-            Some((key.clone(), rx))
-        });
-        cache.ready = Some((key, Arc::clone(&fb)));
-        drop(cache);
-        fb
-    }
-
-    /// Takes in a wallpaper that finished loading. Returns `true` if [`Self::frame`] now
-    /// returns a new picture, so the caller should redraw.
-    pub fn poll(&self) -> bool {
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((key, rx)) = &cache.loading else {
-            return false;
-        };
-        let result = match rx.try_recv() {
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Err("the decoder stopped".to_owned()),
-            Ok(result) => result,
-        };
-        let key = key.clone();
-        cache.loading = None;
-        let loaded = result.map(|fb| {
-            info!(wallpaper = ?key.wallpaper, "wallpaper loaded");
-            cache.ready = Some((key.clone(), Arc::new(fb)));
-        });
-        drop(cache);
-        match loaded {
-            Ok(()) => true,
-            Err(reason) => {
-                warn!(wallpaper = ?key.wallpaper, %reason, "wallpaper not usable; keeping the gradient");
-                false
-            }
-        }
-    }
-}
 
 /// Replaces a leading `~/` with `$HOME`.
 fn expand_home(path: &str) -> Option<PathBuf> {
@@ -116,28 +42,25 @@ fn expand_home(path: &str) -> Option<PathBuf> {
     )
 }
 
-fn spawn_loader(
-    path: PathBuf,
-    width: u32,
-    height: u32,
-) -> Option<Receiver<Result<Framebuffer, String>>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("wallpaper".to_owned())
-        .spawn(move || {
-            let _ = tx.send(load_wallpaper(&path, width, height));
-        })
-        .map_err(|err| warn!(error = %err, "could not start the wallpaper thread"))
-        .ok()?;
-    Some(rx)
-}
-
-/// Reads, decodes and scales a wallpaper to cover `width` x `height`.
+/// Reads, decodes and scales a wallpaper to cover `width` x `height`, lined up with `partner`
+/// (the picture it fades to and from) if that shares its width or height. A partner that cannot
+/// be read is ignored.
 ///
 /// # Errors
 /// Says why the file cannot be used: not a regular file, over a limit, or not a valid PNG or
 /// JPEG.
-pub fn load_wallpaper(path: &Path, width: u32, height: u32) -> Result<Framebuffer, String> {
+pub fn load_wallpaper(
+    path: &Path,
+    partner: Option<&Path>,
+    width: u32,
+    height: u32,
+) -> Result<Framebuffer, String> {
+    let picture = decode(&read_file(path)?)?;
+    let partner = partner.and_then(|p| picture_size(&read_file(p).ok()?));
+    picture.cover(width, height, partner)
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     // `metadata` first: opening a FIFO would block forever.
     let meta = std::fs::metadata(path).map_err(|err| err.to_string())?;
     if !meta.is_file() {
@@ -151,15 +74,37 @@ pub fn load_wallpaper(path: &Path, width: u32, height: u32) -> Result<Framebuffe
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_WALLPAPER_BYTES {
         return Err(format!("larger than {MAX_WALLPAPER_BYTES} bytes"));
     }
-    // The content decides, not the file name.
-    let picture = if bytes.starts_with(b"\x89PNG") {
-        decode_png(&bytes)?
-    } else if bytes.starts_with(&[0xff, 0xd8]) {
-        decode_jpeg(&bytes)?
+    Ok(bytes)
+}
+
+// The content decides what a file is, not its name.
+const PNG_START: &[u8] = b"\x89PNG";
+const JPEG_START: &[u8] = &[0xff, 0xd8];
+
+fn decode(bytes: &[u8]) -> Result<Picture, String> {
+    if bytes.starts_with(PNG_START) {
+        decode_png(bytes)
+    } else if bytes.starts_with(JPEG_START) {
+        decode_jpeg(bytes)
     } else {
-        return Err("neither PNG nor JPEG".to_owned());
+        Err("neither PNG nor JPEG".to_owned())
+    }
+}
+
+/// Width and height from a picture's header.
+fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) = if bytes.starts_with(PNG_START) {
+        let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .ok()?;
+        (reader.info().width, reader.info().height)
+    } else if bytes.starts_with(JPEG_START) {
+        jpeg_header(bytes).ok()?.1
+    } else {
+        return None;
     };
-    picture.cover(width, height)
+    check_size(width, height).ok()?;
+    Some((width, height))
 }
 
 /// A decoded picture: tightly packed 8-bit RGB.
@@ -214,8 +159,10 @@ fn over_black(pixels: impl Iterator<Item = ([u8; 3], u8)>) -> Vec<u8> {
         .collect()
 }
 
-fn decode_jpeg(bytes: &[u8]) -> Result<Picture, String> {
-    use zune_jpeg::JpegDecoder;
+type Jpeg<'a> = zune_jpeg::JpegDecoder<zune_jpeg::zune_core::bytestream::ZCursor<&'a [u8]>>;
+
+/// A decoder that has read the header, and the picture's size.
+fn jpeg_header(bytes: &[u8]) -> Result<(Jpeg<'_>, (u32, u32)), String> {
     use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
@@ -225,14 +172,25 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Picture, String> {
         .set_max_width(side)
         .set_max_height(side)
         .jpeg_set_out_colorspace(ColorSpace::RGB);
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    let mut decoder = Jpeg::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().map_err(|err| err.to_string())?;
     let (w, h) = decoder.dimensions().ok_or("no image size")?;
     let width = u32::try_from(w).map_err(|err| err.to_string())?;
     let height = u32::try_from(h).map_err(|err| err.to_string())?;
+    Ok((decoder, (width, height)))
+}
+
+fn decode_jpeg(bytes: &[u8]) -> Result<Picture, String> {
+    let (mut decoder, (width, height)) = jpeg_header(bytes)?;
     check_size(width, height)?;
     let rgb = decoder.decode().map_err(|err| err.to_string())?;
     Ok(Picture { width, height, rgb })
+}
+
+/// The factor that makes a `width` x `height` picture cover an output.
+fn cover_scale((width, height): (u32, u32), out: (u32, u32)) -> f64 {
+    let across = f64::from(out.0) / f64::from(width);
+    across.max(f64::from(out.1) / f64::from(height))
 }
 
 /// Which source pixels an output pixel averages along one axis: `(first, one past last)`.
@@ -252,14 +210,22 @@ fn spans(source: u32, crop: f64, out: u32) -> Vec<(usize, usize)> {
 }
 
 impl Picture {
-    /// Scales and crops the picture around its centre so it fills `width` x `height`.
-    fn cover(&self, width: u32, height: u32) -> Result<Framebuffer, String> {
+    /// Scales and crops the picture around its centre so it fills `width` x `height`, at the
+    /// same scale as a `partner` of the given size that shares a side with it.
+    fn cover(
+        &self,
+        width: u32,
+        height: u32,
+        partner: Option<(u32, u32)>,
+    ) -> Result<Framebuffer, String> {
         let bytes = u64::from(self.width) * u64::from(self.height) * 3;
         if u64::try_from(self.rgb.len()).ok() != Some(bytes) {
             return Err("decoded to an unexpected size".to_owned());
         }
-        let (sw, sh) = (f64::from(self.width), f64::from(self.height));
-        let scale = (f64::from(width) / sw).max(f64::from(height) / sh);
+        let own = cover_scale((self.width, self.height), (width, height));
+        let scale = partner
+            .filter(|p| p.0 == self.width || p.1 == self.height)
+            .map_or(own, |p| own.max(cover_scale(p, (width, height))));
         if !scale.is_finite() || scale <= 0.0 {
             return Err("empty output".to_owned());
         }

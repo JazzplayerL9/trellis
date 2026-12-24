@@ -23,8 +23,9 @@
 //!   opens a window. It stays on screen meanwhile. Trellis's chat panel also gets it when it
 //!   appears. An `exclusive` surface comes first and hands the keyboard back afterwards.
 //! - **Pointer**: a free surface on `top`/`overlay` is hit-tested first, before popups, windows
-//!   and the bar (its tag pills included), as it is drawn. Its input region is honored, so a
-//!   click-through overlay stays click-through. One on `bottom`/`background` (the desktop
+//!   and the bar (its tag pills included), as it is drawn. Its input region is honored, so
+//!   clicks next to a notification card, or anywhere on a display-only surface such as a
+//!   tooltip, reach what is below. One on `bottom`/`background` (the desktop
 //!   widgets) comes after the windows.
 //!
 //! ## Research notes (Rule #5)
