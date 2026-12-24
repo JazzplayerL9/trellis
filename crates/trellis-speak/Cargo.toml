@@ -1,0 +1,24 @@
+[package]
+name = "trellis-speak"
+description = "Resident voice for Trellis Desktop: keeps the speech model loaded and plays sentences as they arrive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "trellis-speak"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+cadenzia.workspace = true
+clap.workspace = true
+trellis-proto.workspace = true
+
+[dev-dependencies]
+trellis-test-support.workspace = true

@@ -24,6 +24,7 @@
 //!   with a bounded reader; **[`ai_voice_config`]** is the `[ai.voice]` section.
 //! - **Chat panel signals ([`chat_signal`]):** the datagrams the compositor toggles the chat
 //!   panel with, and where its socket lives.
+//! - **Voice pipe ([`speech`]):** the lines between the chat panel and `trellis-speak`.
 //! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
 //!   expander for every launcher (`Super+R`, session autostart).
 //!
@@ -52,9 +53,11 @@ pub mod launcher_config;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
 pub mod look_config;
+pub mod notifications_config;
 pub mod power;
 pub mod runtime_paths;
 pub mod session_config;
+pub mod speech;
 pub mod state;
 pub mod stay_awake;
 pub mod tool_lifecycle;

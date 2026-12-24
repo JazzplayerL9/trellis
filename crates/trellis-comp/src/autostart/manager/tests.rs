@@ -13,6 +13,7 @@ struct FakeRunner {
     exited: Vec<u32>,
     active_scopes: BTreeSet<String>,
     fail: BTreeSet<String>,
+    stopped: Vec<String>,
 }
 
 impl FakeRunner {
@@ -57,6 +58,9 @@ impl AppRunner for FakeRunner {
     fn reap(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.exited)
     }
+    fn stop(&mut self, units: &[String]) {
+        self.stopped.extend_from_slice(units);
+    }
     fn random(&mut self) -> u64 {
         u64::try_from(self.started.len()).unwrap_or(0)
     }
@@ -93,7 +97,8 @@ fn reload_decision_table() {
         (Exited, false, true, false, CRASH_LOOP_LIMIT, G),
         (Exited, false, false, false, 0, S),
         (Exited, false, false, true, 0, R),
-        (Exited, false, false, true, CRASH_LOOP_LIMIT, G),
+        (Exited, false, true, false, u32::MAX, G),
+        (Exited, false, false, true, CRASH_LOOP_LIMIT, R),
         (FailedToStart, false, false, false, 1, S),
         (FailedToStart, false, false, true, 1, R),
         (GaveUp, false, true, true, 0, S),
@@ -176,18 +181,122 @@ fn reload_restarts_only_what_died_with_the_compositor() {
 }
 
 #[test]
-fn the_polkit_agent_comes_back_at_reload_even_if_it_died_earlier() {
+fn the_polkit_agent_is_always_restarted_with_a_growing_bounded_pause() {
+    let mut runner = FakeRunner::default();
+    let mut mgr = AutostartManager::new(laptop_apps(), BTreeMap::new(), None);
+    let mut now = Instant::now();
+    let _ = mgr.on_compositor_ready(&mut runner, now);
+    // It dies right after every start: 2, 4, 8, ... 60, 60 seconds.
+    let mut starts = 1;
+    for want in [2, 4, 8, 16, 32, 60, 60, 60] {
+        runner.kill("agent");
+        mgr.poll(&mut runner, now);
+        let pause = Duration::from_secs(want);
+        mgr.poll(
+            &mut runner,
+            now + pause.saturating_sub(Duration::from_millis(1)),
+        );
+        assert_eq!(runner.starts_of("agent"), starts, "too early ({want} s)");
+        now += pause;
+        mgr.poll(&mut runner, now);
+        starts += 1;
+        assert_eq!(runner.starts_of("agent"), starts, "after {want} s");
+        assert_eq!(mgr.status("polkit-agent"), Some(EntryStatus::Running));
+    }
+    // After a long run the pause is short again.
+    now += CRASH_WINDOW;
+    runner.kill("agent");
+    mgr.poll(&mut runner, now);
+    mgr.poll(&mut runner, now + Duration::from_secs(1));
+    assert_eq!(runner.starts_of("agent"), starts + 1);
+    // One that is down when a reload completes is started at once.
+    now += Duration::from_secs(2);
+    runner.kill("agent");
+    mgr.on_compositor_exit(&mut runner, now);
+    let _ = mgr.on_compositor_ready(&mut runner, now);
+    assert_eq!(runner.starts_of("agent"), starts + 2);
+    // Ordinary apps are never restarted by polling.
+    runner.kill("insync");
+    mgr.poll(&mut runner, now);
+    mgr.poll(&mut runner, now + Duration::from_secs(3600));
+    assert_eq!(runner.starts_of("insync"), 1);
+}
+
+/// Starts the laptop's apps and lets insync fork: its first process exits, its scope lives on.
+fn with_forked_insync(runner: &mut FakeRunner, t0: Instant) -> (AutostartManager, String) {
+    let mut mgr = AutostartManager::new(laptop_apps(), BTreeMap::new(), None);
+    let _ = mgr.on_compositor_ready(runner, t0);
+    let unit = mgr.unit("xdg:insync").unwrap_or_default().to_owned();
+    runner.active_scopes.insert(unit.clone());
+    runner.kill("insync");
+    mgr.poll(runner, t0 + Duration::from_secs(1));
+    (mgr, unit)
+}
+
+#[test]
+fn a_forked_app_the_user_quit_stays_stopped_after_a_reload() {
+    let mut runner = FakeRunner::default();
+    let t0 = Instant::now();
+    let (mut mgr, unit) = with_forked_insync(&mut runner, t0);
+    assert_eq!(mgr.status("xdg:insync"), Some(EntryStatus::Running));
+    // The user quits it; the wrapper keeps polling until the reload.
+    runner.active_scopes.remove(&unit);
+    mgr.poll(&mut runner, t0 + Duration::from_secs(100));
+    assert_eq!(mgr.status("xdg:insync"), Some(EntryStatus::Exited));
+    let t1 = t0 + Duration::from_secs(200);
+    mgr.on_compositor_exit(&mut runner, t1);
+    let d = mgr.on_compositor_ready(&mut runner, t1 + Duration::from_secs(1));
+    assert!(d.contains(&("xdg:insync".to_owned(), ReloadDecision::StayStopped)));
+    assert_eq!(runner.starts_of("insync"), 1);
+}
+
+#[test]
+fn an_app_that_died_while_the_compositor_was_shutting_down_is_restarted() {
     let mut runner = FakeRunner::default();
     let mut mgr = AutostartManager::new(laptop_apps(), BTreeMap::new(), None);
     let t0 = Instant::now();
     let _ = mgr.on_compositor_ready(&mut runner, t0);
-    runner.kill("agent");
-    mgr.poll(&mut runner, t0 + Duration::from_secs(120));
-    assert_eq!(runner.starts_of("agent"), 1, "not restarted mid-session");
-    mgr.on_compositor_exit(&mut runner, t0 + Duration::from_secs(200));
-    let _ = mgr.on_compositor_ready(&mut runner, t0 + Duration::from_secs(201));
-    assert_eq!(runner.starts_of("agent"), 2);
-    assert_eq!(mgr.status("polkit-agent"), Some(EntryStatus::Running));
+    let insync_quit = t0 + Duration::from_secs(100);
+    let t1 = insync_quit + RELOAD_EXIT_GRACE;
+    runner.kill("insync");
+    mgr.poll(&mut runner, insync_quit);
+    runner.kill("protonvpn-app");
+    mgr.poll(&mut runner, insync_quit + RELOAD_EXIT_GRACE / 2);
+    mgr.on_compositor_exit(&mut runner, t1);
+    let _ = mgr.on_compositor_ready(&mut runner, t1 + Duration::from_secs(1));
+    assert_eq!(runner.starts_of("protonvpn-app"), 2);
+    assert_eq!(
+        runner.starts_of("insync"),
+        1,
+        "gone before the grace period"
+    );
+}
+
+#[test]
+fn the_session_end_stops_exactly_the_scopes_still_running() {
+    let mut runner = FakeRunner::default();
+    let t0 = Instant::now();
+    let (mut mgr, insync) = with_forked_insync(&mut runner, t0);
+    // Someone else's scope is active too.
+    runner
+        .active_scopes
+        .insert("app-trellis-other-0000000000000001.scope".to_owned());
+    // KeePassXC was quit; Proton VPN is restarted by a reload but left a helper behind.
+    runner.kill("keepassxc");
+    let old_vpn = mgr.unit("xdg:protonvpn").unwrap_or_default().to_owned();
+    runner.active_scopes.insert(old_vpn.clone());
+    let t1 = t0 + Duration::from_secs(100);
+    mgr.poll(&mut runner, t1);
+    mgr.on_compositor_exit(&mut runner, t1 + Duration::from_secs(5));
+    assert!(runner.stopped.is_empty(), "a reload stops nothing");
+    let _ = mgr.on_compositor_ready(&mut runner, t1 + Duration::from_secs(6));
+    assert!(runner.stopped.is_empty(), "a reload stops nothing");
+
+    let agent = mgr.unit("polkit-agent").unwrap_or_default().to_owned();
+    mgr.on_session_end(&mut runner, t1 + Duration::from_secs(60));
+    let stopped: BTreeSet<String> = runner.stopped.iter().cloned().collect();
+    assert_eq!(stopped, BTreeSet::from([agent, insync, old_vpn]));
+    assert_eq!(mgr.status("xdg:insync"), Some(EntryStatus::Exited));
 }
 
 #[test]

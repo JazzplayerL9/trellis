@@ -61,7 +61,7 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] Stay awake: `zwp_idle_inhibit_manager_v1`, `trellis-awake`, `Super+Shift+A` / `Super+Ctrl+A`, logind block inhibitor for the `sleep` level, bar indicator (headless-tested; hardware check pending)
 - [x] Dark screen while awake (`privacy.screen_off_awake_secs`, `trellis-awake blank`, `Super+Shift+B`; wakes unlocked with stay-awake on, locked with it off) and the battery valve that turns the `sleep` level off (headless-tested; hardware check pending)
 - [ ] End-to-end Privacy Blackout: compositor protocol gating + AT-SPI cutoff + PipeWire mic teardown + cgroup v2 freezer + clipboard masking + lock-screen auto-blackout
-- [ ] Daily-driver shell surfaces: Unified Launcher & Running Switcher (`systemd --user` cgroup scopes), Notifications, Quick Settings, SNI System Tray, Polkit dialog, Clipboard Manager, Screenshot/Recorder, Wallpaper daemon, XDG Portals
+- [ ] Daily-driver shell surfaces: Unified Launcher & Running Switcher (`systemd --user` cgroup scopes), Notifications *(implemented 2026-12-23 with a volume/brightness overlay: `trellis-shell/src/notify/`, `osd.rs`; hardware check pending)*, Quick Settings, SNI System Tray, Polkit dialog, Clipboard Manager, Screenshot/Recorder, Wallpaper daemon, XDG Portals
 - [x] In-session reload (`trellis-comp --session`): Wayland socket held across compositor restarts (Qt6 apps reconnect), `shpool`-backed terminals reattach with their shells still running, GUI apps relaunched once their old instance exits, fail-closed checkpoint, `trellis-reload` restarts only what changed
 - [x] Arch Linux packaging (`../TrellisDesktop-pkgbuilds` sibling folder: `trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s) + `systemd/trellis-session` login/logout wrapper for display managers (SDDM/GDM/greetd/Ly)
 
@@ -79,6 +79,7 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [ ] `trellis-mcp` (part 2): keyring secrets, Streamable HTTP transport, inbound policy-gated Desktop MCP Server, `mcp.<server>.*` State Graph feeds
 - [ ] Git Auto-Commit + SQLite Action Ledger (`InverseAction`) + 3-tier Grant Pills + 15s dead-man's-switch watchdog + thin Tier-2 Flatpak/distro bridge + Reboot Continuation Checkpoints (`pending_reboot.json`)
 - [x] Chat panel: `Super+Space` opens `trellis-shell --chat` on the right edge (streamed replies from `trellis-ai ask --events`, stop, copy/paste, optional spoken replies through `[ai.voice]`; refused during Privacy Blackout)
+- [x] `trellis-speak`: resident `cadenzia` voice for the chat panel; replies are spoken sentence by sentence while they are written, with the user's own voice settings and pronunciations
 - [ ] `trellis-ai`: cloud providers + local `ollama`/`llama.cpp` fallback + local Markdown/SQLite memory
 
 ---

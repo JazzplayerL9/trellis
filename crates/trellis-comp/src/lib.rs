@@ -55,7 +55,8 @@
 //! [`perf_stats`] counts what all of it costs (`TRELLIS_PERF_LOG=1`).
 //!
 //! **Session plumbing:** [`reload`] (checkpoint file format and safety), [`persistence`]
-//! (shpool terminals, relaunch rules), [`runtime_config`] (live `trellis.toml` polling),
+//! (shpool terminals, relaunch rules), [`terminal_app`] (launcher programs in such terminals),
+//! [`reload_guard`] (never ending a running program unasked), [`runtime_config`] (live `trellis.toml` polling),
 //! [`supervisor_bridge`] (non-blocking state publishing to `trellis-supervisor`, and the way
 //! AI actions come back).
 //!
@@ -83,6 +84,7 @@ pub mod perf_stats;
 pub mod persistence;
 pub mod privacy;
 pub mod reload;
+pub mod reload_guard;
 pub mod rules;
 pub mod runtime_config;
 pub mod screen_power;
@@ -91,6 +93,7 @@ pub mod session_wrapper;
 pub mod stay_awake;
 pub mod supervisor_bridge;
 pub mod tags;
+pub mod terminal_app;
 pub mod transaction;
 #[cfg(feature = "drm-libseat")]
 pub mod wayland_drm;

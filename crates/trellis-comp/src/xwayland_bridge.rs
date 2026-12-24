@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use smithay::reexports::calloop::{EventLoop, RegistrationToken};
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
 use smithay::xwayland::xwm::settings::Value as XSettingValue;
@@ -22,7 +22,7 @@ use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
 use tracing::{debug, info, warn};
 
 use crate::rules::WindowKind;
-use crate::wayland_headless::HeadlessWaylandState;
+use crate::wayland_headless::{HeadlessWaylandState, x11_rect};
 use crate::workspace::NewWindowSpec;
 
 /// Tracked X11 window owned by the embedded [`X11Wm`].
@@ -323,13 +323,20 @@ impl XwmHandler for HeadlessWaylandState {
             let geo = window.geometry();
             let init_w = u32::try_from(geo.size.w).unwrap_or(800).clamp(240, 1400);
             let init_h = u32::try_from(geo.size.h).unwrap_or(600).clamp(160, 900);
+            let frame = self.frame_rect(trellis_proto::Rect {
+                x: 0,
+                y: 0,
+                width: init_w,
+                height: init_h,
+            });
             let title = window.title();
             let kind = classify_x11_window_kind(&window);
             let (id, was_restored) = self.map_window_with_pending_restore(
                 NewWindowSpec {
                     app_id,
                     title,
-                    initial_size: (init_w, init_h),
+                    // The size it asks for is its content's; the layout deals in frames.
+                    initial_size: (frame.width, frame.height),
                     kind,
                     parent_terminal_id: None,
                 },
@@ -442,13 +449,7 @@ impl XwmHandler for HeadlessWaylandState {
         let target = if let Some(summary) = managed.as_ref()
             && !summary.floating
         {
-            Rectangle::new(
-                Point::from((summary.geometry.x, summary.geometry.y)),
-                Size::from((
-                    i32::try_from(summary.geometry.width).unwrap_or(1).max(1),
-                    i32::try_from(summary.geometry.height).unwrap_or(1).max(1),
-                )),
-            )
+            x11_rect(self.content_rect(summary.geometry))
         } else {
             let mut geo = window.geometry();
             if let Some(nx) = x {
@@ -464,25 +465,18 @@ impl XwmHandler for HeadlessWaylandState {
                 geo.size.h = i32::try_from(nh).unwrap_or(geo.size.h).max(1);
             }
             // Floating managed windows: the core owns the geometry we draw and hit-test with,
-            // so record the request there (clamped on-screen) and configure X to match.
+            // so record the request there (clamped on-screen) and configure X to match. X11
+            // speaks of the content, the core of the frame around it.
+            let frame = self.frame_rect(trellis_proto::Rect {
+                x: geo.loc.x,
+                y: geo.loc.y,
+                width: u32::try_from(geo.size.w).unwrap_or(1),
+                height: u32::try_from(geo.size.h).unwrap_or(1),
+            });
             if let Some(summary) = managed.as_ref()
-                && let Some(applied) = self.core.set_floating_geometry(
-                    summary.id,
-                    trellis_proto::Rect {
-                        x: geo.loc.x,
-                        y: geo.loc.y,
-                        width: u32::try_from(geo.size.w).unwrap_or(1),
-                        height: u32::try_from(geo.size.h).unwrap_or(1),
-                    },
-                )
+                && let Some(applied) = self.core.set_floating_geometry(summary.id, frame)
             {
-                geo = Rectangle::new(
-                    Point::from((applied.x, applied.y)),
-                    Size::from((
-                        i32::try_from(applied.width).unwrap_or(1).max(1),
-                        i32::try_from(applied.height).unwrap_or(1).max(1),
-                    )),
-                );
+                geo = x11_rect(self.content_rect(applied));
             }
             geo
         };

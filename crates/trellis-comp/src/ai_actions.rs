@@ -60,6 +60,7 @@ use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component
 use crate::launcher::program_on_path;
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::tags::TagMask;
+use crate::terminal_app::{RUN_IN_TERMINAL_FLAG, RUNNER_PROGRAM};
 use crate::wayland_headless::HeadlessWaylandServer;
 use crate::workspace::CompositorCore;
 
@@ -287,7 +288,9 @@ impl ActionServer {
         })?;
         let env = app_env(server);
         let path = env.get("PATH").map(std::ffi::OsStr::new);
-        let argv = app_command(&app, &self.app_wrapper);
+        // As for the launcher: a terminal program survives a reload in a session of its own.
+        let sessions = server.terminal_sessions_enabled() && program_on_path(RUNNER_PROGRAM, path);
+        let argv = app_command(&app, &self.app_wrapper, sessions);
         for program in [
             app.argv.first().map(String::as_str),
             app.terminal.then_some(TERMINAL),
@@ -327,10 +330,18 @@ impl ActionServer {
 /// The terminal `Terminal=true` applications run in, as for `Super+R`'s fallback launcher.
 const TERMINAL: &str = "foot";
 
-/// The full command line for `app`.
-fn app_command(app: &InstalledApp, wrapper: &[String]) -> Vec<String> {
+/// The full command line for `app`. With `sessions`, a terminal program runs in a shpool session
+/// ([`crate::terminal_app`]).
+fn app_command(app: &InstalledApp, wrapper: &[String], sessions: bool) -> Vec<String> {
     let mut argv = wrapper.to_vec();
-    if app.terminal {
+    if app.terminal && sessions {
+        argv.extend([
+            RUNNER_PROGRAM.to_owned(),
+            RUN_IN_TERMINAL_FLAG.to_owned(),
+            format!("--title={}", app.name),
+            "--".to_owned(),
+        ]);
+    } else if app.terminal {
         argv.extend([TERMINAL.to_owned(), "-e".to_owned()]);
     }
     argv.extend(app.argv.iter().cloned());

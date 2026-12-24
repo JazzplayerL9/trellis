@@ -16,6 +16,7 @@ pub use crate::launcher_config::{
     DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
     MAX_LAUNCHER_ARGS, MAX_LAUNCHER_LINES,
 };
+pub use crate::notifications_config::{NotificationPosition, NotificationsConfig};
 pub use crate::session_config::SessionConfig;
 
 /// Minimum supported master-area fraction in master-stack tiling.
@@ -159,6 +160,8 @@ pub struct TrellisConfig {
     pub ai: AiConfig,
     /// What `Super+R` runs (`[launcher]`): the themed bemenu launcher or a custom command.
     pub launcher: LauncherConfig,
+    /// Desktop notification popups (`[notifications]`), shown by `trellis-shell`.
+    pub notifications: NotificationsConfig,
 }
 
 impl Default for TrellisConfig {
@@ -224,6 +227,7 @@ impl Default for TrellisConfig {
             workshop: WorkshopConfig::default(),
             ai: AiConfig::default(),
             launcher: LauncherConfig::default(),
+            notifications: NotificationsConfig::default(),
         }
     }
 }
@@ -273,6 +277,7 @@ impl TrellisConfig {
         self.workshop.validate()?;
         self.ai.validate()?;
         self.launcher.validate()?;
+        self.notifications.validate()?;
         Ok(())
     }
 
@@ -471,6 +476,19 @@ pub enum BarModule {
     Tray,
 }
 
+/// How the status bar's right-hand widgets (AI, volume, battery, stay awake, tools) look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BarStyle {
+    /// An icon beside each value, with the words in hover tooltips (the default).
+    #[default]
+    Icons,
+    /// Words only: `Volume 80%`, `Battery 83%`, `AI Claude`.
+    Text,
+    /// An icon in front of each of the [`Self::Text`] labels.
+    IconsAndText,
+}
+
 /// Declarative display scaling settings.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -513,6 +531,9 @@ pub struct BarConfig {
     pub font_family: String,
     /// Font size in points for status bar text (`6.0..=36.0`; defaults to `11.0`).
     pub font_size_pt: f32,
+    /// Icons, words, or both for the right-hand widgets (`"icons"` by default, `"text"`,
+    /// `"icons_and_text"`).
+    pub style: BarStyle,
     /// Enabled built-in status bar modules.
     pub modules: Vec<BarModule>,
     /// `chrono` format string used when [`BarModule::Clock`] is present.
@@ -527,6 +548,7 @@ impl Default for BarConfig {
             height_px: 28,
             font_family: "sans-serif".to_owned(),
             font_size_pt: 11.0,
+            style: BarStyle::Icons,
             modules: vec![
                 BarModule::Tags,
                 BarModule::WindowTitle,
@@ -1415,6 +1437,29 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bar_style_defaults_to_icons_and_rejects_unknown_words() -> Result<(), toml::de::Error> {
+        // A config written before the key existed gets the icons.
+        let old: TrellisConfig = toml::from_str("[bar]\nheight_px = 28\n")?;
+        assert_eq!(old.bar.style, BarStyle::Icons);
+        assert_eq!(BarConfig::default().style, BarStyle::Icons);
+        for (word, style) in [
+            ("icons", BarStyle::Icons),
+            ("text", BarStyle::Text),
+            ("icons_and_text", BarStyle::IconsAndText),
+        ] {
+            let cfg: TrellisConfig = toml::from_str(&format!("[bar]\nstyle = \"{word}\"\n"))?;
+            assert_eq!(cfg.bar.style, style);
+        }
+        for bad in ["\"Icons\"", "\"emoji\"", "\"\"", "1"] {
+            assert!(
+                toml::from_str::<TrellisConfig>(&format!("[bar]\nstyle = {bad}\n")).is_err(),
+                "{bad} is rejected"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn tray_module_is_on_by_default_and_can_be_turned_off() -> Result<(), toml::de::Error> {
         assert!(BarConfig::default().has_module(BarModule::Tray));

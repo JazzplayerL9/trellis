@@ -10,6 +10,8 @@
 //! - [`bar`]: Pure immediate-mode status bar renderer displaying 1–9 tags, active `dwl`
 //!   layout symbol, focused window title, Privacy Blackout badge, AI Status & Quota pill,
 //!   health alert badge, and clock.
+//! - [`status_icons`]: The bar's vector icons, the state tables that pick them, and the full
+//!   words for their tooltips.
 //! - [`ipc_client`]: Reconnecting asynchronous client for `trellis-supervisor` that merges
 //!   [`trellis_proto::StateDelta`] updates into shared state and triggers event-driven
 //!   repaints only when desktop state actually changes.
@@ -20,6 +22,9 @@
 //! - [`tray`]: the system tray (`StatusNotifierItem` watcher + host on a `zbus` thread, icon
 //!   decoding and theme lookup, dbusmenu parsing and the popup menu's layout and input);
 //!   the bar draws it and hosts the menu's overlay surface ([`layer_shell`]).
+//! - [`notify`]: the desktop notification service (`org.freedesktop.Notifications` on its own
+//!   `zbus` thread, timers, history, do-not-disturb, popup cards); [`osd`]: the
+//!   volume/brightness overlay. [`layer_shell`] hosts both surfaces and the bar's bell.
 //! - [`note_popup`]: `Super+N` quick-note popup (`--note`) that hands a one-line remark about
 //!   the previously focused window to `trellis-workshop`.
 //! - [`chat`]: `Super+Space` chat panel (`--chat`), a resident process that asks `trellis-ai`
@@ -34,8 +39,11 @@ pub mod launcher;
 pub mod layer_shell;
 pub mod lock_screen;
 pub mod note_popup;
+pub mod notify;
+pub mod osd;
 pub mod pam;
 pub mod pixel_font;
+pub mod status_icons;
 pub mod text;
 pub mod theme;
 pub mod tray;

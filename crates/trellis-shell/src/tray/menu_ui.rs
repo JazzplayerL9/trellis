@@ -20,7 +20,9 @@
 //! closes deeper panels. Separators and disabled rows never activate. Keys: `Up`/`Down`
 //! move between activatable rows of the deepest panel, `Right`/`Enter` open a submenu,
 //! `Left` closes one, `Escape` closes one level (the whole menu at the top), `Enter`/`Space`
-//! activate. Coordinates here are **buffer pixels** (logical × scale).
+//! activate. A panel with more rows than fit the screen scrolls by whole rows: the wheel moves
+//! it, keyboard selection keeps the selected row in view, and a small arrow at the top or
+//! bottom edge shows that rows are hidden there. Coordinates here are **buffer pixels** (logical × scale).
 
 use egui::Color32;
 use trellis_proto::config::BarEdge;
@@ -95,6 +97,7 @@ pub struct RowRect {
 }
 
 /// One laid-out panel (a menu level).
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanelRect {
     /// Left edge (buffer px).
@@ -105,12 +108,17 @@ pub struct PanelRect {
     pub w: u32,
     /// Height (buffer px).
     pub h: u32,
-    /// Rows in order (same indices as the level's nodes).
+    /// Rows in order (same indices as the level's nodes). Rows scrolled out of view have
+    /// height 0: they are neither drawn nor hit.
     pub rows: Vec<RowRect>,
     /// Whether the toggle column is shown.
     pub toggles: bool,
     /// Whether the arrow column is shown.
     pub arrows: bool,
+    /// Whether rows are hidden above the first visible one.
+    pub more_above: bool,
+    /// Whether rows are hidden below the last visible one.
+    pub more_below: bool,
 }
 
 impl PanelRect {
@@ -179,6 +187,8 @@ pub struct MenuUi {
     /// `open[k]` is the row of level `k` whose submenu is level `k + 1`.
     open: Vec<usize>,
     hover: Option<(usize, usize)>,
+    /// First visible row of each level (0 where missing).
+    first: Vec<usize>,
 }
 
 impl MenuUi {
@@ -192,6 +202,7 @@ impl MenuUi {
             anchor_x: snapshot.anchor_x,
             open: Vec::new(),
             hover: None,
+            first: Vec::new(),
         }
     }
 
@@ -262,7 +273,7 @@ impl MenuUi {
             let Some(nodes) = self.level(level) else {
                 break;
             };
-            let mut panel = panel_shape(nodes, place, measure);
+            let mut panel = panel_shape(nodes, self.first_row(level), place, measure);
             let (left, top) = self.panel_origin(level, &panels, &panel, place);
             panel.x = left;
             panel.y = top;
@@ -272,6 +283,67 @@ impl MenuUi {
             panels.push(panel);
         }
         panels
+    }
+
+    /// The first visible row of `level`, as last scrolled.
+    fn first_row(&self, level: usize) -> usize {
+        self.first.get(level).copied().unwrap_or(0)
+    }
+
+    fn set_first_row(&mut self, level: usize, row: usize) {
+        self.first.resize(level.saturating_add(1), 0);
+        if let Some(first) = self.first.get_mut(level) {
+            *first = row;
+        }
+    }
+
+    /// Scrolls the panel at buffer position `(x, y)` by `rows` (positive: down), closing any
+    /// submenu opened from it.
+    pub fn scroll_at(
+        &mut self,
+        panels: &[PanelRect],
+        (x, y): (u32, u32),
+        rows: i32,
+        place: MenuPlacement,
+    ) -> MenuAction {
+        let Some(level) = panels.iter().rposition(|p| p.contains(x, y)) else {
+            return MenuAction::None;
+        };
+        let Some(nodes) = self.level(level) else {
+            return MenuAction::None;
+        };
+        let last = last_first_row(nodes, place);
+        let current = self.first_row(level).min(last);
+        let step = usize::try_from(rows.unsigned_abs()).unwrap_or(usize::MAX);
+        let next = if rows < 0 {
+            current.saturating_sub(step)
+        } else {
+            current.saturating_add(step).min(last)
+        };
+        if next == current {
+            return MenuAction::None;
+        }
+        self.open.truncate(level);
+        self.hover = None;
+        self.set_first_row(level, next);
+        MenuAction::Redraw
+    }
+
+    /// Scrolls the hovered row's panel just enough to show that row (after a key press).
+    pub fn reveal_hover(&mut self, place: MenuPlacement) {
+        let Some((level, row)) = self.hover else {
+            return;
+        };
+        let Some(nodes) = self.level(level) else {
+            return;
+        };
+        let current = self.first_row(level).min(last_first_row(nodes, place));
+        let up_to_row = nodes.get(..=row).unwrap_or(nodes);
+        // The lowest start that still leaves room for the row, but never past the row itself.
+        let next = current.max(last_first_row(up_to_row, place)).min(row);
+        if next != current {
+            self.set_first_row(level, next);
+        }
     }
 
     /// Where panel `level` (already sized as `panel`) goes, given the panels before it.
@@ -351,6 +423,8 @@ impl MenuUi {
         }
         self.open.truncate(level);
         self.open.push(row);
+        // The new panel starts at its top.
+        self.first.truncate(level.saturating_add(1));
         MenuAction::OpenedSubmenu(id)
     }
 
@@ -507,10 +581,22 @@ impl MenuUi {
                 radius,
                 theme.panel_surface(),
             );
+            let mid = panel.x.saturating_add(panel.w / 2);
+            if panel.more_above {
+                draw_more_arrow(canvas, mid, panel.y.saturating_add(px(1)), s, true, theme);
+            }
+            if panel.more_below {
+                let bottom = panel.y.saturating_add(panel.h);
+                let y = bottom.saturating_sub(px(1 + MORE_H));
+                draw_more_arrow(canvas, mid, y, s, false, theme);
+            }
             let Some(nodes) = self.level(level) else {
                 continue;
             };
             for (i, (node, row)) in nodes.iter().zip(&panel.rows).enumerate() {
+                if row.h == 0 {
+                    continue;
+                }
                 let hovered = self.hover == Some((level, i)) || self.open.get(level) == Some(&i);
                 self.render_row(canvas, panel, node, *row, hovered, theme, text, size_px, s);
             }
@@ -629,9 +715,67 @@ impl MenuUi {
     }
 }
 
-/// Sizes a panel for `nodes` (origin 0, 0; row `y` relative to the panel).
+/// Height of the "more rows" arrows (logical px); fits in [`PAD_Y`].
+const MORE_H: u32 = 4;
+
+/// Draws a small up or down triangle centred on `mid`, with its top at `y`.
+fn draw_more_arrow(
+    canvas: &mut Canvas<'_>,
+    mid: u32,
+    y: u32,
+    scale: u32,
+    up: bool,
+    theme: &ResolvedTheme,
+) {
+    let height = MORE_H.saturating_mul(scale);
+    for line in 0..height {
+        let half = if up { line } else { height - 1 - line };
+        canvas.fill_rect(
+            mid.saturating_sub(half),
+            y.saturating_add(line),
+            half.saturating_mul(2).saturating_add(1),
+            1,
+            theme.foreground,
+        );
+    }
+}
+
+/// Height of `node`'s row (buffer px).
+const fn row_height(node: &MenuNode, scale: u32) -> u32 {
+    (if node.separator { SEP_H } else { ROW_H }).saturating_mul(scale)
+}
+
+/// Height available for a panel's rows (buffer px): the output minus the bar, gaps and padding,
+/// but always at least one row.
+fn rows_room(place: MenuPlacement) -> u32 {
+    place
+        .output_h
+        .saturating_sub(place.bar_h)
+        .saturating_sub(2 * (GAP + PAD_Y))
+        .max(ROW_H)
+        .saturating_mul(place.scale.max(1))
+}
+
+/// The first visible row with which the last of `nodes` is just in view (0 if all fit).
+fn last_first_row(nodes: &[MenuNode], place: MenuPlacement) -> usize {
+    let room = rows_room(place);
+    let mut used = 0_u32;
+    let fitting = nodes
+        .iter()
+        .rev()
+        .take_while(|n| {
+            used = used.saturating_add(row_height(n, place.scale.max(1)));
+            used <= room
+        })
+        .count();
+    nodes.len().saturating_sub(fitting)
+}
+
+/// Sizes a panel for `nodes` with row `first` at the top (origin 0, 0; row `y` relative to the
+/// panel).
 fn panel_shape(
     nodes: &[MenuNode],
+    first: usize,
     place: MenuPlacement,
     measure: &dyn Fn(&str) -> u32,
 ) -> PanelRect {
@@ -648,15 +792,17 @@ fn panel_shape(
         .saturating_add(extra)
         .clamp(px(MIN_W), px(MAX_W))
         .min(out_w.saturating_sub(px(GAP * 2)).max(1));
+    let first = first.min(last_first_row(nodes, place));
+    let bottom = px(PAD_Y).saturating_add(rows_room(place));
     let mut rows = Vec::with_capacity(nodes.len());
     let mut cursor = px(PAD_Y);
-    for n in nodes {
-        let row_h = px(if n.separator { SEP_H } else { ROW_H });
-        rows.push(RowRect {
-            y: cursor,
-            h: row_h,
-        });
-        cursor = cursor.saturating_add(row_h);
+    let mut more_below = false;
+    for (i, n) in nodes.iter().enumerate() {
+        let wanted = row_height(n, scale);
+        more_below |= i >= first && cursor.saturating_add(wanted) > bottom;
+        let h = if i < first || more_below { 0 } else { wanted };
+        rows.push(RowRect { y: cursor, h });
+        cursor = cursor.saturating_add(h);
     }
     PanelRect {
         x: 0,
@@ -666,6 +812,8 @@ fn panel_shape(
         rows,
         toggles,
         arrows,
+        more_above: first > 0,
+        more_below,
     }
 }
 
@@ -834,6 +982,83 @@ mod tests {
         let _ = ui.key(MenuKey::Down);
         ui.refresh(&snapshot(2)?);
         assert_eq!(ui.hover(), None, "a new menu starts fresh");
+        Ok(())
+    }
+
+    /// A menu of `count` plain rows with ids from 0.
+    fn long_menu(count: i32) -> Result<MenuUi, Box<dyn std::error::Error>> {
+        let mut snap = snapshot(1)?;
+        let row = snap.root.children.first().cloned().ok_or("row")?;
+        snap.root.children = (0..count)
+            .map(|id| MenuNode { id, ..row.clone() })
+            .collect();
+        Ok(MenuUi::new(&snap))
+    }
+
+    fn visible(panel: &PanelRect) -> Vec<usize> {
+        let rows = panel.rows.iter().enumerate();
+        rows.filter(|(_, r)| r.h > 0).map(|(i, _)| i).collect()
+    }
+
+    #[test]
+    fn a_menu_taller_than_the_screen_scrolls_and_every_row_can_be_reached() -> TestResult {
+        for (scale, edge) in [(1, BarEdge::Top), (2, BarEdge::Top), (1, BarEdge::Bottom)] {
+            let mut ui = long_menu(60)?;
+            let place = MenuPlacement {
+                edge,
+                ..place(scale)
+            };
+            let panels = ui.layout(place, &measure);
+            let p = panels.first().ok_or("panel")?;
+            // (800 - 28 - 2 * (4 + 6)) / 26 = 28 rows.
+            assert_eq!(visible(p), (0..28).collect::<Vec<_>>());
+            assert!(!p.more_above && p.more_below);
+            let bar = 28 * scale;
+            let (top, bottom) = match edge {
+                BarEdge::Top => (bar, 800 * scale),
+                BarEdge::Bottom => (0, 800 * scale - bar),
+            };
+            assert!(p.y >= top && p.y + p.h <= bottom, "clear of the bar: {p:?}");
+            assert!(p.rows.iter().all(|r| r.y + r.h <= p.y + p.h));
+
+            // Wheel: down three rows, then far past the end, then back up.
+            let at = (p.x + 20, p.y + 20);
+            assert_eq!(ui.scroll_at(&panels, at, 3, place), MenuAction::Redraw);
+            let panels = ui.layout(place, &measure);
+            let p = panels.first().ok_or("panel")?;
+            assert_eq!(visible(p), (3..31).collect::<Vec<_>>());
+            assert!(p.more_above && p.more_below);
+            let hit = ui.hit(&panels, p.x + 20, p.y + (PAD_Y + 2) * scale);
+            assert_eq!(hit, MenuHit::Row { level: 0, row: 3 });
+            assert_eq!(ui.press(hit), MenuAction::Clicked(3));
+            assert_eq!(ui.scroll_at(&panels, at, 1000, place), MenuAction::Redraw);
+            assert_eq!(ui.scroll_at(&panels, at, 1, place), MenuAction::None);
+            let panels = ui.layout(place, &measure);
+            let p = panels.first().ok_or("panel")?;
+            assert_eq!(visible(p), (32..60).collect::<Vec<_>>());
+            assert!(p.more_above && !p.more_below);
+            assert_eq!(ui.scroll_at(&panels, (0, 0), -1, place), MenuAction::None);
+            assert_eq!(ui.scroll_at(&panels, at, -1000, place), MenuAction::Redraw);
+
+            // Keyboard: wrapping up to the last row, and stepping back, keeps it in view.
+            for want in (30..60).rev().chain([29, 28, 27]) {
+                let _ = ui.key(MenuKey::Up);
+                ui.reveal_hover(place);
+                assert_eq!(ui.hover(), Some((0, want)));
+                let panels = ui.layout(place, &measure);
+                assert!(visible(panels.first().ok_or("panel")?).contains(&want));
+            }
+        }
+        // A menu that fits does not scroll.
+        let mut ui = long_menu(28)?;
+        let panels = ui.layout(place(1), &measure);
+        let p = panels.first().ok_or("panel")?;
+        assert_eq!(
+            (visible(p).len(), p.more_above, p.more_below),
+            (28, false, false)
+        );
+        let at = (p.x + 20, p.y + 20);
+        assert_eq!(ui.scroll_at(&panels, at, 1, place(1)), MenuAction::None);
         Ok(())
     }
 

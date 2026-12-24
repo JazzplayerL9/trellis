@@ -141,6 +141,98 @@ fn a_one_cell_commit_uploads_one_cell() -> TestResult {
     )
 }
 
+/// A commit without damage replaces the stored frame by a new one of the same size, whose
+/// damage history starts again at zero. The texture made from the old frame says nothing
+/// about the new one: everything is uploaded.
+#[test]
+fn a_new_frame_of_the_same_size_is_uploaded_whole() -> TestResult {
+    let Some(mut renderer) = software_renderer()? else {
+        eprintln_skip();
+        return Ok(());
+    };
+    let mut cache = ShmTextureCache::new();
+    let mut rig = Rig::start("gles-replaced", still(), OUT, 1)?;
+    let (win, mut pool) = shown(&mut rig, "term", 0xff20_3040)?;
+    let whole = u64::try_from(pool.width * pool.height * 4)?;
+    let _ = same_as_fresh(&rig, &mut renderer, &mut cache, "first frame")?;
+
+    pool.fill(0, (3, 3, 30, 30), 0xffee_1111)?;
+    rig.commit(&win, Some((&pool, 0)), &[])?;
+    let uploaded = same_as_fresh(&rig, &mut renderer, &mut cache, "replaced frame")?;
+    check(
+        uploaded == whole,
+        format!("a replaced frame uploaded {uploaded} of {whole} bytes"),
+    )
+}
+
+/// The pixel of the frame at `(x, y)`, as RGBA.
+fn pixel(image: &[u8], x: i32, y: i32) -> Fallible<[u8; 4]> {
+    let at = (usize::try_from(y)? * usize::try_from(OUT.0)? + usize::try_from(x)?) * 4;
+    let bytes = image.get(at..at + 4).ok_or("pixel outside the frame")?;
+    Ok(<[u8; 4]>::try_from(bytes)?)
+}
+
+/// A client is drawn inside its window's border, so buffer pixel `(x, y)` is on screen at
+/// the content rectangle's origin plus `(x, y)`. A partially uploaded cell must land exactly
+/// there: its four edges are checked to the pixel, in the incrementally updated texture.
+#[test]
+fn a_repainted_cell_lands_at_the_content_offset() -> TestResult {
+    const BASE: [u8; 4] = [0x20, 0x30, 0x40, 0xff];
+    const CELL: [u8; 4] = [0xf0, 0xe0, 0x10, 0xff];
+    let Some(mut renderer) = software_renderer()? else {
+        eprintln_skip();
+        return Ok(());
+    };
+    let mut cache = ShmTextureCache::new();
+    let mut rig = Rig::start("gles-offset", still(), OUT, 1)?;
+    let (win, mut pool) = shown(&mut rig, "term", 0xff20_3040)?;
+    let _ = same_as_fresh(&rig, &mut renderer, &mut cache, "first frame")?;
+
+    let server = rig.server()?;
+    let frame = server
+        .wm_state()
+        .windows
+        .first()
+        .map(|w| w.geometry)
+        .ok_or("no window")?;
+    let content = server.state().content_rect(frame);
+    drop(server);
+    check(
+        content.x > frame.x && content.y > frame.y,
+        format!("the content {content:?} is not inside the frame {frame:?}"),
+    )?;
+    check(
+        (
+            i32::try_from(content.width)?,
+            i32::try_from(content.height)?,
+        ) == (pool.width, pool.height),
+        "the buffer is not the size of the content rectangle",
+    )?;
+
+    let (x, y, w, h) = (40, 60, 10, 20);
+    pool.fill(0, (x, y, w, h), 0xfff0_e010)?;
+    rig.commit(&win, Some((&pool, 0)), &[Damage::Buffer(x, y, w, h)])?;
+    let uploaded = same_as_fresh(&rig, &mut renderer, &mut cache, "one cell")?;
+    check(uploaded == 10 * 20 * 4, "the cell was not a partial upload")?;
+    let image = draw(&rig, &mut renderer, &mut cache)?;
+    let (left, top) = (content.x + x, content.y + y);
+    for (px, py, want, what) in [
+        (left, top, CELL, "first pixel of the cell"),
+        (left + w - 1, top + h - 1, CELL, "last pixel of the cell"),
+        (left - 1, top, BASE, "left of the cell"),
+        (left, top - 1, BASE, "above the cell"),
+        (left + w, top + h - 1, BASE, "right of the cell"),
+        (left + w - 1, top + h, BASE, "below the cell"),
+    ] {
+        let got = pixel(&image, px, py)?;
+        check(
+            got == want,
+            format!("{what} at ({px}, {py}) is {got:?}, not {want:?}"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Random partial repaints with zero to many commits between two draws (more than the
 /// damage history holds), buffer swaps and new buffer sizes.
 #[test]

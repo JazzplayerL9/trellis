@@ -184,7 +184,8 @@ fn surface_damage_on_a_transformed_or_scaled_buffer_copies_everything() -> TestR
         "rotated buffer, buffer damage: not a partial copy",
     )?;
 
-    win.surface.set_buffer_transform(wl_output::Transform::Normal);
+    win.surface
+        .set_buffer_transform(wl_output::Transform::Normal);
     rig.commit(&win, Some((&pool, 0)), &[])?;
     let qh = rig.queue.handle();
     let viewport = rig

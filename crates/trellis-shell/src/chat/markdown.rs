@@ -134,6 +134,11 @@ struct Fence {
     indent: usize,
 }
 
+/// Whether `line` opens a code block.
+pub(super) fn is_fence(line: &str) -> bool {
+    Fence::opening(line).is_some()
+}
+
 impl Fence {
     fn opening(line: &str) -> Option<Self> {
         let body = line.trim_start_matches(' ');
@@ -163,14 +168,16 @@ impl Fence {
     }
 }
 
-fn heading(line: &str) -> Option<&str> {
+/// The title in `line`, if it is a heading.
+pub(super) fn heading(line: &str) -> Option<&str> {
     let level = line.bytes().take_while(|b| *b == b'#').count();
     let rest = line.get(level..)?;
     ((1..=6).contains(&level) && rest.starts_with(' '))
         .then(|| rest.trim().trim_end_matches('#').trim_end())
 }
 
-fn list_marker(line: &str) -> Option<(String, &str)> {
+/// The marker and the text of a list item's first line.
+pub(super) fn list_marker(line: &str) -> Option<(String, &str)> {
     if let Some(rest) = ["- ", "* ", "+ "].iter().find_map(|m| line.strip_prefix(m)) {
         return Some(("\u{2022}".to_owned(), rest.trim_start()));
     }
