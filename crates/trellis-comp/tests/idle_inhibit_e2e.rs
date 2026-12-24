@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trellis_comp::stay_awake::{InhibitGuard, ThreadedSleepBlocker, write_trigger};
+use trellis_comp::stay_awake::{HeldInhibitor, InhibitGuard, ThreadedSleepBlocker, write_trigger};
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::TrellisConfig;
 use trellis_proto::stay_awake::{AwakeCommand, AwakeStatus, StayAwakeLevel, status_path};
@@ -373,6 +373,7 @@ fn only_shown_windows_count_subsurfaces_count_for_their_window_and_dead_clients_
 /// A fake logind: each grant bumps `live`, dropping the guard lowers it again.
 fn counting_blocker(live: &Arc<AtomicUsize>) -> ThreadedSleepBlocker {
     struct Guard(Arc<AtomicUsize>);
+    impl HeldInhibitor for Guard {}
     impl Drop for Guard {
         fn drop(&mut self) {
             self.0.fetch_sub(1, Ordering::SeqCst);
@@ -491,6 +492,7 @@ fn stay_awake_default_applies_at_login_and_a_reload_keeps_the_live_level() -> Te
     server
         .state_mut()
         .apply_stay_awake(AwakeCommand::Set(StayAwakeLevel::Off));
+    let _ = server.hand_over_stay_awake();
     drop(server);
 
     // The next compositor of this session (a reload) keeps "off" over the default.

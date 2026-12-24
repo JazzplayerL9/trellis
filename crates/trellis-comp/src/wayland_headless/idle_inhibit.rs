@@ -8,6 +8,7 @@
 //! dropped on every refresh, as niri does.
 
 use std::collections::BTreeSet;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::Instant;
 
@@ -16,11 +17,14 @@ use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::get_parent;
 use smithay::wayland::idle_inhibit::IdleInhibitHandler;
+use tracing::warn;
 use trellis_proto::stay_awake::{
-    AwakeCommand, AwakeStatus, MAX_REPORTED_APP_IDS, StayAwakeLevel, sanitize_app_id,
+    AwakeCommand, AwakeScreen, AwakeStatus, MAX_REPORTED_APP_IDS, StayAwakeLevel, sanitize_app_id,
 };
 
 use super::{HeadlessWaylandServer, HeadlessWaylandState};
+use crate::awake_battery::{BatteryEvent, BatteryRead};
+use crate::screen_power::wakes_locked;
 use crate::stay_awake::SleepBlocker;
 
 /// Deepest subsurface nesting followed when looking for an inhibitor's root surface.
@@ -87,28 +91,75 @@ impl HeadlessWaylandState {
     /// whenever an inhibitor or the level changes.
     pub fn refresh_idle_inhibit(&mut self) {
         self.idle_inhibitors.retain(WlSurface::is_alive);
-        let apps = self.active_idle_inhibitor_app_ids();
-        let hidden = self.core.privacy_gate().is_active();
-        self.stay_awake.tick(Instant::now());
-        let status = self.stay_awake.status(apps, hidden);
+        let now = Instant::now();
+        self.stay_awake.tick(now);
+        if let Some(event) = self
+            .stay_awake
+            .tick_battery(&self.core.config().privacy, now)
+        {
+            self.on_awake_battery_event(event);
+        }
+        let status = self.stay_awake_status();
         self.set_idle_inhibited(status.automatic_idle_blocked());
+        self.screen
+            .set_app_inhibitor(status.client_inhibitor_active, now);
         self.stay_awake.publish(status);
+    }
+
+    /// The one place that hears about the battery valve: it logs. A desktop notification
+    /// belongs here too, once Trellis can show one.
+    fn on_awake_battery_event(&mut self, event: BatteryEvent) {
+        match event {
+            BatteryEvent::Low { pct } => {
+                warn!(
+                    pct,
+                    release_pct = self.core.config().privacy.awake_battery_release_pct,
+                    "battery is low while stay-awake blocks sleep"
+                );
+            }
+            BatteryEvent::Released { pct } => {
+                warn!(
+                    pct,
+                    "battery is nearly empty: stay-awake turned off so the machine can sleep"
+                );
+                self.screen.restart_idle(Instant::now());
+            }
+        }
+        // The bar's stay-awake label may have changed.
+        self.surface_dirty = true;
     }
 
     /// Applies a stay-awake command (keybinding, `trellis-awake`, tests) and refreshes.
     pub fn apply_stay_awake(&mut self, cmd: AwakeCommand) -> StayAwakeLevel {
         let level = self.stay_awake.apply(cmd);
+        self.after_awake_command(cmd);
         self.refresh_idle_inhibit();
         level
+    }
+
+    /// The display half of a command [`crate::stay_awake::StayAwake`] just applied.
+    fn after_awake_command(&mut self, cmd: AwakeCommand) {
+        if cmd == AwakeCommand::Blank {
+            self.blank_screens();
+        } else {
+            self.screen.restart_idle(Instant::now());
+        }
     }
 
     /// The current stay-awake status (what the status file holds).
     #[must_use]
     pub fn stay_awake_status(&self) -> AwakeStatus {
-        self.stay_awake.status(
-            self.active_idle_inhibitor_app_ids(),
-            self.core.privacy_gate().is_active(),
-        )
+        AwakeStatus {
+            screen: AwakeScreen {
+                dark: self.screen.is_dark(),
+                wakes_locked: wakes_locked(self.session_locked, self.stay_awake.level()),
+                off_awake_secs: self.core.config().privacy.screen_off_awake_secs,
+            },
+            ..self.stay_awake.status(
+                self.active_idle_inhibitor_app_ids(),
+                self.core.privacy_gate().is_active(),
+            )
+        }
     }
 
     /// How many `zwp_idle_inhibitor_v1`s are tracked (dead clients' are dropped at the next
@@ -131,8 +182,8 @@ impl HeadlessWaylandServer {
     /// with `blocker`. Live backends only (`--drm` passes the logind blocker): tests and
     /// `--nested` either skip this or pass a fake, so they never take a host-wide lock.
     ///
-    /// The starting level is the one left by this session's previous compositor (an
-    /// in-session reload), else `privacy.stay_awake_default`.
+    /// The starting level is the one handed over by this session's previous compositor (an
+    /// in-session reload, [`Self::hand_over_stay_awake`]), else `privacy.stay_awake_default`.
     pub fn enable_stay_awake(&mut self, runtime_dir: &Path, blocker: Box<dyn SleepBlocker>) {
         let default_level = self.state.core.config().privacy.stay_awake_default;
         self.state.stay_awake.set_blocker(blocker);
@@ -140,6 +191,19 @@ impl HeadlessWaylandServer {
             .stay_awake
             .enable_files(runtime_dir, default_level);
         self.state.refresh_idle_inhibit();
+    }
+
+    /// Watches the battery with `read` while the `sleep` level is on
+    /// ([`crate::awake_battery`]). `--drm` passes the `/sys` reader, tests a fake.
+    pub fn set_battery_reader(&mut self, read: BatteryRead) {
+        self.state.stay_awake.set_battery_reader(read);
+    }
+
+    /// Leaves the stay-awake level to the next compositor, right before a reload exit. Returns
+    /// a second descriptor for the held sleep inhibitor, to be kept open until the next
+    /// compositor has its own ([`crate::awake_reload`]).
+    pub fn hand_over_stay_awake(&mut self) -> Option<OwnedFd> {
+        self.state.stay_awake.hand_over()
     }
 
     /// Ends stay-awake at logout: releases the logind inhibitor and removes the status file.
@@ -151,7 +215,8 @@ impl HeadlessWaylandServer {
     /// Applies a pending `trellis-awake` trigger, if one is due; called by
     /// [`Self::pump_once`].
     pub(super) fn poll_stay_awake_trigger(&mut self) {
-        if self.state.stay_awake.poll_trigger(Instant::now()).is_some() {
+        if let Some(cmd) = self.state.stay_awake.poll_trigger(Instant::now()) {
+            self.state.after_awake_command(cmd);
             self.state.surface_dirty = true;
         }
     }
