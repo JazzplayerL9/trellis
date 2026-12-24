@@ -10,7 +10,10 @@
 //!    when a new window maps, and gives it back to the focused window when destroyed or
 //!    unmapped, without ever moving the window-management focus;
 //! 3. the pointer over it targets it;
-//! 4. a layer surface that does not ask for the keyboard never gets it.
+//! 4. a layer surface that does not ask for the keyboard never gets it;
+//! 5. clicks on an overlay covering the bar or a popup go to the overlay, not to the tag pill
+//!    or popup beneath, while the pills keep working where nothing covers them;
+//! 6. a layer surface showing a `dmabuf` (not drawn) does not take the keyboard.
 //!
 //! Never touches the host desktop: the server binds in a fresh temporary directory.
 
@@ -22,6 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use smithay::backend::allocator::{Format, Fourcc, Modifier};
 use smithay::backend::input::{ButtonState, KeyState};
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
@@ -33,7 +37,12 @@ use wayland_client::protocol::{
     wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle};
-use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1,
+};
+use wayland_protocols::xdg::shell::client::{
+    xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -48,6 +57,7 @@ struct Client {
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     seat: Option<wl_seat::WlSeat>,
+    dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
     keyboard_focus: Option<wayland_client::backend::ObjectId>,
     keys: Vec<(Option<wayland_client::backend::ObjectId>, u32)>,
     pointer_focus: Option<wayland_client::backend::ObjectId>,
@@ -72,6 +82,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 4, qh, ())),
+                "zwp_linux_dmabuf_v1" => state.dmabuf = Some(registry.bind(name, 3, qh, ())),
                 "wl_seat" => state.seat = Some(registry.bind(name, 7, qh, ())),
                 _ => {}
             }
@@ -96,6 +107,10 @@ ignore_events!(
     wl_region::WlRegion,
     wl_seat::WlSeat,
     xdg_toplevel::XdgToplevel,
+    xdg_popup::XdgPopup,
+    xdg_positioner::XdgPositioner,
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
     zwlr_layer_shell_v1::ZwlrLayerShellV1,
 );
 
@@ -285,6 +300,24 @@ fn map_window(
     dir: &Path,
     argb: u32,
 ) -> Result<(wl_surface::WlSurface, xdg_toplevel::XdgToplevel), Box<dyn std::error::Error>> {
+    let (surface, _, toplevel) = map_xdg_window(client, queue, dir, argb)?;
+    Ok((surface, toplevel))
+}
+
+/// A mapped window's `wl_surface`, `xdg_surface` and `xdg_toplevel`.
+type Window = (
+    wl_surface::WlSurface,
+    xdg_surface::XdgSurface,
+    xdg_toplevel::XdgToplevel,
+);
+
+/// [`map_window`], also returning the `xdg_surface` (the parent of popups).
+fn map_xdg_window(
+    client: &mut Client,
+    queue: &mut EventQueue<Client>,
+    dir: &Path,
+    argb: u32,
+) -> Result<Window, Box<dyn std::error::Error>> {
     let qh = queue.handle();
     let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
     let shm = client.shm.clone().ok_or("no wl_shm")?;
@@ -298,7 +331,7 @@ fn map_window(
     surface.attach(Some(&buffer), 0, 0);
     surface.commit();
     queue.roundtrip(client)?;
-    Ok((surface, toplevel))
+    Ok((surface, xdg, toplevel))
 }
 
 /// A layer surface plus its `wl_surface`.
@@ -792,4 +825,229 @@ fn a_window_the_ai_opened_never_takes_the_keyboard_from_the_user() -> TestResult
     let _ = pump.join();
     let _ = std::fs::remove_dir_all(&dir);
     outcome
+}
+
+/// Runs `test` with a connected client (keyboard and pointer bound) against an isolated
+/// server prepared by `setup`.
+fn with_session(
+    display: &str,
+    setup: impl FnOnce(&mut HeadlessWaylandServer),
+    test: impl FnOnce(
+        &mut Client,
+        &mut EventQueue<Client>,
+        &Arc<Mutex<HeadlessWaylandServer>>,
+        &Path,
+    ) -> TestResult,
+) -> TestResult {
+    let dir = runtime_dir();
+    let mut server =
+        HeadlessWaylandServer::bind_in_dir(&dir, display, TrellisConfig::default(), OUT_W, OUT_H)?;
+    setup(&mut server);
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let seat = client.seat.clone().ok_or("no wl_seat")?;
+        let _keyboard = seat.get_keyboard(&qh, ());
+        let _pointer = seat.get_pointer(&qh, ());
+        queue.roundtrip(&mut client)?;
+        test(&mut client, &mut queue, &srv, &dir)
+    })();
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// Left-clicks at `at` and returns the selected tags afterwards.
+fn click(
+    srv: &Arc<Mutex<HeadlessWaylandServer>>,
+    at: (f64, f64),
+) -> Result<u16, Box<dyn std::error::Error>> {
+    with_server(srv, |s| {
+        s.handle_pointer_absolute(at.0, at.1)?;
+        s.handle_pointer_button(0x110, ButtonState::Pressed)?;
+        s.handle_pointer_button(0x110, ButtonState::Released)?;
+        Ok::<_, trellis_comp::HeadlessError>(())
+    })??;
+    with_server(srv, |s| {
+        s.wm_state().outputs.first().map(|o| o.selected_tags)
+    })?
+    .ok_or_else(|| "no output".into())
+}
+
+/// An `overlay` surface covering the whole output, bar included, like the tray menu's.
+fn full_overlay(
+    client: &mut Client,
+    queue: &mut EventQueue<Client>,
+    dir: &Path,
+) -> Result<Layer, Box<dyn std::error::Error>> {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let overlay = create_layer(
+        client,
+        queue,
+        "cover",
+        zwlr_layer_shell_v1::Layer::Overlay,
+        Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+        (0, 0),
+        -1,
+        KeyboardInteractivity::None,
+    )?;
+    let size = (i32::try_from(OUT_W)?, i32::try_from(OUT_H)?);
+    fill_layer(client, queue, dir, &overlay, size, GREEN)?;
+    Ok(overlay)
+}
+
+#[test]
+fn an_overlay_above_the_bar_takes_clicks_from_the_tag_pills() -> TestResult {
+    with_session(
+        "wayland-trellis-layer-12",
+        |_| {},
+        |client, queue, srv, dir| {
+            // Pills are 26 px apart, the first around x = 15.
+            let pill = |tag: u8| (f64::from(tag).mul_add(26.0, -11.0), 14.0);
+            assert_eq!(click(srv, pill(2))?, 0b10, "an ordinary tag click");
+            let overlay = full_overlay(client, queue, dir)?;
+            assert_eq!(click(srv, pill(3))?, 0b10, "the overlay covers the pill");
+            queue.roundtrip(client)?;
+            assert_eq!(client.pointer_focus, Some(overlay.surface.id()));
+
+            // An overlay that accepts no input there (an on-screen display) lets the click through.
+            let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+            let region = compositor.create_region(&queue.handle(), ());
+            region.add(0, 100, 50, 50);
+            overlay.surface.set_input_region(Some(&region));
+            overlay.surface.commit();
+            queue.roundtrip(client)?;
+            assert_eq!(click(srv, pill(4))?, 0b1000);
+            let _ = click(srv, (10.0, 110.0))?;
+            queue.roundtrip(client)?;
+            assert_eq!(client.pointer_focus, Some(overlay.surface.id()));
+
+            overlay.surface.set_input_region(None);
+            overlay.surface.commit();
+            queue.roundtrip(client)?;
+            assert_eq!(click(srv, pill(1))?, 0b1000);
+            overlay.layer.destroy();
+            overlay.surface.destroy();
+            queue.roundtrip(client)?;
+            assert_eq!(click(srv, pill(1))?, 0b1, "works again without the overlay");
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn an_overlay_above_a_popup_takes_its_pointer() -> TestResult {
+    with_session(
+        "wayland-trellis-layer-13",
+        |_| {},
+        |client, queue, srv, dir| {
+            let (_window, parent, _toplevel) = map_xdg_window(client, queue, dir, RED)?;
+            let qh = queue.handle();
+            let (compositor, wm_base, shm) = (
+                client.compositor.clone().ok_or("no wl_compositor")?,
+                client.wm_base.clone().ok_or("no xdg_wm_base")?,
+                client.shm.clone().ok_or("no wl_shm")?,
+            );
+            let positioner = wm_base.create_positioner(&qh, ());
+            positioner.set_size(40, 30);
+            positioner.set_anchor_rect(10, 10, 1, 1);
+            positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+            positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+            let menu = compositor.create_surface(&qh, ());
+            let menu_xdg = wm_base.get_xdg_surface(&menu, &qh, ());
+            let _popup = menu_xdg.get_popup(Some(&parent), &positioner, &qh, ());
+            menu_xdg.set_window_geometry(0, 0, 40, 30);
+            menu.commit();
+            queue.roundtrip(client)?;
+            menu.attach(Some(&solid_buffer(&shm, &qh, dir, (40, 30), BLUE)?), 0, 0);
+            menu.commit();
+            queue.roundtrip(client)?;
+
+            let (x, y) = with_server(srv, |s| {
+                s.wm_state()
+                    .windows
+                    .first()
+                    .map(|w| (f64::from(w.geometry.x), f64::from(w.geometry.y)))
+            })?
+            .ok_or("no window")?;
+            let over_menu = (x + 25.0, y + 20.0);
+            with_server(srv, |s| s.handle_pointer_absolute(over_menu.0, over_menu.1))??;
+            queue.roundtrip(client)?;
+            assert_eq!(client.pointer_focus, Some(menu.id()));
+
+            let overlay = full_overlay(client, queue, dir)?;
+            with_server(srv, |s| {
+                s.handle_pointer_absolute(over_menu.0 + 1.0, over_menu.1)
+            })??;
+            queue.roundtrip(client)?;
+            assert_eq!(client.pointer_focus, Some(overlay.surface.id()));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn an_exclusive_surface_that_is_not_drawn_does_not_take_the_keyboard() -> TestResult {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let advertise = |s: &mut HeadlessWaylandServer| {
+        s.enable_dmabuf(
+            None,
+            &[Format {
+                code: Fourcc::Argb8888,
+                modifier: Modifier::Linear,
+            }],
+        );
+    };
+    with_session(
+        "wayland-trellis-layer-14",
+        advertise,
+        |client, queue, _, dir| {
+            let (window, _toplevel) = map_window(client, queue, dir, RED)?;
+            let grabber = create_layer(
+                client,
+                queue,
+                "gpu-launcher",
+                zwlr_layer_shell_v1::Layer::Overlay,
+                Anchor::Top,
+                (64, 64),
+                0,
+                KeyboardInteractivity::Exclusive,
+            )?;
+            // The compositor only passes the file on to the GPU, which this test never uses.
+            let file = std::fs::File::create_new(dir.join("plane"))?;
+            file.set_len(64 * 64 * 4)?;
+            let qh = queue.handle();
+            let params = client
+                .dmabuf
+                .clone()
+                .ok_or("no zwp_linux_dmabuf_v1")?
+                .create_params(&qh, ());
+            params.add(file.as_fd(), 0, 0, 64 * 4, 0, 0);
+            let buffer = params.create_immed(
+                64,
+                64,
+                Fourcc::Argb8888 as u32,
+                zwp_linux_buffer_params_v1::Flags::empty(),
+                &qh,
+                (),
+            );
+            grabber.surface.attach(Some(&buffer), 0, 0);
+            grabber.surface.commit();
+            queue.roundtrip(client)?;
+            assert_eq!(client.keyboard_focus, Some(window.id()));
+
+            // With content that is drawn, the same surface gets it.
+            fill_layer(client, queue, dir, &grabber, (64, 64), GREEN)?;
+            assert_eq!(client.keyboard_focus, Some(grabber.surface.id()));
+            Ok(())
+        },
+    )
 }

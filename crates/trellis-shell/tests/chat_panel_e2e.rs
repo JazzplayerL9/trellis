@@ -657,6 +657,7 @@ fn locking_closes_the_panel_and_stops_the_reply() -> TestResult {
             username: "tester".into(),
             theme: theme(),
             text,
+            font_loader: None,
             authenticator: Arc::new(OneLetter),
             enable_fprintd: false,
             fingerprint_finger: None,

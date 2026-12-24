@@ -298,6 +298,7 @@ fn locking_closes_the_tooltip() -> TestResult {
             username: "tester".into(),
             theme: ResolvedTheme::from_config(&TrellisConfig::default().theme),
             text,
+            font_loader: None,
             authenticator: Arc::new(OneLetter),
             enable_fprintd: false,
             fingerprint_finger: None,
