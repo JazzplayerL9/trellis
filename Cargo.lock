@@ -3760,9 +3760,12 @@ dependencies = [
  "clap",
  "eframe",
  "egui",
+ "futures-util",
  "harfrust",
  "libc",
+ "png",
  "skrifa",
+ "smithay",
  "smithay-client-toolkit",
  "thiserror 2.0.21",
  "tokio",
@@ -3775,6 +3778,7 @@ dependencies = [
  "vello_cpu",
  "wayland-client",
  "xkbcommon",
+ "zbus",
 ]
 
 [[package]]

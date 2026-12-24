@@ -432,6 +432,9 @@ pub enum BarModule {
     AiStatus,
     /// Local system clock formatted via [`BarConfig::clock_format`].
     Clock,
+    /// System tray (`StatusNotifierItem` icons: `nm-applet --indicator`, `KeePassXC`, ...),
+    /// drawn just left of the clock.
+    Tray,
 }
 
 /// Declarative display scaling settings.
@@ -494,6 +497,7 @@ impl Default for BarConfig {
                 BarModule::Tags,
                 BarModule::WindowTitle,
                 BarModule::AiStatus,
+                BarModule::Tray,
                 BarModule::Clock,
             ],
             clock_format: "%a %b %d  %H:%M".to_owned(),
@@ -1329,6 +1333,20 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tray_module_is_on_by_default_and_can_be_turned_off() -> Result<(), toml::de::Error> {
+        assert!(BarConfig::default().has_module(BarModule::Tray));
+        let cfg: TrellisConfig =
+            toml::from_str("[bar]\nmodules = [\"tags\", \"tray\", \"clock\"]\n")?;
+        assert_eq!(
+            cfg.bar.modules,
+            vec![BarModule::Tags, BarModule::Tray, BarModule::Clock]
+        );
+        let cfg: TrellisConfig = toml::from_str("[bar]\nmodules = [\"clock\"]\n")?;
+        assert!(!cfg.bar.has_module(BarModule::Tray));
+        Ok(())
+    }
+
     #[test]
     fn touchpad_click_method_defaults_to_device_and_parses_overrides() -> Result<(), toml::de::Error>
     {

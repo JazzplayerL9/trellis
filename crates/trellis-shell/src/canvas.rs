@@ -160,6 +160,31 @@ impl<'a> Canvas<'a> {
     }
 }
 
+impl Canvas<'_> {
+    /// Composites a premultiplied `[B, G, R, A]` image of `img_w × img_h` pixels with its
+    /// top-left corner at `(left, top)` (source over, clipped to the canvas). Used for tray
+    /// icons. A `bgra` slice shorter than `img_w * img_h * 4` draws only the pixels it holds.
+    pub fn blit_premultiplied(&mut self, left: u32, top: u32, img_w: u32, img_h: u32, bgra: &[u8]) {
+        let row_len = usize::try_from(img_w).unwrap_or(0).saturating_mul(4);
+        if row_len == 0 {
+            return;
+        }
+        for (row, line) in bgra
+            .chunks(row_len)
+            .take(usize::try_from(img_h).unwrap_or(0))
+            .enumerate()
+        {
+            let y = i64::from(top).saturating_add(i64::try_from(row).unwrap_or(i64::MAX));
+            for (col, px) in line.as_chunks::<4>().0.iter().enumerate() {
+                let [blue, green, red, alpha] = *px;
+                let x = i64::from(left).saturating_add(i64::try_from(col).unwrap_or(i64::MAX));
+                let color = Color32::from_rgba_premultiplied(red, green, blue, alpha);
+                self.blend(x, y, color, 255);
+            }
+        }
+    }
+}
+
 /// `a * b / 255`, rounded to nearest, for `a, b <= 255`.
 const fn mul_div255(a: u32, b: u32) -> u32 {
     let t = a.saturating_mul(b).saturating_add(128);
@@ -187,6 +212,26 @@ mod tests {
 
     fn bgra(c: Color32) -> [u8; 4] {
         [c.b(), c.g(), c.r(), c.a()]
+    }
+
+    #[test]
+    fn blit_composites_premultiplied_pixels_and_clips() {
+        let mut buf = vec![0_u8; 3 * 2 * 4];
+        let mut c = Canvas::new(&mut buf, 3, 2);
+        c.fill_rect(0, 0, 3, 2, BG);
+        // Opaque red, then half-transparent white (premultiplied 128s), then transparent.
+        let img = [0, 0, 255, 255, 128, 128, 128, 128, 0, 0, 0, 0];
+        c.blit_premultiplied(1, 1, 3, 1, &img);
+        assert_eq!(c.pixel(0, 1), Some(bgra(BG)), "left of the image untouched");
+        assert_eq!(c.pixel(1, 1), Some([0, 0, 255, 255]));
+        // 128 + BG·(127/255): B 30→143, G 20→138, R 10→133.
+        assert_eq!(c.pixel(2, 1), Some([143, 138, 133, 255]));
+        assert_eq!(c.pixel(1, 0), Some(bgra(BG)), "rows above untouched");
+        // Off-canvas, short and empty images never panic.
+        c.blit_premultiplied(5, 5, 3, 1, &img);
+        c.blit_premultiplied(0, 0, 4, 4, img.get(..4).unwrap_or(&[]));
+        c.blit_premultiplied(0, 0, 0, 0, &[]);
+        assert_eq!(c.pixel(0, 0), Some([0, 0, 255, 255]));
     }
 
     #[test]

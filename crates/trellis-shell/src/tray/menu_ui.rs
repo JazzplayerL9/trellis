@@ -1,0 +1,872 @@
+//! The tray's popup menu: layout, drawing, and pointer/keyboard handling, independent of
+//! Wayland so it can be tested on a plain pixel buffer.
+//!
+//! ## Surface choice
+//! The menu is drawn into a **full-output `overlay` layer surface** (anchored to all four
+//! edges, `exclusive_zone = -1`, exclusive keyboard), transparent except for the menu panels;
+//! [`crate::layer_shell`] creates it when a menu opens and destroys it when it closes. A
+//! press anywhere outside the panels closes the menu, `Escape` too. An `xdg_popup` parented
+//! to the bar's layer surface (`get_popup`) is what GTK bars (waybar) use, but Trellis's
+//! compositor only places and grabs popups of toplevel windows today, while overlay layer
+//! surfaces already get exclusive keyboard focus and pointer priority
+//! (`trellis-comp`'s `wayland_headless/layer_shell.rs`). The full-screen overlay
+//! catches outside clicks without a popup grab. The cost is one output-sized buffer while
+//! a menu is open.
+//!
+//! ## Behaviour
+//! The first panel opens under the bar (above it for a bottom bar), centred on the clicked
+//! icon and kept on screen; a submenu opens beside its row (on the left if it would leave
+//! the screen). Hovering a submenu row opens it; hovering another row of a parent panel
+//! closes deeper panels. Separators and disabled rows never activate. Keys: `Up`/`Down`
+//! move between activatable rows of the deepest panel, `Right`/`Enter` open a submenu,
+//! `Left` closes one, `Escape` closes one level (the whole menu at the top), `Enter`/`Space`
+//! activate. Coordinates here are **buffer pixels** (logical × scale).
+
+use egui::Color32;
+use trellis_proto::config::BarEdge;
+
+use super::{MenuNode, MenuSnapshot, MenuToggle};
+use crate::canvas::Canvas;
+use crate::text::TextRenderer;
+use crate::theme::ResolvedTheme;
+
+/// Height of a normal row (logical px).
+const ROW_H: u32 = 26;
+/// Height of a separator row (logical px).
+const SEP_H: u32 = 9;
+/// Vertical padding inside a panel (logical px).
+const PAD_Y: u32 = 6;
+/// Horizontal padding inside a panel (logical px).
+const PAD_X: u32 = 12;
+/// Extra left column for checkboxes/radios when a panel has any (logical px).
+const TOGGLE_W: u32 = 22;
+/// Extra right column for submenu arrows when a panel has any (logical px).
+const ARROW_W: u32 = 18;
+/// Narrowest and widest panel (logical px).
+const MIN_W: u32 = 140;
+const MAX_W: u32 = 420;
+/// Gap between the bar and the first panel, and from the screen edges (logical px).
+const GAP: u32 = 4;
+/// Panel corner radius (logical px).
+const RADIUS: u32 = 8;
+/// Side of the checkbox / radio mark (logical px).
+const MARK: u32 = 12;
+
+/// Keys the menu understands (mapped from evdev codes by the Wayland side).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuKey {
+    /// Close one level.
+    Escape,
+    /// Previous row.
+    Up,
+    /// Next row.
+    Down,
+    /// Close the deepest submenu.
+    Left,
+    /// Open the hovered submenu.
+    Right,
+    /// Activate / open the hovered row.
+    Enter,
+}
+
+impl MenuKey {
+    /// Maps a Linux evdev key code (`wl_keyboard.key`) to a menu key, layout independent.
+    #[must_use]
+    pub const fn from_evdev(code: u32) -> Option<Self> {
+        match code {
+            1 => Some(Self::Escape),
+            103 => Some(Self::Up),
+            108 => Some(Self::Down),
+            105 => Some(Self::Left),
+            106 => Some(Self::Right),
+            28 | 96 | 57 => Some(Self::Enter),
+            _ => None,
+        }
+    }
+}
+
+/// One laid-out row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowRect {
+    /// Top edge (buffer px).
+    pub y: u32,
+    /// Height (buffer px).
+    pub h: u32,
+}
+
+/// One laid-out panel (a menu level).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelRect {
+    /// Left edge (buffer px).
+    pub x: u32,
+    /// Top edge (buffer px).
+    pub y: u32,
+    /// Width (buffer px).
+    pub w: u32,
+    /// Height (buffer px).
+    pub h: u32,
+    /// Rows in order (same indices as the level's nodes).
+    pub rows: Vec<RowRect>,
+    /// Whether the toggle column is shown.
+    pub toggles: bool,
+    /// Whether the arrow column is shown.
+    pub arrows: bool,
+}
+
+impl PanelRect {
+    const fn contains(&self, x: u32, y: u32) -> bool {
+        x >= self.x
+            && x < self.x.saturating_add(self.w)
+            && y >= self.y
+            && y < self.y.saturating_add(self.h)
+    }
+}
+
+/// Where a pointer position falls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuHit {
+    /// On row `row` of panel `level`.
+    Row {
+        /// Panel (0 = top level).
+        level: usize,
+        /// Row index in that panel.
+        row: usize,
+    },
+    /// Inside a panel but not on a row (padding).
+    Panel,
+    /// Outside every panel.
+    Outside,
+}
+
+/// What the Wayland side should do after an input event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Nothing changed.
+    None,
+    /// Redraw (hover or open submenus changed).
+    Redraw,
+    /// A submenu with this id opened (send `AboutToShow`, then redraw).
+    OpenedSubmenu(i32),
+    /// The row with this id was activated (send `Event "clicked"`, close the menu).
+    Clicked(i32),
+    /// Close the menu.
+    Close,
+}
+
+/// Output geometry the menu is placed in (logical px) and the bar's position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuPlacement {
+    /// Output width (logical px).
+    pub output_w: u32,
+    /// Output height (logical px).
+    pub output_h: u32,
+    /// Bar edge.
+    pub edge: BarEdge,
+    /// Bar height (logical px).
+    pub bar_h: u32,
+    /// Integer buffer scale.
+    pub scale: u32,
+}
+
+/// Interactive state of one open menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuUi {
+    /// Item the menu belongs to.
+    pub item_key: String,
+    serial: u64,
+    root: MenuNode,
+    anchor_x: i32,
+    /// `open[k]` is the row of level `k` whose submenu is level `k + 1`.
+    open: Vec<usize>,
+    hover: Option<(usize, usize)>,
+}
+
+impl MenuUi {
+    /// A fresh menu (nothing hovered, no submenu open) from a snapshot.
+    #[must_use]
+    pub fn new(snapshot: &MenuSnapshot) -> Self {
+        Self {
+            item_key: snapshot.item_key.clone(),
+            serial: snapshot.serial,
+            root: snapshot.root.clone(),
+            anchor_x: snapshot.anchor_x,
+            open: Vec::new(),
+            hover: None,
+        }
+    }
+
+    /// Applies a newer snapshot: a different `serial` (another menu) resets the state; the
+    /// same serial (a layout refresh) keeps open submenus and hover where they still fit.
+    pub fn refresh(&mut self, snapshot: &MenuSnapshot) {
+        if snapshot.serial != self.serial || snapshot.item_key != self.item_key {
+            *self = Self::new(snapshot);
+            return;
+        }
+        self.root = snapshot.root.clone();
+        let mut valid = 0;
+        while valid < self.open.len()
+            && self
+                .level(valid)
+                .and_then(|nodes| nodes.get(*self.open.get(valid)?))
+                .is_some_and(|n| n.submenu && n.enabled)
+        {
+            valid += 1;
+        }
+        self.open.truncate(valid);
+        if let Some((level, row)) = self.hover
+            && self.level(level).is_none_or(|nodes| row >= nodes.len())
+        {
+            self.hover = None;
+        }
+    }
+
+    /// The nodes of panel `level` (0 = top level), if that panel is open.
+    #[must_use]
+    pub fn level(&self, level: usize) -> Option<&[MenuNode]> {
+        let mut nodes = self.root.children.as_slice();
+        for k in 0..level {
+            nodes = nodes.get(*self.open.get(k)?)?.children.as_slice();
+        }
+        Some(nodes)
+    }
+
+    /// The snapshot serial this menu was opened from.
+    #[must_use]
+    pub const fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    /// The menu tree being shown.
+    #[must_use]
+    pub const fn root(&self) -> &MenuNode {
+        &self.root
+    }
+
+    /// Number of open panels.
+    #[must_use]
+    pub const fn depth(&self) -> usize {
+        self.open.len() + 1
+    }
+
+    /// The hovered `(level, row)`.
+    #[must_use]
+    pub const fn hover(&self) -> Option<(usize, usize)> {
+        self.hover
+    }
+
+    /// Lays out every open panel. `measure` returns a label's width in buffer px.
+    #[must_use]
+    pub fn layout(&self, place: MenuPlacement, measure: &dyn Fn(&str) -> u32) -> Vec<PanelRect> {
+        let mut panels: Vec<PanelRect> = Vec::new();
+        for level in 0..self.depth() {
+            let Some(nodes) = self.level(level) else {
+                break;
+            };
+            let mut panel = panel_shape(nodes, place, measure);
+            let (left, top) = self.panel_origin(level, &panels, &panel, place);
+            panel.x = left;
+            panel.y = top;
+            for row in &mut panel.rows {
+                row.y = row.y.saturating_add(top);
+            }
+            panels.push(panel);
+        }
+        panels
+    }
+
+    /// Where panel `level` (already sized as `panel`) goes, given the panels before it.
+    fn panel_origin(
+        &self,
+        level: usize,
+        panels: &[PanelRect],
+        panel: &PanelRect,
+        place: MenuPlacement,
+    ) -> (u32, u32) {
+        let scale = place.scale.max(1);
+        let px = |l: u32| l.saturating_mul(scale);
+        let (out_w, out_h) = (px(place.output_w), px(place.output_h));
+        let max_x = out_w.saturating_sub(panel.w).saturating_sub(px(GAP));
+        let max_y = out_h.saturating_sub(panel.h);
+        let parent = level.checked_sub(1).and_then(|l| panels.get(l));
+        let Some(parent) = parent else {
+            let anchor = px(u32::try_from(self.anchor_x.max(0)).unwrap_or(0));
+            let left = anchor
+                .saturating_sub(panel.w / 2)
+                .clamp(px(GAP), max_x.max(px(GAP)));
+            let top = match place.edge {
+                BarEdge::Top => px(place.bar_h + GAP),
+                BarEdge::Bottom => out_h
+                    .saturating_sub(px(place.bar_h + GAP))
+                    .saturating_sub(panel.h),
+            };
+            return (left, top.min(max_y));
+        };
+        // Beside the parent row (overlapping by 2 px), on the left if the right overflows,
+        // with the submenu's first row level with its parent row.
+        let row_y = level
+            .checked_sub(1)
+            .and_then(|l| self.open.get(l))
+            .and_then(|r| parent.rows.get(*r))
+            .map_or(parent.y, |r| r.y);
+        let right = parent.x.saturating_add(parent.w).saturating_sub(px(2));
+        let left = if right.saturating_add(panel.w) <= out_w {
+            right
+        } else {
+            parent.x.saturating_add(px(2)).saturating_sub(panel.w)
+        };
+        (left, row_y.saturating_sub(px(PAD_Y)).min(max_y))
+    }
+
+    /// Hit-tests buffer position `(x, y)` against `panels` (topmost = deepest first).
+    #[must_use]
+    pub fn hit(&self, panels: &[PanelRect], x: u32, y: u32) -> MenuHit {
+        for (level, panel) in panels.iter().enumerate().rev() {
+            if !panel.contains(x, y) {
+                continue;
+            }
+            return panel
+                .rows
+                .iter()
+                .position(|r| y >= r.y && y < r.y.saturating_add(r.h))
+                .map_or(MenuHit::Panel, |row| MenuHit::Row { level, row });
+        }
+        MenuHit::Outside
+    }
+
+    fn node(&self, level: usize, row: usize) -> Option<&MenuNode> {
+        self.level(level)?.get(row)
+    }
+
+    /// Opens the submenu at `(level, row)` (closing deeper ones); returns its id.
+    fn open_submenu(&mut self, level: usize, row: usize) -> MenuAction {
+        let Some(node) = self.node(level, row) else {
+            return MenuAction::None;
+        };
+        if !node.submenu || !node.enabled {
+            return MenuAction::None;
+        }
+        let id = node.id;
+        if self.open.get(level) == Some(&row) && self.open.len() == level + 1 {
+            return MenuAction::None;
+        }
+        self.open.truncate(level);
+        self.open.push(row);
+        MenuAction::OpenedSubmenu(id)
+    }
+
+    /// Pointer moved to `hit`: updates hover, opens a hovered submenu, closes panels deeper
+    /// than a hovered sibling row.
+    pub fn pointer_motion(&mut self, hit: MenuHit) -> MenuAction {
+        let MenuHit::Row { level, row } = hit else {
+            return MenuAction::None;
+        };
+        let Some(node) = self.node(level, row) else {
+            return MenuAction::None;
+        };
+        let hoverable = !node.separator && node.enabled;
+        let submenu = node.submenu;
+        let new_hover = hoverable.then_some((level, row));
+        let mut changed = new_hover != self.hover;
+        self.hover = new_hover;
+        if submenu && hoverable {
+            if let MenuAction::OpenedSubmenu(id) = self.open_submenu(level, row) {
+                return MenuAction::OpenedSubmenu(id);
+            }
+        } else if self.open.len() > level {
+            self.open.truncate(level);
+            changed = true;
+        }
+        if changed {
+            MenuAction::Redraw
+        } else {
+            MenuAction::None
+        }
+    }
+
+    /// Button pressed at `hit`.
+    pub fn press(&mut self, hit: MenuHit) -> MenuAction {
+        match hit {
+            MenuHit::Outside => MenuAction::Close,
+            MenuHit::Panel => MenuAction::None,
+            MenuHit::Row { level, row } => self.activate(level, row),
+        }
+    }
+
+    fn activate(&mut self, level: usize, row: usize) -> MenuAction {
+        let Some(node) = self.node(level, row) else {
+            return MenuAction::None;
+        };
+        if node.separator || !node.enabled {
+            return MenuAction::None;
+        }
+        if node.submenu {
+            return match self.open_submenu(level, row) {
+                MenuAction::None => MenuAction::Redraw,
+                other => other,
+            };
+        }
+        MenuAction::Clicked(node.id)
+    }
+
+    /// Rows of `level` that can be hovered with the keyboard.
+    fn selectable(&self, level: usize) -> Vec<usize> {
+        self.level(level).map_or_else(Vec::new, |nodes| {
+            nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| !n.separator && n.enabled)
+                .map(|(i, _)| i)
+                .collect()
+        })
+    }
+
+    /// A key press.
+    pub fn key(&mut self, key: MenuKey) -> MenuAction {
+        let level = self
+            .hover
+            .map_or(0, |(l, _)| l)
+            .max(
+                self.open
+                    .len()
+                    .saturating_sub(usize::from(self.hover.is_some())),
+            )
+            .min(self.open.len());
+        match key {
+            MenuKey::Escape | MenuKey::Left => {
+                if let Some(row) = self.open.pop() {
+                    self.hover = Some((self.open.len(), row));
+                    MenuAction::Redraw
+                } else if key == MenuKey::Escape {
+                    MenuAction::Close
+                } else {
+                    MenuAction::None
+                }
+            }
+            MenuKey::Up | MenuKey::Down => {
+                let rows = self.selectable(level);
+                if rows.is_empty() {
+                    return MenuAction::None;
+                }
+                let current = self.hover.filter(|(l, _)| *l == level).map(|(_, r)| r);
+                let pos = current.and_then(|r| rows.iter().position(|x| *x == r));
+                let next = match (pos, key) {
+                    (None, MenuKey::Up) => rows.len() - 1,
+                    (None, _) => 0,
+                    (Some(p), MenuKey::Up) => (p + rows.len() - 1) % rows.len(),
+                    (Some(p), _) => (p + 1) % rows.len(),
+                };
+                let Some(&row) = rows.get(next) else {
+                    return MenuAction::None;
+                };
+                self.open.truncate(level);
+                self.hover = Some((level, row));
+                MenuAction::Redraw
+            }
+            MenuKey::Right | MenuKey::Enter => {
+                let Some((l, row)) = self.hover else {
+                    return MenuAction::None;
+                };
+                let is_sub = self.node(l, row).is_some_and(|n| n.submenu);
+                if key == MenuKey::Right && !is_sub {
+                    return MenuAction::None;
+                }
+                let action = self.activate(l, row);
+                if is_sub {
+                    // Move the keyboard into the submenu's first row.
+                    if let Some(&first) = self.selectable(l + 1).first() {
+                        self.hover = Some((l + 1, first));
+                    }
+                }
+                action
+            }
+        }
+    }
+
+    /// Draws the open panels into `canvas` (cleared to transparent first).
+    pub fn render(
+        &self,
+        canvas: &mut Canvas<'_>,
+        panels: &[PanelRect],
+        theme: &ResolvedTheme,
+        text: &TextRenderer,
+        size_px: f32,
+        scale: u32,
+    ) {
+        canvas.fill_rect(0, 0, canvas.width(), canvas.height(), Color32::TRANSPARENT);
+        let s = scale.max(1);
+        let px = |l: u32| l.saturating_mul(s);
+        #[allow(clippy::cast_precision_loss)]
+        let radius = px(RADIUS) as f32;
+        for (level, panel) in panels.iter().enumerate() {
+            canvas.fill_rounded_rect(panel.x, panel.y, panel.w, panel.h, radius, theme.muted);
+            canvas.fill_rounded_rect(
+                panel.x.saturating_add(s),
+                panel.y.saturating_add(s),
+                panel.w.saturating_sub(s * 2),
+                panel.h.saturating_sub(s * 2),
+                radius,
+                theme.panel_surface(),
+            );
+            let Some(nodes) = self.level(level) else {
+                continue;
+            };
+            for (i, (node, row)) in nodes.iter().zip(&panel.rows).enumerate() {
+                let hovered = self.hover == Some((level, i)) || self.open.get(level) == Some(&i);
+                self.render_row(canvas, panel, node, *row, hovered, theme, text, size_px, s);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_row(
+        &self,
+        canvas: &mut Canvas<'_>,
+        panel: &PanelRect,
+        node: &MenuNode,
+        row: RowRect,
+        hovered: bool,
+        theme: &ResolvedTheme,
+        text: &TextRenderer,
+        size_px: f32,
+        s: u32,
+    ) {
+        let _ = self;
+        let px = |l: u32| l.saturating_mul(s);
+        let inner_x = panel.x.saturating_add(px(4));
+        let inner_w = panel.w.saturating_sub(px(8));
+        if node.separator {
+            let y = row.y.saturating_add(row.h / 2);
+            canvas.fill_rect(
+                inner_x.saturating_add(px(4)),
+                y,
+                inner_w.saturating_sub(px(8)),
+                s,
+                theme.muted,
+            );
+            return;
+        }
+        let fg = if !node.enabled {
+            theme.muted
+        } else if hovered {
+            #[allow(clippy::cast_precision_loss)]
+            let r = px(6) as f32;
+            canvas.fill_rounded_rect(
+                inner_x,
+                row.y.saturating_add(s),
+                inner_w,
+                row.h.saturating_sub(s * 2),
+                r,
+                theme.accent,
+            );
+            theme.background
+        } else {
+            theme.foreground
+        };
+        let mut x = panel.x.saturating_add(px(PAD_X));
+        if panel.toggles {
+            let mark = px(MARK);
+            let my = row.y.saturating_add(row.h.saturating_sub(mark) / 2);
+            #[allow(clippy::cast_precision_loss)]
+            let (outer_r, inner_r) = match node.toggle {
+                MenuToggle::Radio(_) => (mark as f32 / 2.0, (mark - px(4)) as f32 / 2.0),
+                _ => (px(2) as f32, px(1) as f32),
+            };
+            if node.toggle != MenuToggle::None {
+                canvas.fill_rounded_rect(x, my, mark, mark, outer_r, fg);
+                let on = matches!(
+                    node.toggle,
+                    MenuToggle::Check(true) | MenuToggle::Radio(true)
+                );
+                let inner_bg = if hovered && node.enabled {
+                    theme.accent
+                } else {
+                    theme.panel_surface()
+                };
+                canvas.fill_rounded_rect(
+                    x + s,
+                    my + s,
+                    mark - 2 * s,
+                    mark - 2 * s,
+                    inner_r,
+                    inner_bg,
+                );
+                if on {
+                    canvas.fill_rounded_rect(
+                        x + px(3),
+                        my + px(3),
+                        mark - px(6),
+                        mark - px(6),
+                        inner_r,
+                        fg,
+                    );
+                }
+            }
+            x = x.saturating_add(px(TOGGLE_W));
+        }
+        let right = panel
+            .x
+            .saturating_add(panel.w)
+            .saturating_sub(px(PAD_X))
+            .saturating_sub(if panel.arrows { px(ARROW_W) } else { 0 });
+        let label = text.ellipsize(&node.label, size_px, right.saturating_sub(x));
+        let baseline = text.metrics(size_px).centered_baseline(row.y, row.h);
+        text.draw(canvas, x, baseline, &label, size_px, fg);
+        if node.submenu {
+            // A small right-pointing triangle.
+            let h = px(8);
+            let ax = panel
+                .x
+                .saturating_add(panel.w)
+                .saturating_sub(px(PAD_X))
+                .saturating_sub(px(5));
+            let ay = row.y.saturating_add(row.h.saturating_sub(h) / 2);
+            for i in 0..h {
+                let half = h / 2;
+                let w = if i < half { i + 1 } else { h - i };
+                canvas.fill_rect(ax, ay + i, w.min(px(5)), 1, fg);
+            }
+        }
+    }
+}
+
+/// Sizes a panel for `nodes` (origin 0, 0; row `y` relative to the panel).
+fn panel_shape(
+    nodes: &[MenuNode],
+    place: MenuPlacement,
+    measure: &dyn Fn(&str) -> u32,
+) -> PanelRect {
+    let scale = place.scale.max(1);
+    let px = |l: u32| l.saturating_mul(scale);
+    let (out_w, out_h) = (px(place.output_w), px(place.output_h));
+    let toggles = nodes.iter().any(|n| n.toggle != MenuToggle::None);
+    let arrows = nodes.iter().any(|n| n.submenu);
+    let label_w = nodes.iter().map(|n| measure(&n.label)).max().unwrap_or(0);
+    let extra = px(PAD_X * 2)
+        .saturating_add(if toggles { px(TOGGLE_W) } else { 0 })
+        .saturating_add(if arrows { px(ARROW_W) } else { 0 });
+    let width = label_w
+        .saturating_add(extra)
+        .clamp(px(MIN_W), px(MAX_W))
+        .min(out_w.saturating_sub(px(GAP * 2)).max(1));
+    let mut rows = Vec::with_capacity(nodes.len());
+    let mut cursor = px(PAD_Y);
+    for n in nodes {
+        let row_h = px(if n.separator { SEP_H } else { ROW_H });
+        rows.push(RowRect {
+            y: cursor,
+            h: row_h,
+        });
+        cursor = cursor.saturating_add(row_h);
+    }
+    PanelRect {
+        x: 0,
+        y: 0,
+        w: width,
+        h: cursor.saturating_add(px(PAD_Y)).min(out_h.max(1)),
+        rows,
+        toggles,
+        arrows,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tray::menu::parse_node;
+    use crate::tray::menu::tests::sample_layout;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn snapshot(serial: u64) -> Result<MenuSnapshot, Box<dyn std::error::Error>> {
+        Ok(MenuSnapshot {
+            item_key: "k".to_owned(),
+            anchor_x: 1200,
+            root: parse_node(&sample_layout()).ok_or("layout")?,
+            serial,
+            revision: 1,
+        })
+    }
+
+    fn place(scale: u32) -> MenuPlacement {
+        MenuPlacement {
+            output_w: 1280,
+            output_h: 800,
+            edge: BarEdge::Top,
+            bar_h: 28,
+            scale,
+        }
+    }
+
+    fn measure(label: &str) -> u32 {
+        u32::try_from(label.len()).unwrap_or(0) * 7
+    }
+
+    #[test]
+    fn layout_places_the_menu_under_the_bar_on_screen() -> TestResult {
+        let ui = MenuUi::new(&snapshot(1)?);
+        for scale in [1, 2] {
+            let panels = ui.layout(place(scale), &measure);
+            let p = panels.first().ok_or("panel")?;
+            assert_eq!(panels.len(), 1);
+            assert_eq!(p.y, (28 + GAP) * scale, "just below the bar");
+            assert!(p.x + p.w <= 1280 * scale - GAP * scale, "kept on screen");
+            assert_eq!(p.rows.len(), 6);
+            assert_eq!(p.rows.get(1).map(|r| r.h), Some(SEP_H * scale));
+            assert!(p.toggles && p.arrows);
+            // Widest label ("Show _hidden", 84 px) + padding, toggle and arrow columns, but
+            // never under the minimum width.
+            let wanted = 84 + (PAD_X * 2 + TOGGLE_W + ARROW_W) * scale;
+            assert_eq!(p.w, wanted.max(MIN_W * scale));
+        }
+        let mut bottom = place(1);
+        bottom.edge = BarEdge::Bottom;
+        let panels = ui.layout(bottom, &measure);
+        let p = panels.first().ok_or("panel")?;
+        assert_eq!(p.y + p.h, 800 - 28 - GAP, "just above a bottom bar");
+        Ok(())
+    }
+
+    #[test]
+    fn hover_opens_submenus_and_clicks_respect_disabled_and_separators() -> TestResult {
+        let mut ui = MenuUi::new(&snapshot(1)?);
+        let panels = ui.layout(place(1), &measure);
+        let p = panels.first().ok_or("panel")?;
+        let row_mid = |i: usize| p.rows.get(i).map(|r| r.y + r.h / 2).ok_or("row");
+        let x = p.x + 20;
+        assert_eq!(
+            ui.hit(&panels, x, row_mid(0)?),
+            MenuHit::Row { level: 0, row: 0 }
+        );
+        assert_eq!(ui.hit(&panels, x, p.y + 1), MenuHit::Panel);
+        assert_eq!(ui.hit(&panels, 0, 0), MenuHit::Outside);
+        // Separator and disabled rows: no hover, no activation.
+        assert_eq!(
+            ui.press(MenuHit::Row { level: 0, row: 1 }),
+            MenuAction::None
+        );
+        assert_eq!(
+            ui.press(MenuHit::Row { level: 0, row: 2 }),
+            MenuAction::None
+        );
+        assert_eq!(
+            ui.pointer_motion(MenuHit::Row { level: 0, row: 2 }),
+            MenuAction::None
+        );
+        assert_eq!(
+            ui.press(MenuHit::Row { level: 0, row: 0 }),
+            MenuAction::Clicked(1)
+        );
+        assert_eq!(
+            ui.press(MenuHit::Row { level: 0, row: 3 }),
+            MenuAction::Clicked(4)
+        );
+        // Hovering the submenu row opens level 1 beside it.
+        assert_eq!(
+            ui.pointer_motion(MenuHit::Row { level: 0, row: 5 }),
+            MenuAction::OpenedSubmenu(7)
+        );
+        assert_eq!(ui.depth(), 2);
+        let panels = ui.layout(place(1), &measure);
+        let (top, sub) = (panels.first().ok_or("p0")?, panels.get(1).ok_or("p1")?);
+        assert!(
+            sub.x >= top.x + top.w - 2 || sub.x + sub.w <= top.x + 2,
+            "beside the parent"
+        );
+        let sub_row = sub.rows.first().ok_or("row")?;
+        assert_eq!(
+            ui.hit(&panels, sub.x + 10, sub_row.y + 2),
+            MenuHit::Row { level: 1, row: 0 }
+        );
+        assert_eq!(
+            ui.press(MenuHit::Row { level: 1, row: 0 }),
+            MenuAction::Clicked(8)
+        );
+        // Hovering a plain row of the parent closes the submenu.
+        assert_eq!(
+            ui.pointer_motion(MenuHit::Row { level: 0, row: 0 }),
+            MenuAction::Redraw
+        );
+        assert_eq!(ui.depth(), 1);
+        assert_eq!(ui.press(MenuHit::Outside), MenuAction::Close);
+        Ok(())
+    }
+
+    #[test]
+    fn keyboard_navigation_skips_unselectable_rows() -> TestResult {
+        let mut ui = MenuUi::new(&snapshot(1)?);
+        assert_eq!(ui.key(MenuKey::Down), MenuAction::Redraw);
+        assert_eq!(ui.hover(), Some((0, 0)));
+        assert_eq!(ui.key(MenuKey::Down), MenuAction::Redraw);
+        assert_eq!(
+            ui.hover(),
+            Some((0, 3)),
+            "separator and disabled rows skipped"
+        );
+        assert_eq!(ui.key(MenuKey::Up), MenuAction::Redraw);
+        assert_eq!(ui.hover(), Some((0, 0)));
+        assert_eq!(ui.key(MenuKey::Up), MenuAction::Redraw);
+        assert_eq!(ui.hover(), Some((0, 5)), "wraps");
+        assert_eq!(ui.key(MenuKey::Right), MenuAction::OpenedSubmenu(7));
+        assert_eq!(ui.hover(), Some((1, 0)));
+        assert_eq!(ui.key(MenuKey::Enter), MenuAction::Clicked(8));
+        assert_eq!(ui.key(MenuKey::Left), MenuAction::Redraw);
+        assert_eq!(ui.depth(), 1);
+        assert_eq!(ui.hover(), Some((0, 5)));
+        assert_eq!(ui.key(MenuKey::Escape), MenuAction::Close);
+        assert_eq!(MenuKey::from_evdev(1), Some(MenuKey::Escape));
+        assert_eq!(MenuKey::from_evdev(28), Some(MenuKey::Enter));
+        assert_eq!(MenuKey::from_evdev(30), None);
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_keeps_state_for_the_same_menu_and_resets_for_a_new_one() -> TestResult {
+        let mut ui = MenuUi::new(&snapshot(1)?);
+        let _ = ui.pointer_motion(MenuHit::Row { level: 0, row: 5 });
+        assert_eq!(ui.depth(), 2);
+        ui.refresh(&snapshot(1)?);
+        assert_eq!(ui.depth(), 2, "same serial keeps the open submenu");
+        let mut shrunk = snapshot(1)?;
+        shrunk.root.children.truncate(2);
+        ui.refresh(&shrunk);
+        assert_eq!(ui.depth(), 1, "the submenu row vanished");
+        assert_eq!(ui.hover(), None);
+        let _ = ui.key(MenuKey::Down);
+        ui.refresh(&snapshot(2)?);
+        assert_eq!(ui.hover(), None, "a new menu starts fresh");
+        Ok(())
+    }
+
+    #[test]
+    fn render_draws_panels_rows_and_leaves_the_rest_transparent() -> TestResult {
+        let text = crate::text::test_renderer()?;
+        let mut ui = MenuUi::new(&snapshot(1)?);
+        let theme = ResolvedTheme::from_config(&trellis_proto::config::ThemeConfig::default());
+        let _ = ui.pointer_motion(MenuHit::Row { level: 0, row: 0 });
+        let (w, h) = (1280_u32, 800_u32);
+        let mut buf = vec![7_u8; usize::try_from(w * h * 4)?];
+        let measure_text = |l: &str| text.measure(l, 14.0);
+        let panels = ui.layout(place(1), &measure_text);
+        let mut canvas = Canvas::new(&mut buf, w, h);
+        ui.render(&mut canvas, &panels, &theme, &text, 14.0, 1);
+        let p = panels.first().ok_or("panel")?;
+        let bgra = |c: Color32| [c.b(), c.g(), c.r(), c.a()];
+        assert_eq!(canvas.pixel(2, 2), Some([0; 4]), "outside is transparent");
+        assert_eq!(
+            canvas.pixel(p.x + p.w / 2, p.y + 2),
+            Some(bgra(theme.panel_surface()))
+        );
+        let row0 = p.rows.first().ok_or("row")?;
+        assert_eq!(
+            canvas.pixel(p.x + p.w - 10, row0.y + row0.h / 2),
+            Some(bgra(theme.accent)),
+            "hovered row highlighted"
+        );
+        let sep = p.rows.get(1).ok_or("sep")?;
+        assert_eq!(
+            canvas.pixel(p.x + p.w / 2, sep.y + sep.h / 2),
+            Some(bgra(theme.muted))
+        );
+        Ok(())
+    }
+}

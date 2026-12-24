@@ -17,6 +17,9 @@
 //!   `vello_cpu` anti-aliased glyphs) every `wl_shm` surface draws its text with, falling
 //!   back to [`pixel_font`] when no font loads; [`canvas`] holds the bounds-checked pixel
 //!   primitives (opaque fills, blended pixels, anti-aliased rounded pills) it draws into.
+//! - [`tray`]: the system tray (`StatusNotifierItem` watcher + host on a `zbus` thread, icon
+//!   decoding and theme lookup, dbusmenu parsing and the popup menu's layout and input);
+//!   the bar draws it and hosts the menu's overlay surface ([`layer_shell`]).
 //! - [`note_popup`]: `Super+N` quick-note popup (`--note`) that hands a one-line remark about
 //!   the previously focused window to `trellis-workshop`.
 
@@ -32,6 +35,7 @@ pub mod pam;
 pub mod pixel_font;
 pub mod text;
 pub mod theme;
+pub mod tray;
 pub mod wayland_connect;
 
 pub use layer_shell::{LayerShellClient, LayerShellError};

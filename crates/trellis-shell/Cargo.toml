@@ -34,10 +34,14 @@ tracing-subscriber.workspace = true
 trellis-proto = { workspace = true, features = ["tokio"] }
 trellis-rhai-host = { path = "../trellis-rhai-host" }
 vello_cpu.workspace = true
+zbus.workspace = true
+png.workspace = true
+futures-util.workspace = true
 wayland-client.workspace = true
 libc = "0.2"
 xkbcommon = { version = "0.8", default-features = false }
 
 [dev-dependencies]
+smithay.workspace = true
 trellis-comp = { path = "../trellis-comp" }
 trellis-supervisor = { path = "../trellis-supervisor" }
