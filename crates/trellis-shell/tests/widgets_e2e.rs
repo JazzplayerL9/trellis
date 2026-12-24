@@ -17,9 +17,9 @@ use smithay::backend::input::ButtonState;
 use tokio::runtime::Runtime;
 use trellis_ai::desktop::LiveDesktop;
 use trellis_ai::mcp_server::McpServer;
-use trellis_comp::wayland_headless::DEFAULT_HEADLESS_OUTPUT;
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
+use trellis_comp::wayland_headless::DEFAULT_HEADLESS_OUTPUT;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{
     ActionGroup, ClientRole, IpcRequest, IpcResponse, PrivacyState, TrellisConfig,
@@ -56,6 +56,8 @@ struct Harness {
     dir: PathBuf,
     srv: Shared,
     stop: Arc<AtomicBool>,
+    /// The compositor sends no frame callbacks.
+    no_callbacks: Arc<AtomicBool>,
     pump: Option<JoinHandle<()>>,
     broker: SupervisorBroker,
     runtime: Runtime,
@@ -73,11 +75,15 @@ impl Harness {
         let srv = Arc::new(Mutex::new(server));
         let stop = Arc::new(AtomicBool::new(false));
         let (pump_srv, pump_stop) = (Arc::clone(&srv), Arc::clone(&stop));
+        let no_callbacks = Arc::new(AtomicBool::new(false));
+        let pump_silent = Arc::clone(&no_callbacks);
         let pump = thread::spawn(move || {
             while !pump_stop.load(Ordering::Acquire) {
                 if let Ok(mut guard) = pump_srv.lock() {
                     let _ = guard.pump_once();
-                    let _ = guard.send_frame_callbacks();
+                    if !pump_silent.load(Ordering::Acquire) {
+                        let _ = guard.send_frame_callbacks();
+                    }
                 }
                 thread::sleep(Duration::from_millis(2));
             }
@@ -101,6 +107,7 @@ impl Harness {
             dir,
             srv,
             stop,
+            no_callbacks,
             pump: Some(pump),
             broker,
             runtime,
@@ -204,6 +211,11 @@ impl Harness {
             .runtime
             .block_on(self.broker.handle_request(ClientRole::Compositor, request));
         assert!(matches!(answer, IpcResponse::Ok), "{answer:?}");
+    }
+
+    /// How many frames clients have committed.
+    fn commits(&self) -> Option<u64> {
+        Some(self.srv.lock().ok()?.state().perf_stats().shm_commits)
     }
 
     /// How often the widget process's main thread has gone to sleep.
@@ -410,6 +422,35 @@ fn a_still_widget_costs_nothing_and_a_broken_one_harms_no_other() -> TestResult 
     thread::sleep(Duration::from_secs(3));
     let woken = h.wakeups().ok_or("it died")? - before;
     assert!(woken <= 12, "{woken} wake-ups in 3 s");
+    Ok(())
+}
+
+/// On a desktop where nothing else happens, a clock ticks every second, even if the compositor
+/// has no frame callbacks to give, and a widget that shows the same as before draws nothing.
+#[test]
+fn a_clock_keeps_time_on_an_idle_desktop_and_a_still_widget_draws_nothing() -> TestResult {
+    let mut h = Harness::start("clock")?;
+    h.add("Still", "ui_label(\"hello\")")?;
+    // Runs every second, but always looks the same.
+    h.add("Same", "ui_label(format_time(\"%Y\"))")?;
+    h.run()?;
+    assert!(wait_until(|| h.commits().is_some_and(|n| n >= 2)));
+    thread::sleep(Duration::from_millis(1200));
+    let before = h.commits().ok_or("no compositor")?;
+    thread::sleep(Duration::from_millis(3100));
+    let still = h.commits().ok_or("no compositor")? - before;
+    assert_eq!(still, 0, "frames for contents that did not change");
+
+    h.no_callbacks.store(true, Ordering::Release);
+    h.add("Clock", "ui_label(format_time(\"%S\"))")?;
+    assert!(wait_until(|| h.commits().is_some_and(|n| n > before)));
+    // Just after a tick, so that the seconds to come are counted whole.
+    let start = h.commits().ok_or("no compositor")?;
+    assert!(wait_until(|| h.commits().is_some_and(|n| n > start)));
+    let start = h.commits().ok_or("no compositor")?;
+    thread::sleep(Duration::from_millis(4500));
+    let ticks = h.commits().ok_or("no compositor")? - start;
+    assert!((4..=5).contains(&ticks), "{ticks} frames in 4.5 s");
     Ok(())
 }
 

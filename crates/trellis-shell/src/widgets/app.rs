@@ -202,7 +202,7 @@ impl App {
     /// Takes the theme's colours of this moment; new ones repaint every widget.
     fn recolor(&mut self, now: Instant) {
         if self.colors.poll(now) {
-            self.look.theme = self.colors.colors().clone();
+            self.look.theme = *self.colors.colors();
             self.look_version += 1;
         }
     }
@@ -801,7 +801,7 @@ fn connect(
         pointer: PointerState::default(),
         look: Look {
             text: Arc::new(TextRenderer::pixel_fallback()),
-            theme: colors.colors().clone(),
+            theme: *colors.colors(),
             scale: 1,
         },
         colors,
