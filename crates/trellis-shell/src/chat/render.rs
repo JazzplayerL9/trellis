@@ -111,13 +111,19 @@ impl View {
         self.scroll
     }
 
+    /// Everything has to be laid out again; the place in the conversation is kept.
+    pub fn fonts_changed(&mut self) {
+        self.laid_for = (0, 0, 0);
+        self.input = InputLayout::default();
+    }
+
     /// Lays out what changed, and keeps the text in view where it is if the user scrolled up.
     fn update(&mut self, messages: &[Message], width: u32, page: u32, fonts: &Fonts) {
         let key = (width, fonts.scale, fonts.size_px.to_bits());
-        if self.laid_for != key {
+        let again = self.laid_for != key;
+        if again {
             self.laid.clear();
             self.laid_for = key;
-            self.scroll = 0;
         }
         let mut old = std::mem::take(&mut self.laid).into_iter().peekable();
         for message in messages {
@@ -139,7 +145,11 @@ impl View {
             .laid
             .iter()
             .fold(0, |sum: u32, l| sum.saturating_add(l.height));
-        if self.scroll > 0 {
+        if again {
+            // The same share of the conversation is below as before.
+            let scroll = u64::from(self.scroll) * u64::from(total) / u64::from(self.total.max(1));
+            self.scroll = u32::try_from(scroll).unwrap_or(u32::MAX);
+        } else if self.scroll > 0 {
             self.scroll = self.scroll.saturating_add(total).saturating_sub(self.total);
         }
         (self.total, self.page) = (total, page);
@@ -846,6 +856,33 @@ mod tests {
         report.push_str("50 KB of unclosed links, parsing: ");
         report.push_str(&frame_times(&[started.elapsed()]));
         std::fs::write(std::env::var("TRELLIS_BENCH_OUT")?, report)?;
+        Ok(())
+    }
+
+    #[test]
+    fn new_fonts_keep_the_place_in_the_conversation() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        rig.model.editor.insert("q");
+        let _ = rig.model.submit();
+        rig.model.apply(AiEvent::Text {
+            text: "a line of text\n\n".repeat(100),
+        });
+        rig.draw();
+        rig.view.scroll_page(true);
+        rig.view.scroll_page(true);
+        let (scroll, total) = (rig.view.scroll(), rig.view.total);
+        assert!(scroll > 0);
+        rig.view.fonts_changed();
+        rig.draw();
+        assert_eq!(rig.view.scroll(), scroll, "the same fonts change nothing");
+        let face = Arc::clone(&rig.fonts.body);
+        rig.fonts = Fonts::new(Arc::clone(&face), face, rig.fonts.size_px * 1.5, 1);
+        rig.view.fonts_changed();
+        rig.draw();
+        let share = |scroll: u32, total: u32| f64::from(scroll) / f64::from(total);
+        assert!(rig.view.total > total);
+        let moved = share(rig.view.scroll(), rig.view.total) - share(scroll, total);
+        assert!(moved.abs() < 0.001, "{moved}");
         Ok(())
     }
 }

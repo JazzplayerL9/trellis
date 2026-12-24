@@ -65,6 +65,22 @@ impl Fonts {
         }
     }
 
+    /// Whether these are the fonts [`Self::new`] would make, so that what was laid out with
+    /// them can stay.
+    #[must_use]
+    pub fn are(
+        &self,
+        body: &Arc<TextRenderer>,
+        mono: &Arc<TextRenderer>,
+        size_px: f32,
+        scale: u32,
+    ) -> bool {
+        Arc::ptr_eq(&self.body, body)
+            && Arc::ptr_eq(&self.mono, mono)
+            && self.size_px.to_bits() == size_px.to_bits()
+            && self.scale == scale
+    }
+
     /// `logical` pixels in buffer pixels.
     #[must_use]
     pub const fn px(&self, logical: u32) -> u32 {
@@ -234,6 +250,18 @@ mod tests {
         let lines = all_lines(&fonts, "abc", rule);
         assert_eq!(lines.len(), 3);
         assert_eq!(*fonts.first_lines("", rule), [(0, 0)]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_changed_font_size_or_scale_is_new() -> Result<(), TextError> {
+        let (a, b) = (Arc::new(test_renderer()?), Arc::new(test_renderer()?));
+        let fonts = Fonts::new(Arc::clone(&a), Arc::clone(&a), 16.0, 1);
+        assert!(fonts.are(&a, &a, 16.0, 1));
+        assert!(!fonts.are(&b, &a, 16.0, 1));
+        assert!(!fonts.are(&a, &b, 16.0, 1));
+        assert!(!fonts.are(&a, &a, 17.0, 1));
+        assert!(!fonts.are(&a, &a, 16.0, 2));
         Ok(())
     }
 }

@@ -183,11 +183,15 @@ impl App {
         self.renew_fonts();
     }
 
+    /// Makes the fonts again if the font, the size or the scale changed.
     fn renew_fonts(&mut self) {
         let mono = self.mono.as_ref().unwrap_or(&self.body);
         let size = font_px(self.theme.font_size_pt(), self.scale);
+        if self.fonts.are(&self.body, mono, size, self.scale) {
+            return;
+        }
         self.fonts = Fonts::new(Arc::clone(&self.body), Arc::clone(mono), size, self.scale);
-        self.view = View::default();
+        self.view.fonts_changed();
         self.dirty = true;
     }
 
