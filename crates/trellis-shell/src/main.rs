@@ -15,7 +15,7 @@ use trellis_shell::launcher::{exec_app, run_terminal_launcher};
 use trellis_shell::layer_shell::LayerShellClient;
 use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
-use trellis_shell::theme::ResolvedTheme;
+use trellis_shell::theme::{LiveTheme, ResolvedTheme};
 
 /// Command-line flags for `trellis-shell`.
 #[allow(clippy::struct_excessive_bools)]
@@ -93,7 +93,7 @@ impl eframe::App for ShellApp {
             |g| (g.snapshot.clone(), g.connected),
         );
 
-        let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        let theme = ResolvedTheme::current(&snapshot.config.theme);
         if self.last_theme != Some(theme) {
             theme.apply_to_ctx(&ctx);
             self.last_theme = Some(theme);
@@ -127,7 +127,7 @@ impl eframe::App for DrawerApp {
             |g| (g.snapshot.clone(), g.connected),
         );
 
-        let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        let theme = ResolvedTheme::current(&snapshot.config.theme);
         if self.last_theme != Some(theme) {
             theme.apply_to_ctx(&ctx);
             self.last_theme = Some(theme);
@@ -216,6 +216,20 @@ impl StayAwakePoll {
     }
 }
 
+/// Redraws the bar when its colors change with day and night.
+fn poll_colors(
+    colors: &mut LiveTheme,
+    shared: &Mutex<LiveShellState>,
+    dirty: &std::sync::atomic::AtomicBool,
+) {
+    if let Ok(guard) = shared.lock() {
+        colors.set_config(&guard.snapshot.config.theme);
+    }
+    if colors.poll(std::time::Instant::now()) {
+        dirty.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// `trellis-shell --exec-app <argv>` (run by `j4-dmenu-desktop --wrapper`): takes the app's
 /// argv verbatim, so any `--flag` in it belongs to the app. Handled before clap parses
 /// anything; returns only if exec failed, `None` when this is not an `--exec-app` call.
@@ -290,7 +304,7 @@ fn sync_notification_service(
 }
 
 /// The `--layer-shell` bar: redraws when the supervisor state, the clock, the stay-awake
-/// label or the tray changes, until the compositor closes the connection.
+/// label, the tray or the time of day's colors change, until the compositor closes the connection.
 fn run_layer_shell_bar(
     socket_path: PathBuf,
     wayland_socket: Option<&std::path::Path>,
@@ -305,12 +319,14 @@ fn run_layer_shell_bar(
     client.roundtrip()?;
     let mut last_clock = String::new();
     let mut awake = StayAwakePoll::new();
+    let mut colors = LiveTheme::new(trellis_proto::config::ThemeConfig::default());
     let mut tray = TrayStarter {
         started_at: std::time::Instant::now(),
         decided: false,
     };
     while !client.is_closed() {
         awake.poll(shared, &dirty);
+        poll_colors(&mut colors, shared, &dirty);
         tray.poll(&mut client, shared, &dirty);
         sync_notification_service(&mut client, shared, tray.started_at);
         let clock_fmt = shared.lock().map_or_else(

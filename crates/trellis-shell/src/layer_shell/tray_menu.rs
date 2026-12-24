@@ -173,7 +173,7 @@ impl LayerBarState {
             .shared
             .lock()
             .map_or_else(|_| StateSnapshot::default(), |g| g.snapshot.clone());
-        let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        let theme = ResolvedTheme::current(&snapshot.config.theme);
         let text = match &self.text {
             TextSource::System => TextRenderer::system(&snapshot.config.bar.font_family),
             TextSource::Fixed(fixed) => std::sync::Arc::clone(fixed),

@@ -338,7 +338,7 @@ impl LayerBarState {
         ) else {
             return;
         };
-        let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        let theme = ResolvedTheme::current(&snapshot.config.theme);
         let mut canvas = Canvas::new(pixels, buf_w, buf_h);
         render_tooltip(&mut canvas, &label, &theme, &text, size_px, scale);
         let surface = popup.layer.wl_surface();

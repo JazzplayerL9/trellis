@@ -579,7 +579,7 @@ pub fn run_default_note_popup(
         window_id,
         window_title,
         workshop_command: resolve_workshop_command(env_value.as_deref(), Some(configured)),
-        theme: ResolvedTheme::from_config(&config.theme),
+        theme: ResolvedTheme::current(&config.theme),
         text: TextRenderer::system(&config.theme.font_family),
         ready_tx: None,
     })

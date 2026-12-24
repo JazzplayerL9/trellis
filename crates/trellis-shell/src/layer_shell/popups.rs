@@ -394,7 +394,7 @@ impl LayerBarState {
 
     /// Draws the current layout into the stack's surface.
     fn paint_cards(&mut self, style: &Style, metrics: &Metrics<'_>) {
-        let theme = ResolvedTheme::from_config(&style.theme);
+        let theme = ResolvedTheme::current(&style.theme);
         let target = FrameTarget {
             shm: &self.shm,
             compositor: &self.compositor,
@@ -450,7 +450,7 @@ impl LayerBarState {
             self.popups.osd_surface = Some(overlay);
         }
         let text = self.overlay_text(style);
-        let theme = ResolvedTheme::from_config(&style.theme);
+        let theme = ResolvedTheme::current(&style.theme);
         let size_px = font_px(style.bar.font_size_pt, style.scale);
         let target = FrameTarget {
             shm: &self.shm,

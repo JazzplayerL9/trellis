@@ -29,7 +29,7 @@ impl HeadlessWaylandState {
         self.motion_clock = now;
     }
 
-    fn motion_now(&self) -> Instant {
+    pub(super) fn motion_now(&self) -> Instant {
         self.motion_clock.unwrap_or_else(Instant::now)
     }
 
@@ -39,12 +39,10 @@ impl HeadlessWaylandState {
         self.motions.active()
     }
 
-    /// Brings animations (and a wallpaper that finished loading) up to date and asks for a
+    /// Brings animations, the backdrop and the night's colors up to date and asks for a
     /// frame if something on screen changed because of it. Asks for nothing once all is still.
     pub(crate) fn tick_look(&mut self) {
-        if self.backdrop.poll() {
-            self.surface_dirty = true;
-        }
+        self.tick_daylight();
         let theme = &self.core.config().theme;
         let duration = theme
             .animations
