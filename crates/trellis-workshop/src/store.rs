@@ -958,9 +958,9 @@ mod tests {
 
     #[test]
     fn slugs_are_readable_safe_and_distinct() {
-        let a = project_slug(Path::new("/home/u/Projects/tsiar-nomara"));
-        assert!(a.starts_with("tsiar-nomara-"), "{a}");
-        assert_ne!(a, project_slug(Path::new("/other/tsiar-nomara")));
+        let a = project_slug(Path::new("/home/u/Projects/example-game"));
+        assert!(a.starts_with("example-game-"), "{a}");
+        assert_ne!(a, project_slug(Path::new("/other/example-game")));
         let weird = project_slug(Path::new("/x/../we ird/name"));
         assert!(
             weird
