@@ -175,6 +175,7 @@ impl Fixture {
     {
         Ok(Client::of(Gateway::new(
             &self.project()?,
+            None,
             cards,
             self.guard(),
         )?))
@@ -292,7 +293,7 @@ impl Client {
 }
 
 /// Waits until `ready`.
-pub async fn until(ready: impl Fn() -> bool) -> TestResult {
+pub async fn until(ready: impl Fn() -> bool + Send + Sync) -> TestResult {
     tokio::time::timeout(PATIENCE, async {
         while !ready() {
             tokio::time::sleep(Duration::from_millis(10)).await;

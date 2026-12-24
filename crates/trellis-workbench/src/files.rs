@@ -84,6 +84,14 @@ fn args<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|e| format!("Invalid arguments: {e}"))
 }
 
+/// The one `path` argument of a tool that carries a file.
+///
+/// # Errors
+/// A sentence for the model.
+pub fn path_argument(arguments: Value) -> Result<String, String> {
+    args::<PathArgs>(arguments).map(|args| args.path)
+}
+
 /// `text` as a path the AI may name.
 fn allowed(text: &str) -> Result<RelPath, String> {
     let path = RelPath::parse(text).map_err(|e| e.to_string())?;
@@ -234,6 +242,7 @@ impl ProjectFiles {
     /// A sentence for the model.
     pub fn model_file(&self, text: &str) -> Result<(RelPath, Vec<u8>), String> {
         let path = allowed(text)?;
+        crate::solidcraft::check_opens(&path)?;
         let bytes = self
             .folder
             .read(&path, MAX_MODEL_FILE)
@@ -277,7 +286,7 @@ impl ProjectFiles {
                     || self.folder.create(path, bytes),
                     |old| self.folder.replace(path, bytes, old),
                 )
-            .map(|()| format!("Exported to {path} ({} bytes).", bytes.len())),
+                .map(|()| format!("Exported to {path} ({} bytes).", bytes.len())),
             Action::OpenInCad { path, .. } => Ok(format!("Took {path}.")),
         }
         .map_err(|e| say(&e))

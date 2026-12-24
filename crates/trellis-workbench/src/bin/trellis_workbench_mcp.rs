@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use trellis_mcp::McpLauncher;
+use trellis_workbench::solidcraft::SolidCraft;
 use trellis_workbench::{Gateway, Guard, NoCards, Project, Surroundings, serve};
 
 /// Serve one project folder to an AI model over MCP (stdio).
@@ -42,6 +44,15 @@ fn main() -> ExitCode {
     }
 }
 
+/// `SolidCraft`, if `mcp.toml` has it.
+fn cad(project: &Project) -> Result<Option<SolidCraft>, String> {
+    let Some(config) = trellis_workbench::cad_server(None)? else {
+        return Ok(None);
+    };
+    let launcher = McpLauncher::installed().map_err(|e| e.to_string())?;
+    SolidCraft::new(launcher, config, project).map(Some)
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     let project = Project::at(
         &cli.project,
@@ -53,7 +64,12 @@ fn run(cli: Cli) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let served = runtime.block_on(async {
-        let gateway = Gateway::new(&project, NoCards, guard)?;
+        // Without SolidCraft the files are still useful, so this is not the end.
+        let cad = cad(&project).unwrap_or_else(|error| {
+            tracing::warn!(%error, "no SolidCraft in this chat");
+            None
+        });
+        let gateway = Gateway::new(&project, cad, NoCards, guard)?;
         serve(gateway, tokio::io::stdin(), tokio::io::stdout())
             .await
             .map_err(|e| e.to_string())

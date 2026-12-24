@@ -10,6 +10,7 @@
 //! * [`confined`]: files reached through one directory handle that cannot be left;
 //! * [`names`]: what is kept from the AI inside the folder;
 //! * [`files`]: the file tools;
+//! * [`solidcraft`]: the CAD program in a sandbox;
 //! * [`approval`]: asking the user, and what an approval is good for;
 //! * [`gateway`]: the list of tools and the decision about a call;
 //! * [`guard`]: Privacy Blackout and the lock;
@@ -28,6 +29,8 @@
 //! * **`openat2(2)`**: see [`confined`].
 //! * **MCP specification, *Tools***: a server's annotations are hints and decide nothing here.
 
+use std::path::PathBuf;
+
 pub mod approval;
 pub mod confined;
 pub mod files;
@@ -36,6 +39,7 @@ pub mod guard;
 pub mod names;
 pub mod project;
 pub mod serve;
+pub mod solidcraft;
 
 pub use approval::NoCards;
 pub use gateway::Gateway;
@@ -43,8 +47,37 @@ pub use guard::Guard;
 pub use project::{Project, Surroundings};
 pub use serve::{SERVER_NAME, serve};
 
-/// The tools a workshop chat offers.
+use trellis_mcp::McpLauncher;
+use trellis_mcp::config::{McpConfig, ServerConfig};
+
+/// The `SolidCraft` entry of the user's `mcp.toml`, or of the file at `path`. No file, or no
+/// entry with `workshop = "solidcraft"`, means a workshop chat without it.
+///
+/// # Errors
+/// A sentence if the file is invalid.
+pub fn cad_server(path: Option<PathBuf>) -> Result<Option<ServerConfig>, String> {
+    let Some(path) = path.or_else(trellis_mcp::config::default_config_path) else {
+        return Ok(None);
+    };
+    let config = McpConfig::load(&path).map_err(|e| e.to_string())?;
+    solidcraft::configured(&config)
+}
+
+/// The tools a workshop chat offers, with `SolidCraft`'s if `cad` is there.
 #[must_use]
-pub fn tool_names() -> Vec<String> {
-    files::TOOLS.iter().map(|&name| name.to_owned()).collect()
+pub fn tool_names(cad: Option<&ServerConfig>) -> Vec<String> {
+    let files = files::TOOLS.iter().map(|&name| name.to_owned());
+    files
+        .chain(cad.map(solidcraft::tool_names).unwrap_or_default())
+        .collect()
+}
+
+/// Starts `project`'s next conversation with an empty design; the old one is kept once
+/// ([`solidcraft::put_design_away`]).
+///
+/// # Errors
+/// A sentence if the design is in use or cannot be moved.
+pub fn start_afresh(project: &Project) -> Result<(), String> {
+    let launcher = McpLauncher::installed().map_err(|e| e.to_string())?;
+    solidcraft::put_design_away(&launcher, project)
 }

@@ -31,13 +31,6 @@ pub const SERVER_NAME: &str = "workshop";
 /// Requests that may wait in line.
 const QUEUE: usize = 16;
 
-/// What the reader has seen besides requests.
-#[derive(Debug, Clone, Default)]
-struct Seen {
-    hung_up: bool,
-    cancelled: Vec<RequestId>,
-}
-
 /// Most cancelled requests remembered; older ones have long been answered.
 const MAX_CANCELLED: usize = 64;
 
@@ -55,20 +48,20 @@ where
     R: AsyncRead + Send + Unpin + 'static,
     W: AsyncWrite + Send + Unpin,
 {
-    let (seen, mut watching) = watch::channel(Seen::default());
+    let (cancelled, mut cancelling) = watch::channel(Vec::new());
     let (requests, mut line) = mpsc::channel(QUEUE);
-    let reader = tokio::spawn(read(input, requests, seen));
+    let reader = tokio::spawn(read(input, requests, cancelled));
     let guard = gateway.guard().clone();
     let result = loop {
         let Some((id, method, params)) = line.recv().await else {
             break Ok(());
         };
-        let mut hang_up = watching.clone();
         let outcome = tokio::select! {
             biased;
-            _ = hang_up.wait_for(|seen| seen.hung_up) => break Ok(()),
-            _ = watching.wait_for(|seen| seen.cancelled.contains(&id)) => continue,
-            () = guard.until_paused(), if method == "tools/call" => break Ok(()),
+            // Also ready once the reader is gone, because the client hung up: what is still in
+            // line is then dropped, and the loop ends.
+            _ = cancelling.wait_for(|cancelled| cancelled.contains(&id)) => continue,
+            () = guard.until_paused(), if method.starts_with("tools/") => break Ok(()),
             outcome = answer(&mut gateway, &method, &params) => outcome,
         };
         let sent = async {
@@ -87,11 +80,12 @@ where
 
 type Request = (RequestId, String, Value);
 
-/// Reads messages: requests go in line, hanging up and cancelling are seen at once.
+/// Reads messages: requests go in line, and cancelled ones are published at once. Returning
+/// drops `cancelled`, which tells the server that the client hung up.
 async fn read<R: AsyncRead + Send + Unpin>(
     input: R,
     requests: mpsc::Sender<Request>,
-    seen: watch::Sender<Seen>,
+    cancelled: watch::Sender<Vec<RequestId>>,
 ) {
     let mut reader = BoundedLineReader::new(input, MAX_MESSAGE_BYTES);
     loop {
@@ -114,16 +108,16 @@ async fn read<R: AsyncRead + Send + Unpin>(
                 }
             }
             Ok(Incoming::Notification { method, params })
-                if method == "notifications/cancelled" =>
+                if method == "never" =>
             {
                 if let Some(id) = params
                     .get("requestId")
                     .and_then(|id| serde_json::from_value::<RequestId>(id.clone()).ok())
                 {
-                    seen.send_modify(|seen| {
-                        let extra = (seen.cancelled.len() + 1).saturating_sub(MAX_CANCELLED);
-                        seen.cancelled.drain(..extra);
-                        seen.cancelled.push(id);
+                    cancelled.send_modify(|ids| {
+                        let extra = (ids.len() + 1).saturating_sub(MAX_CANCELLED);
+                        ids.drain(..extra);
+                        ids.push(id);
                     });
                 }
             }
@@ -131,7 +125,6 @@ async fn read<R: AsyncRead + Send + Unpin>(
             Err(error) => tracing::warn!(%error, "ignoring an undecodable line"),
         }
     }
-    seen.send_modify(|seen| seen.hung_up = true);
 }
 
 async fn answer<A: Approver + Send>(
@@ -152,7 +145,7 @@ async fn answer<A: Approver + Send>(
             Ok(describe(json!({ "protocolVersion": version })))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": gateway.definitions() })),
+        "tools/list" => Ok(json!({ "tools": gateway.definitions().await })),
         "tools/call" => {
             let name = params
                 .get("name")

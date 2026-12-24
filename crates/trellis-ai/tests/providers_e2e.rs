@@ -659,6 +659,8 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
     let agy = sb.fake("agy", GEMINI_OK, 0)?;
     let (claude, agy) = (claude.display().to_string(), agy.display().to_string());
     let programs = ["--claude", &claude, "--agy", &agy];
+    let cad = "[servers.solidcraft]\ncommand = \"/nonexistent\"\nworkshop = \"solidcraft\"\n";
+    std::fs::write(sb.path("config/trellis/mcp.toml"), cad)?;
     let project = sb.path("home/lamp");
     std::fs::create_dir_all(&project)?;
     let folder = project.canonicalize()?.display().to_string();
@@ -683,7 +685,9 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
         .ok_or("no tools allowed")?
         .split(',')
         .collect();
-    let expected: Vec<String> = trellis_workbench::tool_names()
+    let cad = trellis_workbench::cad_server(Some(sb.path("config/trellis/mcp.toml")))?;
+    assert!(cad.is_some());
+    let expected: Vec<String> = trellis_workbench::tool_names(cad.as_ref())
         .iter()
         .map(|tool| format!("mcp__workshop__{tool}"))
         .collect();

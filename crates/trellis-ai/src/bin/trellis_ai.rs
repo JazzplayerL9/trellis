@@ -238,7 +238,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::New { workshop } => {
             let mut store = store()?;
             if let Some(folder) = workshop {
-                store = workshop::store(&store, &workshop::project(&folder)?);
+                let project = workshop::project(&folder)?;
+                trellis_workbench::start_afresh(&project)?;
+                store = workshop::store(&store, &project);
             }
             store.forget_all().map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
@@ -298,7 +300,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 let project = workshop::project(&folder)?;
                 store = workshop::store(&store, &project);
                 let server = own_program("trellis-workbench-mcp");
-                let server = WorkshopServer::new(server, &project, &supervisor, in_session);
+                let cad = trellis_workbench::cad_server(None)?;
+                let cad = cad.as_ref();
+                let server = WorkshopServer::new(server, &project, cad, &supervisor, in_session);
+                if new {
+                    trellis_workbench::start_afresh(&project)?;
+                }
                 providers.claude.workshop = Some(server);
                 chain = vec![AiProvider::Claude];
             }

@@ -28,7 +28,7 @@ async fn reading_and_creating_are_free_and_marked_as_data() -> TestResult {
         .iter()
         .filter_map(|tool| tool.get("name").and_then(Value::as_str))
         .collect();
-    assert_eq!(names, trellis_workbench::tool_names());
+    assert_eq!(names, trellis_workbench::tool_names(None));
 
     let (text, error) = client
         .call("read_file", json!({ "path": "notes.md" }))
@@ -53,7 +53,7 @@ async fn reading_and_creating_are_free_and_marked_as_data() -> TestResult {
     assert!(text.ends_with(":\nthree\n"), "{text}");
     let (text, _) = client.call("list_files", json!({})).await?;
     assert!(text.contains(r#"{"folder":true,"name":"docs"}"#), "{text}");
-    assert!(cards.cards().is_empty());
+    assert_eq!(cards.cards(), []);
     client.hang_up();
     assert!(client.ended().await?);
     Ok(())
@@ -63,7 +63,8 @@ async fn reading_and_creating_are_free_and_marked_as_data() -> TestResult {
 async fn long_files_come_in_parts() -> TestResult {
     let fx = Fixture::new("long")?;
     let line = "x".repeat(999);
-    let long: String = (0..100).map(|i| format!("{i:03}{line}\n")).collect();
+    let lines: Vec<String> = (0..100).map(|i| format!("{i:03}{line}\n")).collect();
+    let long = lines.concat();
     std::fs::write(fx.project.join("long.txt"), &long)?;
     std::fs::write(fx.project.join("one-line"), "y".repeat(100_000))?;
     std::fs::write(fx.project.join("binary"), [0xff, 0, 1])?;
@@ -162,7 +163,7 @@ async fn nothing_outside_and_no_secrets() -> TestResult {
             .await?
             .1
     );
-    assert!(cards.cards().is_empty(), "nothing of this reaches the user");
+    assert_eq!(cards.cards(), [], "nothing of this reaches the user");
     let diary = std::fs::read_to_string(fx.root.join("home/diary.txt"))?;
     assert_eq!(diary, "do not leak");
     Ok(())

@@ -51,6 +51,13 @@ looks at renders and describes them (the panel shows no pictures); the user open
 file. Driving the live window would
 need SolidCraft itself to offer a mode without file commands.
 
+### How it is configured
+
+A server in `mcp.toml` takes part when it says so: `workshop = "solidcraft"`. Trellis then sets
+its arguments and sandbox; an entry that asks for network, extra folders, arguments or variables
+is refused, except `read_exec`, for a program installed outside `/usr`. The user's `tools` table
+can only take tools away. `docs/mcp.example.toml` is a complete example.
+
 ## Threats
 
 | # | Threat | Answer |

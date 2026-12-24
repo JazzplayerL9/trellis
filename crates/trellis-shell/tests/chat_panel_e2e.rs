@@ -363,7 +363,10 @@ fn typing_workshop_binds_the_panel_to_a_folder() -> TestResult {
     let folder = h.dir.join("lamp");
     std::fs::create_dir(&folder)?;
     h.open()?;
-    h.type_text("/workshop ")?;
+    // Without a folder it is refused, not sent, and can be completed.
+    h.type_text("/workshop")?;
+    h.key(ENTER)?;
+    h.type_text(" ")?;
     h.chord(Some(LEFT_SHIFT), GRAVE)?;
     h.type_text("/lamp")?;
     h.key(ENTER)?;
