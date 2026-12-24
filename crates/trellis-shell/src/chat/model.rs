@@ -105,21 +105,30 @@ impl Reply {
     }
 
     fn push(&mut self, part: Part) {
+        if self.truncated {
+            return;
+        }
         let size = match &part {
             Part::Text(text) | Part::Note(text) => text.len(),
         };
-        if self.parts.len() >= MAX_REPLY_PARTS || self.bytes.saturating_add(size) > MAX_REPLY_BYTES
-        {
-            if !self.truncated {
-                self.truncated = true;
-                self.parts.push(Part::Note(
-                    "the rest of this reply is too long to show".into(),
-                ));
-            }
+        let room = MAX_REPLY_BYTES.saturating_sub(self.bytes);
+        let countable = self.parts.len() < MAX_REPLY_PARTS;
+        if countable && size <= room {
+            self.bytes = self.bytes.saturating_add(size);
+            self.parts.push(part);
             return;
         }
-        self.bytes = self.bytes.saturating_add(size);
-        self.parts.push(part);
+        self.truncated = true;
+        if countable && let Part::Text(mut text) = part {
+            text.truncate(text.floor_char_boundary(room));
+            self.bytes = self.bytes.saturating_add(text.len());
+            if !text.is_empty() {
+                self.parts.push(Part::Text(text));
+            }
+        }
+        self.parts.push(Part::Note(
+            "the rest of this reply is too long to show".into(),
+        ));
     }
 
     fn push_text(&mut self, raw: &str) {
@@ -287,7 +296,9 @@ impl ChatModel {
                 None
             }
             AiEvent::Delta { text } => {
-                if reply.pending.len().saturating_add(text.len()) <= MAX_REPLY_BYTES {
+                // Past the limit nothing more is added, so what is kept has no holes; what is
+                // over it is cut off when the block is finished.
+                if reply.pending.len() <= MAX_REPLY_BYTES {
                     reply.pending.push_str(&text);
                 }
                 None
@@ -640,7 +651,8 @@ mod tests {
         assert!(matches!(r.parts.last(), Some(Part::Note(n)) if n.contains("too long")));
         m.apply(delta(&"z".repeat(MAX_REPLY_BYTES)));
         m.apply(delta("z"));
-        assert_eq!(reply(&m)?.pending.len(), MAX_REPLY_BYTES);
+        m.apply(delta("z"));
+        assert_eq!(reply(&m)?.pending.len(), MAX_REPLY_BYTES + 1);
 
         let mut m = ChatModel::default();
         for i in 0..MAX_MESSAGES {
@@ -653,6 +665,31 @@ mod tests {
             m.messages().first().map(|m| &m.body),
             Some(Body::User(t)) if t == "100"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn an_over_long_block_is_cut_not_dropped() -> Result<(), &'static str> {
+        let long = "\u{e9}".repeat(MAX_REPLY_BYTES);
+        let mut whole = asked("hi");
+        whole.apply(text("Hi"));
+        whole.apply(text(&long));
+        whole.apply(text("x"));
+        let mut pieces = asked("hi");
+        pieces.apply(text("Hi"));
+        for piece in long.as_bytes().chunks(50_000) {
+            pieces.apply(delta(&String::from_utf8_lossy(piece)));
+        }
+        assert!(pieces.stop());
+        for m in [whole, pieces] {
+            let [Part::Text(_), Part::Text(kept), Part::Note(note)] = reply(&m)?.parts.as_slice()
+            else {
+                return Err("not two texts and a note");
+            };
+            assert_eq!(kept.len(), MAX_REPLY_BYTES - 2);
+            assert!(long.starts_with(kept.as_str()));
+            assert!(note.contains("too long"));
+        }
         Ok(())
     }
 }
