@@ -226,10 +226,10 @@ fn sample(s: &SurfacePaint<'_>, factor: Option<u32>, x: f32, y: f32) -> [f32; 4]
     if let Some(f) = factor {
         return texel(s, (x / px(f)).floor(), (y / px(f)).floor());
     }
-    let u = x / px(s.dst.width.max(1)) * px(s.width) - 0.5;
-    let v = y / px(s.dst.height.max(1)) * px(s.height) - 0.5;
-    let (u0, v0) = (u.floor(), v.floor());
-    let (fu, fv) = (u - u0, v - v0);
+    let across = x / px(s.dst.width.max(1)) * px(s.width) - 0.5;
+    let down = y / px(s.dst.height.max(1)) * px(s.height) - 0.5;
+    let (u0, v0) = (across.floor(), down.floor());
+    let (fu, fv) = (across - u0, down - v0);
     let lerp = |a: [f32; 4], b: [f32; 4], k: f32| {
         let mut out = a;
         for (o, b) in out.iter_mut().zip(b) {

@@ -204,7 +204,7 @@ fn snapshot_frame(
 }
 
 /// Animations and rounded corners off: these checks read whole pixels right after a change.
-fn still(mut config: TrellisConfig) -> TrellisConfig {
+const fn still(mut config: TrellisConfig) -> TrellisConfig {
     config.theme.animations = false;
     config.theme.corner_radius_px = 0;
     config
@@ -289,6 +289,19 @@ fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -
             Some(rgb(255, 0, 0)),
             "window content outside the menu stays visible"
         );
+
+        // The menu draws no shadow of its own, so it gets one, around the menu alone.
+        {
+            let s = srv.lock().map_err(|_| "server mutex poisoned")?;
+            let scene = s.state().scene();
+            let popup = scene
+                .iter()
+                .find(|n| n.kind == NodeKind::Popup)
+                .ok_or("no popup in the scene")?;
+            let shadow = popup.shadow.map(|s| (s.rect.width, s.rect.height));
+            assert_eq!(shadow, Some((40, 30)));
+            assert_eq!(popup.border, None);
+        }
 
         // Click outside the menu (inside the window) -> popup_done.
         {

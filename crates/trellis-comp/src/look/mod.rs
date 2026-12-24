@@ -57,7 +57,7 @@ pub enum FrameState {
 }
 
 /// `[theme]` resolved to physical pixels and parsed colors for one output scale.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowLook {
     radius: u32,
     border: u32,

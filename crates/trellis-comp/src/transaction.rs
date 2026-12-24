@@ -573,22 +573,29 @@ mod tests {
         if !txn.notify_commit(1, Some(4), None) {
             return Err("neighbour's answer did not finish the transaction".into());
         }
-        if txn.commit_now() != vec!["right frame"] || txn.ghosts().next().is_some() {
+        if txn
+            .commit_now()
+            .iter()
+            .map(|g| g.snapshot)
+            .ne(["right frame"])
+            || txn.ghosts().next().is_some()
+        {
             return Err("ghost not handed back on commit".into());
         }
         Ok(())
     }
 
     #[test]
-    fn closing_the_last_window_drops_its_ghost_at_once() -> TestResult {
+    fn closing_the_last_window_hands_back_its_ghost_at_once() -> TestResult {
         let mut txn = one_window();
         let now = Instant::now();
         txn.add_ghost(now, 1, 1, "frame").map_err(|_| "refused")?;
-        if txn.relayout(now, &[]) != RelayoutOutcome::Committed {
-            return Err("nothing to wait for must commit".into());
+        if txn.relayout(now, &[]) != RelayoutOutcome::Ready {
+            return Err("nothing to wait for must be ready".into());
         }
-        if txn.is_pending() {
-            return Err("still pending".into());
+        let handed_back = txn.commit_now().iter().map(|g| g.snapshot).eq(["frame"]);
+        if !handed_back || txn.is_pending() {
+            return Err("the last frame must come back on commit".into());
         }
         Ok(())
     }

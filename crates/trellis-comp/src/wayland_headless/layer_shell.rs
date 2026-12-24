@@ -158,7 +158,7 @@ fn logical_shm_size(surface: &WlSurface, buf: &CapturedShmBuffer) -> (u32, u32) 
 
 impl HeadlessWaylandState {
     /// The output as a logical rectangle at the origin.
-    const fn output_rect(&self) -> Rect {
+    pub(super) const fn output_rect(&self) -> Rect {
         Rect {
             x: 0,
             y: 0,

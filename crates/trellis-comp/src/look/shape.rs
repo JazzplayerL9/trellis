@@ -106,7 +106,7 @@ pub fn shadow_falloff(distance: f32, size: f32) -> f32 {
 pub fn diagonal(rect: Rect, x: f32, y: f32) -> f32 {
     let across = (x - pos(rect.x)) / px(rect.width.max(1));
     let down = (y - pos(rect.y)) / px(rect.height.max(1));
-    ((across + down) / 2.0).clamp(0.0, 1.0)
+    f32::midpoint(across, down).clamp(0.0, 1.0)
 }
 
 /// `rect` grown by `by` pixels on every side.

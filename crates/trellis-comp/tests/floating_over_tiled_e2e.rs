@@ -663,10 +663,11 @@ const START_CURSOR: CursorCell = CursorCell {
     h: 32,
 };
 
-/// Animations and rounded corners off: these checks read whole pixels right after a change.
-fn still(mut config: TrellisConfig) -> TrellisConfig {
+/// Animations, rounded corners and shadows off: these checks read whole pixels right after a change.
+const fn still(mut config: TrellisConfig) -> TrellisConfig {
     config.theme.animations = false;
     config.theme.corner_radius_px = 0;
+    config.theme.shadow = false;
     config
 }
 

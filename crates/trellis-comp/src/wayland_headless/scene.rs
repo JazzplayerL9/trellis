@@ -14,7 +14,6 @@
 //!
 //! A window that covers the whole output is drawn plain: no corners, border or shadow.
 
-use smithay::backend::allocator::Buffer as _;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
@@ -22,7 +21,8 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{TraversalAction, with_surface_tree_upward};
 use smithay::wayland::viewporter::ViewportCachedState;
-use trellis_proto::{BarEdge, Rect, WindowSummary, WmState};
+use trellis_proto::config::BarEdge;
+use trellis_proto::{Rect, WindowSummary, WmState};
 
 use super::layout_txn::{ClosingSnapshot, SnapshotContent};
 use super::{
@@ -172,7 +172,7 @@ fn remap(r: Rect, from: Rect, to: Rect) -> Rect {
     )
 }
 
-impl<'a> SceneSurface<'a> {
+impl SceneSurface<'_> {
     fn from_dmabuf(id: ObjectId, placed: DmabufSurfacePlacement) -> Self {
         Self {
             id,
@@ -244,15 +244,6 @@ impl HeadlessWaylandState {
     /// The whole output, physical pixels.
     pub(super) fn output_rect_physical(&self) -> Rect {
         physical_rect(self.output_rect(), self.output_scale.max(1))
-    }
-
-    const fn output_rect(&self) -> Rect {
-        Rect {
-            x: 0,
-            y: 0,
-            width: self.output_size.0,
-            height: self.output_size.1,
-        }
     }
 
     /// The buffers of `root`'s surface tree, `root` placed at logical `origin`.
@@ -554,12 +545,12 @@ impl HeadlessWaylandState {
             return None;
         }
         let scale = self.output_scale.max(1);
-        let rest = physical_rect(draw.rect, scale);
+        let layout = physical_rect(draw.rect, scale);
         let (rect, alpha) = draw
             .pose
-            .map_or((rest, 1.0), |p| (pose_rect(p, scale), narrow(p.alpha)));
+            .map_or((layout, 1.0), |p| (pose_rect(p, scale), narrow(p.alpha)));
         for surface in &mut surfaces {
-            surface.dst = remap(surface.dst, rest, rect);
+            surface.dst = remap(surface.dst, layout, rect);
         }
         let border = (!draw.plain)
             .then(|| look.border(rect, draw.state, alpha))

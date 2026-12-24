@@ -3691,6 +3691,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]

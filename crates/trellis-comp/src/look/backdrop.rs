@@ -93,12 +93,13 @@ impl Backdrop {
         };
         let key = key.clone();
         cache.loading = None;
-        match result {
-            Ok(fb) => {
-                info!(wallpaper = ?key.wallpaper, "wallpaper loaded");
-                cache.ready = Some((key, Arc::new(fb)));
-                true
-            }
+        let loaded = result.map(|fb| {
+            info!(wallpaper = ?key.wallpaper, "wallpaper loaded");
+            cache.ready = Some((key.clone(), Arc::new(fb)));
+        });
+        drop(cache);
+        match loaded {
+            Ok(()) => true,
             Err(reason) => {
                 warn!(wallpaper = ?key.wallpaper, %reason, "wallpaper not usable; keeping the gradient");
                 false
@@ -317,7 +318,8 @@ fn average(lines: &[&[u8]], left: usize, right: usize) -> [u8; 3] {
 #[allow(
     clippy::suboptimal_flops,
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names
 )]
 pub fn gradient(width: u32, height: u32, theme: &ThemeConfig) -> Framebuffer {
     let color = |hex: &str, fallback: [f32; 3]| {
@@ -333,7 +335,7 @@ pub fn gradient(width: u32, height: u32, theme: &ThemeConfig) -> Framebuffer {
             let u = px(x) / w;
             let shade = 0.62 + 0.38 * (0.5 * u + 0.5 * (1.0 - v));
             let (du, dv) = (u - 0.82, (v - 0.04) * h / w);
-            let near = (1.0 - (du * du + dv * dv).sqrt() / 0.85).max(0.0);
+            let near = (1.0 - du.hypot(dv) / 0.85).max(0.0);
             let glow = 0.24 * near * near;
             let noise = dither(x, y);
             for (out, (b, a)) in pixel.iter_mut().zip(base.iter().zip(accent)) {

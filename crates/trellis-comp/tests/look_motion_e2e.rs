@@ -77,19 +77,13 @@ fn same(a: &Framebuffer, b: &Framebuffer, what: &str) -> TestResult {
     check(differing == 0, format!("{what}: {differing} bytes differ"))
 }
 
-/// Closes the right window of two; the left one answers its new size in green.
-fn close_right(scene: &mut Scene) -> TestResult {
+/// Closes the right window of two; the left one answers its new size in green. Returns the
+/// animation time, at which the closing animations start.
+fn close_right(scene: &mut Scene, start: Instant) -> Result<Instant, Box<dyn std::error::Error>> {
     let (left, right) = scene.two_tiled_plain()?;
-    let now = scene_time(scene)?;
-    let _ = settle(scene, now)?;
+    let now = settle(scene, start)?;
     scene.close(&right)?;
-    scene.answer(&left, GREEN)
-}
-
-fn scene_time(scene: &Scene) -> Result<Instant, Box<dyn std::error::Error>> {
-    // The harness clock only moves through `set_time`; restart it from the real one.
-    let now = Instant::now();
-    set_time(scene, now)?;
+    scene.answer(&left, GREEN)?;
     Ok(now)
 }
 
@@ -98,11 +92,13 @@ fn closing_starts_from_the_old_frame_and_never_shows_a_hole_at_first() -> TestRe
     let (mut scene, start) = animated("motion-close")?;
     let (left, right) = scene.two_tiled_plain()?;
     let start = settle(&scene, start)?;
-    let before = scene.frame()?;
     let (left_old, right_old) = (scene.geometry("left")?, scene.geometry("right")?);
 
     scene.close(&right)?;
-    same(&before, &scene.frame()?, "transaction pending")?;
+    check(
+        scene.pending()? && !active(&scene)?,
+        "must wait for the neighbour",
+    )?;
     scene.answer(&left, RED)?;
     check(!scene.pending()?, "the answer must commit")?;
     check(active(&scene)?, "nothing animates")?;
@@ -135,14 +131,13 @@ fn an_animation_ends_in_the_still_frame_and_then_draws_nothing() -> TestResult {
     let mut still_config = TrellisConfig::default();
     still_config.theme.animations = false;
     let mut still = Scene::start("motion-still", still_config)?;
-    close_right(&mut still)?;
+    let _ = close_right(&mut still, Instant::now())?;
     let expected = still.frame()?;
     check(!active(&still)?, "animations are off")?;
 
-    let (mut scene, _) = animated("motion-end")?;
-    close_right(&mut scene)?;
+    let (mut scene, start) = animated("motion-end")?;
+    let now = close_right(&mut scene, start)?;
     check(active(&scene)?, "nothing animates")?;
-    let now = scene_time(&scene)?;
     let now = settle(&scene, now)?;
     same(&expected, &scene.frame()?, "settled")?;
 
@@ -189,11 +184,9 @@ fn every_tick_of_an_animation_asks_for_a_frame_including_the_last() -> TestResul
 
 #[test]
 fn an_opening_window_fades_in_from_nothing() -> TestResult {
-    let (mut scene, _) = animated("motion-open")?;
+    let (mut scene, start) = animated("motion-open")?;
     let only = scene.open("only")?;
     scene.answer(&only, RED)?;
-    let start = scene_time(&scene)?;
-    // The clock restarted, so the window may be anywhere; reopen from a known state.
     let start = settle(&scene, start)?;
     scene.close(&only)?;
     let start = settle(&scene, start)?;
@@ -307,8 +300,8 @@ fn a_closed_floating_window_fades_above_the_tiles() -> TestResult {
 
 #[test]
 fn the_lock_drops_running_animations_at_once() -> TestResult {
-    let (mut scene, _) = animated("motion-lock")?;
-    close_right(&mut scene)?;
+    let (mut scene, start) = animated("motion-lock")?;
+    let _ = close_right(&mut scene, start)?;
     check(active(&scene)?, "nothing animates before the lock")?;
     let qh = scene.queue.handle();
     let lock = scene
@@ -338,8 +331,8 @@ fn the_lock_drops_running_animations_at_once() -> TestResult {
 
 #[test]
 fn blackout_and_output_changes_drop_running_animations() -> TestResult {
-    let (mut scene, _) = animated("motion-blackout")?;
-    close_right(&mut scene)?;
+    let (mut scene, start) = animated("motion-blackout")?;
+    let _ = close_right(&mut scene, start)?;
     check(active(&scene)?, "nothing animates before blackout")?;
     let _ = scene
         .server()?
@@ -348,12 +341,32 @@ fn blackout_and_output_changes_drop_running_animations() -> TestResult {
     check(!active(&scene)?, "an animation outlived the blackout start")?;
     expect_absent(&scene.frame()?, BLUE, "blackout: the closed window")?;
 
-    let (mut scene, _) = animated("motion-resize")?;
-    close_right(&mut scene)?;
+    let (mut scene, start) = animated("motion-resize")?;
+    let _ = close_right(&mut scene, start)?;
     check(active(&scene)?, "nothing animates before the resize")?;
     let mut server = scene.server()?;
     server.state_mut().resize_output(800, 600);
     check(!server.state().motion_active(), "animates across outputs")?;
     drop(server);
     Ok(())
+}
+
+/// A window that covers the whole output is only its own pixels: nothing cut, nothing added.
+#[test]
+fn a_window_covering_the_output_is_plain() -> TestResult {
+    let mut config = TrellisConfig::default();
+    config.theme.animations = false;
+    config.bar.enabled = false;
+    config.tiling.inner_gap_px = 0;
+    config.tiling.outer_gap_px = 0;
+    let mut scene = Scene::start("motion-plain", config)?;
+    let only = scene.open("only")?;
+    scene.answer(&only, RED)?;
+    let rect = scene.geometry("only")?;
+    check(
+        (rect.width, rect.height) == (OUT_W, OUT_H),
+        format!("must cover the output: {rect:?}"),
+    )?;
+    let (wrong, at) = wrong_pixels(&scene.frame()?, rect, RED)?;
+    check(wrong == 0, format!("{wrong} pixels are not the window's, {at:?}"))
 }

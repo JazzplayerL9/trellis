@@ -356,9 +356,10 @@ impl<S> Motions<S> {
             };
             let rest = Pose::rest(track.rect);
             let from = track.motion.map_or(rest, |m| m.pose(now, duration));
-            let (to, start) = self.switching.map_or((rest.popped(), Some(now)), |dir| {
-                (rest.slid(-dir * TAG_SLIDE_PX), None)
-            });
+            let (to, start) = self.switching.map_or_else(
+                || (rest.popped(), Some(now)),
+                |dir| (rest.slid(-dir * TAG_SLIDE_PX), None),
+            );
             self.leaving.retain(|l| l.id != id);
             self.leaving.push(Leaving {
                 id,
@@ -390,9 +391,10 @@ impl<S> Motions<S> {
                     .iter()
                     .position(|l| l.id == v.id)
                     .map(|i| self.leaving.remove(i).motion.pose(now, duration));
-                let (fresh, start) = self.switching.map_or((rest.popped(), Some(now)), |dir| {
-                    (rest.slid(dir * TAG_SLIDE_PX), None)
-                });
+                let (fresh, start) = self.switching.map_or_else(
+                    || (rest.popped(), Some(now)),
+                    |dir| (rest.slid(dir * TAG_SLIDE_PX), None),
+                );
                 Motion {
                     from: returning.unwrap_or(fresh),
                     to: rest,

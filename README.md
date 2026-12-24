@@ -48,6 +48,30 @@ Trellis Desktop (`trellis`) is an exploratory GNU/Linux Wayland desktop environm
 ### Master-Stack Tiling (`[]=`) with Live `foot` Terminals
 ![Trellis Desktop Master-Stack Tiling](./docs/screenshots/trellis-desktop-tiling.png)
 
+### Look and Motion
+![Floating window with rounded corners, a soft shadow and a gradient border](./docs/screenshots/trellis-look-floating.png)
+
+Windows have rounded corners and a thin gradient border on the focused one, floating windows and menus a soft shadow, and short animations show where windows go. All of it is set in `trellis.toml` and applies when you save (these are the defaults):
+
+```toml
+[theme]
+corner_radius_px = 10        # 0..=48; 0 = square
+border_gradient = true       # false = plain border_focused
+# border_focused_end = "#c0d8bd"   # where the gradient ends; default: a lighter tint
+shadow = true                # floating windows and menus
+shadow_size_px = 28          # 0..=96
+shadow_color = "#00000080"
+# wallpaper = "~/Pictures/forest.jpg"   # PNG or JPEG, scaled to cover; default: a quiet gradient
+animations = true
+animation_ms = 160           # 0..=500
+
+[tiling]
+inner_gap_px = 8
+outer_gap_px = 10
+```
+
+Nothing moves unless something changed: once the last animation ends, no more frames are drawn. A window that fills the whole output is drawn plain. (Before: [`trellis-look-before.png`](./docs/screenshots/trellis-look-before.png), after: [`trellis-phase1-tiling.png`](./docs/screenshots/trellis-phase1-tiling.png).)
+
 ### Application Launcher (`Super+R`)
 ![Trellis Desktop bemenu Launcher](./docs/screenshots/trellis-launcher-bemenu.png)
 

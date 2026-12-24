@@ -34,11 +34,19 @@ struct Programs {
     shadow: GlesPixelProgram,
 }
 
+/// Whether the programs have been compiled yet.
+#[derive(Debug, Default)]
+enum Compiled {
+    #[default]
+    NotYet,
+    Failed,
+    Ready(Programs),
+}
+
 /// Compiled look shaders of one renderer, or the square fallback.
 #[derive(Debug, Default)]
 pub struct LookShaders {
-    /// `None` until first use; `Some(None)` if compiling failed.
-    programs: Option<Option<Programs>>,
+    programs: Compiled,
 }
 
 /// A texture to draw and where.
@@ -127,7 +135,7 @@ fn damage(parts: &[Rect], dst: Rect, output: Rect) -> Vec<Rectangle<i32, Physica
         .collect()
 }
 
-fn vec4(rect: RoundedRect) -> (f32, f32, f32, f32) {
+const fn vec4(rect: RoundedRect) -> (f32, f32, f32, f32) {
     (rect.x, rect.y, rect.w, rect.h)
 }
 
@@ -154,24 +162,27 @@ const fn narrow(v: f64) -> f32 {
 impl LookShaders {
     /// Compiles the programs on first use. Call before starting a frame.
     pub fn prepare(&mut self, renderer: &mut GlesRenderer) {
-        if self.programs.is_none() {
-            self.programs = Some(compile(renderer).map_or_else(
+        if matches!(self.programs, Compiled::NotYet) {
+            self.programs = compile(renderer).map_or_else(
                 |err| {
                     warn!(error = %err, "look shaders unavailable; drawing square windows");
-                    None
+                    Compiled::Failed
                 },
-                Some,
-            ));
+                Compiled::Ready,
+            );
         }
     }
 
-    fn get(&self) -> Option<&Programs> {
-        self.programs.as_ref().and_then(Option::as_ref)
+    const fn get(&self) -> Option<&Programs> {
+        match &self.programs {
+            Compiled::Ready(programs) => Some(programs),
+            Compiled::NotYet | Compiled::Failed => None,
+        }
     }
 
     /// `true` if the shaders compiled ([`Self::prepare`] ran and succeeded).
     #[must_use]
-    pub fn available(&self) -> bool {
+    pub const fn available(&self) -> bool {
         self.get().is_some()
     }
 
@@ -342,12 +353,12 @@ pub fn draw_plain_ring(
     if thickness == 0 || rect.width == 0 || rect.height == 0 {
         return Ok(());
     }
-    let t = thickness.min(rect.width / 2).min(rect.height / 2).max(1);
+    let inset = thickness.min(rect.width / 2).min(rect.height / 2).max(1);
     let (r, g, b, a) = color(ring);
     // `draw_solid` blends premultiplied colors.
     let a = a * alpha;
     let fill = Color32F::new(r * a, g * a, b * a, a);
-    for part in frame_regions(rect, shrink(rect, t)) {
+    for part in frame_regions(rect, shrink(rect, inset)) {
         if let Some(part) = intersect(part, output) {
             let part = physical(part);
             frame.draw_solid(part, &[Rectangle::from_size(part.size)], fill)?;

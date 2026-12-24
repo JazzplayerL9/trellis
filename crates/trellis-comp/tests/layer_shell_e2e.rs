@@ -360,7 +360,7 @@ fn last_configure(client: &Client, layer: &Layer) -> Option<(u32, u32)> {
 }
 
 /// Animations and rounded corners off: these checks read whole pixels right after a change.
-fn still(mut config: TrellisConfig) -> TrellisConfig {
+const fn still(mut config: TrellisConfig) -> TrellisConfig {
     config.theme.animations = false;
     config.theme.corner_radius_px = 0;
     config
