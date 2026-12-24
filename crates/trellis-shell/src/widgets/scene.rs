@@ -114,7 +114,7 @@ impl Area {
 }
 
 /// Something on a widget that reacts to a click.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
     /// One of the script's buttons.
     Button {
@@ -713,10 +713,10 @@ impl<'l> Layout<'l> {
 
     fn ring(&self, fraction: f64, text: &str, label: &str, fill: Color32, width: u32) -> Scene {
         let look = self.look;
-        let side = width.min(look.px(84));
-        let left = (width - side) / 2;
+        let diameter = width.min(look.px(84));
+        let left = (width - diameter) / 2;
         let thickness = f64::from(look.px(7));
-        let radius = f64::from(side) / 2.0;
+        let radius = f64::from(diameter) / 2.0;
         let mut scene = Scene::default();
         scene.marks.push(Mark::Ring {
             ring: Ring {
@@ -728,31 +728,32 @@ impl<'l> Layout<'l> {
             track: look.raised(),
             fill,
         });
-        let inner = side.saturating_sub(look.px(7) * 2 + look.px(10));
+        let inner = diameter.saturating_sub(look.px(7) * 2 + look.px(10));
         let size = self.fitting(text, look.size(1.3), inner);
         let middle = Area {
-            x: left + (side - inner) / 2,
+            x: left + (diameter - inner) / 2,
             y: 0,
             w: inner,
-            h: side,
+            h: diameter,
         };
         scene
             .marks
             .push(self.line(text, size, look.theme.foreground, middle, 1));
-        let mut height = side;
-        if !label.is_empty() {
+        let height = if label.is_empty() {
+            diameter
+        } else {
             let small = look.size(0.82);
             let area = Area {
                 x: 0,
-                y: side + look.px(4),
+                y: diameter + look.px(4),
                 w: width,
                 h: look.text.metrics(small).height(),
             };
             scene
                 .marks
                 .push(self.line(label, small, look.theme.muted, area, 1));
-            height = area.y + area.h;
-        }
+            area.y + area.h
+        };
         scene.size = (width, height);
         scene
     }
@@ -783,9 +784,9 @@ impl<'l> Layout<'l> {
         let low = values.iter().copied().fold(f64::INFINITY, f64::min);
         let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         // A nearly flat series stays nearly flat instead of filling the height with noise.
-        let least = (high.abs().max(low.abs()) * 0.1).max(1e-9);
-        let slack = (least - (high - low)).max(0.0);
-        let (low, span) = (low - slack / 2.0, (high - low).max(least));
+        let min_span = (high.abs().max(low.abs()) * 0.1).max(1e-9);
+        let slack = (min_span - (high - low)).max(0.0);
+        let (low, span) = (low - slack / 2.0, (high - low).max(min_span));
         let last = u32::try_from(values.len() - 1).unwrap_or(1);
         let points: Vec<Point> = (0_u32..)
             .zip(values)
@@ -793,8 +794,8 @@ impl<'l> Layout<'l> {
                 let x = f64::from(i) / f64::from(last);
                 let up = (value - low) / span;
                 (
-                    x.mul_add(f64::from(width) - 2.0 * inset, inset),
-                    up.mul_add(-(f64::from(height) - 2.0 * inset), floor - inset),
+                    x.mul_add(2.0_f64.mul_add(-inset, f64::from(width)), inset),
+                    up.mul_add(-2.0_f64.mul_add(-inset, f64::from(height)), floor - inset),
                 )
             })
             .collect();

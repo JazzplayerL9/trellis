@@ -630,7 +630,7 @@ fn logical((w, h): Size, scale: u32) -> Size {
     (w / scale, h / scale)
 }
 
-fn whole(v: f64) -> i32 {
+const fn whole(v: f64) -> i32 {
     // Pointer travel is bounded by the output's size.
     #[allow(clippy::cast_possible_truncation)]
     let whole = v.round() as i32;
@@ -736,19 +736,19 @@ fn watch(db: &Path, folder: &Path, sender: Sender<Incoming>) -> Option<notify::R
     if let Err(err) = std::fs::create_dir_all(folder) {
         tracing::warn!(error = %err, "could not create the widget folder");
     }
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+    let created = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         // Reading the files is an event too, and must not cause another look.
         if !event.is_ok_and(|e| e.kind.is_access()) {
             let _ = sender.send(Incoming::Files);
         }
     });
-    let watched = watcher.and_then(|mut watcher| {
+    let result = created.and_then(|mut watcher| {
         for dir in [Some(folder), db.parent()].into_iter().flatten() {
             watcher.watch(dir, notify::RecursiveMode::NonRecursive)?;
         }
         Ok(watcher)
     });
-    watched
+    result
         .inspect_err(|err| tracing::warn!(error = %err, "widget changes will show up late"))
         .ok()
 }

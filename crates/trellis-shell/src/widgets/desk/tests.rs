@@ -235,10 +235,12 @@ fn nothing_runs_in_a_blackout() -> TestResult {
     let mut f = Fixture::new("blackout")?;
     let id = f.add("Clock", "ui_label(format_time(\"%S\"))")?;
     f.run(0);
-    let mut dark = StateSnapshot::default();
-    dark.privacy = PrivacyState {
-        active: true,
-        ..PrivacyState::default()
+    let dark = StateSnapshot {
+        privacy: PrivacyState {
+            active: true,
+            ..PrivacyState::default()
+        },
+        ..StateSnapshot::default()
     };
     f.desk.set_snapshot(dark, f.at(100));
     f.run(5000);

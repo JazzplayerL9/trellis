@@ -302,7 +302,7 @@ fn the_folder_is_the_users() -> TestResult {
 
     fs::remove_file(home.sprouts().join("My CPU.rhai"))?;
     store.sync_folder()?;
-    assert!(store.active()?.is_empty());
+    assert_eq!(store.active()?.len(), 0);
     assert_eq!(store.stored(10)?.len(), 1);
     Ok(())
 }

@@ -83,10 +83,11 @@ fn register_gauges(r: &mut Registrar<'_>) {
     add!(r, "ui_metric", move |label: Dynamic, value: Dynamic| {
         metric(&label, &value, String::new())
     });
-    add!(r, 
-        "ui_metric",
-        move |label: Dynamic, value: Dynamic, unit: &str| metric(&label, &value, unit.to_owned()),
-    );
+    add!(r, "ui_metric", move |label: Dynamic,
+                               value: Dynamic,
+                               unit: &str| {
+        metric(&label, &value, unit.to_owned())
+    },);
     let progress = |label: &Dynamic, fraction: &Dynamic, tone: BadgeTone| {
         checked(UiNode::ProgressBar {
             label: text_of("ui_progress", label)?,
@@ -94,10 +95,15 @@ fn register_gauges(r: &mut Registrar<'_>) {
             tone,
         })
     };
-    add!(r, "ui_progress", move |label: Dynamic, fraction: Dynamic| {
-        progress(&label, &fraction, BadgeTone::Neutral)
-    });
-    add!(r, 
+    add!(
+        r,
+        "ui_progress",
+        move |label: Dynamic, fraction: Dynamic| {
+            progress(&label, &fraction, BadgeTone::Neutral)
+        }
+    );
+    add!(
+        r,
         "ui_progress",
         move |label: Dynamic, fraction: Dynamic, tone: &str| {
             progress(&label, &fraction, tone_of(tone)?)
@@ -111,18 +117,17 @@ fn register_gauges(r: &mut Registrar<'_>) {
             tone,
         })
     };
-    add!(r, 
-        "ui_ring",
-        move |fraction: Dynamic, text: Dynamic, label: Dynamic| {
-            ring(&fraction, &text, &label, BadgeTone::Neutral)
-        },
-    );
-    add!(r, 
-        "ui_ring",
-        move |fraction: Dynamic, text: Dynamic, label: Dynamic, tone: &str| {
-            ring(&fraction, &text, &label, tone_of(tone)?)
-        },
-    );
+    add!(r, "ui_ring", move |fraction: Dynamic,
+                             text: Dynamic,
+                             label: Dynamic| {
+        ring(&fraction, &text, &label, BadgeTone::Neutral)
+    },);
+    add!(r, "ui_ring", move |fraction: Dynamic,
+                             text: Dynamic,
+                             label: Dynamic,
+                             tone: &str| {
+        ring(&fraction, &text, &label, tone_of(tone)?)
+    },);
     add!(r, "ui_sparkline", |label: Dynamic, values: Array| {
         let values = values
             .iter()
@@ -146,7 +151,8 @@ fn register_controls(r: &mut Registrar<'_>, frame: &SharedFrame) {
     add!(r, "ui_button", move |label: Dynamic, action: &str| {
         button(&label, action, None)
     });
-    add!(r, 
+    add!(
+        r,
         "ui_button",
         move |label: Dynamic, action: &str, arg: Dynamic| {
             let arg = from_dynamic(&arg)

@@ -299,7 +299,8 @@ impl Desk {
 
     /// Carries out a click on one of the script's own controls and runs the script again.
     pub fn press(&mut self, id: i64, control: &Control, now: Instant, wall: DateTime<Local>) {
-        let Some(index) = self.items.iter().position(|i| i.widget.id == id) else {
+        let index = self.items.iter().position(|i| i.widget.id == id);
+        let Some(index) = index.filter(|_| !self.snapshot.privacy.active) else {
             return;
         };
         let Some(item) = self.items.get(index) else {

@@ -131,9 +131,13 @@ struct NameArgs {
     name: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoArgs {}
+fn no_args(args: &Value) -> Result<(), Refusal> {
+    if args.as_object().is_some_and(serde_json::Map::is_empty) {
+        Ok(())
+    } else {
+        Err("This tool takes no arguments.".to_owned())
+    }
+}
 
 fn parse<T: DeserializeOwned>(args: &Value) -> Result<T, Refusal> {
     T::deserialize(args).map_err(|e| format!("Those arguments do not fit the tool: {e}."))
@@ -144,7 +148,7 @@ fn sentence(err: &RhaiHostError) -> Refusal {
         RhaiHostError::ToolNotFound(name) => {
             format!("There is no widget called {name}. list_widgets shows their names.")
         }
-        RhaiHostError::ActiveSlugCollision(name) => format!(
+        RhaiHostError::ActiveSlugCollision { slug: name } => format!(
             "There is already a widget called {name}. Change it with update_widget, or pick \
              another name."
         ),
@@ -160,13 +164,13 @@ impl Tools {
             Err("Privacy Blackout is on, so no widget runs.".to_owned())
         } else {
             match tool {
-                "widget_reference" => parse::<NoArgs>(args).map(|_| Reply {
+                "widget_reference" => no_args(args).map(|()| Reply {
                     text: trellis_rhai_host::reference(),
                     ..Reply::default()
                 }),
                 "create_widget" => parse(args).and_then(|args| self.create(&args)),
                 "update_widget" => parse(args).and_then(|args| self.update(&args)),
-                "list_widgets" => parse::<NoArgs>(args).and_then(|_| self.list()),
+                "list_widgets" => no_args(args).and_then(|()| self.list()),
                 "read_widget" => parse(args).and_then(|args| self.read(&args)),
                 "remove_widget" => parse(args).and_then(|args| self.remove(&args)),
                 "restore_widget" => parse(args).and_then(|args| self.restore(&args)),
@@ -371,9 +375,8 @@ impl Tools {
         } else {
             0
         };
-        let size = |v: i32| u32::try_from(v).unwrap_or(0);
-        let height = size(output.geometry.height).saturating_sub(bar);
-        Some((output, (size(output.geometry.width), height)))
+        let height = output.geometry.height.saturating_sub(bar);
+        Some((output, (output.geometry.width, height)))
     }
 
     /// Moves `widget` to the place called `place`.
@@ -577,12 +580,12 @@ mod tests {
         assert!(create("let x = 1;\nlet y = ;").contains("line 2"));
         assert!(create("let x = 1;\n\nnope()").contains("line 3"));
         assert!(create("loop { }").contains("operation"));
-        assert!(create("42").contains("ui_"), "{}", create("42"));
-        let broken_button = "fn go() { nope() }\nui_button(\"Go\", \"go\")";
+        assert!(create("let x = 42;").contains("semicolon"));
+        let broken_button = "fn act() { nope() }\nui_button(\"Go\", \"act\")";
         assert!(create(broken_button).contains("\"Go\""));
         let tall = "let r = []; for i in 0..60 { r.push(ui_label(\"x\")); } ui_column(r)";
         assert!(create(tall).contains("pixels tall"));
-        assert!(f.tools.store.active()?.is_empty());
+        assert_eq!(f.tools.store.active()?.len(), 0);
 
         let good = json!({ "name": "Good", "script": "ui_label(\"a\")" });
         f.ok("create_widget", &good)?;
@@ -626,7 +629,7 @@ mod tests {
         ] {
             f.refused(tool, &args);
         }
-        assert!(f.tools.store.active()?.is_empty());
+        assert_eq!(f.tools.store.active()?.len(), 0);
         Ok(())
     }
 
@@ -641,11 +644,11 @@ mod tests {
             .map(|r| r.text)
         };
         assert!(!make(&f, "One")?.contains("cover"));
-        f.tools.snapshot.wm.windows = vec![WindowSummary {
-            output: "default".to_owned(),
-            tag_mask: 1,
-            ..WindowSummary::default()
-        }];
+        f.tools.snapshot.wm.windows = vec![serde_json::from_value::<WindowSummary>(json!({
+            "id": 1, "app_id": "foot", "title": "", "output": "default", "tag_mask": 1,
+            "floating": false, "fullscreen": false, "urgent": false,
+            "geometry": { "x": 0, "y": 0, "width": 9, "height": 9 }, "pid": null
+        }))?];
         assert!(make(&f, "Two")?.contains("on_top"));
         f.tools.showing = false;
         assert!(make(&f, "Three")?.contains("not running"));

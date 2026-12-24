@@ -26,7 +26,7 @@ fn input() -> Result<WidgetInput, Box<dyn std::error::Error>> {
     let mut snapshot = StateSnapshot::default();
     snapshot.power.battery_pct = Some(82);
     let history: Vec<f64> = (0..60_u8)
-        .map(|n| 12.0 + f64::from(n % 13) * 2.0 + f64::from((n / 9) % 3) * 14.0)
+        .map(|n| f64::from(12 + n % 13 * 2 + n / 9 % 3 * 14))
         .collect();
     let readings = SystemReadings {
         cpu_pct: Some(34.0),

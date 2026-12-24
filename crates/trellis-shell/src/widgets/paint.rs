@@ -209,7 +209,7 @@ mod tests {
         assert_eq!((empty(35, 20), empty(20, 4)), (BLUE, BLUE));
         let full = drawn(|c| ring(7.0).draw(c, TRACK, INK));
         assert_eq!((full(4, 20), full(16, 4)), (RED, RED));
-        drawn(|c| ring(f64::NAN).draw(c, TRACK, INK));
+        let _pixels = drawn(|c| ring(f64::NAN).draw(c, TRACK, INK));
     }
 
     #[test]
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(at(20, 5), CLEAR);
         assert_eq!(at(2, 32), CLEAR, "left of the line");
         assert_eq!(at(20, 36), CLEAR, "below the floor");
-        drawn(|c| {
+        let _pixels = drawn(|c| {
             polyline(c, &[], 3.0, INK);
             area(c, &[], 3.0, INK);
             polyline(c, &[(f64::NAN, 1.0), (1e300, -1e300)], 3.0, INK);

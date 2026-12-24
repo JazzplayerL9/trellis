@@ -18,7 +18,7 @@ pub const MAX_KEYS: usize = 32;
 pub const MAX_STORAGE_BYTES: usize = 8 * 1024;
 
 /// One widget's stored values.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WidgetStorage {
     values: BTreeMap<String, Value>,

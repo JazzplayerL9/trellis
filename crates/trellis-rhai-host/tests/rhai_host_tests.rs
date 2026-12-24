@@ -184,6 +184,7 @@ fn ui_tree_validation_rejects_oversized_trees_bad_progress_and_non_finite_sparkl
     let bad_progress = UiNode::ProgressBar {
         label: "CPU".to_owned(),
         fraction: 1.5,
+        tone: trellis_rhai_host::BadgeTone::Accent,
     };
     assert!(matches!(
         bad_progress.validate_and_count(),

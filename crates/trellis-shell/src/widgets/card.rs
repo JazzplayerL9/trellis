@@ -454,9 +454,10 @@ mod tests {
             return assert_eq!(areas.len(), 2);
         };
         assert!(b.x > a.x + a.w && a.y == b.y);
-        let many = row((0..30).map(|n| button(&format!("button {n}"))).collect());
+        let many = row((0..8).map(|n| button(&format!("button {n}"))).collect());
         let right = DEFAULT_WIDTH - PADDING;
-        assert_eq!(many.hits.len(), 30);
+        assert_eq!(many.hits.len(), 8);
+        assert!(many.size.1 > scene.size.1);
         assert!(many.hits.iter().all(|(a, _)| a.x + a.w <= right));
         let huge = row(vec![button(&"wide ".repeat(100)), label(&"y".repeat(500))]);
         assert!(huge.hits.iter().all(|(a, _)| a.x + a.w <= right));

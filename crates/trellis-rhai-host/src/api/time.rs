@@ -47,10 +47,15 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
     add!(r, "seconds_until", move |text: &str| {
         seconds_until(&now(), text)
     });
-    add!(r, "format_duration", |seconds: Dynamic| -> ApiResult<String> {
-        Ok(format_duration(whole_seconds("format_duration", &seconds)?))
-    });
-    add!(r, 
+    add!(
+        r,
+        "format_duration",
+        |seconds: Dynamic| -> ApiResult<String> {
+            Ok(format_duration(whole_seconds("format_duration", &seconds)?))
+        }
+    );
+    add!(
+        r,
         "describe_duration",
         |seconds: Dynamic| -> ApiResult<String> {
             Ok(describe_duration(whole_seconds(

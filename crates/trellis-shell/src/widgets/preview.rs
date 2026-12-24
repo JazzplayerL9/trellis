@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::card::Card;
-use super::scene::{Look, mix};
+use super::scene::{Look, Scene, mix};
 use crate::canvas::Canvas;
 use crate::text::TextRenderer;
 use crate::theme::ResolvedTheme;
@@ -16,7 +16,7 @@ const MARGIN: u32 = 16;
 
 /// The look pictures are drawn with.
 #[must_use]
-pub fn look(text: Arc<TextRenderer>, theme: ResolvedTheme) -> Look {
+pub const fn look(text: Arc<TextRenderer>, theme: ResolvedTheme) -> Look {
     Look {
         text,
         theme,
@@ -48,26 +48,8 @@ pub fn picture(cards: &[&Card], look: &Look) -> Result<Vec<u8>, String> {
     }
     let mut left = margin;
     for scene in &scenes {
-        let (w, h) = scene.size;
-        let mut pixels = vec![0; index(w, h).saturating_mul(4)];
-        Card::paint(scene, look, &mut pixels);
-        let canvas = Canvas::new(&mut pixels, w, h);
-        for y in 0..h {
-            for x in 0..w {
-                let Some([b, g, r, a]) = canvas.pixel(x, y) else {
-                    continue;
-                };
-                let at = index(width, margin + y) + index(left + x, 1);
-                if let Some(under) = rgb.get_mut(at * 3..at * 3 + 3) {
-                    // The card's pixels are premultiplied.
-                    for (dst, src) in under.iter_mut().zip([r, g, b]) {
-                        let kept = u16::from(*dst) * u16::from(255 - a) / 255;
-                        *dst = src.saturating_add(u8::try_from(kept).unwrap_or(u8::MAX));
-                    }
-                }
-            }
-        }
-        left += w + margin;
+        blend(scene, look, &mut rgb, (width, left, margin));
+        left += scene.size.0 + margin;
     }
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
@@ -78,6 +60,29 @@ pub fn picture(cards: &[&Card], look: &Look) -> Result<Vec<u8>, String> {
         .and_then(|mut writer| writer.write_image_data(&rgb))
         .map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// Draws `scene` over `rgb`, a picture `width` pixels wide, at `(left, top)`.
+fn blend(scene: &Scene, look: &Look, rgb: &mut [u8], (width, left, top): (u32, u32, u32)) {
+    let (scene_w, scene_h) = scene.size;
+    let mut pixels = vec![0; index(scene_w, scene_h).saturating_mul(4)];
+    Card::paint(scene, look, &mut pixels);
+    let canvas = Canvas::new(&mut pixels, scene_w, scene_h);
+    for y in 0..scene_h {
+        for x in 0..scene_w {
+            let Some([blue, green, red, alpha]) = canvas.pixel(x, y) else {
+                continue;
+            };
+            let at = index(width, top + y) + index(left + x, 1);
+            if let Some(under) = rgb.get_mut(at * 3..at * 3 + 3) {
+                // The card's pixels are premultiplied.
+                for (dst, src) in under.iter_mut().zip([red, green, blue]) {
+                    let kept = u16::from(*dst) * u16::from(255 - alpha) / 255;
+                    *dst = src.saturating_add(u8::try_from(kept).unwrap_or(u8::MAX));
+                }
+            }
+        }
+    }
 }
 
 fn index(a: u32, b: u32) -> usize {

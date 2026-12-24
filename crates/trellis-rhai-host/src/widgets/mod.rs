@@ -98,7 +98,7 @@ pub struct NewWidget<'a> {
 }
 
 /// A widget on the desktop.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Widget {
     /// Id of its tool record.
     pub id: i64,

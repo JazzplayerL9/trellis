@@ -36,11 +36,8 @@ pub struct SystemReadings {
     pub temperature_history: Vec<f64>,
 }
 
-fn optional<T>(value: Option<T>) -> Dynamic
-where
-    Dynamic: From<T>,
-{
-    value.map_or(Dynamic::UNIT, Dynamic::from)
+fn optional<T: Into<Dynamic>>(value: Option<T>) -> Dynamic {
+    value.map_or(Dynamic::UNIT, Into::into)
 }
 
 fn text(value: Option<&String>) -> Dynamic {
@@ -78,7 +75,6 @@ fn map<const N: usize>(entries: [(&str, Dynamic); N]) -> Dynamic {
 }
 
 /// The `state` variable for `snapshot` and `system`.
-#[must_use]
 pub fn state_map(snapshot: &StateSnapshot, system: &SystemReadings) -> Dynamic {
     let audio = &snapshot.audio;
     let power = &snapshot.power;
@@ -199,7 +195,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_field_list_is_exactly_what_scripts_see() -> Result<(), String> {
+    fn the_field_list_is_exactly_what_scripts_see() {
         let state = state_map(&StateSnapshot::default(), &SystemReadings::default());
         let mut real = Vec::new();
         for (group, fields) in state.cast::<Map>() {
@@ -211,7 +207,6 @@ mod tests {
         real.sort();
         listed.sort();
         assert_eq!(real, listed);
-        Ok(())
     }
 
     #[test]

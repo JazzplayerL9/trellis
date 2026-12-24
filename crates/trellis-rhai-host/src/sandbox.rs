@@ -303,7 +303,7 @@ impl RhaiHost {
                 "there is no function {action} to call"
             )));
         }
-        self.run(input, Phase::Acting, || {
+        let _returned = self.run(input, Phase::Acting, || {
             self.engine.call_fn_with_options::<Dynamic>(
                 CallFnOptions::new().eval_ast(false),
                 &mut Scope::new(),

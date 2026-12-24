@@ -17,7 +17,7 @@ use smithay::backend::input::ButtonState;
 use tokio::runtime::Runtime;
 use trellis_ai::desktop::LiveDesktop;
 use trellis_ai::mcp_server::McpServer;
-use trellis_comp::DEFAULT_HEADLESS_OUTPUT;
+use trellis_comp::wayland_headless::DEFAULT_HEADLESS_OUTPUT;
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
 use trellis_proto::config::RgbaColor;
@@ -194,7 +194,7 @@ impl Harness {
         self.button(code, ButtonState::Released)
     }
 
-    fn privacy(&self, active: bool) -> TestResult {
+    fn privacy(&self, active: bool) {
         let state = PrivacyState {
             active,
             ..PrivacyState::default()
@@ -204,7 +204,6 @@ impl Harness {
             .runtime
             .block_on(self.broker.handle_request(ClientRole::Compositor, request));
         assert!(matches!(answer, IpcResponse::Ok), "{answer:?}");
-        Ok(())
     }
 
     /// How often the widget process's main thread has gone to sleep.
@@ -375,7 +374,7 @@ fn buttons_checkboxes_and_the_menu_work_with_the_mouse() -> TestResult {
 #[test]
 fn a_blackout_or_a_lost_supervisor_hides_everything() -> TestResult {
     let mut h = Harness::start("hide")?;
-    h.privacy(true)?;
+    h.privacy(true);
     h.add("Test", "ui_label(\"hello\")")?;
     h.run()?;
     thread::sleep(Duration::from_secs(1));
@@ -383,13 +382,13 @@ fn a_blackout_or_a_lost_supervisor_hides_everything() -> TestResult {
         !h.at(FIRST),
         "nothing is shown when it starts in a blackout"
     );
-    h.privacy(false)?;
+    h.privacy(false);
     assert!(wait_until(|| h.at(FIRST)));
-    h.privacy(true)?;
+    h.privacy(true);
     assert!(wait_until(
         || h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(EMPTY)
     ));
-    h.privacy(false)?;
+    h.privacy(false);
     assert!(wait_until(|| h.at(FIRST)), "and it comes back");
     Ok(())
 }
@@ -467,6 +466,11 @@ impl Model {
 fn the_model_conjures_a_widget_and_it_appears() -> TestResult {
     let mut h = Harness::start("model")?;
     h.run()?;
+    // What the compositor's bridge does in a session.
+    let wm = h.srv.lock().map_err(|_| "poisoned")?.wm_state();
+    let publish = IpcRequest::PublishWmState(wm);
+    h.runtime
+        .block_on(h.broker.handle_request(ClientRole::Compositor, publish));
     let mut model = Model::new(&h)?;
     let (error, reference, _) = model.call("widget_reference", &json!({}))?;
     assert!(!error && reference.contains("ui_ring"), "{reference}");
@@ -477,7 +481,7 @@ fn the_model_conjures_a_widget_and_it_appears() -> TestResult {
         &json!({ "name": "Test", "script": script }),
     )?;
     assert!(error && why.contains("line 1"), "{why}");
-    assert!(h.store()?.active()?.is_empty());
+    assert_eq!(h.store()?.active()?.len(), 0);
 
     let args = json!({ "name": "Test", "script": "ui_big(format_time(\"%H:%M\"))" });
     let (error, text, picture) = model.call("create_widget", &args)?;
@@ -500,10 +504,10 @@ fn the_model_conjures_a_widget_and_it_appears() -> TestResult {
     assert!(!error, "{text}");
     assert!(wait_until(|| h.at((24, 24))), "back in its place");
 
-    h.privacy(true)?;
+    h.privacy(true);
     let (error, text, _) = model.call("read_widget", &json!({ "name": "test" }))?;
     assert!(error && text.contains("Blackout"), "{text}");
-    h.privacy(false)?;
+    h.privacy(false);
     // What the user turns off while the model talks is off at once.
     h.runtime
         .block_on(h.broker.apply_config_toml("[ai.actions]\nallow = []\n"))?;
@@ -518,15 +522,19 @@ fn a_new_theme_repaints_widgets_already_shown() -> TestResult {
     h.add("Test", "ui_label(\"hello\")")?;
     h.run()?;
     assert!(wait_until(|| h.at(FIRST)));
-    h.runtime
-        .block_on(h.broker.apply_config_toml("[theme]\nbackground = \"#223344\"\n"))?;
+    h.runtime.block_on(
+        h.broker
+            .apply_config_toml("[theme]\nbackground = \"#223344\"\n"),
+    )?;
     let new = RgbaColor {
         r: 0x22,
         g: 0x33,
         b: 0x44,
         a: 255,
     };
-    assert!(wait_until(|| h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(new)));
+    assert!(wait_until(
+        || h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(new)
+    ));
     Ok(())
 }
 

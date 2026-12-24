@@ -70,9 +70,9 @@ fn drawing_cannot_store() {
 #[test]
 fn a_failed_handler_keeps_nothing() -> TestResult {
     let host = RhaiHost::default();
-    let script = host.compile("fn go() { save(\"a\", 1); boom() }\nui_button(\"Go\", \"go\")")?;
+    let script = host.compile("fn act() { save(\"a\", 1); boom() }\nui_button(\"Go\", \"act\")")?;
     let input = WidgetInput::default();
-    assert!(host.act(&script, &input, "go", None).is_err());
+    assert!(host.act(&script, &input, "act", None).is_err());
     // The next run starts from its own input, not from what the failed one left.
     let kept =
         host.compile("fn look() { save(\"b\", load(\"a\", 0)) }\nui_button(\"L\", \"look\")")?;
@@ -83,7 +83,7 @@ fn a_failed_handler_keeps_nothing() -> TestResult {
 }
 
 #[test]
-fn trying_a_script_out_presses_every_control() -> TestResult {
+fn trying_a_script_out_presses_every_control() {
     let host = RhaiHost::default();
     let input = WidgetInput::default();
     let check = |text: &str| {
@@ -92,10 +92,10 @@ fn trying_a_script_out_presses_every_control() -> TestResult {
             .map_or_else(|e| e.to_string(), |_| "fine".to_owned())
     };
     assert_eq!(
-        check(r#"fn go() { save("a", 1); } ui_button("Go", "go")"#),
+        check(r#"fn act() { save("a", 1); } ui_button("Go", "act")"#),
         "fine"
     );
-    let why = check("fn go() {\n  save(\"a\", nope);\n}\nui_button(\"Go\", \"go\")");
+    let why = check("fn act() {\n  save(\"a\", nope);\n}\nui_button(\"Go\", \"act\")");
     assert!(
         why.contains("pressing \"Go\"") && why.contains("nope") && why.contains("line 2"),
         "{why}"
@@ -108,7 +108,6 @@ fn trying_a_script_out_presses_every_control() -> TestResult {
     );
     let why = check("ui_button(\"Go\", \"gone\")");
     assert!(why.contains("fn gone()"), "{why}");
-    Ok(())
 }
 
 #[test]
@@ -122,7 +121,7 @@ fn mistakes_are_explained_with_their_line() {
             "unknown tone \"red\"",
         ),
         ("\nui_column([1, [2]])", "line 2", "item 2"),
-        ("ui_label(\"a\");", "", "semicolon"),
+        ("let x = ui_label(\"a\");", "", "semicolon"),
         ("ui_progress(\"x\", ())", "line 1", "expected a number"),
         (
             "ui_label(format_time(\"%Q\"))",
@@ -239,7 +238,7 @@ fn nesting_is_limited_exactly() {
 #[test]
 fn nothing_runs_in_a_blackout() -> TestResult {
     let host = RhaiHost::default();
-    let script = host.compile("fn go() { } ui_button(\"Go\", \"go\")")?;
+    let script = host.compile("fn act() { } ui_button(\"Go\", \"act\")")?;
     let snapshot = StateSnapshot {
         privacy: PrivacyState {
             active: true,
@@ -255,7 +254,7 @@ fn nothing_runs_in_a_blackout() -> TestResult {
         );
     };
     blocked(host.draw(&script, &input).map(drop));
-    blocked(host.act(&script, &input, "go", None).map(drop));
+    blocked(host.act(&script, &input, "act", None).map(drop));
     blocked(host.check(&script, &input).map(drop));
     Ok(())
 }
