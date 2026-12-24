@@ -783,7 +783,7 @@ fn format_ai_pill(snapshot: &StateSnapshot) -> String {
         // Name the provider that would answer.
         AiProviderMode::Cloud => match snapshot.ai.model_label.as_str() {
             "claude" => "AI Claude".to_owned(),
-            "gemini" => "AI Gemini".to_owned(),
+            "gemini" => "AI Gemini (chat only)".to_owned(),
             _ => "AI cloud".to_owned(),
         },
     }
@@ -1539,7 +1539,7 @@ mod tests {
         snap.ai.provider_mode = AiProviderMode::Cloud;
         for (label, shown) in [
             ("claude", "AI Claude"),
-            ("gemini", "AI Gemini"),
+            ("gemini", "AI Gemini (chat only)"),
             ("something else", "AI cloud"),
         ] {
             label.clone_into(&mut snap.ai.model_label);

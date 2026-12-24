@@ -8,7 +8,7 @@
 //! | provider | file |
 //! | :-- | :-- |
 //! | claude | `session` (the name it had before there were other providers) |
-//! | gemini | `gemini-session` |
+//! | gemini | `gemini-chat-session` |
 //! | local  | `local-conversation.json` (the messages themselves; see [`crate::local`]) |
 //!
 //! `trellis-ai new` forgets them all. CLI providers run with their working directory in this
@@ -55,7 +55,7 @@ impl SessionStore {
     pub fn file(&self, provider: AiProvider) -> PathBuf {
         self.dir.join(match provider {
             AiProvider::Claude => "session",
-            AiProvider::Gemini => "gemini-session",
+            AiProvider::Gemini => "gemini-chat-session",
             AiProvider::Local => "local-conversation.json",
         })
     }
@@ -420,7 +420,7 @@ mod tests {
             "only id-shaped text is used"
         );
         std::fs::write(
-            dir.join("gemini-session"),
+            dir.join("gemini-chat-session"),
             "--dangerously-skip-permissions\n",
         )?;
         assert_eq!(store.current(AiProvider::Gemini), None, "no flags");

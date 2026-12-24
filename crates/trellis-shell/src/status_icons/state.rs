@@ -88,7 +88,8 @@ pub fn ai_name(ai: &AiStatusState, blackout: bool) -> Option<&'static str> {
     match ai_icon(ai, blackout) {
         AiIcon::Ready => Some(match ai.model_label.as_str() {
             "claude" => "Claude",
-            "gemini" => "Gemini",
+            // It cannot see or control the desktop (`AiProvider::sees_desktop`).
+            "gemini" => "Gemini (chat only)",
             _ => "Cloud",
         }),
         AiIcon::Local => Some("Local"),

@@ -46,6 +46,9 @@ pub fn power(p: &PowerState) -> String {
 #[must_use]
 pub fn ai(ai: &AiStatusState, blackout: bool) -> String {
     match (ai_icon(ai, blackout), ai_name(ai, blackout)) {
+        (AiIcon::Ready, _) if ai.model_label == "gemini" => {
+            "AI ready: Gemini (chat only: it can't see or control the desktop)".to_owned()
+        }
         (AiIcon::Ready, Some(name)) => format!("AI ready: {name}"),
         (AiIcon::Local, _) => "AI ready: local model".to_owned(),
         (AiIcon::Off, _) => "AI off during Privacy Blackout".to_owned(),

@@ -1136,7 +1136,8 @@ impl WorkshopConfig {
 pub enum AiProvider {
     /// Claude, through the Claude Code CLI (`claude`).
     Claude,
-    /// Gemini, through the Antigravity CLI (`agy`).
+    /// Gemini, through the Antigravity CLI (`agy`). A plain chat: it cannot see or control the
+    /// desktop ([`Self::sees_desktop`]).
     Gemini,
     /// A local model behind an OpenAI-compatible server (llama.cpp's `llama-server`).
     Local,
@@ -1153,6 +1154,17 @@ impl AiProvider {
             Self::Claude => "claude",
             Self::Gemini => "gemini",
             Self::Local => "local",
+        }
+    }
+
+    /// Whether it is given the desktop's tools (window list, screenshots, allowed actions).
+    /// Gemini is a plain chat: its CLI has a web search that cannot be turned off, which could
+    /// carry what it saw to a stranger.
+    #[must_use]
+    pub const fn sees_desktop(self) -> bool {
+        match self {
+            Self::Claude | Self::Local => true,
+            Self::Gemini => false,
         }
     }
 }
