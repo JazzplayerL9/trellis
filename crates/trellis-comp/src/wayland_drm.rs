@@ -26,8 +26,8 @@ use smithay::backend::drm::{
 };
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::input::{
-    AbsolutePositionEvent as _, Axis, InputEvent, KeyState, KeyboardKeyEvent as _,
-    PointerAxisEvent as _, PointerButtonEvent as _, PointerMotionEvent as _,
+    AbsolutePositionEvent as _, InputEvent, KeyState, KeyboardKeyEvent as _,
+    PointerButtonEvent as _, PointerMotionEvent as _,
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
@@ -58,6 +58,7 @@ use crate::reload::{
 use crate::reload_guard::{ReloadGate, ReloadReply, ReloadRequest};
 use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
+use crate::scroll::Scroll;
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::wayland_headless::{
     BaseFrame, CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError,
@@ -1216,17 +1217,9 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             state.mark_scene_dirty();
         }
         InputEvent::PointerAxis { event } => {
-            let horiz = event
-                .amount(Axis::Horizontal)
-                .or_else(|| event.amount_v120(Axis::Horizontal).map(|v| v / 8.0))
-                .unwrap_or(0.0);
-            let vert = event
-                .amount(Axis::Vertical)
-                .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 8.0))
-                .unwrap_or(0.0);
             let _ = state
                 .server
-                .handle_pointer_axis(horiz, vert, event.source());
+                .handle_pointer_axis(&Scroll::from_event(&event));
         }
         other => state.note_other_input(&other),
     }
