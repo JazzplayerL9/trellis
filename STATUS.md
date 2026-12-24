@@ -48,7 +48,7 @@ On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
 - Notifications: a card from `notify-send`, and the bell
 - Night wallpaper and night accent, before sunrise
 - Chat panel with real Claude, including actions and undo
-- Lock and unlock, several times: capture was refused while locked and worked again afterwards, and stay-awake kept its inhibitor. Which unlock method was used each time was not recorded.
+- Lock and unlock, several times, with the fingerprint and with the password: capture was refused while locked and worked again afterwards, and stay-awake kept its inhibitor.
 
 ### Not yet confirmed on hardware
 
