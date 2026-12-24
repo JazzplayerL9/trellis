@@ -173,8 +173,13 @@ impl FakeItem {
         self.is_menu
     }
 
-    fn activate(&self, x: i32, y: i32) {
+    /// Fails for a negative `x`, standing in for an app that only has a menu.
+    fn activate(&self, x: i32, y: i32) -> zbus::fdo::Result<()> {
         self.record(format!("Activate {x} {y}"));
+        if x < 0 {
+            return Err(zbus::fdo::Error::NotSupported("menu only".to_owned()));
+        }
+        Ok(())
     }
 
     fn secondary_activate(&self, x: i32, y: i32) {
@@ -359,9 +364,19 @@ fn check_clicks_and_menu(tray: &TrayHandle, calls: &Mutex<Vec<String>>, key: &st
         labels,
         vec!["Open Vault", "", "Locked", "Show _hidden", "Mode", "More"]
     );
-    tray.send(TrayCommand::MenuClicked { key, id: 1 });
+    tray.send(TrayCommand::MenuClicked {
+        key: key.clone(),
+        id: 1,
+    });
     wait_call(calls, "Event 1 clicked 0")?;
     wait_model(tray, "menu closed", |m| m.menu.is_none())?;
+
+    // An app that refuses `Activate` but has a menu gets its menu opened instead.
+    tray.send(TrayCommand::Activate { key, x: -1, y: 0 });
+    let m = wait_model(tray, "menu after a failed Activate", |m| m.menu.is_some())?;
+    assert_eq!(m.menu.map(|menu| menu.anchor_x), Some(-1));
+    tray.send(TrayCommand::CloseMenu);
+    wait_model(tray, "fallback menu closed", |m| m.menu.is_none())?;
     Ok(())
 }
 
@@ -479,4 +494,37 @@ fn object_path_registrations_context_menu_fallback_and_an_external_watcher() -> 
     wait_model(&owner, "gone from the owner", |m| m.items.is_empty())?;
     wait_model(&second, "gone from the second host", |m| m.items.is_empty())?;
     Ok(())
+}
+
+#[test]
+fn watcher_is_served_only_when_the_name_is_free() -> TestResult {
+    use super::watcher::{WATCHER_NAME, WATCHER_PATH, WatcherRole, serve_watcher};
+
+    let bus = PrivateBus::start("role")?;
+    runtime()?.block_on(async {
+        let connect = || async {
+            zbus::connection::Builder::address(bus.address.as_str())?
+                .build()
+                .await
+        };
+        let (first, second) = (connect().await?, connect().await?);
+        assert_eq!(serve_watcher(&first).await?, WatcherRole::Owner);
+        assert_eq!(serve_watcher(&second).await?, WatcherRole::External);
+        // The running watcher keeps the name, and the loser serves no object.
+        let dbus = zbus::fdo::DBusProxy::new(&first).await?;
+        let owner = dbus.get_name_owner(WATCHER_NAME.try_into()?).await?;
+        assert_eq!(Some(&owner), first.unique_name());
+        let peer = second.unique_name().ok_or("unique name")?.to_string();
+        let reply = first
+            .call_method(
+                Some(peer.as_str()),
+                WATCHER_PATH,
+                Some(WATCHER_NAME),
+                "RegisterStatusNotifierItem",
+                &("/x",),
+            )
+            .await;
+        assert!(reply.is_err(), "no watcher object on the second connection");
+        Ok(())
+    })
 }
