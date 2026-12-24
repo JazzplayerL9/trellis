@@ -116,6 +116,7 @@ mod ai_windows;
 mod base_frame;
 mod capture_protocol;
 mod chat_panel;
+mod content;
 mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
@@ -129,6 +130,7 @@ pub use capture_protocol::{
     CaptureGlobal, CaptureLayer, CaptureObjectCounts, CaptureRenderError, CaptureSourceData,
     CaptureTarget, PendingCapture, ToplevelHandleData, WindowCaptureScene,
 };
+pub(crate) use content::x11_rect;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
 
 /// Default virtual output name matching Hyprland's headless convention.
@@ -878,23 +880,9 @@ impl HeadlessWaylandState {
             self.surface_dirty = true;
         }
 
-        let focus = self
-            .surface_under_pointer()
-            .map(|(_, surf, origin)| (surf, origin));
-        let serial = self.alloc_serial();
-        let time = self.elapsed_ms();
-        let pointer = self.pointer.clone();
-        pointer.motion(
-            self,
-            focus,
-            &MotionEvent {
-                location: Point::from((cx, cy)),
-                serial,
-                time,
-            },
-        );
-        pointer.frame(self);
+        self.sync_pointer_focus();
     }
+
     /// Wayland toplevels paired with their core summary in stacking order (bottom to top, the
     /// core's window order). Painting walks this forwards and hit-testing backwards, so what is
     /// drawn on top is also what receives the pointer.
@@ -934,7 +922,8 @@ impl HeadlessWaylandState {
                 else {
                     continue;
                 };
-                let win_loc = Point::<i32, Logical>::from((summary.geometry.x, summary.geometry.y));
+                let content = self.content_rect(summary.geometry);
+                let win_loc = Point::<i32, Logical>::from((content.x, content.y));
                 for (popup, offset) in
                     PopupManager::popups_for_surface(tracked.surface.wl_surface())
                 {
@@ -1015,9 +1004,7 @@ impl HeadlessWaylandState {
     /// moving the cursor (ensures newly mapped windows receive clicks immediately).
     pub fn sync_pointer_focus(&mut self) {
         let (cx, cy) = self.pointer_pos;
-        let focus = self
-            .surface_under_pointer()
-            .map(|(_, surf, origin)| (surf, origin));
+        let focus = self.hit_under_pointer().and_then(|hit| hit.surface);
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let pointer = self.pointer.clone();
@@ -1070,8 +1057,11 @@ impl HeadlessWaylandState {
                 return;
             }
 
-            match self.surface_under_pointer() {
-                Some((Some(win_id), ..)) => {
+            match self.hit_under_pointer() {
+                Some(PointerHit {
+                    window: Some(win_id),
+                    ..
+                }) => {
                     let released = self.release_on_demand_layer();
                     if released || self.core.export_wm_state().focused_window_id != Some(win_id) {
                         self.core.focus_window(Some(win_id));
@@ -1080,8 +1070,11 @@ impl HeadlessWaylandState {
                         self.surface_dirty = true;
                     }
                 }
-                Some((None, surface, _)) => self.focus_on_demand_layer(&surface),
-                None => {}
+                Some(PointerHit {
+                    surface: Some((surface, _)),
+                    ..
+                }) => self.focus_on_demand_layer(&surface),
+                _ => {}
             }
         }
 
@@ -1106,7 +1099,7 @@ impl HeadlessWaylandState {
         // Same hit test that delivers pointer events, so the window that gets focus on click
         // is always the one receiving the click. Popups/menus and override-redirect windows
         // report `None`, so clicking a menu never focuses a window underneath.
-        self.surface_under_pointer().and_then(|(id, _, _)| id)
+        self.hit_under_pointer().and_then(|hit| hit.window)
     }
 
     /// Forwards a pointer scroll/axis event to the Wayland surface under the cursor.
@@ -1129,22 +1122,23 @@ impl HeadlessWaylandState {
         pointer.frame(self);
     }
 
-    fn surface_under_pointer(&self) -> Option<(Option<u64>, WlSurface, Point<f64, Logical>)> {
+    /// What the pointer is on: the topmost lock surface, menu, panel or window.
+    fn hit_under_pointer(&self) -> Option<PointerHit> {
         if self.session_locked {
             return self
                 .lock_surfaces
                 .last()
-                .map(|ls| (None, ls.wl_surface().clone(), Point::from((0.0, 0.0))));
+                .map(|ls| PointerHit::other(ls.wl_surface().clone(), Point::from((0.0, 0.0))));
         }
 
         let (px, py) = self.pointer_pos;
         // 0. Other `top`/`overlay` layer surfaces (the `Super+R` menu) are drawn last, above
         // popups and everything else.
         if let Some((surface, origin)) = self.free_layer_under_pointer(px, py) {
-            return Some((None, surface, origin));
+            return Some(PointerHit::other(surface, origin));
         }
         if let Some((popup, origin)) = self.popup_under_pointer() {
-            return Some((None, popup, origin));
+            return Some(PointerHit::other(popup, origin));
         }
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
@@ -1163,7 +1157,7 @@ impl HeadlessWaylandState {
             let x1 = x0 + f64::from(geo.size.w.max(0));
             let y1 = y0 + f64::from(geo.size.h.max(0));
             if px >= x0 && px < x1 && py >= y0 && py < y1 {
-                return Some((None, wl, Point::from((x0, y0))));
+                return Some(PointerHit::other(wl, Point::from((x0, y0))));
             }
         }
 
@@ -1180,7 +1174,10 @@ impl HeadlessWaylandState {
                     BarEdge::Bottom => (out_h - bar_h).max(0.0),
                 };
                 if px >= 0.0 && px < out_w && py >= bar_y && py < bar_y + bar_h {
-                    return Some((None, ls.wl_surface().clone(), Point::from((0.0, bar_y))));
+                    return Some(PointerHit::other(
+                        ls.wl_surface().clone(),
+                        Point::from((0.0, bar_y)),
+                    ));
                 }
             }
         }
@@ -1191,17 +1188,10 @@ impl HeadlessWaylandState {
                 if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
                     continue;
                 }
-                let x0 = f64::from(summary.geometry.x);
-                let y0 = f64::from(summary.geometry.y);
-                let x1 = x0 + f64::from(summary.geometry.width);
-                let y1 = y0 + f64::from(summary.geometry.height);
-                if px >= x0 && px < x1 && py >= y0 && py < y1 {
+                if contains(summary.geometry, px, py) {
                     let geo_off = xdg_geometry_offset(&tracked.surface);
-                    return Some((
-                        Some(tracked.window_id),
-                        tracked.surface.wl_surface().clone(),
-                        Point::from((x0 - f64::from(geo_off.x), y0 - f64::from(geo_off.y))),
-                    ));
+                    let root = tracked.surface.wl_surface().clone();
+                    return Some(self.window_hit(summary, root, geo_off));
                 }
             }
             for x11 in self.x11_windows.values() {
@@ -1217,16 +1207,29 @@ impl HeadlessWaylandState {
                 let Some(wl) = x11.surface.wl_surface() else {
                     continue;
                 };
-                let x0 = f64::from(summary.geometry.x);
-                let y0 = f64::from(summary.geometry.y);
-                let x1 = x0 + f64::from(summary.geometry.width);
-                let y1 = y0 + f64::from(summary.geometry.height);
-                if px >= x0 && px < x1 && py >= y0 && py < y1 {
-                    return Some((Some(win_id), wl, Point::from((x0, y0))));
+                if contains(summary.geometry, px, py) {
+                    return Some(self.window_hit(summary, wl, Point::from((0, 0))));
                 }
             }
         }
         None
+    }
+
+    /// The hit on window `summary`, whose frame the pointer is in. On its border that is the
+    /// window but none of its surfaces: a client only hears about the pointer over its content.
+    fn window_hit(
+        &self,
+        summary: &trellis_proto::WindowSummary,
+        root: WlSurface,
+        geometry_offset: Point<i32, Logical>,
+    ) -> PointerHit {
+        let content = self.content_rect(summary.geometry);
+        let (px, py) = self.pointer_pos;
+        let origin = Point::<i32, Logical>::from((content.x, content.y)) - geometry_offset;
+        PointerHit {
+            window: Some(summary.id),
+            surface: contains(content, px, py).then(|| (root, origin.to_f64())),
+        }
     }
 
     /// Fires pending `wl_surface::frame` callbacks across all mapped surface trees (including
@@ -1269,8 +1272,9 @@ impl HeadlessWaylandState {
         let mut waits: HashMap<u64, ReadyWhen> = HashMap::new();
         for tracked in self.toplevels.values() {
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
-                let w = i32::try_from(summary.geometry.width).unwrap_or(0);
-                let h = i32::try_from(summary.geometry.height).unwrap_or(0);
+                let content = self.content_rect(summary.geometry);
+                let w = i32::try_from(content.width).unwrap_or(0);
+                let h = i32::try_from(content.height).unwrap_or(0);
                 let is_focused = wm.focused_window_id == Some(tracked.window_id);
                 let is_tiled = !summary.floating;
                 tracked.surface.with_pending_state(|state| {
@@ -1311,23 +1315,14 @@ impl HeadlessWaylandState {
                 continue;
             };
             if let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) {
-                let rect = Rectangle::new(
-                    Point::from((summary.geometry.x, summary.geometry.y)),
-                    Size::from((
-                        i32::try_from(summary.geometry.width).unwrap_or(1).max(1),
-                        i32::try_from(summary.geometry.height).unwrap_or(1).max(1),
-                    )),
-                );
+                let content = self.content_rect(summary.geometry);
                 let is_focused = wm.focused_window_id == Some(win_id);
                 // X11 has no configure serials: a window that grows is ready once it commits a
                 // buffer of its new size. One that only shrinks need not redraw (X11 gets no
                 // `Expose` for a shrink) and its old buffer, clipped, already fills the smaller
                 // tile, so nothing waits for it. `Xwayland` may also have committed the right
                 // buffer before the window mapped.
-                let target = (
-                    summary.geometry.width.max(1),
-                    summary.geometry.height.max(1),
-                );
+                let target = (content.width.max(1), content.height.max(1));
                 let grows = self
                     .layout_txn
                     .shown_tiled_rect(win_id)
@@ -1349,7 +1344,7 @@ impl HeadlessWaylandState {
                         },
                     );
                 }
-                let _ = x11.surface.configure(rect);
+                let _ = x11.surface.configure(x11_rect(content));
                 let _ = x11.surface.set_activated(is_focused);
                 if is_focused && let Some(ref mut xwm) = self.xwm {
                     let _ = xwm.raise_window(&x11.surface);
@@ -1584,6 +1579,30 @@ impl HeadlessWaylandState {
             }
         }
     }
+}
+
+/// What the pointer is on.
+struct PointerHit {
+    /// The window, if it is one: what a click or focus-follows-mouse focuses.
+    window: Option<u64>,
+    /// The root surface to send pointer events to and its origin; `None` on a border.
+    surface: Option<(WlSurface, Point<f64, Logical>)>,
+}
+
+impl PointerHit {
+    /// A menu, panel or lock surface.
+    const fn other(surface: WlSurface, origin: Point<f64, Logical>) -> Self {
+        Self {
+            window: None,
+            surface: Some((surface, origin)),
+        }
+    }
+}
+
+/// `true` if the logical point `(x, y)` is in `rect`.
+fn contains(rect: trellis_proto::Rect, x: f64, y: f64) -> bool {
+    let (x0, y0) = (f64::from(rect.x), f64::from(rect.y));
+    x >= x0 && y >= y0 && x < x0 + f64::from(rect.width) && y < y0 + f64::from(rect.height)
 }
 
 fn subsurface_loc(states: &smithay::wayland::compositor::SurfaceData) -> Point<i32, Logical> {

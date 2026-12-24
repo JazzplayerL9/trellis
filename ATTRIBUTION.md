@@ -233,6 +233,7 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 
 | Project | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
+| **sway** (`sway/tree/view.c`: `view_autoconfigure`, 1.10) | MIT *(behavior reference only; zero code copied)* | The client is sized to its tile minus the border on every side (at least one pixel); a fullscreen view gets the whole output and no border. |
 | **Hyprland** (`example/hyprland.conf`, v0.50.0) | BSD-3-Clause *(default values as reference; zero code copied)* | Corner radius 10, a 2 px gradient border on the focused window, a soft dark shadow, windows opening and closing with a small "pop" on an ease-out curve, and a plain fade between workspaces. |
 | **niri** (wiki: *Configuration: Animations*, *Configuration: Layout*) | GPL-3.0-or-later *(documented behavior only; zero code copied)* | 150 ms ease-out window animations, a downward-offset soft shadow, cutting the shadow out from behind the window, rounding animated sizes to physical pixels. |
 | **SwayFX** (`README.md`) | MIT *(option set as reference; zero code copied)* | `corner_radius` and `shadow_*` as plain per-theme settings; no compositor shadow around clients that draw their own. |

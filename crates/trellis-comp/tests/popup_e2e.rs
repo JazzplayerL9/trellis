@@ -22,8 +22,8 @@ use smithay::backend::input::ButtonState;
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
 use trellis_comp::wayland_headless::NodeKind;
-use trellis_proto::TrellisConfig;
 use trellis_proto::config::RgbaColor;
+use trellis_proto::{Rect, TrellisConfig};
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface,
     wl_surface,
@@ -210,11 +210,22 @@ const fn still(mut config: TrellisConfig) -> TrellisConfig {
     config
 }
 
-/// Size of the shape that the open menu's shadow surrounds. The menu draws none of its own,
+/// Where the 40x30 test menu belongs for a window at `(x, y)`: anchored at (10, 10) of the
+/// content, which starts inside the window's 2 px border.
+const fn menu_rect((x, y): (i32, i32)) -> Rect {
+    Rect {
+        x: x + 2 + 10,
+        y: y + 2 + 10,
+        width: 40,
+        height: 30,
+    }
+}
+
+/// The shape that the open menu's shadow surrounds. The menu draws none of its own,
 /// so the compositor must add one; it must not add a border.
-fn popup_shadow_size(
+fn popup_shadow_rect(
     srv: &Arc<Mutex<HeadlessWaylandServer>>,
-) -> Result<Option<(u32, u32)>, Box<dyn std::error::Error>> {
+) -> Result<Option<Rect>, Box<dyn std::error::Error>> {
     let s = srv.lock().map_err(|_| "server mutex poisoned")?;
     let popup = s
         .state()
@@ -227,7 +238,7 @@ fn popup_shadow_size(
     if border.is_some() {
         return Err("a menu must not get a window border".into());
     }
-    Ok(shadow.map(|s| (s.rect.width, s.rect.height)))
+    Ok(shadow.map(|s| s.rect))
 }
 
 #[test]
@@ -310,7 +321,7 @@ fn popup_is_drawn_above_its_window_hit_tested_and_dismissed_by_outside_click() -
             "window content outside the menu stays visible"
         );
 
-        assert_eq!(popup_shadow_size(&srv)?, Some((40, 30)));
+        assert_eq!(popup_shadow_rect(&srv)?, Some(menu_rect((win_x, win_y))));
 
         // Click outside the menu (inside the window) -> popup_done.
         {

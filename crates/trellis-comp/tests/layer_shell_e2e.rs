@@ -107,7 +107,6 @@ ignore_events!(
     wl_region::WlRegion,
     wl_seat::WlSeat,
     xdg_toplevel::XdgToplevel,
-    wl_region::WlRegion,
     xdg_popup::XdgPopup,
     xdg_positioner::XdgPositioner,
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,

@@ -61,7 +61,7 @@ pub(super) enum SavedBuffer {
 pub(super) struct SnapshotSurface {
     /// The (now dead) surface's id: the GPU texture cache key.
     pub(super) id: ObjectId,
-    /// Surface origin relative to the window's top-left corner, logical pixels.
+    /// Surface origin relative to the content's top-left corner, logical pixels.
     pub(super) offset: Point<i32, Logical>,
     /// The frame and the physical size it was drawn at.
     pub(super) content: SnapshotContent,
@@ -85,7 +85,7 @@ pub(super) enum SnapshotContent {
 /// Where one surface of a closing window's tree sits, read before its buffers are moved.
 struct TreeSurface {
     id: ObjectId,
-    /// Origin relative to the window's top-left corner, logical pixels.
+    /// Origin relative to the content's top-left corner, logical pixels.
     offset: Point<i32, Logical>,
     viewport: ViewportCachedState,
     /// Physical size its `wl_shm` frame is drawn at (`(0, 0)` without one).
@@ -210,11 +210,13 @@ impl HeadlessWaylandState {
                     .shown_tiled_rect(w.id)
                     .map(|r| (r.width, r.height));
                 let size = (w.geometry.width, w.geometry.height);
+                let content = self.content_rect(w.geometry);
+                let content = Some((content.width, content.height));
                 // A window that comes back into view already drawn at its size (a tag switch)
                 // is ready: waiting for its next frame would only delay the switch.
                 let drawn = shown_size.is_none()
                     && roots.iter().any(|(id, root)| {
-                        *id == w.id && self.committed_logical_size(&root.id()) == Some(size)
+                        *id == w.id && self.committed_logical_size(&root.id()) == content
                     });
                 let resized = shown_size != Some(size) && !drawn;
                 LayoutEntry {

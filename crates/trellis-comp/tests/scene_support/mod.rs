@@ -21,7 +21,7 @@ use trellis_comp::headless_render::Framebuffer;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{Rect, TrellisConfig};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 use wayland_protocols::ext::session_lock::v1::client::{
@@ -34,7 +34,7 @@ pub type Shared = Arc<Mutex<HeadlessWaylandServer>>;
 
 pub const OUT_W: u32 = 1280;
 pub const OUT_H: u32 = 720;
-/// Default `theme.border_px`: borders are drawn inside the window geometry.
+/// Default `theme.border_px`: the client gets the window geometry without it.
 pub const BORDER: u32 = 2;
 
 pub const RED: u32 = 0xffc0_3030;
@@ -64,6 +64,40 @@ pub struct Client {
     /// Every complete configure per window tag: `(serial, width, height)`.
     pub configures: HashMap<u32, Vec<(u32, i32, i32)>>,
     pub locked: bool,
+    pub pointer: Option<wl_pointer::WlPointer>,
+    /// The surface the pointer is on and where on it.
+    pub pointer_at: Option<(wl_surface::WlSurface, f64, f64)>,
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                surface,
+                surface_x,
+                surface_y,
+                ..
+            } => state.pointer_at = Some((surface, surface_x, surface_y)),
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                if let Some(at) = &mut state.pointer_at {
+                    (at.1, at.2) = (surface_x, surface_y);
+                }
+            }
+            wl_pointer::Event::Leave { .. } => state.pointer_at = None,
+            _ => {}
+        }
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
@@ -82,6 +116,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
             match interface.as_str() {
                 "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+                "wl_seat" => {
+                    let seat: wl_seat::WlSeat = registry.bind(name, 1, qh, ());
+                    state.pointer = Some(seat.get_pointer(qh, ()));
+                }
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
                 "ext_session_lock_manager_v1" => {
                     state.lock_manager = Some(registry.bind(name, 1, qh, ()));
@@ -102,6 +140,7 @@ macro_rules! ignore_events {
 }
 ignore_events!(
     wl_compositor::WlCompositor,
+    wl_seat::WlSeat,
     wl_surface::WlSurface,
     wl_shm::WlShm,
     wl_shm_pool::WlShmPool,
@@ -389,12 +428,22 @@ impl Scene {
     }
 
     /// Commits a solid `argb` buffer of `size` (no ack).
-    pub fn draw(&mut self, win: &Window, (w, h): (i32, i32), argb: u32) -> TestResult {
+    pub fn draw(&mut self, win: &Window, size: (i32, i32), argb: u32) -> TestResult {
+        self.draw_with(win, size, |_, _| argb)
+    }
+
+    /// Commits a buffer of `size` whose pixel `(x, y)` is `argb(x, y)` (no ack).
+    pub fn draw_with(
+        &mut self,
+        win: &Window,
+        (w, h): (i32, i32),
+        argb: impl Fn(i32, i32) -> u32,
+    ) -> TestResult {
         let qh = self.queue.handle();
         let shm = self.client.shm.clone().ok_or("no wl_shm")?;
-        let count = usize::try_from(w * h)?;
-        let bytes: Vec<u8> = std::iter::repeat_n(argb.to_le_bytes(), count)
-            .flatten()
+        let bytes: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .flat_map(|(x, y)| argb(x, y).to_le_bytes())
             .collect();
         let path = self.dir.join(format!("pool-{}", win.tag));
         std::fs::write(&path, &bytes)?;
