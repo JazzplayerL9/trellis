@@ -116,6 +116,7 @@ mod ai_windows;
 mod base_frame;
 mod capture_protocol;
 mod chat_panel;
+mod command_terminal;
 mod content;
 mod idle_inhibit;
 mod layer_shell;
@@ -2883,6 +2884,11 @@ pub struct HeadlessWaylandServer {
     /// Terminal process ID -> its `shpool` session, so closing the window ends the session and
     /// a reload can reattach it.
     terminal_sessions: HashMap<u32, String>,
+    /// Terminals opened for a command the user approved. A reload treats them as terminals
+    /// whatever they call themselves: started again as applications they would run it again.
+    command_terminals: std::collections::HashSet<u32>,
+    /// The terminal and shell for those, if not the user's own (tests).
+    command_programs: Option<(String, String)>,
     /// Session terminals that have mapped a window. Only these end their session when they
     /// exit; a terminal that never came up (e.g. a failed reattach) leaves the shell alive.
     terminal_mapped: std::collections::HashSet<u32>,
@@ -3030,6 +3036,8 @@ impl HeadlessWaylandServer {
             xwayland_spawned: false,
             terminal_persistence: false,
             terminal_sessions: HashMap::new(),
+            command_terminals: std::collections::HashSet::new(),
+            command_programs: None,
             terminal_mapped: std::collections::HashSet::new(),
             deferred_launches: Vec::new(),
             session_kills: Vec::new(),
@@ -3410,8 +3418,11 @@ impl HeadlessWaylandServer {
             // A Trellis shpool session identifies a terminal regardless of its app_id.
             let owns_session =
                 u32::try_from(pid).is_ok_and(|p| self.terminal_sessions.contains_key(&p));
+            let ran_command = u32::try_from(pid).is_ok_and(|p| self.command_terminals.contains(&p));
             let in_app_scope = crate::autostart::unit::pid_in_trellis_app_scope(pid);
-            let Some(kind) = crate::reload::saved_as(&app_lower, owns_session, in_app_scope) else {
+            let Some(kind) =
+                crate::reload::saved_as(&app_lower, owns_session || ran_command, in_app_scope)
+            else {
                 continue;
             };
             if kind == crate::reload::SavedAs::Terminal {
@@ -4162,6 +4173,31 @@ impl HeadlessWaylandServer {
         self.spawn_terminal_session(cwd, None)
     }
 
+    /// `bin` with the environment of this compositor's clients and no standard streams.
+    fn terminal_command(&self, bin: &str) -> Command {
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let mut cmd = Command::new(bin);
+        cmd.env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+            .env("MOZ_ENABLE_WAYLAND", "1")
+            .env("QT_QPA_PLATFORM", "wayland;xcb")
+            .env("QT_WAYLAND_RECONNECT", "1")
+            .env("GDK_BACKEND", "wayland,x11")
+            .env("SDL_VIDEODRIVER", "wayland")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(ref disp) = self.state.x11_display {
+            cmd.env("DISPLAY", disp);
+        }
+        cmd
+    }
+
     /// Spawns a terminal, returning its PID.
     ///
     /// With terminal persistence enabled (and `shpool` installed) the terminal runs
@@ -4178,10 +4214,6 @@ impl HeadlessWaylandServer {
         let wanted_session = self
             .terminal_persistence
             .then(|| session.map_or_else(crate::persistence::new_session_name, str::to_owned));
-        let runtime_dir = self
-            .socket_path
-            .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
         let mut candidates: Vec<String> = Vec::new();
         if let Ok(term) = std::env::var("TERMINAL")
             && !term.trim().is_empty()
@@ -4200,24 +4232,9 @@ impl HeadlessWaylandServer {
                 continue;
             }
             let session_name = wanted_session.clone().filter(|_| supports);
-            let mut cmd = Command::new(&bin);
+            let mut cmd = self.terminal_command(&bin);
             if let Some(ref name) = session_name {
                 cmd.args(crate::persistence::terminal_args_for_session(&bin, name));
-            }
-            cmd.env("WAYLAND_DISPLAY", &self.socket_name)
-                .env("XDG_RUNTIME_DIR", runtime_dir)
-                .env("XDG_SESSION_TYPE", "wayland")
-                .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
-                .env("MOZ_ENABLE_WAYLAND", "1")
-                .env("QT_QPA_PLATFORM", "wayland;xcb")
-                .env("QT_WAYLAND_RECONNECT", "1")
-                .env("GDK_BACKEND", "wayland,x11")
-                .env("SDL_VIDEODRIVER", "wayland")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Some(ref disp) = self.state.x11_display {
-                cmd.env("DISPLAY", disp);
             }
             if let Some(dir) = cwd {
                 cmd.current_dir(dir);
@@ -4365,6 +4382,7 @@ impl HeadlessWaylandServer {
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         for pid in exited {
             let _ = self.relaunched_apps.remove(&pid);
+            let _ = self.command_terminals.remove(&pid);
             // A child that exited without mapping must not leave its restore slot behind for
             // a reused PID to fall into.
             if let Ok(pid_i32) = i32::try_from(pid) {

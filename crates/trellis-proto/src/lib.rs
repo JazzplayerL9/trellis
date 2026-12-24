@@ -44,6 +44,7 @@ pub mod ai_voice_config;
 pub mod capture;
 pub mod chat_signal;
 pub mod config;
+pub mod confirm;
 pub mod contracts;
 pub mod desktop_apps;
 pub mod desktop_exec;
@@ -59,6 +60,7 @@ pub mod session_config;
 pub mod speech;
 pub mod state;
 pub mod stay_awake;
+pub mod terminal_command;
 pub mod tool_lifecycle;
 pub mod xdg;
 

@@ -35,7 +35,8 @@ use trellis_ai::watch::{POLL, Paused, Watch, supervisor_check};
 use trellis_proto::ai_actions::ACTION_LOG_DIR;
 use trellis_proto::ai_events::{AiErrorKind, AiEvent};
 use trellis_proto::config::AiConfig;
-use trellis_proto::{ActionErrorCode, AiActionsConfig};
+use trellis_proto::confirm::{QUESTION_ENV, is_question_token};
+use trellis_proto::{ActionErrorCode, ActionGroup, AiActionsConfig};
 
 /// Exit status when Privacy Blackout refuses the request.
 const EXIT_BLACKOUT: u8 = 3;
@@ -153,13 +154,13 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 
 fn show_log(lines: usize) -> Result<ExitCode, String> {
     let entries =
-        action_log::last_entries(&state_dir(ACTION_LOG_DIR)?, lines).map_err(|e| e.to_string())?;
+        action_log::last_lines(&state_dir(ACTION_LOG_DIR)?, lines).map_err(|e| e.to_string())?;
     let mut out = std::io::stdout();
     if entries.is_empty() {
         let _ = writeln!(out, "The AI has not done anything on the desktop.");
     }
     for entry in &entries {
-        let _ = writeln!(out, "{}", action_log::render(entry));
+        let _ = writeln!(out, "{entry}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -185,6 +186,29 @@ fn desktop_mcp_path() -> PathBuf {
         .map(|exe| exe.with_file_name("trellis-desktop-mcp"))
         .filter(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from("trellis-desktop-mcp"))
+}
+
+/// The desktop server to attach. Commands can only be proposed for a question the chat panel is
+/// showing, which it names in [`QUESTION_ENV`]; without that the model is not offered it.
+fn desktop_server(supervisor: &Path, mut actions: Vec<ActionGroup>) -> DesktopServer {
+    let mut args = vec![
+        "--supervisor-socket".to_owned(),
+        supervisor.display().to_string(),
+    ];
+    match std::env::var(QUESTION_ENV)
+        .ok()
+        .filter(|q| is_question_token(q))
+    {
+        Some(question) if actions.contains(&ActionGroup::Terminal) => {
+            args.extend(["--question".to_owned(), question]);
+        }
+        _ => actions.retain(|group| *group != ActionGroup::Terminal),
+    }
+    DesktopServer {
+        program: desktop_mcp_path(),
+        args,
+        actions,
+    }
 }
 
 /// The configured `[ai]` section; on a bad section, a warning and the defaults without any
@@ -242,14 +266,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             let supervisor = supervisor_path(supervisor_socket)?;
             let mut config = ai_config();
-            let mut desktop = DesktopServer {
-                program: desktop_mcp_path(),
-                args: vec![
-                    "--supervisor-socket".to_owned(),
-                    supervisor.display().to_string(),
-                ],
-                actions: config.actions.allow.clone(),
-            };
+            let mut desktop = desktop_server(&supervisor, config.actions.allow.clone());
             if let Some(socket) =
                 capture_socket.or_else(|| trellis_shot::default_capture_socket().ok())
             {

@@ -524,3 +524,115 @@ fn a_hanging_tool_is_given_up_on() -> TestResult {
     assert!(change.child.try_wait()?.is_some(), "it was killed");
     Ok(())
 }
+
+/// A desk that may run commands, in a fake `foot` that writes down how it was started.
+fn command_desk(
+    name: &str,
+) -> Result<(Desk, PathBuf, TerminalCommand), Box<dyn std::error::Error>> {
+    let mut config = TrellisConfig::default();
+    config.ai.actions.allow = vec![ActionGroup::Terminal];
+    let mut desk = Desk::new(name, config)?;
+    let out = desk.dir.join("out");
+    let foot = desk.script(
+        "foot",
+        &format!(
+            "{{ pwd; printf '%s\\n' \"$@\"; echo end; }} > '{}'",
+            out.display()
+        ),
+    )?;
+    desk.server
+        .set_command_programs(foot.display().to_string(), "/bin/sh".to_owned());
+    let what = TerminalCommand {
+        command: "echo \"a b\" > 'c d'".to_owned(),
+        dir: std::fs::canonicalize(&desk.dir)?.display().to_string(),
+    };
+    Ok((desk, out, what))
+}
+
+#[test]
+fn an_approved_command_opens_a_new_terminal_in_its_folder() -> TestResult {
+    let (mut desk, out, what) = command_desk("command")?;
+    run_command(&mut desk.server, &what)?;
+    let text = read_when_done(&out)?;
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.first(), Some(&what.dir.as_str()));
+    assert_eq!(
+        lines.get(lines.len().saturating_sub(4)..),
+        Some(&["/bin/sh", "-c", what.command.as_str(), "end"][..])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_command_is_checked_once_more_as_it_starts() -> TestResult {
+    let (mut desk, out, what) = command_desk("command-refused")?;
+    let code = |desk: &mut Desk, what: &TerminalCommand| {
+        run_command(&mut desk.server, what).err().map(|e| e.code)
+    };
+    let two_lines = TerminalCommand {
+        command: "ls\nrm x".to_owned(),
+        ..what.clone()
+    };
+    assert_eq!(code(&mut desk, &two_lines), Some(ActionErrorCode::Invalid));
+    let nowhere = TerminalCommand {
+        dir: "/nonexistent".to_owned(),
+        ..what.clone()
+    };
+    assert_eq!(code(&mut desk, &nowhere), Some(ActionErrorCode::Failed));
+    desk.server.freeze_spawns();
+    assert_eq!(code(&mut desk, &what), Some(ActionErrorCode::Failed));
+    desk.server.unfreeze_spawns();
+
+    let mut config = TrellisConfig::default();
+    config.ai.actions.allow = ActionGroup::DEFAULT.to_vec();
+    desk.server.state_mut().core.apply_config(config.clone())?;
+    assert_eq!(code(&mut desk, &what), Some(ActionErrorCode::NotAllowed));
+    config.ai.actions.allow = ActionGroup::ALL.to_vec();
+    desk.server.state_mut().core.apply_config(config)?;
+
+    let gate = desk.server.state_mut().core.privacy_gate_mut();
+    let _ = gate.toggle_user_hotkey();
+    assert_eq!(
+        code(&mut desk, &what),
+        Some(ActionErrorCode::PrivacyBlackout)
+    );
+    let gate = desk.server.state_mut().core.privacy_gate_mut();
+    let _ = gate.toggle_user_hotkey();
+    desk.server.state_mut().lock_without_blackout();
+    assert_eq!(code(&mut desk, &what), Some(ActionErrorCode::Locked));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!out.exists(), "nothing started");
+    Ok(())
+}
+
+/// A real `foot`, in which the command itself changes the application id (OSC 176) to pass for
+/// an application, which a reload would start again with all its arguments.
+#[test]
+fn a_reload_never_runs_a_command_again() -> TestResult {
+    let path = std::env::var_os("PATH");
+    if !program_on_path(TERMINAL, path.as_deref()) {
+        return Ok(());
+    }
+    let (mut desk, _, mut what) = command_desk("command-reload")?;
+    let out = desk.dir.join("ran");
+    what.command = format!(
+        "printf '\\033]176;odd\\007'; echo x >> '{}'; sleep 60",
+        out.display()
+    );
+    desk.server
+        .set_command_programs(TERMINAL.to_owned(), "/bin/sh".to_owned());
+    run_command(&mut desk.server, &what)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let odd = |desk: &Desk| desk.wm().windows.iter().any(|w| w.app_id == "odd");
+    while !(odd(&desk) && out.exists()) && Instant::now() < deadline {
+        desk.server.pump_once()?;
+        desk.server.send_frame_callbacks()?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(odd(&desk), "{:?}", desk.wm().windows);
+    let saved = desk.server.build_reload_checkpoint();
+    assert_eq!(saved.apps, []);
+    assert_eq!(saved.terminals.len(), 1);
+    assert!(!serde_json::to_string(&saved)?.contains("sleep 60"));
+    Ok(())
+}

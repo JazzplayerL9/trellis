@@ -1,0 +1,398 @@
+//! The panel's side of what the AI proposes: its line to the supervisor ([`Link`]) and the
+//! rules for the user's decision ([`Card`]). A terminal command is the only kind so far.
+//!
+//! A proposal comes from the supervisor over a connection the panel opened for the question on
+//! screen, never out of the reply: nothing the model writes, however much it looks like one,
+//! can become a card. What is drawn, what is sent back and what then runs are the same
+//! [`Proposal`]. See [`trellis_proto::confirm`] for the whole path.
+//!
+//! # Which question
+//! A card belongs to the newest question, which it quotes: an offer whose [`Origin`] is not
+//! that question gets none, and a new question withdraws the old one's. Offers from elsewhere
+//! (background jobs, one day) must never appear here; they need a list of their own.
+//!
+//! # Nobody talks the user into it
+//! Reply text could explain the card away ("a reference number will appear, press Enter").
+//! While a card waits the panel hides the text of that reply ([`super::model::Reply::hidden`]),
+//! does not read it aloud, and the card holds only Trellis's own words, the user's question
+//! and the exact content. Earlier replies stay readable: this narrows the way in, it does not
+//! close it.
+//!
+//! # A decision, not a slip
+//! A card appears while the user may be typing or clicking. So nothing counts in the first
+//! [`SETTLE`] after it was drawn, and Enter counts only if no key was used for as long before
+//! it and the message box is empty: whoever is writing a message sends the message.
+//! There is no way to approve anything in advance.
+//!
+//! # Research
+//! - **Firefox** (`security.dialog_enable_delay`, 1000 ms) and **Chromium** (permission prompts
+//!   ignore input at first), behaviour only: buttons of security prompts stay dead for a
+//!   moment, against clicks and keys meant for something else.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use super::clean::clean_line;
+use trellis_proto::confirm::{Offer, Origin, Proposal, random_question_token};
+use trellis_proto::ipc::{MAX_IPC_FRAME_BYTES, decode_frame, encode_frame};
+use trellis_proto::terminal_command::{CommandWarning, warnings};
+use trellis_proto::{
+    ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse, SupervisorEvent,
+};
+
+/// How long a card must have been visible, and the keyboard quiet, before a decision counts.
+pub const SETTLE: Duration = Duration::from_secs(1);
+
+/// Most characters of the question kept for its card.
+const MAX_QUESTION_CHARS: usize = 200;
+
+/// Longest wait for the supervisor to take a message.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// What comes from the supervisor about a question's proposals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfirmMessage {
+    /// Show this.
+    Offer(Offer),
+    /// The offer with this id can no longer be answered.
+    Gone(u64),
+    /// What came of the user's decision.
+    Answered(ActionResult),
+    /// The connection is over; nothing can be answered.
+    Closed,
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    stream: Option<UnixStream>,
+    closed: bool,
+}
+
+/// The connection for one question. Dropping it withdraws whatever was waiting.
+#[derive(Debug)]
+pub struct Link {
+    token: String,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl Link {
+    /// Opens a connection to the supervisor at `socket` for a new question; `report` is called
+    /// from another thread. `None` if there are no random numbers for its token.
+    #[must_use]
+    pub fn open(socket: PathBuf, report: impl Fn(ConfirmMessage) + Send + 'static) -> Option<Self> {
+        let token = random_question_token().ok()?;
+        let shared = Arc::<Mutex<Shared>>::default();
+        let (question, thread_shared) = (token.clone(), Arc::clone(&shared));
+        std::thread::spawn(move || {
+            if let Err(why) = listen(&socket, question, &thread_shared, &report) {
+                tracing::debug!(error = %why, "nothing can be proposed for this question");
+            }
+            report(ConfirmMessage::Closed);
+        });
+        Some(Self { token, shared })
+    }
+
+    /// Names the question to the `trellis-ai` that answers it.
+    #[must_use]
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Sends the user's decision about offer `id`, which was shown as `shown`.
+    ///
+    /// # Errors
+    /// Any I/O error; nothing happens then.
+    pub fn answer(&self, id: u64, shown: Proposal, approve: bool) -> std::io::Result<()> {
+        let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(stream) = &mut shared.stream else {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        };
+        send(stream, &IpcRequest::AnswerOffer { id, shown, approve })
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.closed = true;
+        if let Some(stream) = shared.stream.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn send(stream: &mut UnixStream, request: &IpcRequest) -> std::io::Result<()> {
+    let frame = encode_frame(request).map_err(std::io::Error::other)?;
+    stream.write_all(frame.as_bytes())
+}
+
+/// Connects, names the question and reports what comes, until the connection ends.
+fn listen(
+    socket: &Path,
+    question: String,
+    shared: &Mutex<Shared>,
+    report: &dyn Fn(ConfirmMessage),
+) -> std::io::Result<()> {
+    // Never talk to a socket in a directory another user could have planted.
+    if let Some(parent) = socket.parent() {
+        trellis_proto::runtime_paths::verify_private_dir(parent)?;
+    }
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    send(
+        &mut stream,
+        &IpcRequest::Hello {
+            role: ClientRole::Shell,
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+        },
+    )?;
+    send(&mut stream, &IpcRequest::ShowOffers { question })?;
+    {
+        let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if shared.closed {
+            return Ok(());
+        }
+        shared.stream = Some(stream.try_clone()?);
+    }
+    let limit = u64::try_from(MAX_IPC_FRAME_BYTES).unwrap_or(u64::MAX);
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        let read = reader.by_ref().take(limit).read_line(&mut line)?;
+        if read == 0 || !line.ends_with('\n') {
+            return Ok(());
+        }
+        match decode_frame::<SupervisorEvent>(&line) {
+            Ok(SupervisorEvent::Offer(offer)) => report(ConfirmMessage::Offer(offer)),
+            Ok(SupervisorEvent::OfferGone(id)) => report(ConfirmMessage::Gone(id)),
+            Ok(SupervisorEvent::Response(IpcResponse::Action(result))) => {
+                report(ConfirmMessage::Answered(result));
+            }
+            // An older supervisor, or blackout: nothing for this question.
+            Ok(SupervisorEvent::Response(IpcResponse::Error { code, message })) => {
+                return Err(std::io::Error::other(format!("{code}: {message}")));
+            }
+            Ok(SupervisorEvent::PrivacyBlackoutDisconnect) => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+/// A proposal on screen.
+#[derive(Debug, Clone)]
+pub struct Card {
+    offer: Offer,
+    question: String,
+    warnings: Vec<CommandWarning>,
+    until: Instant,
+    /// Since when it has been on screen with its Run button.
+    visible_since: Option<Instant>,
+}
+
+impl Card {
+    /// A card for `offer`, which arrived at `now` while the question `token`, in the user's
+    /// words `question`, is the newest. `None` if it belongs to anything else or holds
+    /// something that must not be shown. (The supervisor has checked too; what is on screen is
+    /// this program's responsibility.)
+    #[must_use]
+    pub fn new(offer: Offer, (token, question): (&str, &str), now: Instant) -> Option<Self> {
+        let Origin::Question(origin) = &offer.origin;
+        if origin != token {
+            return None;
+        }
+        offer.what.validate().ok()?;
+        let Proposal::TerminalCommand(what) = &offer.what;
+        Some(Self {
+            warnings: warnings(&what.command),
+            question: clean_line(question, MAX_QUESTION_CHARS),
+            until: now.checked_add(Duration::from_millis(offer.expires_in_ms))?,
+            offer,
+            visible_since: None,
+        })
+    }
+
+    /// The offer's id.
+    #[must_use]
+    pub const fn id(&self) -> u64 {
+        self.offer.id
+    }
+
+    /// The question it belongs to, on one line.
+    #[must_use]
+    pub fn question(&self) -> &str {
+        &self.question
+    }
+
+    /// What is shown, and what would happen.
+    #[must_use]
+    pub const fn what(&self) -> &Proposal {
+        &self.offer.what
+    }
+
+    /// What to point out about it.
+    #[must_use]
+    pub fn warnings(&self) -> &[CommandWarning] {
+        &self.warnings
+    }
+
+    /// Notes that a frame was drawn at `now`, with the Run button or without.
+    pub fn drawn(&mut self, now: Instant, with_run: bool) {
+        self.visible_since = with_run.then(|| self.visible_since.unwrap_or(now));
+    }
+
+    /// Whether a click on Run at `now` counts.
+    #[must_use]
+    pub fn takes_click(&self, now: Instant) -> bool {
+        now < self.until
+            && self
+                .visible_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= SETTLE)
+    }
+
+    /// Whether Enter at `now` counts. `last_key` is when a key was last used before it.
+    #[must_use]
+    pub fn takes_enter(&self, now: Instant, last_key: Option<Instant>, box_empty: bool) -> bool {
+        box_empty
+            && self.takes_click(now)
+            && last_key.is_none_or(|last| now.saturating_duration_since(last) >= SETTLE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc;
+
+    use trellis_proto::terminal_command::TerminalCommand;
+    use trellis_proto::{ActionReport, ActionResult};
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn offer(command: &str) -> Offer {
+        Offer {
+            id: 9,
+            what: Proposal::TerminalCommand(TerminalCommand {
+                command: command.to_owned(),
+                dir: "/home/me".to_owned(),
+            }),
+            origin: Origin::Question("t".to_owned()),
+            expires_in_ms: 60_000,
+        }
+    }
+
+    #[test]
+    fn a_slip_of_the_hand_approves_nothing() -> TestResult {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut card = Card::new(offer("ls"), ("t", "q"), start).ok_or("card")?;
+        assert!(!card.takes_click(at(5_000)), "never drawn");
+        card.drawn(at(0), true);
+        card.drawn(at(900), true);
+        assert!(!card.takes_click(at(999)));
+        assert!(card.takes_click(at(1_000)));
+        assert!(card.takes_enter(at(1_000), None, true));
+        assert!(!card.takes_enter(at(999), None, true));
+        assert!(!card.takes_enter(at(5_000), None, false), "a message");
+        assert!(!card.takes_enter(at(5_000), Some(at(4_001)), true));
+        assert!(card.takes_enter(at(5_000), Some(at(4_000)), true));
+        // Its button went out of view and came back.
+        card.drawn(at(6_000), false);
+        assert!(!card.takes_click(at(7_000)));
+        card.drawn(at(7_000), true);
+        assert!(!card.takes_click(at(7_500)));
+        assert!(card.takes_click(at(59_999)));
+        assert!(!card.takes_click(at(60_000)), "expired");
+        Ok(())
+    }
+
+    #[test]
+    fn what_could_deceive_gets_no_card() {
+        let now = Instant::now();
+        for bad in ["", "a\nb", "ls \u{202e}x", "ls\u{1b}[8m"] {
+            assert!(Card::new(offer(bad), ("t", "q"), now).is_none(), "{bad:?}");
+        }
+        assert!(
+            Card::new(offer("ls"), ("other", "q"), now).is_none(),
+            "another question"
+        );
+        let card = Card::new(offer("sudo ls"), ("t", "two\n\u{202e}lines"), now);
+        assert_eq!(card.as_ref().map(Card::question), Some("two lines"));
+        assert_eq!(
+            card.as_ref().map(Card::warnings),
+            Some(&[CommandWarning::Administrator][..])
+        );
+    }
+
+    #[test]
+    fn the_line_to_the_supervisor_lives_as_long_as_the_question() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("trellis-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        let socket = dir.join("s.sock");
+        let listener = UnixListener::bind(&socket)?;
+        let (tx, rx) = mpsc::channel();
+        let link = Link::open(socket, move |message| {
+            let _ = tx.send(message);
+        })
+        .ok_or("no link")?;
+        let next = || rx.recv_timeout(Duration::from_secs(10));
+
+        let (mut peer, _) = listener.accept()?;
+        peer.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut lines = BufReader::new(peer.try_clone()?);
+        let mut request = || -> Result<IpcRequest, Box<dyn std::error::Error>> {
+            let mut line = String::new();
+            if lines.read_line(&mut line)? == 0 {
+                return Err("closed".into());
+            }
+            Ok(decode_frame(&line)?)
+        };
+        assert!(matches!(
+            request()?,
+            IpcRequest::Hello {
+                role: ClientRole::Shell,
+                ..
+            }
+        ));
+        assert!(
+            matches!(request()?, IpcRequest::ShowOffers { question } if question == link.token())
+        );
+
+        let mut say = |event: &SupervisorEvent| -> TestResult {
+            peer.write_all(encode_frame(event)?.as_bytes())?;
+            Ok(())
+        };
+        say(&SupervisorEvent::Response(IpcResponse::Ok))?;
+        say(&SupervisorEvent::Offer(offer("ls")))?;
+        assert_eq!(next()?, ConfirmMessage::Offer(offer("ls")));
+        link.answer(9, offer("ls").what, true)?;
+        assert!(matches!(
+            request()?,
+            IpcRequest::AnswerOffer { id: 9, shown, approve: true } if shown == offer("ls").what
+        ));
+        let done: ActionResult = Ok(ActionReport {
+            summary: "Running.".to_owned(),
+            undo: None,
+        });
+        say(&SupervisorEvent::Response(IpcResponse::Action(
+            done.clone(),
+        )))?;
+        assert_eq!(next()?, ConfirmMessage::Answered(done));
+        say(&SupervisorEvent::OfferGone(9))?;
+        assert_eq!(next()?, ConfirmMessage::Gone(9));
+
+        drop(link);
+        assert!(request().is_err(), "the supervisor sees it end");
+        assert_eq!(next()?, ConfirmMessage::Closed);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+}

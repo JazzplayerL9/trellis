@@ -22,6 +22,9 @@
 //! symbolic link or other special file in the log's place is refused. Refusals during a
 //! blackout are not logged: a blackout leaves no trace of what was attempted.
 //!
+//! Commands for a terminal are proposed, not performed, and have files of their own; see
+//! [`crate::confirm`].
+//!
 //! # Undo
 //! The compositor returns the inverse with each result. It stays here, in memory only.
 //!
@@ -45,12 +48,19 @@ use tracing::warn;
 use trellis_proto::ai_actions::{
     ACTION_LOG_FILE, ACTION_LOG_OLD_FILE, LoggedResult, REFUSAL_LOG_FILE, REFUSAL_LOG_OLD_FILE,
 };
+use trellis_proto::confirm::{
+    APPROVAL_LOG_FILE, APPROVAL_LOG_OLD_FILE, ConfirmEvent, ConfirmLogEntry, PROPOSAL_LOG_FILE,
+    PROPOSAL_LOG_OLD_FILE,
+};
 use trellis_proto::desktop_apps::find_app;
+use trellis_proto::terminal_command::{CommandRequest, TerminalCommand};
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionLogEntry, ActionRequest, ActionResult, DesktopAction,
+    SupervisorEvent,
 };
 
 use crate::action_limits::{ActionLimits, TooFast};
+use crate::confirm::ConfirmDesk;
 
 /// How long the compositor gets to answer. Longer than its own limit for `wpctl` and
 /// `brightnessctl`, so their failures are reported as such.
@@ -84,13 +94,7 @@ impl ActionLog {
     /// # Errors
     /// Any I/O error.
     pub fn append(&self, entry: &ActionLogEntry) -> io::Result<()> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)?;
-        let mut line = serde_json::to_string(entry)?;
-        line.push('\n');
-        let (current, old) = match &entry.result {
+        let files = match &entry.result {
             LoggedResult::Refused(code) if code.is_refusal() => {
                 (REFUSAL_LOG_FILE, REFUSAL_LOG_OLD_FILE)
             }
@@ -98,6 +102,30 @@ impl ActionLog {
                 (ACTION_LOG_FILE, ACTION_LOG_OLD_FILE)
             }
         };
+        self.append_line(serde_json::to_string(entry)?, files)
+    }
+
+    /// Appends a line about a proposal: what the user approved and what became of it
+    /// in one pair of files, the rest in another.
+    ///
+    /// # Errors
+    /// Any I/O error.
+    pub fn append_decision(&self, entry: &ConfirmLogEntry) -> io::Result<()> {
+        let files = match entry.confirm_event {
+            ConfirmEvent::Approved | ConfirmEvent::Failed(_) => {
+                (APPROVAL_LOG_FILE, APPROVAL_LOG_OLD_FILE)
+            }
+            _ => (PROPOSAL_LOG_FILE, PROPOSAL_LOG_OLD_FILE),
+        };
+        self.append_line(serde_json::to_string(entry)?, files)
+    }
+
+    fn append_line(&self, mut line: String, (current, old): (&str, &str)) -> io::Result<()> {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)?;
+        line.push('\n');
         let path = self.dir.join(current);
         let mut file = open_private(&path)?;
         let after = file
@@ -147,7 +175,7 @@ impl Default for Clock {
 #[derive(Debug)]
 struct Link {
     generation: u64,
-    requests: mpsc::Sender<ActionRequest>,
+    requests: mpsc::Sender<SupervisorEvent>,
     waiting: Option<(u64, oneshot::Sender<ActionResult>)>,
 }
 
@@ -163,12 +191,12 @@ struct DeskState {
 pub struct ServingLink {
     desk: ActionDesk,
     generation: u64,
-    requests: mpsc::Receiver<ActionRequest>,
+    requests: mpsc::Receiver<SupervisorEvent>,
 }
 
 impl ServingLink {
-    /// The next action to send to the compositor; `None` once a newer link replaced this one.
-    pub async fn next(&mut self) -> Option<ActionRequest> {
+    /// The next action or approved command to send to the compositor; `None` once a newer link replaced this one.
+    pub async fn next(&mut self) -> Option<SupervisorEvent> {
         self.requests.recv().await
     }
 }
@@ -190,6 +218,7 @@ pub struct ActionDesk {
     /// Where installed applications are looked up for the log.
     app_dirs: Vec<PathBuf>,
     limits: Arc<Mutex<ActionLimits>>,
+    confirm: ConfirmDesk,
     clock: Clock,
 }
 
@@ -198,6 +227,7 @@ impl ActionDesk {
     #[must_use]
     pub fn with_log(log: ActionLog) -> Self {
         Self {
+            confirm: ConfirmDesk::with_log(log.clone()),
             log: Some(log),
             ..Self::default()
         }
@@ -209,6 +239,19 @@ impl ActionDesk {
     pub fn with_app_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.app_dirs = dirs;
         self
+    }
+
+    /// Changes the desk for what the user confirms (its folder, its times).
+    #[must_use]
+    pub fn with_confirm(mut self, change: impl FnOnce(ConfirmDesk) -> ConfirmDesk) -> Self {
+        self.confirm = change(self.confirm);
+        self
+    }
+
+    /// What waits for the user's decision.
+    #[must_use]
+    pub const fn confirm(&self) -> &ConfirmDesk {
+        &self.confirm
     }
 
     /// Takes the time for the rate limits from `clock` (tests).
@@ -292,13 +335,27 @@ impl ActionDesk {
     /// # Errors
     /// The compositor's own refusal, or that it is missing, hangs or went away.
     pub async fn forward(&self, action: DesktopAction) -> ActionResult {
+        self.hand_over(|id| SupervisorEvent::Action(ActionRequest { id, action }))
+            .await
+    }
+
+    /// Hands a command the user approved to the compositor, as [`Self::forward`] does.
+    ///
+    /// # Errors
+    /// As for [`Self::forward`].
+    pub async fn forward_command(&self, what: TerminalCommand) -> ActionResult {
+        self.hand_over(|id| SupervisorEvent::RunCommand(CommandRequest { id, what }))
+            .await
+    }
+
+    async fn hand_over(&self, request: impl FnOnce(u64) -> SupervisorEvent + Send) -> ActionResult {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = oneshot::channel();
         let handed_over = {
             let mut state = self.state();
             state.link.as_mut().is_some_and(|link| {
                 link.waiting = Some((id, reply));
-                link.requests.try_send(ActionRequest { id, action }).is_ok()
+                link.requests.try_send(request(id)).is_ok()
             })
         };
         if !handed_over {

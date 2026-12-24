@@ -9,7 +9,8 @@
 //! - **Replies are drained.** The supervisor answers every publish; a dedicated reader thread
 //!   per connection reads those replies so the socket buffer never fills (which would
 //!   otherwise block the supervisor and stall publishing after a few thousand updates). The
-//!   only thing it keeps is [`SupervisorEvent::Action`], the AI's actions, which wait for
+//!   only things it keeps are [`SupervisorEvent::Action`] and [`SupervisorEvent::RunCommand`],
+//!   the AI's actions and the commands the user approved, which wait for
 //!   [`SupervisorBridge::take_actions`] ([`crate::ai_actions`]).
 //! - **State is re-pushed on reconnect.** While disconnected the bridge retries every
 //!   [`RECONNECT_INTERVAL`] and, once connected, sends the latest snapshots even if nothing
@@ -24,8 +25,8 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info};
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
-    ActionRequest, ActionResult, ClientRole, IpcRequest, MAX_IPC_FRAME_BYTES, PrivacyState,
-    SupervisorEvent, WmState,
+    ActionResult, ClientRole, IpcRequest, MAX_IPC_FRAME_BYTES, PrivacyState, SupervisorEvent,
+    WmState,
 };
 
 /// How often a disconnected bridge retries the supervisor socket.
@@ -50,7 +51,7 @@ pub struct SupervisorBridge {
     tx: SyncSender<BridgeMsg>,
     last_wm: Option<WmState>,
     last_privacy: Option<PrivacyState>,
-    actions: Receiver<(Instant, ActionRequest)>,
+    actions: Receiver<(Instant, SupervisorEvent)>,
 }
 
 impl SupervisorBridge {
@@ -70,9 +71,11 @@ impl SupervisorBridge {
         }
     }
 
-    /// The AI actions that arrived since the last call. Never blocks.
+    /// The AI actions and approved commands ([`SupervisorEvent::Action`] and
+    /// [`SupervisorEvent::RunCommand`], nothing else) that arrived since the last call. Never
+    /// blocks.
     #[must_use]
-    pub fn take_actions(&self) -> Vec<ActionRequest> {
+    pub fn take_actions(&self) -> Vec<SupervisorEvent> {
         self.actions
             .try_iter()
             .filter(|(arrived, _)| arrived.elapsed() < MAX_ACTION_AGE)
@@ -113,7 +116,7 @@ fn enqueue_nonblocking(tx: &SyncSender<BridgeMsg>, msg: BridgeMsg) -> bool {
 }
 
 /// Reads one connection until it ends, passing on actions and discarding everything else.
-fn read_supervisor(stream: UnixStream, actions: &SyncSender<(Instant, ActionRequest)>) {
+fn read_supervisor(stream: UnixStream, actions: &SyncSender<(Instant, SupervisorEvent)>) {
     let limit = u64::try_from(MAX_IPC_FRAME_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
@@ -127,7 +130,8 @@ fn read_supervisor(stream: UnixStream, actions: &SyncSender<(Instant, ActionRequ
         }
         // An oversized frame is read in pieces, none of which decodes.
         if let Ok(text) = std::str::from_utf8(&line)
-            && let Ok(SupervisorEvent::Action(request)) = decode_frame(text)
+            && let Ok(request @ (SupervisorEvent::Action(_) | SupervisorEvent::RunCommand(_))) =
+                decode_frame(text)
         {
             let _ = actions.try_send((Instant::now(), request));
         }
@@ -136,7 +140,7 @@ fn read_supervisor(stream: UnixStream, actions: &SyncSender<(Instant, ActionRequ
 
 fn connect_and_handshake(
     socket_path: &PathBuf,
-    actions: &SyncSender<(Instant, ActionRequest)>,
+    actions: &SyncSender<(Instant, SupervisorEvent)>,
 ) -> Option<UnixStream> {
     if let Some(parent) = socket_path.parent() {
         trellis_proto::runtime_paths::verify_private_dir(parent).ok()?;
@@ -179,7 +183,7 @@ fn send_request(stream: &mut Option<UnixStream>, req: &IpcRequest) {
 fn run_bridge_loop(
     socket_path: &PathBuf,
     rx: &Receiver<BridgeMsg>,
-    actions: &SyncSender<(Instant, ActionRequest)>,
+    actions: &SyncSender<(Instant, SupervisorEvent)>,
 ) {
     let mut stream: Option<UnixStream> = None;
     let mut latest_wm: Option<WmState> = None;
@@ -246,7 +250,7 @@ fn run_bridge_loop(
 
 #[cfg(test)]
 mod tests {
-    use trellis_proto::{ActionReport, DesktopAction};
+    use trellis_proto::{ActionReport, ActionRequest, DesktopAction};
 
     use super::*;
 
@@ -262,9 +266,11 @@ mod tests {
             last_privacy: None,
             actions,
         };
-        let request = |id| ActionRequest {
-            id,
-            action: DesktopAction::FocusWindow { window_id: 1 },
+        let request = |id| {
+            SupervisorEvent::Action(ActionRequest {
+                id,
+                action: DesktopAction::FocusWindow { window_id: 1 },
+            })
         };
         let long_ago = Instant::now()
             .checked_sub(MAX_ACTION_AGE)
@@ -297,13 +303,13 @@ mod tests {
         };
         action_tx.send((
             Instant::now(),
-            ActionRequest {
+            SupervisorEvent::Action(ActionRequest {
                 id: 7,
                 action: DesktopAction::SwitchTag(trellis_proto::ai_actions::TagView {
                     output: None,
                     tag_mask: 0b10,
                 }),
-            },
+            }),
         ))?;
         crate::ai_actions::ActionServer::isolated().tick(&mut server, &mut bridge);
         let sent: Vec<BridgeMsg> = rx.try_iter().collect();

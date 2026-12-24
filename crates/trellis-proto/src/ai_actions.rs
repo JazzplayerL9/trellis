@@ -63,11 +63,14 @@ pub enum ActionGroup {
     /// Ask a window to close (off by default: an app may discard unsaved work).
     #[serde(alias = "close_window")]
     Close,
+    /// Propose a command for a new terminal ([`crate::terminal_command`]). Off by default. Each
+    /// one still needs the user's own Run in the chat panel; no [`DesktopAction`] belongs here.
+    Terminal,
 }
 
 impl ActionGroup {
     /// Every group.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
@@ -76,9 +79,11 @@ impl ActionGroup {
         Self::Volume,
         Self::Brightness,
         Self::Close,
+        Self::Terminal,
     ];
 
-    /// The groups allowed when the user's config says nothing: everything but [`Self::Close`].
+    /// The groups allowed when the user's config says nothing: everything but [`Self::Close`]
+    /// and [`Self::Terminal`].
     pub const DEFAULT: [Self; 7] = [
         Self::Focus,
         Self::Move,
@@ -101,6 +106,7 @@ impl ActionGroup {
             Self::Volume => "volume",
             Self::Brightness => "brightness",
             Self::Close => "close",
+            Self::Terminal => "terminal",
         }
     }
 }
@@ -132,7 +138,8 @@ impl std::str::FromStr for ActionGroup {
 /// allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness"]
 /// ```
 ///
-/// `allow = []` makes the AI read-only again.
+/// `allow = []` makes the AI read-only again. `close` and `terminal` are the groups that
+/// have to be added; `terminal` only lets it propose commands, which the user decides about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiActionsConfig {
@@ -177,7 +184,14 @@ impl AiActionsConfig {
     /// The [`ActionError`] to answer with.
     pub fn check(&self, action: &DesktopAction) -> Result<(), ActionError> {
         action.validate()?;
-        let group = action.group();
+        self.require(action.group())
+    }
+
+    /// Checks that `group` is allowed.
+    ///
+    /// # Errors
+    /// [`ActionErrorCode::NotAllowed`], with a sentence for the model.
+    pub fn require(&self, group: ActionGroup) -> Result<(), ActionError> {
         if self.allows(group) {
             Ok(())
         } else {

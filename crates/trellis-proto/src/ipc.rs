@@ -9,10 +9,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::ai_actions::{ActionRequest, ActionResult, DesktopAction};
+use crate::confirm::{Offer, Proposal};
 use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
 use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
 use crate::state::{PrivacyState, StateDelta, StateSnapshot, WmState};
+use crate::terminal_command::CommandRequest;
 
 /// Hard maximum byte length of any single IPC JSON frame (1 MiB, excluding trailing `\n`).
 pub const MAX_IPC_FRAME_BYTES: usize = 1_048_576;
@@ -123,6 +125,31 @@ pub enum IpcRequest {
     /// Put the last reversible action back ([`ClientRole::AiActions`] only); answered with
     /// [`IpcResponse::Action`].
     UndoAction,
+    /// Show the user a command to approve ([`ClientRole::AiActions`] only); answered with
+    /// [`IpcResponse::Action`] once it is shown or refused, not when the user decides. Added in
+    /// protocol 0.1.3, like the next two. See [`crate::confirm`].
+    ProposeCommand {
+        /// The token of the question this belongs to.
+        question: String,
+        /// The command line.
+        command: String,
+    },
+    /// Show what is proposed for this question on this connection, until it closes
+    /// ([`ClientRole::Shell`] only: the chat panel).
+    ShowOffers {
+        /// The token of the question the panel is showing.
+        question: String,
+    },
+    /// The user's decision about a [`SupervisorEvent::Offer`], on the connection it was
+    /// sent to; answered with [`IpcResponse::Action`].
+    AnswerOffer {
+        /// [`Offer::id`].
+        id: u64,
+        /// Exactly what was shown.
+        shown: Proposal,
+        /// Whether the user agreed.
+        approve: bool,
+    },
     /// Validate a candidate TOML string without applying it, returning ok or exact error.
     ValidateConfigToml {
         /// Raw candidate TOML document.
@@ -146,7 +173,8 @@ pub enum IpcResponse {
     Snapshot(Box<StateSnapshot>),
     /// JSON Schema string in reply to [`IpcRequest::GetConfigSchema`].
     ConfigSchema(String),
-    /// How a [`IpcRequest::PerformAction`] or [`IpcRequest::UndoAction`] ended.
+    /// How a [`IpcRequest::PerformAction`], [`IpcRequest::UndoAction`],
+    /// [`IpcRequest::ProposeCommand`] or [`IpcRequest::AnswerOffer`] ended.
     Action(ActionResult),
     /// Request was rejected due to validation failure, wrong role, or Privacy Blackout.
     Error {
@@ -168,6 +196,14 @@ pub enum SupervisorEvent {
     /// An action for the compositor to carry out and answer with [`IpcRequest::AnswerAction`].
     /// Sent only to a connection that sent [`IpcRequest::ServeActions`].
     Action(ActionRequest),
+    /// A command the user approved, for the compositor to run in a new terminal and answer like
+    /// an action. Sent like [`Self::Action`].
+    RunCommand(CommandRequest),
+    /// Something for the user to decide. Sent only to a connection that sent
+    /// [`IpcRequest::ShowOffers`].
+    Offer(Offer),
+    /// The offer with this id can no longer be answered: stop showing it.
+    OfferGone(u64),
     /// Notice sent immediately before the supervisor disconnects a client due to Privacy Blackout.
     PrivacyBlackoutDisconnect,
 }

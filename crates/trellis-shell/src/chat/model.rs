@@ -66,6 +66,9 @@ pub struct Reply {
     pending: String,
     /// How it stands.
     pub state: ReplyState,
+    /// A proposal made in it waits for the user: nothing it says is shown or copied, so that it
+    /// cannot argue for it.
+    pub hidden: bool,
     bytes: usize,
     truncated: bool,
 }
@@ -77,6 +80,7 @@ impl Reply {
             parts: Vec::new(),
             pending: String::new(),
             state: ReplyState::Running,
+            hidden: false,
             bytes: 0,
             truncated: false,
         }
@@ -431,9 +435,32 @@ impl ChatModel {
             .rev()
             .filter(|m| id.is_none_or(|id| m.id == id))
             .find_map(|m| match &m.body {
-                Body::Reply(reply) => Some(reply.text()).filter(|t| !t.is_empty()),
-                Body::User(_) => None,
+                Body::Reply(reply) if reply.hidden || !reply.text().is_empty() => Some(reply),
+                Body::Reply(_) | Body::User(_) => None,
             })
+            // Not "the one before it": what is copied must not be a surprise.
+            .filter(|reply| !reply.hidden)
+            .map(Reply::text)
+    }
+
+    /// Hides what the newest reply says, or shows it again.
+    pub fn set_reply_hidden(&mut self, hidden: bool) {
+        if let Some(message) = self.messages.last_mut()
+            && let Body::Reply(reply) = &mut message.body
+            && reply.hidden != hidden
+        {
+            reply.hidden = hidden;
+            message.revision += 1;
+        }
+    }
+
+    /// The newest question.
+    #[must_use]
+    pub fn question(&self) -> Option<&str> {
+        self.messages.iter().rev().find_map(|m| match &m.body {
+            Body::User(text) => Some(text.as_str()),
+            Body::Reply(_) => None,
+        })
     }
 }
 

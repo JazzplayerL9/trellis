@@ -13,6 +13,8 @@ use trellis_proto::{
 
 use crate::actions::ActionDesk;
 
+mod confirm;
+
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
 const BROADCAST_CAPACITY: usize = 256;
 
@@ -50,7 +52,7 @@ impl SleepLockStatus {
 }
 
 /// The answer to a request the caller's role may not make.
-fn denied(message: &str) -> IpcResponse {
+pub(crate) fn denied(message: &str) -> IpcResponse {
     IpcResponse::Error {
         code: "permission_denied".to_owned(),
         message: message.to_owned(),
@@ -439,6 +441,13 @@ impl SupervisorBroker {
             IpcRequest::ServeActions | IpcRequest::AnswerAction { .. } => {
                 denied("only the compositor may carry out actions")
             }
+            IpcRequest::ProposeCommand { question, command } => {
+                IpcResponse::Action(self.propose_command(role, &question, command).await)
+            }
+            // The server itself takes these from the chat panel's connection.
+            IpcRequest::ShowOffers { .. } | IpcRequest::AnswerOffer { .. } => {
+                denied("only the chat panel may confirm proposals")
+            }
             IpcRequest::PerformAction(action) => {
                 IpcResponse::Action(self.perform_action(role, action).await)
             }
@@ -679,6 +688,8 @@ impl SupervisorBroker {
             // `send_replace` would self-deadlock) and stores it even with no subscribers.
             self.privacy_active_tx
                 .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+            // Under the same guard a proposal is checked under, so none slips in behind this.
+            self.actions.confirm().end(None);
         }
         let _ = self.delta_tx.send(StateDelta::PrivacyUpdated(new_privacy));
         let _ = self

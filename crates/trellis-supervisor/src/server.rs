@@ -10,13 +10,13 @@ use tracing::{debug, info, warn};
 use trellis_proto::StateDelta;
 use trellis_proto::line_reader::BoundedLineReader;
 use trellis_proto::{
-    ActionRequest, ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES,
-    SupervisorEvent,
+    ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent,
     ipc::{decode_frame, encode_frame},
 };
 
 use crate::actions::ServingLink;
-use crate::broker::SupervisorBroker;
+use crate::broker::{SupervisorBroker, denied};
+use crate::confirm::ConfirmingPanel;
 use crate::error::SupervisorError;
 use crate::role_verify::RoleVerifier;
 
@@ -229,6 +229,8 @@ struct ClientSession {
     binding: ConnectionBinding,
     /// Set once a compositor offered to carry out AI actions on this connection.
     serving: Option<ServingLink>,
+    /// Set while the chat panel shows a question on this connection.
+    confirming: Option<ConfirmingPanel>,
 }
 
 enum ClientControl {
@@ -326,13 +328,7 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
         session.subscribed = true;
     }
 
-    let resp = if matches!(req, IpcRequest::ServeActions) && session.role == ClientRole::Compositor
-    {
-        session.serving = Some(broker.actions().open_link());
-        IpcResponse::Ok
-    } else {
-        broker.handle_request(session.role, req).await
-    };
+    let resp = respond(req, session, broker).await;
     if send_event(write_half, &SupervisorEvent::Response(resp))
         .await
         .is_ok()
@@ -343,8 +339,48 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
     }
 }
 
+/// Answers a request: here if it is about this very connection, else by the broker.
+async fn respond(
+    req: IpcRequest,
+    session: &mut ClientSession,
+    broker: &SupervisorBroker,
+) -> IpcResponse {
+    match (req, session.role) {
+        (IpcRequest::ServeActions, ClientRole::Compositor) => {
+            session.serving = Some(broker.actions().open_link());
+            IpcResponse::Ok
+        }
+        (IpcRequest::ShowOffers { question }, ClientRole::Shell) => {
+            match broker.show_offers(question).await {
+                Ok(panel) => {
+                    session.confirming = Some(panel);
+                    IpcResponse::Ok
+                }
+                Err(why) => denied(why),
+            }
+        }
+        (IpcRequest::AnswerOffer { id, shown, approve }, ClientRole::Shell) => {
+            match &session.confirming {
+                Some(panel) => {
+                    IpcResponse::Action(broker.answer_offer(panel, id, &shown, approve).await)
+                }
+                None => denied("nothing was offered on this connection"),
+            }
+        }
+        (req, role) => broker.handle_request(role, req).await,
+    }
+}
+
+/// What to tell the chat panel next; never resolves on any other connection.
+async fn next_offer(confirming: &mut Option<ConfirmingPanel>) -> Option<SupervisorEvent> {
+    match confirming {
+        Some(panel) => panel.next().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The next action for this connection; never resolves on one that does not serve actions.
-async fn next_action(serving: &mut Option<ServingLink>) -> Option<ActionRequest> {
+async fn next_action(serving: &mut Option<ServingLink>) -> Option<SupervisorEvent> {
     match serving {
         Some(link) => link.next().await,
         None => std::future::pending().await,
@@ -371,6 +407,7 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: Co
         peer_pid,
         binding,
         serving: None,
+        confirming: None,
     };
     let mut delta_rx = broker.subscribe_deltas();
     let mut privacy_rx = broker.subscribe_privacy_active();
@@ -429,12 +466,23 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: Co
             action = next_action(&mut session.serving) => {
                 match action {
                     Some(request) => {
-                        if send_event(&mut write_half, &SupervisorEvent::Action(request)).await.is_err() {
+                        if send_event(&mut write_half, &request).await.is_err() {
                             break;
                         }
                     }
                     // A newer connection took over.
                     None => session.serving = None,
+                }
+            }
+            offer = next_offer(&mut session.confirming) => {
+                match offer {
+                    Some(event) => {
+                        if send_event(&mut write_half, &event).await.is_err() {
+                            break;
+                        }
+                    }
+                    // Blackout or a newer question ended this one.
+                    None => session.confirming = None,
                 }
             }
             read_res = reader.read_line() => {

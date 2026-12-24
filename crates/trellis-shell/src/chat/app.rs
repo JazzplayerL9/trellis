@@ -32,9 +32,13 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::SlotPool;
 use thiserror::Error;
+use trellis_proto::ActionGroup;
 use trellis_proto::ai_voice_config::AiVoiceConfig;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
+use trellis_proto::confirm::Offer;
+
+use super::confirm::{Card, ConfirmMessage, Link};
 use super::control::{Claim, Instance};
 use super::editor::MAX_INPUT_BYTES;
 use super::keyboard::Keyboard;
@@ -95,6 +99,8 @@ pub(super) enum Incoming {
     Signal(ChatSignal),
     /// Something from run number `.0`.
     Run(u64, RunMessage),
+    /// Something about the commands proposed in run number `.0`.
+    Confirm(u64, ConfirmMessage),
     /// Clipboard text.
     Pasted(String),
     /// Why the built-in voice cannot speak.
@@ -173,6 +179,16 @@ pub(super) struct App {
     ai: PathBuf,
     run: Option<Run>,
     runs: u64,
+    /// The user's config lets the AI propose commands.
+    commands_allowed: bool,
+    /// The supervisor's line for the current question, number [`Self::runs`].
+    link: Option<Link>,
+    /// What waits for the user's decision, always from question number [`Self::runs`].
+    card: Option<Card>,
+    /// The current reply made a proposal and is not read aloud any more.
+    silent: bool,
+    /// When a key was last used.
+    last_key: Option<Instant>,
     speaker: Speaker,
 }
 
@@ -181,6 +197,7 @@ impl App {
     fn load_look(&mut self) {
         let config = load_user_config_or_default();
         self.theme = ResolvedTheme::from_config(&config.theme);
+        self.commands_allowed = config.ai.actions.require(ActionGroup::Terminal).is_ok();
         self.voice_config = config.ai.voice;
         self.body = TextRenderer::system(&config.theme.font_family);
         self.renew_fonts();
@@ -250,8 +267,9 @@ impl App {
         }
     }
 
-    /// Closes the panel. A running reply goes on; speech stops.
+    /// Closes the panel. A running reply goes on, without proposing commands; speech stops.
     pub(super) fn close(&mut self) {
+        self.end_question();
         self.panel = None;
         self.areas.clear();
         self.keyboard.release_all();
@@ -263,6 +281,7 @@ impl App {
         match incoming {
             Incoming::Signal(signal) => self.on_signal(signal),
             Incoming::Run(id, message) => self.on_run(id, message),
+            Incoming::Confirm(id, message) => self.on_confirm(id, message),
             Incoming::Pasted(text) => {
                 if self.panel.is_some() && self.model.paste(&text) {
                     self.dirty = true;
@@ -308,7 +327,7 @@ impl App {
         }
         match message {
             RunMessage::Event(event) => {
-                let open = self.panel.is_some();
+                let open = self.panel.is_some() && !self.silent;
                 // A stopped reply may still have events under way.
                 let mut spoken = if self.model.phase() == Phase::Running {
                     self.speaker.hear(&self.voice_config, &event, open)
@@ -334,15 +353,113 @@ impl App {
         }
     }
 
+    /// Nothing more can be proposed for the current question, and what was is withdrawn.
+    fn end_question(&mut self) {
+        self.link = None;
+        self.drop_card();
+    }
+
+    /// Takes the card away and shows the reply's text again.
+    fn drop_card(&mut self) -> Option<Card> {
+        let card = self.card.take()?;
+        self.model.set_reply_hidden(false);
+        self.dirty = true;
+        Some(card)
+    }
+
+    fn show_offer(&mut self, offer: Offer) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        let question = self.model.question().unwrap_or_default();
+        let (id, what) = (offer.id, offer.what.clone());
+        self.card = Card::new(offer, (link.token(), question), Instant::now());
+        if self.card.is_none() {
+            let _ = link.answer(id, what, false);
+            return;
+        }
+        self.model.set_reply_hidden(true);
+        self.speaker.stop();
+        self.silent = true;
+    }
+
+    fn on_confirm(&mut self, id: u64, message: ConfirmMessage) {
+        // What an earlier question's connection still had to say.
+        if id != self.runs || self.link.is_none() {
+            return;
+        }
+        self.dirty = true;
+        match message {
+            ConfirmMessage::Offer(offer) => self.show_offer(offer),
+            ConfirmMessage::Gone(id) => {
+                if self.card.as_ref().is_some_and(|card| card.id() == id) {
+                    self.drop_card();
+                    self.model.set_notice("The proposal has expired");
+                }
+            }
+            ConfirmMessage::Answered(Ok(report)) => self.model.set_notice(&report.summary),
+            ConfirmMessage::Answered(Err(error)) => self.model.set_notice(&error.message),
+            ConfirmMessage::Closed => self.end_question(),
+        }
+    }
+
+    /// The user decided about the command on screen. Called for real input only.
+    fn decide(&mut self, approve: bool) {
+        let (Some(card), Some(link)) = (self.drop_card(), &self.link) else {
+            return;
+        };
+        self.dirty = true;
+        if link
+            .answer(card.id(), card.what().clone(), approve)
+            .is_err()
+        {
+            self.model.set_notice("The supervisor is gone; nothing ran");
+        }
+    }
+
+    /// Takes Enter and Escape while a command waits. Returns whether the key was for it.
+    fn decide_by_key(&mut self, command: &Command, before: Option<Instant>) -> bool {
+        let Some(card) = &self.card else {
+            return false;
+        };
+        let box_empty = self.model.editor.text().is_empty();
+        match command {
+            Command::Close => self.decide(false),
+            Command::Send if box_empty => {
+                let on_screen = self.areas.iter().any(|a| a.hit == Hit::Run(card.id()));
+                if on_screen && card.takes_enter(Instant::now(), before, box_empty) {
+                    self.decide(true);
+                } else {
+                    self.too_soon();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn too_soon(&mut self) {
+        self.dirty = true;
+        self.model
+            .set_notice("Read the command first, then press Run again");
+    }
+
     fn send(&mut self) {
+        // Before the new question is there: the card belongs to the old one.
+        if self.model.phase() == Phase::Idle && !self.model.editor.text().trim().is_empty() {
+            self.end_question();
+        }
         let Some(ask) = self.model.submit() else {
             return;
         };
         self.speaker.new_reply();
         self.view.scroll_to_end();
         self.runs += 1;
+        self.link = self.open_link();
+        self.silent = false;
         let sender = self.sender.clone();
-        let started = Run::start(&self.ai, self.runs, &ask, move |id, message| {
+        let question = self.link.as_ref().map(Link::token);
+        let started = Run::start(&self.ai, self.runs, &ask, question, move |id, message| {
             let _ = sender.send(Incoming::Run(id, message));
         });
         match started {
@@ -351,7 +468,20 @@ impl App {
         }
     }
 
+    /// The line for commands proposed in the run that starts now, if the user allows any.
+    fn open_link(&self) -> Option<Link> {
+        if !self.commands_allowed {
+            return None;
+        }
+        let socket = trellis_proto::runtime_paths::default_supervisor_socket_path().ok()?;
+        let (sender, id) = (self.sender.clone(), self.runs);
+        Link::open(socket, move |message| {
+            let _ = sender.send(Incoming::Confirm(id, message));
+        })
+    }
+
     fn stop_run(&mut self) {
+        self.end_question();
         if self.model.stop()
             && let Some(run) = &self.run
         {
@@ -361,6 +491,7 @@ impl App {
 
     /// A key went down (`code` is its evdev code).
     pub(super) fn key_pressed(&mut self, code: u32) {
+        let before = self.last_key.replace(Instant::now());
         let Some(command) = self.keyboard.command(code) else {
             return;
         };
@@ -371,6 +502,7 @@ impl App {
                     return TimeoutAction::Drop;
                 };
                 if let Some(command) = app.keyboard.command(code) {
+                    app.last_key = Some(Instant::now());
                     app.perform(command);
                 }
                 TimeoutAction::ToDuration(interval)
@@ -379,7 +511,9 @@ impl App {
                 tracing::warn!(error = %err.error, "key repeat is unavailable");
             }
         }
-        self.perform(command);
+        if !self.decide_by_key(&command, before) {
+            self.perform(command);
+        }
     }
 
     fn perform(&mut self, command: Command) {
@@ -433,6 +567,16 @@ impl App {
                 self.model.new_conversation();
             }
             Hit::Copy(id) => self.copy(Some(id)),
+            // Only for the command that is on screen now.
+            Hit::Run(id) | Hit::Cancel(id) => {
+                let now = Instant::now();
+                let run = hit == Hit::Run(id);
+                match &self.card {
+                    Some(card) if card.id() != id => {}
+                    Some(card) if run && !card.takes_click(now) => self.too_soon(),
+                    _ => self.decide(run),
+                }
+            }
         }
     }
 
@@ -549,7 +693,7 @@ impl App {
             (w, h),
             &self.theme,
             &self.fonts,
-            &self.model,
+            (&self.model, self.card.as_ref()),
             &mut self.view,
         );
         let surface = panel.layer.wl_surface();
@@ -558,7 +702,12 @@ impl App {
         surface.frame(&self.qh, surface.clone());
         buffer.attach_to(surface).map_err(|e| e.to_string())?;
         panel.layer.commit();
-        panel.waiting_since = Some(Instant::now());
+        let now = Instant::now();
+        panel.waiting_since = Some(now);
+        if let Some(card) = &mut self.card {
+            let run = Hit::Run(card.id());
+            card.drawn(now, self.areas.iter().any(|a| a.hit == run));
+        }
         Ok(())
     }
 }
@@ -675,6 +824,11 @@ fn connect(
         ai: ai_program(),
         run: None,
         runs: 0,
+        commands_allowed: false,
+        link: None,
+        card: None,
+        silent: false,
+        last_key: None,
         speaker,
     };
     // Seats, keyboard and output scale first, so the first frame is right and gets the focus.

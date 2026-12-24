@@ -304,6 +304,9 @@ pub struct MessageLayout {
     tail: Vec<Section>,
 }
 
+/// Shown in place of a reply while a proposal made in it waits for the user.
+const HIDDEN_TEXT: &str = "The AI's text is hidden until you decide about its proposal below.";
+
 impl MessageLayout {
     /// The message's sections from top to bottom.
     pub fn sections(&self) -> impl Iterator<Item = &Section> {
@@ -331,6 +334,16 @@ impl MessageLayout {
     }
 
     fn reply(&mut self, reply: &Reply, width: u32, fonts: &Fonts) {
+        if reply.hidden {
+            // Laid out anew when it is shown again.
+            self.finished.clear();
+            self.blocks.clear();
+            self.parts = 0;
+            self.header = vec![section(fonts, width, |w| {
+                w.label(HIDDEN_TEXT, Tone::Muted);
+            })];
+            return;
+        }
         let pending = reply.pending_text();
         let writing = !pending.trim().is_empty();
         let who = reply

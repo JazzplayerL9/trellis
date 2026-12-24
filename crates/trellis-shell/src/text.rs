@@ -548,6 +548,13 @@ impl TextRenderer {
         matches!(self.engine, Engine::Pixel)
     }
 
+    /// Whether every printable ASCII character has a glyph of its own. The pixel font has none
+    /// for lowercase letters.
+    #[must_use]
+    pub fn shows_ascii(&self) -> bool {
+        !self.is_pixel_fallback() && ('!'..='~').all(|ch| self.has_glyph(ch))
+    }
+
     /// Human-readable list of the faces in use (paths or labels), for logs.
     #[must_use]
     pub fn description(&self) -> &str {
