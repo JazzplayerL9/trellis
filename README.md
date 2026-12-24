@@ -62,6 +62,34 @@ position = "center"     # "center", "top" or "bottom"
 
 Without `bemenu` or `j4-dmenu-desktop` on `PATH`, `Super+R` falls back to the older terminal launcher (`foot` running `trellis-shell --launcher`).
 
+### Startup Programs and the Polkit Agent
+
+At login, `trellis-comp --session` (the process that outlives `trellis-reload`) starts, once the compositor is ready:
+
+1. the **polkit authentication agent** (password prompts for NetworkManager, ProtonVPN, `pkexec`, ...): `/usr/lib/polkit-kde-authentication-agent-1` by default, falling back to polkit-gnome, lxqt-policykit or mate-polkit if it is missing;
+2. **XDG autostart** entries from `~/.config/autostart/` and `/etc/xdg/autostart/` (a file in your directory overrides the system file with the same name; `Hidden=true`, `X-GNOME-Autostart-enabled=false`, `OnlyShowIn` not listing `Trellis` or `NotShowIn` listing it, and a missing `TryExec` or program all skip an entry);
+3. your `[[autostart]]` entries.
+
+```toml
+[session]
+xdg_autostart = true                      # false: only the polkit agent and [[autostart]]
+autostart_skip = ["pam_kwallet_init"]     # desktop-file ids never started (default shown)
+polkit_agent = "/usr/lib/polkit-kde-authentication-agent-1"   # "" disables it
+
+[[autostart]]
+name = "notes"
+command = "foot"
+args = ["-e", "nvim"]
+```
+
+Each app runs in its own `systemd --user` scope (`app-trellis-<id>-<random>.scope` in `app.slice`) with the session environment (`XDG_CURRENT_DESKTOP=Trellis`, `WAYLAND_DISPLAY`, `DISPLAY`). After `trellis-reload`, apps that are still running (Qt6 apps reconnect) are left alone, and apps that died with the old compositor are started again, once; an app you quit stays closed until the next login (the polkit agent is always brought back at the next reload), and an app that keeps exiting within a minute of starting is given up on after 3 tries.
+
+```sh
+trellis-session autostart --dry-run          # what would start at login, and why the rest is skipped
+journalctl --user -u 'app-trellis-*'         # the apps' output and start/stop messages
+systemctl --user list-units 'app-trellis-*'  # what is running now
+```
+
 ### System Tray (`StatusNotifierItem`)
 
 The bar shows tray icons just left of the clock: Insync, KeePassXC, Proton VPN, Discord, Steam and any other app that speaks `StatusNotifierItem` / `AppIndicator` over the session bus. Left click activates the app, middle click is its secondary action, scrolling is passed on, and right click opens the app's menu (labels, separators, checkboxes, radio items, submenus, disabled rows) as a popup that `Escape` or a click elsewhere closes. If no other program provides `org.kde.StatusNotifierWatcher`, the bar provides it. NetworkManager's applet needs its indicator mode to show up:
@@ -85,6 +113,7 @@ Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and
 | `trellis-supervisor` (config hot-reload, State Graph broker, Privacy gate, logind/UPower/PipeWire bridges) | 1–2 | Working, verified on hardware |
 | `trellis-comp` (`dwl` tiling, per-workspace layouts/focus, rules, scratchpads, popups, `XWayland`, `ext-session-lock-v1`, bare-metal `--drm`, `ShmTextureCache` + zero-copy `dmabuf`) | 1–2 | Daily-driver on bare metal |
 | `trellis-comp --session` live reloads (socket handover, `shpool` terminals, Qt6 reconnect, graceful browser close & relaunch) | 2 | Working, verified on hardware |
+| Session autostart (XDG autostart, `[[autostart]]`, polkit agent in `systemd --user` scopes; restarted after `trellis-reload` only if the reload killed them; `trellis-session autostart --dry-run`) | 2 | Tested with a fake spawner; not yet verified on hardware |
 | `trellis-shell` (`wlr-layer-shell` bar, `Super+R` terminal launcher fallback, `--exec-app` Chromium/Brave `kwallet6`/`gnome-libsecret` detection) | 1–2 | Working, verified on hardware |
 | `Super+R` themed bemenu launcher (`j4-dmenu-desktop` + `bemenu`, `[launcher]` config; general `wlr-layer-shell` placement and exclusive keyboard focus) | 2 | Headless E2E-tested; not yet verified on hardware |
 | `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |

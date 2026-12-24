@@ -15,6 +15,7 @@ pub use crate::launcher_config::{
     DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
     MAX_LAUNCHER_ARGS, MAX_LAUNCHER_LINES,
 };
+pub use crate::session_config::SessionConfig;
 
 /// Minimum supported master-area fraction in master-stack tiling.
 pub const MIN_MFACT: f32 = 0.1;
@@ -145,8 +146,12 @@ pub struct TrellisConfig {
     pub privacy: PrivacyConfig,
     /// Ordered list of regex window matching rules evaluated on window creation and reload.
     pub rules: Vec<WindowRuleConfig>,
-    /// Applications launched automatically inside `systemd --user` scopes on login.
+    /// Applications launched automatically inside `systemd --user` scopes on login, in
+    /// addition to XDG autostart (see [`SessionConfig`]).
     pub autostart: Vec<AutostartEntry>,
+    /// What the login session starts besides the compositor (`[session]`): XDG autostart,
+    /// the skip list, and the polkit agent.
+    pub session: SessionConfig,
     /// Co-developer workshop hooks (`[workshop]`), such as the `Super+N` quick-note command.
     pub workshop: WorkshopConfig,
     /// The AI loop's providers and their fallback order (`[ai]`), read by `trellis-ai`.
@@ -201,8 +206,20 @@ impl Default for TrellisConfig {
                     sticky: None,
                     scratchpad: None,
                 },
+                // Password prompts from the session's polkit agent are small dialogs: tiling
+                // one would squash every other window to make room for it.
+                WindowRuleConfig {
+                    name: "polkit-agent".to_owned(),
+                    app_id_regex: Some(POLKIT_AGENT_APP_ID_REGEX.to_owned()),
+                    title_regex: None,
+                    tag: None,
+                    floating: Some(true),
+                    sticky: None,
+                    scratchpad: None,
+                },
             ],
             autostart: Vec::new(),
+            session: SessionConfig::default(),
             workshop: WorkshopConfig::default(),
             ai: AiConfig::default(),
             launcher: LauncherConfig::default(),
@@ -239,7 +256,19 @@ impl TrellisConfig {
         }
         for (idx, entry) in self.autostart.iter().enumerate() {
             entry.validate(idx)?;
+            if self
+                .autostart
+                .iter()
+                .take(idx)
+                .any(|earlier| earlier.name == entry.name)
+            {
+                return Err(ProtoError::Validation {
+                    field: format!("autostart[{idx}].name"),
+                    reason: format!("duplicate autostart name `{}`", entry.name),
+                });
+            }
         }
+        self.session.validate()?;
         self.workshop.validate()?;
         self.ai.validate()?;
         self.launcher.validate()?;
@@ -888,11 +917,22 @@ impl WindowRuleConfig {
     }
 }
 
+/// Wayland `app_id`s of the known polkit agents' password dialogs (KDE, GNOME, `LXQt`, MATE),
+/// floated by the default `polkit-agent` window rule.
+pub const POLKIT_AGENT_APP_ID_REGEX: &str = r"^(org\.kde\.polkit-kde-authentication-agent-1|polkit-gnome-authentication-agent-1|lxqt-policykit-agent|polkit-mate-authentication-agent-1)$";
+
+/// Longest accepted [`AutostartEntry::name`].
+pub const MAX_AUTOSTART_NAME_BYTES: usize = 128;
+
 /// Application launched automatically on session startup inside a `systemd --user` scope.
+///
+/// Started once per login by `trellis-comp --session`, together with XDG autostart entries,
+/// under the same reload rules (see `trellis-comp`'s `autostart` module).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutostartEntry {
-    /// Logical name used for the systemd scope (`app-trellis-<name>.scope`).
+    /// Logical name, unique among `[[autostart]]` entries; the systemd scope is
+    /// `app-trellis-<name, escaped>-<random>.scope`.
     pub name: String,
     /// Executable path or binary name.
     pub command: String,
@@ -902,15 +942,25 @@ pub struct AutostartEntry {
 }
 
 impl AutostartEntry {
-    /// Validates that autostart `name` and `command` are non-empty.
+    /// Validates that autostart `name` and `command` are non-empty, and that `name` has no
+    /// control characters and is at most [`MAX_AUTOSTART_NAME_BYTES`].
     ///
     /// # Errors
-    /// Returns [`ProtoError::Validation`] if either string is blank.
+    /// Returns [`ProtoError::Validation`] if either string is blank or `name` is malformed.
     pub fn validate(&self, index: usize) -> Result<(), ProtoError> {
         if self.name.trim().is_empty() {
             return Err(ProtoError::Validation {
                 field: format!("autostart[{index}].name"),
                 reason: "autostart entry name cannot be empty".to_owned(),
+            });
+        }
+        if self.name.chars().any(char::is_control) || self.name.len() > MAX_AUTOSTART_NAME_BYTES {
+            return Err(ProtoError::Validation {
+                field: format!("autostart[{index}].name"),
+                reason: format!(
+                    "autostart entry name must have no control characters and at most \
+                     {MAX_AUTOSTART_NAME_BYTES} bytes"
+                ),
             });
         }
         if self.command.trim().is_empty() {
@@ -1876,5 +1926,79 @@ mod tests {
             Ok(())
         );
         assert!(validate_ai_endpoint(&format!("http://{}:80", "a".repeat(247))).is_err());
+    }
+
+    #[test]
+    fn session_section_parses_validates_and_rejects_duplicate_autostart_names()
+    -> Result<(), ProtoError> {
+        let cfg = TrellisConfig::parse_and_validate(
+            "[session]\nxdg_autostart = false\nautostart_skip = [\"baloo_file\"]\npolkit_agent = \"\"\n",
+        )?;
+        assert!(!cfg.session.xdg_autostart);
+        assert_eq!(cfg.session.skip_ids(), ["baloo_file"]);
+        assert_eq!(cfg.session.polkit_agent, "");
+        assert_eq!(
+            TrellisConfig::parse_and_validate("")?.session,
+            SessionConfig::default()
+        );
+        assert!(TrellisConfig::parse_and_validate("[session]\nbogus = 1\n").is_err());
+        assert!(
+            TrellisConfig::parse_and_validate("[session]\npolkit_agent = \"agent\"\n").is_err()
+        );
+
+        let dup = "[[autostart]]\nname = \"a\"\ncommand = \"x\"\n[[autostart]]\nname = \"a\"\ncommand = \"y\"\n";
+        assert!(
+            matches!(TrellisConfig::parse_and_validate(dup), Err(ProtoError::Validation { field, .. }) if field == "autostart[1].name")
+        );
+        let distinct = dup.replacen(
+            "name = \"a\"\ncommand = \"y\"",
+            "name = \"b\"\ncommand = \"y\"",
+            1,
+        );
+        assert_eq!(
+            TrellisConfig::parse_and_validate(&distinct)?
+                .autostart
+                .len(),
+            2
+        );
+        let ctl = AutostartEntry {
+            name: "a\tb".to_owned(),
+            command: "x".to_owned(),
+            args: vec![],
+        };
+        assert!(ctl.validate(0).is_err());
+        let long = AutostartEntry {
+            name: "n".repeat(MAX_AUTOSTART_NAME_BYTES + 1),
+            command: "x".to_owned(),
+            args: vec![],
+        };
+        assert!(long.validate(0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn default_rules_float_known_polkit_dialogs_only() -> Result<(), regex::Error> {
+        let re = Regex::new(POLKIT_AGENT_APP_ID_REGEX)?;
+        for id in [
+            "org.kde.polkit-kde-authentication-agent-1",
+            "polkit-gnome-authentication-agent-1",
+            "lxqt-policykit-agent",
+            "polkit-mate-authentication-agent-1",
+        ] {
+            assert!(re.is_match(id), "{id}");
+        }
+        for id in [
+            "org.kde.polkit-kde-authentication-agent-10",
+            "xorg.kde.polkit-kde-authentication-agent-1",
+            "foot",
+        ] {
+            assert!(!re.is_match(id), "{id}");
+        }
+        let rule = TrellisConfig::default()
+            .rules
+            .into_iter()
+            .find(|r| r.name == "polkit-agent");
+        assert_eq!(rule.and_then(|r| r.floating), Some(true));
+        Ok(())
     }
 }

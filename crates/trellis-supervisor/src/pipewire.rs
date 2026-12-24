@@ -344,6 +344,8 @@ impl PwDumpJsonFramer {
 ///
 /// `pw-dump --monitor` emits an initial full array followed by incremental arrays
 /// containing only changed or removed objects (`info: null` indicates deletion).
+/// Nodes and devices are resent whole, but a metadata object lists only the entries that
+/// changed (none at all when a key was deleted), so those are merged entry by entry.
 #[derive(Debug, Default)]
 pub struct PwDumpGraphTracker {
     objects: HashMap<u64, Value>,
@@ -364,7 +366,11 @@ impl PwDumpGraphTracker {
                     {
                         let _ = self.objects.remove(&id);
                     } else {
-                        let _ = self.objects.insert(id, obj.clone());
+                        let mut updated = obj.clone();
+                        if let Some(previous) = self.objects.get(&id) {
+                            keep_unmentioned_metadata(previous, &mut updated);
+                        }
+                        let _ = self.objects.insert(id, updated);
                     }
                 }
             }
@@ -373,6 +379,31 @@ impl PwDumpGraphTracker {
         let serialized = serde_json::to_string(&merged)?;
         parse_pw_dump_snapshot(&serialized)
     }
+}
+
+/// Copies the metadata entries of `previous` that `updated` does not mention into `updated`.
+///
+/// Observed with `pw-dump --monitor` (`PipeWire` 1.6.12): setting any key on the `default`
+/// metadata object sends that key alone. Replacing the object would forget
+/// `default.audio.sink`, and the reported volume would come from some other sink.
+fn keep_unmentioned_metadata(previous: &Value, updated: &mut Value) {
+    let Some(old) = previous.get("metadata").and_then(Value::as_array) else {
+        return;
+    };
+    let Some(new) = updated.get_mut("metadata").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let kept: Vec<Value> = old
+        .iter()
+        .filter(|entry| {
+            !new.iter().any(|changed| {
+                changed.get("subject") == entry.get("subject")
+                    && changed.get("key") == entry.get("key")
+            })
+        })
+        .cloned()
+        .collect();
+    new.extend(kept);
 }
 
 /// Maximum bytes read from `pw-dump` in one chunk before handing them to the framer.
@@ -573,6 +604,61 @@ fn decode_utf8_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sink node as `pw-dump` prints it, at the given (cubic) channel volume.
+    fn sink(id: u64, name: &str, volume: f64) -> Value {
+        serde_json::json!({
+            "id": id,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+                "state": "idle",
+                "props": { "media.class": "Audio/Sink", "node.name": name },
+                "params": { "Props": [{ "mute": false, "channelVolumes": [volume, volume] }] }
+            }
+        })
+    }
+
+    /// The `default` metadata object carrying only `entries`.
+    fn default_metadata(entries: &Value) -> Value {
+        serde_json::json!({
+            "id": 39,
+            "type": "PipeWire:Interface:Metadata",
+            "props": { "metadata.name": "default" },
+            "metadata": entries
+        })
+    }
+
+    #[test]
+    fn partial_metadata_updates_keep_the_default_sink() -> Result<(), serde_json::Error> {
+        let mut tracker = PwDumpGraphTracker::default();
+        let mut apply =
+            |objects: Vec<Value>| tracker.apply_frame(&Value::Array(objects).to_string());
+        // Several other sinks at 100%, so falling back to any of them shows.
+        let mut objects: Vec<Value> = (50..58)
+            .map(|id| sink(id, &format!("hdmi{id}"), 1.0))
+            .collect();
+        objects.push(sink(60, "speaker", 0.125));
+        objects.push(default_metadata(&serde_json::json!([
+            { "subject": 0, "key": "default.audio.sink", "value": { "name": "speaker" } }
+        ])));
+        assert_eq!(apply(objects)?.sink_volume_pct, 50);
+
+        // Another key alone, then the empty list sent when a key is deleted.
+        for entries in [
+            serde_json::json!([{ "subject": 0, "key": "trellis.probe", "value": 1 }]),
+            serde_json::json!([]),
+        ] {
+            assert_eq!(apply(vec![default_metadata(&entries)])?.sink_volume_pct, 50);
+        }
+        assert_eq!(apply(vec![sink(60, "speaker", 0.0)])?.sink_volume_pct, 0);
+
+        // A changed default still replaces the old one.
+        let hdmi = serde_json::json!([
+            { "subject": 0, "key": "default.audio.sink", "value": { "name": "hdmi50" } }
+        ]);
+        assert_eq!(apply(vec![default_metadata(&hdmi)])?.sink_volume_pct, 100);
+        Ok(())
+    }
 
     const SAMPLE_PW_DUMP: &str = r#"[
       {

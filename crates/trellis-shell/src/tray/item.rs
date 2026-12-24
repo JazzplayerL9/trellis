@@ -35,6 +35,10 @@ impl ItemStatus {
     }
 }
 
+/// The `Menu` path KDE's `KStatusNotifierItem` publishes when it has no dbusmenu (Plasma's
+/// `statusnotifieritemsource.cpp` checks for the same string).
+pub const NO_DBUSMENU: &str = "/NO_DBUSMENU";
+
 /// One raw `IconPixmap` entry: width, height, ARGB32 network-order bytes.
 pub type RawPixmap = (i32, i32, Vec<u8>);
 
@@ -59,7 +63,7 @@ pub struct ItemProps {
     pub icon_theme_path: String,
     /// `ToolTip` title (falling back to its description).
     pub tooltip: String,
-    /// `Menu`: the dbusmenu object path, if any (`/` or empty counts as none).
+    /// `Menu`: the dbusmenu object path, if any (empty, `/` and [`NO_DBUSMENU`] mean none).
     pub menu: Option<String>,
     /// `ItemIsMenu`: the item only supports the menu, so a left click opens it.
     pub item_is_menu: bool,
@@ -133,7 +137,7 @@ pub fn parse_item_props<S: std::hash::BuildHasher>(
         attention_pixmaps: pixmaps(map.get("AttentionIconPixmap").map(|v| &**v)),
         icon_theme_path: string(map, "IconThemePath"),
         tooltip: tooltip(map.get("ToolTip").map(|v| &**v)),
-        menu: (!menu.is_empty() && menu != "/").then_some(menu),
+        menu: (!menu.is_empty() && menu != "/" && menu != NO_DBUSMENU).then_some(menu),
         item_is_menu: matches!(map.get("ItemIsMenu").map(|v| &**v), Some(Value::Bool(true))),
     }
 }
@@ -185,11 +189,13 @@ mod tests {
         assert_eq!(empty.status, ItemStatus::Active);
         assert_eq!(empty.menu, None);
         assert!(!empty.item_is_menu);
-        map.insert(
-            "Menu".to_owned(),
-            owned(&Value::from(ObjectPath::try_from("/")?))?,
-        );
-        assert_eq!(parse_item_props(&map).menu, None, "`/` means no menu");
+        for none in ["/", NO_DBUSMENU] {
+            map.insert(
+                "Menu".to_owned(),
+                owned(&Value::from(ObjectPath::try_from(none)?))?,
+            );
+            assert_eq!(parse_item_props(&map).menu, None, "{none} means no menu");
+        }
         Ok(())
     }
 

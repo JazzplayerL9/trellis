@@ -1350,6 +1350,13 @@ fn initialize_wayland_for_drm(
     Ok((server, xwayland))
 }
 
+/// Tells `trellis-comp --session` it can start (or reconcile) autostart apps now.
+fn announce_ready(runtime_dir: &Path, x11_display: Option<&str>) {
+    if let Err(err) = crate::session_wrapper::write_ready_marker(runtime_dir, x11_display) {
+        warn!(error = %err, "could not write the compositor ready marker");
+    }
+}
+
 /// Runs the bare-metal DRM/KMS + `libseat` + `libinput` Wayland compositor until clean exit
 /// (`Super+Shift+E` → [`SessionExit::Logout`]) or live reload (`Super+Ctrl+R` / `trellis-reload`
 /// → [`SessionExit::Reload`]).
@@ -1457,6 +1464,7 @@ pub fn run_drm_session(
     };
 
     runtime.render_all_outputs();
+    announce_ready(runtime_dir, runtime.server.x11_display());
     info!(
         seat = %seat_name,
         gpu = %gpu_path.display(),

@@ -10,7 +10,8 @@
 //!   (`[A, R, G, B]` per pixel, straight alpha), per the `StatusNotifierItem` spec. swaybar's
 //!   `swaybar/tray/item.c` (MIT) converts with `ntohl` the same way.
 //! - **Which size**: [`choose_size`] takes the smallest image at least as large as the
-//!   target, else the largest one (swaybar's rule): downscaling stays crisp, upscaling blurs.
+//!   target, else the largest one: downscaling stays crisp, upscaling blurs. (swaybar takes the
+//!   nearest size, waybar the largest.)
 //! - **Theme lookup** ([`IconSearch`]): the XDG Icon Theme spec order. The item's own
 //!   `IconThemePath` first, then the user's theme (`gtk-icon-theme-name` from
 //!   `~/.config/gtk-3.0/settings.ini`, else `[Icons] Theme` in `~/.config/kdeglobals`), the

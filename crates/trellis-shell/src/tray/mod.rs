@@ -31,13 +31,13 @@
 //! - **KDE Plasma** (`kded` `statusnotifierwatcher`, LGPL): the reference watcher. Ids are
 //!   `<service><path>`, duplicate registrations ignored, items dropped on
 //!   `NameOwnerChanged`; Plasma opens the menu when `Activate` fails on a menu item.
-//! - **waybar** (`src/modules/sni/{watcher,host,item}.cpp`, MIT): owns the watcher name
-//!   itself when free, registers `org.kde.StatusNotifierHost-<pid>-<n>`, re-reads all
+//! - **waybar** (`src/modules/sni/{watcher,host,item}.cpp`, MIT): runs its own
+//!   watcher (taking the name over from a replaceable owner, which Trellis does not), registers `org.kde.StatusNotifierHost-<pid>-<n>`, re-reads all
 //!   properties on every `New*` signal, hides `Passive` items, and accepts an object path
-//!   as the `service` argument (`libappindicator`).
+//!   or Electron's `<bus>/<path>` as the `service` argument.
 //! - **swaybar** (`swaybar/tray/{watcher,host,item,icon}.c`, MIT): the same watcher rules;
-//!   `IconPixmap` is network-byte-order ARGB (`ntohl`); picks the smallest pixmap at least
-//!   the target size; its own XDG icon-theme lookup (`index.theme` `Directories`/`Size`,
+//!   `IconPixmap` is network-byte-order ARGB (`ntohl`); picks the pixmap
+//!   nearest the target size (Trellis prefers the next larger one, to downscale); its own XDG icon-theme lookup (`index.theme` `Directories`/`Size`,
 //!   `Inherits`, `hicolor`, `pixmaps`). swaybar has no dbusmenu support and only calls
 //!   `ContextMenu`; Trellis renders the menu itself and keeps `ContextMenu` as the fallback.
 //! - **COSMIC** (`cosmic-applet-status-area`, GPL-3.0; behaviour only) and **GNOME**'s

@@ -9,9 +9,8 @@
 //! to the bar's layer surface (`get_popup`) is what GTK bars (waybar) use, but Trellis's
 //! compositor only places and grabs popups of toplevel windows today, while overlay layer
 //! surfaces already get exclusive keyboard focus and pointer priority
-//! (`trellis-comp`'s `wayland_headless/layer_shell.rs`). The same full-screen overlay
-//! approach is what fuzzel/`wlogout`-style layer-shell tools and lock-free shell menus use
-//! to catch outside clicks without a popup grab. The cost is one output-sized buffer while
+//! (`trellis-comp`'s `wayland_headless/layer_shell.rs`). The full-screen overlay
+//! catches outside clicks without a popup grab. The cost is one output-sized buffer while
 //! a menu is open.
 //!
 //! ## Behaviour

@@ -12,7 +12,8 @@
 //! ## The `service` argument
 //! The spec says `service` is a bus name, but `libappindicator`/Ayatana and Electron pass an
 //! **object path** instead; then the item lives at that path on the *caller's* connection.
-//! Both are accepted, and the registered id is always `<bus name><object path>`
+//! Electron 43.4.1 and later passes both joined, `<bus name>/<object path>` (noted in waybar's
+//! `sni/watcher.cpp`, MIT). All three are accepted, and the registered id is always `<bus name><object path>`
 //! (`org.kde.StatusNotifierItem-1234-1/StatusNotifierItem`, `:1.42/org/ayatana/...`), the same
 //! form KDE's `kded` watcher and swaybar (`swaybar/tray/watcher.c`, MIT) publish. For a
 //! well-known name the watcher records its current unique owner, so vanishing is noticed
@@ -55,15 +56,19 @@ struct Registry {
 
 /// Splits a `RegisterStatusNotifierItem` argument into `(bus name, object path)`.
 ///
-/// A leading `/` means "an object path on the caller's connection" (`sender`); otherwise
-/// `service` must be a valid bus name and the item sits at [`DEFAULT_ITEM_PATH`]. Returns
-/// `None` for an invalid name or path.
+/// A leading `/` means "an object path on the caller's connection" (`sender`); a `/` further
+/// in separates a bus name from its object path (Electron); otherwise `service` must be a
+/// valid bus name and the item sits at [`DEFAULT_ITEM_PATH`]. Returns `None` for an invalid
+/// name or path.
 #[must_use]
 pub fn resolve_item_service(service: &str, sender: &str) -> Option<(String, String)> {
     if service.starts_with('/') {
         ObjectPath::try_from(service).ok()?;
         BusName::try_from(sender).ok()?;
         return Some((sender.to_owned(), service.to_owned()));
+    }
+    if service.contains('/') {
+        return split_item_id(service);
     }
     BusName::try_from(service).ok()?;
     Some((service.to_owned(), DEFAULT_ITEM_PATH.to_owned()))
@@ -262,6 +267,9 @@ pub async fn serve_watcher(conn: &Connection) -> zbus::Result<WatcherRole> {
     let watcher = Watcher::default();
     let pruner = watcher.clone();
     conn.object_server().at(WATCHER_PATH, watcher).await?;
+    // Subscribed before the name is ours, so no owner can vanish unnoticed in between.
+    let proxy = fdo::DBusProxy::new(conn).await?;
+    let mut changes = proxy.receive_name_owner_changed().await?;
     let reply = conn
         .request_name_with_flags(WATCHER_NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into())
         .await;
@@ -284,8 +292,6 @@ pub async fn serve_watcher(conn: &Connection) -> zbus::Result<WatcherRole> {
             return Err(e);
         }
     }
-    let proxy = fdo::DBusProxy::new(conn).await?;
-    let mut changes = proxy.receive_name_owner_changed().await?;
     let conn = conn.clone();
     tokio::spawn(async move {
         while let Some(signal) = changes.next().await {
@@ -353,6 +359,12 @@ mod tests {
                 "/org/ayatana/NotificationItem/nm".to_owned()
             ))
         );
+        assert_eq!(
+            resolve_item_service(":1.9/org/chromium/Item", ":1.7"),
+            Some((":1.9".to_owned(), "/org/chromium/Item".to_owned())),
+            "Electron's joined form"
+        );
+        assert_eq!(resolve_item_service("bad name/ok", ":1.7"), None);
         assert_eq!(resolve_item_service("", ":1.7"), None);
         assert_eq!(resolve_item_service("not a name!", ":1.7"), None);
         assert_eq!(resolve_item_service("/bad//path", ":1.7"), None);
