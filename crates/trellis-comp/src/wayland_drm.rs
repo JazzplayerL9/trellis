@@ -255,6 +255,8 @@ struct DrmRuntime {
     /// `XWayland` runtime (`None` if `Xwayland` is not installed or failed to spawn).
     xwayland: Option<XWaylandRuntime>,
     supervisor: SupervisorBridge,
+    /// Carries out the AI's actions that arrive over `supervisor`.
+    ai_actions: crate::ai_actions::ActionServer,
     runtime_dir: PathBuf,
     config: TrellisConfig,
     config_poller: ConfigFilePoller,
@@ -291,6 +293,7 @@ impl DrmRuntime {
         let wm = self.server.wm_state();
         let privacy = self.server.state().core.privacy_gate().state();
         self.supervisor.publish_if_changed(&wm, &privacy);
+        self.ai_actions.tick(&mut self.server, &mut self.supervisor);
         if self.server.state_mut().take_surface_dirty() {
             self.mark_scene_dirty();
         }
@@ -1438,6 +1441,7 @@ pub fn run_drm_session(
         server,
         xwayland,
         supervisor: SupervisorBridge::spawn(runtime_dir.join("trellis").join("supervisor.sock")),
+        ai_actions: crate::ai_actions::ActionServer::live(),
         runtime_dir: runtime_dir.to_path_buf(),
         config: config.clone(),
         config_poller: ConfigFilePoller::for_user_config(),
