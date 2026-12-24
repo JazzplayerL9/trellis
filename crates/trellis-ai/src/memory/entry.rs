@@ -220,7 +220,7 @@ mod tests {
             ["dark", "prefer", "wallpapers"]
         );
         assert_eq!(key_words("dark, dark; Dark"), ["dark"]);
-        assert!(key_words("it is the").is_empty());
+        assert_eq!(key_words("it is the"), [""; 0]);
         let a = key_words("I prefer dark wallpapers");
         assert_eq!(
             shared_words(&a, &key_words("forget about dark wallpapers")),

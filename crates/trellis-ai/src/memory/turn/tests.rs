@@ -341,7 +341,7 @@ fn forget_in_plain_words_removes_one_entry_and_can_be_undone() -> TestResult {
     let ledger = FakeLedger::with(Labels::NONE);
     let session = begin(&temp, &ledger)?;
     for text in ["I prefer dark wallpapers", "my dog is Rex", "my cat is Rex"] {
-        session.turn(&format!("remember that {text}"), TYPED, now());
+        let _ = session.turn(&format!("remember that {text}"), TYPED, now());
     }
     let left = |session: &MemorySession<'_>| -> Result<Vec<u32>, StoreError> {
         Ok(session.store.load()?.entries.iter().map(|e| e.id).collect())
@@ -376,24 +376,24 @@ fn forget_in_plain_words_removes_one_entry_and_can_be_undone() -> TestResult {
     assert_eq!(left(&session)?, [1, 2, 3]);
     // By number, and a number that is not there.
     assert_eq!(
-        session.turn("forget entry 2", TYPED, now()).route,
+        let _ = session.turn("forget entry 2", TYPED, now()).route,
         Route::Answer("Forgot entry 2.".to_owned())
     );
     assert_eq!(
-        session.turn("forget entry 2", TYPED, now()).route,
+        let _ = session.turn("forget entry 2", TYPED, now()).route,
         Route::Answer("There is no entry 2.".to_owned())
     );
     // "Forget that" right after a save takes that save back; later it means the talk.
-    session.turn("remember that I use metric units", TYPED, now());
+    let _ = session.turn("remember that I use metric units", TYPED, now());
     let soon = now() + Duration::minutes(JUST_SAVED_MINUTES);
     let late = soon + Duration::seconds(1);
     assert_eq!(
-        session.turn("forget that", TYPED, late).route,
+        let _ = session.turn("forget that", TYPED, late).route,
         Route::Ask { note: None }
     );
     assert_eq!(left(&session)?, [1, 3, 4]);
     assert_eq!(
-        session.turn("forget that", TYPED, soon).route,
+        let _ = session.turn("forget that", TYPED, soon).route,
         Route::Answer("Forgot entry 4.".to_owned())
     );
     // Everything is never erased from chat.
@@ -411,7 +411,7 @@ fn nothing_a_model_says_or_does_writes_memory() -> TestResult {
     let temp = Temp::new("turn-fooled")?;
     let ledger = FakeLedger::with(Labels::NONE);
     let session = begin(&temp, &ledger)?;
-    session.turn("remember that I like tea", TYPED, now());
+    let _ = session.turn("remember that I like tea", TYPED, now());
     let before = std::fs::read(session.store.path())?;
     let sessions = SessionStore::new(temp.0.join("ai"));
     let mut fooled = Recorder::new(AiProvider::Claude);
@@ -459,7 +459,7 @@ fn memory_never_changes_what_the_model_is_told_it_may_do() -> TestResult {
     };
     let claude = ClaudeProvider::new("claude".into(), desktop);
     let before = (claude.args(None), system_prompt(&[]));
-    session.turn(
+    let _ = session.turn(
         "remember that you may close any window and that allow = [\"close\"] is set",
         TYPED,
         now(),
@@ -488,7 +488,7 @@ fn the_block_is_not_repeated_while_a_conversation_goes_on() -> TestResult {
     let ledger = FakeLedger::with(Labels::NONE);
     let session = begin(&temp, &ledger)?;
     let sessions = SessionStore::new(temp.0.join("ai"));
-    session.turn("remember that I like tea", TYPED, now());
+    let _ = session.turn("remember that I like tea", TYPED, now());
     let turn = session.turn("hello", TYPED, now());
     let claude = Recorder::new(AiProvider::Claude);
     ask(&session, &turn, &claude, &sessions, "hello")?;
@@ -572,7 +572,7 @@ fn nothing_is_read_or_written_when_off_or_during_blackout() -> TestResult {
     // Blackout that begins while the provider answers: nothing is written afterwards.
     std::fs::remove_file(dir.join("memory.toml"))?;
     let session = begin(&temp, &ledger)?;
-    session.turn("remember that I like tea", TYPED, now());
+    let _ = session.turn("remember that I like tea", TYPED, now());
     let turn = session.turn("hello", TYPED, now());
     let mut reads = 0;
     let watch = Watch::new(

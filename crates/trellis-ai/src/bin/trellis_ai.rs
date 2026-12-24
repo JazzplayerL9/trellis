@@ -314,46 +314,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if events {
                 stop_when_reader_leaves(std::io::stdout());
             }
-            if watch.check().is_ok() {
-                // What is known before any provider runs: a message that was not typed in
-                // the panel is someone else's text, and may hold private text copied from
-                // elsewhere. Nothing is noted while the AI is paused.
-                ledger.add(if origin == MessageOrigin::PanelTyped {
-                    Labels::NONE
-                } else {
-                    Labels::OUTSIDE
-                });
-            }
-            let session =
-                MemorySession::begin(&config.memory, state_dir("memory")?, &ledger, &watch);
-            let now = chrono::Utc::now();
-            let turn = session.as_ref().map(|s| s.turn(&prompt, origin, now));
-            if let Some(turn) = &turn {
-                show_memory_events(turn, events);
-            }
-            let answer = match &turn {
-                Some(Turn {
-                    route: Route::Answer(text),
-                    ..
-                }) => Some(text.clone()),
-                Some(_) => None,
-                // Memory is off, or the AI is paused (the chain then says so itself).
-                None => answer_when_off(&prompt).filter(|_| watch.check().is_ok()),
-            };
-            if let Some(answer) = answer {
-                return Ok(answer_locally(&answer, events));
-            }
-            let wrapped: Vec<_> = match (&session, &turn) {
-                (Some(session), Some(turn)) => {
-                    chain.iter().map(|p| session.provider(*p, turn)).collect()
-                }
-                _ => Vec::new(),
-            };
-            let chain: Vec<&dyn Provider> = if wrapped.is_empty() {
-                chain
-            } else {
-                wrapped.iter().map(|p| p as &dyn Provider).collect()
-            };
             let asked = Asked {
                 chain: &chain,
                 store: &store,
@@ -361,12 +321,69 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 watch: &watch,
                 ledger: &ledger,
             };
-            if events {
-                Ok(converse_events(&asked))
-            } else {
-                Ok(converse(&asked))
-            }
+            ask_with_memory(&config.memory, &asked, origin, events)
         }
+    }
+}
+
+/// One exchange: memory looks at the message first, then Trellis or the providers answer.
+fn ask_with_memory(
+    config: &trellis_proto::ai_memory_config::AiMemoryConfig,
+    asked: &Asked<'_>,
+    origin: MessageOrigin,
+    events: bool,
+) -> Result<ExitCode, String> {
+    let (watch, ledger, prompt) = (asked.watch, asked.ledger, asked.prompt);
+    if watch.check().is_ok() {
+        // What is known before any provider runs: a message that was not typed in the
+        // panel is someone else's text, and may hold private text copied from elsewhere.
+        // Nothing is noted while the AI is paused.
+        ledger.add(if origin == MessageOrigin::PanelTyped {
+            Labels::NONE
+        } else {
+            Labels::OUTSIDE
+        });
+    }
+    let session = MemorySession::begin(config, state_dir("memory")?, ledger, watch);
+    let turn = session
+        .as_ref()
+        .map(|s| s.turn(prompt, origin, chrono::Utc::now()));
+    if let Some(turn) = &turn {
+        show_memory_events(turn, events);
+    }
+    let answer = match &turn {
+        Some(Turn {
+            route: Route::Answer(text),
+            ..
+        }) => Some(text.clone()),
+        Some(_) => None,
+        // Memory is off, or the AI is paused (the chain then says so itself).
+        None => answer_when_off(prompt).filter(|_| watch.check().is_ok()),
+    };
+    if let Some(answer) = answer {
+        return Ok(answer_locally(&answer, events));
+    }
+    let wrapped: Vec<_> = match (&session, &turn) {
+        (Some(session), Some(turn)) => asked
+            .chain
+            .iter()
+            .map(|p| session.provider(*p, turn))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let chain: Vec<&dyn Provider> = if wrapped.is_empty() {
+        asked.chain.to_vec()
+    } else {
+        wrapped.iter().map(|p| p as &dyn Provider).collect()
+    };
+    let asked = Asked {
+        chain: &chain,
+        ..*asked
+    };
+    if events {
+        Ok(converse_events(&asked))
+    } else {
+        Ok(converse(&asked))
     }
 }
 

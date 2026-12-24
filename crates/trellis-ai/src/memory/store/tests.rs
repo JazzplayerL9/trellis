@@ -370,7 +370,7 @@ fn a_file_with_a_mistake_is_never_used_and_never_overwritten() -> TestResult {
             "no file text in the message"
         );
         assert_eq!(store.add("likes tea", OWN, now()), Err(error.clone()));
-        assert_eq!(store.forget(&[1], now()), Err(error.clone()));
+        assert_eq!(store.forget(&[1], now()), Err(error));
         assert_eq!(
             store.undo(now()).err().ok_or("undone")?,
             StoreError::NothingToUndo
@@ -406,7 +406,7 @@ fn forgetting_is_all_or_nothing_and_everything_can_be_erased() -> TestResult {
     assert_eq!(texts(&store)?.len(), 2);
     let gone = store.forget(&[2, 1], now())?;
     assert_eq!(gone.iter().map(|e| e.id).collect::<Vec<_>>(), [1, 2]);
-    assert!(texts(&store)?.is_empty());
+    assert_eq!(texts(&store)?, []);
     store.set_note("sent-claude", Some("abc 0\n"))?;
     assert_eq!(store.note("sent-claude").as_deref(), Some("abc 0\n"));
     store.forget_all(&["sent-claude".to_owned()])?;
@@ -426,8 +426,8 @@ fn each_kind_of_change_can_be_undone_once() -> TestResult {
     assert_eq!(store.undo(now()), Err(StoreError::NothingToUndo));
     // A save.
     let first = store.add("likes tea", OWN, now())?.entry;
-    assert_eq!(store.undo(now())?, Undone::Unsaved(first.clone()));
-    assert!(texts(&store)?.is_empty());
+    assert_eq!(store.undo(now())?, Undone::Unsaved(first));
+    assert_eq!(texts(&store)?, []);
     assert_eq!(
         store.undo(now()),
         Err(StoreError::NothingToUndo),
@@ -437,11 +437,11 @@ fn each_kind_of_change_can_be_undone_once() -> TestResult {
     let tea = store.add("likes tea", OWN, now())?.entry;
     store.add("LIKES TEA", OWN, now())?;
     assert_eq!(store.undo(now())?, Undone::Restored(vec![tea.clone()]));
-    assert_eq!(store.load()?.entries, [tea.clone()]);
+    assert_eq!(store.load()?.entries, std::slice::from_ref(&tea));
     // A removal.
     store.forget(&[tea.id], now())?;
     assert_eq!(store.undo(now())?, Undone::Restored(vec![tea.clone()]));
-    assert_eq!(store.load()?.entries, [tea.clone()]);
+    assert_eq!(store.load()?.entries, std::slice::from_ref(&tea));
     // An edit.
     let edit = Edit {
         text: Some("likes coffee"),

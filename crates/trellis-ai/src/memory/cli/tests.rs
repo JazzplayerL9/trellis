@@ -53,9 +53,10 @@ impl Desk {
             self.asked.borrow_mut().push(question.to_owned());
             self.answer
         };
-        let mut edit = |path: &Path| match &self.typed {
-            Some(text) => std::fs::write(path, text).map_err(|e| e.to_string()),
-            None => Ok(()),
+        let mut edit = |path: &Path| {
+            self.typed.as_ref().map_or(Ok(()), |text| {
+                std::fs::write(path, text).map_err(|e| e.to_string())
+            })
         };
         let mut term = Terminal {
             out: &mut out,

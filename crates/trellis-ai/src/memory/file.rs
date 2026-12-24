@@ -261,8 +261,8 @@ pub(crate) mod tests {
         assert!(!std::fs::symlink_metadata(path.join("m.toml"))?.is_symlink());
         assert_eq!(dir.read("m.toml", 100)?.as_deref(), Some(&b"mine"[..]));
         // A link where the temporary file goes is removed, not written through.
-        let tmp = path.join(format!(".m.toml.{}.tmp", std::process::id()));
-        std::os::unix::fs::symlink(real.join("secret"), &tmp)?;
+        let planted = path.join(format!(".m.toml.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(real.join("secret"), &planted)?;
         dir.write("m.toml", b"again")?;
         assert_eq!(std::fs::read(real.join("secret"))?, b"not yours");
         Ok(())

@@ -269,10 +269,11 @@ mod tests {
     }
 
     fn memory(entries: &[Entry]) -> Result<Memory, Box<dyn std::error::Error>> {
-        let file = entries
-            .iter()
-            .map(|e| {
-                format!(
+        use std::fmt::Write as _;
+        let mut file = String::new();
+        for e in entries {
+            let _ = write!(
+                file,
                     "[[entry]]\nid = {}\ntext = {}\ncreated = \"{}\"\nlabels = {:?}\n\
                      local_only = {}\napproved = {}\n",
                     e.id,
@@ -281,9 +282,8 @@ mod tests {
                     e.labels.names(),
                     e.local_only,
                     e.approved
-                )
-            })
-            .collect::<String>();
+            );
+        }
         Ok(Memory::parse(&format!("version = 1\n{file}"))?)
     }
 
@@ -327,7 +327,7 @@ mod tests {
             "hello",
         );
         assert!(empty.text.contains("(No notes to show.)"));
-        assert!(empty.given.entries.is_empty());
+        assert_eq!(empty.given.entries, []);
         assert_eq!(empty.given.labels(), Labels::NONE);
         assert_ne!(empty.fingerprint, block.fingerprint);
         Ok(())
@@ -386,8 +386,8 @@ mod tests {
             cloud: false,
             ..ROOMY
         };
-        assert!(ids(&block_for(&memory, LIMITS, home, AiProvider::Claude, "x")).is_empty());
-        assert!(ids(&block_for(&memory, LIMITS, home, AiProvider::Gemini, "x")).is_empty());
+        assert_eq!(ids(&block_for(&memory, LIMITS, home, AiProvider::Claude, "x")), [0; 0]);
+        assert_eq!(ids(&block_for(&memory, LIMITS, home, AiProvider::Gemini, "x")), [0; 0]);
         assert_eq!(
             ids(&block_for(&memory, LIMITS, home, AiProvider::Local, "x")),
             [1, 2]
@@ -444,7 +444,7 @@ mod tests {
             prompt_chars: 5,
             cloud: true,
         };
-        assert!(ids(&block_for(&memory, LIMITS, none, AiProvider::Claude, "tea")).is_empty());
+        assert_eq!(ids(&block_for(&memory, LIMITS, none, AiProvider::Claude, "tea")), [0; 0]);
         Ok(())
     }
 

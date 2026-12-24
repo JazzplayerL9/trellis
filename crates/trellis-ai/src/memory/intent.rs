@@ -195,14 +195,13 @@ fn forget(rest: &str) -> Intent {
                 .iter()
                 .filter_map(|word| lower.strip_prefix(word))
                 .find_map(|n| n.trim().trim_start_matches('#').parse::<u32>().ok());
-            match number {
-                Some(id) => Target::Id(id),
-                None => Target::Matching(
-                    after_any(rest, &["that", "about", "what i said about"])
-                        .unwrap_or(rest)
-                        .to_owned(),
-                ),
-            }
+            number.map_or_else(
+                || {
+                    let words = after_any(rest, &["that", "about", "what i said about"]);
+                    Target::Matching(words.unwrap_or(rest).to_owned())
+                },
+                Target::Id,
+            )
         }
     };
     Intent::Forget(target)

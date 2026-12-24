@@ -125,7 +125,7 @@ mod tests {
             ),
             (200, 300, 2000)
         );
-        assert_eq!(config.validate(), Ok(()));
+        assert!(config.validate().is_ok());
         assert!(!AiMemoryConfig::off().enabled);
     }
 

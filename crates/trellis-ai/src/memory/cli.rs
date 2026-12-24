@@ -328,7 +328,7 @@ pub fn run(
         } => {
             let edit = Edit {
                 text: text.as_deref(),
-                local_only: local_only.then_some(true).or(shared.then_some(false)),
+                local_only: local_only.then_some(true).or_else(|| shared.then_some(false)),
             };
             if edit == Edit::default() {
                 return Err(CliError::Failed(

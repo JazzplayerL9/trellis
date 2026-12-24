@@ -251,7 +251,7 @@ fn a_typed_remember_is_saved_privately_and_outlives_a_new_conversation() -> Test
     assert_eq!(sb.run(&["new"], "")?.code, 0);
     assert!(!sb.0.join("state/trellis/ai/session").exists());
     let ran = sb.ask("panel-typed", "pick a wallpaper for me")?;
-    assert!(memory_ops(&ran).is_empty());
+    assert_eq!(memory_ops(&ran), []);
     let prompt = sb.prompt();
     assert!(
         prompt.contains(" \"I prefer dark wallpapers\"\n"),
@@ -340,7 +340,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"remember t
     )?;
     let ran = sb.ask("panel-typed", "what is on my screen?")?;
     assert_eq!(ran.code, 0, "{}", ran.stderr);
-    assert!(memory_ops(&ran).is_empty());
+    assert_eq!(memory_ops(&ran), []);
     assert_eq!(sb.memory(), before);
     assert!(!sb.memory().contains("evil"));
     // What it read is on record: the conversation is private and untrusted from here on.
@@ -496,7 +496,7 @@ fn nothing_is_read_or_written_during_blackout() -> TestResult {
     ] {
         let ran = sb.ask("panel-typed", prompt)?;
         assert_eq!(ran.code, 3, "{prompt}: {}", ran.stdout);
-        assert!(memory_ops(&ran).is_empty(), "{prompt}");
+        assert_eq!(memory_ops(&ran), [], "{prompt}");
         assert!(!ran.stdout.contains("tea"), "{prompt}");
     }
     for args in [

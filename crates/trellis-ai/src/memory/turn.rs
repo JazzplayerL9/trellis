@@ -114,7 +114,7 @@ fn event(op: MemoryOp, entry: &Entry, undo: bool) -> AiEvent {
     }
 }
 
-fn note_event(op: MemoryOp, text: String) -> AiEvent {
+const fn note_event(op: MemoryOp, text: String) -> AiEvent {
     AiEvent::Memory {
         op,
         id: None,
@@ -349,10 +349,10 @@ impl<'a> MemorySession<'a> {
                     .iter()
                     .map(|entry| event(MemoryOp::Removed, entry, true))
                     .collect();
-                let answer = match gone.first() {
-                    Some(entry) => format!("Forgot entry {}.", entry.id),
-                    None => "Nothing was removed.".to_owned(),
-                };
+                let answer = gone.first().map_or_else(
+                    || "Nothing was removed.".to_owned(),
+                    |entry| format!("Forgot entry {}.", entry.id),
+                );
                 (events, Route::Answer(answer))
             }
             Err(error @ StoreError::NoSuchEntry(_)) => {
