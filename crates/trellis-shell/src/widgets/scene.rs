@@ -137,7 +137,7 @@ pub enum Control {
     /// Float it above windows, or put it back.
     Float(bool),
     /// Put it away.
-    PutAway,
+    Dismiss,
     /// Forget it: the first click asks, the second does it.
     Forget,
 }

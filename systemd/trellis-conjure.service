@@ -1,5 +1,5 @@
 [Unit]
-Description=Trellis Desktop widgets
+Description=Trellis Conjure (desktop widgets)
 # Restarts together with the shell, so trellis-reload picks up a new version.
 PartOf=trellis-shell.service trellis-session.target
 After=trellis-supervisor.service

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::{OptionalExtension as _, Row, Transaction, TransactionBehavior, params};
 use trellis_proto::tool_lifecycle::{ConceptCard, ToolStage, ToolSurfaceMode};
 
@@ -49,6 +49,7 @@ const SELECT_ACTIVE: &str = "
 pub struct WidgetStore {
     archive: ToolArchiveStore,
     folder: PathBuf,
+    lifetime: TimeDelta,
 }
 
 /// A widget with the name of its file, if it is kept.
@@ -65,7 +66,15 @@ impl WidgetStore {
         Ok(Self {
             archive,
             folder: folder.to_path_buf(),
+            lifetime: TEMPORARY_LIFETIME,
         })
+    }
+
+    /// The same store with another lifetime for the widgets it makes temporary from now on.
+    #[must_use]
+    pub const fn with_lifetime(mut self, lifetime: TimeDelta) -> Self {
+        self.lifetime = lifetime;
+        self
     }
 
     /// The archive's usual place, `~/.local/share/trellis/tools.db`.
@@ -119,7 +128,10 @@ impl WidgetStore {
         self.archive
             .connection()
             .query_row(
-                &format!("{SELECT_ACTIVE} AND t.slug = ?1"),
+                &format!(
+                    "{SELECT_ACTIVE} AND (t.slug = ?1 OR t.display_name = ?1 COLLATE NOCASE)
+                     ORDER BY t.slug = ?1 DESC, t.id LIMIT 1"
+                ),
                 params![slug.trim()],
                 read_row,
             )
@@ -127,7 +139,7 @@ impl WidgetStore {
             .ok_or_else(|| RhaiHostError::ToolNotFound(slug.to_owned()))
     }
 
-    /// The widget called `slug`.
+    /// The widget with this slug, or else this title.
     ///
     /// # Errors
     /// [`RhaiHostError::ToolNotFound`] or [`RhaiHostError::Sqlite`].
@@ -141,7 +153,7 @@ impl WidgetStore {
     /// [`RhaiHostError::Sqlite`].
     pub fn stored(&self, limit: u32) -> Result<Vec<StoredWidget>> {
         let mut query = self.archive.connection().prepare(
-            "SELECT t.id, t.display_name, t.description, t.updated_at
+            "SELECT t.id, t.display_name, t.description, t.updated_at, t.slug
              FROM tools t JOIN widgets w ON w.tool_id = t.id
              WHERE t.stage_kind = 'cold_storage' ORDER BY t.updated_at DESC, t.id DESC LIMIT ?1",
         )?;
@@ -151,9 +163,22 @@ impl WidgetStore {
                 title: row.get(1)?,
                 description: row.get(2)?,
                 stored_at: row.get(3)?,
+                slug: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The widget put away last under `name`, its slug or its title.
+    ///
+    /// # Errors
+    /// [`RhaiHostError::ToolNotFound`] or [`RhaiHostError::Sqlite`].
+    pub fn find_stored(&self, name: &str) -> Result<StoredWidget> {
+        let name = name.trim();
+        self.stored(u32::MAX)?
+            .into_iter()
+            .find(|w| w.slug == name || w.title.eq_ignore_ascii_case(name))
+            .ok_or_else(|| RhaiHostError::ToolNotFound(name.to_owned()))
     }
 
     /// Creates a temporary widget for the AI. The caller has checked the script.
@@ -177,7 +202,7 @@ impl WidgetStore {
         let title = title_of(new.title)?;
         let slug = normalize_package_name(&title).unwrap_or_else(|_| "widget".to_owned());
         let id = self.insert(&slug, &title, new.description, new.script, Origin::Ai)?;
-        self.expire_at(id, Some(now + TEMPORARY_LIFETIME))?;
+        self.expire_at(id, Some(now + self.lifetime))?;
         tx.commit()?;
         self.find(&slug)
     }
@@ -276,7 +301,7 @@ impl WidgetStore {
             .adapt_active(&widget.slug, &widget.description, script)?;
         self.set_error(widget.id, None)?;
         if !widget.kept {
-            self.expire_at(widget.id, Some(now + TEMPORARY_LIFETIME))?;
+            self.expire_at(widget.id, Some(now + self.lifetime))?;
         }
         if let Some(name) = file {
             folder::write(&self.folder, name, script, true)?;
@@ -359,6 +384,7 @@ impl WidgetStore {
         tx.commit()?;
         Ok(StoredWidget {
             id: widget.id,
+            slug: widget.slug,
             title: widget.title,
             description: widget.description,
             stored_at: Utc::now().to_rfc3339(),
@@ -397,7 +423,7 @@ impl WidgetStore {
             "UPDATE widgets SET file_name = NULL, error = NULL WHERE tool_id = ?1",
             params![id],
         )?;
-        self.expire_at(id, Some(now + TEMPORARY_LIFETIME))?;
+        self.expire_at(id, Some(now + self.lifetime))?;
         tx.commit()?;
         self.find(&slug)
     }

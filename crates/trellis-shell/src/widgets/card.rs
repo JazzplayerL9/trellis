@@ -226,7 +226,7 @@ impl Card {
             "Float above windows"
         };
         rows.push((float, Control::Float(!self.on_top), foreground));
-        rows.push(("Put away", Control::PutAway, foreground));
+        rows.push(("Dismiss", Control::Dismiss, foreground));
         if self.menu == Menu::Confirming {
             let sure = "Delete for good? Click again";
             rows.push((sure, Control::Forget, look.theme.privacy_indicator));
@@ -409,7 +409,7 @@ mod tests {
                 Control::Menu,
                 Control::Keep,
                 Control::Float(true),
-                Control::PutAway,
+                Control::Dismiss,
                 Control::Forget
             ]
         );
@@ -423,7 +423,7 @@ mod tests {
             [
                 Control::Menu,
                 Control::Float(false),
-                Control::PutAway,
+                Control::Dismiss,
                 Control::Forget
             ]
         );

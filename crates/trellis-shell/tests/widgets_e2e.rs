@@ -13,12 +13,15 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use smithay::backend::input::ButtonState;
+use serde_json::{Value, json};
 use tokio::runtime::Runtime;
+use trellis_ai::desktop::LiveDesktop;
+use trellis_ai::mcp_server::McpServer;
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::DEFAULT_HEADLESS_OUTPUT;
 use trellis_comp::headless_render::Framebuffer;
 use trellis_proto::config::RgbaColor;
-use trellis_proto::{ClientRole, IpcRequest, IpcResponse, PrivacyState, TrellisConfig};
+use trellis_proto::{ActionGroup, ClientRole, IpcRequest, IpcResponse, PrivacyState, TrellisConfig};
 use trellis_rhai_host::widgets::Place;
 use trellis_rhai_host::{BadgeTone, NewWidget, UiNode, WidgetStore};
 use trellis_shell::ResolvedTheme;
@@ -80,13 +83,17 @@ impl Harness {
         let runtime = Runtime::new()?;
         let broker = SupervisorBroker::new(config);
         let socket = dir.join("supervisor.sock");
-        let shell = PathBuf::from(env!("CARGO_BIN_EXE_trellis-shell"));
+        // The widget process, and this one: the AI's side runs inside the test.
+        let known = [
+            PathBuf::from(env!("CARGO_BIN_EXE_trellis-shell")),
+            std::env::current_exe()?,
+        ];
         let listener = runtime.block_on(async { bind_socket(&socket) })?;
         runtime.spawn(serve_with_verifier(
             listener,
             socket,
             broker.clone(),
-            RoleVerifier::with_exe_policy(move |_, exe| exe == shell),
+            RoleVerifier::with_exe_policy(move |_, exe| known.iter().any(|k| k == exe)),
         ));
         Ok(Self {
             dir,
@@ -384,6 +391,110 @@ fn a_still_widget_costs_nothing_and_a_broken_one_harms_no_other() -> TestResult 
     thread::sleep(Duration::from_secs(3));
     let woken = h.wakeups().ok_or("it died")? - before;
     assert!(woken <= 12, "{woken} wake-ups in 3 s");
+    Ok(())
+}
+
+/// The AI's MCP server on this desktop, spoken to line by line as a model's client would.
+struct Model {
+    server: McpServer,
+    desktop: LiveDesktop,
+}
+
+impl Model {
+    /// The widget tools run the real `trellis-shell` with the test's home, never the user's.
+    fn new(h: &Harness) -> Result<Self, Box<dyn std::error::Error>> {
+        let shell = h.dir.join("shell");
+        let at = h.dir.display();
+        let script = format!(
+            "#!/bin/sh\nexec env -i HOME='{at}' XDG_RUNTIME_DIR='{at}' XDG_CONFIG_HOME='{at}/config' \
+             XDG_DATA_HOME='{at}/data' WAYLAND_DISPLAY=wayland-w '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_trellis-shell")
+        );
+        trellis_test_support::install_executable(&shell, script.as_bytes())?;
+        Ok(Self {
+            server: McpServer::with_actions(vec![ActionGroup::Conjure]),
+            desktop: LiveDesktop::new(h.dir.join("supervisor.sock"), None)?
+                .with_widget_program(shell),
+        })
+    }
+
+    /// The tool's result: `isError`, its text and whether there is a picture.
+    fn call(
+        &mut self,
+        tool: &str,
+        args: &Value,
+    ) -> Result<(bool, String, bool), Box<dyn std::error::Error>> {
+        let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": { "name": tool, "arguments": args } });
+        let reply = self
+            .server
+            .handle_line(&line.to_string(), &mut self.desktop)
+            .ok_or("no reply")?;
+        let reply: Value = serde_json::from_str(&reply)?;
+        let text = reply
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("no text in {reply}"))?;
+        Ok((
+            reply.pointer("/result/isError") == Some(&json!(true)),
+            text.to_owned(),
+            reply.pointer("/result/content/1/mimeType") == Some(&json!("image/png")),
+        ))
+    }
+}
+
+#[test]
+fn the_model_conjures_a_widget_and_it_appears() -> TestResult {
+    let mut h = Harness::start("model")?;
+    h.run()?;
+    let mut model = Model::new(&h)?;
+    let (error, reference, _) = model.call("widget_reference", &json!({}))?;
+    assert!(!error && reference.contains("ui_ring"), "{reference}");
+
+    let script = "ui_column([ui_big(\"x\")";
+    let (error, why, _) = model.call("create_widget", &json!({ "name": "Test", "script": script }))?;
+    assert!(error && why.contains("line 1"), "{why}");
+    assert!(h.store()?.active()?.is_empty());
+
+    let args = json!({ "name": "Test", "script": "ui_big(format_time(\"%H:%M\"))" });
+    let (error, text, picture) = model.call("create_widget", &args)?;
+    assert!(!error && picture, "{text}");
+    assert!(wait_until(|| h.at(FIRST)), "the running process shows it");
+
+    let args = json!({ "name": "test", "place": "top-left", "keep": true });
+    let (error, text, _) = model.call("update_widget", &args)?;
+    assert!(!error, "{text}");
+    assert!(wait_until(|| h.at((24, 24)) && !h.at(FIRST)), "it moves: {text}");
+    assert!(h.dir.join("config/trellis/sprouts/test.rhai").exists());
+
+    let (error, text, _) = model.call("remove_widget", &json!({ "name": "test" }))?;
+    assert!(!error, "{text}");
+    assert!(wait_until(|| !h.at((24, 24))));
+    let (error, text, _) = model.call("restore_widget", &json!({ "name": "test" }))?;
+    assert!(!error, "{text}");
+    assert!(wait_until(|| h.at((24, 24))), "back in its place");
+
+    h.privacy(true)?;
+    let (error, text, _) = model.call("read_widget", &json!({ "name": "test" }))?;
+    assert!(error && text.contains("Blackout"), "{text}");
+    h.privacy(false)?;
+    // What the user turns off while the model talks is off at once.
+    h.runtime
+        .block_on(h.broker.apply_config_toml("[ai.actions]\nallow = []\n"))?;
+    let (error, text, _) = model.call("list_widgets", &json!({}))?;
+    assert!(error && text.contains("conjure"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn turning_conjure_off_hides_the_widgets() -> TestResult {
+    let mut h = Harness::start("off")?;
+    h.add("Test", "ui_label(\"hello\")")?;
+    h.run()?;
+    assert!(wait_until(|| h.at(FIRST)));
+    h.runtime
+        .block_on(h.broker.apply_config_toml("[conjure]\nenabled = false\n"))?;
+    assert!(wait_until(|| h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(EMPTY)));
     Ok(())
 }
 

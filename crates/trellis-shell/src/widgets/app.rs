@@ -206,7 +206,9 @@ impl App {
     /// Whether widgets may be seen and run at `now`.
     fn allowed(&self, now: Instant) -> bool {
         let connected = self.shared.lock().is_ok_and(|s| s.connected);
-        !self.desk.snapshot().privacy.active
+        let snapshot = self.desk.snapshot();
+        !snapshot.privacy.active
+            && snapshot.config.conjure.enabled
             && self.supervisor_seen.is_some_and(|seen| {
                 connected || now.saturating_duration_since(seen) < SUPERVISOR_GRACE
             })
@@ -585,7 +587,7 @@ impl App {
             Control::Forget => store.forget(&slug),
             Control::Keep => store.keep(&slug),
             Control::Float(on_top) => store.set_on_top(id, *on_top),
-            Control::PutAway => store.put_away(&slug).map(drop),
+            Control::Dismiss => store.put_away(&slug).map(drop),
         };
         if let Err(err) = done.and_then(|()| self.desk.reload(now)) {
             tracing::warn!(error = %err, slug, "a widget's menu did not work");

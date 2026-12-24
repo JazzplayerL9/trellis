@@ -61,9 +61,9 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
         [command @ ("show" | "keep" | "remove" | "dismiss" | "restore")] => {
             Err(format!("{command} which widget? Try: trellis-conjure list"))
         }
-        [first, ..] if first.starts_with('-') => {
-            Err(format!("unknown option {first}; see trellis-conjure --help"))
-        }
+        [first, ..] if first.starts_with('-') => Err(format!(
+            "unknown option {first}; see trellis-conjure --help"
+        )),
         wish => Ok(Request::Ask(wish.join(" "))),
     }
 }

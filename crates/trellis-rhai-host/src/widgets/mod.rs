@@ -45,7 +45,8 @@ use trellis_proto::ToolSurfaceMode;
 
 use crate::storage::WidgetStorage;
 
-/// How long a temporary widget stays after its last change.
+/// How long a temporary widget stays after its last change, unless configured
+/// ([`WidgetStore::with_lifetime`]).
 pub const TEMPORARY_LIFETIME: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 
 /// Most temporary widgets the AI may have on the desktop at once.
@@ -126,8 +127,10 @@ pub struct Widget {
 /// A widget that has been put away.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredWidget {
-    /// Id to restore it by.
+    /// Id of its tool record.
     pub id: i64,
+    /// The name it was found by, which another widget may have by now.
+    pub slug: String,
     /// The name people saw.
     pub title: String,
     /// What it was for.

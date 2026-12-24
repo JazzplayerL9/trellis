@@ -60,6 +60,8 @@ pub enum ActionGroup {
     Volume,
     /// Set the screen brightness.
     Brightness,
+    /// Conjure desktop widgets, change them and dismiss them (`trellis-conjure`).
+    Conjure,
     /// Ask a window to close (off by default: an app may discard unsaved work).
     #[serde(alias = "close_window")]
     Close,
@@ -67,7 +69,7 @@ pub enum ActionGroup {
 
 impl ActionGroup {
     /// Every group.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
@@ -75,11 +77,12 @@ impl ActionGroup {
         Self::Launch,
         Self::Volume,
         Self::Brightness,
+        Self::Conjure,
         Self::Close,
     ];
 
     /// The groups allowed when the user's config says nothing: everything but [`Self::Close`].
-    pub const DEFAULT: [Self; 7] = [
+    pub const DEFAULT: [Self; 8] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
@@ -87,6 +90,7 @@ impl ActionGroup {
         Self::Launch,
         Self::Volume,
         Self::Brightness,
+        Self::Conjure,
     ];
 
     /// The name used in config files and on command lines.
@@ -100,6 +104,7 @@ impl ActionGroup {
             Self::Launch => "launch",
             Self::Volume => "volume",
             Self::Brightness => "brightness",
+            Self::Conjure => "conjure",
             Self::Close => "close",
         }
     }
@@ -129,7 +134,7 @@ impl std::str::FromStr for ActionGroup {
 ///
 /// ```toml
 /// [ai.actions]
-/// allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness"]
+/// allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "conjure"]
 /// ```
 ///
 /// `allow = []` makes the AI read-only again.

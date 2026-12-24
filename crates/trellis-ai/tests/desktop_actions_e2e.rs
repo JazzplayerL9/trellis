@@ -184,7 +184,9 @@ impl Mcp {
         command.arg("--supervisor-socket").arg(&desktop.socket);
         command
             .arg("--capture-socket")
-            .arg(desktop.dir.join("none"));
+            .arg(desktop.dir.join("none"))
+            .arg("--widget-program")
+            .arg(desktop.dir.join("shell"));
         if let Some(groups) = allow {
             command.args(["--allow-actions", groups]);
         }
@@ -658,5 +660,30 @@ fn without_allowed_actions_the_server_only_looks() -> TestResult {
     let reason = mcp.refusal("switch_tag", &json!({ "tag": 2 }))?;
     assert!(reason.contains("not allowed"), "{reason}");
     assert_eq!(desktop.selected_tags()?, 0b1);
+    Ok(())
+}
+
+/// The widget tools over real stdio, with a stand-in for `trellis-shell` (whose own tests run
+/// the real one behind the same server).
+#[test]
+fn widget_tools_reach_the_shell_only_when_conjure_is_allowed() -> TestResult {
+    let desktop = Desktop::start("conjure", &TrellisConfig::default())?;
+    trellis_test_support::install_executable(
+        &desktop.dir.join("shell"),
+        b"#!/bin/sh\ncase \"$1 $(cat)\" in *--widget-tool*list_widgets*) echo '{\"text\":\"none yet\"}';; esac\n",
+    )?;
+    let mut mcp = Mcp::start(&desktop, Some("conjure"))?;
+    assert!(mcp.tool_names()?.contains(&"create_widget".to_owned()));
+    assert_eq!(
+        mcp.call("list_widgets", &json!({}))?,
+        Ok("none yet".to_owned())
+    );
+    let mut without = Mcp::start(&desktop, Some(ALL_BUT_CLOSE))?;
+    assert!(!without.tool_names()?.contains(&"create_widget".to_owned()));
+    assert!(
+        without
+            .refusal("list_widgets", &json!({}))?
+            .contains("conjure")
+    );
     Ok(())
 }

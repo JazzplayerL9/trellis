@@ -1,5 +1,5 @@
 [Unit]
 Description=Trellis Desktop Wayland Session
 BindsTo=graphical-session.target
-Wants=graphical-session-pre.target trellis-supervisor.service trellis-shell.service trellis-widgets.service
+Wants=graphical-session-pre.target trellis-supervisor.service trellis-shell.service trellis-conjure.service
 After=graphical-session-pre.target

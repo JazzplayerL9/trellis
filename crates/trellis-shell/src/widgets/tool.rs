@@ -62,7 +62,9 @@ pub fn run_widget_tool(input: impl Read, mut output: impl Write) -> Result<(), W
     };
     let config = &request.snapshot.config.theme;
     let tools = Tools {
-        store: WidgetStore::open(&db, &folder)?,
+        store: WidgetStore::open(&db, &folder)?.with_lifetime(chrono::TimeDelta::hours(
+            i64::from(request.snapshot.config.conjure.temporary_hours),
+        )),
         host: RhaiHost::default(),
         look: preview::look(
             TextRenderer::system(&config.font_family),
@@ -125,12 +127,6 @@ struct UpdateArgs {
 #[serde(deny_unknown_fields)]
 struct NameArgs {
     name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IdArgs {
-    id: i64,
 }
 
 #[derive(Deserialize)]
@@ -235,10 +231,11 @@ impl Tools {
         self.put(&widget, place, &card)?;
         let text = format!(
             "The widget \"{}\" is on the desktop (name for the other tools: {}). It is \
-             temporary: it goes away a day after its last change unless the user keeps it, with \
+             temporary: it goes away {} h after its last change unless the user keeps it, with \
              its menu or by telling you. Look at the picture and fix what does not look right.{}{}",
             widget.title,
             widget.slug,
+            self.snapshot.config.conjure.temporary_hours,
             histories(&args.script),
             self.visibility(&widget)
         );
@@ -308,11 +305,11 @@ impl Tools {
                 .stored(LISTED_STORED)?
                 .into_iter()
                 .map(|w: StoredWidget| {
-                    json!({ "id": w.id, "title": w.title, "description": w.description,
-                            "removed_at": w.stored_at })
+                    json!({ "name": w.slug, "title": w.title, "description": w.description,
+                            "dismissed_at": w.stored_at })
                 })
                 .collect();
-            Ok(json!({ "on_the_desktop": active, "stored": stored }))
+            Ok(json!({ "on_the_desktop": active, "dismissed": stored }))
         };
         let list = list().map_err(|e| sentence(&e))?;
         Ok(Reply {
@@ -342,17 +339,18 @@ impl Tools {
         let stored = self.store.put_away(&args.name).map_err(|e| sentence(&e))?;
         Ok(Reply {
             text: format!(
-                "\"{}\" is off the desktop and stored. restore_widget with id {} brings it back.",
-                stored.title, stored.id
+                "\"{}\" is dismissed. restore_widget with the name {} brings it back.",
+                stored.title, stored.slug
             ),
             ..Reply::default()
         })
     }
 
-    fn restore(&self, args: &IdArgs) -> Result<Reply, Refusal> {
+    fn restore(&self, args: &NameArgs) -> Result<Reply, Refusal> {
         let widget = self
             .store
-            .restore(args.id, Utc::now())
+            .find_stored(&args.name)
+            .and_then(|stored| self.store.restore(stored.id, Utc::now()))
             .map_err(|e| sentence(&e))?;
         Ok(Reply {
             text: format!(
@@ -397,6 +395,11 @@ impl Tools {
 
     /// What keeps the user from seeing `widget` right now, for the model to pass on.
     fn visibility(&self, widget: &Widget) -> String {
+        if !self.snapshot.config.conjure.enabled {
+            return " Widgets are turned off (enabled under [conjure] in trellis.toml), so it is \
+                    not visible."
+                .to_owned();
+        }
         if !self.showing {
             return " The desktop's widget process is not running, so it is not visible yet; \
                     trellis-reload starts it."
@@ -550,10 +553,10 @@ mod tests {
         let read = f.ok("read_widget", &json!({ "name": "tea-timer" }))?;
         assert!(read.text.contains("ui_big(\"3:00\")") && read.png.is_some());
         let removed = f.ok("remove_widget", &json!({ "name": "tea-timer" }))?;
-        assert!(removed.text.contains(&format!("id {id} ")), "{}", removed.text);
+        assert!(removed.text.contains("tea-timer"), "{}", removed.text);
         assert!(f.refused("read_widget", &json!({ "name": "tea-timer" })).contains("list_widgets"));
-        assert!(f.ok("list_widgets", &json!({}))?.text.contains("\"stored\""));
-        f.ok("restore_widget", &json!({ "id": id }))?;
+        assert!(f.ok("list_widgets", &json!({}))?.text.contains("\"dismissed\""));
+        f.ok("restore_widget", &json!({ "name": "Tea" }))?;
         assert_eq!(f.tools.store.active()?.len(), 1);
         Ok(())
     }
@@ -594,7 +597,7 @@ mod tests {
             ("create_widget", json!({ "name": "", "script": "ui_label(1)" })),
             ("update_widget", json!({ "name": "../../x", "keep": true })),
             ("update_widget", json!({ "name": "a", "undo": true, "script": "1" })),
-            ("restore_widget", json!({ "id": 7 })),
+            ("restore_widget", json!({ "name": "a" })),
             ("remove_widget", json!({ "name": "a" })),
             ("list_widgets", json!({ "all": true })),
             ("forget_widget", json!({ "name": "a" })),

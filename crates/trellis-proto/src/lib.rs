@@ -41,6 +41,7 @@ pub mod ai_voice_config;
 pub mod capture;
 pub mod chat_signal;
 pub mod config;
+pub mod conjure;
 pub mod contracts;
 pub mod desktop_apps;
 pub mod desktop_exec;

@@ -51,7 +51,14 @@ pub fn system_prompt(actions: &[ActionGroup]) -> String {
     } else {
         ACTING_PROMPT
     };
-    format!("{BASE_PROMPT} {rest}")
+    if actions.contains(&ActionGroup::Conjure) {
+        format!(
+            "{BASE_PROMPT} {rest} {}",
+            crate::conjure_tools::INSTRUCTIONS
+        )
+    } else {
+        format!("{BASE_PROMPT} {rest}")
+    }
 }
 
 /// Something the brain did, in order. Provider-neutral: every provider maps its own stream
@@ -232,6 +239,9 @@ pub fn describe_tool(name: &str, input: &Value) -> String {
     let short = name
         .strip_prefix(&format!("mcp__{}__", crate::mcp_server::SERVER_NAME))
         .unwrap_or(name);
+    if let Some(label) = crate::conjure_tools::label(short, input) {
+        return label;
+    }
     let window = input.get("window_id").and_then(Value::as_u64);
     match (short, window) {
         ("screenshot", Some(id)) => format!("screenshot of window {id}"),

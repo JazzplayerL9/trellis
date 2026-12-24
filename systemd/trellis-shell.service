@@ -3,7 +3,7 @@ Description=Trellis Desktop Immediate-Mode Shell (egui)
 PartOf=trellis-session.target
 After=trellis-supervisor.service
 Requires=trellis-supervisor.service
-Wants=trellis-widgets.service
+Wants=trellis-conjure.service
 StartLimitBurst=3
 StartLimitIntervalSec=15
 

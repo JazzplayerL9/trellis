@@ -157,6 +157,8 @@ pub struct TrellisConfig {
     pub workshop: WorkshopConfig,
     /// The AI loop's providers and their fallback order (`[ai]`), read by `trellis-ai`.
     pub ai: AiConfig,
+    /// Desktop widgets (`[conjure]`).
+    pub conjure: crate::conjure::ConjureConfig,
     /// What `Super+R` runs (`[launcher]`): the themed bemenu launcher or a custom command.
     pub launcher: LauncherConfig,
 }
@@ -272,6 +274,7 @@ impl TrellisConfig {
         self.session.validate()?;
         self.workshop.validate()?;
         self.ai.validate()?;
+        self.conjure.validate()?;
         self.launcher.validate()?;
         Ok(())
     }

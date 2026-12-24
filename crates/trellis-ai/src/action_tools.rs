@@ -25,6 +25,8 @@ use trellis_proto::DesktopAction;
 use trellis_proto::ai_actions::{Arrangement, TagView, WindowMove};
 use trellis_proto::desktop_apps::InstalledApp;
 
+use crate::conjure_tools;
+
 /// Most applications `list_apps` returns at once.
 pub const MAX_LISTED_APPS: usize = 150;
 
@@ -39,6 +41,13 @@ const TOOLS: &[(&str, ActionGroup)] = &[
     ("set_volume", ActionGroup::Volume),
     ("set_brightness", ActionGroup::Brightness),
     ("close_window", ActionGroup::Close),
+    ("widget_reference", ActionGroup::Conjure),
+    ("create_widget", ActionGroup::Conjure),
+    ("update_widget", ActionGroup::Conjure),
+    ("list_widgets", ActionGroup::Conjure),
+    ("read_widget", ActionGroup::Conjure),
+    ("remove_widget", ActionGroup::Conjure),
+    ("restore_widget", ActionGroup::Conjure),
 ];
 
 /// The group that allows `tool`, or `None` if it is not one of these tools.
@@ -81,6 +90,9 @@ fn output() -> Value {
 type Spec = (&'static str, &'static str, Value, Value);
 
 fn describe(name: &str) -> Option<Value> {
+    if let Some(tool) = conjure_tools::describe(name) {
+        return Some(tool);
+    }
     let (title, description, properties, required) =
         window_spec(name).or_else(|| system_spec(name))?;
     let annotations = json!({
@@ -352,11 +364,17 @@ mod tests {
     #[test]
     fn every_tool_is_described_and_annotated() -> Result<(), String> {
         let tools = tool_list(&ActionGroup::ALL);
+        let read_only = [
+            "list_apps",
+            "widget_reference",
+            "list_widgets",
+            "read_widget",
+        ];
         assert_eq!(tools.len(), TOOLS.len());
         for tool in &tools {
             let name = tool.get("name").and_then(Value::as_str).ok_or("no name")?;
             let hint = |key: &str| tool.pointer(&format!("/annotations/{key}")).cloned();
-            assert_eq!(hint("readOnlyHint"), Some(json!(name == "list_apps")));
+            assert_eq!(hint("readOnlyHint"), Some(json!(read_only.contains(&name))));
             assert_eq!(hint("destructiveHint"), Some(json!(name == "close_window")));
             assert_eq!(
                 tool.pointer("/inputSchema/additionalProperties"),
@@ -384,7 +402,7 @@ mod tests {
         assert_eq!(names(&[]), Vec::<&str>::new());
         assert_eq!(names(&[ActionGroup::Launch]), ["list_apps", "launch_app"]);
         let default = names(&ActionGroup::DEFAULT);
-        assert_eq!(default.len(), 8);
+        assert_eq!(default.len(), 15);
         assert!(!default.contains(&"close_window"));
     }
 

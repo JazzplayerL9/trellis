@@ -47,6 +47,7 @@ notify.workspace = true
 xkbcommon = { version = "0.8", default-features = false }
 
 [dev-dependencies]
+trellis-ai = { path = "../trellis-ai" }
 trellis-test-support.workspace = true
 smithay.workspace = true
 trellis-comp = { path = "../trellis-comp" }

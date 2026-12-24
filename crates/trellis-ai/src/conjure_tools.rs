@@ -3,7 +3,7 @@
 //!
 //! The model writes a small script, the shell tries it out in its sandbox and shows it on the
 //! desktop, and the model gets a picture of the result to judge. Offered when the user's
-//! `[ai.actions] allow` contains [`ActionGroup::Widgets`](trellis_proto::ActionGroup::Widgets).
+//! `[ai.actions] allow` contains [`ActionGroup::Conjure`](trellis_proto::ActionGroup::Conjure).
 //!
 //! The work happens in a process of its own (see `trellis_shell::widgets::tool`), so this
 //! server never runs a script itself. It gives that process a deadline and bounds its answer.
@@ -26,23 +26,13 @@ pub const DEADLINE: Duration = Duration::from_secs(20);
 /// Largest answer accepted, in bytes: a picture at twice the size, with room to spare.
 const MAX_ANSWER: u64 = 8 * 1024 * 1024;
 
-/// The tools, in the order a model needs them.
-pub const TOOLS: [&str; 7] = [
-    "widget_reference",
-    "create_widget",
-    "update_widget",
-    "list_widgets",
-    "read_widget",
-    "remove_widget",
-    "restore_widget",
-];
-
 /// What the server tells the model about widgets.
-pub const INSTRUCTIONS: &str = "You can put widgets on the user's desktop: small live cards \
-such as a clock, a countdown, a checklist or a system monitor. Read widget_reference before \
-writing your first one, then create_widget with a script. Each call answers with a picture: \
-look at it and use update_widget until it looks right. Widgets are temporary until the user \
-wants to keep one.";
+pub const INSTRUCTIONS: &str = "You can conjure widgets onto the user's desktop: small live \
+cards such as a clock, a countdown, a checklist or a system monitor. \"Conjure me a clock\" and \
+\"make me a widget\" mean the same. Read widget_reference before writing your first one, then \
+call create_widget with a script. Each call answers with a picture: look at it and use \
+update_widget until it looks right. A widget is temporary until the user wants to keep it. In \
+what you say to them, widgets are conjured, kept, and dismissed.";
 
 /// One tool: title, description, properties, required properties.
 type Spec = (&'static str, &'static str, Value, Value);
@@ -73,7 +63,7 @@ fn spec(tool: &str) -> Option<Spec> {
             json!([]),
         ),
         "create_widget" => (
-            "Create a widget",
+            "Conjure a widget",
             "Put a new widget on the desktop. The script is tried out first, its buttons \
              included; if it fails you get the error with its line and nothing changes. Answers \
              with a picture of the widget.",
@@ -103,8 +93,8 @@ fn spec(tool: &str) -> Option<Spec> {
         ),
         "list_widgets" => (
             "List widgets",
-            "The widgets on the desktop, with the error of any that is failing, and the stored \
-             ones that can be brought back.",
+            "The widgets on the desktop, with the error of any that is failing, and the \
+             dismissed ones that can be brought back.",
             json!({}),
             json!([]),
         ),
@@ -115,7 +105,7 @@ fn spec(tool: &str) -> Option<Spec> {
             json!(["name"]),
         ),
         "remove_widget" => (
-            "Remove a widget",
+            "Dismiss a widget",
             "Take a widget off the desktop. It is stored, not deleted: restore_widget brings it \
              back.",
             json!({ "name": name() }),
@@ -123,15 +113,15 @@ fn spec(tool: &str) -> Option<Spec> {
         ),
         "restore_widget" => (
             "Bring a widget back",
-            "Put a stored widget back on the desktop.",
-            json!({ "id": { "type": "integer", "description": "The id of a stored widget from list_widgets." } }),
-            json!(["id"]),
+            "Put a dismissed widget back on the desktop.",
+            json!({ "name": { "type": "string", "maxLength": 100, "description": "A dismissed widget's name from list_widgets; the latest of that name." } }),
+            json!(["name"]),
         ),
         _ => return None,
     })
 }
 
-/// The `tools/list` entry of `tool`, or `None` if it is not one of [`TOOLS`].
+/// The `tools/list` entry of `tool`, or `None` if it is not one of these.
 #[must_use]
 pub fn describe(tool: &str) -> Option<Value> {
     let (title, description, properties, required) = spec(tool)?;
@@ -161,13 +151,19 @@ pub fn describe(tool: &str) -> Option<Value> {
 pub fn label(tool: &str, input: &Value) -> Option<String> {
     let name = input.get("name").and_then(Value::as_str).unwrap_or("one");
     Some(match tool {
-        "widget_reference" => "reading how widgets work".to_owned(),
-        "create_widget" => format!("making the widget \"{name}\""),
-        "update_widget" => format!("changing the widget \"{name}\""),
+        "widget_reference" => "reading how to conjure widgets".to_owned(),
+        "create_widget" => format!("conjuring \"{name}\"..."),
+        "update_widget" => {
+            if input.get("keep") == Some(&json!(true)) {
+                format!("keeping \"{name}\"")
+            } else {
+                format!("refining \"{name}\"...")
+            }
+        }
         "list_widgets" => "looking at the widgets".to_owned(),
         "read_widget" => format!("reading the widget \"{name}\""),
-        "remove_widget" => format!("removing the widget \"{name}\""),
-        "restore_widget" => "bringing a widget back".to_owned(),
+        "remove_widget" => format!("dismissing \"{name}\""),
+        "restore_widget" => format!("bringing back \"{name}\""),
         _ => return None,
     })
 }
@@ -245,13 +241,14 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trellis_proto::ActionGroup;
     use trellis_test_support::install_executable;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn every_tool_is_described_and_labelled() -> TestResult {
-        for tool in TOOLS {
+        for tool in crate::action_tools::tool_names(&[ActionGroup::Conjure]) {
             let entry = describe(tool).ok_or(tool)?;
             let properties = entry
                 .pointer("/inputSchema/properties")
@@ -267,6 +264,7 @@ mod tests {
             assert!(label(tool, &json!({ "name": "x" })).is_some(), "{tool}");
         }
         assert!(describe("forget_widget").is_none());
+        assert!(describe("focus_window").is_none());
         Ok(())
     }
 
