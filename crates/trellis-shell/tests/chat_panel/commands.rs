@@ -155,13 +155,12 @@ impl Desk {
 
     /// Proposes [`COMMAND`] and waits until the panel shows it. The panel's connection may
     /// need a moment after the question was sent.
-    fn propose(&self) -> TestResult {
+    fn propose(&self) {
         let token = self.token();
         assert!(wait_until(|| self
             .propose_for(&token, COMMAND)
             .is_ok_and(|r| r.is_ok())));
         assert!(wait_until(|| self.shows_card()), "the card is drawn");
-        Ok(())
     }
 
     /// The command's box has the colour of a code block; the reply is still being waited for.
@@ -174,8 +173,14 @@ impl Desk {
     fn buttons(&self) -> Result<[(f64, f64); 2], Box<dyn std::error::Error>> {
         let surface = theme().panel_surface();
         let surface = [surface.r(), surface.g(), surface.b()];
-        let guard = self.h.srv.lock().map_err(|_| "compositor mutex poisoned")?;
-        let buffer = guard.chat_panel_buffer().ok_or("no panel")?;
+        let buffer = self
+            .h
+            .srv
+            .lock()
+            .map_err(|_| "compositor mutex poisoned")?
+            .chat_panel_buffer()
+            .ok_or("no panel")?
+            .clone();
         let (width, code) = (usize::try_from(buffer.width)?, code_background());
         let rows: Vec<&[[u8; 4]]> = buffer.rgba.as_chunks::<4>().0.chunks(width).collect();
         let below = rows
@@ -225,7 +230,7 @@ impl Desk {
 #[test]
 fn enter_runs_exactly_what_was_shown_but_not_at_once() -> TestResult {
     let desk = Desk::start("cmd-enter")?;
-    desk.propose()?;
+    desk.propose();
     // Meant for the message box: the last key is a moment ago, or the box has text.
     desk.h.type_text("a")?;
     thread::sleep(SETTLED);
@@ -252,7 +257,7 @@ fn enter_runs_exactly_what_was_shown_but_not_at_once() -> TestResult {
 #[test]
 fn run_and_cancel_can_be_clicked() -> TestResult {
     let desk = Desk::start("cmd-click")?;
-    desk.propose()?;
+    desk.propose();
     let shown = Instant::now();
     let [run, cancel] = desk.buttons()?;
     desk.h.click(run)?;
@@ -268,7 +273,7 @@ fn run_and_cancel_can_be_clicked() -> TestResult {
     ));
     assert!(!desk.ran());
 
-    desk.propose()?;
+    desk.propose();
     thread::sleep(SETTLED);
     let [run, _] = desk.buttons()?;
     desk.h.click(run)?;
@@ -279,7 +284,7 @@ fn run_and_cancel_can_be_clicked() -> TestResult {
 #[test]
 fn escape_cancels_and_closing_or_stopping_withdraws() -> TestResult {
     let desk = Desk::start("cmd-escape")?;
-    desk.propose()?;
+    desk.propose();
     desk.h.key(ESCAPE)?;
     assert!(wait_until(|| !desk.shows_card()));
     assert!(desk.h.is_open(), "the first Escape is for the command");
@@ -287,7 +292,7 @@ fn escape_cancels_and_closing_or_stopping_withdraws() -> TestResult {
         || desk.proposals().last() == Some(&ConfirmEvent::Cancelled)
     ));
 
-    desk.propose()?;
+    desk.propose();
     let token = desk.token();
     desk.h.toggle()?;
     assert!(wait_until(|| !desk.h.is_open()));
@@ -298,7 +303,7 @@ fn escape_cancels_and_closing_or_stopping_withdraws() -> TestResult {
     assert!(!desk.ran());
 
     let desk = Desk::start("cmd-stop")?;
-    desk.propose()?;
+    desk.propose();
     desk.h.chord(Some(CTRL), PERIOD)?;
     assert!(desk.withdrawn(), "{:?}", desk.proposals());
     assert!(wait_until(|| !desk.shows_card()));
@@ -308,7 +313,7 @@ fn escape_cancels_and_closing_or_stopping_withdraws() -> TestResult {
 #[test]
 fn blackout_and_a_new_question_withdraw() -> TestResult {
     let desk = Desk::start("cmd-blackout")?;
-    desk.propose()?;
+    desk.propose();
     let _ = desk
         .h
         .press(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
@@ -319,7 +324,7 @@ fn blackout_and_a_new_question_withdraw() -> TestResult {
 
     // The answer is there, its command still waits, and another question is asked.
     let desk = Desk::start("cmd-next")?;
-    desk.propose()?;
+    desk.propose();
     let first = desk.token();
     let card_only = desk.h.count(code_background());
     std::fs::write(desk.h.dir.join("go"), "")?;

@@ -353,11 +353,11 @@ mod tests {
         peer.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut lines = BufReader::new(peer.try_clone()?);
         let mut request = || -> Result<IpcRequest, Box<dyn std::error::Error>> {
-            let mut line = String::new();
-            if lines.read_line(&mut line)? == 0 {
+            let mut frame = String::new();
+            if lines.read_line(&mut frame)? == 0 {
                 return Err("closed".into());
             }
-            Ok(decode_frame(&line)?)
+            Ok(decode_frame(&frame)?)
         };
         assert!(matches!(
             request()?,

@@ -289,6 +289,7 @@ async fn an_approved_command_runs_once_and_is_logged() -> TestResult {
         }),
     })
     .await?;
+    assert_eq!(comp.event().await?, ok());
     assert!(matches!(
         panel.event().await?,
         SupervisorEvent::Response(IpcResponse::Action(Ok(_)))

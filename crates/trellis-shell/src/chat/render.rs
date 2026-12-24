@@ -815,18 +815,19 @@ mod tests {
                 cancel.1 + cancel.3 < (H - 60) * scale,
                 "above the message box"
             );
-            // Every character is there: as much ink as two hundred of them have.
+            // Every character is there: as much more ink as two hundred of them have. Only
+            // cards of the same height are compared, as they cover the same part of the reply.
             let ink = |rig: &mut Rig, command: &str| {
                 rig.card = card(command);
                 rig.draw();
                 rig.count(rig.theme.foreground, (0, H * scale))
             };
-            let none = ink(&mut rig, "_");
-            let one = ink(&mut rig, "_W") - none;
+            let one = ink(&mut rig, "W").saturating_sub(ink(&mut rig, "."));
             assert!(one > 0);
+            let all = ink(&mut rig, &"W".repeat(200));
             assert_eq!(
-                ink(&mut rig, &format!("_{}", "W".repeat(199))) - none,
-                one * 199
+                all.saturating_sub(ink(&mut rig, &".".repeat(200))),
+                one * 200
             );
         }
         Ok(())
