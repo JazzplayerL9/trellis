@@ -690,7 +690,7 @@ impl<'l> Layout<'l> {
         let percent = if label.is_empty() {
             String::new()
         } else {
-            format!("{:.0} %", fraction * 100.0)
+            format!("{:.0}%", fraction * 100.0)
         };
         let mut scene = self.caption(label, &percent, width);
         let (y, h) = (scene.size.1, self.look.px(6));

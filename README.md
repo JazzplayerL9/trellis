@@ -72,6 +72,21 @@ outer_gap_px = 10
 
 Nothing moves unless something changed: once the last animation ends, no more frames are drawn. A window that fills the whole output is drawn plain. (Before: [`trellis-look-before.png`](./docs/screenshots/trellis-look-before.png), after: [`trellis-phase1-tiling.png`](./docs/screenshots/trellis-phase1-tiling.png).)
 
+### Conjure: Desktop Widgets
+![Three conjured widgets](./docs/screenshots/trellis-widgets.png)
+
+Press `Super+Space` and say *"conjure me a widget with the battery and a countdown to 5 PM"*, or run `trellis-conjure a battery widget with a countdown to 5 PM`. The AI writes a small sandboxed script, looks at the result and puts it on your desktop. Drag it where you want it, ask for changes, and right-click it to keep it, float it above windows, dismiss it or forget it.
+
+A widget is temporary until you keep it. Kept ones are plain files in `~/.config/trellis/sprouts/` that you can edit; changes show up when you save. `trellis-conjure list`, `show`, `keep`, `remove` and `restore` work without the AI. Three examples are in [`crates/trellis-rhai-host/examples/widgets`](./crates/trellis-rhai-host/examples/widgets).
+
+```toml
+[conjure]
+enabled = true          # false hides every widget
+temporary_hours = 24    # how long one you did not keep stays after its last change
+```
+
+Scripts cannot read files, use the network, start programs or ask for text, and nothing is shown while the session is locked or in Privacy Blackout. To stop the AI from making widgets, leave `"conjure"` out of `allow` under `[ai.actions]`.
+
 ### Application Launcher (`Super+R`)
 ![Trellis Desktop bemenu Launcher](./docs/screenshots/trellis-launcher-bemenu.png)
 

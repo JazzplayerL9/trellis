@@ -115,7 +115,7 @@ pub enum UiNode {
         #[serde(default)]
         tone: BadgeTone,
     },
-    /// Key-value numeric or textual metric tile (e.g., `CPU: 24 %`).
+    /// Key-value numeric or textual metric tile (e.g., `CPU: 24%`).
     Metric {
         /// Metric title.
         label: String,

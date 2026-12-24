@@ -153,7 +153,7 @@ ui_row([ui_big(load("n", 0)), ui_button("+1", "add", 1)])"#,
     doc(
         "describe_duration",
         "describe_duration(seconds)",
-        "Like \"2 h 5 min\" or \"3 days\".",
+        "Like \"2h 5m\" or \"3 days\".",
         r#"ui_label("up " + describe_duration(7509))"#,
     ),
     doc(
@@ -235,7 +235,7 @@ pub fn reference() -> String {
         "\nAny reading may be () when the machine does not have it, so check before doing \
          arithmetic: `if b == () {{ 0 }} else {{ b }}`.\n\n\
          ## Rhai in brief\n\n\
-         `let x = 1;` `if a {{ b }} else {{ c }}` gives a value. Text with values: `` `${{x}} %` ``. \
+         `let x = 1;` `if a {{ b }} else {{ c }}` gives a value. Text with values: `` `${{x}}%` ``. \
          Arrays `[1, 2]`, maps `#{{ a: 1 }}`, `for x in list {{ }}`, `list.map(|x| x * 2)`, \
          `list.push(x)`. Dividing whole numbers drops the rest: write `x / 100.0`. A `fn` sees \
          only its arguments, `state` and the functions above, not the script's `let` \

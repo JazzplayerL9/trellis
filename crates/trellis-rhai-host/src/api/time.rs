@@ -181,17 +181,17 @@ fn format_duration(seconds: u64) -> String {
     }
 }
 
-/// `7509` as `"2 h 5 min"`: the two largest units.
+/// `7509` as `"2h 5m"`: the two largest units.
 fn describe_duration(seconds: u64) -> String {
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
     let day_word = if days == 1 { "day" } else { "days" };
     match (days, hours, minutes) {
         (0, 0, 0) => format!("{seconds} s"),
         (0, 0, m) => format!("{m} min"),
-        (0, h, 0) => format!("{h} h"),
-        (0, h, m) => format!("{h} h {m} min"),
+        (0, h, 0) => format!("{h}h"),
+        (0, h, m) => format!("{h}h {m}m"),
         (d, 0, _) => format!("{d} {day_word}"),
-        (d, h, _) => format!("{d} {day_word} {h} h"),
+        (d, h, _) => format!("{d} {day_word} {h}h"),
     }
 }
 
@@ -236,10 +236,10 @@ mod tests {
         assert_eq!(format_duration(7509), "2:05:09");
         assert_eq!(describe_duration(59), "59 s");
         assert_eq!(describe_duration(60), "1 min");
-        assert_eq!(describe_duration(3600), "1 h");
-        assert_eq!(describe_duration(7509), "2 h 5 min");
+        assert_eq!(describe_duration(3600), "1h");
+        assert_eq!(describe_duration(7509), "2h 5m");
         assert_eq!(describe_duration(86_400), "1 day");
-        assert_eq!(describe_duration(2 * 86_400 + 7200), "2 days 2 h");
+        assert_eq!(describe_duration(2 * 86_400 + 7200), "2 days 2h");
     }
 
     #[test]

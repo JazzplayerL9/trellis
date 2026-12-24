@@ -20,7 +20,7 @@ pub const MAX_CONTENT_HEIGHT: u32 = 560;
 
 const PADDING: u32 = 14;
 const RADIUS: u32 = 14;
-const FOOTER_HEIGHT: u32 = 28;
+const FOOTER_HEIGHT: u32 = 32;
 const MENU_ROW_HEIGHT: u32 = 28;
 
 /// What a card shows inside its frame.
@@ -177,9 +177,9 @@ impl Card {
         });
         let button = Area {
             x: area.x + area.w - look.px(24),
-            y: area.y + look.px(2),
+            y: area.y + look.px(4),
             w: look.px(24),
-            h: area.h - look.px(4),
+            h: area.h - look.px(8),
         };
         let kind = if self.kept {
             "widget"
