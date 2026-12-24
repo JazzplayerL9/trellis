@@ -498,7 +498,8 @@ impl Providers {
     fn new(config: &AiConfig, desktop: &DesktopServer, claude: PathBuf, agy: PathBuf) -> Self {
         let mut claude = ClaudeProvider::new(claude, desktop.clone());
         claude.model.clone_from(&config.claude.model);
-        let mut gemini = GeminiProvider::new(agy, desktop.clone());
+        claude.accept_tools.clone_from(&config.claude.accept_tools);
+        let mut gemini = GeminiProvider::new(agy);
         gemini.model.clone_from(&config.gemini.model);
         let mut local = LocalProvider::new(config.local.endpoint.clone(), desktop.clone());
         local.model.clone_from(&config.local.model);
@@ -611,7 +612,12 @@ fn converse(asked: &Asked<'_>) -> ExitCode {
             if !terminal.printed && !outcome.result.is_empty() {
                 let _ = writeln!(std::io::stdout(), "{}", outcome.result);
             }
-            let _ = writeln!(err, "trellis-ai: answered by {}", outcome.provider);
+            let limits = if outcome.provider.sees_desktop() {
+                ""
+            } else {
+                " (a plain chat: it can't see or control the desktop)"
+            };
+            let _ = writeln!(err, "trellis-ai: answered by {}{limits}", outcome.provider);
             ExitCode::SUCCESS
         }
         Err(ChainError::Paused(why @ (Paused::Blackout | Paused::Unreadable))) => {

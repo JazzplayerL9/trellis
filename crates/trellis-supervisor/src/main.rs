@@ -26,7 +26,8 @@ use trellis_supervisor::watcher::{
     about = "State Graph broker, hot-reload config watcher, and Privacy Blackout gate for Trellis Desktop"
 )]
 struct Cli {
-    /// Path to `config.toml` (defaults to `$XDG_CONFIG_HOME/trellis/config.toml`).
+    /// Path to the settings file (defaults to `$XDG_CONFIG_HOME/trellis/trellis.toml`, or
+    /// `config.toml` beside it if there is no `trellis.toml`).
     #[arg(long)]
     config: Option<PathBuf>,
 

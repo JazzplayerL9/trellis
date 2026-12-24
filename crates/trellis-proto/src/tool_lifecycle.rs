@@ -34,6 +34,8 @@ pub enum ToolSurfaceMode {
     BarWidget,
     /// Standard tiled or floating Wayland window.
     Window,
+    /// A widget on the desktop itself, drawn by `trellis-shell --widgets`.
+    Desktop,
 }
 
 /// Lifecycle stage of a Living Tool tracked by `trellis-supervisor`.
@@ -404,7 +406,7 @@ mod tests {
             id,
             "rusty-window",
             "Rusty Window",
-            "/home/zajones/Projects/RustyWindow",
+            "/home/user/Projects/RustyWindow",
             ToolSurfaceMode::SlideOut,
         )?;
         let rec = reg.get(id);

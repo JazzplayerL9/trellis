@@ -7,6 +7,10 @@
 
 ---
 
+> **Status:** notes from the start of the project (November 2026), kept as background. The plan in
+> section 2 has been carried out. Trellis has since added short animations, shadows and rounded
+> corners. Later research is in the `//!` docs of each module and in [`ATTRIBUTION.md`](../ATTRIBUTION.md).
+
 ## 1. Surveyed Projects & Key Lessons
 
 ### XFCE (`xfwl4`) — Clean-Slate Rust + Smithay

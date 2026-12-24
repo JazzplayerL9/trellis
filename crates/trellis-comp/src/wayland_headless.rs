@@ -40,9 +40,9 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Format as DrmFormat};
-use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
+use smithay::backend::input::{ButtonState, KeyState};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
+use smithay::input::pointer::{ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
@@ -112,6 +112,7 @@ use crate::reload::{
     resolve_direct_cwd,
 };
 use crate::rules::WindowKind;
+use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
@@ -350,6 +351,8 @@ pub struct HeadlessWaylandState {
     pub(crate) surface_dirty: bool,
     /// Redraws that do NOT need the CPU base frame rebuilt (GPU buffer commits, cursor moves).
     redraw_hints: RedrawHints,
+    /// Frame callbacks owed although nothing will be drawn.
+    frame_callbacks: frame_pacing::FrameCallbacks,
     /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
     placeholder_ids: Vec<u64>,
     /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
@@ -503,6 +506,7 @@ impl HeadlessWaylandState {
             start_time: Instant::now(),
             surface_dirty: true,
             redraw_hints: RedrawHints::default(),
+            frame_callbacks: frame_pacing::FrameCallbacks::default(),
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
             unmapped_toplevels: HashMap::new(),
@@ -996,7 +1000,7 @@ impl HeadlessWaylandState {
     /// `None` where a layer surface drawn above the popups takes the pointer.
     fn popup_under_pointer(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
         let (px, py) = self.pointer_pos;
-        if self.free_layer_under_pointer(px, py).is_some() {
+        if self.free_layer_under_pointer(px, py, true).is_some() {
             return None;
         }
         self.visible_popups()
@@ -1083,7 +1087,7 @@ impl HeadlessWaylandState {
                 && let Some(mask) = TagMask::from_tag(tag)
                 // An overlay drawn over the bar (a menu, a launcher) gets the click instead.
                 && self
-                    .free_layer_under_pointer(self.pointer_pos.0, self.pointer_pos.1)
+                    .free_layer_under_pointer(self.pointer_pos.0, self.pointer_pos.1, true)
                     .is_none()
             {
                 self.core.view_tags(mask);
@@ -1141,20 +1145,15 @@ impl HeadlessWaylandState {
     }
 
     /// Forwards a pointer scroll/axis event to the Wayland surface under the cursor.
-    pub fn handle_pointer_axis(&mut self, horiz: f64, vert: f64, source: AxisSource) {
+    pub fn handle_pointer_axis(&mut self, scroll: &Scroll) {
         let wakes = self.screens_dark();
         self.notify_input_activity();
         if wakes {
             return;
         }
-        let time = self.elapsed_ms();
-        let mut frame = AxisFrame::new(time).source(source);
-        if horiz.abs() > f64::EPSILON {
-            frame = frame.value(Axis::Horizontal, horiz);
-        }
-        if vert.abs() > f64::EPSILON {
-            frame = frame.value(Axis::Vertical, vert);
-        }
+        let Some(frame) = scroll.frame(self.elapsed_ms()) else {
+            return;
+        };
         let pointer = self.pointer.clone();
         pointer.axis(self, frame);
         pointer.frame(self);
@@ -1172,7 +1171,7 @@ impl HeadlessWaylandState {
         let (px, py) = self.pointer_pos;
         // 0. Other `top`/`overlay` layer surfaces (the `Super+R` menu) are drawn last, above
         // popups and everything else.
-        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py) {
+        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py, true) {
             return Some(PointerHit::other(surface, origin));
         }
         if let Some((popup, origin)) = self.popup_under_pointer() {
@@ -1250,7 +1249,9 @@ impl HeadlessWaylandState {
                 }
             }
         }
-        None
+        // 4. `bottom`/`background` layer surfaces (the desktop widgets), under every window.
+        self.free_layer_under_pointer(px, py, false)
+            .map(|(surface, origin)| PointerHit::other(surface, origin))
     }
 
     /// The hit on window `summary`, whose frame the pointer is in. On its border that is the
@@ -4167,13 +4168,8 @@ impl HeadlessWaylandServer {
     ///
     /// # Errors
     /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
-    pub fn handle_pointer_axis(
-        &mut self,
-        horiz: f64,
-        vert: f64,
-        source: AxisSource,
-    ) -> Result<(), HeadlessError> {
-        self.state.handle_pointer_axis(horiz, vert, source);
+    pub fn handle_pointer_axis(&mut self, scroll: &Scroll) -> Result<(), HeadlessError> {
+        self.state.handle_pointer_axis(scroll);
         self.display.flush_clients()?;
         Ok(())
     }

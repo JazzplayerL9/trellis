@@ -27,6 +27,7 @@
 //!   **[`ai_memory_config`]** the `[ai.memory]` one.
 //! - **Chat panel signals ([`chat_signal`]):** the datagrams the compositor toggles the chat
 //!   panel with, and where its socket lives.
+//! - **Claude Code runs ([`claude_cli`]):** what every headless run of the `claude` program shares.
 //! - **Voice pipe ([`speech`]):** the lines between the chat panel and `trellis-speak`.
 //! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
 //!   expander for every launcher (`Super+R`, session autostart).
@@ -47,7 +48,9 @@ pub mod ai_memory_config;
 pub mod ai_voice_config;
 pub mod capture;
 pub mod chat_signal;
+pub mod claude_cli;
 pub mod config;
+pub mod conjure;
 pub mod contracts;
 pub mod daylight;
 pub mod desktop_apps;
@@ -66,6 +69,7 @@ pub mod speech;
 pub mod state;
 pub mod stay_awake;
 pub mod tool_lifecycle;
+pub mod widget_tool;
 pub mod xdg;
 pub mod zone_place;
 

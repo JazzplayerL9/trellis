@@ -25,7 +25,8 @@
 //! - **Pointer**: a free surface on `top`/`overlay` is hit-tested first, before popups, windows
 //!   and the bar (its tag pills included), as it is drawn. Its input region is honored, so
 //!   clicks next to a notification card, or anywhere on a display-only surface such as a
-//!   tooltip, reach what is below.
+//!   tooltip, reach what is below. One on `bottom`/`background` (the desktop
+//!   widgets) comes after the windows.
 //!
 //! ## Research notes (Rule #5)
 //! - The protocol (`wlr-layer-shell-unstable-v1.xml` v4): "For the top and overlay layers, the
@@ -442,14 +443,15 @@ impl HeadlessWaylandState {
         }
     }
 
-    /// The free `top`/`overlay` layer surface under logical point `(px, py)`, topmost first,
-    /// with its surface origin.
+    /// The free layer surface above (`above = true`) or below the windows under logical point
+    /// `(px, py)`, topmost first, with its surface origin.
     pub(super) fn free_layer_under_pointer(
         &self,
         px: f64,
         py: f64,
+        above: bool,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.free_layers_in_paint_order(true)
+        self.free_layers_in_paint_order(above)
             .into_iter()
             .rev()
             .find_map(|(ls, buf, _)| {

@@ -1,10 +1,10 @@
 //! Declarative TOML configuration, semantic validation, and JSON Schema export.
 //!
 //! Trellis keeps all hot-reloadable user preferences in a single declarative TOML document
-//! (`~/.config/trellis/config.toml`). Before a new configuration is applied to the live
-//! desktop, [`TrellisConfig::parse_and_validate`] runs strict semantic checks (color
-//! syntax, numeric bounds, regex validity, tag bounds) so a typo by a human or an AI agent
-//! can never leave the compositor or shell in an inconsistent state.
+//! (`~/.config/trellis/trellis.toml`, or `config.toml` beside it). Before a new configuration
+//! is applied to the live desktop, [`TrellisConfig::parse_and_validate`] runs strict semantic
+//! checks (color syntax, numeric bounds, regex validity, tag bounds) so a typo by a human or
+//! an AI agent can never leave the compositor or shell in an inconsistent state.
 
 use regex::Regex;
 use schemars::JsonSchema;
@@ -128,7 +128,7 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-/// Top-level declarative configuration for Trellis Desktop (`~/.config/trellis/config.toml`).
+/// Top-level declarative configuration for Trellis Desktop (`~/.config/trellis/trellis.toml`).
 ///
 /// Every subsection implements `Default`, so an empty TOML file produces a clean,
 /// valid baseline configuration inspired by calm natural palettes and `dwl` defaults.
@@ -159,6 +159,8 @@ pub struct TrellisConfig {
     pub workshop: WorkshopConfig,
     /// The AI loop's providers and their fallback order (`[ai]`), read by `trellis-ai`.
     pub ai: AiConfig,
+    /// Desktop widgets (`[conjure]`).
+    pub conjure: crate::conjure::ConjureConfig,
     /// What `Super+R` runs (`[launcher]`): the themed bemenu launcher or a custom command.
     pub launcher: LauncherConfig,
     /// Desktop notification popups (`[notifications]`), shown by `trellis-shell`.
@@ -227,6 +229,7 @@ impl Default for TrellisConfig {
             session: SessionConfig::default(),
             workshop: WorkshopConfig::default(),
             ai: AiConfig::default(),
+            conjure: crate::conjure::ConjureConfig::default(),
             launcher: LauncherConfig::default(),
             notifications: NotificationsConfig::default(),
         }
@@ -277,6 +280,7 @@ impl TrellisConfig {
         self.session.validate()?;
         self.workshop.validate()?;
         self.ai.validate()?;
+        self.conjure.validate()?;
         self.launcher.validate()?;
         self.notifications.validate()?;
         Ok(())
@@ -652,9 +656,10 @@ pub struct TilingConfig {
     pub inner_gap_px: u16,
     /// Outer gap between tiled windows and output edges in logical pixels (`0..=128`).
     pub outer_gap_px: u16,
-    /// Focus activation policy.
+    /// Focus activation policy. Not used yet: see [`InputConfig::focus_follows_mouse`].
     pub focus_policy: FocusPolicy,
-    /// Whether keyboard focus navigation warps the pointer to the target window center.
+    /// Whether keyboard focus navigation warps the pointer to the target window center. Not used
+    /// yet.
     pub warp_pointer: bool,
     /// Whether GUI applications launched from a terminal temporarily swallow that terminal tile.
     pub enable_window_swallowing: bool,
@@ -739,7 +744,8 @@ pub enum TouchpadClickMethod {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
-    /// XKB layout string (e.g., `"us"` or `"us,de"`).
+    /// XKB layout string (e.g., `"us"` or `"us,de"`). Not used yet: the compositor takes the
+    /// layout from the `XKB_DEFAULT_*` environment variables.
     pub xkb_layout: String,
     /// Key repeat rate in keys per second (`1..=200`).
     pub repeat_rate: u16,
@@ -751,7 +757,7 @@ pub struct InputConfig {
     pub touchpad_natural_scroll: bool,
     /// Clickpad click method (`"default"`, `"button_areas"`, or `"clickfinger"`).
     pub touchpad_click_method: TouchpadClickMethod,
-    /// Enable 3-finger horizontal touchpad swipe for tag navigation.
+    /// Enable 3-finger horizontal touchpad swipe for tag navigation. Not used yet.
     pub three_finger_tag_swipe: bool,
     /// Automatically focus windows when the pointer enters them (sloppy focus-follows-mouse).
     pub focus_follows_mouse: bool,
@@ -1159,7 +1165,8 @@ impl WorkshopConfig {
 pub enum AiProvider {
     /// Claude, through the Claude Code CLI (`claude`).
     Claude,
-    /// Gemini, through the Antigravity CLI (`agy`).
+    /// Gemini, through the Antigravity CLI (`agy`). A plain chat: it cannot see or control the
+    /// desktop ([`Self::sees_desktop`]).
     Gemini,
     /// A local model behind an OpenAI-compatible server (llama.cpp's `llama-server`).
     Local,
@@ -1176,6 +1183,17 @@ impl AiProvider {
             Self::Claude => "claude",
             Self::Gemini => "gemini",
             Self::Local => "local",
+        }
+    }
+
+    /// Whether it is given the desktop's tools (window list, screenshots, allowed actions).
+    /// Gemini is a plain chat: its CLI has a web search that cannot be turned off, which could
+    /// carry what it saw to a stranger.
+    #[must_use]
+    pub const fn sees_desktop(self) -> bool {
+        match self {
+            Self::Claude | Self::Local => true,
+            Self::Gemini => false,
         }
     }
 }
@@ -1232,7 +1250,7 @@ pub struct AiConfig {
     /// Providers in fallback order; at least one, each at most once.
     pub providers: Vec<AiProvider>,
     /// Claude Code settings (`[ai.claude]`).
-    pub claude: AiModelConfig,
+    pub claude: ClaudeAiConfig,
     /// Antigravity (`agy`) settings (`[ai.gemini]`).
     pub gemini: AiModelConfig,
     /// Local model settings (`[ai.local]`).
@@ -1249,7 +1267,7 @@ impl Default for AiConfig {
     fn default() -> Self {
         Self {
             providers: AiProvider::ALL.to_vec(),
-            claude: AiModelConfig::default(),
+            claude: ClaudeAiConfig::default(),
             gemini: AiModelConfig::default(),
             local: LocalAiConfig::default(),
             actions: AiActionsConfig::default(),
@@ -1313,13 +1331,36 @@ impl AiConfig {
                 format!("must be between 1 and {MAX_LOCAL_AI_TOOL_ROUNDS}"),
             ));
         }
+        if let Some(bad) = self
+            .claude
+            .accept_tools
+            .iter()
+            .find(|name| !crate::claude_cli::is_tool_name(name))
+        {
+            return Err(invalid(
+                "ai.claude.accept_tools",
+                format!("`{bad}` is not a tool's name"),
+            ));
+        }
         self.voice.validate()?;
         self.memory.validate()?;
         self.actions.validate()
     }
 }
 
-/// A provider's model choice (`[ai.claude]`, `[ai.gemini]`).
+/// The Claude provider (`[ai.claude]`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClaudeAiConfig {
+    /// Model alias or id passed to `--model`; `None` keeps Claude Code's default.
+    pub model: Option<String>,
+    /// Tools a Claude Code update added that Trellis should put up with. Trellis stops a run
+    /// that has a tool it did not allow ([`crate::claude_cli::ToolCheck`]) and names it; list
+    /// it here only if you know what it does.
+    pub accept_tools: Vec<String>,
+}
+
+/// A provider's model choice (`[ai.gemini]`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiModelConfig {

@@ -4,10 +4,10 @@
 //! local shell UI (`trellis-shell`), and future sandboxed AI/MCP clients.
 //!
 //! ## What This Crate Owns
-//! - **Transactional Hot-Reload ([`watcher`]):** Watches `~/.config/trellis/config.toml`
-//!   and validates every candidate edit in memory via [`trellis_proto::TrellisConfig`]
-//!   *before* applying it. Broken edits never disrupt the running desktop—instead, a
-//!   structured warning is pushed into the bounded health buffer.
+//! - **Transactional Hot-Reload ([`watcher`]):** Watches `~/.config/trellis/trellis.toml`
+//!   (or `config.toml` beside it) and validates every candidate edit in memory via
+//!   [`trellis_proto::TrellisConfig`] *before* applying it. Broken edits never disrupt the
+//!   running desktop—instead, a structured warning is pushed into the bounded health buffer.
 //! - **Capability Broker & State Graph ([`broker`]):** Maintains the live desktop
 //!   snapshot (`config`, `wm`, `privacy`, `ai`, `health`) and enforces role-based access
 //!   control so only [`trellis_proto::ClientRole::Compositor`] can mutate Privacy Blackout
