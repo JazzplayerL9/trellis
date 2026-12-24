@@ -295,6 +295,9 @@ impl Desk {
             _bus: bus,
         };
         desk.until("the service", |d| Ok(d.notify.is_serving()))?;
+        // The bar binds its pointer a round trip or two after connecting. A pointer that is on
+        // the bar before that gets no `enter`, and its clicks go nowhere.
+        desk.settle()?;
         Ok(desk)
     }
 

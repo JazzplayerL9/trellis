@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A throwaway `dbus-daemon` with a permissive minimal config, listening on a socket in its own
-/// directory. Killed, and its directory removed, on drop; also killed when the thread that
+/// A throwaway `dbus-daemon` listening on a socket in its own directory.
+///
+/// Its config is minimal and permissive. Killed, and its directory removed, on drop; also killed when the thread that
 /// started it ends, so start it on the thread that keeps it.
 #[derive(Debug)]
 pub struct PrivateBus {

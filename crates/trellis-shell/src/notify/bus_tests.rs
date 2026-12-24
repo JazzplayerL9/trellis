@@ -306,14 +306,11 @@ async fn icon_files_are_read_only_as_png() -> TestResult {
         .arg(dir.join("pipe.png"))
         .status()?;
     assert!(fifo.success());
-    app.notify(
-        0,
-        ("dev", ""),
-        &[],
-        Hints::from([("image-path", uri("pipe.png"))]),
-        0,
-    )
-    .await?;
+    let hints = Hints::from([("image-path", uri("pipe.png"))]);
+    let texts = ("pipe", "");
+    let sent = app.notify(0, texts, &[], hints, 0);
+    let piped = tokio::time::timeout(Duration::from_secs(5), sent).await??;
+    app.call("CloseNotification", &(piped,)).await?;
     for name in ["red.png", "fake.png", "missing.png"] {
         let hints = Hints::from([("image-path", uri(name))]);
         app.notify(0, (name, ""), &[], hints, 0).await?;
