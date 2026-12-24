@@ -40,9 +40,9 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Format as DrmFormat};
-use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
+use smithay::backend::input::{ButtonState, KeyState};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
+use smithay::input::pointer::{ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
@@ -112,6 +112,7 @@ use crate::reload::{
     resolve_direct_cwd,
 };
 use crate::rules::WindowKind;
+use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
@@ -1144,20 +1145,15 @@ impl HeadlessWaylandState {
     }
 
     /// Forwards a pointer scroll/axis event to the Wayland surface under the cursor.
-    pub fn handle_pointer_axis(&mut self, horiz: f64, vert: f64, source: AxisSource) {
+    pub fn handle_pointer_axis(&mut self, scroll: &Scroll) {
         let wakes = self.screens_dark();
         self.notify_input_activity();
         if wakes {
             return;
         }
-        let time = self.elapsed_ms();
-        let mut frame = AxisFrame::new(time).source(source);
-        if horiz.abs() > f64::EPSILON {
-            frame = frame.value(Axis::Horizontal, horiz);
-        }
-        if vert.abs() > f64::EPSILON {
-            frame = frame.value(Axis::Vertical, vert);
-        }
+        let Some(frame) = scroll.frame(self.elapsed_ms()) else {
+            return;
+        };
         let pointer = self.pointer.clone();
         pointer.axis(self, frame);
         pointer.frame(self);
@@ -4170,13 +4166,8 @@ impl HeadlessWaylandServer {
     ///
     /// # Errors
     /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
-    pub fn handle_pointer_axis(
-        &mut self,
-        horiz: f64,
-        vert: f64,
-        source: AxisSource,
-    ) -> Result<(), HeadlessError> {
-        self.state.handle_pointer_axis(horiz, vert, source);
+    pub fn handle_pointer_axis(&mut self, scroll: &Scroll) -> Result<(), HeadlessError> {
+        self.state.handle_pointer_axis(scroll);
         self.display.flush_clients()?;
         Ok(())
     }
