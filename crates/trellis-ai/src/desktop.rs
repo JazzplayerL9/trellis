@@ -168,7 +168,9 @@ impl Desktop for LiveDesktop {
         }
         // A change goes by the supervisor's rate limit and into its audit log, as every action.
         if let Some(step) = conjure_tools::step(tool) {
-            self.act(DesktopAction::Conjure { step })
+            let name = args.get("name").and_then(Value::as_str);
+            let widget = name.and_then(trellis_proto::conjure::logged_name);
+            self.act(DesktopAction::Conjure { step, widget })
                 .map_err(|e| e.message)?;
         }
         self.widget_tool(snapshot, tool, args)

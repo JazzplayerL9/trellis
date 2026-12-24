@@ -184,6 +184,14 @@ fn hostile_scripts_end_quickly_with_an_error() {
         "import \"/etc/passwd\" as p; ui_label(1)",
         "throw ui_label(1)",
         "refresh_every(0.0 / 0.0); ui_label(1)",
+        // From the security review: other ways to what is switched off.
+        "Fn(\"sleep\").call(60); ui_label(1)",
+        "[60].map(\"sleep\"); ui_label(1)",
+        "Fn(\"eval\").call(\"ui_label(1)\")",
+        "let p = \"/etc/hostname\"; import p as f; ui_label(1)",
+        "open_file(\"/etc/hostname\"); ui_label(1)",
+        "ui_label(env(\"HOME\"))",
+        "ui_label(state.wm.focused_title)",
         "ui_label(\"y\".to_upper().pad(600, 'z'))",
         deep,
         maps,
@@ -192,6 +200,47 @@ fn hostile_scripts_end_quickly_with_an_error() {
         assert!(draw(script).is_err(), "{script}");
         assert!(started.elapsed() < Duration::from_secs(3), "{script}");
     }
+}
+
+/// Scripts that work a parser or its constant folding hard, or lock a shared value twice, from
+/// the security review: whatever they come to, they come to an end and take no memory for it.
+#[test]
+fn compiler_bombs_and_shared_closures_end() -> TestResult {
+    use std::fmt::Write as _;
+    let mut folded = format!("const C0 = \"{}\";\n", "x".repeat(64));
+    for i in 1..=20 {
+        writeln!(folded, "const C{i} = C{0} + C{0};", i - 1)?;
+    }
+    folded.push_str("ui_label(C20.len)");
+    let nested = |open: &str, close: &str| {
+        let (open, close) = (open.repeat(10_000), close.repeat(10_000));
+        format!("let a = {open}1{close}; ui_label(1)")
+    };
+    let refused = [folded, nested("(", ")"), nested("[", "]"), nested("-", "")];
+    let shared = [
+        "let x = 1; let f = || { x += 1; x }; x += f.call(); ui_label(x)",
+        "let x = [1]; let f = || { x.push(1); 1 }; x.push(f.call()); ui_label(x.len)",
+        "let x = [3,2,1]; x.sort(|a, b| { x.push(1); a - b }); ui_label(x.len)",
+        "let x = #{}; let f = || x; x.me = x; x.f = f; ui_label(x.to_string())",
+    ]
+    .map(str::to_owned);
+    let (send, ended) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            for script in refused {
+                let _ = send.send(draw(&script).is_err());
+            }
+            for script in shared {
+                let _ = draw(&script);
+                let _ = send.send(true);
+            }
+        })?;
+    for n in 0..8 {
+        let fine = ended.recv_timeout(Duration::from_secs(60))?;
+        assert!(fine, "script {n} was not refused");
+    }
+    Ok(())
 }
 
 #[test]

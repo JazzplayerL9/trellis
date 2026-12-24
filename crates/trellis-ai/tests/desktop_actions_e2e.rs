@@ -693,8 +693,9 @@ fn widget_tools_reach_the_shell_only_when_conjure_is_allowed() -> TestResult {
         let why = mcp.refusal("update_widget", &args)?;
         assert!(why.contains("Only the user"), "{why}");
     }
-    // Every change is logged without the model's words, and too many are refused.
-    let args = json!({ "name": "My secret", "script": "1" });
+    // Every change is logged with the widget's name and nothing else the model wrote, and too
+    // many are refused.
+    let args = json!({ "name": "Tea <Timer>!", "script": "\"secret\"", "description": "secret" });
     let mut refused = None;
     for _ in 0..30 {
         if let Err(why) = mcp.call("create_widget", &args)?
@@ -706,7 +707,8 @@ fn widget_tools_reach_the_shell_only_when_conjure_is_allowed() -> TestResult {
     }
     assert!(refused.is_some(), "never told to slow down");
     let log = String::from_utf8(desktop.trellis_ai(&["log", "-n", "50"])?.stdout)?;
-    assert!(log.contains("conjure") && log.contains("create"), "{log}");
+    assert!(log.contains("\"step\":\"create\""), "{log}");
+    assert!(log.contains("\"widget\":\"tea-timer\""), "{log}");
     assert!(!log.contains("secret"), "{log}");
     let mut without = Mcp::start(&desktop, Some(ALL_BUT_CLOSE))?;
     assert!(!without.tool_names()?.contains(&"create_widget".to_owned()));

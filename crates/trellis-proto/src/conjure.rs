@@ -49,14 +49,42 @@ impl ConjureConfig {
     }
 }
 
-/// One change to the desktop's widgets, as the supervisor admits and logs it. Which widget and
-/// its script stay out: they are text the model chose.
+/// Longest widget name the audit log takes, in bytes.
+pub const MAX_LOGGED_NAME: usize = 48;
+
+/// `name` as the audit log may record it: at most [`MAX_LOGGED_NAME`] of `a` to `z`, digits and
+/// single dashes, like a widget's own slug. `None` if nothing is left.
+#[must_use]
+pub fn logged_name(name: &str) -> Option<String> {
+    let mut slug = String::new();
+    for ch in name.chars() {
+        if slug.len() >= MAX_LOGGED_NAME {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    (!slug.is_empty()).then(|| slug.to_owned())
+}
+
+/// Whether `name` is one [`logged_name`] makes.
+#[must_use]
+pub fn is_logged_name(name: &str) -> bool {
+    logged_name(name).as_deref() == Some(name)
+}
+
+/// One change to the desktop's widgets, as the supervisor admits and logs it. The script, title
+/// and description stay out: they are text the model chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConjureStep {
     /// Conjure a new widget.
     Create,
-    /// Change a widget, or keep it.
+    /// Change a widget.
     Update,
     /// Dismiss a widget.
     Remove,
@@ -79,7 +107,21 @@ impl ConjureStep {
 
 #[cfg(test)]
 mod tests {
+    use super::{MAX_LOGGED_NAME, is_logged_name, logged_name};
     use crate::TrellisConfig;
+
+    #[test]
+    fn a_logged_name_is_a_slug_and_nothing_else() {
+        let named = |name: &str| logged_name(name);
+        assert_eq!(named("Tea Timer").as_deref(), Some("tea-timer"));
+        assert_eq!(named("  a\n\u{202e}\"b\"!! ").as_deref(), Some("a-b"));
+        assert_eq!(named("\u{6642}\u{8a08}"), None);
+        let long = named(&"x y".repeat(99)).unwrap_or_default();
+        assert!(long.len() <= MAX_LOGGED_NAME && is_logged_name(&long));
+        for bad in ["", "Tea", "a b", "-a", "a-", "a--b", "a\n", "\u{e9}", &"x".repeat(49)] {
+            assert!(!is_logged_name(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn the_section_is_optional_and_bounded() -> Result<(), crate::ProtoError> {

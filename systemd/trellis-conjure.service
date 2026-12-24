@@ -15,6 +15,8 @@ RestartSec=2
 MemoryMax=256M
 TasksMax=32
 CPUWeight=20
+# A script within its limits can still keep a core busy when it runs every second.
+CPUQuota=25%
 NoNewPrivileges=yes
 
 [Install]

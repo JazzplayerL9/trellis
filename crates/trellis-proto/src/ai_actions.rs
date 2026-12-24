@@ -318,6 +318,9 @@ pub enum DesktopAction {
     Conjure {
         /// What kind of change.
         step: ConjureStep,
+        /// The widget's name, for the audit log only ([`crate::conjure::logged_name`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        widget: Option<String>,
     },
 }
 
@@ -359,6 +362,11 @@ impl DesktopAction {
                 if !(MIN_ACTION_BRIGHTNESS_PCT..=100).contains(percent) =>
             {
                 invalid("Brightness is 5 to 100 percent.")
+            }
+            Self::Conjure {
+                widget: Some(name), ..
+            } if !crate::conjure::is_logged_name(name) => {
+                invalid("A widget's name is lower-case letters, digits and dashes here.")
             }
             Self::FocusWindow { .. }
             | Self::CloseWindow { .. }
