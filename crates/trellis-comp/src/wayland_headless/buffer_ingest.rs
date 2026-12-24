@@ -260,10 +260,12 @@ impl HeadlessWaylandState {
     }
 
     /// Reads what every surface of `root`'s tree committed: takes the attached buffers, and
-    /// always empties the damage lists (see the module invariants).
-    fn collect_tree_commits(&self, root: &WlSurface) -> Vec<SurfaceCommit> {
+    /// always empties the damage lists (see the module invariants). The flag says whether a
+    /// surface without a new buffer waits for a frame callback: no redraw will answer it.
+    fn collect_tree_commits(&self, root: &WlSurface) -> (Vec<SurfaceCommit>, bool) {
         let scale_i32 = i32::try_from(self.output_scale.max(1)).unwrap_or(1);
         let mut commits: Vec<SurfaceCommit> = Vec::new();
+        let mut callback_only = false;
         with_surface_tree_upward(
             root,
             (),
@@ -280,10 +282,12 @@ impl HeadlessWaylandState {
                 let assignment = current.buffer.take();
                 let damage = std::mem::take(&mut current.damage);
                 let untransformed = current.buffer_transform == WlTransform::Normal;
+                let waits_for_frame = !current.frame_callbacks.is_empty();
                 drop(attrs);
                 let Some(assignment) = assignment else {
                     // Damage without a new buffer changes nothing we store: the previous
                     // buffer was copied and released at its own commit.
+                    callback_only |= waits_for_frame;
                     return;
                 };
                 let viewport = *states.cached_state.get::<ViewportCachedState>().current();
@@ -299,7 +303,7 @@ impl HeadlessWaylandState {
             },
             |_surf, _states, ()| true,
         );
-        commits
+        (commits, callback_only)
     }
 
     /// Damage requests waiting on any mapped window's surface tree. Always `0` between
@@ -324,7 +328,10 @@ impl HeadlessWaylandState {
 
     /// Takes the buffers committed on `root`'s surface tree into the store.
     pub(super) fn ingest_surface_tree_buffers(&mut self, root: &WlSurface) {
-        let commits = self.collect_tree_commits(root);
+        let (commits, callback_only) = self.collect_tree_commits(root);
+        if callback_only && self.surface_tree_is_presented(root) {
+            self.frame_callbacks.owed = true;
+        }
         if commits.is_empty() {
             return;
         }

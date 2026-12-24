@@ -138,8 +138,54 @@ fn a_window_on_a_hidden_tag_is_throttled_and_asks_for_no_redraw() -> TestResult 
     check(redraw_wanted(&rig)?, "a shown commit asked for no redraw")
 }
 
-/// `send_overdue_frame_callbacks` never serves a presented surface: those are paced by
-/// drawn frames only.
+/// Firefox, between two video frames, asks for the next frame callback without attaching a
+/// buffer. Nothing changes on screen, so no frame is drawn; the answer must come all the same,
+/// or the video stands still until something else redraws. It comes at most once per
+/// `CALLBACK_INTERVAL`, and a hidden window gets no such service.
+#[test]
+fn a_frame_request_without_a_buffer_is_answered_without_a_redraw() -> TestResult {
+    let mut rig = Rig::start("pace-bufferless", still(), OUT, 1)?;
+    let (win, _pool) = shown(&mut rig, "video")?;
+    rig.server()?.send_frame_callbacks()?;
+    clear_redraws(&rig)?;
+    let started = Instant::now();
+    for asked in 1..=5_u32 {
+        rig.request_frame(&win);
+        rig.commit(&win, None, &[])?;
+        check(rig.server()?.state().frame_callbacks_owed(), "nothing owed")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.frames_done(&win) < asked {
+            check(Instant::now() < deadline, "the request was never answered")?;
+            std::thread::sleep(Duration::from_millis(1));
+            rig.server()?.send_overdue_frame_callbacks()?;
+            rig.roundtrip()?;
+        }
+        check(!rig.server()?.state().frame_callbacks_owed(), "still owed")?;
+    }
+    check(
+        started.elapsed() >= Duration::from_millis(16 * 4),
+        "answered faster than once per interval",
+    )?;
+    check(
+        !redraw_wanted(&rig)?,
+        "an unchanged window asked for a redraw",
+    )?;
+
+    let _ = rig
+        .server()?
+        .simulate_key(KeyModifiers::SUPER, KeySymbol::Digit(2))?;
+    rig.roundtrip()?;
+    rig.server()?.send_frame_callbacks()?;
+    rig.request_frame(&win);
+    rig.commit(&win, None, &[])?;
+    check(
+        !rig.server()?.state().frame_callbacks_owed(),
+        "a hidden window is served at full pace",
+    )
+}
+
+/// `send_overdue_frame_callbacks` never serves a presented surface that attached a buffer:
+/// those are paced by drawn frames only.
 #[test]
 fn overdue_callbacks_are_only_for_hidden_surfaces() -> TestResult {
     let mut rig = Rig::start("pace-overdue", still(), OUT, 1)?;
