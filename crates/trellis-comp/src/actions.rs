@@ -215,6 +215,22 @@ pub enum CompositorAction {
     ToggleStayAwake(StayAwakeLevel),
 }
 
+impl CompositorAction {
+    /// Whether the user chooses a window with this, which then gets the keyboard even from an
+    /// open chat panel.
+    #[must_use]
+    pub const fn moves_focus(&self) -> bool {
+        matches!(
+            self,
+            Self::FocusNext
+                | Self::FocusPrev
+                | Self::ViewTag(_)
+                | Self::ToggleViewTag(_)
+                | Self::ToggleScratchpad(_)
+        )
+    }
+}
+
 /// Side effect produced when executing a [`CompositorAction`] on [`crate::CompositorCore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionOutcome {

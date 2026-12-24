@@ -221,7 +221,8 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 
 | Project / Specification | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
-| **SwayNotificationCenter** (`github.com/ErikReider/SwayNotificationCenter`) | GPL-3.0 *(behavior reference only; zero code copied)* | A resident process whose hidden panel a client toggles, on a layer surface with exclusive keyboard focus. |
+| **SwayNotificationCenter** (`github.com/ErikReider/SwayNotificationCenter`) | GPL-3.0 *(behavior reference only; zero code copied)* | A resident process whose hidden panel a client toggles, on a layer surface that takes the keyboard when it opens. |
+| **niri**, **sway** and **Hyprland** (layer-shell focus handling) | GPL-3.0; MIT; BSD-3-Clause *(behavior reference only; zero code copied)* | An `on_demand` layer surface has the keyboard from opening or a click until a window is focused; an `exclusive` one goes first. |
 | **fuzzel** (`codeberg.org/dnkl/fuzzel`) | MIT *(behavior reference only; zero code copied)* | Key repeat on the client from `wl_keyboard.repeat_info` with a timer; a newer key takes the repeat over. |
 | **wlr-layer-shell-unstable-v1** (v4 protocol text) | MIT *(public protocol)* | `exclusive` keyboard interactivity on the `top` layer; size 0 between opposite anchors; exclusive zone 0 keeps clear of the bar. |
 | **Claude Code** headless and streaming documentation (`code.claude.com/docs`) | Documentation *(interface only)* | `--include-partial-messages` and the `stream_event` → `content_block_delta` → `text_delta` shape that become `delta` events. |

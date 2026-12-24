@@ -72,9 +72,16 @@ pub struct View {
     scroll: u32,
     total: u32,
     page: u32,
+    /// A window has the keyboard, not the panel.
+    unfocused: bool,
 }
 
 impl View {
+    /// Shows whether typing goes to the panel. Returns whether that changed.
+    pub fn set_focused(&mut self, focused: bool) -> bool {
+        std::mem::replace(&mut self.unfocused, !focused) == focused
+    }
+
     /// Scrolls by `lines` text lines; positive is towards older messages.
     pub fn scroll_lines(&mut self, lines: f64, fonts: &Fonts) {
         self.scroll_px(lines * f64::from(fonts.line_height()));
@@ -381,6 +388,8 @@ struct InputBox<'t> {
     box_h: u32,
     box_w: u32,
     footer_top: u32,
+    /// Whether typing goes to it.
+    focused: bool,
 }
 
 impl<'t> InputBox<'t> {
@@ -414,6 +423,7 @@ impl<'t> InputBox<'t> {
             box_h,
             box_w,
             footer_top,
+            focused: true,
         }
     }
 }
@@ -429,7 +439,7 @@ fn paint_input(
     let pad = p.fonts.px(14);
     let inner = p.fonts.px(9);
     let row = p.fonts.line_height();
-    let (start, box_top) = (input.start, input.box_top);
+    let (start, box_top, focused) = (input.start, input.box_top, input.focused);
     p.canvas.fill_rect(
         0,
         start,
@@ -458,19 +468,28 @@ fn paint_input(
             theme.muted,
         );
     }
+    let color = if focused {
+        theme.foreground
+    } else {
+        theme.muted
+    };
     for (i, line) in input.rows.rows.iter().enumerate() {
-        p.text(x, line_top(i), line, false, theme.foreground);
+        p.text(x, line_top(i), line, false, color);
     }
-    p.canvas.fill_rect(
-        x.saturating_add(input.rows.cursor_x),
-        line_top(input.rows.cursor_row),
-        p.fonts.px(2),
-        row,
-        theme.accent,
-    );
+    if focused {
+        p.canvas.fill_rect(
+            x.saturating_add(input.rows.cursor_x),
+            line_top(input.rows.cursor_row),
+            p.fonts.px(2),
+            row,
+            theme.accent,
+        );
+    }
     let (hint, color) = model.notice().map_or_else(
         || {
-            let hint = if model.phase() == Phase::Idle {
+            let hint = if !focused {
+                "Click here or press Super+Space to type"
+            } else if model.phase() == Phase::Idle {
                 "Enter sends \u{b7} Shift+Enter new line \u{b7} Esc closes"
             } else {
                 "Ctrl+. stops \u{b7} Esc closes, the reply goes on"
@@ -519,7 +538,10 @@ pub fn render(
     }
     let header = header_height(fonts);
     let mut input_layout = std::mem::take(&mut view.input);
-    let input = InputBox::new(model, &mut input_layout, fonts, (width, height));
+    let input = InputBox {
+        focused: !view.unfocused,
+        ..InputBox::new(model, &mut input_layout, fonts, (width, height))
+    };
     view.input = input_layout;
     let (top, bottom) = (header.saturating_add(fonts.px(8)), input.start);
     view.update(model.messages(), column, bottom.saturating_sub(top), fonts);
@@ -540,8 +562,13 @@ pub fn render(
     // Drawn over the conversation, to cover lines cut by their edges.
     paint_header(&mut p, model, width);
     paint_input(&mut p, model, &input, (width, height));
-    p.canvas
-        .fill_rect(0, 0, fonts.px(1), height, theme.panel_surface());
+    // The edge is lit while the panel has the keyboard.
+    let (edge, color) = if view.unfocused {
+        (1, theme.panel_surface())
+    } else {
+        (2, theme.accent)
+    };
+    p.canvas.fill_rect(0, 0, fonts.px(edge), height, color);
     // Buttons drawn over the conversation win.
     p.areas.extend(copies);
     p.areas
@@ -636,7 +663,18 @@ mod tests {
         let accent = rig.theme.accent;
         assert_eq!(rig.areas, []);
         let row = usize::try_from(rig.fonts.line_height()).unwrap_or(0);
-        assert_eq!(rig.count(accent, (0, H)), row * 2, "only the 2 px cursor");
+        let edge = usize::try_from(2 * H).unwrap_or(0);
+        assert_eq!(
+            rig.count(accent, (0, H)),
+            edge + row * 2,
+            "the lit edge and the 2 px cursor"
+        );
+        // While a window has the keyboard there is neither.
+        assert!(rig.view.set_focused(false));
+        assert!(!rig.view.set_focused(false), "no change");
+        rig.draw();
+        assert_eq!(rig.count(accent, (0, H)), 0);
+        assert!(rig.view.set_focused(true));
         let surface = rig.theme.panel_surface();
         assert!(rig.count(surface, (H - 100, H)) > 5_000, "the message box");
         Ok(())
@@ -653,7 +691,11 @@ mod tests {
             let surface = rig.theme.panel_surface();
             sizes.push(rig.count(surface, (100, H)));
             let accent = rig.theme.accent;
-            assert!(rig.count(accent, (100, H)) > 0, "cursor with {lines} lines");
+            let edge = usize::try_from(2 * (H - 100)).unwrap_or(0);
+            assert!(
+                rig.count(accent, (100, H)) > edge,
+                "cursor with {lines} lines"
+            );
         }
         assert!(sizes.is_sorted_by(|a, b| a <= b), "{sizes:?}");
         assert!(sizes.first() < sizes.get(1) && sizes.get(1) < sizes.get(2));

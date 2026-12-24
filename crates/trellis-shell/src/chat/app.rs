@@ -221,8 +221,10 @@ impl App {
         );
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT);
         layer.set_size(PANEL_WIDTH, 0);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
         layer.commit();
+        // The compositor gives it the keyboard as soon as it appears.
+        self.view.set_focused(true);
         self.panel = Some(Panel {
             layer,
             size: None,
@@ -230,6 +232,16 @@ impl App {
             waiting_since: None,
         });
         self.dirty = true;
+    }
+
+    /// The panel got or lost the keyboard. Nothing but its look changes.
+    pub(super) fn set_focused(&mut self, focused: bool) {
+        if !focused {
+            self.keyboard.release_all();
+        }
+        if self.view.set_focused(focused) {
+            self.dirty = true;
+        }
     }
 
     /// Closes the panel. A running reply goes on; speech stops.

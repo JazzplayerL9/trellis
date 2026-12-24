@@ -11,9 +11,12 @@
 //! reply on blackout and close on lock even though no chord reaches it then. While locked, the
 //! panel is neither drawn nor focused regardless ([`super::layer_shell`]).
 //!
-//! The open panel holds the keyboard exclusively, and only the panel itself can unmap its
-//! window. So that a hung panel cannot keep the keyboard from everything else, one that is
-//! still mapped [`CLOSE_LIMIT`] after it was told to close loses that claim.
+//! The panel gets the keyboard when it opens and shares it from then on: clicking a window or
+//! a focus chord hands it to that window while the panel stays open, clicking the panel or
+//! `Super+Space` hands it back (`on_demand` in [`super::layer_shell`]).
+//!
+//! Only the panel itself can unmap its window. So that a hung one cannot keep the keyboard,
+//! one that is still mapped [`CLOSE_LIMIT`] after it was told to close loses it for good.
 //!
 //! ## Research notes (Rule #5)
 //! `SwayNotificationCenter` and GNOME's message tray keep one process with the panel hidden and
@@ -27,6 +30,8 @@ use std::time::{Duration, Instant};
 
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::wayland::shell::wlr_layer::LayerSurface;
 use tracing::{info, warn};
 use trellis_proto::PrivacyTrigger;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal, socket_path};
@@ -84,17 +89,18 @@ impl HeadlessWaylandServer {
     /// What the open chat panel last drew; `None` while it is closed.
     #[must_use]
     pub fn chat_panel_buffer(&self) -> Option<&CapturedShmBuffer> {
-        self.state.shm_buffers.get(&self.open_chat_panel()?)
+        self.state.shm_buffers.get(&self.open_chat_panel()?.id())
     }
 
     /// The open panel's surface.
-    fn open_chat_panel(&self) -> Option<ObjectId> {
+    fn open_chat_panel(&self) -> Option<WlSurface> {
         self.state
             .layer_surfaces
             .iter()
             .filter(|ls| layer_shell::has_namespace(ls, CHAT_PANEL_NAMESPACE))
-            .map(|ls| ls.wl_surface().id())
-            .find(|id| self.state.shm_buffers.contains_key(id))
+            .map(LayerSurface::wl_surface)
+            .find(|surface| self.state.shm_buffers.contains_key(&surface.id()))
+            .cloned()
     }
 
     /// `(blackout, locked)` now. Both stop a running reply. The lock usually turns Privacy
@@ -136,7 +142,7 @@ impl HeadlessWaylandServer {
     /// Both `Hide` and `Toggle` close the window that is open now, if any. Asking again does
     /// not give a hung panel more time.
     fn expect_chat_panel_to_close(&mut self) {
-        let open = self.open_chat_panel();
+        let open = self.open_chat_panel().map(|surface| surface.id());
         if self.chat_panel.closing.as_ref().map(|(id, _)| id) != open.as_ref() {
             self.chat_panel.closing = open.map(|id| (id, Instant::now()));
         }
@@ -147,7 +153,7 @@ impl HeadlessWaylandServer {
         let Some((id, since)) = &self.chat_panel.closing else {
             return;
         };
-        if self.open_chat_panel().as_ref() != Some(id) {
+        if self.open_chat_panel().map(|surface| surface.id()).as_ref() != Some(id) {
             self.chat_panel.closing = None;
         } else if since.elapsed() >= CLOSE_LIMIT && self.state.overdue_layer.as_ref() != Some(id) {
             warn!("the chat panel does not close; the keyboard goes back to the windows");
@@ -156,9 +162,17 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Opens or closes the chat panel, starting its process if needed. During Privacy Blackout
+    /// Opens the chat panel, starting its process if needed. An open one gets the keyboard if a
+    /// window has it, and closes if it has the keyboard itself. During Privacy Blackout
     /// it still opens, to say why it will not answer.
     pub(super) fn toggle_chat_panel(&mut self) {
+        if let Some(surface) = self.open_chat_panel()
+            && self.chat_panel.closing.is_none()
+            && self.state.on_demand_layer.as_ref() != Some(&surface)
+        {
+            self.state.focus_on_demand_layer(&surface);
+            return;
+        }
         // An open panel can still be closed while nothing new may start.
         if self.signal_chat_panel(ChatAction::Toggle) || self.spawns_frozen {
             return;
@@ -192,8 +206,8 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Closes the panel if it is open, because something else is about to need the keyboard,
-    /// which the open panel holds exclusively.
+    /// Closes the panel if it is open, because something else is about to need the keyboard
+    /// or its place on the screen.
     pub(super) fn hide_chat_panel(&mut self) {
         if self.chat_panel.told.is_some() {
             let _ = self.signal_chat_panel(ChatAction::Hide);

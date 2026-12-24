@@ -297,6 +297,7 @@ impl XwmHandler for HeadlessWaylandState {
         };
         let pid = window.pid().and_then(|p| i32::try_from(p).ok());
         let (may_focus, owner) = self.focus_on_map(pid, &app_id);
+        let user_opened = owner.is_none();
         let win_id = if let Some(id) = existing_win_id {
             id
         } else {
@@ -333,6 +334,9 @@ impl XwmHandler for HeadlessWaylandState {
             warn!(x11_id = xid, error = %err, "failed mapping X11 window");
         }
         if may_focus && !restored {
+            if user_opened {
+                self.release_on_demand_layer();
+            }
             self.core.focus_window(Some(win_id));
         }
         self.push_all_toplevel_configures();
