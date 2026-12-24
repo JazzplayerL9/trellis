@@ -24,6 +24,7 @@
 //!   with a bounded reader; **[`ai_voice_config`]** is the `[ai.voice]` section.
 //! - **Chat panel signals ([`chat_signal`]):** the datagrams the compositor toggles the chat
 //!   panel with, and where its socket lives.
+//! - **Claude Code runs ([`claude_cli`]):** what every headless run of the `claude` program shares.
 //! - **Voice pipe ([`speech`]):** the lines between the chat panel and `trellis-speak`.
 //! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
 //!   expander for every launcher (`Super+R`, session autostart).
@@ -43,6 +44,7 @@ pub mod ai_events;
 pub mod ai_voice_config;
 pub mod capture;
 pub mod chat_signal;
+pub mod claude_cli;
 pub mod config;
 pub mod contracts;
 pub mod desktop_apps;

@@ -275,6 +275,7 @@ impl Provider for GeminiProvider {
                 program: &self.agy,
                 args: self.args(resume, &others),
                 cwd: &workspace,
+                env: &[],
                 stdin: stdin.as_bytes(),
             };
             let end = stream_process(&run, watch, |line| {

@@ -44,8 +44,8 @@ impl Sandbox {
         Ok(())
     }
 
-    /// A fake CLI at `bin/NAME` that records its arguments, working directory and stdin in
-    /// `NAME.args`, `NAME.cwd` and `NAME.stdin`, then prints `output` and exits with `code`.
+    /// A fake CLI at `bin/NAME` that records its arguments, working directory, environment and
+    /// stdin in `NAME.args`, `NAME.cwd`, `NAME.env` and `NAME.stdin`, then prints `output` and exits with `code`.
     fn fake(
         &self,
         name: &str,
@@ -55,7 +55,7 @@ impl Sandbox {
         let path = self.path(&format!("bin/{name}"));
         let log = self.path(name);
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\npwd > '{log}.cwd'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\npwd > '{log}.cwd'\nenv > '{log}.env'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
             log = log.display()
         );
         install_executable(&path, script.as_bytes())?;
@@ -290,6 +290,14 @@ fn provider_overrides_the_chain_and_a_lone_unavailable_provider_says_so() -> Tes
     let args = sb.read("claude.args")?;
     assert!(args.contains("--model\nsonnet\n"), "{args}");
     assert_eq!(sb.read("claude.stdin")?, "hi");
+    let env = sb.read("claude.env")?;
+    for off in [
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
+        "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1",
+    ] {
+        assert!(env.lines().any(|line| line == off), "{off} in {env}");
+    }
 
     // `--model` needs `--provider`; an unknown provider is refused by the parser.
     let out = sb.trellis_ai(&["ask", "--model", "x", "hi"])?;

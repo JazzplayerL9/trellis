@@ -36,6 +36,10 @@
 //! only the desktop's tool was sent to the API and the login was still used. The flags are
 //! described in the CLI reference (`code.claude.com/docs/en/cli-reference`).
 //!
+//! Two things those flags leave on are turned off through the environment
+//! ([`trellis_proto::claude_cli::ISOLATION_ENV`]): Claude Code's own memory, a file any program of
+//! the user can write and which loaded into every conversation, and `CLAUDE.md` files.
+//!
 //! `--max-turns` is not in `claude --help` of 2.1.357 but in the CLI reference, and that
 //! version accepts it (it asks for the missing number, where an unknown flag is an error).
 //!
@@ -48,6 +52,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use trellis_proto::claude_cli::ISOLATION_ENV;
 
 use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
@@ -171,6 +176,7 @@ impl Provider for ClaudeProvider {
                 program: &self.claude,
                 args: self.args(resume),
                 cwd: store.dir(),
+                env: &ISOLATION_ENV,
                 stdin: prompt.as_bytes(),
             };
             let end = stream_process(&run, watch, |line| {
