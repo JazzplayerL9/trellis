@@ -73,16 +73,17 @@ fn serve(cli: &Cli) -> std::io::Result<()> {
     let limit = u64::try_from(MAX_MESSAGE_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
-    let mut input = std::io::BufReader::new(std::io::stdin());
+    // Its buffer outlives each lock.
+    let input = std::io::stdin();
     let mut out = std::io::stdout().lock();
     loop {
         let mut bytes = Vec::new();
-        if input.by_ref().take(limit).read_until(b'\n', &mut bytes)? == 0 {
+        if input.lock().take(limit).read_until(b'\n', &mut bytes)? == 0 {
             return Ok(());
         }
         if bytes.last() != Some(&b'\n') && u64::try_from(bytes.len()).is_ok_and(|n| n >= limit) {
             tracing::warn!("skipping an oversized message");
-            let _ = input.read_until(b'\n', &mut Vec::new())?;
+            let _ = input.lock().read_until(b'\n', &mut Vec::new())?;
             continue;
         }
         let line = String::from_utf8_lossy(&bytes);
