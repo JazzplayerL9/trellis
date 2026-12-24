@@ -9,8 +9,11 @@
 //! | Source | Idle lock | Idle screen-off | `ext-idle-notify` "idled" | Suspend / lid close |
 //! | :--- | :---: | :---: | :---: | :---: |
 //! | An app's idle inhibitor on a visible window | held | held | held (except `ignore_inhibit` input-idle notifications) | **not** held |
-//! | `trellis-awake on` (`idle` level) | held | held | held | not held |
-//! | `trellis-awake sleep` (`sleep` level) | held | held | held | **held** (logind block inhibitor on `sleep:idle:handle-lid-switch`) |
+//! | `trellis-awake on` (`idle` level) | held | after `screen_off_awake_secs`, wakes unlocked | held | not held |
+//! | `trellis-awake sleep` (`sleep` level) | held | after `screen_off_awake_secs`, wakes unlocked | held | **held** (logind block inhibitor on `sleep:idle:handle-lid-switch`) |
+//!
+//! When the displays go dark and how they wake is decided in [`crate::screen_power`]. On
+//! battery, [`crate::awake_battery`] turns the `sleep` level off before the laptop runs flat.
 //!
 //! Only *automatic* actions are affected: `Super+Shift+L` and `trellis-shell --lock` still
 //! lock, and the lock screen still powers the displays off after
@@ -56,16 +59,20 @@
 //! No code was copied from any of these projects.
 
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
+use trellis_proto::config::PrivacyConfig;
 use trellis_proto::stay_awake::{
     AwakeCommand, AwakeStatus, MAX_STATUS_BYTES, MAX_TRIGGER_BYTES, StayAwakeLevel, status_path,
     trigger_path,
 };
+
+use crate::awake_battery::{BatteryEvent, BatteryGuard, BatteryRead, BatteryRule};
 
 /// What the `sleep` level's logind inhibitor covers.
 pub const LOGIND_INHIBIT_WHAT: &str = "sleep:idle:handle-lid-switch";
@@ -77,12 +84,29 @@ pub const LOGIND_INHIBIT_WHY: &str = "Stay awake is on";
 const LOGIND_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait before asking logind again after it refused or failed.
 pub const SLEEP_BLOCK_RETRY: Duration = Duration::from_secs(30);
+/// A handed-over status file older than this belongs to a reload that never finished.
+const HANDOVER_MAX_AGE: Duration = Duration::from_secs(120);
 /// How often [`StayAwake::poll_trigger`] looks for the trigger file.
 const TRIGGER_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Something that keeps a sleep inhibitor alive while it exists (the logind file descriptor in
 /// production). Dropping it releases the inhibitor.
-pub type InhibitGuard = Box<dyn Send>;
+pub type InhibitGuard = Box<dyn HeldInhibitor>;
+
+/// A held sleep inhibitor; see [`InhibitGuard`].
+pub trait HeldInhibitor: Send {
+    /// A second descriptor for the same inhibitor, which then lasts until both are closed.
+    /// `None` if this inhibitor cannot be shared.
+    fn share(&self) -> Option<OwnedFd> {
+        None
+    }
+}
+
+impl HeldInhibitor for OwnedFd {
+    fn share(&self) -> Option<OwnedFd> {
+        self.try_clone().ok()
+    }
+}
 
 /// One blocking request for a sleep inhibitor; runs on a worker thread.
 pub type InhibitCall = Arc<dyn Fn() -> Result<InhibitGuard, String> + Send + Sync>;
@@ -98,6 +122,10 @@ pub trait SleepBlocker: Send {
     fn is_held(&self) -> bool;
     /// Why the last request failed, if it did.
     fn last_error(&self) -> Option<&str>;
+    /// A second descriptor for the held inhibitor ([`HeldInhibitor::share`]).
+    fn share_lock(&self) -> Option<OwnedFd> {
+        None
+    }
 }
 
 /// A [`SleepBlocker`] that never holds anything: headless tests and `--nested`, which must not
@@ -260,6 +288,10 @@ impl SleepBlocker for ThreadedSleepBlocker {
     fn last_error(&self) -> Option<&str> {
         self.error.as_deref()
     }
+
+    fn share_lock(&self) -> Option<OwnedFd> {
+        self.held.as_ref()?.share()
+    }
 }
 
 /// Asks `systemd-logind` for a block inhibitor on [`LOGIND_INHIBIT_WHAT`] and returns its file
@@ -297,7 +329,7 @@ pub fn logind_block_inhibit() -> Result<InhibitGuard, String> {
                 .body()
                 .deserialize()
                 .map_err(|err| format!("unexpected Inhibit reply: {err}"))?;
-            Ok::<InhibitGuard, String>(Box::new(std::os::fd::OwnedFd::from(fd)))
+            Ok::<InhibitGuard, String>(Box::new(OwnedFd::from(fd)))
         };
         tokio::time::timeout(LOGIND_CALL_TIMEOUT, request)
             .await
@@ -312,6 +344,7 @@ pub struct StayAwake {
     runtime_dir: Option<PathBuf>,
     last_written: Option<AwakeStatus>,
     next_trigger_check: Instant,
+    battery: BatteryGuard,
 }
 
 impl std::fmt::Debug for StayAwake {
@@ -320,6 +353,7 @@ impl std::fmt::Debug for StayAwake {
             .field("level", &self.level)
             .field("sleep_inhibitor_held", &self.blocker.is_held())
             .field("runtime_dir", &self.runtime_dir)
+            .field("battery", &self.battery)
             .finish_non_exhaustive()
     }
 }
@@ -340,7 +374,13 @@ impl StayAwake {
             runtime_dir: None,
             last_written: None,
             next_trigger_check: Instant::now(),
+            battery: BatteryGuard::default(),
         }
+    }
+
+    /// Reads the battery with `read` while the `sleep` level is on.
+    pub fn set_battery_reader(&mut self, read: BatteryRead) {
+        self.battery.set_reader(read);
     }
 
     /// The current level.
@@ -361,11 +401,11 @@ impl StayAwake {
         self.sync_blocker(Instant::now());
     }
 
-    /// Starts serving `trellis-awake` from `runtime_dir/trellis/`. The level carried over from
-    /// a status file left by the previous compositor of this session (an in-session reload)
-    /// wins over `default_level`.
+    /// Starts serving `trellis-awake` from `runtime_dir/trellis/`. A level handed over by the
+    /// previous compositor of this session ([`Self::hand_over`]) wins over `default_level`. A
+    /// file left by a crash or a kill is ignored: the runtime directory can outlive a login.
     pub fn enable_files(&mut self, runtime_dir: &Path, default_level: StayAwakeLevel) {
-        let carried = read_status(runtime_dir).ok().flatten().map(|s| s.level);
+        let carried = handed_over_level(runtime_dir);
         self.runtime_dir = Some(runtime_dir.to_path_buf());
         self.last_written = None;
         // A command left over from before this compositor started is stale.
@@ -386,8 +426,13 @@ impl StayAwake {
         self.sync_blocker(Instant::now());
     }
 
-    /// Applies `cmd` and returns the new level.
+    /// Applies `cmd` and returns the new level. [`AwakeCommand::Blank`] changes nothing here;
+    /// the caller turns the displays off.
     pub fn apply(&mut self, cmd: AwakeCommand) -> StayAwakeLevel {
+        if cmd != AwakeCommand::Blank {
+            // Set by hand: the battery rule starts over (see `awake_battery`).
+            self.battery.reset();
+        }
         self.set_level(cmd.apply(self.level));
         self.level
     }
@@ -414,7 +459,19 @@ impl StayAwake {
         self.blocker.poll(now);
     }
 
-    /// Builds the status for the given app-inhibitor facts.
+    /// Runs the battery valve with the thresholds from `privacy`; call every pump. When it
+    /// returns [`BatteryEvent::Released`], the level is already off and the inhibitor released.
+    pub fn tick_battery(&mut self, privacy: &PrivacyConfig, now: Instant) -> Option<BatteryEvent> {
+        self.battery.set_rule(BatteryRule::from_config(privacy));
+        let event = self.battery.tick(self.level.blocks_sleep(), now);
+        if let Some(BatteryEvent::Released { .. }) = event {
+            self.set_level(StayAwakeLevel::Off);
+        }
+        event
+    }
+
+    /// Builds the status for the given app-inhibitor facts. [`AwakeStatus::screen`] is
+    /// left at its default for the frontend, which owns the displays, to fill in.
     #[must_use]
     pub fn status(&self, client_app_ids: Option<Vec<String>>, apps_hidden: bool) -> AwakeStatus {
         let held = self.blocker.is_held();
@@ -433,6 +490,8 @@ impl StayAwake {
                 client_app_ids.unwrap_or_default()
             },
             client_app_ids_hidden: apps_hidden,
+            battery: self.battery.status(),
+            ..AwakeStatus::default()
         }
     }
 
@@ -441,6 +500,10 @@ impl StayAwake {
         let Some(dir) = &self.runtime_dir else {
             return;
         };
+        let status = AwakeStatus {
+            compositor_pid: Some(std::process::id()),
+            ..status
+        };
         if self.last_written.as_ref() == Some(&status) {
             return;
         }
@@ -448,6 +511,18 @@ impl StayAwake {
             Ok(()) => self.last_written = Some(status),
             Err(err) => warn!(error = %err, "could not write the stay-awake status file"),
         }
+    }
+
+    /// Leaves the level to the next compositor of this session, right before a reload exit, and
+    /// returns a second descriptor for the held inhibitor (for
+    /// [`crate::awake_reload::spawn_holder`]). Nothing is written after this.
+    pub fn hand_over(&mut self) -> Option<OwnedFd> {
+        if let Some(dir) = self.runtime_dir.take()
+            && let Err(err) = write_status(&dir, &self.status(None, false))
+        {
+            warn!(error = %err, "could not hand the stay-awake level to the next compositor");
+        }
+        self.blocker.share_lock()
     }
 
     /// Ends stay-awake for a logout: releases the inhibitor and removes the status file, so the
@@ -574,20 +649,39 @@ pub fn read_status(runtime_dir: &Path) -> io::Result<Option<AwakeStatus>> {
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
+/// The level a reloading compositor left for its successor, if it did so just now.
+fn handed_over_level(runtime_dir: &Path) -> Option<StayAwakeLevel> {
+    let status = read_status(runtime_dir).ok().flatten()?;
+    if status.compositor_pid.is_some() {
+        return None;
+    }
+    let written = std::fs::metadata(status_path(runtime_dir))
+        .and_then(|meta| meta.modified())
+        .ok()?;
+    // A clock set back in between makes the age negative; that is still recent.
+    let age = written.elapsed().unwrap_or(Duration::ZERO);
+    (age <= HANDOVER_MAX_AGE).then_some(status.level)
+}
+
 /// `trellis-awake --help` text.
 pub const CLI_USAGE: &str = "\
-Usage: trellis-awake [on | sleep | off | toggle | toggle-sleep | status]
+Usage: trellis-awake [on | sleep | off | toggle | toggle-sleep | blank | status]
 
 Keep Trellis Desktop awake on demand.
 
-  on            No automatic idle lock and no idle screen-off (Super+Shift+A).
+  on            No automatic idle lock (Super+Shift+A). The screen may still go
+                dark after [privacy] screen_off_awake_secs; it wakes unlocked.
   sleep         Also block suspend and lid-close sleep with a logind inhibitor
-                (Super+Ctrl+A).
+                (Super+Ctrl+A). On battery it turns itself off when the charge
+                falls to [privacy] awake_battery_release_pct.
   off           Back to normal idle and sleep behaviour.
   toggle        off -> on; anything else -> off.
   toggle-sleep  off -> sleep; anything else -> off.
-  status        Show the level, the logind inhibitor, and any app (by app_id)
-                holding idle off. This is the default.
+  blank         Turn the screen off now (Super+Shift+B). Any input wakes it:
+                unlocked while stay-awake is on, otherwise locked.
+  status        Show the level, the logind inhibitor, any app (by app_id)
+                holding idle off, the screen, and the battery rule. This is
+                the default.
 
 Manual locking (Super+Shift+L) still works while stay-awake is on.
 ";
@@ -629,6 +723,11 @@ pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcom
     match word {
         "-h" | "--help" | "help" => return CliOutcome::ok(CLI_USAGE.to_owned()),
         "status" => return cli_status(runtime_dir),
+        crate::awake_reload::HOLD_COMMAND => {
+            // The inhibitor is our stdin; exiting releases it.
+            crate::awake_reload::hold_until_over(runtime_dir, crate::awake_reload::HOLD_TIMEOUT);
+            return CliOutcome::ok(String::new());
+        }
         _ => {}
     }
     let Some(cmd) = AwakeCommand::parse(word) else {
@@ -651,7 +750,8 @@ pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcom
         let applied = !trigger.exists()
             && current
                 .as_ref()
-                .is_some_and(|s| expected.is_none_or(|want| s.level == want));
+                .is_some_and(|s| expected.is_none_or(|want| s.level == want))
+            && (cmd != AwakeCommand::Blank || current.as_ref().is_some_and(|s| s.screen.dark));
         if applied {
             return cli_status(runtime_dir);
         }
@@ -699,6 +799,8 @@ mod tests {
 
     /// Counts live guards: `+1` when the fake grants one, `-1` when it drops.
     struct CountedGuard(Arc<AtomicUsize>);
+
+    impl HeldInhibitor for CountedGuard {}
 
     impl Drop for CountedGuard {
         fn drop(&mut self) {
@@ -891,7 +993,13 @@ mod tests {
         let mut awake = StayAwake::default();
         awake.enable_files(&dir, StayAwakeLevel::Off);
         awake.publish(awake.status(None, false));
-        assert_eq!(read_status(&dir)?, Some(AwakeStatus::default()));
+        assert_eq!(
+            read_status(&dir)?,
+            Some(AwakeStatus {
+                compositor_pid: Some(std::process::id()),
+                ..AwakeStatus::default()
+            })
+        );
 
         awake.apply(AwakeCommand::Toggle(StayAwakeLevel::Idle));
         awake.publish(awake.status(None, false));
@@ -906,7 +1014,13 @@ mod tests {
             read_status(&dir)?.map(|s| s.level),
             Some(StayAwakeLevel::Sleep)
         );
-        write_status(&dir, &awake.status(None, false))?;
+        assert!(awake.hand_over().is_none(), "nothing held to share");
+        awake.publish(awake.status(None, false));
+        assert_eq!(
+            read_status(&dir)?.map(|s| (s.level, s.compositor_pid)),
+            Some((StayAwakeLevel::Idle, None)),
+            "handed over, and not overwritten afterwards"
+        );
 
         // An in-session reload: the next compositor carries the level over the default,
         // and drops a trigger left from before it started.
@@ -949,6 +1063,89 @@ mod tests {
     }
 
     #[test]
+    fn a_low_battery_releases_the_sleep_level_only_and_the_status_says_so() {
+        use crate::awake_battery::{BatteryReading, CONFIRM_INTERVAL};
+        let (live, calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let blocker =
+            ThreadedSleepBlocker::with_call(fake_logind(&live, &calls, false, Duration::ZERO));
+        let mut awake = StayAwake::new(Box::new(blocker));
+        awake.set_battery_reader(Arc::new(|| {
+            Some(BatteryReading {
+                pct: 8,
+                discharging: true,
+            })
+        }));
+        let privacy = PrivacyConfig::default();
+        let t0 = Instant::now();
+        // Ticks as a compositor would, `offset` later than `t0`, until something happens.
+        let next_event = |awake: &mut StayAwake, offset: Duration| {
+            let deadline = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < deadline {
+                awake.tick(t0 + offset);
+                if let Some(event) = awake.tick_battery(&privacy, t0 + offset) {
+                    return Some(event);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            None
+        };
+        awake.apply(AwakeCommand::Set(StayAwakeLevel::Idle));
+        assert_eq!(next_event(&mut awake, Duration::ZERO), None);
+        assert_eq!(awake.level(), StayAwakeLevel::Idle, "`on` is never touched");
+
+        awake.apply(AwakeCommand::Set(StayAwakeLevel::Sleep));
+        assert_eq!(
+            next_event(&mut awake, Duration::ZERO),
+            Some(BatteryEvent::Low { pct: 8 })
+        );
+        assert_eq!(next_event(&mut awake, Duration::ZERO), None);
+        assert!(awake.sleep_inhibitor_held() && awake.status(None, false).battery.warning);
+        assert_eq!(
+            next_event(&mut awake, CONFIRM_INTERVAL),
+            Some(BatteryEvent::Released { pct: 8 })
+        );
+        assert_eq!(awake.level(), StayAwakeLevel::Off);
+        assert_eq!(live.load(Ordering::SeqCst), 0, "the inhibitor is released");
+        let battery = awake.status(None, false).battery;
+        assert_eq!((battery.warn_pct, battery.release_pct), (15, 10));
+        assert_eq!(battery.released_at_pct, Some(8));
+        // `blank` keeps the note; setting the level by hand clears it.
+        awake.apply(AwakeCommand::Blank);
+        assert_eq!(awake.status(None, false).battery.released_at_pct, Some(8));
+        awake.apply(AwakeCommand::Set(StayAwakeLevel::Off));
+        assert_eq!(awake.status(None, false).battery.released_at_pct, None);
+    }
+
+    #[test]
+    fn a_level_left_by_a_crash_or_an_unfinished_reload_is_not_inherited() -> TestResult {
+        let dir = temp_runtime("stale");
+        let mut crashed = StayAwake::default();
+        crashed.enable_files(&dir, StayAwakeLevel::Off);
+        crashed.apply(AwakeCommand::Set(StayAwakeLevel::Sleep));
+        crashed.publish(crashed.status(None, false));
+        drop(crashed);
+        let mut login = StayAwake::default();
+        login.enable_files(&dir, StayAwakeLevel::Off);
+        assert_eq!(login.level(), StayAwakeLevel::Off, "after a crash");
+
+        login.apply(AwakeCommand::Set(StayAwakeLevel::Sleep));
+        let _ = login.hand_over();
+        let status = std::fs::File::options()
+            .write(true)
+            .open(status_path(&dir))?;
+        let now = std::time::SystemTime::now();
+        for (age, want) in [
+            (HANDOVER_MAX_AGE / 2, StayAwakeLevel::Sleep),
+            (HANDOVER_MAX_AGE * 2, StayAwakeLevel::Off),
+        ] {
+            status.set_modified(now - age)?;
+            assert_eq!(handed_over_level(&dir).unwrap_or_default(), want, "{age:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
     fn a_corrupt_status_file_falls_back_to_the_default() -> TestResult {
         let dir = temp_runtime("corrupt");
         write_status(&dir, &AwakeStatus::default())?;
@@ -973,7 +1170,7 @@ mod tests {
         assert_eq!(run_cli(&args(&["on", "off"]), &dir, wait).exit_code, 2);
         let help = run_cli(&args(&["--help"]), &dir, wait);
         assert_eq!(help.exit_code, 0);
-        assert!(help.text.contains("Super+Ctrl+A"));
+        assert!(help.text.contains("Super+Ctrl+A") && help.text.contains("Super+Shift+B"));
         let status = run_cli(&args(&[]), &dir, wait);
         assert_eq!(status.exit_code, 1);
         assert!(status.text.contains("no status file"));

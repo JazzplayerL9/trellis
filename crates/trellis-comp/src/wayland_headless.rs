@@ -112,11 +112,13 @@ use crate::transaction::{LayoutTransactions, ReadyWhen};
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
+mod ai_windows;
 mod capture_protocol;
 mod chat_panel;
 mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
+mod screen_power;
 
 pub use capture_protocol::{
     CaptureGlobal, CaptureLayer, CaptureObjectCounts, CaptureRenderError, CaptureSourceData,
@@ -383,6 +385,8 @@ pub struct HeadlessWaylandState {
     idle_inhibitors: Vec<WlSurface>,
     /// Manual stay-awake level and its logind sleep blocker ([`crate::stay_awake`]).
     stay_awake: crate::stay_awake::StayAwake,
+    /// Whether the displays are dark, and the input swallowed while waking them.
+    screen: crate::screen_power::ScreenPower,
     /// Automatic idle-lock requests so far ([`Self::idle_lock_requests`]).
     idle_lock_requests: u64,
     /// Most recently committed `wl_shm` pixel snapshots keyed by unique surface [`ObjectId`].
@@ -398,6 +402,8 @@ pub struct HeadlessWaylandState {
     /// Reload-restored GUI apps matched by `app_id` (handles apps like Firefox/Brave that fork
     /// through wrapper scripts and connect under a child PID).
     pending_app_restores: Vec<PendingAppRestore>,
+    /// Windows of applications the AI started; they never take the keyboard from the user.
+    ai_windows: ai_windows::AiWindows,
     /// Screen-capture sessions, frames and the published window list.
     capture: capture_protocol::CaptureProtocolState,
     /// Layout transactions: tiled geometry changes reach the screen together (see
@@ -495,6 +501,7 @@ impl HeadlessWaylandState {
             _idle_inhibit_state: idle_inhibit_state,
             idle_inhibitors: Vec::new(),
             stay_awake: crate::stay_awake::StayAwake::default(),
+            screen: crate::screen_power::ScreenPower::new(Instant::now()),
             idle_lock_requests: 0,
             shm_buffers: HashMap::new(),
             next_shm_revision: 0,
@@ -502,6 +509,7 @@ impl HeadlessWaylandState {
             retired_dmabuf_buffers: Vec::new(),
             pending_restores: HashMap::new(),
             pending_app_restores: Vec::new(),
+            ai_windows: ai_windows::AiWindows::default(),
             capture,
             layout_txn: LayoutTransactions::new(),
             saved_buffers: HashMap::new(),
@@ -599,6 +607,7 @@ impl HeadlessWaylandState {
         // Re-arm inactivity tracking on unlock (e.g., after fingerprint unlock with no keyboard events).
         self.idle_tracker.last_input_activity = Instant::now();
         self.idle_tracker.lock_triggered = false;
+        self.wake_screens();
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
         self.surface_dirty = true;
@@ -726,27 +735,17 @@ impl HeadlessWaylandState {
             .elapsed()
     }
 
-    /// The idle time [`crate::screen_power::ScreenPowerPolicy`] should judge: plain input
-    /// idle on the lock screen (stay-awake never keeps the lock screen lit), otherwise
-    /// [`Self::automatic_idle_for`].
-    #[must_use]
-    pub fn idle_for_screen_power(&self) -> Duration {
-        if self.session_locked {
-            self.input_idle_for()
-        } else {
-            self.automatic_idle_for()
-        }
-    }
-
     /// Whether an `ext-session-lock-v1` lock is active.
     #[must_use]
     pub const fn session_locked(&self) -> bool {
         self.session_locked
     }
 
-    /// Records fresh user input activity, waking any idled `ext_idle_notification_v1` timers.
+    /// Records fresh user input activity, waking dark displays and any idled
+    /// `ext_idle_notification_v1` timers.
     pub fn notify_input_activity(&mut self) {
         let now = Instant::now();
+        self.wake_screens();
         self.idle_tracker.last_input_activity = now;
         self.idle_tracker.lock_triggered = false;
         self.idle_tracker
@@ -823,8 +822,12 @@ impl HeadlessWaylandState {
 
     /// Forwards a physical/nested XKB keycode (`evdev + 8`) to the currently focused Wayland
     /// client via `wl_keyboard`.
+    ///
+    /// A key that wakes a dark screen is swallowed (see [`crate::screen_power`]).
     pub fn forward_key_event(&mut self, xkb_keycode: u32, state: KeyState) {
-        self.notify_input_activity();
+        if self.key_wakes_or_is_swallowed(xkb_keycode, state) {
+            return;
+        }
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let keyboard = self.keyboard.clone();
@@ -847,7 +850,7 @@ impl HeadlessWaylandState {
     /// Moves the pointer to absolute output coordinates `(x, y)` (clamped to output bounds)
     /// and forwards `wl_pointer::motion` to the surface under the cursor.
     pub fn handle_pointer_absolute(&mut self, x: f64, y: f64) {
-        self.notify_input_activity();
+        self.note_pointer_motion();
         let max_x = f64::from(self.output_size.0.saturating_sub(1));
         let max_y = f64::from(self.output_size.1.saturating_sub(1));
         let cx = if x.is_finite() {
@@ -1065,7 +1068,9 @@ impl HeadlessWaylandState {
     /// the clicked window on press) and forwards `wl_pointer::button` to the Wayland surface
     /// under the cursor.
     pub fn handle_pointer_button(&mut self, button_code: u32, state: ButtonState) {
-        self.notify_input_activity();
+        if self.button_wakes_or_is_swallowed(button_code, state) {
+            return;
+        }
         if state == ButtonState::Pressed && self.popup_under_pointer().is_none() {
             // A press outside every open menu closes them (xdg_popup.popup_done).
             self.dismiss_all_popups();
@@ -1127,7 +1132,11 @@ impl HeadlessWaylandState {
 
     /// Forwards a pointer scroll/axis event to the Wayland surface under the cursor.
     pub fn handle_pointer_axis(&mut self, horiz: f64, vert: f64, source: AxisSource) {
+        let wakes = self.screens_dark();
         self.notify_input_activity();
+        if wakes {
+            return;
+        }
         let time = self.elapsed_ms();
         let mut frame = AxisFrame::new(time).source(source);
         if horiz.abs() > f64::EPSILON {
@@ -3055,12 +3064,14 @@ impl HeadlessWaylandState {
         self.clear_placeholders_if_present();
         let surf_id = surface.wl_surface().id();
         let (title, app_id) = read_toplevel_metadata(&surface);
-        let pending_by_pid = self
+        let pid = self
             .display_handle
             .get_client(surf_id.clone())
             .ok()
             .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .and_then(|creds| self.pending_restores.remove(&creds.pid));
+            .map(|creds| creds.pid);
+        let (may_focus, owner) = self.focus_on_map(pid, app_id.as_deref().unwrap_or_default());
+        let pending_by_pid = pid.and_then(|pid| self.pending_restores.remove(&pid));
         let pending_restore = pending_by_pid.or_else(|| {
             app_id
                 .as_deref()
@@ -3076,8 +3087,9 @@ impl HeadlessWaylandState {
                 kind: WindowKind::Normal,
                 parent_terminal_id: None,
             },
-            !restored_now,
+            may_focus && !restored_now,
         );
+        self.note_window_owner(window_id, owner);
         self.toplevels.insert(
             surf_id,
             TrackedToplevel {
@@ -3098,7 +3110,9 @@ impl HeadlessWaylandState {
             );
         } else {
             let _ = self.core.center_rule_floated_window(window_id);
-            self.core.focus_window(Some(window_id));
+            if may_focus {
+                self.core.focus_window(Some(window_id));
+            }
         }
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
@@ -3112,6 +3126,14 @@ impl HeadlessWaylandState {
         if self.toplevels.contains_key(&toplevel.wl_surface().id()) {
             toplevel.send_configure();
         }
+    }
+
+    /// Shows a change just made to [`Self::core`]: focus, client sizes, and the next frame.
+    pub(crate) fn after_core_change(&mut self) {
+        self.sync_keyboard_focus();
+        self.sync_pointer_focus();
+        self.push_all_toplevel_configures();
+        self.surface_dirty = true;
     }
 
     pub(crate) fn purge_surface_tree_buffers(&mut self, root: &WlSurface) {
@@ -3209,11 +3231,14 @@ impl HeadlessWaylandState {
         &mut self,
         spec: NewWindowSpec,
         pid: Option<i32>,
+        auto_focus: bool,
     ) -> (u64, bool) {
         let by_pid = pid.and_then(|p| self.pending_restores.remove(&p));
         let restore = by_pid.or_else(|| self.take_pending_app_restore(&spec.app_id));
         let restored = restore.is_some();
-        let window_id = self.core.map_window_with_focus(spec, !restored);
+        let window_id = self
+            .core
+            .map_window_with_focus(spec, auto_focus && !restored);
         if let Some(restore) = restore {
             self.core.apply_restored_window_placement(
                 window_id,
@@ -3654,6 +3679,8 @@ impl SessionLockHandler for HeadlessWaylandState {
         // Engage compositor-authoritative screen-lock Privacy Blackout BEFORE confirming lock.
         let _ = self.core.privacy_gate_mut().set_screen_locked(true);
         self.session_locked = true;
+        // The lock screen gets its full time lit, however long the idle time that led here.
+        self.screen.restart_idle(Instant::now());
         self.lock_surface_committed = false;
         // Fail closed: no saved frame or closed window's snapshot outlives the lock.
         self.finish_layout_transaction();
@@ -4286,27 +4313,10 @@ impl HeadlessWaylandServer {
         let outcome = self.state.core.execute_action(action);
         match outcome {
             ActionOutcome::RelayoutRequired => {
-                self.state.sync_keyboard_focus();
-                self.state.sync_pointer_focus();
-                self.state.push_all_toplevel_configures();
-                self.state.surface_dirty = true;
+                self.state.after_core_change();
             }
             ActionOutcome::CloseWindowRequested(target_id) => {
-                if let Some(tracked) = self
-                    .state
-                    .toplevels
-                    .values()
-                    .find(|t| t.window_id == target_id)
-                {
-                    tracked.surface.send_close();
-                } else if let Some(x11) = self
-                    .state
-                    .x11_windows
-                    .values()
-                    .find(|x| x.window_id == Some(target_id))
-                {
-                    let _ = x11.surface.close();
-                }
+                let _ = self.request_close(target_id);
             }
             ActionOutcome::SpawnTerminalRequested => {
                 self.hide_chat_panel();
@@ -4347,6 +4357,22 @@ impl HeadlessWaylandServer {
         }
         self.display.flush_clients()?;
         Ok(Some(outcome))
+    }
+
+    /// Politely asks window `id` to close (`xdg_toplevel::close`, or `WM_DELETE_WINDOW` for
+    /// X11 windows that support it). Returns `false` if it has no such window.
+    #[must_use]
+    pub fn request_close(&self, id: u64) -> bool {
+        let state = &self.state;
+        if let Some(tracked) = state.toplevels.values().find(|t| t.window_id == id) {
+            tracked.surface.send_close();
+            return true;
+        }
+        state
+            .x11_windows
+            .values()
+            .find(|x| x.window_id == Some(id))
+            .is_some_and(|x11| x11.surface.close().is_ok())
     }
 
     /// Sends a polite `close` event to saved non-reconnecting GUI apps (such as Firefox and
@@ -5458,7 +5484,8 @@ impl HeadlessWaylandServer {
         self.sync_chat_panel();
         self.poll_stay_awake_trigger();
         self.state.refresh_idle_inhibit();
-        if self.state.tick_idle_notifications() {
+        let idle_lock = self.state.tick_idle_notifications();
+        if self.state.tick_screen_power() || idle_lock {
             self.spawn_screen_locker();
         }
         self.state.enforce_capture_policy();

@@ -73,6 +73,7 @@ fn drain(stream: &StdUnixStream) -> std::io::Result<Vec<String>> {
                 Ok(SupervisorEvent::PrivacyBlackoutDisconnect) => "blackout".to_owned(),
                 Ok(SupervisorEvent::Response(_)) => "response".to_owned(),
                 Ok(SupervisorEvent::Delta(_)) => "delta".to_owned(),
+                Ok(SupervisorEvent::Action(_)) => "action".to_owned(),
                 Err(err) => format!("bad-frame:{err}"),
             }),
             Err(err) => {

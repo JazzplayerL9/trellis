@@ -39,12 +39,17 @@
 //! - `session_wrapper` (`--session`): holds the Wayland socket across reloads and runs
 //!   session [`autostart`] (XDG autostart, `[[autostart]]`, the polkit agent) in
 //!   `systemd --user` scopes that survive reloads.
+//! - [`ai_actions`]: carrying out the AI's desktop actions handed over by the supervisor.
 //! - [`stay_awake`]: app idle inhibitors, the manual stay-awake toggle (`trellis-awake`,
 //!   `Super+Shift+A` / `Super+Ctrl+A`) and the logind sleep block behind its `sleep` level.
+//! - [`screen_power`]: when the displays go dark, what wakes them, and whether they wake
+//!   locked; [`awake_battery`] turns the `sleep` level off before a laptop runs flat, and
+//!   [`awake_reload`] keeps its logind lock held while the compositor reloads.
 //!
 //! **Session plumbing:** [`reload`] (checkpoint file format and safety), [`persistence`]
 //! (shpool terminals, relaunch rules), [`runtime_config`] (live `trellis.toml` polling),
-//! [`supervisor_bridge`] (non-blocking state publishing to `trellis-supervisor`).
+//! [`supervisor_bridge`] (non-blocking state publishing to `trellis-supervisor`, and the way
+//! AI actions come back).
 //!
 //! ## Current Status
 //! The core is implemented and heavily tested (including `cargo mutants`). The Smithay
@@ -53,7 +58,10 @@
 //! `STATUS.md` for what has been verified on real hardware.
 //!
 pub mod actions;
+pub mod ai_actions;
 pub mod autostart;
+pub mod awake_battery;
+pub mod awake_reload;
 pub mod capture;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;
