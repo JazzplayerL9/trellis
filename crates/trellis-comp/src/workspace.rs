@@ -929,6 +929,9 @@ impl CompositorCore {
             CompositorAction::ToggleStayAwake(level) => ActionOutcome::StayAwakeRequested(
                 trellis_proto::stay_awake::AwakeCommand::Toggle(level),
             ),
+            CompositorAction::BlankScreens => {
+                ActionOutcome::StayAwakeRequested(trellis_proto::stay_awake::AwakeCommand::Blank)
+            }
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired
