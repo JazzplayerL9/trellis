@@ -16,6 +16,10 @@
 //! (the `tray` module, left of the clock), turns clicks and scrolls on them into
 //! [`TrayCommand`]s, and shows an open tray menu in a second, full-output `overlay` layer
 //! surface (`trellis-tray-menu`) that takes the keyboard; see [`crate::tray::menu_ui`].
+//!
+//! With a notification service attached ([`LayerShellClient::set_notifications`]) the bar also
+//! draws a bell and hosts the notification popups; [`LayerShellClient::sync_popups`] keeps them
+//! and the volume/brightness overlay current (`layer_shell/popups.rs`).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -51,11 +55,13 @@ use crate::bar::{TagVisual, tag_visual_state};
 use crate::canvas::Canvas;
 use crate::drawer::{next_power_profile_name, set_power_profile_detached, spawn_detached};
 use crate::ipc_client::LiveShellState;
+use crate::notify::{Badge, Clock, NotifyHandle};
 use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
 use crate::tray::icon::scale_to_fit;
 use crate::tray::{ItemStatus, TrayButton, TrayCommand, TrayHandle, TrayItemView, click_command};
 
+mod popups;
 mod tray_menu;
 
 /// Errors produced when connecting or dispatching the `wlr-layer-shell-v1` surface client.
@@ -100,6 +106,8 @@ pub struct BarHitRegions {
     pub tools: Option<(u32, u32)>,
     /// Tray icons, left to right.
     pub tray: Vec<TraySpan>,
+    /// The notification bell.
+    pub notify: Option<(u32, u32)>,
 }
 
 /// The tray icon under logical pointer `x`, if any.
@@ -201,6 +209,8 @@ struct LayerBarState {
     tray_icon_px: u32,
     /// The open tray menu, if any.
     menu: Option<tray_menu::MenuSurface>,
+    /// Notification popups and the on-screen display.
+    popups: popups::Popups,
     /// Serial of the menu the user dismissed (not reopened while the model still has it).
     dismissed_menu: Option<u64>,
 }
@@ -260,6 +270,7 @@ impl LayerBarState {
         let clock = trellis_proto::format_clock(&Local::now(), &snapshot.config.bar.clock_format);
         self.tray_items = self.current_tray_items(&snapshot);
         self.report_tray_icon_px(buf_h, scale);
+        let notify = self.popups.badge();
         let Ok((buffer, canvas)) =
             self.pool
                 .create_buffer(w_i32, h_i32, stride, wl_shm::Format::Argb8888)
@@ -275,6 +286,7 @@ impl LayerBarState {
                 scale,
                 stay_awake,
                 tray: &self.tray_items,
+                notify,
             },
             &snapshot,
             &theme,
@@ -330,6 +342,8 @@ pub struct BarFrame<'a> {
     pub stay_awake: Option<&'static str>,
     /// Tray items to draw (`Passive` ones are skipped); empty for no tray.
     pub tray: &'a [TrayItemView],
+    /// Notification bell (`None`: this shell is not the notification daemon).
+    pub notify: Option<Badge>,
 }
 
 /// Distance from the bar's top and bottom edge to a tray icon (logical px).
@@ -492,6 +506,7 @@ pub fn render_bar_bgra(
                 x1: s.x1.div_ceil(scale),
             })
             .collect(),
+        notify: to_logical(regions.notify),
     }
 }
 
@@ -560,6 +575,12 @@ fn paint_right_segments(
         if left != right {
             right = left.saturating_sub(gap);
         }
+    }
+
+    if let Some(badge) = frame.notify {
+        let left = popups::paint_bell(p, right, badge);
+        regions.notify = Some((left.saturating_sub(slop), right.saturating_add(slop)));
+        right = left.saturating_sub(gap);
     }
 
     // Live UPower battery & power-profile segment (click cycles the power profile).
@@ -837,8 +858,10 @@ impl LayerShellHandler for LayerBarState {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         if self.is_menu_surface(layer.wl_surface()) {
             self.close_menu(true);
-        } else {
+        } else if layer.wl_surface() == self.layer.wl_surface() {
             self.closed = true;
+        } else {
+            self.popups.closed(layer.wl_surface());
         }
     }
 
@@ -852,6 +875,10 @@ impl LayerShellHandler for LayerBarState {
     ) {
         if self.is_menu_surface(layer.wl_surface()) {
             self.menu_configured(configure.new_size);
+            return;
+        }
+        if self.popups.configured(layer.wl_surface()) {
+            self.repaint_popups();
             return;
         }
         if configure.new_size.0 > 0 {
@@ -932,9 +959,15 @@ impl PointerHandler for LayerBarState {
                 self.menu_pointer(ev);
                 continue;
             }
+            if self.popups.is_cards(&ev.surface) {
+                self.cards_pointer(ev);
+                continue;
+            }
             match ev.kind {
                 PointerEventKind::Press { button, .. } => {
-                    if !self.tray_press(ev.position.0, button) && button == BTN_LEFT {
+                    let taken = self.bell_press(ev.position.0, button)
+                        || self.tray_press(ev.position.0, button);
+                    if !taken && button == BTN_LEFT {
                         self.bar_widget_click(ev.position.0);
                     }
                 }
@@ -1201,6 +1234,7 @@ impl LayerShellClient {
             tray_items: Vec::new(),
             tray_icon_px: 0,
             menu: None,
+            popups: popups::Popups::new(),
             dismissed_menu: None,
         };
 
@@ -1241,6 +1275,36 @@ impl LayerShellClient {
         self.state.tray_icon_px = 0;
     }
 
+    /// Attaches the notification service ([`crate::notify::spawn`]), or stops it (`None`):
+    /// dropping the handle releases the D-Bus name.
+    pub fn set_notifications(&mut self, notify: Option<NotifyHandle>) {
+        self.state.popups.set_notify(notify);
+    }
+
+    /// Whether a notification service is attached.
+    #[must_use]
+    pub const fn has_notifications(&self) -> bool {
+        self.state.popups.has_notify()
+    }
+
+    /// Makes the volume/brightness overlay use `clock` and read backlights under
+    /// `backlight_root`, so tests need neither real time nor the host's `/sys`.
+    pub fn set_osd_sources(&mut self, clock: Clock, backlight_root: std::path::PathBuf) {
+        self.state.popups.set_osd_sources(clock, backlight_root);
+    }
+
+    /// Brings the notification popups, the volume/brightness overlay and the bar's bell up to
+    /// date. Cheap when nothing changed; call it on every pass of the event loop.
+    ///
+    /// # Errors
+    /// Returns [`LayerShellError::Dispatch`] if flushing the Wayland connection fails.
+    pub fn sync_popups(&mut self) -> Result<(), LayerShellError> {
+        self.state.sync_popups();
+        self.queue
+            .flush()
+            .map_err(|e| LayerShellError::Dispatch(e.to_string()))
+    }
+
     /// Whether a tray menu surface is currently open.
     #[must_use]
     pub const fn tray_menu_open(&self) -> bool {
@@ -1271,6 +1335,7 @@ mod tests {
             audio: Some((980, 1060)),
             power: Some((1080, 1170)),
             tray: Vec::new(),
+            notify: None,
         };
         assert_eq!(
             hit_test_bar_widgets(925.0, &regions),
@@ -1366,6 +1431,7 @@ mod tests {
                 scale,
                 stay_awake,
                 tray,
+                notify: None,
             },
             snap,
             &theme,
@@ -1596,6 +1662,7 @@ mod tests {
                 scale: 0,
                 stay_awake: None,
                 tray: &[],
+                notify: None,
             },
             &snap,
             &theme,
@@ -1610,6 +1677,7 @@ mod tests {
                 scale: u32::MAX,
                 stay_awake: Some("Awake"),
                 tray: &[],
+                notify: None,
             },
             &snap,
             &theme,

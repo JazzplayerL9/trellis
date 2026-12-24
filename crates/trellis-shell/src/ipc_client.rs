@@ -61,6 +61,9 @@ pub struct LiveShellState {
     pub snapshot: StateSnapshot,
     /// Whether the shell is currently connected to `trellis-supervisor`.
     pub connected: bool,
+    /// Whether `snapshot` has come from the supervisor at least once (before that it is the
+    /// built-in default, not the user's config).
+    pub synced: bool,
     /// The bar's stay-awake indicator, read from the compositor's status file
     /// ([`crate::layer_shell::stay_awake_label_from_file`]); `None` hides it.
     pub stay_awake_label: Option<&'static str>,
@@ -180,6 +183,7 @@ async fn run_connection<F: Fn() + Send + Sync>(
                     }
                     if let Ok(mut guard) = shared.lock() {
                         guard.snapshot = *snap;
+                        guard.synced = true;
                     }
                     notify();
                 }
@@ -237,6 +241,7 @@ mod tests {
                 active: true,
                 trigger: Some(PrivacyTrigger::UserHotkey),
                 clipboard_masked: true,
+                session_locked: false,
             }),
         );
         assert!(snap.privacy.active);

@@ -16,7 +16,9 @@
 //!   gets it back as soon as that surface unmaps or is destroyed. The window-management focus
 //!   (`focused_window_id`, the `Super+N` note target) never moves. Compositor keybinds still
 //!   run first. The session lock always wins.
-//! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar.
+//! - **Pointer**: a free surface on `top`/`overlay` is hit-tested before windows and the bar,
+//!   but only inside its `wl_surface.set_input_region`, so clicks next to a notification card
+//!   (or anywhere on a display-only overlay) reach what is below.
 //!
 //! ## Research notes (Rule #5)
 //! - The protocol (`wlr-layer-shell-unstable-v1.xml` v4): "For the top and overlay layers, the
@@ -36,7 +38,7 @@ use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
-use smithay::wayland::compositor::with_states;
+use smithay::wayland::compositor::{SurfaceAttributes, with_states};
 use smithay::wayland::shell::wlr_layer::{
     Anchor, ExclusiveZone, KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceCachedState,
     LayerSurfaceData,
@@ -129,6 +131,22 @@ fn initial_configure_sent(surface: &LayerSurface) -> bool {
             .get::<LayerSurfaceData>()
             .and_then(|attrs| attrs.lock().ok().map(|a| a.initial_configure_sent))
             .unwrap_or(false)
+    })
+}
+
+/// Whether `surface` accepts pointer input at surface-local `(x, y)`: everywhere unless the
+/// client set an input region.
+fn accepts_input(surface: &WlSurface, x: f64, y: f64) -> bool {
+    with_states(surface, |states| {
+        states
+            .cached_state
+            .get::<SurfaceAttributes>()
+            .current()
+            .input_region
+            .as_ref()
+            .is_none_or(|region| {
+                region.contains(Point::<f64, Logical>::from((x, y)).to_i32_floor::<i32>())
+            })
     })
 }
 
@@ -368,7 +386,8 @@ impl HeadlessWaylandState {
                     && py >= y0
                     && px < x0 + f64::from(r.width)
                     && py < y0 + f64::from(r.height);
-                inside.then(|| (ls.wl_surface().clone(), Point::from((x0, y0))))
+                (inside && accepts_input(ls.wl_surface(), px - x0, py - y0))
+                    .then(|| (ls.wl_surface().clone(), Point::from((x0, y0))))
             })
     }
 

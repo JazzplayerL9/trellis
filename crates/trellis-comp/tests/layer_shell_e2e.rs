@@ -28,8 +28,8 @@ use trellis_comp::headless_render::Framebuffer;
 use trellis_proto::TrellisConfig;
 use trellis_proto::config::RgbaColor;
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-    wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -88,6 +88,7 @@ macro_rules! ignore_events {
 }
 ignore_events!(
     wl_compositor::WlCompositor,
+    wl_region::WlRegion,
     wl_surface::WlSurface,
     wl_shm::WlShm,
     wl_shm_pool::WlShmPool,
@@ -597,6 +598,81 @@ fn layer_surfaces_without_keyboard_interactivity_never_take_the_keyboard() -> Te
         assert_eq!(fb.get_pixel(OUT_W - 1, 0), Some(rgb(0, 255, 0)));
         assert_eq!(fb.get_pixel(OUT_W - 300, 79), Some(rgb(0, 255, 0)));
         assert_ne!(fb.get_pixel(OUT_W - 301, 0), Some(rgb(0, 255, 0)));
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// Pointer input on an overlay stops at its `wl_surface` input region: outside it (and
+/// anywhere on a surface with an empty region) the window below gets the pointer.
+#[test]
+fn pointer_input_outside_an_overlays_input_region_reaches_the_window_below() -> TestResult {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let dir = runtime_dir();
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &dir,
+        "wayland-trellis-layer-2",
+        TrellisConfig::default(),
+        OUT_W,
+        OUT_H,
+    )?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let seat = client.seat.clone().ok_or("no wl_seat")?;
+        let _pointer = seat.get_pointer(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let (window, _toplevel) = map_window(&mut client, &mut queue, &dir, RED)?;
+
+        // A 300x200 overlay in the top-right corner: x 980..1280, y 0..200.
+        let note = create_layer(
+            &mut client,
+            &mut queue,
+            "notifications",
+            zwlr_layer_shell_v1::Layer::Overlay,
+            Anchor::Top | Anchor::Right,
+            (300, 200),
+            0,
+            KeyboardInteractivity::None,
+        )?;
+        let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+        let region = compositor.create_region(&qh, ());
+        region.add(10, 20, 100, 50);
+        note.surface.set_input_region(Some(&region));
+        fill_layer(&mut client, &mut queue, &dir, &note, (300, 200), GREEN)?;
+
+        let mut target = |x: f64, y: f64| -> Result<_, Box<dyn std::error::Error>> {
+            with_server(&srv, |s| s.handle_pointer_absolute(x, y))??;
+            queue.roundtrip(&mut client)?;
+            Ok(client.pointer_focus.clone())
+        };
+        let (card, below) = (Some(note.surface.id()), Some(window.id()));
+        assert_eq!(target(990.0, 20.0)?, card, "first pixel of the region");
+        assert_eq!(target(1089.9, 69.9)?, card, "last pixel of the region");
+        assert_eq!(target(989.9, 40.0)?, below, "left of it");
+        assert_eq!(target(1090.0, 40.0)?, below, "right of it");
+        assert_eq!(target(1000.0, 70.0)?, below, "under it");
+
+        // An empty region takes no input at all.
+        let empty = compositor.create_region(&qh, ());
+        note.surface.set_input_region(Some(&empty));
+        note.surface.commit();
+        queue.roundtrip(&mut client)?;
+        with_server(&srv, |s| s.handle_pointer_absolute(1000.0, 41.0))??;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.pointer_focus, below);
         Ok(())
     })();
 

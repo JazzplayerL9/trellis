@@ -5,11 +5,10 @@
 //! plays tray apps with `zbus` objects on separate connections.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use trellis_test_support::PrivateBus;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, interface};
@@ -19,70 +18,6 @@ use super::menu::tests::sample_layout;
 use super::{ItemStatus, TrayCommand, TrayHandle, TrayModel, spawn_tray_on};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-/// A throwaway `dbus-daemon`, killed (and its directory removed) on drop.
-struct PrivateBus {
-    child: Child,
-    dir: PathBuf,
-    address: String,
-}
-
-impl PrivateBus {
-    fn start(tag: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        // Only address-safe characters: the path goes into a D-Bus address unescaped.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "trellis-tray-bus-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
-        let socket = dir.join("bus");
-        let config = dir.join("bus.conf");
-        std::fs::write(
-            &config,
-            format!(
-                "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
-                 \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
-                 <busconfig><type>session</type><listen>unix:path={}</listen>\
-                 <auth>EXTERNAL</auth><policy context=\"default\">\
-                 <allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/>\
-                 <allow own=\"*\"/></policy></busconfig>\n",
-                socket.display()
-            ),
-        )?;
-        let child = Command::new("dbus-daemon")
-            .arg(format!("--config-file={}", config.display()))
-            .arg("--nofork")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let bus = Self {
-            child,
-            address: format!("unix:path={}", socket.display()),
-            dir,
-        };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !socket.exists() {
-            if Instant::now() > deadline {
-                return Err("dbus-daemon did not start".into());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        Ok(bus)
-    }
-}
-
-impl Drop for PrivateBus {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
 
 /// Polls the tray model until `pred` holds (5 s timeout).
 fn wait_model(
@@ -383,7 +318,7 @@ fn check_clicks_and_menu(tray: &TrayHandle, calls: &Mutex<Vec<String>>, key: &st
 #[test]
 fn watcher_and_host_track_items_properties_clicks_menus_and_vanishing() -> TestResult {
     let bus = PrivateBus::start("main")?;
-    let tray = spawn_tray_on(Some(bus.address.clone()), empty_search(), || {});
+    let tray = spawn_tray_on(Some(bus.address().to_owned()), empty_search(), || {});
     let rt = runtime()?;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let status = Arc::new(Mutex::new("Active".to_owned()));
@@ -396,7 +331,7 @@ fn watcher_and_host_track_items_properties_clicks_menus_and_vanishing() -> TestR
         calls: Arc::clone(&calls),
     };
     let well_known = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
-    let conn = rt.block_on(serve_with_menu(&bus.address, item, &well_known))?;
+    let conn = rt.block_on(serve_with_menu(bus.address(), item, &well_known))?;
 
     // Registered: listed with its properties and a decoded icon.
     let m = wait_model(&tray, "item listed", |m| m.items.len() == 1)?;
@@ -450,11 +385,11 @@ fn watcher_and_host_track_items_properties_clicks_menus_and_vanishing() -> TestR
 fn object_path_registrations_context_menu_fallback_and_an_external_watcher() -> TestResult {
     let bus = PrivateBus::start("path")?;
     // The first tray owns the watcher; the second finds it taken and acts only as a host.
-    let owner = spawn_tray_on(Some(bus.address.clone()), empty_search(), || {});
+    let owner = spawn_tray_on(Some(bus.address().to_owned()), empty_search(), || {});
     let rt = runtime()?;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let conn = rt.block_on(async {
-        let conn = connect_and_wait_for_watcher(&bus.address).await?;
+        let conn = connect_and_wait_for_watcher(bus.address()).await?;
         let item = FakeItem {
             title: "Indicator".to_owned(),
             argb: [255, 0, 0, 255],
@@ -481,7 +416,7 @@ fn object_path_registrations_context_menu_fallback_and_an_external_watcher() -> 
     assert_eq!(v.status, ItemStatus::NeedsAttention);
     assert!(v.is_shown() && !v.has_menu);
 
-    let second = spawn_tray_on(Some(bus.address.clone()), empty_search(), || {});
+    let second = spawn_tray_on(Some(bus.address().to_owned()), empty_search(), || {});
     wait_model(&second, "second host sees the item", |m| {
         m.items.first().is_some_and(|i| i.key == key)
     })?;
@@ -503,7 +438,7 @@ fn watcher_is_served_only_when_the_name_is_free() -> TestResult {
     let bus = PrivateBus::start("role")?;
     runtime()?.block_on(async {
         let connect = || async {
-            zbus::connection::Builder::address(bus.address.as_str())?
+            zbus::connection::Builder::address(bus.address())?
                 .build()
                 .await
         };

@@ -35,6 +35,7 @@ pub mod ipc;
 pub mod launcher_config;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
+pub mod notifications_config;
 pub mod power;
 pub mod runtime_paths;
 pub mod session_config;

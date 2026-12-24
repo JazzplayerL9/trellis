@@ -20,6 +20,9 @@
 //! - [`tray`]: the system tray (`StatusNotifierItem` watcher + host on a `zbus` thread, icon
 //!   decoding and theme lookup, dbusmenu parsing and the popup menu's layout and input);
 //!   the bar draws it and hosts the menu's overlay surface ([`layer_shell`]).
+//! - [`notify`]: the desktop notification service (`org.freedesktop.Notifications` on its own
+//!   `zbus` thread, timers, history, do-not-disturb, popup cards); [`osd`]: the
+//!   volume/brightness overlay. [`layer_shell`] hosts both surfaces and the bar's bell.
 //! - [`note_popup`]: `Super+N` quick-note popup (`--note`) that hands a one-line remark about
 //!   the previously focused window to `trellis-workshop`.
 
@@ -31,6 +34,8 @@ pub mod launcher;
 pub mod layer_shell;
 pub mod lock_screen;
 pub mod note_popup;
+pub mod notify;
+pub mod osd;
 pub mod pam;
 pub mod pixel_font;
 pub mod text;

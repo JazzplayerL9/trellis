@@ -25,6 +25,7 @@ clap.workspace = true
 eframe.workspace = true
 egui.workspace = true
 harfrust.workspace = true
+serde.workspace = true
 skrifa.workspace = true
 smithay-client-toolkit.workspace = true
 thiserror.workspace = true
@@ -45,3 +46,4 @@ xkbcommon = { version = "0.8", default-features = false }
 smithay.workspace = true
 trellis-comp = { path = "../trellis-comp" }
 trellis-supervisor = { path = "../trellis-supervisor" }
+trellis-test-support.workspace = true

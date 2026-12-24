@@ -261,6 +261,24 @@ impl TrayStarter {
     }
 }
 
+/// Starts the notification service when the config wants it and stops it (releasing the D-Bus
+/// name for another daemon) when it no longer does. Like the tray, it waits for the first
+/// supervisor snapshot, or [`TRAY_START_GRACE`], before acting on the default config.
+fn sync_notification_service(
+    client: &mut LayerShellClient,
+    shared: &Mutex<LiveShellState>,
+    started_at: std::time::Instant,
+) {
+    let (synced, wanted) = shared.lock().map_or((false, false), |g| {
+        (g.synced, g.snapshot.config.notifications.enabled)
+    });
+    if wanted == client.has_notifications() || (!synced && started_at.elapsed() < TRAY_START_GRACE)
+    {
+        return;
+    }
+    client.set_notifications(wanted.then(trellis_shell::notify::spawn));
+}
+
 /// The `--layer-shell` bar: redraws when the supervisor state, the clock, the stay-awake
 /// label or the tray changes, until the compositor closes the connection.
 fn run_layer_shell_bar(
@@ -284,6 +302,7 @@ fn run_layer_shell_bar(
     while !client.is_closed() {
         awake.poll(shared, &dirty);
         tray.poll(&mut client, shared, &dirty);
+        sync_notification_service(&mut client, shared, tray.started_at);
         let clock_fmt = shared.lock().map_or_else(
             |_| "%H:%M".to_owned(),
             |g| g.snapshot.config.bar.clock_format.clone(),
@@ -296,6 +315,7 @@ fn run_layer_shell_bar(
         if dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
             client.redraw_and_flush()?;
         }
+        client.sync_popups()?;
         client.roundtrip()?;
         std::thread::sleep(Duration::from_millis(50));
     }
