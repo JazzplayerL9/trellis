@@ -70,6 +70,7 @@ pub const DENIED_ACTIONS: &[&str] = &[
     "write_file(*)",
     "execute_url(*)",
     "download_url(*)",
+    "read_url(*)",
 ];
 
 /// The folder `agy` runs in (its workspace), under the conversation store.
@@ -432,6 +433,7 @@ mod tests {
                 "write_file(*)",
                 "execute_url(*)",
                 "download_url(*)",
+                "read_url(*)",
                 "mcp(solidcraft/*)",
                 "mcp(voron-02/*)"
             ]))

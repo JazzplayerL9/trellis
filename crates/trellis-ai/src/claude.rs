@@ -12,10 +12,10 @@
 //!
 //! # What the brain may do
 //! Only the `trellis` MCP server is loaded (`--strict-mcp-config` ignores the user's other
-//! servers), and the allow list names its read-only tools plus read-only file and web tools.
-//! Shell and file-editing tools are disallowed outright: in `--print` mode anything not
-//! allowed is denied rather than prompted, and naming them in `--disallowedTools` makes that
-//! explicit and robust to future defaults.
+//! servers), and the allow list names only its read-only tools. All of Claude Code's own tools
+//! are off ([`ISOLATION_ARGS`]). Checked on 2026-12-23 with the real CLI (2.1.357, empty MCP
+//! config): its `init` event listed 23 built-in tools before these flags and none with them,
+//! and it still signed in and answered.
 //!
 //! # Unavailable vs failed
 //! A missing `claude` program, or a run that ends before saying anything with a sign-in or
@@ -35,20 +35,51 @@ use crate::provider::{
 use crate::run::{ProcessRun, ask_resuming, no_result, remember, stream_process};
 use crate::watch::Watch;
 
-/// Tools the brain may use without asking: the desktop's read-only tools and read-only file
-/// and web tools.
-pub const DEFAULT_ALLOWED_TOOLS: &[&str] = &[
-    "mcp__trellis__desktop_state",
-    "mcp__trellis__screenshot",
+/// Tools the brain may use: the desktop's read-only tools, nothing else.
+///
+/// File reading plus any way of sending text out (a fetched URL, a search query) would let
+/// text on the screen steer the model into leaking a private file.
+pub const DEFAULT_ALLOWED_TOOLS: &[&str] =
+    &["mcp__trellis__desktop_state", "mcp__trellis__screenshot"];
+
+/// Flags that keep everything but the desktop server out.
+///
+/// `--allowedTools` alone only decides what runs without asking, and the user's own settings
+/// could allow more:
+/// * `--strict-mcp-config`: no other MCP servers;
+/// * `--setting-sources ""`: no user, project or local settings (permission rules, hooks,
+///   plugins, `model`); sign-in is not a setting and still works;
+/// * `--settings`: hooks and the built-in artifacts server off;
+/// * `--tools ""`: no built-in tools (MCP tools are unaffected);
+/// * `--permission-mode dontAsk`: whatever is not allowed is refused.
+///
+/// Source: the CLI reference (`code.claude.com/docs/en/cli-reference`), Claude Code 2.1.357.
+pub const ISOLATION_ARGS: &[&str] = &[
+    "--strict-mcp-config",
+    "--setting-sources",
+    "",
+    "--settings",
+    r#"{"disableAllHooks":true,"enableArtifact":false}"#,
+    "--tools",
+    "",
+    "--permission-mode",
+    "dontAsk",
+    "--disable-slash-commands",
+];
+
+/// Built-in tools denied by name on top of [`ISOLATION_ARGS`], should a default change.
+pub const DISALLOWED_TOOLS: &[&str] = &[
+    "Bash",
+    "Edit",
+    "Write",
+    "NotebookEdit",
     "Read",
     "Glob",
     "Grep",
-    "WebSearch",
     "WebFetch",
+    "WebSearch",
+    "Artifact",
 ];
-
-/// Tools the brain never gets, whatever the allow list says.
-pub const DISALLOWED_TOOLS: &[&str] = &["Bash", "Edit", "Write", "NotebookEdit"];
 
 /// How to run Claude Code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +121,6 @@ impl ClaudeProvider {
             "--include-partial-messages".into(),
             "--mcp-config".into(),
             mcp_config(&self.desktop.program, &self.desktop.args).into(),
-            "--strict-mcp-config".into(),
             "--allowedTools".into(),
             self.allowed_tools.join(",").into(),
             "--disallowedTools".into(),
@@ -98,6 +128,7 @@ impl ClaudeProvider {
             "--append-system-prompt".into(),
             SYSTEM_PROMPT.into(),
         ];
+        args.extend(ISOLATION_ARGS.iter().map(Into::into));
         if let Some(session) = resume {
             args.extend(["--resume".into(), session.into()]);
         }
@@ -266,12 +297,17 @@ mod tests {
             mcp.pointer("/mcpServers/trellis/args"),
             Some(&json!(["--capture-socket", "/run/x"]))
         );
-        let allowed = after(&args, "--allowedTools").ok_or("no allow list")?;
-        assert!(allowed.contains("mcp__trellis__screenshot"));
-        assert!(!allowed.contains("Bash") && !allowed.contains("Edit"));
+        // Exactly the desktop's tools: no file or web tool may come back by default.
+        assert_eq!(
+            after(&args, "--allowedTools"),
+            Some("mcp__trellis__desktop_state,mcp__trellis__screenshot")
+        );
+        assert_eq!(after(&args, "--tools"), Some(""));
+        assert_eq!(after(&args, "--setting-sources"), Some(""));
+        assert_eq!(after(&args, "--permission-mode"), Some("dontAsk"));
         assert_eq!(
             after(&args, "--disallowedTools"),
-            Some("Bash,Edit,Write,NotebookEdit")
+            Some("Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Artifact")
         );
         assert_eq!(after(&args, "--resume"), None);
         assert_eq!(after(&args, "--model"), None);
