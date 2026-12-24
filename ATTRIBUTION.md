@@ -266,6 +266,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **misaki-rs** (`crates.io/crates/misaki-rs`) | MIT *(dependency of cadenzia)* | Text to phonemes, and the `[word](/IPA/)` marks pronunciation fixes are written as. |
 | **Kokoro-82M** (`huggingface.co/hexgrad/Kokoro-82M`) | Apache-2.0 *(model weights; not shipped)* | The voice itself; the user supplies the files. |
 | **PipeWire** `pw-cat` (`src/tools/pw-cat.c`) | MIT *(run as a program)* | `--raw … -` plays samples from stdin; it waits for a full buffer, hence silence after the last word. |
+
 ## Status bar icons and tooltips (`trellis-shell::status_icons`, `layer_shell/tooltip.rs`, 2026-12-23)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `layer_shell/tooltip.rs`. Every shape was drawn for Trellis on its own 16-unit grid; no icon, path data or code was copied.
