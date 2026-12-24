@@ -624,18 +624,27 @@ fn paint_right_segments(
             .saturating_sub(gap);
     }
 
-    if snapshot.privacy.active {
-        right = p
-            .right_pill(
-                right,
-                "Privacy Blackout",
-                theme.privacy_indicator,
-                theme.background,
-            )
-            .saturating_sub(gap);
-    }
-
+    right = paint_alerts(p, snapshot, right);
     (right.saturating_add(gap), regions)
+}
+
+/// Paints what must be unmistakable, in words in every style, ending at `right`: Privacy
+/// Blackout, and the microphone being open for the AI. Returns where the next widget would end.
+fn paint_alerts(p: &mut BarPainter<'_, '_>, snapshot: &StateSnapshot, mut right: u32) -> u32 {
+    let (theme, gap) = (*p.theme, p.px(SEGMENT_GAP));
+    let blackout = snapshot.privacy.active;
+    let listening = !blackout && snapshot.ai.voice_state == VoiceState::Listening;
+    for (shown, label, color) in [
+        (blackout, "Privacy Blackout", theme.privacy_indicator),
+        (listening, "Listening", theme.urgent),
+    ] {
+        if shown {
+            right = p
+                .right_pill(right, label, color, theme.background)
+                .saturating_sub(gap);
+        }
+    }
+    right
 }
 
 /// Paints the shown tray icons ending at `right` (buffer px), left to right in registration

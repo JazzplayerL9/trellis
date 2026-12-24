@@ -9,6 +9,7 @@ use egui::Color32;
 
 use super::input_layout::{InputLayout, InputRows};
 use super::layout::{Fill, Fonts, Line, MessageLayout, Tone, plain_lines};
+use super::listen::{Status, banner};
 use super::model::{BLACKOUT_TEXT, Body, ChatModel, Message, Phase, Reply, ReplyState};
 use crate::canvas::Canvas;
 use crate::theme::ResolvedTheme;
@@ -23,6 +24,10 @@ pub enum Hit {
     New,
     /// Stop the running reply.
     Stop,
+    /// Talk, for as long as it is pressed.
+    Talk,
+    /// Unmute the microphone.
+    Unmute,
     /// Copy the reply with this message id.
     Copy(u64),
 }
@@ -165,10 +170,10 @@ impl View {
 }
 
 /// A frame being drawn.
-struct Painter<'p, 'c> {
-    canvas: Canvas<'c>,
-    theme: &'p ResolvedTheme,
-    fonts: &'p Fonts,
+pub(super) struct Painter<'p, 'c> {
+    pub(super) canvas: Canvas<'c>,
+    pub(super) theme: &'p ResolvedTheme,
+    pub(super) fonts: &'p Fonts,
     areas: Vec<HitArea>,
 }
 
@@ -183,7 +188,7 @@ impl Painter<'_, '_> {
     }
 
     /// Draws text whose line box starts at `top`, returning its width.
-    fn text(&mut self, x: u32, top: u32, text: &str, code: bool, color: Color32) -> u32 {
+    pub(super) fn text(&mut self, x: u32, top: u32, text: &str, code: bool, color: Color32) -> u32 {
         let face = self.fonts.face(code);
         // One baseline for both fonts, so mixed lines sit straight.
         let ascent = self.fonts.body.metrics(self.fonts.size_px).ascent;
@@ -198,7 +203,14 @@ impl Painter<'_, '_> {
     }
 
     /// A small rounded button ending at `right`; returns its left edge.
-    fn button(&mut self, right: u32, top: u32, label: &str, color: Color32, hit: Hit) -> u32 {
+    pub(super) fn button(
+        &mut self,
+        right: u32,
+        top: u32,
+        label: &str,
+        color: Color32,
+        hit: Hit,
+    ) -> u32 {
         let pad = self.fonts.px(8);
         let w = self
             .fonts
@@ -221,14 +233,19 @@ impl Painter<'_, '_> {
         x
     }
 
-    fn rounded(&mut self, (x, y, w, h): (u32, u32, u32, u32), radius: u32, color: Color32) {
+    pub(super) fn rounded(
+        &mut self,
+        (x, y, w, h): (u32, u32, u32, u32),
+        radius: u32,
+        color: Color32,
+    ) {
         #[allow(clippy::cast_precision_loss)]
         let radius = self.fonts.px(radius) as f32;
         self.canvas.fill_rounded_rect(x, y, w, h, radius, color);
     }
 
     /// A line whose top is `y` (possibly above the canvas), in the column starting at `left`.
-    fn line(&mut self, left: u32, y: i64, line: &Line) {
+    pub(super) fn line(&mut self, left: u32, y: i64, line: &Line) {
         // Partly hidden lines at the top are covered by the header, drawn later; the canvas
         // cannot draw at negative positions, so those are skipped.
         let Ok(top) = u32::try_from(y) else {
@@ -371,7 +388,17 @@ fn paint_header(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32) {
                 .saturating_sub(p.fonts.px(8));
         }
         if is_answering(model) {
-            p.button(right, button_top, "Stop", theme.urgent, Hit::Stop);
+            right = p
+                .button(right, button_top, "Stop", theme.urgent, Hit::Stop)
+                .saturating_sub(p.fonts.px(8));
+        }
+        if model.can_listen {
+            let color = if matches!(model.listen, Status::Recording { .. }) {
+                theme.urgent
+            } else {
+                theme.muted
+            };
+            p.button(right, button_top, "Hold to talk", color, Hit::Talk);
         }
     }
     let rule = height.saturating_sub(p.fonts.px(1));
@@ -490,7 +517,7 @@ fn paint_input(
             let hint = if !focused {
                 "Click here or press Super+Space to type"
             } else if model.phase() == Phase::Idle {
-                "Enter sends \u{b7} Shift+Enter new line \u{b7} Esc closes"
+                "Enter sends \u{b7} hold Ctrl+Space to talk \u{b7} Esc closes"
             } else {
                 "Ctrl+. stops \u{b7} Esc closes, the reply goes on"
             };
@@ -543,7 +570,8 @@ pub fn render(
         ..InputBox::new(model, &mut input_layout, fonts, (width, height))
     };
     view.input = input_layout;
-    let (top, bottom) = (header.saturating_add(fonts.px(8)), input.start);
+    let banner = banner::Banner::new(&model.listen, width, input.start, fonts);
+    let (top, bottom) = (header.saturating_add(fonts.px(8)), banner.top);
     view.update(model.messages(), column, bottom.saturating_sub(top), fonts);
     if model.messages().is_empty() {
         let hint = if model.is_fresh() {
@@ -562,6 +590,7 @@ pub fn render(
     // Drawn over the conversation, to cover lines cut by their edges.
     paint_header(&mut p, model, width);
     paint_input(&mut p, model, &input, (width, height));
+    banner.paint(&mut p, &model.listen, width);
     // The edge is lit while the panel has the keyboard.
     let (edge, color) = if view.unfocused {
         (1, theme.panel_surface())
@@ -925,6 +954,42 @@ mod tests {
         assert!(rig.view.total > total);
         let moved = share(rig.view.scroll(), rig.view.total) - share(scroll, total);
         assert!(moved.abs() < 0.001, "{moved}");
+        Ok(())
+    }
+
+    #[test]
+    fn talking_has_a_button_a_meter_and_an_offer_to_unmute() -> Result<(), TextError> {
+        let mut rig = Rig::new(2)?;
+        rig.draw();
+        let has = |rig: &Rig, hit| rig.areas.iter().any(|a| a.hit == hit);
+        assert!(!has(&rig, Hit::Talk), "turned off");
+        rig.model.can_listen = true;
+        rig.draw();
+        assert!(has(&rig, Hit::Talk));
+        let urgent = rig.theme.urgent;
+        let red = |rig: &Rig| {
+            let bgra = [urgent.b(), urgent.g(), urgent.r()];
+            let (pixels, _) = rig.pixels.as_chunks::<4>();
+            pixels.iter().filter(|p| p.starts_with(&bgra)).count()
+        };
+        let idle = red(&rig);
+        let recording = |level| Status::Recording {
+            seconds: 7,
+            levels: vec![level; crate::chat::listen::METER_BARS],
+        };
+        rig.model.listen = recording(0.0);
+        rig.draw();
+        let quiet = red(&rig);
+        rig.model.listen = recording(0.9);
+        rig.draw();
+        assert!(idle < quiet && quiet * 2 < red(&rig), "the meter moves");
+        assert!(!has(&rig, Hit::Unmute));
+        rig.model.listen = Status::Trouble {
+            text: "Muted.".to_owned(),
+            muted: true,
+        };
+        rig.draw();
+        assert!(has(&rig, Hit::Unmute));
         Ok(())
     }
 }

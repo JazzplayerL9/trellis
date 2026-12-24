@@ -11,7 +11,7 @@ use trellis_proto::config::{BarModule, BarStyle};
 
 use super::{
     BarFrame, BarHitRegions, BarPainter, SEGMENT_GAP, format_ai_pill, format_audio_pill,
-    format_power_pill,
+    format_power_pill, paint_alerts,
 };
 use crate::status_icons::raster::{draw_icon, icon_width};
 use crate::status_icons::state::{Part, ai_parts, audio_parts, awake_icon, power_parts};
@@ -194,19 +194,8 @@ pub(super) fn paint(
         regions.awake = Some(place.place(&parts, false));
     }
 
-    // Blackout keeps its words in every style: it must be unmistakable.
-    let mut right = place.right;
-    if blackout {
-        right = p
-            .right_pill(
-                right,
-                "Privacy Blackout",
-                theme.privacy_indicator,
-                theme.background,
-            )
-            .saturating_sub(gap);
-    }
-    right.saturating_add(gap)
+    let right = place.right;
+    paint_alerts(p, snapshot, right).saturating_add(gap)
 }
 
 #[cfg(test)]

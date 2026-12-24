@@ -20,6 +20,7 @@
 //! | [`editor`], [`keys`], [`keyboard`] | the message box, key bindings, xkb and repeat |
 //! | [`clean`], [`markdown`], [`layout`], [`render`] | from untrusted text to pixels |
 //! | [`runner`], [`group`] | running and stopping `trellis-ai` with everything it started |
+//! | [`listen`], `listening` | push to talk: recording, local recognition; its place in the panel |
 //! | [`voice`] | speaking replies (`[ai.voice]`), with the built-in voice or a command |
 //! | [`sentences`], [`resident`] | sentences of a reply as they complete; the `trellis-speak` process |
 //!
@@ -55,6 +56,8 @@ pub mod input_layout;
 pub mod keyboard;
 pub mod keys;
 pub mod layout;
+pub mod listen;
+mod listening;
 pub mod markdown;
 pub mod model;
 pub mod render;

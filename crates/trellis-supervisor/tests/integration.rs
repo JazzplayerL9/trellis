@@ -9,7 +9,7 @@ use trellis_proto::{
     AudioState, BatteryStatus, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse,
     MAX_AUDIO_VOLUME_PCT, MAX_BATTERY_PCT, MAX_IPC_FRAME_BYTES, PowerProfile, PowerState,
     PrivacyState, PrivacyTrigger, ProtocolVersion, SleepLockDirective, SleepLockEvent, StateDelta,
-    SupervisorEvent, TrellisConfig,
+    SupervisorEvent, TrellisConfig, VoiceState,
     ipc::{decode_frame, encode_frame},
 };
 use trellis_supervisor::broker::SupervisorBroker;
@@ -808,4 +808,87 @@ fn a_blackout_that_already_ended_still_severs_blocked_roles() {
     assert!(must_sever_before_delta(&quiet, 3, 4));
     // The delta itself announces a blackout: sever even before the epoch is observed.
     assert!(must_sever_before_delta(&loud, 3, 3));
+}
+
+/// Push to talk: only the shell may say that it listens, never during a blackout, and the
+/// state goes back to `Off` when it leaves without a word.
+#[tokio::test]
+async fn the_voice_state_follows_the_shell_that_listens() -> Result<(), Box<dyn std::error::Error>>
+{
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let listening = || IpcRequest::PublishVoiceState(VoiceState::Listening);
+    for role in [ClientRole::Compositor, ClientRole::AiAgent, ClientRole::Cli] {
+        let answer = broker.handle_request(role, listening()).await;
+        assert!(
+            matches!(&answer, IpcResponse::Error { code, .. } if code == "permission_denied"),
+            "{role:?}: {answer:?}"
+        );
+    }
+    let armed = IpcRequest::PublishVoiceState(VoiceState::WakeWordArmed);
+    assert!(matches!(
+        broker.handle_request(ClientRole::Shell, armed).await,
+        IpcResponse::Error { code, .. } if code == "invalid_state"
+    ));
+
+    // Over the socket: a panel that dies without a word.
+    let sock = unique_socket_path("voice");
+    let server_task = tokio::spawn(serve_with_verifier(
+        bind_socket(&sock)?,
+        sock.clone(),
+        broker.clone(),
+        test_verifier()?,
+    ));
+    let (r, mut w) = UnixStream::connect(&sock).await?.into_split();
+    let mut reader = BufReader::new(r);
+    let hello = IpcRequest::Hello {
+        role: ClientRole::Shell,
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+    };
+    for request in [hello, listening()] {
+        send_req(&mut w, &request).await?;
+        assert_eq!(
+            read_event(&mut reader).await?,
+            Some(SupervisorEvent::Response(IpcResponse::Ok))
+        );
+    }
+    assert_eq!(
+        broker.snapshot().await.ai.voice_state,
+        VoiceState::Listening
+    );
+    drop((w, reader));
+    for _ in 0..200 {
+        if broker.snapshot().await.ai.voice_state == VoiceState::Off {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(broker.snapshot().await.ai.voice_state, VoiceState::Off);
+    server_task.abort();
+    let _ = std::fs::remove_file(&sock);
+
+    let blackout = |active| {
+        IpcRequest::SetPrivacyState(PrivacyState {
+            active,
+            trigger: active.then_some(PrivacyTrigger::UserHotkey),
+            clipboard_masked: active,
+        })
+    };
+    broker.handle_request(ClientRole::Shell, listening()).await;
+    broker
+        .handle_request(ClientRole::Compositor, blackout(true))
+        .await;
+    assert_eq!(
+        broker.snapshot().await.ai.voice_state,
+        VoiceState::BlackoutSevered
+    );
+    assert!(matches!(
+        broker.handle_request(ClientRole::Shell, listening()).await,
+        IpcResponse::Error { code, .. } if code == "privacy_blackout"
+    ));
+    broker.voice_publisher_gone().await;
+    assert_eq!(
+        broker.snapshot().await.ai.voice_state,
+        VoiceState::BlackoutSevered
+    );
+    Ok(())
 }

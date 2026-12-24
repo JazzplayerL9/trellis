@@ -3268,6 +3268,7 @@ impl HeadlessWaylandServer {
                 self.state.surface_dirty = true;
             }
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
+            ActionOutcome::ShellSignal("talk_to_ai") => self.talk_to_chat_panel(),
             ActionOutcome::ShellSignal("safe_mode") => {
                 self.spawn_safe_shell();
             }
@@ -4252,6 +4253,7 @@ impl HeadlessWaylandServer {
         state: KeyState,
     ) -> Result<(), HeadlessError> {
         self.state.forward_key_event(xkb_keycode, state);
+        self.chat_talk_key(xkb_keycode, state);
         self.display.flush_clients()?;
         Ok(())
     }

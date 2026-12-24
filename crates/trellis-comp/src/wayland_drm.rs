@@ -969,6 +969,7 @@ fn register_event_sources(
                 state.active = false;
                 state.keys.reset();
                 state.server.state_mut().release_all_pressed_keys();
+                state.server.end_talk();
                 state.libinput.suspend();
                 state.drm.pause();
             }

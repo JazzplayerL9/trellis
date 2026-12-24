@@ -187,6 +187,8 @@ pub enum VoiceState {
     WakeWordArmed,
     /// Active Workshop continuous voice dialogue.
     WorkshopActive,
+    /// The user is talking to the AI with the microphone open (push to talk).
+    Listening,
     /// Severed by Privacy Blackout Mode.
     BlackoutSevered,
 }

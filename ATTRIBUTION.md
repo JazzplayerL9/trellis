@@ -279,3 +279,14 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | **KDE Plasma** battery and volume applets | GPL-2.0-or-later / LGPL *(behavior reference only)* | Per-level icons and a warning colour for a low battery. |
 | **Apple macOS** menu bar | Proprietary *(visual convention only)* | Marks set off from the shape under them by a clear outline; dimming part of a symbol to show a value. |
 | **GTK** tooltips | LGPL-2.1-or-later *(behavior reference only)* | A 500 ms delay, then moving between neighbouring items without a new delay. |
+
+## Push to talk (`chat::listen`, 2026-12-23)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **whisper.cpp** 1.9 (`github.com/ggml-org/whisper.cpp`) | MIT *(run as a program)* | `whisper-cli -f -` reads a WAV from stdin; its options, model files and published CPU benchmarks (issue 89); how `ggml-vulkan` picks devices, to keep it off the GPU. |
+| **Whisper** (OpenAI; `ggml` conversions at `huggingface.co/ggerganov/whisper.cpp`) | MIT *(model weights; downloaded by the user)* | The recognition models. |
+| **PipeWire** `pw-record` | MIT *(run as a program)* | Raw samples on stdout, ended with SIGTERM. |
+| Rabiner & Sambur, "An algorithm for determining the endpoints of isolated utterances" (1975) | Paper | Finding speech by loudness against a noise floor taken from the recording itself. |
+| Koenecke et al., "Careless Whisper" (2024); Barański et al., "Investigation of Whisper ASR Hallucinations Induced by Non-Speech Audio" (2025) | Papers | Which phrases Whisper makes up from silence. |
+| **Mumble**, Discord, TeamSpeak | BSD-3-Clause; proprietary *(behaviour only)* | Recording goes on briefly after the push-to-talk key is released. |

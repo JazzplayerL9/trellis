@@ -445,6 +445,7 @@ impl SupervisorBroker {
             IpcRequest::UndoAction => IpcResponse::Action(self.undo_action(role).await),
             IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
             IpcRequest::PublishPowerState(power) => self.publish_power_state(role, power).await,
+            IpcRequest::PublishVoiceState(voice) => self.publish_voice_state(role, voice).await,
         }
     }
 
@@ -640,6 +641,51 @@ impl SupervisorBroker {
         }
         let _ = self.delta_tx.send(StateDelta::AudioUpdated(normalized));
         IpcResponse::Ok
+    }
+
+    /// Takes the shell's word that the user is being listened to, or no longer.
+    ///
+    /// Checked and written under one guard, so a blackout that begins in between can never be
+    /// overwritten: then the state stays [`VoiceState::BlackoutSevered`].
+    async fn publish_voice_state(&self, role: ClientRole, voice: VoiceState) -> IpcResponse {
+        let error = |code: &str, message: &str| IpcResponse::Error {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        };
+        if role != ClientRole::Shell {
+            return error(
+                "permission_denied",
+                "only the shell may publish the voice state",
+            );
+        }
+        if !matches!(voice, VoiceState::Listening | VoiceState::Off) {
+            return error(
+                "invalid_state",
+                "the shell may only publish `listening` or `off`",
+            );
+        }
+        let mut guard = self.inner.write().await;
+        if guard.privacy.active {
+            return error(
+                "privacy_blackout",
+                "no listening while Privacy Blackout is on",
+            );
+        }
+        if guard.ai.voice_state != voice {
+            guard.ai.voice_state = voice;
+            let _ = self
+                .delta_tx
+                .send(StateDelta::AiStatusUpdated(guard.ai.clone()));
+        }
+        drop(guard);
+        IpcResponse::Ok
+    }
+
+    /// A shell connection that had published `Listening` has ended.
+    pub async fn voice_publisher_gone(&self) {
+        let _ = self
+            .publish_voice_state(ClientRole::Shell, VoiceState::Off)
+            .await;
     }
 
     async fn publish_power_state(&self, role: ClientRole, power: PowerState) -> IpcResponse {

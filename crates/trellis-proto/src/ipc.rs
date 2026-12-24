@@ -12,7 +12,7 @@ use crate::ai_actions::{ActionRequest, ActionResult, DesktopAction};
 use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
 use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
-use crate::state::{PrivacyState, StateDelta, StateSnapshot, WmState};
+use crate::state::{PrivacyState, StateDelta, StateSnapshot, VoiceState, WmState};
 
 /// Hard maximum byte length of any single IPC JSON frame (1 MiB, excluding trailing `\n`).
 pub const MAX_IPC_FRAME_BYTES: usize = 1_048_576;
@@ -123,6 +123,10 @@ pub enum IpcRequest {
     /// Put the last reversible action back ([`ClientRole::AiActions`] only); answered with
     /// [`IpcResponse::Action`].
     UndoAction,
+    /// Publish whether the user is being listened to (shell role only): `Listening`, or `Off`.
+    /// Refused with `privacy_blackout` during Privacy Blackout. Ending the connection means
+    /// `Off`.
+    PublishVoiceState(VoiceState),
     /// Validate a candidate TOML string without applying it, returning ok or exact error.
     ValidateConfigToml {
         /// Raw candidate TOML document.

@@ -27,6 +27,11 @@ pub enum ChatAction {
     /// Open if closed, close if open (`Super+Space`; the compositor only sends it to an open
     /// panel that has the keyboard).
     Toggle,
+    /// Open if closed, and listen; if it is listening already, stop and send
+    /// (`Super+Ctrl+Space` went down).
+    Talk,
+    /// `Super+Ctrl+Space` went up.
+    TalkEnd,
     /// Close if open (another surface needs the keyboard).
     Hide,
     /// Only take note of the flags.
@@ -34,11 +39,19 @@ pub enum ChatAction {
 }
 
 impl ChatAction {
-    const ALL: [Self; 3] = [Self::Toggle, Self::Hide, Self::Status];
+    const ALL: [Self; 5] = [
+        Self::Toggle,
+        Self::Talk,
+        Self::TalkEnd,
+        Self::Hide,
+        Self::Status,
+    ];
 
     const fn as_str(self) -> &'static str {
         match self {
             Self::Toggle => "toggle",
+            Self::Talk => "talk",
+            Self::TalkEnd => "talk-end",
             Self::Hide => "hide",
             Self::Status => "status",
         }

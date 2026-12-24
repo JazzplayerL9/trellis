@@ -29,6 +29,9 @@ use trellis_shell::text::TextRenderer;
 use trellis_shell::{ResolvedTheme, SessionLockOptions, run_session_locker};
 use trellis_test_support::install_executable;
 
+#[path = "chat_panel_e2e/listening.rs"]
+mod listening;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Shared = Arc<Mutex<HeadlessWaylandServer>>;
 
@@ -50,6 +53,21 @@ const FIRST: &str = r#"{"do":"say","text":"The first part."}"#;
 const SECOND: &str = r#"{"do":"say","text":"Then the second."}"#;
 const SILENCE: &str = r#"{"do":"stop"}"#;
 const BUILT_IN: &str = "[ai.voice]\nenabled = true\n";
+
+/// `[ai.voice]` with the fake engine; its "model" only has to exist.
+const LISTEN: &str = "[ai.voice]\nengine_command = [\"DIR/engine\"]\nmodel = \"DIR/heard\"\n";
+
+/// A second and a half of something that rises and falls like speech, as raw samples.
+fn speech() -> Vec<u8> {
+    #[allow(clippy::cast_possible_truncation)]
+    (0..24_000_i32)
+        .flat_map(|i| {
+            let t = f64::from(i) / 16_000.0;
+            let sample = (t * 1400.0).sin() * 6000.0 * (0.55 + 0.45 * (t * 25.0).sin());
+            (sample as i16).to_le_bytes()
+        })
+        .collect()
+}
 
 struct Harness {
     dir: PathBuf,
@@ -104,6 +122,20 @@ impl Harness {
             "speak",
             &format!("echo $$ > '{at}/speaker'; exec 3>&1; exec cat >> '{at}/spoken'"),
         )?;
+        // The microphone: plays `sound` and stays open. The engine: says what `heard` holds.
+        script(
+            "record",
+            &format!("echo $$ >> '{at}/mic'; cat '{at}/sound'; exec sleep 60"),
+        )?;
+        script(
+            "engine",
+            &format!(
+                "wc -c >> '{at}/wavs'; [ -e '{at}/busy' ] && echo $$ > '{at}/engine-pid' && exec sleep 60\ncat '{at}/heard'"
+            ),
+        )?;
+        script("unmute", &format!("echo yes > '{at}/unmuted'"))?;
+        std::fs::write(dir.join("sound"), speech())?;
+        std::fs::write(dir.join("heard"), " A test.\n")?;
         script("say", &format!("printf '%s\\n' \"$1\" >> '{at}/said'"))?;
         script(
             "workshop",
@@ -113,7 +145,8 @@ impl Harness {
             "panel",
             &format!(
                 "echo $$ > '{at}/panel.pid'\nexec env -i PATH=/usr/bin:/bin HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
-                 TRELLIS_AI_CMD='{at}/trellis-ai' TRELLIS_SPEAK_CMD='{at}/speak' XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" \
+                 TRELLIS_AI_CMD='{at}/trellis-ai' TRELLIS_SPEAK_CMD='{at}/speak' \
+                 TRELLIS_RECORD_CMD='{at}/record' TRELLIS_UNMUTE_CMD='{at}/unmute' XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" \
                  WAYLAND_DISPLAY=\"$WAYLAND_DISPLAY\" '{}' \"$@\"",
                 env!("CARGO_BIN_EXE_trellis-shell")
             ),
@@ -306,7 +339,10 @@ fn code_background() -> [u8; 3] {
 
 /// The colour of the stripe the panel shows during blackout.
 fn blackout_stripe() -> [u8; 3] {
-    let c = theme().privacy_indicator;
+    rgb(theme().privacy_indicator)
+}
+
+const fn rgb(c: egui::Color32) -> [u8; 3] {
     [c.r(), c.g(), c.b()]
 }
 
@@ -719,11 +755,8 @@ fn test_font() -> Result<Arc<TextRenderer>, Box<dyn std::error::Error>> {
     Ok(Arc::new(TextRenderer::from_font_data(vec![face])?))
 }
 
-#[test]
-fn locking_closes_the_panel_and_stops_the_reply() -> TestResult {
-    let h = Harness::start("lock", "", REPLY)?;
-    h.open()?;
-    let provider = h.ask_slowly()?;
+/// Locks the session; "a" unlocks it.
+fn lock(h: &Harness) -> Result<JoinHandle<Result<(), String>>, Box<dyn std::error::Error>> {
     let socket = h
         .srv
         .lock()
@@ -749,6 +782,15 @@ fn locking_closes_the_panel_and_stops_the_reply() -> TestResult {
         .map_err(|e| e.to_string())
     });
     ready_rx.recv_timeout(WAIT)?;
+    Ok(locker)
+}
+
+#[test]
+fn locking_closes_the_panel_and_stops_the_reply() -> TestResult {
+    let h = Harness::start("lock", "", REPLY)?;
+    h.open()?;
+    let provider = h.ask_slowly()?;
+    let locker = lock(&h)?;
     assert!(wait_until(|| !h.is_open()), "hidden while locked");
     assert!(wait_until(|| !running(&provider)), "the reply is stopped");
     h.press(KeyModifiers::SUPER, KeySymbol::Space)?;

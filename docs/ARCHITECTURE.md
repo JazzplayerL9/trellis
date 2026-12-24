@@ -153,6 +153,22 @@ Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repa
   * **Keyboard focus:** the panel gets the keyboard when it opens (layer-shell `on_demand`). Clicking a window, a focus chord or opening a window gives the keyboard to that window; the panel stays open with a dim edge and no cursor, and its draft and running reply are untouched. Clicking the panel or `Super+Space` gives it back. A launcher or menu on top (`exclusive`) goes first, and the lock screen always wins. If a panel that was told to close is still there after half a second, it loses the keyboard.
   * **Keys:** Enter sends, Shift+Enter starts a new line, Up/Down move and recall earlier messages, Ctrl+V pastes, Ctrl+C copies the newest reply, Ctrl+. stops, Ctrl+N starts a new conversation, Page Up/Down and Ctrl+Home/End scroll, Escape or `Super+Space` closes the focused panel.
   * **Privacy:** Privacy Blackout stops a running reply, hides the conversation and refuses new messages, and `trellis-ai` checks for itself too. Locking the session closes the panel and stops the reply. Replies are untrusted: control, escape and bidirectional-override characters are removed, a small Markdown subset is laid out as text, and links are shown but never opened.
+  * **Talking instead of typing (push to talk):** hold `Ctrl+Space` in the panel, or `Super+Ctrl+Space` anywhere, speak, and let go: the words are sent like typed ones. The "Hold to talk" button works the same way with the mouse. A short tap records nothing, and Escape takes a recording back.
+    * **The microphone** is open only while the key is held (`pw-record`, at most 60 s) and closed before recognition begins. For exactly that long the panel shows a banner with a moving meter, and the bar a red "Listening" in every style (`VoiceState::Listening`, published to the supervisor and withdrawn when the connection ends). Blackout, the lock, switching to another terminal and closing the panel end it at once and drop the sound; so does losing the keyboard while `Ctrl+Space` is held. The compositor sends the start only while the chord is down and repeats the end until it arrives, so a panel that is starting or busy never listens on. A muted microphone is named, with a button to unmute it; it is never unmuted unasked. There is no wake word and no background listening.
+    * **Recognition is local:** the sound stays in memory and goes to `whisper-cli` (whisper.cpp) on stdin, on the CPU only; only the text reaches an AI provider. Silence is cut away first, and the phrases Whisper invents from silence ("Thank you.", `[BLANK_AUDIO]`) are not sent. The engine is a trait (`chat::listen::engine`) and a command, so it can be replaced. `words` lists names the engine should expect, such as those of your projects.
+    * **Setup:** `sudo pacman -S whisper-cpp` and `trellis-voice-setup`, which downloads the model and checks it; `trellis-voice-setup --check` tries it out.
+
+    ```toml
+    [ai.voice]
+    # The defaults. listen = false turns talking off.
+    listen = true
+    engine_command = ["whisper-cli"]
+    model = "~/.local/share/trellis/whisper/ggml-base.en-q5_1.bin"
+    threads = 3
+    language = "en"
+    words = ["Trellis", "btop", "conjure"]
+    review = false       # true: Enter sends the recognised text
+    ```
   * **Spoken replies (off by default):** with `[ai.voice] enabled = true` the panel speaks each sentence as soon as the reply contains it, while the rest is still being written. The text is plain (no Markdown, code, tables or addresses) and at most 600 characters per reply. A new message, a stop, closing the panel, blackout or the lock ends it at once.
     * **Built-in voice (`trellis-speak`):** a process that keeps the `cadenzia` (Kokoro) model loaded, cuts sentences into pieces it can make faster than they play, and streams them to `pw-cat`. The panel starts it when it opens; it ends with the panel's process or after five idle minutes. Voice and pronunciations come from `~/.config/cadenzia/say.conf` (one argument per line: `--voice`, `--blend`, `--speed`, `--pause-scale`, `--threads`, `--model`, `--voices`) and `lexicon.tsv` (`word<TAB>IPA`, whole words in any case); changes apply from the next sentence on.
     * **One voice per session:** the first `trellis-speak` holds `$XDG_RUNTIME_DIR/trellis-speak.lock` and listens on `trellis-speak.sock`; later ones pass their requests on. `trellis-speak --say TEXT` lets scripts share that voice, so nothing talks over anything else.

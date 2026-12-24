@@ -18,6 +18,11 @@
 //! Only the panel itself can unmap its window. So that a hung one cannot keep the keyboard,
 //! one that is still mapped [`CLOSE_LIMIT`] after it was told to close loses it for good.
 //!
+//! `Super+Ctrl+Space` opens the panel listening for as long as the chord is held. The panel may
+//! not have the keyboard then, so the release of the space bar is watched for here ([`Talk`]).
+//! What opens the microphone is only ever sent while the chord is down, and its end is sent
+//! until it arrives, so neither a panel that is still starting nor a busy one listens on.
+//!
 //! ## Research notes (Rule #5)
 //! `SwayNotificationCenter` and GNOME's message tray keep one process with the panel hidden and
 //! toggle it over IPC; `fuzzel`/`bemenu` start fresh each time and hold no state. The chat
@@ -28,6 +33,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use smithay::backend::input::KeyState;
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -45,6 +51,21 @@ const ANNOUNCE_WINDOW: Duration = Duration::from_secs(10);
 /// How long the panel may take to close before it loses the keyboard.
 const CLOSE_LIMIT: Duration = Duration::from_millis(500);
 
+/// XKB keycode of the space bar (`KEY_SPACE` 57 + 8).
+const SPACE_KEYCODE: u32 = 65;
+
+/// `Super+Ctrl+Space`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Talk {
+    /// Up, and the panel knows.
+    #[default]
+    Up,
+    /// Down; whether the panel knows.
+    Down(bool),
+    /// Up, but the panel, which was told that it is down, could not be told.
+    Ending,
+}
+
 /// What the compositor remembers about the panel.
 #[derive(Debug, Default)]
 pub(super) struct ChatPanelLink {
@@ -55,6 +76,9 @@ pub(super) struct ChatPanelLink {
     announce_until: Option<Instant>,
     /// The surface that was told to close, and when.
     closing: Option<(ObjectId, Instant)>,
+    /// The last signal found the panel's queue full and was lost.
+    full: bool,
+    talk: Talk,
 }
 
 impl ChatPanelLink {
@@ -68,9 +92,11 @@ impl ChatPanelLink {
         let Some(socket) = &self.socket else {
             return false;
         };
+        self.full = false;
         match socket.send_to(signal.encode().as_bytes(), path) {
             Ok(_) => true,
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                self.full = true;
                 warn!("the chat panel is not reading its signals");
                 true
             }
@@ -132,7 +158,7 @@ impl HeadlessWaylandServer {
         if sent {
             self.chat_panel.told = Some((blackout, locked));
             self.chat_panel.announce_until = None;
-            if action != ChatAction::Status {
+            if matches!(action, ChatAction::Toggle | ChatAction::Hide) {
                 self.expect_chat_panel_to_close();
             }
         }
@@ -177,6 +203,76 @@ impl HeadlessWaylandServer {
         if self.signal_chat_panel(ChatAction::Toggle) || self.spawns_frozen {
             return;
         }
+        self.start_chat_panel();
+    }
+
+    /// Opens the chat panel listening, with the keyboard, until [`Self::end_talk`].
+    pub(super) fn talk_to_chat_panel(&mut self) {
+        // Frozen: the session is about to be locked or replaced. No time to open a microphone.
+        if self.spawns_frozen || matches!(self.chat_panel.talk, Talk::Down(_)) {
+            return;
+        }
+        self.chat_panel.talk = Talk::Down(false);
+        if let Some(surface) = self.open_chat_panel()
+            && self.chat_panel.closing.is_none()
+        {
+            self.state.focus_on_demand_layer(&surface);
+        }
+        if !self.signal_talk(ChatAction::Talk) {
+            self.start_chat_panel();
+        }
+    }
+
+    /// Ends the talk when the space bar goes up.
+    pub(super) fn chat_talk_key(&mut self, xkb_keycode: u32, state: KeyState) {
+        if xkb_keycode == SPACE_KEYCODE && state == KeyState::Released {
+            self.end_talk();
+        }
+    }
+
+    /// `Super+Ctrl+Space` is no longer held, or input stops reaching the compositor.
+    pub fn end_talk(&mut self) {
+        match self.chat_panel.talk {
+            Talk::Down(true) => {
+                self.signal_talk(ChatAction::TalkEnd);
+            }
+            Talk::Down(false) => self.chat_panel.talk = Talk::Up,
+            Talk::Up | Talk::Ending => {}
+        }
+    }
+
+    /// Sends `Talk` or `TalkEnd` and notes whether it arrived. `false` if there is no panel.
+    fn signal_talk(&mut self, action: ChatAction) -> bool {
+        let reached = self.signal_chat_panel(action);
+        let arrived = reached && !self.chat_panel.full;
+        self.chat_panel.talk = match action {
+            ChatAction::Talk => Talk::Down(arrived),
+            _ if reached && !arrived => Talk::Ending,
+            _ => Talk::Up,
+        };
+        reached
+    }
+
+    /// Sends what a starting or busy panel has missed of `Super+Ctrl+Space`.
+    fn sync_talk(&mut self) {
+        match self.chat_panel.talk {
+            Talk::Down(false)
+                if self.spawns_frozen || self.chat_panel_state() != (false, false) =>
+            {
+                self.chat_panel.talk = Talk::Up;
+            }
+            Talk::Down(false) => {
+                self.signal_talk(ChatAction::Talk);
+            }
+            Talk::Ending => {
+                self.signal_talk(ChatAction::TalkEnd);
+            }
+            Talk::Up | Talk::Down(true) => {}
+        }
+    }
+
+    /// Starts the panel's process; it opens by itself.
+    fn start_chat_panel(&mut self) {
         let (blackout, locked) = self.chat_panel_state();
         let runtime_dir = self
             .socket_path
@@ -218,6 +314,7 @@ impl HeadlessWaylandServer {
     /// keyboard from one that hangs. Cheap when there is nothing to do; called once per pump.
     pub(super) fn sync_chat_panel(&mut self) {
         self.release_overdue_chat_panel();
+        self.sync_talk();
         let now = self.chat_panel_state();
         let retrying = self
             .chat_panel

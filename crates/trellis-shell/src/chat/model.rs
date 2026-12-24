@@ -192,6 +192,10 @@ pub struct Ask {
 pub struct ChatModel {
     /// The message box.
     pub editor: Editor,
+    /// What to show about a spoken message under way.
+    pub listen: super::listen::Status,
+    /// Whether the user may talk (`[ai.voice] listen`).
+    pub can_listen: bool,
     messages: Vec<Message>,
     phase: Phase,
     blackout: bool,

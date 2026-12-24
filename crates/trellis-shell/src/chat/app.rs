@@ -40,6 +40,9 @@ use super::editor::MAX_INPUT_BYTES;
 use super::keyboard::Keyboard;
 use super::keys::Command;
 use super::layout::Fonts;
+use super::listen::publish::Listening;
+use super::listen::{Event, Listener};
+use super::listening::{Talk, listener};
 use super::model::{ChatModel, Phase};
 use super::render::{Hit, HitArea, View, render};
 use super::resident::SPEAK_COMMAND_ENV;
@@ -97,6 +100,12 @@ pub(super) enum Incoming {
     Run(u64, RunMessage),
     /// Clipboard text.
     Pasted(String),
+    /// Something from the microphone or the recogniser, for recording number `.0`.
+    Spoken(u64, Event),
+    /// The supervisor refuses listening: Privacy Blackout is on.
+    ListeningRefused,
+    /// Whether unmuting the microphone worked.
+    Unmuted(bool),
     /// Why the built-in voice cannot speak.
     VoiceProblem(String),
 }
@@ -144,8 +153,8 @@ pub(super) struct App {
     layer_shell: LayerShell,
     pub(super) data_devices: Option<DataDeviceManagerState>,
     pub(super) qh: QueueHandle<Self>,
-    handle: LoopHandle<'static, Self>,
-    sender: Sender<Incoming>,
+    pub(super) handle: LoopHandle<'static, Self>,
+    pub(super) sender: Sender<Incoming>,
     pub(super) keyboard_device: Option<wl_keyboard::WlKeyboard>,
     pub(super) pointer: Option<wl_pointer::WlPointer>,
     pub(super) data_device: Option<DataDevice>,
@@ -162,10 +171,10 @@ pub(super) struct App {
     /// When the last frame was drawn.
     drawn: Option<Instant>,
     areas: Vec<HitArea>,
-    model: ChatModel,
+    pub(super) model: ChatModel,
     view: View,
     theme: ResolvedTheme,
-    voice_config: AiVoiceConfig,
+    pub(super) voice_config: AiVoiceConfig,
     body: Arc<TextRenderer>,
     /// Loaded after the first frame, so looking the font up never delays opening.
     mono: Option<Arc<TextRenderer>>,
@@ -173,7 +182,14 @@ pub(super) struct App {
     ai: PathBuf,
     run: Option<Run>,
     runs: u64,
-    speaker: Speaker,
+    pub(super) speaker: Speaker,
+    pub(super) listener: Listener,
+    /// Held while the microphone is open.
+    pub(super) published: Option<Listening>,
+    /// The key that is held to talk.
+    talk_key: Option<u32>,
+    /// The panel's own button is held to talk.
+    talk_button: bool,
 }
 
 impl App {
@@ -182,6 +198,7 @@ impl App {
         let config = load_user_config_or_default();
         self.theme = ResolvedTheme::from_config(&config.theme);
         self.voice_config = config.ai.voice;
+        self.configure_listening();
         self.body = TextRenderer::system(&config.theme.font_family);
         self.renew_fonts();
     }
@@ -244,6 +261,11 @@ impl App {
     pub(super) fn set_focused(&mut self, focused: bool) {
         if !focused {
             self.keyboard.release_all();
+            // The release of a key held here goes elsewhere. `Super+Ctrl+Space` is watched by
+            // the compositor and does not need the focus.
+            if self.talk_key.take().is_some() {
+                self.cancel_talk();
+            }
         }
         if self.view.set_focused(focused) {
             self.dirty = true;
@@ -256,6 +278,7 @@ impl App {
         self.areas.clear();
         self.keyboard.release_all();
         self.speaker.stop();
+        self.cancel_talk();
         self.model.clear_notice();
     }
 
@@ -268,6 +291,9 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Incoming::Spoken(number, event) => self.on_spoken(number, event),
+            Incoming::ListeningRefused => self.on_listening_refused(),
+            Incoming::Unmuted(done) => self.on_unmuted(done),
             Incoming::VoiceProblem(why) => {
                 self.model.set_notice(&why);
                 self.dirty = true;
@@ -288,6 +314,11 @@ impl App {
             ChatAction::Toggle if self.panel.is_some() => self.close(),
             ChatAction::Toggle => self.open(),
             ChatAction::Hide => self.close(),
+            ChatAction::Talk => {
+                self.open();
+                self.talk(Talk::Press);
+            }
+            ChatAction::TalkEnd => self.talk(Talk::Release),
             ChatAction::Status => {}
         }
     }
@@ -296,6 +327,7 @@ impl App {
         if on {
             self.stop_run();
             self.speaker.stop();
+            self.cancel_talk();
         }
         if self.model.set_blackout(on) {
             self.dirty = true;
@@ -308,7 +340,8 @@ impl App {
         }
         match message {
             RunMessage::Event(event) => {
-                let open = self.panel.is_some();
+                // Not while the user talks: the microphone would hear it.
+                let open = self.panel.is_some() && !self.listener.is_active();
                 // A stopped reply may still have events under way.
                 let mut spoken = if self.model.phase() == Phase::Running {
                     self.speaker.hear(&self.voice_config, &event, open)
@@ -334,7 +367,7 @@ impl App {
         }
     }
 
-    fn send(&mut self) {
+    pub(super) fn send(&mut self) {
         let Some(ask) = self.model.submit() else {
             return;
         };
@@ -379,13 +412,28 @@ impl App {
                 tracing::warn!(error = %err.error, "key repeat is unavailable");
             }
         }
+        if command == Command::Talk {
+            self.talk_key = Some(code);
+        }
         self.perform(command);
+    }
+
+    /// The key with evdev code `code` went up.
+    pub(super) fn key_released(&mut self, code: u32) {
+        self.keyboard.released(code);
+        if self.talk_key == Some(code) {
+            self.talk_key = None;
+            self.talk(Talk::Release);
+        }
     }
 
     fn perform(&mut self, command: Command) {
         self.dirty = true;
         if command == Command::Close {
-            self.close();
+            // Escape takes back what is being said before it closes the panel.
+            if !self.cancel_talk() {
+                self.close();
+            }
             return;
         }
         if self.model.blackout() {
@@ -393,7 +441,10 @@ impl App {
         }
         self.model.clear_notice();
         match command {
+            // The words still to come belong to the same message.
+            Command::Send if self.listener.is_active() => {}
             Command::Send => self.send(),
+            Command::Talk => self.talk(Talk::Press),
             Command::Stop => self.click(Hit::Stop),
             Command::New => self.click(Hit::New),
             Command::Copy => self.copy(None),
@@ -432,6 +483,11 @@ impl App {
                 self.speaker.stop();
                 self.model.new_conversation();
             }
+            Hit::Talk => {
+                self.talk_button = true;
+                self.talk(Talk::Press);
+            }
+            Hit::Unmute => self.unmute(),
             Hit::Copy(id) => self.copy(Some(id)),
         }
     }
@@ -442,6 +498,13 @@ impl App {
         if let Some(hit) = super::render::hit_test(&self.areas, x * scale, y * scale) {
             self.model.clear_notice();
             self.click(hit);
+        }
+    }
+
+    /// The pointer button went up, wherever it is by now.
+    pub(super) fn pointer_released(&mut self) {
+        if std::mem::take(&mut self.talk_button) {
+            self.talk(Talk::Release);
         }
     }
 
@@ -615,6 +678,7 @@ pub fn run_chat_panel(
         }
     };
     app.speaker.stop();
+    app.cancel_talk();
     if app.model.phase() != Phase::Idle
         && let Some(run) = &app.run
     {
@@ -642,6 +706,7 @@ fn connect(
             let _ = problems.send(Incoming::VoiceProblem(why));
         }),
     );
+    let listener = listener(&sender);
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -676,6 +741,10 @@ fn connect(
         run: None,
         runs: 0,
         speaker,
+        listener,
+        published: None,
+        talk_key: None,
+        talk_button: false,
     };
     // Seats, keyboard and output scale first, so the first frame is right and gets the focus.
     for _ in 0..2 {

@@ -187,12 +187,13 @@ impl SeatHandler for App {
     ) {
         match capability {
             Capability::Keyboard => {
-                self.keyboard.release_all();
+                self.set_focused(false);
                 if let Some(keyboard) = self.keyboard_device.take() {
                     keyboard.release();
                 }
             }
             Capability::Pointer => {
+                self.pointer_released();
                 if let Some(pointer) = self.pointer.take() {
                     pointer.release();
                 }
@@ -245,7 +246,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 key,
                 state: WEnum::Value(wl_keyboard::KeyState::Released),
                 ..
-            } => app.keyboard.released(key),
+            } => app.key_released(key),
             _ => {}
         }
     }
@@ -276,6 +277,7 @@ impl PointerHandler for App {
                     self.serial = *serial;
                     self.pointer_pressed(event.position);
                 }
+                PointerEventKind::Release { button: 0x110, .. } => self.pointer_released(),
                 PointerEventKind::Axis { vertical, .. } => self.scrolled(axis_lines(vertical)),
                 _ => {}
             }

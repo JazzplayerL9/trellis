@@ -169,6 +169,8 @@ pub enum CompositorAction {
     ToggleAiConsole,
     /// Start/stop Jarvis Workshop voice dialogue (`Super+Shift+Space`).
     ToggleVoiceWorkshop,
+    /// Open the AI chat panel listening, for as long as the chord is held (`Super+Ctrl+Space`).
+    TalkToAi,
     /// Open AI pre-scoped to the focused Living App's source/provenance (`Super+Shift+G`).
     ModifyOrGraftFocusedApp,
     /// Cleanly exit the Trellis compositor and return to the display manager (`Super+Shift+E`).
@@ -288,6 +290,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         }
         (false, false, KeySymbol::Space) => return Some(CompositorAction::ToggleAiConsole),
         (false, true, KeySymbol::Space) => return Some(CompositorAction::ToggleVoiceWorkshop),
+        (true, false, KeySymbol::Space) => return Some(CompositorAction::TalkToAi),
         (false, true, KeySymbol::Letter('g' | 'G')) => {
             return Some(CompositorAction::ModifyOrGraftFocusedApp);
         }
@@ -492,6 +495,10 @@ mod tests {
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Space),
             Some(CompositorAction::ToggleVoiceWorkshop)
+        );
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER_CTRL, KeySymbol::Space),
+            Some(CompositorAction::TalkToAi)
         );
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER, KeySymbol::Digit(3)),

@@ -95,6 +95,15 @@ impl Editor {
         }
     }
 
+    /// Adds spoken `text` after what is there, as a new word.
+    pub fn append(&mut self, text: &str) {
+        self.cursor = self.text.len();
+        if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
+            self.insert(" ");
+        }
+        self.insert(text);
+    }
+
     /// Moves the cursor. Returns whether it moved.
     pub fn move_by(&mut self, motion: Motion) -> bool {
         let to = self.target(motion);
@@ -299,5 +308,18 @@ mod tests {
         }
         assert_eq!(e.history.len(), MAX_HISTORY);
         assert_eq!(e.history.first().map(String::as_str), Some("5"));
+    }
+
+    #[test]
+    fn spoken_text_goes_after_a_draft() {
+        let mut e = Editor::default();
+        e.append("One");
+        assert_eq!(e.text(), "One");
+        e.move_by(Motion::LineStart);
+        e.append("two.");
+        assert_eq!((e.text(), e.cursor()), ("One two.", 8));
+        e.insert("\n");
+        e.append("Three");
+        assert_eq!(e.text(), "One two.\nThree");
     }
 }
