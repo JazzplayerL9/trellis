@@ -239,6 +239,9 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **SwayFX** (`README.md`) | MIT *(option set as reference; zero code copied)* | `corner_radius` and `shadow_*` as plain per-theme settings; no compositor shadow around clients that draw their own. |
 | **J. Jimenez**, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH 2014) | Published formula | Interleaved gradient noise, used to dither the default backdrop so it shows no banding. |
 | **`zune-jpeg`** (`github.com/etemesi254/zune-image`) | MIT OR Apache-2.0 OR Zlib *(dependency)* | JPEG wallpapers. Already in the dependency tree through `image`. |
+| **NOAA Global Monitoring Laboratory**, "General Solar Position Calculations" (`gml.noaa.gov/grad/solcalc/solareqns.PDF`) | Public domain (US government); published formulas | The zenith angle, and 90.833 degrees as the zenith at sunrise and sunset, for `trellis_proto::daylight`. |
+| **IANA time zone database** (`zone1970.tab`, `zone.tab`, `tzdata.zi`) | Public domain *(the system's installed copy is read at run time)* | Coordinates of the time zone's city, and links from older zone names. |
+| **US Naval Observatory**, "Computing Approximate Solar Coordinates" and rise and set times (`aa.usno.navy.mil`) | Public domain (US government); published formulas | The sun's declination and the equation of time; reference values in the sunrise and sunset tests. |
 
 ## Chat panel, event stream and spoken replies (`trellis-shell::chat`, `trellis-ai ask --events`, 2026-12-23)
 

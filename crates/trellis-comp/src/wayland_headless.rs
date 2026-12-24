@@ -117,6 +117,7 @@ mod base_frame;
 mod capture_protocol;
 mod chat_panel;
 mod content;
+mod daylight_state;
 mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
@@ -403,6 +404,8 @@ pub struct HeadlessWaylandState {
     motion_clock: Option<Instant>,
     /// The cached backdrop or wallpaper.
     backdrop: crate::look::backdrop::Backdrop,
+    /// Day or night (see the `daylight_state` submodule).
+    light: daylight_state::Light,
 }
 
 impl HeadlessWaylandState {
@@ -510,6 +513,7 @@ impl HeadlessWaylandState {
             motions: crate::look::motion::Motions::default(),
             motion_clock: None,
             backdrop: crate::look::backdrop::Backdrop::default(),
+            light: daylight_state::Light::default(),
         })
     }
 
@@ -673,6 +677,7 @@ impl HeadlessWaylandState {
         let repeat_rate = i32::from(config.input.repeat_rate);
         let repeat_delay = i32::from(config.input.repeat_delay_ms);
         self.core.apply_config(config)?;
+        self.ask_for_light();
         self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
         self.idle_tracker.lock_triggered = false;
         self.idle_tracker.last_input_activity = Instant::now();

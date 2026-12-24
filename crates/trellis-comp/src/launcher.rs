@@ -164,7 +164,7 @@ fn terminal_fallback(missing: Vec<&'static str>) -> LauncherCommand {
 /// the bar font; the font is left out when [`shell_quote`] would refuse it.
 #[must_use]
 pub fn bemenu_args(config: &TrellisConfig) -> Vec<String> {
-    let theme = &config.theme;
+    let theme = config.theme.now();
     let bg = color_or(&theme.background, "#1c201dff");
     let fg = color_or(&theme.foreground, "#e6ebe4ff");
     let muted = color_or(&theme.muted, "#8f9b8eff");

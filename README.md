@@ -62,13 +62,24 @@ shadow = true                # floating windows and menus
 shadow_size_px = 28          # 0..=96
 shadow_color = "#00000080"
 # wallpaper = "~/Pictures/forest.jpg"   # PNG or JPEG, scaled to cover; default: a quiet gradient
+# wallpaper_night = "~/Pictures/forest_night.jpg"   # from sunset to sunrise
+# accent_night = "#f0b067"              # accent and focused border from sunset to sunrise
+# border_focused_night = "#f5a855"
 animations = true
 animation_ms = 160           # 0..=500
+
+# [theme.daylight]            # default: the sun at your time zone's city
+# latitude = 40.01            # your own place, north and east positive ...
+# longitude = -105.27
+# day_starts = "07:30"        # ... or fixed local times instead of the sun
+# night_starts = "18:00"
 
 [tiling]
 inner_gap_px = 8
 outer_gap_px = 10
 ```
+
+**Day and night.** Sunrise and sunset are computed on this machine: no network, no location service. The place is the city of your time zone in the system's time zone tables; a big zone can be an hour off, so set `latitude` and `longitude` if that matters. Without either (time zone `UTC`), the day is 07:00 to 19:00. The two pictures fade into each other in the minute after sunrise or sunset, and the colors of the borders, bar, chat panel and lock screen switch halfway through; after a resume or on a dark or locked screen the picture changes at once. Two crops of the same scene (equal width or height) are lined up with each other.
 
 Nothing moves unless something changed: once the last animation ends, no more frames are drawn. A window that fills the whole output is drawn plain. (Before: [`trellis-look-before.png`](./docs/screenshots/trellis-look-before.png), after: [`trellis-phase1-tiling.png`](./docs/screenshots/trellis-phase1-tiling.png).)
 
