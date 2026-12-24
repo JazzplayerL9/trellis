@@ -229,6 +229,16 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **`system-tray` crate** (ironbar, `github.com/JakeStanger/system-tray`) | MIT *(behavior reference only; zero code copied)* | A Rust + `zbus` SNI client parsing dbusmenu layouts from `zvariant` values, confirming the property names and defaults. |
 | **XDG Icon Theme Specification** and **XDG Base Directory Specification** | Spec text *(public specification)* | Theme search order and roots (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `pixmaps`), `hicolor` as the final fallback; the user's theme from `gtk-icon-theme-name` (GTK `settings.ini`) or `[Icons] Theme` (`kdeglobals`). |
 
+## Look and Motion (`trellis-comp/src/look`)
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Hyprland** (`example/hyprland.conf`, v0.50.0) | BSD-3-Clause *(default values as reference; zero code copied)* | Corner radius 10, a 2 px gradient border on the focused window, a soft dark shadow, windows opening and closing with a small "pop" on an ease-out curve, and a plain fade between workspaces. |
+| **niri** (wiki: *Configuration: Animations*, *Configuration: Layout*) | GPL-3.0-or-later *(documented behavior only; zero code copied)* | 150 ms ease-out window animations, a downward-offset soft shadow, cutting the shadow out from behind the window, rounding animated sizes to physical pixels. |
+| **SwayFX** (`README.md`) | MIT *(option set as reference; zero code copied)* | `corner_radius` and `shadow_*` as plain per-theme settings; no compositor shadow around clients that draw their own. |
+| **J. Jimenez**, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH 2014) | Published formula | Interleaved gradient noise, used to dither the default backdrop so it shows no banding. |
+| **`zune-jpeg`** (`github.com/etemesi254/zune-image`) | MIT OR Apache-2.0 OR Zlib *(dependency)* | JPEG wallpapers. Already in the dependency tree through `image`. |
+
 ## Chat panel, event stream and spoken replies (`trellis-shell::chat`, `trellis-ai ask --events`, 2026-12-23)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.rs`, `chat/markdown.rs`, `chat/group.rs` and `trellis_proto::ai_events`. No code was copied.

@@ -468,6 +468,9 @@ impl Harness {
         std::fs::create_dir_all(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         let mut config = config;
+        // These checks compare whole pixels right after a change.
+        config.theme.animations = false;
+        config.theme.corner_radius_px = 0;
         config.rules.push(trellis_proto::config::WindowRuleConfig {
             name: "float-capture-probes".to_owned(),
             app_id_regex: Some("^capture-".to_owned()),
@@ -1350,11 +1353,17 @@ fn a_scale_2_buffer_on_a_scale_2_output_is_captured_one_to_one() -> TestResult {
 fn output_captures_use_the_live_theme() -> TestResult {
     let mut config = TrellisConfig::default();
     config.theme.background = "#805020".to_owned();
+    let theme = config.theme.clone();
     let h = Harness::start("theme", config, 1)?;
     let screen = h.shoot(&Target::Output(None))?;
-    // Wallpaper is the background darkened by 10; grid lines every 48 px lighten it.
-    assert_eq!(screen.pixel(1, 799), Some([0x76, 0x46, 0x16, 255]));
-    assert_eq!(screen.pixel(0, 799), Some([0x84, 0x56, 0x24, 255]));
+    let backdrop = trellis_comp::look::backdrop::gradient(1280, 800, &theme);
+    let expected = backdrop
+        .get_pixel(1, 799)
+        .map(|p| [p.r, p.g, p.b, p.a])
+        .ok_or("pixel")?;
+    assert_eq!(screen.pixel(1, 799), Some(expected));
+    // #805020 keeps its hue: this really is the configured color, not the default green.
+    assert!(expected[0] > expected[1] && expected[1] > expected[2]);
     Ok(())
 }
 
