@@ -26,6 +26,8 @@
 //!   layer surfaces other than the Trellis bar (launcher menus, popups, other bars).
 //! - [`launcher`]: What `Super+R` runs (themed `j4-dmenu-desktop` + `bemenu`, a custom
 //!   `[launcher] command`, or the terminal fallback), built purely from the config.
+//! - [`look`]: Rounded corners, gradient borders, shadows, the backdrop or wallpaper, and window
+//!   animations: the formulas and timeline both render paths share.
 //! - [`capture`]: Screen-capture policy (blackout/lock refusal), frame request rules, and
 //!   `wl_shm` pixel encoding, with the research notes behind the trusted-socket design.
 //!
@@ -69,6 +71,7 @@ pub mod headless_render;
 pub mod launcher;
 pub mod layer_geometry;
 pub mod layout;
+pub mod look;
 pub mod media_keys;
 pub mod persistence;
 pub mod privacy;

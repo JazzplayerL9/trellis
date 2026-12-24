@@ -143,9 +143,9 @@ pub enum RelayoutOutcome {
     Applied,
     /// A transaction is pending (started now or extended); draw [`Presented`] answers.
     Pending,
-    /// A pending transaction had nothing left to wait for and committed; the caller must
-    /// drop the saved buffers and these snapshots.
-    Committed,
+    /// The pending transaction has nothing left to wait for: the caller must commit it now
+    /// ([`LayoutTransactions::commit_now`]) and drop the saved buffers.
+    Ready,
 }
 
 /// Layout transaction state for one output. See the module docs.
@@ -319,8 +319,7 @@ impl<S> LayoutTransactions<S> {
         }
         pending.targets = targets;
         if pending.waiting.is_empty() {
-            self.commit_now();
-            return RelayoutOutcome::Committed;
+            return RelayoutOutcome::Ready;
         }
         RelayoutOutcome::Pending
     }
@@ -400,17 +399,17 @@ impl<S> LayoutTransactions<S> {
             .is_some_and(|p| p.waiting.is_empty() || now >= p.deadline)
     }
 
-    /// Shows the pending layout now and returns the closed windows' snapshots for the
-    /// caller to free. Does nothing (returns no snapshots) when no transaction is pending.
+    /// Shows the pending layout now and returns the closed windows' last frames for the
+    /// caller to free or fade out. Does nothing (returns nothing) when no transaction is pending.
     ///
     /// Used for a normal commit, a timeout, and to fail closed (session lock, Privacy
-    /// Blackout, output changes): in every case nothing saved may stay on screen.
-    pub fn commit_now(&mut self) -> Vec<S> {
+    /// Blackout, output changes). In the last case the caller must free them at once.
+    pub fn commit_now(&mut self) -> Vec<Ghost<S>> {
         let Some(pending) = self.pending.take() else {
             return Vec::new();
         };
         self.shown = pending.targets;
-        pending.ghosts.into_iter().map(|g| g.snapshot).collect()
+        pending.ghosts
     }
 }
 
@@ -574,22 +573,29 @@ mod tests {
         if !txn.notify_commit(1, Some(4), None) {
             return Err("neighbour's answer did not finish the transaction".into());
         }
-        if txn.commit_now() != vec!["right frame"] || txn.ghosts().next().is_some() {
+        if txn
+            .commit_now()
+            .iter()
+            .map(|g| g.snapshot)
+            .ne(["right frame"])
+            || txn.ghosts().next().is_some()
+        {
             return Err("ghost not handed back on commit".into());
         }
         Ok(())
     }
 
     #[test]
-    fn closing_the_last_window_drops_its_ghost_at_once() -> TestResult {
+    fn closing_the_last_window_hands_back_its_ghost_at_once() -> TestResult {
         let mut txn = one_window();
         let now = Instant::now();
         txn.add_ghost(now, 1, 1, "frame").map_err(|_| "refused")?;
-        if txn.relayout(now, &[]) != RelayoutOutcome::Committed {
-            return Err("nothing to wait for must commit".into());
+        if txn.relayout(now, &[]) != RelayoutOutcome::Ready {
+            return Err("nothing to wait for must be ready".into());
         }
-        if txn.is_pending() {
-            return Err("still pending".into());
+        let handed_back = txn.commit_now().iter().map(|g| g.snapshot).eq(["frame"]);
+        if !handed_back || txn.is_pending() {
+            return Err("the last frame must come back on commit".into());
         }
         Ok(())
     }
@@ -710,8 +716,12 @@ mod tests {
         let _ = txn.notify_commit(1, Some(1), None);
         // Window 2 closes before answering: nobody is left to wait for.
         let out = txn.relayout(now, &[tiled(1, FULL, None)]);
-        if out != RelayoutOutcome::Committed || txn.shown_tiled_rect(1) != Some(FULL) {
-            return Err(format!("{out:?} {:?}", txn.shown_tiled_rect(1)));
+        if out != RelayoutOutcome::Ready || !txn.due(now) {
+            return Err(format!("{out:?}"));
+        }
+        let _ = txn.commit_now();
+        if txn.is_pending() || txn.shown_tiled_rect(1) != Some(FULL) {
+            return Err(format!("{:?}", txn.shown_tiled_rect(1)));
         }
         Ok(())
     }
