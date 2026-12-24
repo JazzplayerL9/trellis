@@ -551,7 +551,7 @@ fn an_x11_window_the_ai_opened_does_not_take_the_focus() -> TestResult {
     let users_own = focused(&fx)?;
     assert!(users_own.is_some(), "the first window has the focus");
     let mut windows: Vec<KillOnDrop> = Vec::new();
-    for (scope, count) in [(Some("app-trellisai-x-1.scope"), 2), (None, 3)] {
+    for scope in [Some("app-trellisai-x-1.scope"), None] {
         fx.server
             .as_mut()
             .ok_or("fixture torn down")?
@@ -567,6 +567,7 @@ fn an_x11_window_the_ai_opened_does_not_take_the_focus() -> TestResult {
                 .stderr(Stdio::null())
                 .spawn()?,
         ));
+        let count = 1 + windows.len();
         let mapped = fx.pump_until(Duration::from_secs(10), |s| probe_count(s) == count)?;
         assert!(mapped, "windows = {}", fx.windows_debug());
         assert_eq!(focused(&fx)? == users_own, scope.is_some(), "{scope:?}");
