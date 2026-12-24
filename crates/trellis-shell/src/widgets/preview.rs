@@ -35,7 +35,7 @@ pub fn png(card: &Card, look: &Look) -> Result<Vec<u8>, String> {
 /// Several cards side by side.
 ///
 /// # Errors
-/// As for [`png`].
+/// As for [`png()`].
 pub fn picture(cards: &[&Card], look: &Look) -> Result<Vec<u8>, String> {
     let margin = look.px(MARGIN);
     let scenes: Vec<_> = cards.iter().map(|card| card.compose(look)).collect();
