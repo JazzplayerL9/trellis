@@ -26,9 +26,10 @@ pub fn default_user_config_path() -> Option<PathBuf> {
     Some(primary)
 }
 
-/// Loads and validates `trellis.toml` from `path`, falling back gracefully to
-/// [`TrellisConfig::default`] if the file does not exist or contains invalid TOML. In the
-/// second case the AI may only look: what the user allows it is unknown.
+/// Loads and validates `trellis.toml` from `path`.
+///
+/// Falls back to [`TrellisConfig::default`] if the file does not exist or contains invalid
+/// TOML. In the second case the AI may only look: what the user allows it is unknown.
 #[must_use]
 pub fn load_config_or_default(path: Option<&Path>) -> TrellisConfig {
     let Some(cfg_path) = path else {
