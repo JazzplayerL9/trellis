@@ -246,7 +246,7 @@ impl App {
             Incoming::Signal(signal) => self.on_signal(signal),
             Incoming::Run(id, message) => self.on_run(id, message),
             Incoming::Pasted(text) => {
-                if self.panel.is_some() && self.model.editor.insert(&text) {
+                if self.panel.is_some() && self.model.paste(&text) {
                     self.dirty = true;
                 }
             }

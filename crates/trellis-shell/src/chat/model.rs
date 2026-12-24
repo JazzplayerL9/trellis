@@ -249,6 +249,12 @@ impl ChatModel {
         }
     }
 
+    /// Adds clipboard text to the message box. Returns whether it did: text that arrives after
+    /// Privacy Blackout began is refused, like everything typed then.
+    pub fn paste(&mut self, text: &str) -> bool {
+        !self.blackout && self.editor.insert(text)
+    }
+
     /// Sends the message box. `None` when it is blank or may not be sent now (a notice says
     /// why, and the text stays).
     pub fn submit(&mut self) -> Option<Ask> {
@@ -691,5 +697,17 @@ mod tests {
             assert!(note.contains("too long"));
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_paste_that_arrives_during_blackout_is_refused() {
+        let mut m = ChatModel::default();
+        assert!(m.paste("a"));
+        m.set_blackout(true);
+        assert!(!m.paste("secret"));
+        assert_eq!(m.editor.text(), "a");
+        m.set_blackout(false);
+        assert!(m.paste("b"));
+        assert_eq!(m.editor.text(), "ab");
     }
 }
