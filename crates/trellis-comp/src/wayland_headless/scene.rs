@@ -22,7 +22,7 @@ use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle,
 use smithay::wayland::compositor::{TraversalAction, with_surface_tree_upward};
 use smithay::wayland::viewporter::ViewportCachedState;
 use trellis_proto::config::BarEdge;
-use trellis_proto::{Rect, WindowSummary, WmState};
+use trellis_proto::{Rect, WmState};
 
 use super::layout_txn::{ClosingSnapshot, SnapshotContent};
 use super::{
@@ -32,7 +32,7 @@ use super::{
 use crate::headless_render::Framebuffer;
 use crate::look::motion::Pose;
 use crate::look::paint::{BorderPaint, ShadowPaint, SurfacePaint};
-use crate::look::shape::{RoundedRect, intersect};
+use crate::look::shape::{RoundedRect, intersect, shrink};
 use crate::look::{FrameState, WindowLook};
 
 /// What a [`SceneNode`] is.
@@ -370,8 +370,9 @@ impl HeadlessWaylandState {
         wayland.chain(x11).collect()
     }
 
-    /// The surfaces of window `id`, placed for a window rectangle at `rect`.
+    /// The surfaces of window `id`, placed for a window whose frame is `rect`.
     fn window_surfaces(&self, id: u64, rect: Rect) -> Vec<SceneSurface<'_>> {
+        let rect = self.content_rect(rect);
         let origin = Point::<i32, Logical>::from((rect.x, rect.y));
         if let Some(tracked) = self.toplevels.values().find(|t| t.window_id == id) {
             let offset = xdg_geometry_offset(&tracked.surface);
@@ -418,21 +419,12 @@ impl HeadlessWaylandState {
                     pose: self.motions.pose(window.id, window.geometry),
                     state,
                     floating,
-                    plain: self.is_plain(window),
+                    plain: self.covers_output(window.geometry),
                 };
                 let surfaces = self.window_surfaces(window.id, window.geometry);
                 nodes.extend(self.window_node(look, &draw, surfaces));
             }
         }
-    }
-
-    /// Fullscreen, or as good as: nothing around it to set it off from.
-    fn is_plain(&self, window: &WindowSummary) -> bool {
-        window.fullscreen || self.covers_output(window.geometry)
-    }
-
-    fn covers_output(&self, rect: Rect) -> bool {
-        intersect(rect, self.output_rect()) == Some(self.output_rect())
     }
 
     /// Windows fading out: ones that left the visible tags, and closed ones.
@@ -458,7 +450,7 @@ impl HeadlessWaylandState {
             };
             if window.floating == floating {
                 let surfaces = self.window_surfaces(id, rect);
-                let draw = draw(rect, pose, self.is_plain(window));
+                let draw = draw(rect, pose, self.covers_output(rect));
                 nodes.extend(self.window_node(look, &draw, surfaces));
             }
         }
@@ -497,6 +489,7 @@ impl HeadlessWaylandState {
         snapshot: &'a ClosingSnapshot,
         rect: Rect,
     ) -> Vec<SceneSurface<'a>> {
+        let rect = self.content_rect(rect);
         let scale = self.output_scale.max(1);
         let scale_i32 = i32::try_from(scale).unwrap_or(1);
         snapshot
@@ -549,12 +542,17 @@ impl HeadlessWaylandState {
         let (rect, alpha) = draw
             .pose
             .map_or((layout, 1.0), |p| (pose_rect(p, scale), narrow(p.alpha)));
-        for surface in &mut surfaces {
-            surface.dst = remap(surface.dst, layout, rect);
-        }
         let border = (!draw.plain)
             .then(|| look.border(rect, draw.state, alpha))
             .flatten();
+        if draw.pose.is_some() {
+            // The content fills what the border leaves free, however far the window has moved.
+            let from = physical_rect(self.content_rect(draw.rect), scale);
+            let to = shrink(rect, border.as_ref().map_or(0, |b| b.thickness));
+            for surface in &mut surfaces {
+                surface.dst = remap(surface.dst, from, to);
+            }
+        }
         Some(SceneNode {
             kind: draw.kind,
             window: draw.window,
