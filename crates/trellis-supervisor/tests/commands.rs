@@ -239,6 +239,17 @@ const fn dark() -> PrivacyState {
         active: true,
         trigger: Some(PrivacyTrigger::UserHotkey),
         clipboard_masked: true,
+        session_locked: false,
+    }
+}
+
+/// A lock with `blackout_on_screen_lock = false`.
+const fn locked() -> PrivacyState {
+    PrivacyState {
+        active: false,
+        trigger: None,
+        clipboard_masked: false,
+        session_locked: true,
     }
 }
 
@@ -553,5 +564,30 @@ async fn a_failure_to_start_is_told_to_the_user_only() -> TestResult {
         session.events(APPROVAL_LOG_FILE)?.last(),
         Some(&ConfirmEvent::Failed(ActionErrorCode::Failed))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lock_withdraws_what_waits_even_without_a_blackout() -> TestResult {
+    let session = Session::start("lock", ALLOWED, LONG)?;
+    let mut comp = session.compositor().await?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    ai.propose(ONE, "ls").await??;
+    let offer = panel.offer().await?;
+
+    comp.send(&IpcRequest::SetPrivacyState(locked())).await?;
+    assert_eq!(panel.event().await?, SupervisorEvent::OfferGone(offer.id));
+    assert_eq!(comp.event().await?, ok());
+    let late = panel.ask(&answer(&offer, true)).await?;
+    assert!(!matches!(
+        late,
+        SupervisorEvent::Response(IpcResponse::Action(Ok(_)))
+    ));
+    let proposed = ai.propose(ONE, "ls").await?;
+    assert_eq!(code(&proposed), Some(ActionErrorCode::Locked));
+    let mut other = session.connect(ClientRole::Shell).await?;
+    assert!(denied(&other.ask(&confirm(TWO)).await?));
+    assert!(comp.quiet().await, "nothing ran");
     Ok(())
 }

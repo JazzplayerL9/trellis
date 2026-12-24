@@ -233,6 +233,26 @@ struct ClientSession {
     confirming: Option<ConfirmingPanel>,
 }
 
+impl ClientSession {
+    /// A public connection starts as least-privileged CLI until `Hello`; an assigned one has
+    /// its fixed role from the first byte.
+    const fn new(peer_pid: Option<i32>, binding: ConnectionBinding) -> Self {
+        let role = match &binding {
+            ConnectionBinding::Public(_) => ClientRole::Cli,
+            ConnectionBinding::Assigned(assigned) => assigned.client_role(),
+        };
+        Self {
+            role,
+            subscribed: false,
+            hello_done: false,
+            peer_pid,
+            binding,
+            serving: None,
+            confirming: None,
+        }
+    }
+}
+
 enum ClientControl {
     Continue,
     Disconnect,
@@ -394,21 +414,7 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: Co
     // `BoundedLineReader`.
     let mut reader = BoundedLineReader::new(read_half, MAX_IPC_FRAME_BYTES);
 
-    // A public connection starts as least-privileged CLI until `Hello`; an assigned one has
-    // its fixed role from the first byte.
-    let role = match &binding {
-        ConnectionBinding::Public(_) => ClientRole::Cli,
-        ConnectionBinding::Assigned(assigned) => assigned.client_role(),
-    };
-    let mut session = ClientSession {
-        role,
-        subscribed: false,
-        hello_done: false,
-        peer_pid,
-        binding,
-        serving: None,
-        confirming: None,
-    };
+    let mut session = ClientSession::new(peer_pid, binding);
     let mut delta_rx = broker.subscribe_deltas();
     let mut privacy_rx = broker.subscribe_privacy_active();
     // Blackout epoch at connect: any later blackout start severs blocked roles, even if it

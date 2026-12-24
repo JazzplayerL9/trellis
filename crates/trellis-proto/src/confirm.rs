@@ -14,8 +14,8 @@
 //!
 //! # More kinds, more origins
 //! A terminal command is the only kind so far. Another is a [`Proposal`] variant: its exact
-//! content, its check in [`Proposal::validate`], its text on the card, its log line and
-//! what carries it out. The matches on it have no catch-all, so the compiler asks for each.
+//! content, its check in [`Proposal::validate`], its [`CardText`], its log line and what
+//! carries it out. The panel draws every kind from its [`CardText`] alone. The matches on it have no catch-all, so the compiler asks for each.
 //! An offer that does not belong to a question on screen (from a background job, say) needs an
 //! [`Origin`] of its own and a list of its own: the panel shows nothing next to a question
 //! that is not from that question. A peer that does not know a kind or an origin cannot decode
@@ -31,7 +31,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ai_actions::{ActionError, ActionErrorCode};
-use crate::terminal_command::TerminalCommand;
+use crate::terminal_command::{CommandWarning, TerminalCommand, warnings};
 
 /// How long a proposal can be approved.
 pub const OFFER_LIFETIME: Duration = Duration::from_mins(1);
@@ -83,6 +83,54 @@ impl Proposal {
         match self {
             Self::TerminalCommand(what) => what.validate(),
         }
+    }
+
+    /// What its card says.
+    #[must_use]
+    pub fn card_text(&self) -> CardText {
+        match self {
+            Self::TerminalCommand(what) => CardText {
+                title: "Run this command?",
+                details: what.command.clone(),
+                facts: vec![("In a new terminal, in the folder", what.dir.clone())],
+                warnings: warnings(&what.command)
+                    .into_iter()
+                    .map(CommandWarning::describe)
+                    .collect(),
+                approve: "Run",
+            },
+        }
+    }
+}
+
+/// What the card for a [`Proposal`] says, the same for every kind. Approving is good for this
+/// one time only.
+///
+/// The `&'static str` parts are Trellis's own words. Whatever the model, a server or a file
+/// had a say in belongs in [`Self::details`] or [`Self::facts`], which are drawn character by
+/// character as data; it must never be put into a title or a warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardText {
+    /// The question the user answers.
+    pub title: &'static str,
+    /// Exactly what would happen, shown apart from everything else.
+    pub details: String,
+    /// More that matters for the decision: what it is, and its exact text.
+    pub facts: Vec<(&'static str, String)>,
+    /// What to point out. These inform; they are not a security boundary.
+    pub warnings: Vec<&'static str>,
+    /// The word on the button that approves.
+    pub approve: &'static str,
+}
+
+impl CardText {
+    /// Whether the details and facts are one line of printable ASCII each, so that what is
+    /// seen is what is there. Others get no card, whatever [`Proposal::validate`] says.
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        std::iter::once(&self.details)
+            .chain(self.facts.iter().map(|(_, text)| text))
+            .all(|text| !text.is_empty() && text.bytes().all(|b| matches!(b, b' '..=b'~')))
     }
 }
 
@@ -195,6 +243,30 @@ mod tests {
             assert!(serde_json::from_str::<Offer>(&line).is_err(), "{line}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_card_says_exactly_what_would_happen() {
+        let text = Proposal::TerminalCommand(TerminalCommand {
+            command: "sudo ls".to_owned(),
+            dir: "/home/me".to_owned(),
+        })
+        .card_text();
+        assert_eq!(text.details, "sudo ls");
+        assert!(text.facts.iter().any(|(_, fact)| fact == "/home/me"));
+        assert_eq!(text.warnings, [CommandWarning::Administrator.describe()]);
+        assert!(text.is_plain());
+        for bad in ["", "a\nb", "\u{202e}x", "\u{e9}"] {
+            let details = CardText {
+                details: bad.to_owned(),
+                ..text.clone()
+            };
+            let fact = CardText {
+                facts: vec![("In", "/".to_owned()), ("On", bad.to_owned())],
+                ..text.clone()
+            };
+            assert!(!details.is_plain() && !fact.is_plain(), "{bad:?}");
+        }
     }
 
     #[test]

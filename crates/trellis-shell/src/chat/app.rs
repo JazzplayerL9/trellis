@@ -185,8 +185,6 @@ pub(super) struct App {
     link: Option<Link>,
     /// What waits for the user's decision, always from question number [`Self::runs`].
     card: Option<Card>,
-    /// The current reply made a proposal and is not read aloud any more.
-    silent: bool,
     /// When a key was last used.
     last_key: Option<Instant>,
     speaker: Speaker,
@@ -327,7 +325,7 @@ impl App {
         }
         match message {
             RunMessage::Event(event) => {
-                let open = self.panel.is_some() && !self.silent;
+                let open = self.panel.is_some();
                 // A stopped reply may still have events under way.
                 let mut spoken = if self.model.phase() == Phase::Running {
                     self.speaker.hear(&self.voice_config, &event, open)
@@ -379,8 +377,8 @@ impl App {
             return;
         }
         self.model.set_reply_hidden(true);
-        self.speaker.stop();
-        self.silent = true;
+        // What it goes on to say could talk the user into it.
+        self.speaker.mute_reply();
     }
 
     fn on_confirm(&mut self, id: u64, message: ConfirmMessage) {
@@ -413,7 +411,8 @@ impl App {
             .answer(card.id(), card.what().clone(), approve)
             .is_err()
         {
-            self.model.set_notice("The supervisor is gone; nothing ran");
+            self.model
+                .set_notice("The supervisor is gone; nothing was done");
         }
     }
 
@@ -441,7 +440,7 @@ impl App {
     fn too_soon(&mut self) {
         self.dirty = true;
         self.model
-            .set_notice("Read the command first, then press Run again");
+            .set_notice("Read the proposal first, then decide again");
     }
 
     fn send(&mut self) {
@@ -456,7 +455,6 @@ impl App {
         self.view.scroll_to_end();
         self.runs += 1;
         self.link = self.open_link();
-        self.silent = false;
         let sender = self.sender.clone();
         let question = self.link.as_ref().map(Link::token);
         let started = Run::start(&self.ai, self.runs, &ask, question, move |id, message| {
@@ -838,7 +836,6 @@ fn connect(
         commands_allowed: false,
         link: None,
         card: None,
-        silent: false,
         last_key: None,
         speaker,
     };

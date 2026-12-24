@@ -418,17 +418,7 @@ impl SupervisorBroker {
                     },
                 }
             }
-            IpcRequest::PublishWmState(wm) => {
-                if role != ClientRole::Compositor {
-                    return denied("only the compositor may publish authoritative WM state");
-                }
-                {
-                    let mut guard = self.inner.write().await;
-                    guard.wm = wm.clone();
-                }
-                let _ = self.delta_tx.send(StateDelta::WmUpdated(wm));
-                IpcResponse::Ok
-            }
+            IpcRequest::PublishWmState(wm) => self.publish_wm_state(role, wm).await,
             IpcRequest::SetPrivacyState(new_privacy) => {
                 if !role.may_control_privacy() {
                     let _ = self
@@ -474,6 +464,18 @@ impl SupervisorBroker {
             IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
             IpcRequest::PublishPowerState(power) => self.publish_power_state(role, power).await,
         }
+    }
+
+    async fn publish_wm_state(&self, role: ClientRole, wm: WmState) -> IpcResponse {
+        if role != ClientRole::Compositor {
+            return denied("only the compositor may publish authoritative WM state");
+        }
+        {
+            let mut guard = self.inner.write().await;
+            guard.wm = wm.clone();
+        }
+        let _ = self.delta_tx.send(StateDelta::WmUpdated(wm));
+        IpcResponse::Ok
     }
 
     async fn may_act(&self, role: ClientRole) -> Result<(), ActionError> {
@@ -707,6 +709,8 @@ impl SupervisorBroker {
             // `send_replace` would self-deadlock) and stores it even with no subscribers.
             self.privacy_active_tx
                 .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        }
+        if new_privacy.active || new_privacy.session_locked {
             // Under the same guard a proposal is checked under, so none slips in behind this.
             self.actions.confirm().end(None);
         }

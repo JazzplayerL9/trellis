@@ -19,8 +19,8 @@
 //!
 //! # When it goes away
 //! With its connection: the panel closes that for a new question, Stop, when it is closed
-//! itself, on lock and on blackout. Blackout (which the lock starts too) also ends it from
-//! this side.
+//! itself, and on blackout. Blackout and lock (which need not black out) also end it from this
+//! side.
 //!
 //! # Audit log
 //! [`ConfirmEvent`] for every step, but the content only once a person has approved it.
@@ -297,10 +297,11 @@ impl ConfirmDesk {
     }
 
     fn waiting_until(&self, generation: u64) -> Option<Instant> {
-        let state = self.state();
-        let question = state.question.as_ref()?;
-        (question.generation == generation)
-            .then_some(question.pending.as_ref()?)
+        self.state()
+            .question
+            .as_ref()
+            .filter(|q| q.generation == generation)
+            .and_then(|q| q.pending.as_ref())
             .map(|pending| pending.until)
     }
 

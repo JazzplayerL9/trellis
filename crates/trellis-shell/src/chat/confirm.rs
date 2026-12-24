@@ -37,9 +37,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::clean::clean_line;
-use trellis_proto::confirm::{Offer, Origin, Proposal, random_question_token};
+use trellis_proto::confirm::{CardText, Offer, Origin, Proposal, random_question_token};
 use trellis_proto::ipc::{MAX_IPC_FRAME_BYTES, decode_frame, encode_frame};
-use trellis_proto::terminal_command::{CommandWarning, warnings};
 use trellis_proto::{
     ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse, SupervisorEvent,
 };
@@ -108,10 +107,12 @@ impl Link {
     /// Any I/O error; nothing happens then.
     pub fn answer(&self, id: u64, shown: Proposal, approve: bool) -> std::io::Result<()> {
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(stream) = &mut shared.stream else {
-            return Err(std::io::ErrorKind::NotConnected.into());
-        };
-        send(stream, &IpcRequest::AnswerOffer { id, shown, approve })
+        let sent = shared.stream.as_mut().map_or_else(
+            || Err(std::io::ErrorKind::NotConnected.into()),
+            |stream| send(stream, &IpcRequest::AnswerOffer { id, shown, approve }),
+        );
+        drop(shared);
+        sent
     }
 }
 
@@ -187,9 +188,9 @@ fn listen(
 pub struct Card {
     offer: Offer,
     question: String,
-    warnings: Vec<CommandWarning>,
+    text: CardText,
     until: Instant,
-    /// Since when it has been on screen with its Run button.
+    /// Since when it has been on screen with the button that approves.
     visible_since: Option<Instant>,
 }
 
@@ -205,9 +206,12 @@ impl Card {
             return None;
         }
         offer.what.validate().ok()?;
-        let Proposal::TerminalCommand(what) = &offer.what;
+        let text = offer.what.card_text();
+        if !text.is_plain() {
+            return None;
+        }
         Some(Self {
-            warnings: warnings(&what.command),
+            text,
             question: clean_line(question, MAX_QUESTION_CHARS),
             until: now.checked_add(Duration::from_millis(offer.expires_in_ms))?,
             offer,
@@ -233,18 +237,18 @@ impl Card {
         &self.offer.what
     }
 
-    /// What to point out about it.
+    /// What the card says about it.
     #[must_use]
-    pub fn warnings(&self) -> &[CommandWarning] {
-        &self.warnings
+    pub const fn text(&self) -> &CardText {
+        &self.text
     }
 
-    /// Notes that a frame was drawn at `now`, with the Run button or without.
-    pub fn drawn(&mut self, now: Instant, with_run: bool) {
-        self.visible_since = with_run.then(|| self.visible_since.unwrap_or(now));
+    /// Notes that a frame was drawn at `now`, with the button that approves or without.
+    pub fn drawn(&mut self, now: Instant, with_button: bool) {
+        self.visible_since = with_button.then(|| self.visible_since.unwrap_or(now));
     }
 
-    /// Whether a click on Run at `now` counts.
+    /// Whether a click on that button at `now` counts.
     #[must_use]
     pub fn takes_click(&self, now: Instant) -> bool {
         now < self.until
@@ -268,7 +272,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
 
-    use trellis_proto::terminal_command::TerminalCommand;
+    use trellis_proto::terminal_command::{CommandWarning, TerminalCommand};
     use trellis_proto::{ActionReport, ActionResult};
 
     use super::*;
@@ -315,7 +319,7 @@ mod tests {
     #[test]
     fn what_could_deceive_gets_no_card() {
         let now = Instant::now();
-        for bad in ["", "a\nb", "ls \u{202e}x", "ls\u{1b}[8m"] {
+        for bad in ["", " ls", "a\nb", "ls \u{202e}x", "ls\u{1b}[8m"] {
             assert!(Card::new(offer(bad), ("t", "q"), now).is_none(), "{bad:?}");
         }
         assert!(
@@ -325,8 +329,8 @@ mod tests {
         let card = Card::new(offer("sudo ls"), ("t", "two\n\u{202e}lines"), now);
         assert_eq!(card.as_ref().map(Card::question), Some("two lines"));
         assert_eq!(
-            card.as_ref().map(Card::warnings),
-            Some(&[CommandWarning::Administrator][..])
+            card.as_ref().map(|c| c.text().warnings.as_slice()),
+            Some(&[CommandWarning::Administrator.describe()][..])
         );
     }
 
