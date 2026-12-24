@@ -1038,8 +1038,9 @@ impl DrmRuntime {
             }
         }
         if consume_reload_trigger(&self.runtime_dir) {
-            if self.server.state().is_session_locked() {
-                warn!("ignoring trellis-reload trigger while the session is locked");
+            let state = self.server.state();
+            if state.is_session_locked() || state.awaits_lock() {
+                warn!("ignoring trellis-reload trigger while the session is locked or locking");
             } else {
                 self.request_reload();
             }
