@@ -36,7 +36,7 @@ use trellis_ai::events::{EventStream, outcome_event, stop_when_reader_leaves};
 use trellis_ai::gemini::GeminiProvider;
 use trellis_ai::local::LocalProvider;
 use trellis_ai::memory::cli::{CliError, MemoryCommand};
-use trellis_ai::memory::labels::{AskLedger, Labels, Labelling};
+use trellis_ai::memory::labels::{AskLedger, Labelling, Labels};
 use trellis_ai::memory::turn::{MemorySession, MessageOrigin, Route, Turn, answer_when_off};
 use trellis_ai::provider::{AiProvider, BrainEvent, DesktopServer, Provider, describe_tool};
 use trellis_ai::run::SessionStore;
@@ -305,7 +305,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 store.forget_all().map_err(|e| e.to_string())?;
                 AskLedger::forget(store.dir()).map_err(|e| e.to_string())?;
             }
-            let ledger = ledger(&store, origin);
+            let ledger = ledger(&store);
             // The chat panel runs in a session, where there is always a supervisor.
             let in_session = events && std::env::var_os("WAYLAND_DISPLAY").is_some();
             let check = supervisor_check(supervisor, in_session).map_err(|e| e.to_string())?;
@@ -314,14 +314,28 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if events {
                 stop_when_reader_leaves(std::io::stdout());
             }
-            let session = MemorySession::begin(&config.memory, state_dir("memory")?, &ledger, &watch);
+            if watch.check().is_ok() {
+                // What is known before any provider runs: a message that was not typed in
+                // the panel is someone else's text, and may hold private text copied from
+                // elsewhere. Nothing is noted while the AI is paused.
+                ledger.add(if origin == MessageOrigin::PanelTyped {
+                    Labels::NONE
+                } else {
+                    Labels::OUTSIDE
+                });
+            }
+            let session =
+                MemorySession::begin(&config.memory, state_dir("memory")?, &ledger, &watch);
             let now = chrono::Utc::now();
             let turn = session.as_ref().map(|s| s.turn(&prompt, origin, now));
             if let Some(turn) = &turn {
                 show_memory_events(turn, events);
             }
             let answer = match &turn {
-                Some(Turn { route: Route::Answer(text), .. }) => Some(text.clone()),
+                Some(Turn {
+                    route: Route::Answer(text),
+                    ..
+                }) => Some(text.clone()),
                 Some(_) => None,
                 // Memory is off, or the AI is paused (the chain then says so itself).
                 None => answer_when_off(&prompt).filter(|_| watch.check().is_ok()),
@@ -356,18 +370,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     }
 }
 
-/// The stand-in conversation ledger for this ask, with what is known before any provider
-/// runs: a message that was not typed in the panel counts as untrusted and private.
-fn ledger(store: &SessionStore, origin: MessageOrigin) -> AskLedger {
+/// The stand-in conversation ledger for this ask.
+fn ledger(store: &SessionStore) -> AskLedger {
     let under_way = AiProvider::ALL.iter().any(|p| store.file(*p).exists());
-    let ledger = AskLedger::new(store.dir(), under_way);
-    // Pasted text is someone else's text, and may hold private text copied from elsewhere.
-    ledger.add(if origin == MessageOrigin::PanelTyped {
-        Labels::NONE
-    } else {
-        Labels::OUTSIDE
-    });
-    ledger
+    AskLedger::new(store.dir(), under_way)
 }
 
 /// Shows what memory did with the message: as events, or as lines on stderr.

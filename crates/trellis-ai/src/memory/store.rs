@@ -452,12 +452,7 @@ impl Store {
     ///
     /// # Errors
     /// What [`Self::admit`] refuses, [`StoreError::Full`], or a file problem.
-    pub fn add(
-        &self,
-        text: &str,
-        origin: Origin,
-        now: DateTime<Utc>,
-    ) -> Result<Saved, StoreError> {
+    pub fn add(&self, text: &str, origin: Origin, now: DateTime<Utc>) -> Result<Saved, StoreError> {
         let text = self.admit(text)?;
         let labels = origin.labels.with(Labels::PRIVATE);
         // Only text that is in use merges, and only into text that is in use: what waits

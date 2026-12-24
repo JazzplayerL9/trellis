@@ -111,10 +111,47 @@ const LINKS: &[&str] = &["is", "was", "are", "to", "=", ":", "-", "of"];
 /// Words after "password is ..." that are not a value: the sentence talks *about* the
 /// secret ("my password is in my keyring", "the token is not needed").
 const NOT_VALUES: &[&str] = &[
-    "a", "an", "the", "in", "on", "at", "not", "no", "never", "always", "kept", "stored",
-    "saved", "managed", "my", "your", "too", "very", "long", "short", "weak", "strong",
-    "expired", "wrong", "required", "needed", "optional", "there", "here", "that", "this",
-    "what", "something", "written", "with", "from", "by", "for", "it", "safe", "secret",
+    "a",
+    "an",
+    "the",
+    "in",
+    "on",
+    "at",
+    "not",
+    "no",
+    "never",
+    "always",
+    "kept",
+    "stored",
+    "saved",
+    "managed",
+    "my",
+    "your",
+    "too",
+    "very",
+    "long",
+    "short",
+    "weak",
+    "strong",
+    "expired",
+    "wrong",
+    "required",
+    "needed",
+    "optional",
+    "there",
+    "here",
+    "that",
+    "this",
+    "what",
+    "something",
+    "written",
+    "with",
+    "from",
+    "by",
+    "for",
+    "it",
+    "safe",
+    "secret",
 ];
 
 /// What kind of secret `text` looks like, if any. See the module docs for what this can and
@@ -274,7 +311,11 @@ fn luhn(digits: &[u32]) -> bool {
         .map(|(at, digit)| {
             if at % 2 == 1 {
                 let doubled = digit.saturating_mul(2);
-                if doubled > 9 { doubled.saturating_sub(9) } else { doubled }
+                if doubled > 9 {
+                    doubled.saturating_sub(9)
+                } else {
+                    doubled
+                }
             } else {
                 *digit
             }
@@ -301,7 +342,10 @@ mod tests {
             ("github token: abc", Secret::Named),
             ("my passwords are tulip and rose", Secret::Named),
             ("recovery code 1234-5678", Secret::Named),
-            ("use ghp_abcdefghijklmnopqrstuvwxyz0123456789 for pushes", Secret::Token),
+            (
+                "use ghp_abcdefghijklmnopqrstuvwxyz0123456789 for pushes",
+                Secret::Token,
+            ),
             ("key 'sk-ant-api03-abcdefghijklmnop'.", Secret::Token),
             ("AKIAIOSFODNN7EXAMPLE", Secret::Token),
             ("xoxb-1234567890-abcdefghij", Secret::Token),
@@ -309,7 +353,10 @@ mod tests {
                 "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl",
                 Secret::Token,
             ),
-            ("-----BEGIN OPENSSH PRIVATE KEY----- b3Blbn", Secret::PrivateKey),
+            (
+                "-----BEGIN OPENSSH PRIVATE KEY----- b3Blbn",
+                Secret::PrivateKey,
+            ),
             ("card 4111 1111 1111 1111 exp 12/29", Secret::Card),
             ("4111-1111-1111-1111", Secret::Card),
             ("it is dGhpcyBpcyBhIHNlY3JldCBrZXkgMTIz", Secret::Random),
@@ -347,15 +394,28 @@ mod tests {
     fn the_edges_of_each_rule() {
         // One character short of a token, of random-looking, of a card.
         assert_eq!(looks_like_secret("ghp_abcdefghijklmnopqrs"), None);
-        assert_eq!(looks_like_secret("ghp_abcdefghijklmnopqrst"), Some(Secret::Token));
+        assert_eq!(
+            looks_like_secret("ghp_abcdefghijklmnopqrst"),
+            Some(Secret::Token)
+        );
         assert_eq!(looks_like_secret("aB3aB3aB3aB3aB3aB3aB3aB"), None);
-        assert_eq!(looks_like_secret("aB3aB3aB3aB3aB3aB3aB3aB3"), Some(Secret::Random));
-        assert_eq!(looks_like_secret("abcdefabcdefabcdefabcdefabcdefa"), None, "31 hex");
+        assert_eq!(
+            looks_like_secret("aB3aB3aB3aB3aB3aB3aB3aB3"),
+            Some(Secret::Random)
+        );
+        assert_eq!(
+            looks_like_secret("abcdefabcdefabcdefabcdefabcdefa"),
+            None,
+            "31 hex"
+        );
         assert_eq!(looks_like_secret("411111111111"), None, "12 digits");
         assert_eq!(looks_like_secret("4111111111111112"), None, "fails Luhn");
         assert_eq!(looks_like_secret("0000000000000000"), None);
         assert!(luhn(&[4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]));
         // The kind never repeats the text.
-        assert_eq!(Secret::Named.to_string(), "a password, PIN or key written out");
+        assert_eq!(
+            Secret::Named.to_string(),
+            "a password, PIN or key written out"
+        );
     }
 }

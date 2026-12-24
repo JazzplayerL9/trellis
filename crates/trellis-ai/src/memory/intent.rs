@@ -54,8 +54,21 @@ pub enum Target {
 
 /// Words skipped at the start of a message.
 const OPENERS: &[&str] = &[
-    "please", "hey", "hi", "ok", "okay", "so", "jarvis", "trellis", "can you", "could you",
-    "would you", "will you", "and", "also", "now",
+    "please",
+    "hey",
+    "hi",
+    "ok",
+    "okay",
+    "so",
+    "jarvis",
+    "trellis",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+    "and",
+    "also",
+    "now",
 ];
 
 /// Phrases that ask to save what follows.
@@ -73,11 +86,26 @@ const REMEMBER: &[&str] = &[
 ];
 
 /// Phrases that ask to remove what follows.
-const FORGET: &[&str] = &["forget", "stop remembering", "don't remember", "do not remember"];
+const FORGET: &[&str] = &[
+    "forget",
+    "stop remembering",
+    "don't remember",
+    "do not remember",
+];
 
 /// First words that make "remember ..." a question about the past, not a command.
 const QUESTION_WORDS: &[&str] = &[
-    "when", "what", "how", "why", "who", "where", "whether", "if", "which", "me", "anything",
+    "when",
+    "what",
+    "how",
+    "why",
+    "who",
+    "where",
+    "whether",
+    "if",
+    "which",
+    "me",
+    "anything",
     "everything",
 ];
 
@@ -146,10 +174,22 @@ fn forget(rest: &str) -> Intent {
     let lower = rest.to_lowercase();
     let target = match lower.as_str() {
         "" => return Intent::None,
-        "that" | "it" | "this" | "the last one" | "that last one" | "the last thing"
-        | "what i just said" | "what i just told you" => Target::Last,
-        "everything" | "all" | "all of it" | "it all" | "everything about me"
-        | "all memories" | "all your memories" | "everything you know about me" => Target::All,
+        "that"
+        | "it"
+        | "this"
+        | "the last one"
+        | "that last one"
+        | "the last thing"
+        | "what i just said"
+        | "what i just told you" => Target::Last,
+        "everything"
+        | "all"
+        | "all of it"
+        | "it all"
+        | "everything about me"
+        | "all memories"
+        | "all your memories"
+        | "everything you know about me" => Target::All,
         _ => {
             let number = ["entry", "memory", "number", "#", "no.", ""]
                 .iter()
@@ -182,14 +222,35 @@ mod tests {
     #[test]
     fn remember_phrases_save_the_words_that_follow() {
         let plain = |text: &str| Some((text.to_owned(), false));
-        assert_eq!(saved("Remember that I prefer dark wallpapers"), plain("I prefer dark wallpapers"));
-        assert_eq!(saved("remember I prefer dark wallpapers."), plain("I prefer dark wallpapers."));
-        assert_eq!(saved("Please remember: my dog is Rex"), plain("my dog is Rex"));
-        assert_eq!(saved("hey jarvis, can you remember that I use metric"), plain("I use metric"));
-        assert_eq!(saved("Don't forget that Ana's birthday is in May"), plain("Ana's birthday is in May"));
+        assert_eq!(
+            saved("Remember that I prefer dark wallpapers"),
+            plain("I prefer dark wallpapers")
+        );
+        assert_eq!(
+            saved("remember I prefer dark wallpapers."),
+            plain("I prefer dark wallpapers.")
+        );
+        assert_eq!(
+            saved("Please remember: my dog is Rex"),
+            plain("my dog is Rex")
+        );
+        assert_eq!(
+            saved("hey jarvis, can you remember that I use metric"),
+            plain("I use metric")
+        );
+        assert_eq!(
+            saved("Don't forget that Ana's birthday is in May"),
+            plain("Ana's birthday is in May")
+        );
         assert_eq!(saved("keep in mind I work nights"), plain("I work nights"));
-        assert_eq!(saved("note that  the printer\nis a Voron"), plain("the printer is a Voron"));
-        assert_eq!(saved("REMEMBER THIS: tabs, not spaces"), plain("tabs, not spaces"));
+        assert_eq!(
+            saved("note that  the printer\nis a Voron"),
+            plain("the printer is a Voron")
+        );
+        assert_eq!(
+            saved("REMEMBER THIS: tabs, not spaces"),
+            plain("tabs, not spaces")
+        );
         assert_eq!(
             saved("remember locally that my doctor is Dr. Imani"),
             Some(("my doctor is Dr. Imani".to_owned(), true))

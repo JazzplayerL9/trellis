@@ -142,9 +142,7 @@ pub fn block_for(
     let waiting = memory
         .entries
         .iter()
-        .filter(|entry| {
-            matches!(held(entry, limits), Some(Held::Unapproved | Held::Outside))
-        })
+        .filter(|entry| matches!(held(entry, limits), Some(Held::Unapproved | Held::Outside)))
         .count();
     let unseen = memory
         .entries
@@ -321,7 +319,13 @@ mod tests {
         assert_eq!(ids(&block), [1, 4]);
         assert_eq!(block.given.labels(), Labels::PRIVATE);
         // Nothing saved still tells the model how memory works.
-        let empty = block_for(&Memory::default(), LIMITS, ROOMY, AiProvider::Claude, "hello");
+        let empty = block_for(
+            &Memory::default(),
+            LIMITS,
+            ROOMY,
+            AiProvider::Claude,
+            "hello",
+        );
         assert!(empty.text.contains("(No notes to show.)"));
         assert!(empty.given.entries.is_empty());
         assert_eq!(empty.given.labels(), Labels::NONE);
@@ -372,7 +376,10 @@ mod tests {
             assert!(!block.text.contains(hidden), "local: {hidden}");
         }
         // The labels travel with the entries, for the ledger.
-        assert_eq!(block.given.entries, [(1, Labels::PRIVATE), (2, Labels::PRIVATE)]);
+        assert_eq!(
+            block.given.entries,
+            [(1, Labels::PRIVATE), (2, Labels::PRIVATE)]
+        );
         assert!(block.given.local_only, "and so does where they may not go");
         // With cloud = false, nothing leaves: everything counts as local only.
         let home = Budget {
@@ -424,7 +431,13 @@ mod tests {
             cloud: true,
         };
         assert_eq!(
-            ids(&block_for(&memory, LIMITS, one, AiProvider::Claude, "TEA please")),
+            ids(&block_for(
+                &memory,
+                LIMITS,
+                one,
+                AiProvider::Claude,
+                "TEA please"
+            )),
             [2]
         );
         let none = Budget {
@@ -442,16 +455,28 @@ mod tests {
         let sent = Sent(&store);
         let claude = AiProvider::Claude;
         let block = |text: &str| -> Result<Block, Box<dyn std::error::Error>> {
-            Ok(block_for(&memory(&[entry(1, text)])?, LIMITS, ROOMY, claude, "x"))
+            Ok(block_for(
+                &memory(&[entry(1, text)])?,
+                LIMITS,
+                ROOMY,
+                claude,
+                "x",
+            ))
         };
         let (first, second) = (block("likes tea")?, block("likes coffee")?);
         assert!(sent.is_due(claude, true, &first), "a new conversation");
         assert!(sent.is_due(claude, false, &first), "nothing is known yet");
         sent.record(claude, &first, true);
         assert!(!sent.is_due(claude, false, &first));
-        assert!(sent.is_due(claude, true, &first), "a new conversation, always");
+        assert!(
+            sent.is_due(claude, true, &first),
+            "a new conversation, always"
+        );
         assert!(sent.is_due(claude, false, &second), "memory changed");
-        assert!(sent.is_due(AiProvider::Local, false, &first), "each provider on its own");
+        assert!(
+            sent.is_due(AiProvider::Local, false, &first),
+            "each provider on its own"
+        );
         // After RESEND_EVERY - 1 messages without it, it is due again.
         for turn in 1..RESEND_EVERY {
             assert!(!sent.is_due(claude, false, &first), "turn {turn}");

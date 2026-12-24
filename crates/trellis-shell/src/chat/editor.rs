@@ -334,7 +334,10 @@ mod tests {
         assert!(!e.is_typed());
         while e.delete(Motion::Left) {}
         e.insert("remember that I like coffee");
-        assert!(!e.is_typed(), "deleting a paste does not make the message typed");
+        assert!(
+            !e.is_typed(),
+            "deleting a paste does not make the message typed"
+        );
         assert!(e.take().is_some());
         assert!(e.is_typed(), "the next message starts clean");
         assert!(!e.paste("\u{1b}"), "a paste of nothing is no paste");
@@ -347,7 +350,10 @@ mod tests {
         assert!(!e.is_typed());
         while e.down() {}
         assert_eq!(e.text(), "draft");
-        assert!(!e.is_typed(), "what was recalled meanwhile is not tracked, so stay careful");
+        assert!(
+            !e.is_typed(),
+            "what was recalled meanwhile is not tracked, so stay careful"
+        );
         assert!(e.take().is_some());
         assert!(e.is_typed());
     }

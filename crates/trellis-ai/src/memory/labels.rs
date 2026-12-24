@@ -89,13 +89,10 @@ impl Labels {
     /// The names, as written in the file.
     #[must_use]
     pub fn names(self) -> Vec<&'static str> {
-        [
-            (self.private, "private"),
-            (self.untrusted, "untrusted"),
-        ]
-        .into_iter()
-        .filter_map(|(on, name)| on.then_some(name))
-        .collect()
+        [(self.private, "private"), (self.untrusted, "untrusted")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect()
     }
 
     /// What a conversation gains when an entry with these labels is put into it: the
@@ -337,13 +334,18 @@ pub(crate) mod tests {
             toml::from_str::<Holder>("labels = [\"private\", \"sensitive\"]")?.labels,
             Labels::ALL
         );
-        assert_eq!(toml::from_str::<Holder>("labels = []")?.labels, Labels::NONE);
+        assert_eq!(
+            toml::from_str::<Holder>("labels = []")?.labels,
+            Labels::NONE
+        );
         assert_eq!(
             toml::from_str::<Holder>("labels = [\"private\"]")?.labels,
             Labels::PRIVATE
         );
         assert_eq!(
-            toml::to_string(&Holder { labels: Labels::OUTSIDE })?,
+            toml::to_string(&Holder {
+                labels: Labels::OUTSIDE
+            })?,
             "labels = [\"private\", \"untrusted\"]\n"
         );
         assert_eq!(Labels::default(), Labels::ALL);

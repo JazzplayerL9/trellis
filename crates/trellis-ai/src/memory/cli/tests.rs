@@ -115,7 +115,13 @@ fn add_list_show_edit_forget_and_undo() -> TestResult {
     }
     assert_eq!(failed(desk.run(&["show", "9"])), "there is no entry 9");
     assert_eq!(
-        desk.run(&["edit", "2", "--shared", "--text", "I see Dr. Imani on Tuesdays"])?,
+        desk.run(&[
+            "edit",
+            "2",
+            "--shared",
+            "--text",
+            "I see Dr. Imani on Tuesdays"
+        ])?,
         "Entry 2 now: I see Dr. Imani on Tuesdays\n"
     );
     assert_eq!(
@@ -123,17 +129,35 @@ fn add_list_show_edit_forget_and_undo() -> TestResult {
         "Entry 2 now: [local only] I see Dr. Imani on Tuesdays\n"
     );
     assert!(failed(desk.run(&["edit", "2"])).contains("say what to change"));
-    assert!(desk.run(&["edit", "2", "--shared", "--local-only"]).is_err());
+    assert!(
+        desk.run(&["edit", "2", "--shared", "--local-only"])
+            .is_err()
+    );
     assert_eq!(
         desk.run(&["forget", "1", "2"])?,
         "Forgot entry 1: i prefer DARK wallpapers\nForgot entry 2: I see Dr. Imani on Tuesdays\n"
     );
-    assert_eq!(desk.run(&["undo"])?, "Undone: entry 1, 2 is back as it was.\n");
-    assert_eq!(failed(desk.run(&["undo"])), "there is no recent memory change to undo");
+    assert_eq!(
+        desk.run(&["undo"])?,
+        "Undone: entry 1, 2 is back as it was.\n"
+    );
+    assert_eq!(
+        failed(desk.run(&["undo"])),
+        "there is no recent memory change to undo"
+    );
     desk.run(&["add", "likes tea"])?;
-    assert_eq!(desk.run(&["undo"])?, "Undone: entry 3 is forgotten again.\n");
-    assert_eq!(failed(desk.run(&["forget", "1", "7"])), "there is no entry 7");
-    assert!(desk.run(&["forget"]).is_err(), "forget needs a number or --all");
+    assert_eq!(
+        desk.run(&["undo"])?,
+        "Undone: entry 3 is forgotten again.\n"
+    );
+    assert_eq!(
+        failed(desk.run(&["forget", "1", "7"])),
+        "there is no entry 7"
+    );
+    assert!(
+        desk.run(&["forget"]).is_err(),
+        "forget needs a number or --all"
+    );
     assert_eq!(
         desk.run(&["path"])?,
         format!("{}\n", temp.0.join("memory/memory.toml").display())
@@ -146,7 +170,10 @@ fn secrets_are_refused_here_too() -> TestResult {
     let temp = Temp::new("cli-secret")?;
     let desk = Desk::new(&temp);
     let why = failed(desk.run(&["add", "my wifi password is hunter2"]));
-    assert_eq!(why, "that looks like a password, PIN or key written out, and memory never keeps secrets");
+    assert_eq!(
+        why,
+        "that looks like a password, PIN or key written out, and memory never keeps secrets"
+    );
     desk.run(&["add", "likes tea"])?;
     let why = failed(desk.run(&["edit", "1", "--text", "ghp_abcdefghijklmnopqrstuvwxyz0123"]));
     assert!(why.contains("an access token or API key") && !why.contains("ghp_"));
@@ -164,15 +191,24 @@ fn erasing_everything_asks_first() -> TestResult {
     assert_eq!(failed(desk.run(&["forget", "--all"])), "nothing was erased");
     assert_eq!(desk.store.load()?.entries.len(), 1);
     desk.answer = Some(true);
-    assert_eq!(desk.run(&["forget", "--all"])?, "Everything is forgotten.\n");
+    assert_eq!(
+        desk.run(&["forget", "--all"])?,
+        "Everything is forgotten.\n"
+    );
     assert_eq!(desk.asked.borrow().len(), 3);
     assert!(std::fs::read_dir(temp.0.join("memory"))?.next().is_none());
-    assert_eq!(failed(desk.run(&["undo"])), "there is no recent memory change to undo");
+    assert_eq!(
+        failed(desk.run(&["undo"])),
+        "there is no recent memory change to undo"
+    );
     // With --yes nobody is asked; a file that cannot be read is erased all the same.
     desk.answer = None;
     std::fs::write(desk.store.path(), "not toml [")?;
     assert!(failed(desk.run(&["list"])).contains("has a mistake"));
-    assert_eq!(desk.run(&["forget", "--all", "--yes"])?, "Everything is forgotten.\n");
+    assert_eq!(
+        desk.run(&["forget", "--all", "--yes"])?,
+        "Everything is forgotten.\n"
+    );
     assert_eq!(desk.run(&["list"])?, "Nothing is remembered.\n");
     assert!(desk.run(&["forget", "--all", "1"]).is_err());
     assert!(desk.run(&["forget", "1", "--yes"]).is_err());
@@ -211,13 +247,22 @@ fn the_file_can_be_edited_by_hand_and_is_checked_afterwards() -> TestResult {
     let said = desk.run(&["approve", "3"])?;
     assert!(said.contains("text:     my words, not yet accepted"));
     assert!(said.ends_with("Entry 3 is now in use: my words, not yet accepted\n"));
-    assert_eq!(desk.run(&["approve", "3"])?.lines().last(), Some("It is already accepted."));
+    assert_eq!(
+        desk.run(&["approve", "3"])?.lines().last(),
+        Some("It is already accepted.")
+    );
     // Text of unknown origin can be accepted, and is still not used.
     let said = desk.run(&["approve", "2"])?;
     assert!(said.contains("use:      on the review list"));
     assert!(said.contains("still not given to the AI"));
-    assert!(desk.run(&["show", "2"])?.contains("use:      never used: it may not be your words"));
-    assert!(desk.run(&["list"])?.contains("[not used: may not be your words] [local only] from who"));
+    assert!(
+        desk.run(&["show", "2"])?
+            .contains("use:      never used: it may not be your words")
+    );
+    assert!(
+        desk.run(&["list"])?
+            .contains("[not used: may not be your words] [local only] from who")
+    );
     // A mistake is reported with the parser's words, and the file is left alone.
     desk.typed = Some("version = 1\n[[entry]]\ntext = \"oops\n".to_owned());
     let why = failed(desk.run(&["edit"]));
@@ -247,11 +292,7 @@ fn nothing_is_shown_or_changed_during_blackout() -> TestResult {
     ] {
         let dark = Watch::new(POLL, Box::new(|| Some(Paused::Blackout)));
         let result = desk.run_under(&dark, args);
-        assert_eq!(
-            result,
-            Err(CliError::Paused(Paused::Blackout)),
-            "{args:?}"
-        );
+        assert_eq!(result, Err(CliError::Paused(Paused::Blackout)), "{args:?}");
         assert_eq!(std::fs::read(desk.store.path())?, before, "{args:?}");
     }
     assert!(

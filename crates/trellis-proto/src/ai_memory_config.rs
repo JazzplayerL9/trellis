@@ -118,7 +118,11 @@ mod tests {
         let config = AiMemoryConfig::default();
         assert!(config.enabled && config.cloud);
         assert_eq!(
-            (config.max_entries, config.max_entry_chars, config.prompt_chars),
+            (
+                config.max_entries,
+                config.max_entry_chars,
+                config.prompt_chars
+            ),
             (200, 300, 2000)
         );
         assert_eq!(config.validate(), Ok(()));
@@ -133,17 +137,26 @@ mod tests {
         };
         let base = AiMemoryConfig::default;
         for (max_entries, ok) in [(0, false), (1, true), (1000, true), (1001, false)] {
-            let got = field(AiMemoryConfig { max_entries, ..base() });
+            let got = field(AiMemoryConfig {
+                max_entries,
+                ..base()
+            });
             assert_eq!(got.is_none(), ok, "max_entries {max_entries}");
             assert!(got.is_none_or(|f| f == "ai.memory.max_entries"));
         }
         for (max_entry_chars, ok) in [(19, false), (20, true), (1000, true), (1001, false)] {
-            let got = field(AiMemoryConfig { max_entry_chars, ..base() });
+            let got = field(AiMemoryConfig {
+                max_entry_chars,
+                ..base()
+            });
             assert_eq!(got.is_none(), ok, "max_entry_chars {max_entry_chars}");
             assert!(got.is_none_or(|f| f == "ai.memory.max_entry_chars"));
         }
         for (prompt_chars, ok) in [(199, false), (200, true), (8000, true), (8001, false)] {
-            let got = field(AiMemoryConfig { prompt_chars, ..base() });
+            let got = field(AiMemoryConfig {
+                prompt_chars,
+                ..base()
+            });
             assert_eq!(got.is_none(), ok, "prompt_chars {prompt_chars}");
             assert!(got.is_none_or(|f| f == "ai.memory.prompt_chars"));
         }

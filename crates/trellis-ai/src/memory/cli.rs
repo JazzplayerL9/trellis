@@ -169,12 +169,28 @@ fn show(store: &Store, id: u32, term: &mut Terminal<'_>) -> Result<Entry, CliErr
     let entry = memory.get(id).ok_or(StoreError::NoSuchEntry(id))?;
     term.say(&format!("entry:    {}", entry.id));
     term.say(&format!("text:     {}", entry.text));
-    term.say(&format!("saved:    {}", if entry.created.is_empty() { "-" } else { &entry.created }));
+    term.say(&format!(
+        "saved:    {}",
+        if entry.created.is_empty() {
+            "-"
+        } else {
+            &entry.created
+        }
+    ));
     term.say(&format!("source:   {}", entry.source.as_str()));
     term.say(&format!("labels:   {}", entry.labels.names().join(", ")));
-    term.say(&format!("saved in: a conversation labelled [{}]", entry.conversation.names().join(", ")));
-    term.say(&format!("local:    {}", if entry.local_only { "yes" } else { "no" }));
-    term.say(&format!("approved: {}", if entry.approved { "yes" } else { "no" }));
+    term.say(&format!(
+        "saved in: a conversation labelled [{}]",
+        entry.conversation.names().join(", ")
+    ));
+    term.say(&format!(
+        "local:    {}",
+        if entry.local_only { "yes" } else { "no" }
+    ));
+    term.say(&format!(
+        "approved: {}",
+        if entry.approved { "yes" } else { "no" }
+    ));
     let state = match held(entry, store.limits()) {
         None if entry.local_only => "given to the local model only".to_owned(),
         None => "given to whichever provider answers".to_owned(),
@@ -203,7 +219,10 @@ fn edit_file(store: &Store, term: &mut Terminal<'_>) -> Result<(), CliError> {
         .filter(|entry| !entry.approved)
         .map(|entry| entry.id.to_string())
         .collect();
-    term.say(&format!("The file is fine: {} entries.", memory.entries.len()));
+    term.say(&format!(
+        "The file is fine: {} entries.",
+        memory.entries.len()
+    ));
     if !waiting.is_empty() {
         term.say(&format!(
             "Waiting for approval (`trellis-ai memory approve N`): {}",
@@ -289,8 +308,15 @@ pub fn run(
                 approved: true,
             };
             let saved = store.add(&words.join(" "), origin, now)?;
-            let verb = if saved.merged { "Updated" } else { "Remembered as" };
-            term.say(&format!("{verb} entry {}: {}", saved.entry.id, saved.entry.text));
+            let verb = if saved.merged {
+                "Updated"
+            } else {
+                "Remembered as"
+            };
+            term.say(&format!(
+                "{verb} entry {}: {}",
+                saved.entry.id, saved.entry.text
+            ));
             Ok(())
         }
         MemoryCommand::Edit { id: None, .. } => edit_file(store, term),
@@ -310,7 +336,12 @@ pub fn run(
                 ));
             }
             let entry = store.edit(id, edit, now)?;
-            term.say(&format!("Entry {} now: {}{}", entry.id, marks(&entry, store), entry.text));
+            term.say(&format!(
+                "Entry {} now: {}{}",
+                entry.id,
+                marks(&entry, store),
+                entry.text
+            ));
             Ok(())
         }
         MemoryCommand::Approve { id } => approve(store, id, term, now),
@@ -328,7 +359,10 @@ pub fn run(
                 }
                 Undone::Restored(entries) => {
                     let ids: Vec<String> = entries.iter().map(|e| e.id.to_string()).collect();
-                    term.say(&format!("Undone: entry {} is back as it was.", ids.join(", ")));
+                    term.say(&format!(
+                        "Undone: entry {} is back as it was.",
+                        ids.join(", ")
+                    ));
                 }
             }
             Ok(())

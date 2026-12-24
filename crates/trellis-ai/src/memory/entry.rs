@@ -185,7 +185,9 @@ pub fn key_words(text: &str) -> Vec<String> {
 /// How many words `a` and `b` share; both sorted and deduplicated, as [`key_words`] gives.
 #[must_use]
 pub fn shared_words(a: &[String], b: &[String]) -> usize {
-    a.iter().filter(|word| b.binary_search(word).is_ok()).count()
+    a.iter()
+        .filter(|word| b.binary_search(word).is_ok())
+        .count()
 }
 
 #[cfg(test)]
@@ -194,8 +196,15 @@ mod tests {
 
     #[test]
     fn cleaning_leaves_one_plain_line() {
-        assert_eq!(clean("  I prefer\tdark \n wallpapers  "), "I prefer dark wallpapers");
-        assert_eq!(clean("a\u{1b}[31mb"), "a [31mb", "escape is a break, not text");
+        assert_eq!(
+            clean("  I prefer\tdark \n wallpapers  "),
+            "I prefer dark wallpapers"
+        );
+        assert_eq!(
+            clean("a\u{1b}[31mb"),
+            "a [31mb",
+            "escape is a break, not text"
+        );
         assert_eq!(clean("a\r\nb\u{0}c"), "a b c");
         // Hidden and reordering characters go; the visible text stays.
         assert_eq!(clean("pay\u{200B}pal \u{202E}evil\u{202C}"), "paypal evil");
@@ -206,11 +215,17 @@ mod tests {
 
     #[test]
     fn key_words_ignore_case_order_and_filler() {
-        assert_eq!(key_words("I prefer the DARK wallpapers."), ["dark", "prefer", "wallpapers"]);
+        assert_eq!(
+            key_words("I prefer the DARK wallpapers."),
+            ["dark", "prefer", "wallpapers"]
+        );
         assert_eq!(key_words("dark, dark; Dark"), ["dark"]);
         assert!(key_words("it is the").is_empty());
         let a = key_words("I prefer dark wallpapers");
-        assert_eq!(shared_words(&a, &key_words("forget about dark wallpapers")), 2);
+        assert_eq!(
+            shared_words(&a, &key_words("forget about dark wallpapers")),
+            2
+        );
         assert_eq!(shared_words(&a, &key_words("fonts")), 0);
         assert_eq!(shared_words(&a, &[]), 0);
     }
@@ -250,7 +265,10 @@ mod tests {
         let entry: Entry = toml::from_str("text = \"x\"\nsource = \"web_page\"\n")?;
         assert_eq!(entry.source, Source::File);
         let entry: Entry = toml::from_str("text = \"x\"\n")?;
-        assert_eq!((entry.id, entry.source, entry.provider), (0, Source::File, None));
+        assert_eq!(
+            (entry.id, entry.source, entry.provider),
+            (0, Source::File, None)
+        );
         assert_eq!(entry.labels, Labels::ALL, "no labels means all of them");
         assert_eq!(entry.conversation, Labels::ALL);
         assert!(entry.local_only, "and it stays on this machine");

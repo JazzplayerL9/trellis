@@ -276,7 +276,10 @@ impl<'a> MemorySession<'a> {
                  words. To use it, type it yourself (`trellis-ai memory edit {id} --text \
                  \"...\"`). Ctrl+Z or `trellis-ai memory undo` drops it."
             );
-            return (vec![event(MemoryOp::Pending, entry, true)], Route::Answer(answer));
+            return (
+                vec![event(MemoryOp::Pending, entry, true)],
+                Route::Answer(answer),
+            );
         }
         let op = if saved.merged {
             MemoryOp::Merged
@@ -295,7 +298,12 @@ impl<'a> MemorySession<'a> {
         (events, Route::Ask { note: Some(note) })
     }
 
-    fn forget(&self, memory: &Memory, target: &Target, now: DateTime<Utc>) -> (Vec<AiEvent>, Route) {
+    fn forget(
+        &self,
+        memory: &Memory,
+        target: &Target,
+        now: DateTime<Utc>,
+    ) -> (Vec<AiEvent>, Route) {
         let ids: Vec<u32> = match target {
             Target::Id(id) => vec![*id],
             Target::All => {
@@ -356,7 +364,10 @@ impl<'a> MemorySession<'a> {
             }
             Err(error) => {
                 let text = format!("Not forgotten: {error}.");
-                (vec![note_event(MemoryOp::Note, text.clone())], Route::Answer(text))
+                (
+                    vec![note_event(MemoryOp::Note, text.clone())],
+                    Route::Answer(text),
+                )
             }
         }
     }

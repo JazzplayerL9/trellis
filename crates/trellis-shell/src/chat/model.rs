@@ -192,7 +192,11 @@ pub struct Ask {
 /// The line the panel shows for a `memory` event.
 fn memory_line(op: MemoryOp, text: &str, local_only: bool, undo: bool) -> String {
     let text = clean_line(text, MAX_LABEL_CHARS);
-    let place = if local_only { " (this machine only)" } else { "" };
+    let place = if local_only {
+        " (this machine only)"
+    } else {
+        ""
+    };
     let line = match op {
         MemoryOp::Saved => format!("Remembered{place}: {text}"),
         MemoryOp::Merged => format!("Remembered{place}, replacing an older note: {text}"),
@@ -759,12 +763,27 @@ mod tests {
             undo,
         };
         let mut m = asked("remember that I prefer dark wallpapers");
-        m.apply(memory(MemoryOp::Saved, "I prefer dark\u{202e} wallpapers\nx", false, true));
+        m.apply(memory(
+            MemoryOp::Saved,
+            "I prefer dark\u{202e} wallpapers\nx",
+            false,
+            true,
+        ));
         m.apply(memory(MemoryOp::Merged, "tea", true, true));
         m.apply(memory(MemoryOp::Removed, "old note", false, true));
         m.apply(memory(MemoryOp::Pending, "pasted words", false, true));
-        m.apply(memory(MemoryOp::Refused, "Not remembered: it looks like a key.", false, false));
-        m.apply(memory(MemoryOp::Note, "Memory is not being used.", false, false));
+        m.apply(memory(
+            MemoryOp::Refused,
+            "Not remembered: it looks like a key.",
+            false,
+            false,
+        ));
+        m.apply(memory(
+            MemoryOp::Note,
+            "Memory is not being used.",
+            false,
+            false,
+        ));
         let notes: Vec<&str> = reply(&m)?
             .parts
             .iter()
