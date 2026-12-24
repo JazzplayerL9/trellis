@@ -300,13 +300,18 @@ fn bold_span(text: &str) -> Option<(&str, &str)> {
 /// Longest link label looked for, in bytes; bounds the search in text full of `[`.
 const MAX_LABEL_BYTES: usize = 512;
 
+/// Longest link target looked for, in bytes, for the same reason.
+const MAX_URL_BYTES: usize = 2048;
+
 /// `[label](url)` at the start of `text`.
 fn link(text: &str) -> Option<(&str, &str, &str)> {
     let body = text.strip_prefix('[')?;
     let near = body.get(..body.floor_char_boundary(MAX_LABEL_BYTES))?;
     let label = near.get(..near.find("](")?)?;
     let rest = body.get(label.len() + 2..)?;
-    let (url, after) = rest.split_once(')')?;
+    let near = rest.get(..rest.floor_char_boundary(MAX_URL_BYTES + 1))?;
+    let url = near.get(..near.find(')')?)?;
+    let after = rest.get(url.len() + 1..)?;
     let ok = !label.is_empty()
         && !url.is_empty()
         && !label.contains(['[', '\n'])
@@ -467,5 +472,18 @@ mod tests {
             assert_ne!(blocks, []);
             assert!(started.elapsed() < std::time::Duration::from_secs(2));
         }
+    }
+
+    #[test]
+    fn a_link_target_is_only_looked_for_nearby() {
+        let url = |len| format!("https://{}", "a".repeat(len));
+        let shown = |url: &str| inlines(&format!("[x]({url})")).iter().any(|i| i.url);
+        assert!(shown(&url(1_000)));
+        assert!(shown(&"a".repeat(MAX_URL_BYTES)));
+        assert!(!shown(&"a".repeat(MAX_URL_BYTES + 1)));
+        assert!(
+            !shown(&"\u{e9}".repeat(MAX_URL_BYTES)),
+            "cut between characters"
+        );
     }
 }

@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use smithay::backend::input::KeyState;
+use smithay::backend::input::{ButtonState, KeyState};
 use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
 use trellis_comp::wayland_headless::{NodeKind, SceneNode};
@@ -686,12 +686,76 @@ fn a_window_the_ai_opened_never_takes_the_keyboard_from_the_user() -> TestResult
             Anchor::Top | Anchor::Right,
             (400, 100),
             0,
-            KeyboardInteractivity::Exclusive,
+            KeyboardInteractivity::OnDemand,
         )?;
         fill_layer(&mut client, &mut queue, &dir, &panel, (400, 100), GREY)?;
         assert_eq!(client.keyboard_focus, Some(panel.surface.id()));
         opened_by(Some("app-trellisai-c-3.scope"))?;
         let (asked_for, _asked_toplevel) = map_window(&mut client, &mut queue, &dir, BLUE)?;
+        assert_eq!(client.keyboard_focus, Some(panel.surface.id()));
+
+        // Once the user clicked a window, that one keeps the keyboard next to the open panel.
+        let click = |x: f64, y: f64| {
+            with_server(&srv, |s| {
+                s.handle_pointer_absolute(x, y)?;
+                s.handle_pointer_button(0x110, ButtonState::Pressed)?;
+                s.handle_pointer_button(0x110, ButtonState::Released)
+            })
+        };
+        let id = focused()?.ok_or("nothing is focused")?;
+        let at = with_server(&srv, |s| {
+            let wm = s.wm_state();
+            wm.windows.iter().find(|w| w.id == id).map(|w| w.geometry)
+        })?
+        .ok_or("no such window")?;
+        click(
+            f64::from(at.x) + 5.0,
+            f64::from(at.y) + f64::from(at.height) - 5.0,
+        )??;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keyboard_focus, Some(asked_for.id()));
+        opened_by(Some("app-trellisai-d-4.scope"))?;
+        let (_unasked, unasked_toplevel) = map_window(&mut client, &mut queue, &dir, BLUE)?;
+        assert_eq!(client.keyboard_focus, Some(asked_for.id()));
+        unasked_toplevel.destroy();
+        queue.roundtrip(&mut client)?;
+
+        // A menu on top of the panel has the keyboard until it closes.
+        click(f64::from(OUT_W) - 5.0, 95.0)??;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keyboard_focus, Some(panel.surface.id()));
+        let menu = create_layer(
+            &mut client,
+            &mut queue,
+            "menu",
+            zwlr_layer_shell_v1::Layer::Top,
+            Anchor::Bottom,
+            (100, 50),
+            0,
+            KeyboardInteractivity::Exclusive,
+        )?;
+        fill_layer(&mut client, &mut queue, &dir, &menu, (100, 50), RED)?;
+        assert_eq!(client.keyboard_focus, Some(menu.surface.id()));
+        menu.layer.destroy();
+        menu.surface.destroy();
+        queue.roundtrip(&mut client)?;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keyboard_focus, Some(panel.surface.id()));
+
+        // A window the user opens takes it from the panel.
+        opened_by(None)?;
+        let (mine, mine_toplevel) = map_window(&mut client, &mut queue, &dir, GREEN)?;
+        assert_eq!(client.keyboard_focus, Some(mine.id()));
+        mine_toplevel.destroy();
+        queue.roundtrip(&mut client)?;
+
+        // Closing the panel hands the keyboard to the window chosen before.
+        click(
+            f64::from(at.x) + 5.0,
+            f64::from(at.y) + f64::from(at.height) - 5.0,
+        )??;
+        click(f64::from(OUT_W) - 5.0, 95.0)??;
+        queue.roundtrip(&mut client)?;
         assert_eq!(client.keyboard_focus, Some(panel.surface.id()));
         panel.layer.destroy();
         panel.surface.destroy();

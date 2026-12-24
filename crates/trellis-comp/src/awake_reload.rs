@@ -38,8 +38,10 @@ use crate::stay_awake::read_status;
 /// The internal `trellis-awake` subcommand that holds the inhibitor on its stdin.
 pub const HOLD_COMMAND: &str = "hold-for-reload";
 
-/// The helper never holds the inhibitor longer than this.
-pub const HOLD_TIMEOUT: Duration = Duration::from_secs(30);
+/// The helper never holds the inhibitor longer than this. Longer than
+/// [`crate::stay_awake::SLEEP_BLOCK_RETRY`], so a new compositor whose first request to logind
+/// failed can still take over.
+pub const HOLD_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// How often the helper looks at the status file.
 const HOLD_POLL: Duration = Duration::from_millis(100);
@@ -101,6 +103,11 @@ pub fn spawn_holder(program: &Path, runtime_dir: &Path, lock: OwnedFd) -> std::i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hold_outlasts_a_second_request_to_logind() {
+        assert!(HOLD_TIMEOUT >= crate::stay_awake::SLEEP_BLOCK_RETRY + Duration::from_secs(10));
+    }
 
     #[test]
     fn the_hold_ends_when_the_new_compositor_holds_or_nobody_wants_it() {

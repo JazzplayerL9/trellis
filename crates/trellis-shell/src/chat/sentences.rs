@@ -78,7 +78,7 @@ impl Narrator {
                 (self.raw, self.used) = (String::new(), 0);
                 Vec::new()
             }
-            AiEvent::Skipped { .. } => Vec::new(),
+            AiEvent::Skipped { .. } | AiEvent::NewConversation { .. } => Vec::new(),
         }
     }
 

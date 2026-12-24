@@ -1007,7 +1007,7 @@ impl DrmRuntime {
             self.last_clock_text = now_clock;
             self.mark_scene_dirty();
         }
-        if let Some(updated_cfg) = self.config_poller.poll_changed() {
+        if let Some(updated_cfg) = self.config_poller.poll_changed(&self.config) {
             if let Err(err) = self.server.state_mut().apply_config(updated_cfg.clone()) {
                 warn!(error = %err, "failed applying hot-reloaded trellis.toml");
             } else {
@@ -1023,8 +1023,9 @@ impl DrmRuntime {
             }
         }
         if consume_reload_trigger(&self.runtime_dir) {
-            if self.server.state().is_session_locked() {
-                warn!("ignoring trellis-reload trigger while the session is locked");
+            let state = self.server.state();
+            if state.is_session_locked() || state.awaits_lock() {
+                warn!("ignoring trellis-reload trigger while the session is locked or locking");
             } else {
                 self.request_reload();
             }

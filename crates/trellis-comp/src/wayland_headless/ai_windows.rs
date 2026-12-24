@@ -3,8 +3,8 @@
 //! A new window normally gets the focus: the user just asked for it. One the AI opened may
 //! appear at any moment, also long after the request, and whatever the user is typing (a
 //! password, Enter) would go to it. So such a window takes the focus only if nobody loses it:
-//! no window has it, a window of the same application has it, or an exclusive layer surface
-//! such as the chat panel holds the keyboard anyway. In that last case the panel keeps it
+//! no window has it, a window of the same application has it, or a layer surface such as the
+//! chat panel has the keyboard anyway. In that last case the panel keeps it
 //! ([`HeadlessWaylandState::sync_keyboard_focus`]) and the new window gets it when the panel
 //! closes.
 //!
@@ -86,7 +86,7 @@ impl HeadlessWaylandState {
         let Some(owner) = self.ai_windows.owner(pid, app_id) else {
             return (true, None);
         };
-        let allowed = self.exclusive_keyboard_layer().is_some()
+        let allowed = self.keyboard_layer().is_some()
             || self
                 .core
                 .focused_window_id()

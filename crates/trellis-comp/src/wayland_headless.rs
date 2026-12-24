@@ -342,6 +342,13 @@ pub struct HeadlessWaylandState {
     pub(crate) x11_windows: HashMap<u32, TrackedX11Window>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
     layer_surfaces: Vec<LayerSurface>,
+    /// A layer surface that did not close when it had to, and so lost its claim on the
+    /// keyboard; see [`chat_panel`].
+    overdue_layer: Option<ObjectId>,
+    /// The `on_demand` layer surface the user gave the keyboard to; see [`layer_shell`].
+    on_demand_layer: Option<WlSurface>,
+    /// The last chat panel that was focused for appearing.
+    seen_chat_panel: Option<ObjectId>,
     /// Tracks `xdg_popup` trees (menus, dropdowns, tooltips) and their positions.
     popups: PopupManager,
     /// Active `ext-session-lock-v1` lock surfaces while the session is locked.
@@ -474,6 +481,9 @@ impl HeadlessWaylandState {
             unmapped_toplevels: HashMap::new(),
             x11_windows: HashMap::new(),
             layer_surfaces: Vec::new(),
+            overdue_layer: None,
+            on_demand_layer: None,
+            seen_chat_panel: None,
             popups: PopupManager::default(),
             lock_surfaces: Vec::new(),
             session_locked: false,
@@ -592,7 +602,7 @@ impl HeadlessWaylandState {
         // Re-arm inactivity tracking on unlock (e.g., after fingerprint unlock with no keyboard events).
         self.idle_tracker.last_input_activity = Instant::now();
         self.idle_tracker.lock_triggered = false;
-        self.wake_screens();
+        self.light_unlocked_screens();
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
         self.surface_dirty = true;
@@ -624,9 +634,10 @@ impl HeadlessWaylandState {
                 }
             }
             // A mapped `exclusive` top/overlay layer surface (the `Super+R` menu) holds the
-            // keyboard over any window; see `layer_shell`.
-            let exclusive_layer = self.exclusive_keyboard_layer();
-            exclusive_layer.or_else(|| {
+            // keyboard over any window, and so does an `on_demand` one the user chose (the chat
+            // panel); see `layer_shell`.
+            let layer = self.keyboard_layer();
+            layer.or_else(|| {
                 focused_id.and_then(|wid| {
                     self.toplevels
                         .values()
@@ -1042,6 +1053,7 @@ impl HeadlessWaylandState {
                 && let Some(mask) = TagMask::from_tag(tag)
             {
                 self.core.view_tags(mask);
+                self.release_on_demand_layer();
                 self.sync_keyboard_focus();
                 self.sync_pointer_focus();
                 self.push_all_toplevel_configures();
@@ -1049,13 +1061,18 @@ impl HeadlessWaylandState {
                 return;
             }
 
-            if let Some(win_id) = self.window_id_under_pointer()
-                && self.core.export_wm_state().focused_window_id != Some(win_id)
-            {
-                self.core.focus_window(Some(win_id));
-                self.sync_keyboard_focus();
-                self.push_all_toplevel_configures();
-                self.surface_dirty = true;
+            match self.surface_under_pointer() {
+                Some((Some(win_id), ..)) => {
+                    let released = self.release_on_demand_layer();
+                    if released || self.core.export_wm_state().focused_window_id != Some(win_id) {
+                        self.core.focus_window(Some(win_id));
+                        self.sync_keyboard_focus();
+                        self.push_all_toplevel_configures();
+                        self.surface_dirty = true;
+                    }
+                }
+                Some((None, surface, _)) => self.focus_on_demand_layer(&surface),
+                None => {}
             }
         }
 
@@ -1938,6 +1955,10 @@ impl HeadlessWaylandState {
                 .and_then(|aid| self.take_pending_app_restore(aid))
         });
         let restored_now = pending_restore.is_some();
+        if may_focus && !restored_now && owner.is_none() {
+            // The user's own new window; one the AI opened leaves the chat panel the keyboard.
+            self.release_on_demand_layer();
+        }
 
         let window_id = self.core.map_window_with_focus(
             NewWindowSpec {
@@ -2242,6 +2263,7 @@ impl CompositorHandler for HeadlessWaylandState {
         {
             self.configure_free_layer(&ls);
             self.recompute_layer_insets();
+            self.focus_new_chat_panel(&ls);
             self.refresh_exclusive_layer_focus();
             self.surface_dirty = true;
         } else if let Some(ls) = self
@@ -3170,20 +3192,23 @@ impl HeadlessWaylandServer {
         let Some(action) = resolve_keybind(mods, key) else {
             return Ok(None);
         };
+        let moves_focus = action.moves_focus();
         let outcome = self.state.core.execute_action(action);
         match outcome {
             ActionOutcome::RelayoutRequired => {
+                if moves_focus && self.state.core.focused_window_id().is_some() {
+                    self.state.release_on_demand_layer();
+                }
                 self.state.after_core_change();
             }
             ActionOutcome::CloseWindowRequested(target_id) => {
                 let _ = self.request_close(target_id);
             }
             ActionOutcome::SpawnTerminalRequested => {
-                self.hide_chat_panel();
+                // Its window takes the keyboard from the chat panel, which stays open.
                 self.spawn_terminal();
             }
             ActionOutcome::SpawnLauncherRequested => {
-                self.hide_chat_panel();
                 self.spawn_launcher();
             }
             ActionOutcome::NotePopupRequested(ref target) => {
@@ -3986,6 +4011,9 @@ impl HeadlessWaylandServer {
     /// Spawns the PAM + `fprintd` `ext-session-lock-v1` locker (`Super+Shift+L`), falling back
     /// automatically to `trellis-safe-shell --lock` if `trellis-shell` fails to spawn.
     pub fn spawn_screen_locker(&mut self) {
+        // Before the locker is up, or the first letters of the password end up in the panel's
+        // message box.
+        self.hide_chat_panel();
         if self.spawns_frozen || self.state.is_session_locked() {
             return;
         }

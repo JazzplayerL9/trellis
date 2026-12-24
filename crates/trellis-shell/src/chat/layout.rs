@@ -1,110 +1,17 @@
 //! Breaking messages into lines that fit the panel.
 //!
 //! All lengths are buffer pixels (already multiplied by the output scale). A message becomes
-//! [`Line`]s of positioned words; drawing then only walks the lines that are on screen. Word
-//! widths are cached in [`Fonts`], because a reply that is still arriving is laid out again
-//! for every piece.
+//! sections of [`Line`]s of positioned words; drawing then only walks the lines that are on
+//! screen. A reply that is still arriving is laid out again for every frame, so
+//! [`MessageLayout`] keeps the sections of everything that is finished, and [`Fonts`] remembers
+//! the measurements of the rest.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::rc::Rc;
 
+use super::fonts::BreakRule;
+pub use super::fonts::Fonts;
 use super::markdown::{Block, Inline, parse};
 use super::model::{Body, Message, Part, Reply, ReplyState};
-use crate::text::TextRenderer;
-
-/// Most cached word widths before the cache starts over.
-const MAX_CACHED_WIDTHS: usize = 20_000;
-
-/// How many characters of an unbreakable word are looked at to find where it must break.
-const BREAK_WINDOW: usize = 512;
-
-/// The panel's fonts at one size.
-#[derive(Debug)]
-pub struct Fonts {
-    /// The theme's font.
-    pub body: Arc<TextRenderer>,
-    /// A fixed-width font for code.
-    pub mono: Arc<TextRenderer>,
-    /// Text size in buffer pixels.
-    pub size_px: f32,
-    /// The output scale.
-    pub scale: u32,
-    widths: RefCell<HashMap<(bool, String), u32>>,
-}
-
-impl Fonts {
-    /// Fonts at `size_px` buffer pixels on an output with integer `scale`.
-    #[must_use]
-    pub fn new(body: Arc<TextRenderer>, mono: Arc<TextRenderer>, size_px: f32, scale: u32) -> Self {
-        Self {
-            body,
-            mono,
-            size_px,
-            scale,
-            widths: RefCell::default(),
-        }
-    }
-
-    /// `logical` pixels in buffer pixels.
-    #[must_use]
-    pub const fn px(&self, logical: u32) -> u32 {
-        logical.saturating_mul(self.scale)
-    }
-
-    /// The renderer for code or for ordinary text.
-    #[must_use]
-    pub const fn face(&self, code: bool) -> &Arc<TextRenderer> {
-        if code { &self.mono } else { &self.body }
-    }
-
-    /// Height of one line of text, with a little air.
-    #[must_use]
-    pub fn line_height(&self) -> u32 {
-        let text = self
-            .body
-            .metrics(self.size_px)
-            .height()
-            .max(self.mono.metrics(self.size_px).height());
-        text.saturating_add(self.px(3))
-    }
-
-    /// Width of `text`.
-    #[must_use]
-    pub fn width(&self, text: &str, code: bool) -> u32 {
-        let key = (code, text.to_owned());
-        if let Some(width) = self.widths.borrow().get(&key) {
-            return *width;
-        }
-        let width = self.face(code).measure(text, self.size_px);
-        let mut widths = self.widths.borrow_mut();
-        if widths.len() >= MAX_CACHED_WIDTHS {
-            widths.clear();
-        }
-        widths.insert(key, width);
-        width
-    }
-
-    /// The longest start of `text` (at least one character) that fits `max` pixels.
-    fn head<'t>(&self, text: &'t str, code: bool, max: u32) -> &'t str {
-        let ends: Vec<usize> = text
-            .char_indices()
-            .skip(1)
-            .map(|(i, _)| i)
-            .chain(std::iter::once(text.len()))
-            .take(BREAK_WINDOW)
-            .collect();
-        let face = self.face(code);
-        let fitting = ends.partition_point(|end| {
-            face.measure(text.get(..*end).unwrap_or_default(), self.size_px) <= max
-        });
-        let end = ends
-            .get(fitting.saturating_sub(1))
-            .copied()
-            .unwrap_or(text.len());
-        text.get(..end).unwrap_or(text)
-    }
-}
 
 /// Which theme colour a word has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -256,13 +163,23 @@ impl<'f> Wrapper<'f> {
 
     /// Adds a word on a fresh line, breaking it wherever it has to.
     fn long_word(&mut self, word: &str, style: Style) {
+        self.x = self.indent;
+        let rule = BreakRule {
+            code: style.code,
+            at_spaces: false,
+            max: self.max.saturating_sub(self.x),
+        };
         let mut rest = word;
         loop {
-            let room = self.max.saturating_sub(self.x);
-            let head = self.fonts.head(rest, style.code, room);
-            let width = self.fonts.width(head, style.code);
-            self.place(head, width, style);
-            rest = rest.get(head.len()..).unwrap_or_default();
+            let mut from = 0;
+            for (end, width) in self.fonts.first_lines(rest, rule).iter() {
+                if from > 0 {
+                    self.end_line();
+                }
+                self.place(rest.get(from..*end).unwrap_or_default(), *width, style);
+                from = *end;
+            }
+            rest = rest.get(from..).unwrap_or_default();
             if rest.is_empty() {
                 return;
             }
@@ -341,20 +258,6 @@ impl<'f> Wrapper<'f> {
         }
     }
 
-    fn markdown(&mut self, text: &str) {
-        let blocks = parse(text);
-        for (i, block) in blocks.iter().enumerate() {
-            let tight = matches!(block, Block::Item { .. })
-                && i.checked_sub(1)
-                    .and_then(|p| blocks.get(p))
-                    .is_some_and(|b| matches!(b, Block::Item { .. }));
-            if i > 0 {
-                self.gap(if tight { 2 } else { 8 });
-            }
-            self.block(block);
-        }
-    }
-
     fn label(&mut self, text: &str, tone: Tone) {
         self.text(
             text,
@@ -365,119 +268,160 @@ impl<'f> Wrapper<'f> {
         );
         self.end_line();
     }
+}
 
-    fn reply(&mut self, reply: &Reply) {
+/// Lines that belong together and do not change once made.
+pub type Section = Rc<Vec<Line>>;
+
+/// Lays out one section.
+fn section(fonts: &Fonts, width: u32, fill: impl FnOnce(&mut Wrapper<'_>)) -> Section {
+    let mut w = Wrapper::new(fonts, width);
+    fill(&mut w);
+    Rc::new(w.out)
+}
+
+/// A laid-out block of Markdown.
+#[derive(Debug)]
+struct LaidBlock {
+    block: Block,
+    /// Close to the block before it (items of one list).
+    tight: bool,
+    section: Section,
+}
+
+/// A message's lines, kept so that a change costs only what it changed.
+///
+/// Made for one width and one [`Fonts`]; start over with a new one if either changes.
+#[derive(Debug, Default)]
+pub struct MessageLayout {
+    /// The finished parts of a reply. Parts are only ever added.
+    finished: Vec<Section>,
+    /// How many parts those are.
+    parts: usize,
+    /// The blocks of the text still being written.
+    blocks: Vec<LaidBlock>,
+    header: Vec<Section>,
+    tail: Vec<Section>,
+}
+
+impl MessageLayout {
+    /// The message's sections from top to bottom.
+    pub fn sections(&self) -> impl Iterator<Item = &Section> {
+        self.header.iter().chain(&self.finished).chain(&self.tail)
+    }
+
+    /// Lays out what is new in `message`, which is the same message every time.
+    pub fn update(&mut self, message: &Message, width: u32, fonts: &Fonts) {
+        self.tail.clear();
+        match &message.body {
+            Body::User(text) => self.tail.push(section(fonts, width, |w| {
+                let pad = fonts.px(10);
+                w.fill = Fill::User;
+                w.gap(6);
+                (w.indent, w.x) = (pad, pad);
+                w.max = width.saturating_sub(pad);
+                w.text(text, Style::default());
+                w.end_line();
+                w.gap(6);
+                w.fill = Fill::None;
+            })),
+            Body::Reply(reply) => self.reply(reply, width, fonts),
+        }
+        self.tail.push(section(fonts, width, |w| w.gap(12)));
+    }
+
+    fn reply(&mut self, reply: &Reply, width: u32, fonts: &Fonts) {
+        let pending = reply.pending_text();
+        let writing = !pending.trim().is_empty();
         let who = reply
             .provider
             .map_or("trellis", trellis_proto::config::AiProvider::as_str);
-        self.label(who, Tone::Accent);
-        if let Some(header) = self.out.last_mut() {
-            header.copy = !reply.text().is_empty();
-        }
-        for part in &reply.parts {
-            self.gap(4);
+        let has_text = writing || reply.parts.iter().any(|p| matches!(p, Part::Text(_)));
+        self.header = vec![section(fonts, width, |w| {
+            w.label(who, Tone::Accent);
+            if let Some(header) = w.out.last_mut() {
+                header.copy = has_text;
+            }
+        })];
+        let gap = section(fonts, width, |w| w.gap(4));
+        for part in reply.parts.iter().skip(self.parts) {
+            self.finished.push(Rc::clone(&gap));
             match part {
-                Part::Text(text) => self.markdown(text),
-                Part::Note(note) => self.label(&format!("\u{b7} {note}"), Tone::Muted),
+                Part::Text(text) => {
+                    // Usually what was being written until now, so its blocks are known.
+                    let sections = self.markdown(text, width, fonts);
+                    self.finished.extend(sections);
+                    self.blocks.clear();
+                }
+                Part::Note(note) => self.finished.push(section(fonts, width, |w| {
+                    w.label(&format!("\u{b7} {note}"), Tone::Muted);
+                })),
             }
         }
-        let pending = reply.pending_text();
-        if !pending.trim().is_empty() {
-            self.gap(4);
-            self.markdown(&pending);
+        self.parts = reply.parts.len();
+        if writing {
+            self.tail.push(Rc::clone(&gap));
+            let sections = self.markdown(&pending, width, fonts);
+            self.tail.extend(sections);
+        } else {
+            self.blocks.clear();
         }
-        match &reply.state {
-            ReplyState::Done => {}
-            ReplyState::Running if !pending.trim().is_empty() => {}
-            ReplyState::Running => {
-                self.gap(4);
-                self.label("Thinking\u{2026}", Tone::Muted);
-            }
-            ReplyState::Stopped => {
-                self.gap(4);
-                self.label("Stopped", Tone::Muted);
-            }
-            ReplyState::Failed(why) => {
-                self.gap(4);
-                self.label(why, Tone::Urgent);
-            }
+        let (text, tone) = match &reply.state {
+            ReplyState::Done => return,
+            ReplyState::Running if writing => return,
+            ReplyState::Running => ("Thinking\u{2026}", Tone::Muted),
+            ReplyState::Stopped => ("Stopped", Tone::Muted),
+            ReplyState::Failed(why) => (why.as_str(), Tone::Urgent),
+        };
+        self.tail.push(gap);
+        self.tail
+            .push(section(fonts, width, |w| w.label(text, tone)));
+    }
+
+    /// The sections of `text`, one for each block. Blocks that are the same as last time keep
+    /// theirs; while text arrives, that is all but the last.
+    fn markdown(&mut self, text: &str, width: u32, fonts: &Fonts) -> Vec<Section> {
+        let mut known = std::mem::take(&mut self.blocks).into_iter();
+        for block in parse(text) {
+            let is_item = |b: &Block| matches!(b, Block::Item { .. });
+            let before = self.blocks.last();
+            let tight = is_item(&block) && before.is_some_and(|b| is_item(&b.block));
+            let gap = match (before, tight) {
+                (None, _) => None,
+                (Some(_), true) => Some(2),
+                (Some(_), false) => Some(8),
+            };
+            let laid = known
+                .next()
+                .filter(|k| k.tight == tight && k.block == block)
+                .unwrap_or_else(|| LaidBlock {
+                    section: section(fonts, width, |w| {
+                        if let Some(gap) = gap {
+                            w.gap(gap);
+                        }
+                        w.block(&block);
+                    }),
+                    block,
+                    tight,
+                });
+            self.blocks.push(laid);
         }
+        self.blocks.iter().map(|b| Rc::clone(&b.section)).collect()
     }
 }
 
-/// The lines of `message` in a column `width` wide, with the space that follows it.
+/// `text` in one colour, wrapped to `width`.
 #[must_use]
-pub fn message_lines(message: &Message, width: u32, fonts: &Fonts) -> Vec<Line> {
+pub fn plain_lines(text: &str, tone: Tone, width: u32, fonts: &Fonts) -> Vec<Line> {
     let mut w = Wrapper::new(fonts, width);
-    match &message.body {
-        Body::User(text) => {
-            let pad = fonts.px(10);
-            w.fill = Fill::User;
-            w.gap(6);
-            (w.indent, w.x) = (pad, pad);
-            w.max = width.saturating_sub(pad);
-            w.text(text, Style::default());
-            w.end_line();
-            w.gap(6);
-            w.fill = Fill::None;
-        }
-        Body::Reply(reply) => w.reply(reply),
-    }
-    w.gap(12);
+    w.label(text, tone);
     w.out
-}
-
-/// The message box's text broken into lines, and where the cursor is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InputLines {
-    /// The lines (without their newlines).
-    pub lines: Vec<String>,
-    /// The cursor's line.
-    pub cursor_line: usize,
-    /// The cursor's distance from the left edge.
-    pub cursor_x: u32,
-}
-
-/// Breaks the message box's `text` to `width`, at spaces where possible.
-#[must_use]
-pub fn input_lines(text: &str, cursor: usize, width: u32, fonts: &Fonts) -> InputLines {
-    let mut out = InputLines {
-        lines: Vec::new(),
-        cursor_line: 0,
-        cursor_x: 0,
-    };
-    let mut start = 0;
-    for logical in text.split('\n') {
-        let logical_end = start + logical.len();
-        let mut rest = logical;
-        loop {
-            let mut head = fonts.head(rest, false, width);
-            if head.len() < rest.len()
-                && let Some(space) = head.rfind(' ')
-            {
-                head = rest.get(..=space).unwrap_or(head);
-            }
-            let end = start + head.len();
-            // At a wrap the cursor belongs to the start of the next line.
-            if cursor >= start && (cursor < end || end == logical_end) && cursor <= end {
-                out.cursor_line = out.lines.len();
-                let before = text.get(start..cursor).unwrap_or_default();
-                out.cursor_x = fonts.body.measure(before, fonts.size_px);
-            }
-            out.lines.push(head.to_owned());
-            rest = rest.get(head.len()..).unwrap_or_default();
-            start = end;
-            if rest.is_empty() {
-                break;
-            }
-        }
-        start = logical_end + 1;
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::text::{TextError, test_renderer};
 
@@ -500,6 +444,12 @@ mod tests {
             reply.state = state;
         }
         message
+    }
+
+    fn message_lines(message: &Message, width: u32, fonts: &Fonts) -> Vec<Line> {
+        let mut layout = MessageLayout::default();
+        layout.update(message, width, fonts);
+        layout.sections().flat_map(|s| s.iter().cloned()).collect()
     }
 
     fn words(line: &Line) -> String {
@@ -592,38 +542,53 @@ mod tests {
         Ok(())
     }
 
+    /// Whatever arrives in whatever pieces, the kept sections give the lines a fresh layout
+    /// gives, and finished blocks are not made again.
     #[test]
-    fn the_input_wraps_and_the_cursor_follows() -> Result<(), TextError> {
+    fn a_growing_reply_is_laid_out_like_a_finished_one() -> Result<(), TextError> {
+        use trellis_proto::ai_events::AiEvent;
+
         let fonts = fonts()?;
-        let empty = input_lines("", 0, 200, &fonts);
-        assert_eq!(empty.lines, [""]);
-        assert_eq!((empty.cursor_line, empty.cursor_x), (0, 0));
-
-        let two = input_lines("ab\ncd", 3, 200, &fonts);
-        assert_eq!(two.lines, ["ab", "cd"]);
-        assert_eq!((two.cursor_line, two.cursor_x), (1, 0), "after the newline");
-        assert_eq!(input_lines("ab\ncd", 2, 200, &fonts).cursor_line, 0);
-        let end = input_lines("ab\n", 3, 200, &fonts);
-        assert_eq!((end.lines.len(), end.cursor_line), (2, 1));
-
-        let text = "one two three four five six seven";
-        let wrapped = input_lines(text, 0, 90, &fonts);
-        assert!(wrapped.lines.len() > 2);
-        assert_eq!(wrapped.lines.concat(), text, "nothing lost");
-        assert!(
-            wrapped.lines.iter().rev().skip(1).all(|l| l.ends_with(' ')),
-            "broken at spaces: {:?}",
-            wrapped.lines
-        );
-        // Every cursor position is on exactly one line, at a position that only grows there.
-        let mut before = (0, 0);
-        for cursor in 0..=text.len() {
-            let at = input_lines(text, cursor, 90, &fonts);
-            let now = (at.cursor_line, at.cursor_x);
-            assert!(cursor == 0 || now > before, "{cursor}: {before:?} {now:?}");
-            before = now;
+        let text = "# Plan\n\nSome **bold words** that wrap around\n- one\n- two\n\n\
+                    ```\nlet x = 1;\n\nlet y = 2;\n```\nand `after` it";
+        let mut model = super::super::model::ChatModel::default();
+        model.editor.insert("q");
+        let _ = model.submit();
+        let mut kept = MessageLayout::default();
+        let check = |kept: &mut MessageLayout, message: Option<&Message>| {
+            let Some(message) = message else {
+                return;
+            };
+            kept.update(message, 150, &fonts);
+            let lines: Vec<Line> = kept.sections().flat_map(|s| s.iter().cloned()).collect();
+            assert_eq!(lines, message_lines(message, 150, &fonts));
+        };
+        for ch in text.chars() {
+            let text = ch.to_string();
+            model.apply(AiEvent::Delta { text });
+            check(&mut kept, model.messages().last());
         }
-        assert_eq!(before.0 + 1, wrapped.lines.len());
+        let sections = |kept: &MessageLayout| kept.sections().cloned().collect::<Vec<_>>();
+        let before = sections(&kept);
+        model.apply(AiEvent::Delta { text: "!".into() });
+        check(&mut kept, model.messages().last());
+        let same = |now: &[Section]| {
+            before
+                .iter()
+                .zip(now)
+                .filter(|(a, b)| Rc::ptr_eq(a, b))
+                .count()
+        };
+        // Heading, paragraph, two items and the code; the last paragraph is new.
+        assert_eq!(same(&sections(&kept)), 5);
+        let text = format!("{text}!");
+        model.apply(AiEvent::Text { text });
+        model.apply(AiEvent::Tool {
+            name: "x".into(),
+            label: "looking".into(),
+        });
+        check(&mut kept, model.messages().last());
+        assert_eq!(same(&sections(&kept)), 5, "becoming final changes nothing");
         Ok(())
     }
 
@@ -636,7 +601,6 @@ mod tests {
         );
         for width in [0, 1, 3] {
             assert_ne!(message_lines(&message, width, &fonts).len(), 0);
-            assert_eq!(input_lines("wide", 4, width, &fonts).lines.concat(), "wide");
         }
         Ok(())
     }
