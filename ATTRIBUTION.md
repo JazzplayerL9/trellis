@@ -233,6 +233,7 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 
 | Project | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
+| **sway** (`sway/tree/view.c`: `view_autoconfigure`, 1.10) | MIT *(behavior reference only; zero code copied)* | The client is sized to its tile minus the border on every side (at least one pixel); a fullscreen view gets the whole output and no border. |
 | **Hyprland** (`example/hyprland.conf`, v0.50.0) | BSD-3-Clause *(default values as reference; zero code copied)* | Corner radius 10, a 2 px gradient border on the focused window, a soft dark shadow, windows opening and closing with a small "pop" on an ease-out curve, and a plain fade between workspaces. |
 | **niri** (wiki: *Configuration: Animations*, *Configuration: Layout*) | GPL-3.0-or-later *(documented behavior only; zero code copied)* | 150 ms ease-out window animations, a downward-offset soft shadow, cutting the shadow out from behind the window, rounding animated sizes to physical pixels. |
 | **SwayFX** (`README.md`) | MIT *(option set as reference; zero code copied)* | `corner_radius` and `shadow_*` as plain per-theme settings; no compositor shadow around clients that draw their own. |
@@ -265,3 +266,15 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **misaki-rs** (`crates.io/crates/misaki-rs`) | MIT *(dependency of cadenzia)* | Text to phonemes, and the `[word](/IPA/)` marks pronunciation fixes are written as. |
 | **Kokoro-82M** (`huggingface.co/hexgrad/Kokoro-82M`) | Apache-2.0 *(model weights; not shipped)* | The voice itself; the user supplies the files. |
 | **PipeWire** `pw-cat` (`src/tools/pw-cat.c`) | MIT *(run as a program)* | `--raw … -` plays samples from stdin; it waits for a full buffer, hence silence after the last word. |
+## Status bar icons and tooltips (`trellis-shell::status_icons`, `layer_shell/tooltip.rs`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `layer_shell/tooltip.rs`. Every shape was drawn for Trellis on its own 16-unit grid; no icon, path data or code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Lucide** (`github.com/lucide-icons/lucide`) | ISC *(visual style only; no path data copied)* | Open line icons with one stroke width and round caps and joins; a leaf, a gauge, a cup and a spark as the subjects. |
+| **waybar** (stock `resources/config.jsonc`) | MIT *(behavior reference only; zero code copied)* | An icon beside each number, chosen per level; the power profile and idle inhibitor as icons only, explained by a tooltip. |
+| **GNOME `adwaita-icon-theme`** symbolic icons | LGPL-3.0 / CC-BY-SA-3.0 *(convention only; no artwork copied)* | A 16 px one-colour grid tinted by the shell; separate level, charging and plugged-in battery states; dimmed volume waves; a leaf for the power saver. |
+| **KDE Plasma** battery and volume applets | GPL-2.0-or-later / LGPL *(behavior reference only)* | Per-level icons and a warning colour for a low battery. |
+| **Apple macOS** menu bar | Proprietary *(visual convention only)* | Marks set off from the shape under them by a clear outline; dimming part of a symbol to show a value. |
+| **GTK** tooltips | LGPL-2.1-or-later *(behavior reference only)* | A 500 ms delay, then moving between neighbouring items without a new delay. |

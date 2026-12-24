@@ -331,7 +331,7 @@ fn composite(srv: &Shared) -> Result<Framebuffer, Box<dyn std::error::Error>> {
     Ok(fb)
 }
 
-/// `rect` shrunk by `inset` on every side (window borders are drawn inside the geometry).
+/// `rect` shrunk by `inset` on every side (a client gets its geometry without the border).
 fn inner(rect: Rect, inset: u32) -> Result<Rect, Box<dyn std::error::Error>> {
     Ok(Rect {
         x: rect.x + i32::try_from(inset)?,
@@ -348,7 +348,7 @@ fn rect_contains(rect: Rect, x: i32, y: i32) -> Result<bool, Box<dyn std::error:
         && y < rect.y + i32::try_from(rect.height)?)
 }
 
-/// Checks every pixel inside the terminal tile (minus its border): the note's fill where the
+/// Checks every pixel of the terminal (its tile minus the border): the note's fill where the
 /// note covers it, otherwise exactly the terminal's latest frame. `note` is the note's
 /// `(outer, inner)` rectangle; its border band (between the two) is the note's own border and
 /// is not checked here.
@@ -367,12 +367,7 @@ fn assert_terminal_tile(
             let expected = match note {
                 Some((_, fill)) if rect_contains(fill, x, y)? => argb_to_rgba(NOTE_FILL),
                 Some((outer, _)) if rect_contains(outer, x, y)? => continue,
-                _ => argb_to_rgba(terminal_pixel(
-                    x - tile.x + i32::try_from(BORDER)?,
-                    y - tile.y + i32::try_from(BORDER)?,
-                    cursor,
-                    focused,
-                )),
+                _ => argb_to_rgba(terminal_pixel(x - tile.x, y - tile.y, cursor, focused)),
             };
             let got = fb.get_pixel(u32::try_from(x)?, u32::try_from(y)?);
             if got != Some(expected) {
@@ -559,12 +554,12 @@ impl Scene {
         )?;
         queue.roundtrip(&mut client)?;
         let tile = window(&srv, "foot")?;
-        assert_eq!(
-            (tile.geometry.width, tile.geometry.height),
-            (u32::try_from(term.width)?, u32::try_from(term.height)?),
-            "the terminal fills its tile"
-        );
         let tile_inner = inner(tile.geometry, BORDER)?;
+        assert_eq!(
+            (tile_inner.width, tile_inner.height),
+            (u32::try_from(term.width)?, u32::try_from(term.height)?),
+            "the terminal fills its tile inside the border"
+        );
         assert_terminal_tile(
             &composite(&srv)?,
             tile_inner,
@@ -623,10 +618,10 @@ impl Scene {
                 .iter()
                 .find(|(tag, _, _)| *tag == NOTE)
                 .map(|&(_, w, h)| (w, h)),
-            Some((640, 140)),
-            "the note's very first configure is already its floating size"
+            Some((636, 136)),
+            "the note's very first configure is already its floating size, inside the border"
         );
-        note.show(&mut self.client, &mut self.queue, &self.dir, (640, 140))?;
+        note.show(&mut self.client, &mut self.queue, &self.dir, (636, 136))?;
         assert_eq!(window(&self.srv, "foot")?.geometry, self.tile.geometry);
         assert_eq!(
             self.client
@@ -824,7 +819,7 @@ fn floating_note_sends_no_configure_to_windows_it_does_not_concern() -> TestResu
             (count(&client, BYSTANDER), count(&client, FOCUSED));
 
         let note = open_note(&mut client, &mut queue)?;
-        note.show(&mut client, &mut queue, &dir, (640, 140))?;
+        note.show(&mut client, &mut queue, &dir, (636, 136))?;
         note.toplevel.destroy();
         note.xdg.destroy();
         note.surface.destroy();
