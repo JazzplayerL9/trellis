@@ -4,7 +4,7 @@
 //! The process outlives its window. Closing the panel destroys the layer surface (so the
 //! compositor hands the keyboard back to the previous window) and keeps the conversation, the
 //! draft and a running reply; opening it again only has to draw. The Wayland protocol handlers
-//! are in [`super::handlers`].
+//! are in `handlers.rs`.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
