@@ -450,7 +450,14 @@ fn the_local_loop_runs_a_tool_on_the_real_desktop_server_and_sends_the_result_ba
             "list_apps",
             "launch_app",
             "set_volume",
-            "set_brightness"
+            "set_brightness",
+            "widget_reference",
+            "create_widget",
+            "update_widget",
+            "list_widgets",
+            "read_widget",
+            "remove_widget",
+            "restore_widget"
         ]
     );
     let second = seen

@@ -290,7 +290,7 @@ endpoint = "http://127.0.0.1:8080"   # an OpenAI-compatible server, plain HTTP
 max_tool_rounds = 8             # 1 to 32
 
 [ai.actions]
-allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness"]
+allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "conjure"]
 ```
 
 - **Providers.** `claude` runs the Claude Code program (`claude`), `gemini` the Antigravity
@@ -304,6 +304,19 @@ allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness"]
 
 What the AI can see and do is described under
 [Security and privacy](../README.md#security-and-privacy) in the README.
+
+## Widgets
+
+```toml
+[conjure]
+enabled = true                  # false hides every widget
+temporary_hours = 24            # 1 to 720: how long one you did not keep stays after its last change
+```
+
+The AI may make widgets while `"conjure"` is in `[ai.actions] allow`, at most 8 temporary ones at a
+time. It cannot keep one or float it above windows; you do that from the widget's right-click menu
+or with `trellis-conjure keep NAME`. Kept widgets are `.rhai` files in `~/.config/trellis/sprouts/`:
+edit one and it changes when you save, add one and it appears, delete one and it is dismissed.
 
 ## Spoken replies
 

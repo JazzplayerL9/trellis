@@ -3,6 +3,7 @@
 //! * [`mcp_server`]: the desktop served to the model over MCP (`trellis-desktop-mcp`);
 //! * [`desktop`]: the live desktop behind it (supervisor state, compositor captures);
 //! * [`action_tools`]: the tools that change the desktop, as far as `[ai.actions]` allows;
+//! * [`conjure_tools`], [`conjure_cli`]: desktop widgets, for the model and for `trellis-conjure`;
 //! * [`action_log`]: reading the audit log of those changes;
 //! * [`provider`]: the provider-neutral [`provider::BrainEvent`] stream and the
 //!   [`provider::Provider`] trait every caller uses;
@@ -25,6 +26,8 @@ pub mod action_log;
 pub mod action_tools;
 pub mod chain;
 pub mod claude;
+pub mod conjure_cli;
+pub mod conjure_tools;
 pub mod desktop;
 pub mod desktop_client;
 pub mod events;

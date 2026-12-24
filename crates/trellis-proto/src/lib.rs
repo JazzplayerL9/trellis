@@ -48,6 +48,7 @@ pub mod capture;
 pub mod chat_signal;
 pub mod claude_cli;
 pub mod config;
+pub mod conjure;
 pub mod contracts;
 pub mod daylight;
 pub mod desktop_apps;
@@ -66,6 +67,7 @@ pub mod speech;
 pub mod state;
 pub mod stay_awake;
 pub mod tool_lifecycle;
+pub mod widget_tool;
 pub mod xdg;
 pub mod zone_place;
 

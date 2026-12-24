@@ -12,8 +12,8 @@ use trellis_proto::{
     AudioState, BatteryStatus, PowerProfile, PowerState, PrivacyState, StateSnapshot,
 };
 use trellis_rhai_host::{
-    BadgeTone, DEFAULT_GRADUATION_THRESHOLD, MAX_SPARKLINE_POINTS, MAX_UI_NODES, RhaiHost,
-    RhaiHostError, SandboxLimits, ToolArchiveStore, UiNode, normalize_package_name,
+    BadgeTone, DEFAULT_GRADUATION_THRESHOLD, MAX_SPARKLINE_POINTS, MAX_UI_NODES, MAX_UI_TREE_TEXT,
+    RhaiHost, RhaiHostError, SandboxLimits, ToolArchiveStore, UiNode, normalize_package_name,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -181,9 +181,25 @@ fn ui_tree_validation_rejects_oversized_trees_bad_progress_and_non_finite_sparkl
         Err(RhaiHostError::InvalidUiTree(_))
     ));
 
+    // Each text is allowed, all of them together are not.
+    let texts = |count| UiNode::Column {
+        children: vec![
+            UiNode::Heading {
+                text: "x".repeat(MAX_UI_TREE_TEXT / 8)
+            };
+            count
+        ],
+    };
+    assert!(texts(8).validate_and_count().is_ok());
+    assert!(matches!(
+        texts(9).validate_and_count(),
+        Err(RhaiHostError::TextLimitExceeded { .. })
+    ));
+
     let bad_progress = UiNode::ProgressBar {
         label: "CPU".to_owned(),
         fraction: 1.5,
+        tone: trellis_rhai_host::BadgeTone::Accent,
     };
     assert!(matches!(
         bad_progress.validate_and_count(),

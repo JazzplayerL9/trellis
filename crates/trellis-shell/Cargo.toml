@@ -20,12 +20,14 @@ path = "src/bin/safe_shell.rs"
 workspace = true
 
 [dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 chrono.workspace = true
 clap.workspace = true
 eframe.workspace = true
 egui.workspace = true
 harfrust.workspace = true
-serde.workspace = true
 skrifa.workspace = true
 rustix.workspace = true
 smithay-client-toolkit = { workspace = true, features = ["calloop"] }
@@ -41,9 +43,11 @@ png.workspace = true
 futures-util.workspace = true
 wayland-client.workspace = true
 libc = "0.2"
+notify.workspace = true
 xkbcommon = { version = "0.8", default-features = false }
 
 [dev-dependencies]
+trellis-ai = { path = "../trellis-ai" }
 trellis-test-support.workspace = true
 smithay.workspace = true
 trellis-comp = { path = "../trellis-comp" }

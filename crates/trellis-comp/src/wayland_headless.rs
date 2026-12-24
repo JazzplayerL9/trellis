@@ -1000,7 +1000,7 @@ impl HeadlessWaylandState {
     /// `None` where a layer surface drawn above the popups takes the pointer.
     fn popup_under_pointer(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
         let (px, py) = self.pointer_pos;
-        if self.free_layer_under_pointer(px, py).is_some() {
+        if self.free_layer_under_pointer(px, py, true).is_some() {
             return None;
         }
         self.visible_popups()
@@ -1087,7 +1087,7 @@ impl HeadlessWaylandState {
                 && let Some(mask) = TagMask::from_tag(tag)
                 // An overlay drawn over the bar (a menu, a launcher) gets the click instead.
                 && self
-                    .free_layer_under_pointer(self.pointer_pos.0, self.pointer_pos.1)
+                    .free_layer_under_pointer(self.pointer_pos.0, self.pointer_pos.1, true)
                     .is_none()
             {
                 self.core.view_tags(mask);
@@ -1171,7 +1171,7 @@ impl HeadlessWaylandState {
         let (px, py) = self.pointer_pos;
         // 0. Other `top`/`overlay` layer surfaces (the `Super+R` menu) are drawn last, above
         // popups and everything else.
-        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py) {
+        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py, true) {
             return Some(PointerHit::other(surface, origin));
         }
         if let Some((popup, origin)) = self.popup_under_pointer() {
@@ -1249,7 +1249,9 @@ impl HeadlessWaylandState {
                 }
             }
         }
-        None
+        // 4. `bottom`/`background` layer surfaces (the desktop widgets), under every window.
+        self.free_layer_under_pointer(px, py, false)
+            .map(|(surface, origin)| PointerHit::other(surface, origin))
     }
 
     /// The hit on window `summary`, whose frame the pointer is in. On its border that is the

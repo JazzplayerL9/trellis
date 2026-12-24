@@ -21,6 +21,7 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::conjure::ConjureStep;
 use crate::error::ProtoError;
 use crate::state::Rect;
 
@@ -60,6 +61,8 @@ pub enum ActionGroup {
     Volume,
     /// Set the screen brightness.
     Brightness,
+    /// Conjure desktop widgets, change them and dismiss them (`trellis-conjure`).
+    Conjure,
     /// Ask a window to close (off by default: an app may discard unsaved work).
     #[serde(alias = "close_window")]
     Close,
@@ -67,7 +70,7 @@ pub enum ActionGroup {
 
 impl ActionGroup {
     /// Every group.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
@@ -75,11 +78,12 @@ impl ActionGroup {
         Self::Launch,
         Self::Volume,
         Self::Brightness,
+        Self::Conjure,
         Self::Close,
     ];
 
     /// The groups allowed when the user's config says nothing: everything but [`Self::Close`].
-    pub const DEFAULT: [Self; 7] = [
+    pub const DEFAULT: [Self; 8] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
@@ -87,6 +91,7 @@ impl ActionGroup {
         Self::Launch,
         Self::Volume,
         Self::Brightness,
+        Self::Conjure,
     ];
 
     /// The name used in config files and on command lines.
@@ -100,6 +105,7 @@ impl ActionGroup {
             Self::Launch => "launch",
             Self::Volume => "volume",
             Self::Brightness => "brightness",
+            Self::Conjure => "conjure",
             Self::Close => "close",
         }
     }
@@ -129,7 +135,7 @@ impl std::str::FromStr for ActionGroup {
 ///
 /// ```toml
 /// [ai.actions]
-/// allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness"]
+/// allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "conjure"]
 /// ```
 ///
 /// `allow = []` makes the AI read-only again.
@@ -307,6 +313,15 @@ pub enum DesktopAction {
         /// Percent, at least [`MIN_ACTION_BRIGHTNESS_PCT`].
         percent: u8,
     },
+    /// Change the desktop's widgets. The supervisor only admits and logs this; the caller then
+    /// has `trellis-shell --widget-tool` do it.
+    Conjure {
+        /// What kind of change.
+        step: ConjureStep,
+        /// The widget's name, for the audit log only ([`crate::conjure::logged_name`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        widget: Option<String>,
+    },
 }
 
 impl DesktopAction {
@@ -322,6 +337,7 @@ impl DesktopAction {
             Self::CloseWindow { .. } => ActionGroup::Close,
             Self::SetVolume { .. } => ActionGroup::Volume,
             Self::SetBrightness { .. } => ActionGroup::Brightness,
+            Self::Conjure { .. } => ActionGroup::Conjure,
         }
     }
 
@@ -347,11 +363,17 @@ impl DesktopAction {
             {
                 invalid("Brightness is 5 to 100 percent.")
             }
+            Self::Conjure {
+                widget: Some(name), ..
+            } if !crate::conjure::is_logged_name(name) => {
+                invalid("A widget's name is lower-case letters, digits and dashes here.")
+            }
             Self::FocusWindow { .. }
             | Self::CloseWindow { .. }
             | Self::LaunchApp { .. }
             | Self::SetVolume { .. }
-            | Self::SetBrightness { .. } => Ok(()),
+            | Self::SetBrightness { .. }
+            | Self::Conjure { .. } => Ok(()),
         }
     }
 

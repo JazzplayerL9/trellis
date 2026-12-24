@@ -146,6 +146,8 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+E` | Log out, at once and without asking |
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
 | Volume, mute, microphone mute, brightness, play, next, previous, stop | What the key says, also while locked |
+| **On a widget** | |
+| Drag / right-click | Move it / its menu: keep, float, dismiss, forget |
 | **In the chat panel** | |
 | `Enter` / `Shift+Enter` | Send / new line |
 | `Ctrl+.` | Stop the reply |
@@ -172,6 +174,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
+| Widgets made by the AI (`trellis-conjure`) | Tested, with a stand-in for the AI; new |
 | Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
 | Spoken replies (`trellis-speak`) | Tested with a stand-in voice |
 | Notifications | Cards and bell seen on hardware; buttons and history only tested; no sounds, no SVG icons |
@@ -192,11 +195,27 @@ Bluetooth controls. Plugging in a second screen is implemented, but not confirme
 **In progress:** AI memory, terminal commands that you approve one by one, push-to-talk, and MCP
 servers in separate workshop chats. See the [roadmap](./docs/ROADMAP.md).
 
-<!-- CONJURE: placeholder. When trellis-conjure is merged, replace this paragraph with what it
-     does, how to start it and its limits; add its row to the table above, its keys to the key
-     table, and what it may see and do to "Security and privacy". -->
-**Also in progress: widgets made by the AI (`trellis-conjure`).** Ask for a small tool, such as a
-network monitor, and get one. It is not in this version.
+## Widgets made by the AI
+
+![Three widgets: a day overview, a focus timer and a system monitor](./docs/screenshots/trellis-widgets.png)
+
+Press `Super+Space` and type *"conjure me a widget with the battery and a countdown to 5 PM"*, or
+run `trellis-conjure a battery widget with a countdown to 5 PM`. The AI writes a small script, tries
+it out, looks at a picture of the result and puts it on your desktop, under your windows. Ask for
+changes in the same conversation.
+
+- Drag a widget to move it. Right-click it to keep it, float it above windows, dismiss it or
+  forget it. Only you can keep or float one; the AI cannot.
+- A widget you do not keep goes away 24 hours after its last change. `trellis-conjure list` shows
+  dismissed ones and `trellis-conjure restore NAME` brings one back.
+- Kept widgets are files in `~/.config/trellis/sprouts/` that you can edit. If the AI changes one
+  later, its menu says so and can undo it.
+- `trellis-conjure list`, `show`, `keep`, `remove` and `restore` work without the AI. Three
+  examples are in
+  [`examples/widgets`](./crates/trellis-rhai-host/examples/widgets).
+
+Widgets can show the time, battery, volume, window counts, processor, memory and temperature, and
+have buttons and checkboxes. They cannot yet show network traffic, web content or files.
 
 ## Security and privacy
 
@@ -210,15 +229,24 @@ Workshop note while its worker is running. It does not watch the screen or liste
 one on a tag you are not looking at. You do not confirm each look; the panel shows it.
 
 **What it can do.** Focus, move and arrange windows, switch tags, start installed apps, and set
-volume and brightness. These run without asking. Closing windows is off by default. It has no way
+volume and brightness, and put widgets on the desktop, change and dismiss them. These run without
+asking. Closing windows is off by default. It has no way
 to type, click, run commands, or read files. `[ai.actions] allow = []` makes it read-only.
 Actions are rate-limited and logged on your computer without window titles.
 
 `gemini` is a plain chat: it gets your words only, no window list, no screenshots and no actions.
 
+**What a widget can do.** The AI writes its script, so the script is treated as untrusted. It can
+read what widgets show (see above) and its own few stored values, nothing else: no files, network,
+programs, keyboard or window titles. Time, size and memory are limited. It could still show
+something misleading; the pointer reveals its name and that it is a widget. Nothing runs or shows
+during Privacy Blackout. Leave `"conjure"` out of `[ai.actions] allow` to stop the AI from making
+widgets, or set `enabled = false` under `[conjure]` to hide them all.
+
 **What leaves your computer.** Your question goes to the provider that answers: Anthropic for
 `claude`, Google for `gemini`. What the AI looked at, the window list and screenshots, goes to
-`claude` only. With `local`, everything goes to the server address you configured, over plain HTTP. If the first provider is unavailable, the next in
+`claude` only. With `local`, everything goes to the server address you configured,
+over plain HTTP. If the first provider is unavailable, the next in
 your list is asked, so remove those you do not want: `providers = ["claude"]`. Spoken replies are
 made on your computer. Trellis itself sends no usage data.
 
@@ -263,13 +291,13 @@ repository offers it, or by asking for a private contact in an issue without det
 | :-- | :-- |
 | `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake`. |
 | `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, reads battery and audio. |
-| `trellis-shell` | Everything you see besides windows: bar, tray, notifications, chat panel, note popup, drawer, lock screen. Also `trellis-safe-shell`. |
-| `trellis-ai` | Asks the AI providers, and gives them the desktop as tools (`trellis-desktop-mcp`). |
+| `trellis-shell` | Everything you see besides windows: bar, tray, notifications, chat panel, note popup, drawer, widgets, lock screen. Also `trellis-safe-shell`. |
+| `trellis-ai` | Asks the AI providers, and gives them the desktop as tools (`trellis-desktop-mcp`). Also `trellis-conjure`. |
 | `trellis-speak` | The built-in voice. |
 | `trellis-workshop` | Notes and the background worker. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
-| `trellis-rhai-host` | Small sandboxed scripts for the tools drawer. |
+| `trellis-rhai-host` | The sandbox for widget scripts and the tools drawer, and where widgets are stored. |
 | `trellis-boot-guard` | Boot fallback and the rescue console `trellis-rescue-tui`. |
 | `trellis-proto`, `trellis-client`, `trellis-test-support` | Shared types and settings, a small client, test helpers. |
 

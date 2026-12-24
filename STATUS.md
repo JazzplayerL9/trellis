@@ -16,7 +16,6 @@ user's go-ahead.
 
 Being built on branches, not in `dev`:
 
-- `trellis-conjure`: widgets made by the AI. Expected before the merge to `main`; the README has a marked place for it.
 - AI memory
 - Terminal commands the user approves one by one
 - Push-to-talk
@@ -101,7 +100,7 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 
 The agreed order is in the [roadmap](./docs/ROADMAP.md#what-comes-next). Before the merge to `main`:
 
-1. Merge `trellis-conjure` and fill in its place in the README.
+1. Try `trellis-conjure` on the laptop with the real provider: conjuring, dragging, the menu, floating, after a reload and a login, hiding on lock and in Privacy Blackout.
 2. Check the two security fixes with the real programs: one Workshop batch with a build in the sandbox, one Claude question that looks at the desktop, one Gemini question.
 3. Try the list under "Not yet confirmed on hardware" in a live session.
 4. Decide about the `cargo mutants` and Miri runs that Rule #8 asks for before a merge to `main`.
@@ -141,6 +140,7 @@ checked. The full text of Session 19 and earlier is in the
 | Work | Commits |
 | :-- | :-- |
 | Touchpad scrolls are ended with `axis_stop` and wheel steps are passed on (Firefox stopped scrolling on hardware; not yet confirmed there) | `fix(comp): end touchpad scrolls` |
+| Conjure: widgets the AI makes from a sentence, as sandboxed Rhai scripts; independent security review, its three must-fix findings fixed. Later: pausing by total running time, a watchdog, a permanent mark on floating AI widgets, `read_widget` in the rate limit and log, a blackout that begins during a tool call. Not yet tried on hardware or with a real provider | `trellis-conjure` |
 | Security: Gemini is chat only; the Workshop worker is caged, gets no window titles, and pictures only where allowed; Claude runs with unknown tools are stopped; a stopped worker's commits never reach the project | `ai-step0` |
 | Video no longer freezes: a frame request without a new buffer is answered without a redraw (hardware: 46 fps shown instead of 30, longest gap 100 ms instead of 850, under build load) | `bda5ebc` |
 | Cheaper redraws: only damaged parts of `wl_shm` buffers are copied and uploaded, wake-ups instead of a 16 ms timer, `TRELLIS_PERF_LOG` | `434539e` |

@@ -1,0 +1,704 @@
+//! `trellis-shell --widget-tool`: carries out one widget request of the desktop's AI.
+//!
+//! `trellis-desktop-mcp` starts this process for each call, writes one JSON [`WidgetRequest`] to its
+//! stdin and reads one JSON [`WidgetReply`](Reply) from its stdout. The MCP server itself therefore links
+//! neither the script engine nor the drawing code, and a script that found a way around the
+//! sandbox's limits would take down only this process, which its caller also gives a deadline.
+//!
+//! The caller passes the desktop state it got from the supervisor, so a script is tried out
+//! against the real thing, and nothing runs during Privacy Blackout, when it gets none.
+//!
+//! # What a script goes through before it is stored
+//! It compiles, it draws, every button and checkbox in it works, and the result fits on a card.
+//! Whatever fails is the reply, with its line, and the desktop stays as it was. What worked
+//! comes back as a picture, so the model judges what the user sees.
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+use base64::Engine as _;
+use chrono::Utc;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use trellis_proto::widget_tool::{WidgetReply as Reply, WidgetRequest};
+use trellis_proto::{OutputState, StateSnapshot};
+use trellis_rhai_host::api::state::state_map;
+use trellis_rhai_host::widgets::{StoredWidget, brief};
+use trellis_rhai_host::{
+    NewWidget, Origin, RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetStorage, WidgetStore,
+};
+
+use super::app::{is_running, lock_path};
+use super::card::{Card, Contents, MAX_CONTENT_HEIGHT};
+use super::place::{PLACE_NAMES, Size, named};
+use super::scene::Look;
+use super::system::Sampler;
+use super::{WidgetsError, preview};
+use crate::text::TextRenderer;
+use crate::theme::ResolvedTheme;
+
+/// Largest request read, in bytes: a script, a snapshot and room to spare.
+const MAX_REQUEST: u64 = 4 * 1024 * 1024;
+
+/// Stored widgets listed.
+const LISTED_STORED: u32 = 20;
+
+/// Why a call failed, in a sentence for the model.
+type Refusal = String;
+
+/// Most memory this process may use for its data: a script runs into the sandbox's limits long
+/// before, but one that found a way around them must not take the desktop's memory.
+pub const MAX_MEMORY: u64 = 256 * 1024 * 1024;
+
+/// Limits this whole process to [`MAX_MEMORY`], and leaves no core dump, which would hold the
+/// desktop's state. Only for `trellis-shell --widget-tool`, before it reads anything.
+///
+/// # Errors
+/// [`WidgetsError::Io`] if the kernel refuses.
+pub fn limit_process() -> Result<(), WidgetsError> {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    for (what, most) in [(Resource::Data, MAX_MEMORY), (Resource::Core, 0)] {
+        let limit = Rlimit {
+            current: Some(most),
+            maximum: Some(most),
+        };
+        setrlimit(what, limit).map_err(std::io::Error::from)?;
+    }
+    Ok(())
+}
+
+/// Carries out the request on `input` and writes the reply to `output`.
+///
+/// # Errors
+/// [`WidgetsError`] when the request cannot be read or the archive cannot be opened. A call that
+/// fails is a [`Reply`].
+pub fn run_widget_tool(input: impl Read, mut output: impl Write) -> Result<(), WidgetsError> {
+    let mut text = String::new();
+    input.take(MAX_REQUEST).read_to_string(&mut text)?;
+    let request: WidgetRequest = serde_json::from_str(&text).map_err(RhaiHostError::from)?;
+    let (Some(db), Some(folder)) = (
+        WidgetStore::default_db_path(),
+        WidgetStore::default_folder(),
+    ) else {
+        return Err(WidgetsError::NoHome);
+    };
+    let config = &request.snapshot.config.theme;
+    let tools = Tools {
+        store: WidgetStore::open(&db, &folder)?.with_lifetime(chrono::TimeDelta::hours(i64::from(
+            request.snapshot.config.conjure.temporary_hours,
+        ))),
+        host: RhaiHost::default(),
+        look: preview::look(
+            TextRenderer::system(&config.font_family),
+            ResolvedTheme::current(config),
+        ),
+        showing: is_showing(),
+        snapshot: *request.snapshot,
+    };
+    let reply = tools.call(&request.tool, &request.args);
+    let line = serde_json::to_string(&reply).map_err(RhaiHostError::from)?;
+    output.write_all(line.as_bytes())?;
+    Ok(output.flush()?)
+}
+
+/// Whether this display's widget process is there to show anything.
+fn is_showing() -> bool {
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    trellis_proto::runtime_paths::runtime_base_dir()
+        .is_ok_and(|dir| is_running(&lock_path(&dir, &display)))
+}
+
+/// Everything a call needs.
+pub struct Tools {
+    /// The archive.
+    pub store: WidgetStore,
+    /// The sandbox.
+    pub host: RhaiHost,
+    /// How pictures are drawn.
+    pub look: Look,
+    /// Whether the desktop's widget process is running.
+    pub showing: bool,
+    /// The desktop.
+    pub snapshot: StateSnapshot,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateArgs {
+    name: String,
+    script: String,
+    description: Option<String>,
+    place: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateArgs {
+    name: String,
+    script: Option<String>,
+    title: Option<String>,
+    place: Option<String>,
+    on_top: Option<bool>,
+    #[serde(default)]
+    keep: bool,
+    #[serde(default)]
+    undo: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameArgs {
+    name: String,
+}
+
+fn no_args(args: &Value) -> Result<(), Refusal> {
+    if args.as_object().is_some_and(serde_json::Map::is_empty) {
+        Ok(())
+    } else {
+        Err("This tool takes no arguments.".to_owned())
+    }
+}
+
+fn parse<T: DeserializeOwned>(args: &Value) -> Result<T, Refusal> {
+    T::deserialize(args).map_err(|e| format!("Those arguments do not fit the tool: {e}."))
+}
+
+fn sentence(err: &RhaiHostError) -> Refusal {
+    match err {
+        RhaiHostError::ToolNotFound(name) => {
+            format!("There is no widget called {name}. list_widgets shows their names.")
+        }
+        RhaiHostError::ActiveSlugCollision { slug: name } => format!(
+            "There is already a widget called {name}. Change it with update_widget, or pick \
+             another name."
+        ),
+        other => brief(&other.to_string()),
+    }
+}
+
+impl Tools {
+    /// Carries out `tool`.
+    #[must_use]
+    pub fn call(&self, tool: &str, args: &Value) -> Reply {
+        let result = if self.snapshot.privacy.active {
+            Err("Privacy Blackout is on, so no widget runs.".to_owned())
+        } else {
+            match tool {
+                "widget_reference" => no_args(args).map(|()| Reply {
+                    text: trellis_rhai_host::reference(),
+                    ..Reply::default()
+                }),
+                "create_widget" => parse(args).and_then(|args| self.create(&args)),
+                "update_widget" => parse(args).and_then(|args| self.update(&args)),
+                "list_widgets" => no_args(args).and_then(|()| self.list()),
+                "read_widget" => parse(args).and_then(|args| self.read(&args)),
+                "remove_widget" => parse(args).and_then(|args| self.remove(&args)),
+                "restore_widget" => parse(args).and_then(|args| self.restore(&args)),
+                other => Err(format!("There is no widget tool called {other}.")),
+            }
+        };
+        result.unwrap_or_else(|text| Reply {
+            text,
+            png: None,
+            is_error: true,
+        })
+    }
+
+    /// Tries `script` with `storage`; the card it makes, or what is wrong with it.
+    fn try_out(&self, title: &str, script: &str, storage: WidgetStorage) -> Result<Card, Refusal> {
+        let script = self.host.compile(script).map_err(|e| sentence(&e))?;
+        let mut sampler = Sampler::default();
+        if script.reads_system() {
+            sampler.sample();
+        }
+        let input = WidgetInput {
+            state: state_map(&self.snapshot, sampler.readings()),
+            storage,
+            ..WidgetInput::new(&self.snapshot, sampler.readings())
+        };
+        let output = self.host.check(&script, &input).map_err(|e| sentence(&e))?;
+        let card = Card::at_rest(title, Contents::Tree(output.tree), output.width);
+        if let Some(height) = card.too_tall(&self.look) {
+            return Err(format!(
+                "It is at least {height} pixels tall, and a widget shows at most {MAX_CONTENT_HEIGHT}. \
+                 Show less, or use rows and a larger widget_width."
+            ));
+        }
+        Ok(card)
+    }
+
+    fn pictured(&self, text: String, card: &Card) -> Result<Reply, Refusal> {
+        let png = preview::png(card, &self.look)?;
+        Ok(Reply {
+            text,
+            png: Some(base64::engine::general_purpose::STANDARD.encode(png)),
+            is_error: false,
+        })
+    }
+
+    fn create(&self, args: &CreateArgs) -> Result<Reply, Refusal> {
+        let place = args.place.as_deref();
+        check_place(place)?;
+        let card = self.try_out(&args.name, &args.script, WidgetStorage::default())?;
+        let new = NewWidget {
+            title: &args.name,
+            description: args.description.as_deref().unwrap_or_default(),
+            script: &args.script,
+        };
+        let widget = self
+            .store
+            .create(new, Utc::now())
+            .map_err(|e| sentence(&e))?;
+        self.put(&widget, place, &card)?;
+        let text = format!(
+            "The widget \"{}\" is on the desktop (name for the other tools: {}). It is \
+             temporary: it goes away {} h after its last change unless the user keeps it, \
+             with its menu. Look at the picture and fix what does not look right.{}{}",
+            widget.title,
+            widget.slug,
+            self.snapshot.config.conjure.temporary_hours,
+            histories(&args.script),
+            self.visibility(&widget)
+        );
+        self.pictured(text, &card)
+    }
+
+    fn update(&self, args: &UpdateArgs) -> Result<Reply, Refusal> {
+        let store = &self.store;
+        let place = args.place.as_deref();
+        check_place(place)?;
+        if args.undo && args.script.is_some() {
+            return Err("Give either a script or undo, not both.".to_owned());
+        }
+        let widget = store.find(&args.name).map_err(|e| sentence(&e))?;
+        // Everything that can be wrong with the call comes before the first change.
+        if let Some(script) = &args.script {
+            self.try_out(&widget.title, script, widget.storage.clone())?;
+        }
+        let slug = &widget.slug;
+        let change = || -> trellis_rhai_host::Result<Widget> {
+            if let Some(title) = &args.title {
+                store.set_title(slug, title)?;
+            }
+            if let Some(script) = &args.script {
+                store.set_script(slug, script, Utc::now())?;
+            }
+            if args.undo {
+                store.undo(slug, Utc::now())?;
+            }
+            if let Some(on_top) = args.on_top {
+                store.set_on_top(widget.id, on_top)?;
+            }
+            if args.keep {
+                store.keep(slug)?;
+            }
+            store.find(slug)
+        };
+        let widget = change().map_err(|e| sentence(&e))?;
+        let state = if widget.kept {
+            "The user has kept it, as a file in ~/.config/trellis/sprouts; its menu shows that you \
+             changed it and lets them undo that."
+        } else {
+            "It is temporary."
+        };
+        let text = format!(
+            "\"{}\" is changed. {state} update_widget with undo goes back to the script before.{}",
+            widget.title,
+            self.visibility(&widget)
+        );
+        match self.try_out(&widget.title, &widget.script, widget.storage.clone()) {
+            Ok(card) => {
+                self.put(&widget, place, &card)?;
+                self.pictured(text, &card)
+            }
+            // An older script may not work any more.
+            Err(why) => Ok(Reply {
+                text: format!("{text} Its script does not work, though: {why}"),
+                ..Reply::default()
+            }),
+        }
+    }
+
+    fn list(&self) -> Result<Reply, Refusal> {
+        let list = || -> trellis_rhai_host::Result<Value> {
+            let active: Vec<Value> = self.store.active()?.iter().map(described).collect();
+            let stored: Vec<Value> = self
+                .store
+                .stored(LISTED_STORED)?
+                .into_iter()
+                .map(|w: StoredWidget| {
+                    json!({ "name": w.slug, "title": w.title, "description": w.description,
+                            "dismissed_at": w.stored_at })
+                })
+                .collect();
+            Ok(json!({ "on_the_desktop": active, "dismissed": stored }))
+        };
+        let list = list().map_err(|e| sentence(&e))?;
+        Ok(Reply {
+            text: serde_json::to_string_pretty(&list).unwrap_or_default(),
+            ..Reply::default()
+        })
+    }
+
+    fn read(&self, args: &NameArgs) -> Result<Reply, Refusal> {
+        let widget = self.store.find(&args.name).map_err(|e| sentence(&e))?;
+        let details = serde_json::to_string_pretty(&described(&widget)).unwrap_or_default();
+        let stored = serde_json::to_string(&widget.storage).unwrap_or_default();
+        let text = format!(
+            "{details}\n\nStored values: {stored}\n\nScript:\n```\n{}\n```",
+            widget.script
+        );
+        match self.try_out(&widget.title, &widget.script, widget.storage) {
+            Ok(card) => self.pictured(text, &card),
+            Err(why) => Ok(Reply {
+                text: format!("{text}\n\nIt does not work: {why}"),
+                ..Reply::default()
+            }),
+        }
+    }
+
+    fn remove(&self, args: &NameArgs) -> Result<Reply, Refusal> {
+        let stored = self.store.put_away(&args.name).map_err(|e| sentence(&e))?;
+        Ok(Reply {
+            text: format!(
+                "\"{}\" is dismissed. restore_widget with the name {} brings it back.",
+                stored.title, stored.slug
+            ),
+            ..Reply::default()
+        })
+    }
+
+    fn restore(&self, args: &NameArgs) -> Result<Reply, Refusal> {
+        let widget = self
+            .store
+            .find_stored(&args.name)
+            .and_then(|stored| self.store.restore(stored.id, Utc::now()))
+            .map_err(|e| sentence(&e))?;
+        Ok(Reply {
+            text: format!(
+                "\"{}\" is back on the desktop as {}, temporary until the user keeps it.{}",
+                widget.title,
+                widget.slug,
+                self.visibility(&widget)
+            ),
+            ..Reply::default()
+        })
+    }
+
+    /// The output widgets are on, and its size without the bar.
+    fn output(&self) -> Option<(&OutputState, Size)> {
+        let wm = &self.snapshot.wm;
+        // The widget process uses the first output it is told about.
+        let output = wm.outputs.first()?;
+        let bar = &self.snapshot.config.bar;
+        let bar = if bar.enabled {
+            u32::from(bar.height_px)
+        } else {
+            0
+        };
+        let height = output.geometry.height.saturating_sub(bar);
+        Some((output, (output.geometry.width, height)))
+    }
+
+    /// Moves `widget` to the place called `place`.
+    fn put(&self, widget: &Widget, place: Option<&str>, card: &Card) -> Result<(), Refusal> {
+        let (Some(place), Some((output, area))) = (place, self.output()) else {
+            return Ok(());
+        };
+        let size = card.compose(&self.look).size;
+        let size = (size.0 / self.look.scale, size.1 / self.look.scale);
+        named(place, size, area).map_or(Ok(()), |place| {
+            self.store
+                .set_place(widget.id, &output.name, place)
+                .map_err(|e| sentence(&e))
+        })
+    }
+
+    /// What keeps the user from seeing `widget` right now, for the model to pass on.
+    fn visibility(&self, widget: &Widget) -> String {
+        if !self.snapshot.config.conjure.enabled {
+            return " Widgets are turned off (enabled under [conjure] in trellis.toml), so it is \
+                    not visible."
+                .to_owned();
+        }
+        if !self.showing {
+            return " The desktop's widget process is not running, so it is not visible yet; \
+                    trellis-reload starts it."
+                .to_owned();
+        }
+        let covered = self.output().is_some_and(|(output, _)| {
+            self.snapshot
+                .wm
+                .windows
+                .iter()
+                .any(|w| w.output == output.name && w.tag_mask & output.selected_tags != 0)
+        });
+        if covered && !widget.on_top {
+            " Windows on this workspace cover the desktop, and widgets lie under them: tell the \
+             user it is there, and that its menu (right-click) can float it above windows."
+                .to_owned()
+        } else {
+            String::new()
+        }
+    }
+}
+
+fn check_place(place: Option<&str>) -> Result<(), Refusal> {
+    match place {
+        Some(name) if !PLACE_NAMES.contains(&name) => {
+            Err(format!("place is one of {}.", PLACE_NAMES.join(", ")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A remark for scripts whose picture cannot show what the desktop will.
+fn histories(script: &str) -> &'static str {
+    if script.contains("_history") {
+        " Its history chart has one point in the picture and fills up while the widget runs."
+    } else {
+        ""
+    }
+}
+
+fn described(widget: &Widget) -> Value {
+    let mut entry = json!({
+        "name": widget.slug,
+        "title": widget.title,
+        "description": widget.description,
+        "kept": widget.kept,
+        "on_top": widget.on_top,
+        "made_by": match widget.origin { Origin::Ai => "you", Origin::User => "the user" },
+    });
+    if let Some(fields) = entry.as_object_mut() {
+        if let Some(at) = widget.expires_at {
+            fields.insert("goes_away_at".to_owned(), json!(at.to_rfc3339()));
+        }
+        if let Some(error) = &widget.error {
+            fields.insert("error".to_owned(), json!(error));
+        }
+    }
+    entry
+}
+
+/// A tool set on its own archive below `dir`, for tests.
+///
+/// # Errors
+/// The archive could not be created.
+pub fn tools_in(dir: &Path, look: Look) -> trellis_rhai_host::Result<Tools> {
+    Ok(Tools {
+        store: WidgetStore::open(&dir.join("tools.db"), &dir.join("sprouts"))?,
+        host: RhaiHost::default(),
+        look,
+        showing: true,
+        snapshot: StateSnapshot::default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use trellis_proto::WindowSummary;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct Fixture {
+        dir: PathBuf,
+        tools: Tools,
+    }
+
+    impl Fixture {
+        fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
+            let dir =
+                std::env::temp_dir().join(format!("trellis-tool-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let theme = ResolvedTheme::from_config(&trellis_proto::config::ThemeConfig::default());
+            let look = preview::look(Arc::new(TextRenderer::pixel_fallback()), theme);
+            let mut tools = tools_in(&dir, look)?;
+            tools.snapshot.wm.outputs = vec![OutputState::default()];
+            Ok(Self { dir, tools })
+        }
+
+        fn ok(&self, tool: &str, args: &Value) -> Result<Reply, String> {
+            let reply = self.tools.call(tool, args);
+            if reply.is_error {
+                Err(format!("{tool}: {}", reply.text))
+            } else {
+                Ok(reply)
+            }
+        }
+
+        fn refused(&self, tool: &str, args: &Value) -> String {
+            let reply = self.tools.call(tool, args);
+            assert!(reply.is_error, "{tool} {args}: {}", reply.text);
+            reply.text
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_widget_is_made_changed_kept_removed_and_brought_back() -> TestResult {
+        let f = Fixture::new("life")?;
+        let made = f.ok(
+            "create_widget",
+            &json!({ "name": "Tea Timer", "script": "ui_big(\"3:00\")", "place": "top-left" }),
+        )?;
+        assert!(made.text.contains("tea-timer"), "{}", made.text);
+        let png =
+            base64::engine::general_purpose::STANDARD.decode(made.png.ok_or("no picture")?)?;
+        assert!(png.starts_with(b"\x89PNG"));
+        let id = f.tools.store.find("tea-timer")?.id;
+        let place = f.tools.store.place(id, "default")?.ok_or("no place")?;
+        assert_eq!((place.x, place.y), (24, 24));
+
+        f.ok(
+            "update_widget",
+            &json!({ "name": "tea-timer", "script": "ui_big(\"4:00\")", "keep": true,
+                     "title": "Tea", "on_top": true }),
+        )?;
+        let widget = f.tools.store.find("tea-timer")?;
+        assert!(widget.kept && widget.on_top);
+        assert_eq!(widget.title, "Tea");
+        let file = std::fs::read_to_string(f.dir.join("sprouts/tea-timer.rhai"))?;
+        assert_eq!(file, "ui_big(\"4:00\")");
+        f.ok(
+            "update_widget",
+            &json!({ "name": "tea-timer", "undo": true }),
+        )?;
+        assert_eq!(f.tools.store.find("tea-timer")?.script, "ui_big(\"3:00\")");
+
+        let read = f.ok("read_widget", &json!({ "name": "tea-timer" }))?;
+        assert!(read.text.contains("ui_big(\"3:00\")") && read.png.is_some());
+        let removed = f.ok("remove_widget", &json!({ "name": "tea-timer" }))?;
+        assert!(removed.text.contains("tea-timer"), "{}", removed.text);
+        assert!(
+            f.refused("read_widget", &json!({ "name": "tea-timer" }))
+                .contains("list_widgets")
+        );
+        assert!(
+            f.ok("list_widgets", &json!({}))?
+                .text
+                .contains("\"dismissed\"")
+        );
+        f.ok("restore_widget", &json!({ "name": "Tea" }))?;
+        assert_eq!(f.tools.store.active()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_script_that_does_not_work_changes_nothing_and_says_where() -> TestResult {
+        let f = Fixture::new("bad")?;
+        let create =
+            |script: &str| f.refused("create_widget", &json!({ "name": "Bad", "script": script }));
+        assert!(create("let x = 1;\nlet y = ;").contains("line 2"));
+        assert!(create("let x = 1;\n\nnope()").contains("line 3"));
+        assert!(create("loop { }").contains("operation"));
+        assert!(create("let x = 42;").contains("semicolon"));
+        let broken_button = "fn act() { nope() }\nui_button(\"Go\", \"act\")";
+        assert!(create(broken_button).contains("\"Go\""));
+        let tall = "let r = []; for i in 0..60 { r.push(ui_label(\"x\")); } ui_column(r)";
+        assert!(create(tall).contains("pixels tall"));
+        assert_eq!(f.tools.store.active()?.len(), 0);
+
+        let good = json!({ "name": "Good", "script": "ui_label(\"a\")" });
+        f.ok("create_widget", &good)?;
+        assert!(f.refused("create_widget", &good).contains("update_widget"));
+        let bad = json!({ "name": "good", "script": "nope()", "title": "New" });
+        f.refused("update_widget", &bad);
+        let widget = f.tools.store.find("good")?;
+        assert_eq!(
+            (widget.script.as_str(), widget.title.as_str()),
+            ("ui_label(\"a\")", "Good")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_script_cannot_flood_the_model_with_an_error() -> TestResult {
+        let f = Fixture::new("long")?;
+        let script = "let s = \"ab\"; s.pad(9000, \"b\"); throw s";
+        let why = f.refused("create_widget", &json!({ "name": "L", "script": script }));
+        assert!(
+            why.contains("abbb") && why.len() < 400,
+            "{} bytes",
+            why.len()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn arguments_that_do_not_belong_are_refused() -> TestResult {
+        let f = Fixture::new("args")?;
+        for (tool, args) in [
+            ("create_widget", json!({ "name": "A" })),
+            (
+                "create_widget",
+                json!({ "name": "A", "script": "ui_label(1)", "path": "/etc" }),
+            ),
+            (
+                "create_widget",
+                json!({ "name": "A", "script": "ui_label(1)", "place": "moon" }),
+            ),
+            (
+                "create_widget",
+                json!({ "name": "", "script": "ui_label(1)" }),
+            ),
+            ("update_widget", json!({ "name": "../../x", "keep": true })),
+            (
+                "update_widget",
+                json!({ "name": "a", "undo": true, "script": "1" }),
+            ),
+            ("restore_widget", json!({ "name": "a" })),
+            ("remove_widget", json!({ "name": "a" })),
+            ("list_widgets", json!({ "all": true })),
+            ("forget_widget", json!({ "name": "a" })),
+        ] {
+            f.refused(tool, &args);
+        }
+        assert_eq!(f.tools.store.active()?.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_model_hears_why_the_user_may_not_see_it() -> TestResult {
+        let mut f = Fixture::new("seen")?;
+        let make = |f: &Fixture, name: &str| {
+            f.ok(
+                "create_widget",
+                &json!({ "name": name, "script": "ui_label(1)" }),
+            )
+            .map(|r| r.text)
+        };
+        assert!(!make(&f, "One")?.contains("cover"));
+        f.tools.snapshot.wm.windows = vec![serde_json::from_value::<WindowSummary>(json!({
+            "id": 1, "app_id": "foot", "title": "", "output": "default", "tag_mask": 1,
+            "floating": false, "fullscreen": false, "urgent": false,
+            "geometry": { "x": 0, "y": 0, "width": 9, "height": 9 }, "pid": null
+        }))?];
+        assert!(make(&f, "Two")?.contains("right-click"));
+        f.tools.showing = false;
+        assert!(make(&f, "Three")?.contains("not running"));
+        f.tools.snapshot.privacy.active = true;
+        assert!(f.refused("list_widgets", &json!({})).contains("Blackout"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_ai_cannot_fill_the_desktop() -> TestResult {
+        let f = Fixture::new("many")?;
+        let args = |n: usize| json!({ "name": format!("W{n}"), "script": "ui_label(1)" });
+        for n in 0..trellis_rhai_host::widgets::MAX_AI_TEMPORARY {
+            f.ok("create_widget", &args(n))?;
+        }
+        assert!(f.refused("create_widget", &args(99)).contains("temporary"));
+        Ok(())
+    }
+}
