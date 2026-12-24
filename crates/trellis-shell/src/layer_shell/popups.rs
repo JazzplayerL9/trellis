@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use smithay_client_toolkit::compositor::{CompositorState, Region};
-use smithay_client_toolkit::seat::pointer::{BTN_LEFT, BTN_RIGHT, PointerEvent, PointerEventKind};
+use smithay_client_toolkit::seat::pointer::{
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, PointerEvent, PointerEventKind,
+};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerSurface,
@@ -200,12 +202,17 @@ impl Popups {
         Self::is(self.cards.as_ref(), surface)
     }
 
-    /// The compositor took a surface away. It comes back with the next change.
+    /// The compositor took a surface away. The next [`LayerBarState::sync_popups`] makes a new
+    /// one if there is still something to show.
     pub(super) fn closed(&mut self, surface: &wl_surface::WlSurface) {
         if self.is_cards(surface) {
             self.cards = None;
+            self.drawn = None;
+            self.pointer = None;
+            let _ = self.update_hover();
         } else if Self::is(self.osd_surface.as_ref(), surface) {
             self.osd_surface = None;
+            self.osd_drawn = None;
         }
     }
 
@@ -482,8 +489,8 @@ impl LayerBarState {
         });
     }
 
-    /// A press on the bar's bell: left shows or hides the history, right toggles
-    /// do-not-disturb. `false` if `x` is not on it.
+    /// A press on the bar's bell: left shows or hides the history, middle dismisses
+    /// everything, right toggles do-not-disturb. `false` if `x` is not on it.
     pub(super) fn bell_press(&self, x: f64, button: u32) -> bool {
         let on_bell = self
             .hit_regions
@@ -492,6 +499,7 @@ impl LayerBarState {
         if on_bell && let Some(notify) = &self.popups.notify {
             let _ = notify.with(|center, now| match button {
                 BTN_LEFT => center.toggle_history(now),
+                BTN_MIDDLE => center.dismiss_all(now),
                 BTN_RIGHT => center.toggle_dnd(now),
                 _ => {}
             });

@@ -13,8 +13,11 @@
 //!   least [`MIN_AFTER_UNLOCK`] to read it; transient ones keep expiring meanwhile.
 //! - **Do not disturb**: only critical notifications pop up. The rest go to the history almost
 //!   at once (their app is told they expired).
-//! - Everything is bounded: [`MAX_OPEN`] open, [`MAX_HISTORY`] remembered. When too many are
-//!   open the oldest non-critical one is closed first.
+//! - Everything is bounded: [`MAX_PER_SENDER`] open per bus client, [`MAX_OPEN`] in all,
+//!   [`MAX_HISTORY`] remembered. What has to go comes from the client with the most open.
+//! - **Ownership**: a notification belongs to the bus client that sent it. No other client can
+//!   replace or close it until its owner has left the bus ([`Center::disown`]); a script that
+//!   runs `notify-send --replace-id` again and again is a new client every time.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -24,6 +27,10 @@ use crate::tray::icon::IconImage;
 
 /// Most notifications open at once.
 pub const MAX_OPEN: usize = 50;
+
+/// Most notifications one bus client has open at once: fewer than fit on the screen by default,
+/// so a single app can neither fill the stack nor push out the others.
+pub const MAX_PER_SENDER: usize = 3;
 
 /// Most closed notifications remembered.
 pub const MAX_HISTORY: usize = 50;
@@ -190,12 +197,18 @@ struct Open {
     left: Option<Duration>,
     /// Never shown (do-not-disturb).
     silent: bool,
+    /// The bus client it belongs to; `None` once that has left the bus.
+    sender: Option<Arc<str>>,
+    /// When its content was swapped for something else; [`CLICK_GUARD`] runs from here too.
+    guarded_from: Option<Duration>,
 }
 
 struct Past {
     id: u32,
     content: Arc<Content>,
     seen: bool,
+    /// As for the open notification.
+    sender: Option<Arc<str>>,
 }
 
 /// See the module docs.
@@ -268,17 +281,21 @@ impl Center {
         }
     }
 
-    /// Adds a notification, or replaces the open one with id `replaces` in place. Returns its
-    /// id: `replaces` when that is not 0, as the specification requires.
+    /// Adds a notification from bus client `sender`, or replaces its notification `replaces`
+    /// (`0`: none) in place, and returns the id.
+    ///
+    /// An id that belongs to another sender is not touched: the caller gets a new one. An id
+    /// nobody has is used as given, so a script can keep one popup under a number of its own.
     pub fn notify(
         &mut self,
         now: Duration,
+        sender: &str,
         content: Content,
         expiry: Expiry,
         replaces: u32,
     ) -> u32 {
         self.tick(now);
-        let id = if replaces == 0 {
+        let id = if replaces == 0 || self.foreign_owner(replaces, sender).is_some() {
             self.fresh_id()
         } else {
             replaces
@@ -292,27 +309,28 @@ impl Center {
             Expiry::Default => Some(self.default_timeout),
             Expiry::After(d) => Some(d),
         };
-        let entry = Open {
+        let mut entry = Open {
             id,
+            sender: Some(sender.into()),
             content: Arc::new(content),
             left,
             silent,
+            guarded_from: None,
         };
         self.history.retain(|p| p.id != id);
         if let Some(existing) = self.open.iter_mut().find(|o| o.id == id) {
+            // The same app with the same buttons is an update (a progress popup's Cancel must
+            // stay clickable); anything else is a new thing under the pointer.
+            let update = existing.sender == entry.sender
+                && existing.content.actions == entry.content.actions;
+            entry.guarded_from = if update {
+                existing.guarded_from
+            } else {
+                Some(now)
+            };
             *existing = entry;
         } else {
-            if self.open.len() >= MAX_OPEN {
-                let oldest = self
-                    .open
-                    .iter()
-                    .find(|o| o.content.urgency != Urgency::Critical)
-                    .or_else(|| self.open.first())
-                    .map(|o| o.id);
-                if let Some(oldest) = oldest {
-                    let _ = self.close(oldest, CloseReason::Undefined);
-                }
-            }
+            self.make_room(sender);
             self.open.push(entry);
             if !silent {
                 self.popped_at = Some(now);
@@ -320,6 +338,54 @@ impl Center {
         }
         self.changed();
         id
+    }
+
+    /// The other bus client that notification `id` belongs to, if it is not `sender`'s.
+    #[must_use]
+    pub fn foreign_owner(&self, id: u32, sender: &str) -> Option<Arc<str>> {
+        let open = self.open.iter().find(|o| o.id == id).map(|o| &o.sender);
+        let past = self.history.iter().find(|p| p.id == id).map(|p| &p.sender);
+        open.or(past)
+            .and_then(Option::as_ref)
+            .filter(|owner| &***owner != sender)
+            .cloned()
+    }
+
+    /// Lets anyone replace or close the notifications of `sender`, which has left the bus.
+    pub fn disown(&mut self, sender: &str) {
+        let open = self.open.iter_mut().map(|o| &mut o.sender);
+        let past = self.history.iter_mut().map(|p| &mut p.sender);
+        for owner in open.chain(past) {
+            if owner.as_deref() == Some(sender) {
+                *owner = None;
+            }
+        }
+    }
+
+    /// Closes what has to go before `sender` may open one more: its own oldest at
+    /// [`MAX_PER_SENDER`], and at [`MAX_OPEN`] the oldest of whoever has the most open.
+    /// Critical ones go last.
+    fn make_room(&mut self, sender: &str) {
+        let count = |who: Option<&str>| {
+            let theirs = self.open.iter().filter(|o| o.sender.as_deref() == who);
+            theirs.count()
+        };
+        let own_full = count(Some(sender)) >= MAX_PER_SENDER;
+        let victim = if own_full || self.open.len() >= MAX_OPEN {
+            self.open
+                .iter()
+                .filter(|o| !own_full || o.sender.as_deref() == Some(sender))
+                .min_by_key(|o| {
+                    let critical = o.content.urgency == Urgency::Critical;
+                    (std::cmp::Reverse(count(o.sender.as_deref())), critical)
+                })
+                .map(|o| o.id)
+        } else {
+            None
+        };
+        if let Some(id) = victim {
+            let _ = self.close(id, CloseReason::Undefined);
+        }
     }
 
     /// The next id nobody uses (never 0).
@@ -346,6 +412,7 @@ impl Center {
             }
             self.history.push_back(Past {
                 id,
+                sender: gone.sender,
                 content: gone.content,
                 seen: reason == CloseReason::Dismissed,
             });
@@ -468,18 +535,38 @@ impl Center {
         self.changed();
     }
 
-    /// Whether a press on a card counts yet (see [`CLICK_GUARD`]).
-    fn accepts_click(&self) -> bool {
-        !self.locked
-            && self
-                .popped_at
-                .is_none_or(|at| self.now.saturating_sub(at) >= CLICK_GUARD)
+    /// Whether a press on card `id` counts: not while locked, nor right after the stack moved
+    /// or the card's content was swapped.
+    fn accepts_click(&self, id: u32) -> bool {
+        let settled = |since: Option<Duration>| {
+            since.is_none_or(|at| self.now.saturating_sub(at) >= CLICK_GUARD)
+        };
+        let swapped = self.open.iter().find(|o| o.id == id);
+        !self.locked && settled(self.popped_at) && settled(swapped.and_then(|o| o.guarded_from))
+    }
+
+    /// The user cleared everything: closes all open notifications, critical ones included,
+    /// marks the history read and hides it. Does nothing while locked.
+    pub fn dismiss_all(&mut self, now: Duration) {
+        self.tick(now);
+        if self.locked {
+            return;
+        }
+        let ids: Vec<u32> = self.open.iter().map(|o| o.id).collect();
+        for id in ids {
+            let _ = self.close(id, CloseReason::Dismissed);
+        }
+        for p in &mut self.history {
+            p.seen = true;
+        }
+        self.history_left = None;
+        self.changed();
     }
 
     /// The user dismissed card `id`: an open notification closes, a past one is forgotten.
     pub fn dismiss(&mut self, now: Duration, id: u32) {
         self.tick(now);
-        if self.accepts_click() && !self.close(id, CloseReason::Dismissed) {
+        if self.accepts_click(id) && !self.close(id, CloseReason::Dismissed) {
             self.history.retain(|p| p.id != id);
             if self.history.is_empty() {
                 self.history_left = None;
@@ -491,7 +578,7 @@ impl Center {
     /// The user ran action `key` of notification `id`. Ignored unless it offered that action.
     pub fn invoke(&mut self, now: Duration, id: u32, key: &str) {
         self.tick(now);
-        if !self.accepts_click() {
+        if !self.accepts_click(id) {
             return;
         }
         let Some(resident) = self
@@ -571,6 +658,8 @@ impl Center {
 mod tests {
     use super::*;
 
+    const APP: &str = ":1.app";
+
     const fn secs(s: u64) -> Duration {
         Duration::from_secs(s)
     }
@@ -607,7 +696,9 @@ mod tests {
     }
 
     fn add(c: &mut Center, now: Duration, content: Content) -> u32 {
-        c.notify(now, content, Expiry::Default, 0)
+        // A client of its own, so the per-sender limit stays out of the way.
+        let sender = format!(":1.{}", c.last_id);
+        c.notify(now, &sender, content, Expiry::Default, 0)
     }
 
     fn shown(c: &Center) -> Vec<u32> {
@@ -623,9 +714,9 @@ mod tests {
         let mut c = Center::new();
         c.configure(secs(6), 5);
         let default = add(&mut c, secs(0), content("default"));
-        let short = c.notify(secs(0), content("short"), Expiry::from_millis(1500), 0);
-        let never = c.notify(secs(0), content("never"), Expiry::from_millis(0), 0);
-        let crit = c.notify(secs(0), critical(), Expiry::from_millis(1000), 0);
+        let short = c.notify(secs(0), APP, content("short"), Expiry::from_millis(1500), 0);
+        let never = c.notify(secs(0), APP, content("never"), Expiry::from_millis(0), 0);
+        let crit = c.notify(secs(0), APP, critical(), Expiry::from_millis(1000), 0);
         assert_eq!((default, short, never, crit), (1, 2, 3, 4));
         assert_eq!(c.next_deadline(), Some(ms(1500)));
         c.tick(ms(1499));
@@ -648,9 +739,9 @@ mod tests {
     #[test]
     fn replacing_keeps_id_and_place_and_restarts_the_timer() {
         let mut c = Center::new();
-        let a = add(&mut c, secs(0), content("a"));
+        let a = c.notify(secs(0), APP, content("a"), Expiry::Default, 0);
         let b = add(&mut c, secs(0), content("b"));
-        assert_eq!(c.notify(secs(4), content("a2"), Expiry::Default, a), a);
+        assert_eq!(c.notify(secs(4), APP, content("a2"), Expiry::Default, a), a);
         assert_eq!(shown(&c), vec![b, a]);
         assert_eq!(c.take_events(), vec![], "a replacement is not a close");
         c.tick(secs(6));
@@ -662,11 +753,14 @@ mod tests {
         c.tick(secs(10));
         assert_eq!(c.badge().unread, 2);
         // Replacing one that is gone shows it again under the same id, once.
-        assert_eq!(c.notify(secs(11), content("a3"), Expiry::Default, a), a);
+        assert_eq!(
+            c.notify(secs(11), APP, content("a3"), Expiry::Default, a),
+            a
+        );
         assert_eq!(shown(&c), vec![a]);
         assert_eq!(c.badge().unread, 1);
         // Ids given out never collide with ones clients chose, and wrap past 0.
-        assert_eq!(c.notify(secs(11), content("x"), Expiry::Default, 3), 3);
+        assert_eq!(c.notify(secs(11), APP, content("x"), Expiry::Default, 3), 3);
         assert_eq!(add(&mut c, secs(11), content("y")), 4);
         c.last_id = u32::MAX;
         assert_eq!(add(&mut c, secs(11), content("z")), 5, "0 to 4 are taken");
@@ -736,6 +830,7 @@ mod tests {
         let during = add(&mut c, secs(6), content("during"));
         let transient = c.notify(
             secs(6),
+            APP,
             Content {
                 transient: true,
                 ..content("volume")
@@ -776,7 +871,7 @@ mod tests {
         c.toggle_dnd(secs(1));
         assert!(c.badge().dnd);
         assert_eq!(shown(&c), Vec::<u32>::new());
-        let quiet = c.notify(secs(1), content("quiet"), Expiry::Never, 0);
+        let quiet = c.notify(secs(1), APP, content("quiet"), Expiry::Never, 0);
         let crit = add(&mut c, secs(1), critical());
         assert_eq!(shown(&c), vec![crit]);
         // Hovering the critical card does not keep silent ones open.
@@ -871,5 +966,101 @@ mod tests {
         assert_eq!(c.history.len(), MAX_HISTORY);
         c.configure(secs(1), 0);
         assert_eq!(c.view().cards.len(), 1);
+    }
+
+    #[test]
+    fn one_app_cannot_push_out_the_others() {
+        let mut c = Center::new();
+        let from = |c: &mut Center, who: &str, what: Content| {
+            c.notify(secs(0), who, what, Expiry::Never, 0)
+        };
+        let other = from(&mut c, "other", content("other"));
+        let crit = from(&mut c, APP, critical());
+        let mut last = 0;
+        for _ in 0..2 * MAX_OPEN {
+            last = from(&mut c, APP, content("flood"));
+        }
+        let mine: Vec<u32> = shown(&c);
+        assert_eq!(mine, vec![last, last - 1, crit, other]);
+        for _ in 0..MAX_PER_SENDER {
+            last = from(&mut c, APP, critical());
+        }
+        assert_eq!(shown(&c), vec![last, last - 1, last - 2, other]);
+        // With everything full, the one with the most open pays, critical or not.
+        let mut c = Center::new();
+        let other = from(&mut c, "other", content("other"));
+        let hog = from(&mut c, APP, critical());
+        let _ = from(&mut c, APP, critical());
+        for n in 3..MAX_OPEN {
+            let _ = from(&mut c, &n.to_string(), content("one each"));
+        }
+        assert_eq!(c.open.len(), MAX_OPEN);
+        let _ = c.take_events();
+        let _ = from(&mut c, "late", content("late"));
+        assert_eq!(c.take_events(), vec![closed(hog, CloseReason::Undefined)]);
+        assert!(c.open.iter().any(|o| o.id == other));
+    }
+
+    #[test]
+    fn only_the_owner_can_replace_until_it_leaves_the_bus() {
+        let mut c = Center::new();
+        let replace = |c: &mut Center, who: &str, id: u32| {
+            c.notify(secs(1), who, content(who), Expiry::Default, id)
+        };
+        let a = c.notify(secs(0), APP, content("a"), Expiry::Default, 0);
+        assert_eq!(c.foreign_owner(a, APP), None);
+        assert_eq!(c.foreign_owner(a, "thief").as_deref(), Some(APP));
+        let b = replace(&mut c, "thief", a);
+        assert_ne!(b, a);
+        assert_eq!(shown(&c), vec![b, a]);
+        // A closed one is protected too: its app may still act on the id.
+        c.tick(secs(60));
+        assert_eq!(shown(&c), Vec::<u32>::new());
+        assert_ne!(replace(&mut c, "thief", a), a);
+        c.disown("somebody else");
+        assert_ne!(replace(&mut c, "thief", a), a);
+        c.disown(APP);
+        assert_eq!(replace(&mut c, "heir", a), a);
+        assert_eq!(c.foreign_owner(a, APP).as_deref(), Some("heir"));
+    }
+
+    #[test]
+    fn swapped_content_is_guarded_but_updates_stay_clickable() {
+        let mut c = Center::new();
+        let swap = |c: &mut Center, at: Duration, keys: &[&str], id: u32| {
+            c.notify(at, APP, with_actions(keys), Expiry::Default, id)
+        };
+        let id = swap(&mut c, secs(0), &["cancel"], 0);
+        assert_eq!(swap(&mut c, secs(1), &["delete"], id), id);
+        c.invoke(ms(1249), id, "delete");
+        c.dismiss(ms(1249), id);
+        // Another update meanwhile does not shorten the guard.
+        assert_eq!(swap(&mut c, ms(1249), &["delete"], id), id);
+        c.invoke(ms(1249), id, "delete");
+        assert_eq!(c.take_events(), vec![]);
+        assert_eq!(swap(&mut c, ms(1250), &["delete"], id), id);
+        c.invoke(ms(1250), id, "delete");
+        assert_eq!(c.take_events().len(), 2, "action and close");
+    }
+
+    #[test]
+    fn dismissing_all_clears_the_screen_and_the_count() {
+        let mut c = Center::new();
+        let old = add(&mut c, secs(0), content("old"));
+        c.tick(secs(6));
+        let crit = add(&mut c, secs(6), critical());
+        let new = add(&mut c, secs(6), content("new"));
+        let _ = c.take_events();
+        c.set_locked(secs(6), true);
+        c.dismiss_all(secs(6));
+        assert_eq!(c.take_events(), vec![], "not from behind the lock");
+        c.set_locked(secs(6), false);
+        c.toggle_history(secs(6));
+        assert_eq!(shown(&c), vec![new, crit, old]);
+        c.dismiss_all(secs(6));
+        let gone = |id| closed(id, CloseReason::Dismissed);
+        assert_eq!(c.take_events(), vec![gone(crit), gone(new)]);
+        assert_eq!((shown(&c), c.badge().unread), (vec![], 0));
+        assert_eq!(c.history.len(), 3, "still in the history");
     }
 }

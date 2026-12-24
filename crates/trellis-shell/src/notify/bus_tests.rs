@@ -301,6 +301,19 @@ async fn icon_files_are_read_only_as_png() -> TestResult {
         let path = dir.join(name).to_string_lossy().replace(' ', "%20");
         Value::from(format!("file://{path}"))
     };
+    // Opening a FIFO without a writer would block the bus thread for good.
+    let fifo = std::process::Command::new("mkfifo")
+        .arg(dir.join("pipe.png"))
+        .status()?;
+    assert!(fifo.success());
+    app.notify(
+        0,
+        ("dev", ""),
+        &[],
+        Hints::from([("image-path", uri("pipe.png"))]),
+        0,
+    )
+    .await?;
     for name in ["red.png", "fake.png", "missing.png"] {
         let hints = Hints::from([("image-path", uri(name))]);
         app.notify(0, (name, ""), &[], hints, 0).await?;
@@ -364,5 +377,35 @@ async fn the_name_is_taken_only_when_free_and_given_back() -> TestResult {
         assert!(Instant::now() < deadline, "the name was not released");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_notification_belongs_to_its_app_while_that_is_on_the_bus() -> TestResult {
+    let bus = PrivateBus::start("notify-owner")?;
+    let clock = FakeClock::default();
+    let notify = clock.spawn(&bus);
+    wait_serving(&notify, true).await?;
+    let owner = App::connect(&bus).await?;
+    let other = App::connect(&bus).await?;
+    let id = owner.simple("mine").await?;
+    let texts = ("theirs", "");
+    let theirs = other.notify(id, texts, &[], Hints::new(), -1).await?;
+    assert_ne!(theirs, id);
+    assert!(other.call("CloseNotification", &(id,)).await.is_err());
+    assert_eq!(summaries(&notify), vec!["theirs", "mine"]);
+    other.call("CloseNotification", &(theirs,)).await?;
+
+    // `notify-send --replace-id` in a script: every run is a new client, the last one is gone.
+    owner.conn.clone().close().await?;
+    drop(owner);
+    for text in ["40%", "50%"] {
+        let run = App::connect(&bus).await?;
+        let got = run.notify(id, (text, ""), &[], Hints::new(), -1).await?;
+        assert_eq!((got, summaries(&notify)), (id, vec![text.to_owned()]));
+        run.conn.clone().close().await?;
+    }
+    other.call("CloseNotification", &(id,)).await?;
+    assert_eq!(summaries(&notify), Vec::<String>::new());
     Ok(())
 }

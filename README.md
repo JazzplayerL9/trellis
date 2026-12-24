@@ -104,7 +104,7 @@ Icons come from the app's pixmaps or PNG files in your icon theme, `hicolor` and
 
 The bar is also the notification daemon (`org.freedesktop.Notifications`): what `notify-send`, Discord and other apps send appears as cards under the bar, newest on top. Click a card for its default action, use its buttons for the others, and dismiss it with the X or a right click. Resting the pointer on the cards stops their timers; critical notifications stay until dismissed. While the session is locked nothing is shown, and what arrives appears after you unlock.
 
-The bell in the bar counts unread notifications. Left click shows the last ones (up to 50 are kept, in memory only); right click turns do-not-disturb on or off, which lets only critical notifications through.
+The bell in the bar counts unread notifications. Left click shows the last ones (up to 50 are kept, in memory only); middle click dismisses everything at once; right click turns do-not-disturb on or off, which lets only critical notifications through.
 
 ```toml
 [notifications]

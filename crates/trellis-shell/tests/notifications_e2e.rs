@@ -41,6 +41,7 @@ const OUT_W: u32 = 1280;
 const OUT_H: u32 = 800;
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
+const MIDDLE: u32 = 0x112;
 /// The colour of the test notification's picture.
 const PINK: RgbaColor = RgbaColor {
     r: 255,
@@ -605,7 +606,17 @@ fn the_bell_opens_the_history_and_toggles_do_not_disturb() -> TestResult {
     desk.click(x, 14, LEFT)?;
     desk.until("the history", |d| Ok(d.find(PINK)? == Some(PICTURE)))?;
     assert_eq!(desk.notify.read(|c| c.badge().unread), Some(0));
-    Ok(())
+
+    // Loud again, then a middle click clears the lot.
+    desk.click(x, 14, RIGHT)?;
+    assert_eq!(desk.notify.read(|c| c.badge().dnd), Some(false));
+    let (first, second) = (desk.post(&[], 0)?, desk.post(&[], 0)?);
+    desk.settle()?;
+    desk.click(x, 14, MIDDLE)?;
+    for id in [first, second] {
+        assert_eq!(desk.signal()?, ("NotificationClosed".to_owned(), id));
+    }
+    desk.until("an empty screen", |d| Ok(d.find(PINK)?.is_none()))
 }
 
 #[test]

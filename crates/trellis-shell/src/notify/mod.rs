@@ -35,12 +35,14 @@
 //!   `xdg-activation`.
 //! - **mako** (`wayland.c`, `dbus/xdg.c`, `mako(5)`, MIT; behaviour only): a layer surface
 //!   with an input region per card and a placeholder counting hidden notifications. An unknown
-//!   `replaces_id` gets a new id there; Trellis keeps the caller's, as the spec says.
+//!   `replaces_id` gets a new id there; Trellis keeps the caller's, as the spec says, unless
+//!   it belongs to another client that is still on the bus (see "Ownership" in [`center`]).
 //! - **dunst** (`dunst(5)`, BSD-3-Clause; behaviour only): `pause_on_mouse_over`, pause levels
 //!   that let critical notifications through, and an in-memory history.
 //! - **GNOME Shell** (`js/ui/messageTray.js`, GPL-2.0-or-later; behaviour only): with banners
 //!   off only critical notifications pop up, details on the lock screen are a separate
-//!   opt-in, and notifications per source are capped, the oldest going first.
+//!   opt-in, and notifications per source are capped, the oldest going first. Trellis caps
+//!   per bus client instead: app names and desktop ids are whatever the sender claims.
 //! - **KDE Plasma** (GPL/LGPL; behaviour only) also runs its daemon inside the shell, and like
 //!   GNOME shows volume and brightness on a separate on-screen display ([`crate::osd`]).
 //! - **COSMIC, Niri, Hyprland, `dwl`**: COSMIC ships its own daemon; the others leave it to

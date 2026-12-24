@@ -5,7 +5,7 @@
 //! ([`super::clean`]) and bounded, icon files are only decoded as PNG, and actions are strings
 //! handed back to the bus when the user clicks.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -112,17 +112,12 @@ fn named_icon(name: &str, icons: &mut IconSearch) -> Option<IconImage> {
         return None;
     }
     if name.contains("://") {
-        return load_regular_png(&file_uri_path(name)?);
+        return load_png(&file_uri_path(name)?);
     }
     match icons.lookup(name, None, STORED_ICON_PX) {
-        IconLookup::Png(path) => load_regular_png(&path),
+        IconLookup::Png(path) => load_png(&path),
         IconLookup::SvgOnly | IconLookup::Missing => None,
     }
-}
-
-/// [`load_png`] for regular files only (opening a FIFO would block).
-fn load_regular_png(path: &Path) -> Option<IconImage> {
-    path.is_file().then(|| load_png(path)).flatten()
 }
 
 /// The picture to show, in the specification's order: `image-data`, `image-path`, `app_icon`,
@@ -149,6 +144,28 @@ impl Server {
             .map_err(|_| fdo::Error::Failed("notification state is unavailable".to_owned()))
     }
 
+    /// Gives up `id` for its owner if that is another client which has left the bus, so a new
+    /// `notify-send --replace-id` can take over from the last one. A client that is still
+    /// there keeps its notification.
+    async fn release_if_orphaned(&self, conn: &Connection, id: u32, sender: &str) {
+        let owner = self.lock().ok().and_then(|c| c.foreign_owner(id, sender));
+        let Some(owner) = owner else {
+            return;
+        };
+        let Ok(name) = zbus::names::BusName::try_from(&*owner) else {
+            return;
+        };
+        let Ok(bus) = fdo::DBusProxy::new(conn).await else {
+            return;
+        };
+        // Unique names are never used twice, so "gone" is final.
+        if matches!(bus.name_has_owner(name).await, Ok(false))
+            && let Ok(mut center) = self.lock()
+        {
+            center.disown(&owner);
+        }
+    }
+
     fn wake(&self) {
         if let Some(kick) = self.kick.upgrade() {
             let _ = kick.send(());
@@ -171,7 +188,7 @@ mod object {
         /// Shows a notification and returns its id.
         // Arguments are fixed by the D-Bus specification, and `#[interface]` passes them owned.
         #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
-        fn notify(
+        async fn notify(
             &self,
             app_name: &str,
             replaces_id: u32,
@@ -182,6 +199,7 @@ mod object {
             hints: Hints<'_>,
             expire_timeout: i32,
             #[zbus(header)] header: zbus::message::Header<'_>,
+            #[zbus(connection)] conn: &zbus::Connection,
         ) -> fdo::Result<u32> {
             let now = (self.clock)();
             let sender = header
@@ -194,6 +212,7 @@ mod object {
                     "too many notifications; slow down".to_owned(),
                 ));
             }
+            self.release_if_orphaned(conn, replaces_id, sender).await;
             let icon = self
                 .icons
                 .lock()
@@ -210,14 +229,30 @@ mod object {
                 resident: hints.resident,
             };
             let expiry = Expiry::from_millis(expire_timeout);
-            let id = self.lock()?.notify(now, content, expiry, replaces_id);
+            let id = self
+                .lock()?
+                .notify(now, sender, content, expiry, replaces_id);
             self.wake();
             Ok(id)
         }
 
-        /// Closes a notification.
-        fn close_notification(&self, id: u32) -> fdo::Result<()> {
-            let closed = self.lock()?.close(id, CloseReason::Closed);
+        /// Closes a notification of the caller's. Someone else's looks like a missing one.
+        #[allow(clippy::needless_pass_by_value)]
+        async fn close_notification(
+            &self,
+            id: u32,
+            #[zbus(header)] header: zbus::message::Header<'_>,
+            #[zbus(connection)] conn: &zbus::Connection,
+        ) -> fdo::Result<()> {
+            let sender = header
+                .sender()
+                .map(zbus::names::UniqueName::as_str)
+                .unwrap_or_default();
+            self.release_if_orphaned(conn, id, sender).await;
+            let closed = {
+                let mut center = self.lock()?;
+                center.foreign_owner(id, sender).is_none() && center.close(id, CloseReason::Closed)
+            };
             if closed {
                 self.wake();
                 Ok(())
