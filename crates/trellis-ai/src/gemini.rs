@@ -30,19 +30,32 @@
 //!   (global) and `<workspace>/.agents/mcp_config.json` (per workspace), and the workspace is
 //!   the working directory. So `trellis-ai` runs `agy` in its own folder
 //!   (`$XDG_STATE_HOME/trellis/ai/gemini/`) and writes `.agents/mcp_config.json` there with
-//!   only the `trellis` server (`enabledTools` listing its two tools). The user's saved
+//!   only the `trellis` server (`enabledTools` listing its read-only tools). The user's saved
 //!   config is never touched. Confirmed by the second prompt: it listed `trellis` alongside
 //!   the user's global servers.
-//! * **Read-only.** The global servers still load (no per-run switch exists), so the
+//! * **System prompt.** There is no flag for one. `docs/rules.md` in the same bundle says an
+//!   `AGENTS.md` in the working directory is always active, so the shared prompt is written
+//!   there.
+//! * **Permissions.** The global servers still load (no per-run switch exists), so the
 //!   `--settings` `permissions` deny them by name (`mcp(NAME/*)`, read from the global
-//!   `mcp_config.json`), deny `command(*)`, `write_file(*)`, `execute_url(*)` and
-//!   `download_url(*)`, and allow only `mcp(trellis/desktop_state)` and
-//!   `mcp(trellis/screenshot)`. `--settings` `permissions` *replaces* the saved rules (seen
+//!   `mcp_config.json`), deny `command(*)`, `unsandboxed(*)`, `write_file(*)`,
+//!   `execute_url(*)`, `download_url(*)` and `read_url(*)`, and allow only
+//!   `mcp(trellis/desktop_state)` and `mcp(trellis/screenshot)`. `--settings` `permissions` *replaces* the saved rules (seen
 //!   in agy's log: only these rules were active), so the user's own allow list does not
 //!   leak in. In print mode anything that would need approval is soft-denied, deny beats
 //!   allow in every mode, `allowNonWorkspaceAccess: false` keeps file reads inside the
 //!   run folder, and `--mode plan` keeps it from editing (plain `-p` defaults to `auto` mode,
 //!   which approves on its own). `--dangerously-skip-permissions` is never passed.
+//! * **Looking only.** Gemini gets none of the action tools, whatever `[ai.actions]` allows
+//!   ([`GeminiProvider::new`]), until a real run has shown that `agy` keeps to these rules
+//!   while acting: whether allowed actions run in plan mode, whether it reads `AGENTS.md`, and
+//!   whether its web search can be kept from carrying what it saw. So far that is only read in
+//!   the documentation. The prompt it gets says that it cannot act.
+//!   If the global `mcp_config.json` can't be read or a name in it can't be put in a rule,
+//!   its servers can't be denied, so the provider is unavailable rather than open.
+//! * **Left open.** The docs name no permission and no setting for `agy`'s built-in web
+//!   search (`search_web`), so it may still run, and a search query can carry what a
+//!   screenshot showed. Files outside the run folder stay out of reach either way.
 //! * **Failures.** A signed-out headless run exits non-zero with "authentication required"
 //!   on stderr; quota is reported as "Wait until quota resets"; a failed run's `result` has
 //!   `status: "ERROR"` and an `error`. Those read as unavailable to [`crate::chain`] when they
@@ -57,12 +70,10 @@ use serde_json::{Value, json};
 use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
+    system_prompt,
 };
 use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
 use crate::watch::Watch;
-
-/// The desktop tools Gemini may call.
-pub const ALLOWED_TOOLS: &[&str] = &["desktop_state", "screenshot"];
 
 /// Permission rules denied on every run, whatever the user's settings allow.
 pub const DENIED_ACTIONS: &[&str] = &[
@@ -71,10 +82,15 @@ pub const DENIED_ACTIONS: &[&str] = &[
     "execute_url(*)",
     "download_url(*)",
     "read_url(*)",
+    "unsandboxed(*)",
 ];
 
 /// The folder `agy` runs in (its workspace), under the conversation store.
 pub const WORKSPACE_DIR: &str = "gemini";
+
+/// The rules file `agy` reads from its workspace: how it gets the shared system prompt, for
+/// which it has no flag.
+pub const RULES_FILE: &str = "AGENTS.md";
 
 /// How to run `agy`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,9 +107,11 @@ pub struct GeminiProvider {
 
 impl GeminiProvider {
     /// The defaults with these executables; the global MCP config is
-    /// `~/.gemini/config/mcp_config.json`.
+    /// `~/.gemini/config/mcp_config.json`. Any actions in `desktop` are dropped: see "Looking
+    /// only" in the [module docs](self).
     #[must_use]
-    pub fn new(agy: PathBuf, desktop: DesktopServer) -> Self {
+    pub fn new(agy: PathBuf, mut desktop: DesktopServer) -> Self {
+        desktop.actions.clear();
         Self {
             agy,
             desktop,
@@ -103,10 +121,13 @@ impl GeminiProvider {
         }
     }
 
-    /// The `--settings` JSON for one run: read-only permissions that replace the saved ones.
+    /// The `--settings` JSON for one run: permissions that replace the saved ones and allow
+    /// only the desktop tools the server offers.
     #[must_use]
-    pub fn settings(other_servers: &[String]) -> String {
-        let allow: Vec<String> = ALLOWED_TOOLS
+    pub fn settings(&self, other_servers: &[String]) -> String {
+        let allow: Vec<String> = self
+            .desktop
+            .tool_names()
             .iter()
             .map(|tool| format!("mcp({SERVER_NAME}/{tool})"))
             .collect();
@@ -132,7 +153,7 @@ impl GeminiProvider {
             "--input-format".into(),
             "stream-json".into(),
             "--settings".into(),
-            Self::settings(other_servers).into(),
+            self.settings(other_servers).into(),
             "--mode".into(),
             "plan".into(),
         ];
@@ -147,39 +168,49 @@ impl GeminiProvider {
         args
     }
 
-    /// The user's other global MCP servers (to deny), skipping any that can't be read.
-    fn other_servers(&self) -> Vec<String> {
-        self.global_mcp_config
-            .as_deref()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .map(|text| server_names(&text))
-            .unwrap_or_default()
+    /// The user's other global MCP servers, to deny. None if there is no global config.
+    fn other_servers(&self) -> Result<Vec<String>, ProviderError> {
+        let Some(path) = self.global_mcp_config.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let names = match std::fs::read_to_string(path) {
+            Ok(text) => server_names(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => Err(e.to_string()),
+        };
+        names.map_err(|why| {
+            ProviderError::Unavailable(format!(
+                "cannot keep your other MCP servers away from the AI: {}: {why}",
+                path.display()
+            ))
+        })
     }
 }
 
 /// Server names in an `mcp_config.json` (`mcpServers` keys) other than `trellis`.
 ///
-/// Only names that are safe inside a permission rule are kept. A file that isn't plain JSON
-/// (agy also accepts comments and trailing commas) yields none.
-#[must_use]
-pub fn server_names(text: &str) -> Vec<String> {
-    serde_json::from_str::<Value>(text)
-        .ok()
-        .and_then(|config| config.get("mcpServers").and_then(Value::as_object).cloned())
-        .map(|servers| {
-            servers
-                .keys()
-                .filter(|name| name.as_str() != SERVER_NAME)
-                .filter(|name| {
-                    !name.is_empty()
-                        && name
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-                })
-                .cloned()
-                .collect()
+/// # Errors
+/// Why some server could not be named in a permission rule: the text isn't plain JSON (agy
+/// also accepts comments and trailing commas), has another shape, or has an unusual name.
+pub fn server_names(text: &str) -> Result<Vec<String>, String> {
+    let config: Value = serde_json::from_str(text).map_err(|e| format!("not plain JSON ({e})"))?;
+    let config = config.as_object().ok_or("not a JSON object")?;
+    let Some(servers) = config.get("mcpServers") else {
+        return Ok(Vec::new());
+    };
+    let servers = servers.as_object().ok_or("`mcpServers` is not an object")?;
+    servers
+        .keys()
+        .filter(|name| name.as_str() != SERVER_NAME)
+        .map(|name| {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+            if !name.is_empty() && name.chars().all(plain) {
+                Ok(name.clone())
+            } else {
+                Err(format!("the server name {name:?} has unusual characters"))
+            }
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// The workspace `.agents/mcp_config.json` that adds only the desktop server.
@@ -189,8 +220,8 @@ pub fn workspace_mcp_config(desktop: &DesktopServer) -> String {
         "mcpServers": {
             SERVER_NAME: {
                 "command": desktop.program,
-                "args": desktop.args,
-                "enabledTools": ALLOWED_TOOLS,
+                "args": desktop.command_args(),
+                "enabledTools": desktop.tool_names(),
             }
         }
     })
@@ -208,9 +239,16 @@ pub fn stdin_line(prompt: &str) -> String {
 fn write_workspace(dir: &Path, desktop: &DesktopServer) -> std::io::Result<()> {
     let agents = dir.join(".agents");
     std::fs::create_dir_all(&agents)?;
-    let tmp = agents.join("mcp_config.json.tmp");
-    std::fs::write(&tmp, workspace_mcp_config(desktop))?;
-    std::fs::rename(tmp, agents.join("mcp_config.json"))
+    let replace = |path: PathBuf, text: String| {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(tmp, path)
+    };
+    replace(
+        agents.join("mcp_config.json"),
+        workspace_mcp_config(desktop),
+    )?;
+    replace(dir.join(RULES_FILE), system_prompt(&desktop.actions))
 }
 
 impl Provider for GeminiProvider {
@@ -225,11 +263,11 @@ impl Provider for GeminiProvider {
         watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
+        let others = self.other_servers()?;
         let workspace = store.dir().join(WORKSPACE_DIR);
         write_workspace(&workspace, &self.desktop)
             .map_err(|e| ProviderError::Failed(format!("writing {}: {e}", workspace.display())))?;
         let stdin = stdin_line(prompt);
-        let others = self.other_servers();
         ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
             let mut stream = GeminiStream::default();
             let mut outcome = None;
@@ -388,6 +426,7 @@ mod tests {
         DesktopServer {
             program: "/usr/bin/trellis-desktop-mcp".into(),
             args: vec!["--capture-socket".into(), "/run/x".into()],
+            actions: Vec::new(),
         }
     }
 
@@ -434,6 +473,7 @@ mod tests {
                 "execute_url(*)",
                 "download_url(*)",
                 "read_url(*)",
+                "unsandboxed(*)",
                 "mcp(solidcraft/*)",
                 "mcp(voron-02/*)"
             ]))
@@ -476,16 +516,35 @@ mod tests {
     }
 
     #[test]
-    fn global_server_names_are_read_safely() {
+    fn a_server_that_cannot_be_denied_stops_the_provider() -> Result<(), String> {
         assert_eq!(
-            server_names(
-                r#"{"mcpServers":{"solidcraft":{},"voron-02":{},"trellis":{},"bad)name":{},"a/b":{}}}"#
-            ),
+            server_names(r#"{"mcpServers":{"solidcraft":{},"voron-02":{},"trellis":{}}}"#)?,
             ["solidcraft", "voron-02"]
         );
-        assert_eq!(server_names("{ // comment\n }"), Vec::<String>::new());
-        assert_eq!(server_names(r#"{"mcpServers":[]}"#), Vec::<String>::new());
-        assert_eq!(server_names(""), Vec::<String>::new());
+        assert_eq!(server_names("{}")?, Vec::<String>::new());
+        for bad in [
+            "",
+            "{ // comment\n }",
+            "[]",
+            r#"{"mcpServers":[]}"#,
+            r#"{"mcpServers":{"ok":{},"bad)name":{}}}"#,
+            r#"{"mcpServers":{"a/b":{}}}"#,
+            r#"{"mcpServers":{"":{}}}"#,
+        ] {
+            assert!(server_names(bad).is_err(), "{bad}");
+        }
+        let mut provider = GeminiProvider::new("agy".into(), desktop());
+        let dir = std::env::temp_dir().join(format!("trellis-ai-agymcp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("mcp_config.json");
+        provider.global_mcp_config = Some(path.clone());
+        assert_eq!(provider.other_servers(), Ok(Vec::new()), "no global config");
+        std::fs::write(&path, r#"{"mcpServers":{"x":{}},}"#).map_err(|e| e.to_string())?;
+        assert!(matches!(
+            provider.other_servers(),
+            Err(ProviderError::Unavailable(_))
+        ));
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }
 
     /// The first real run, verbatim apart from the shortened tool list.

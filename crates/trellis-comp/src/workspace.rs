@@ -18,6 +18,10 @@ use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
 
+mod window_ops;
+
+pub use window_ops::WindowPlacement;
+
 /// Metadata supplied when a new Wayland/XWayland window maps.
 #[derive(Debug, Clone)]
 pub struct NewWindowSpec {

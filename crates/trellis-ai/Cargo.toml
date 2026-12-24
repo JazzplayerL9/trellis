@@ -21,6 +21,7 @@ path = "src/bin/trellis_desktop_mcp.rs"
 
 [dependencies]
 base64.workspace = true
+chrono.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -39,5 +40,8 @@ ureq = { version = "3.6.0", default-features = false }
 
 [dev-dependencies]
 trellis-comp.workspace = true
+trellis-supervisor.workspace = true
 png.workspace = true
 trellis-test-support.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true

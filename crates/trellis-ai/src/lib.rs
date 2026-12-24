@@ -2,6 +2,8 @@
 //!
 //! * [`mcp_server`]: the desktop served to the model over MCP (`trellis-desktop-mcp`);
 //! * [`desktop`]: the live desktop behind it (supervisor state, compositor captures);
+//! * [`action_tools`]: the tools that change the desktop, as far as `[ai.actions]` allows;
+//! * [`action_log`]: reading the audit log of those changes;
 //! * [`provider`]: the provider-neutral [`provider::BrainEvent`] stream and the
 //!   [`provider::Provider`] trait every caller uses;
 //! * [`claude`], [`gemini`], [`local`]: the providers (Claude Code, the Antigravity CLI, and
@@ -12,12 +14,15 @@
 //! * [`run`]: remembered conversations, one per provider, and running CLI providers;
 //! * [`image`]: screenshots scaled and encoded for the model.
 //!
-//! It owns talking to models and showing them the desktop. It does not own *acting* on the
-//! desktop (the tools are read-only for now) or any UI beyond the `trellis-ai` command: the
-//! shell's chat panel (`trellis-shell --chat`) runs `trellis-ai ask --events` and shows and
-//! speaks the stream (docs/ARCHITECTURE.md §3.4). Privacy Blackout stops
-//! every provider, before it starts and while it answers.
+//! It owns talking to models, showing them the desktop and offering them its actions. It does
+//! not own carrying those out (the supervisor decides and logs, the compositor acts; see
+//! [`trellis_proto::ai_actions`]) or any UI beyond the `trellis-ai` command: the shell's chat
+//! panel (`trellis-shell --chat`) runs `trellis-ai ask --events` and shows and speaks the
+//! stream (docs/ARCHITECTURE.md §3.4). Privacy Blackout stops every provider, before it starts
+//! and while it answers.
 
+pub mod action_log;
+pub mod action_tools;
 pub mod chain;
 pub mod claude;
 pub mod desktop;

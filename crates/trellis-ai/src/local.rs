@@ -48,8 +48,8 @@ use trellis_mcp::{CallToolResult, Tool};
 
 use crate::desktop_client::DesktopSession;
 use crate::provider::{
-    AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SYSTEM_PROMPT,
-    SessionStore,
+    AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
+    system_prompt,
 };
 use crate::watch::Watch;
 
@@ -61,6 +61,9 @@ pub const MAX_HISTORY_BYTES: usize = 64 * 1024;
 
 /// Largest response body read from the server.
 pub const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Most tool calls carried out from one reply; the model is told about the rest.
+pub const MAX_CALLS_PER_ROUND: usize = 8;
 
 /// How long to wait for a connection.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -445,6 +448,15 @@ impl Conversation {
     }
 }
 
+/// The result of a tool call that was not carried out.
+fn not_called(why: &str) -> CallToolResult {
+    CallToolResult {
+        content: vec![json!({ "type": "text", "text": why })],
+        structured_content: None,
+        is_error: true,
+    }
+}
+
 impl Provider for LocalProvider {
     fn kind(&self) -> AiProvider {
         AiProvider::Local
@@ -469,7 +481,7 @@ impl Provider for LocalProvider {
             session_id: conversation.id.clone(),
         });
 
-        let mut system = SYSTEM_PROMPT.to_owned();
+        let mut system = system_prompt(&self.desktop.actions);
         if let Some(instructions) = desktop.instructions() {
             system.push_str("\n\n");
             system.push_str(instructions);
@@ -503,22 +515,22 @@ impl Provider for LocalProvider {
             }
             round = round.saturating_add(1);
             messages.push(reply.message.clone());
-            for call in &reply.tool_calls {
-                let result = match serde_json::from_str::<Value>(&call.arguments) {
-                    Ok(arguments) => {
-                        on_event(&BrainEvent::ToolUse {
-                            name: call.name.clone(),
-                            input: arguments.clone(),
-                        });
-                        desktop.call(&call.name, arguments)
+            for (index, call) in reply.tool_calls.iter().enumerate() {
+                let result = if index >= MAX_CALLS_PER_ROUND {
+                    not_called(&format!(
+                        "Not done: at most {MAX_CALLS_PER_ROUND} tool calls at a time."
+                    ))
+                } else {
+                    match serde_json::from_str::<Value>(&call.arguments) {
+                        Ok(arguments) => {
+                            on_event(&BrainEvent::ToolUse {
+                                name: call.name.clone(),
+                                input: arguments.clone(),
+                            });
+                            desktop.call(&call.name, arguments)
+                        }
+                        Err(e) => not_called(&format!("The arguments are not valid JSON: {e}")),
                     }
-                    Err(e) => CallToolResult {
-                        content: vec![
-                            json!({ "type": "text", "text": format!("The arguments are not valid JSON: {e}") }),
-                        ],
-                        structured_content: None,
-                        is_error: true,
-                    },
                 };
                 messages.extend(result_messages(call, &result, vision));
             }
@@ -668,6 +680,7 @@ mod tests {
             DesktopServer {
                 program: "x".into(),
                 args: Vec::new(),
+                actions: Vec::new(),
             },
         );
         assert_eq!(provider.url("/props"), "http://127.0.0.1:8080/props");

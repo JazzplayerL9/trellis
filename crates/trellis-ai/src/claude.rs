@@ -12,10 +12,32 @@
 //!
 //! # What the brain may do
 //! Only the `trellis` MCP server is loaded (`--strict-mcp-config` ignores the user's other
-//! servers), and the allow list names only its read-only tools. All of Claude Code's own tools
-//! are off ([`ISOLATION_ARGS`]). Checked on 2026-12-23 with the real CLI (2.1.357, empty MCP
-//! config): its `init` event listed 23 built-in tools before these flags and none with them,
-//! and it still signed in and answered.
+//! servers), and the allow list names its tools one by one, only those the user's
+//! `[ai.actions]` allows. Claude Code's own tools are all off. Text on the screen can try to
+//! steer the model, and reading files together with any way of sending text out (a fetched
+//! URL, a search query, a published artifact) would let it leak a private file; even a search
+//! query alone can carry what a screenshot showed. So neither is offered, by default or by
+//! configuration.
+//!
+//! `--allowedTools` only decides what runs without asking: it does not take tools away, and
+//! the user's own settings can allow more. What closes the set is ([`ISOLATION_ARGS`]):
+//! * `--tools ""`: no built-in tools (MCP tools are unaffected);
+//! * `--setting-sources ""`: no user, project or local settings, so none of their permission
+//!   rules, hooks or plugins. Sign-in is not a setting and still works. The user's `model`
+//!   setting is not read either; `[ai.claude] model` replaces it;
+//! * `--strict-mcp-config`: no other MCP servers. The docs exempt the built-in artifacts
+//!   server, which `enableArtifact: false` turns off;
+//! * `--permission-mode dontAsk`: anything not on the allow list is refused;
+//! * `--disallowedTools`: names the dangerous tools once more, should a default change.
+//!
+//! Checked on 2026-12-23 against Claude Code 2.1.357 in a network namespace, with a mock API,
+//! a made-up login, and settings that allowed `Read`, `Bash` and `WebFetch`, ran a hook and
+//! added a server: without these flags the hook ran and 20 built-in tools were on; with them
+//! only the desktop's tool was sent to the API and the login was still used. The flags are
+//! described in the CLI reference (`code.claude.com/docs/en/cli-reference`).
+//!
+//! `--max-turns` is not in `claude --help` of 2.1.357 but in the CLI reference, and that
+//! version accepts it (it asks for the missing number, where an unknown flag is an error).
 //!
 //! # Unavailable vs failed
 //! A missing `claude` program, or a run that ends before saying anything with a sign-in or
@@ -29,31 +51,13 @@ use serde_json::{Value, json};
 
 use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
-    AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SYSTEM_PROMPT,
-    SessionStore,
+    AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
+    system_prompt,
 };
 use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
 use crate::watch::Watch;
 
-/// Tools the brain may use: the desktop's read-only tools, nothing else.
-///
-/// File reading plus any way of sending text out (a fetched URL, a search query) would let
-/// text on the screen steer the model into leaking a private file.
-pub const DEFAULT_ALLOWED_TOOLS: &[&str] =
-    &["mcp__trellis__desktop_state", "mcp__trellis__screenshot"];
-
-/// Flags that keep everything but the desktop server out.
-///
-/// `--allowedTools` alone only decides what runs without asking, and the user's own settings
-/// could allow more:
-/// * `--strict-mcp-config`: no other MCP servers;
-/// * `--setting-sources ""`: no user, project or local settings (permission rules, hooks,
-///   plugins, `model`); sign-in is not a setting and still works;
-/// * `--settings`: hooks and the built-in artifacts server off;
-/// * `--tools ""`: no built-in tools (MCP tools are unaffected);
-/// * `--permission-mode dontAsk`: whatever is not allowed is refused.
-///
-/// Source: the CLI reference (`code.claude.com/docs/en/cli-reference`), Claude Code 2.1.357.
+/// Flags that keep everything but the desktop server out (see the module docs).
 pub const ISOLATION_ARGS: &[&str] = &[
     "--strict-mcp-config",
     "--setting-sources",
@@ -67,7 +71,11 @@ pub const ISOLATION_ARGS: &[&str] = &[
     "--disable-slash-commands",
 ];
 
-/// Built-in tools denied by name on top of [`ISOLATION_ARGS`], should a default change.
+/// Most model turns in one ask (`--max-turns`), so a loop ends by itself. A turn can hold
+/// several tool calls, and a request of many steps takes about ten.
+pub const MAX_TURNS: &str = "40";
+
+/// Built-in tools denied by name on top of [`ISOLATION_ARGS`].
 pub const DISALLOWED_TOOLS: &[&str] = &[
     "Bash",
     "Edit",
@@ -90,23 +98,27 @@ pub struct ClaudeProvider {
     pub desktop: DesktopServer,
     /// Model alias or id, or `None` for Claude Code's default.
     pub model: Option<String>,
-    /// Tools allowed without asking.
-    pub allowed_tools: Vec<String>,
 }
 
 impl ClaudeProvider {
     /// The defaults with these executables.
     #[must_use]
-    pub fn new(claude: PathBuf, desktop: DesktopServer) -> Self {
+    pub const fn new(claude: PathBuf, desktop: DesktopServer) -> Self {
         Self {
             claude,
             desktop,
             model: None,
-            allowed_tools: DEFAULT_ALLOWED_TOOLS
-                .iter()
-                .map(|t| (*t).to_owned())
-                .collect(),
         }
+    }
+
+    /// `--allowedTools`: the desktop's tools by name, never a wildcard.
+    fn allow_list(&self) -> String {
+        self.desktop
+            .tool_names()
+            .iter()
+            .map(|tool| format!("mcp__{SERVER_NAME}__{tool}"))
+            .collect::<Vec<_>>()
+            .join(",")
     }
 
     /// Arguments for `claude`. The prompt goes on stdin, so no user text is ever parsed as a
@@ -120,13 +132,15 @@ impl ClaudeProvider {
             "--verbose".into(),
             "--include-partial-messages".into(),
             "--mcp-config".into(),
-            mcp_config(&self.desktop.program, &self.desktop.args).into(),
+            mcp_config(&self.desktop.program, &self.desktop.command_args()).into(),
             "--allowedTools".into(),
-            self.allowed_tools.join(",").into(),
+            self.allow_list().into(),
             "--disallowedTools".into(),
             DISALLOWED_TOOLS.join(",").into(),
             "--append-system-prompt".into(),
-            SYSTEM_PROMPT.into(),
+            system_prompt(&self.desktop.actions).into(),
+            "--max-turns".into(),
+            MAX_TURNS.into(),
         ];
         args.extend(ISOLATION_ARGS.iter().map(Into::into));
         if let Some(session) = resume {
@@ -232,17 +246,20 @@ pub fn parse_line(line: &str) -> Vec<BrainEvent> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
                 || str_at("/subtype").is_some_and(|s| s != "success"),
-            // A run that never got to the model says why in `errors` instead.
-            result: str_at("/result").unwrap_or_else(|| {
-                value
-                    .get("errors")
-                    .and_then(Value::as_array)
-                    .map(|errors| {
-                        let texts: Vec<&str> = errors.iter().filter_map(Value::as_str).collect();
-                        texts.join("; ")
-                    })
-                    .unwrap_or_default()
-            }),
+            // A run that never got to the model says why in `errors`; one cut short
+            // (`error_max_turns`) has only the reason's name.
+            result: str_at("/result")
+                .or_else(|| {
+                    let errors = value.get("errors")?.as_array()?;
+                    let texts: Vec<&str> = errors.iter().filter_map(Value::as_str).collect();
+                    Some(texts.join("; ")).filter(|text| !text.is_empty())
+                })
+                .or_else(|| {
+                    str_at("/subtype")
+                        .filter(|s| s != "success")
+                        .map(|why| format!("Claude stopped before it was done ({why})."))
+                })
+                .unwrap_or_default(),
             cost_usd: value.get("total_cost_usd").and_then(Value::as_f64),
         }],
         _ => Vec::new(),
@@ -266,6 +283,7 @@ fn content_event(block: &Value) -> Option<BrainEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trellis_proto::ActionGroup;
 
     fn args_of(provider: &ClaudeProvider, resume: Option<&str>) -> Vec<String> {
         provider
@@ -281,12 +299,13 @@ mod tests {
     }
 
     #[test]
-    fn claude_gets_only_the_desktop_server_and_read_only_tools() -> Result<(), String> {
+    fn claude_gets_only_the_desktop_server_and_its_tools() -> Result<(), String> {
         let mut provider = ClaudeProvider::new(
             "claude".into(),
             DesktopServer {
                 program: "/usr/bin/trellis-desktop-mcp".into(),
                 args: vec!["--capture-socket".into(), "/run/x".into()],
+                actions: Vec::new(),
             },
         );
         let args = args_of(&provider, None);
@@ -315,6 +334,32 @@ mod tests {
         assert_eq!(after(&args, "--tools"), Some(""));
         assert_eq!(after(&args, "--setting-sources"), Some(""));
         assert_eq!(after(&args, "--permission-mode"), Some("dontAsk"));
+        assert_eq!(after(&args, "--max-turns"), Some("40"));
+        assert_eq!(
+            after(&args, "--settings"),
+            Some(r#"{"disableAllHooks":true,"enableArtifact":false}"#)
+        );
+        for flag in ["--tools", "--allowedTools", "--settings", "--mcp-config"] {
+            assert_eq!(args.iter().filter(|a| *a == flag).count(), 1, "{flag}");
+        }
+        provider.desktop.actions = vec![ActionGroup::Move];
+        let acting = args_of(&provider, None);
+        let allowed: Vec<&str> = after(&acting, "--allowedTools")
+            .ok_or("no allow list")?
+            .split(',')
+            .collect();
+        assert_eq!(
+            allowed,
+            [
+                "mcp__trellis__desktop_state",
+                "mcp__trellis__screenshot",
+                "mcp__trellis__move_window"
+            ]
+        );
+        assert!(
+            after(&acting, "--mcp-config")
+                .is_some_and(|c| c.contains(r#""--allow-actions","move""#))
+        );
         assert_eq!(
             after(&args, "--disallowedTools"),
             Some("Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Artifact")
@@ -382,7 +427,7 @@ mod tests {
                 provider: AiProvider::Claude,
                 session_id: Some("s1".into()),
                 is_error: true,
-                result: String::new(),
+                result: "Claude stopped before it was done (error_max_turns).".into(),
                 cost_usd: None
             }]
         );

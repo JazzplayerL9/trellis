@@ -12,6 +12,7 @@ use clap::Parser;
 use trellis_ai::desktop::LiveDesktop;
 use trellis_ai::mcp_server::McpServer;
 use trellis_mcp::jsonrpc::MAX_MESSAGE_BYTES;
+use trellis_proto::ActionGroup;
 
 /// Serve the Trellis desktop to an AI model over MCP (stdio).
 #[derive(Debug, Parser)]
@@ -26,6 +27,11 @@ struct Cli {
     /// How long a screenshot may take, in milliseconds.
     #[arg(long, default_value_t = 3000)]
     capture_timeout_ms: u64,
+    /// Also offer the tools of these action groups, comma-separated (`focus,move,tags,arrange,
+    /// launch,volume,brightness,close`). Without it the server is read-only. The supervisor
+    /// still refuses whatever the user's `[ai.actions]` leaves out.
+    #[arg(long, value_delimiter = ',')]
+    allow_actions: Vec<ActionGroup>,
 }
 
 fn main() -> ExitCode {
@@ -56,7 +62,7 @@ fn serve(cli: &Cli) -> std::io::Result<()> {
         .or_else(|| trellis_shot::default_capture_socket().ok());
     let mut desktop = LiveDesktop::new(supervisor, capture)?
         .with_capture_timeout(std::time::Duration::from_millis(cli.capture_timeout_ms));
-    let mut server = McpServer::new();
+    let mut server = McpServer::with_actions(cli.allow_actions.clone());
     let limit = u64::try_from(MAX_MESSAGE_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);

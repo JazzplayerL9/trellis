@@ -37,7 +37,7 @@ impl DesktopSession {
         let mut child = {
             let _guard = runtime.enter();
             tokio::process::Command::new(&server.program)
-                .args(&server.args)
+                .args(server.command_args())
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
