@@ -93,7 +93,7 @@ impl Harness {
         script(
             "panel",
             &format!(
-                "exec env -i PATH=/usr/bin:/bin HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
+                "echo $$ > '{at}/panel.pid'\nexec env -i PATH=/usr/bin:/bin HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
                  TRELLIS_AI_CMD='{at}/trellis-ai' XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" \
                  WAYLAND_DISPLAY=\"$WAYLAND_DISPLAY\" '{}' \"$@\"",
                 env!("CARGO_BIN_EXE_trellis-shell")
@@ -176,6 +176,16 @@ impl Harness {
             self.key(evdev(ch).ok_or_else(|| format!("no key for {ch:?}"))?)?;
         }
         Ok(())
+    }
+
+    /// Whether the note popup is the focused window.
+    fn note_focused(&self) -> bool {
+        self.srv.lock().is_ok_and(|g| {
+            let wm = g.wm_state();
+            wm.windows
+                .iter()
+                .any(|w| Some(w.id) == wm.focused_window_id && w.app_id == NOTE_POPUP_APP_ID)
+        })
     }
 
     fn is_open(&self) -> bool {
@@ -293,15 +303,7 @@ fn chord_type_reply_escape_and_the_keyboard_goes_back() -> TestResult {
     let h = Harness::start("main", "", REPLY)?;
     // The window in use before: the note popup, a real client with the keyboard.
     h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
-    let note_focused = || {
-        h.srv.lock().is_ok_and(|g| {
-            let wm = g.wm_state();
-            wm.windows
-                .iter()
-                .any(|w| Some(w.id) == wm.focused_window_id && w.app_id == NOTE_POPUP_APP_ID)
-        })
-    };
-    assert!(wait_until(note_focused));
+    assert!(wait_until(|| h.note_focused()));
     thread::sleep(Duration::from_millis(250));
     h.type_text("be")?;
 
@@ -328,6 +330,90 @@ fn chord_type_reply_escape_and_the_keyboard_goes_back() -> TestResult {
     assert!(wait_until(|| h.shows_reply()), "the conversation is kept");
     h.toggle()?;
     assert!(wait_until(|| !h.is_open()));
+    Ok(())
+}
+
+/// Stops a process like a hang does, and lets it go on when dropped, whatever the test does.
+struct Hang(String);
+
+impl Hang {
+    fn signal(&self, name: &str) -> bool {
+        std::process::Command::new("kill")
+            .args([name, &self.0])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+
+impl Drop for Hang {
+    fn drop(&mut self) {
+        self.signal("-CONT");
+    }
+}
+
+#[test]
+fn a_hung_panel_loses_the_keyboard() -> TestResult {
+    let h = Harness::start("hung", "", REPLY)?;
+    h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
+    assert!(wait_until(|| h.note_focused()));
+    thread::sleep(Duration::from_millis(250));
+    h.type_text("be")?;
+    h.open()?;
+    thread::sleep(Duration::from_millis(250));
+    let hang = Hang(h.lines("panel.pid").concat());
+    assert!(hang.signal("-STOP"));
+    h.toggle()?;
+    thread::sleep(Duration::from_millis(300));
+    // Asking again does not give it more time.
+    h.toggle()?;
+    thread::sleep(Duration::from_millis(400));
+    assert!(h.is_open(), "it did not close");
+    h.type_text("fore")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.dir.join("note").exists()));
+    assert_eq!(
+        h.lines("note").first().map(|l| l.ends_with("-- before")),
+        Some(true),
+        "{:?}",
+        h.lines("note")
+    );
+    // Awake again, it closes and reopens as it was told, and the new window works.
+    drop(hang);
+    thread::sleep(Duration::from_millis(500));
+    assert!(h.is_open());
+    h.type_text("a")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.lines("asked") == ["ask --events|a"]));
+    Ok(())
+}
+
+#[test]
+fn the_panel_closes_when_nothing_may_start() -> TestResult {
+    let h = Harness::start("frozen", "", REPLY)?;
+    let freeze = |on: bool| -> TestResult {
+        let mut server = h.srv.lock().map_err(|_| "compositor mutex poisoned")?;
+        if on {
+            server.freeze_spawns();
+        } else {
+            server.unfreeze_spawns();
+        }
+        drop(server);
+        Ok(())
+    };
+    h.open()?;
+    freeze(true)?;
+    h.toggle()?;
+    assert!(wait_until(|| !h.is_open()), "the chord closes it");
+
+    // Asking for the lock screen closes it at once, before there is a lock: the first
+    // letters of the password must not end up in the message box. (Frozen, so that no real
+    // locker starts.)
+    freeze(false)?;
+    h.open()?;
+    freeze(true)?;
+    let outcome = h.press(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('l'))?;
+    assert_eq!(outcome, Some(ActionOutcome::LockSessionRequested));
+    assert!(wait_until(|| !h.is_open()), "the lock request closes it");
     Ok(())
 }
 

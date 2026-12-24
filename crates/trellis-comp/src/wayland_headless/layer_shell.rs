@@ -319,11 +319,13 @@ impl HeadlessWaylandState {
     }
 
     /// The surface that holds exclusive keyboard focus: the newest mapped free layer surface
-    /// on `overlay` (else `top`) with `exclusive` keyboard interactivity.
+    /// on `overlay` (else `top`) with `exclusive` keyboard interactivity. One that is overdue
+    /// to close does not count, so a hung client cannot keep the keyboard.
     pub(super) fn exclusive_keyboard_layer(&self) -> Option<WlSurface> {
         let mapped = |ls: &&LayerSurface| {
             let id = ls.wl_surface().id();
-            self.shm_buffers.contains_key(&id) || self.dmabuf_buffers.contains_key(&id)
+            Some(&id) != self.overdue_layer.as_ref()
+                && (self.shm_buffers.contains_key(&id) || self.dmabuf_buffers.contains_key(&id))
         };
         [Layer::Overlay, Layer::Top].into_iter().find_map(|wanted| {
             self.layer_surfaces

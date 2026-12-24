@@ -364,6 +364,9 @@ pub struct HeadlessWaylandState {
     pub(crate) x11_windows: HashMap<u32, TrackedX11Window>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
     layer_surfaces: Vec<LayerSurface>,
+    /// A layer surface that did not close when it had to, and so lost its claim on the
+    /// keyboard; see [`chat_panel`].
+    overdue_layer: Option<ObjectId>,
     /// Tracks `xdg_popup` trees (menus, dropdowns, tooltips) and their positions.
     popups: PopupManager,
     /// Active `ext-session-lock-v1` lock surfaces while the session is locked.
@@ -486,6 +489,7 @@ impl HeadlessWaylandState {
             unmapped_toplevels: HashMap::new(),
             x11_windows: HashMap::new(),
             layer_surfaces: Vec::new(),
+            overdue_layer: None,
             popups: PopupManager::default(),
             lock_surfaces: Vec::new(),
             session_locked: false,
@@ -5100,6 +5104,9 @@ impl HeadlessWaylandServer {
     /// Spawns the PAM + `fprintd` `ext-session-lock-v1` locker (`Super+Shift+L`), falling back
     /// automatically to `trellis-safe-shell --lock` if `trellis-shell` fails to spawn.
     pub fn spawn_screen_locker(&mut self) {
+        // Before the locker is up, or the first letters of the password end up in the panel's
+        // message box.
+        self.hide_chat_panel();
         if self.spawns_frozen || self.state.is_session_locked() {
             return;
         }
