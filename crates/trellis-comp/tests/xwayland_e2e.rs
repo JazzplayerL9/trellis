@@ -535,3 +535,41 @@ fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
     );
     Ok(())
 }
+
+/// X11 windows follow the same rule as Wayland ones: one that an AI-started application opens
+/// does not take the focus, and the user's own does. The scope lookup is replaced; whose
+/// window it is comes from the X server, as `xmessage` sets no `_NET_WM_PID`.
+#[test]
+fn an_x11_window_the_ai_opened_does_not_take_the_focus() -> TestResult {
+    if !x11_tools_available() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-ai")?;
+    let focused = |fx: &Fixture| -> Result<Option<u64>, Box<dyn Error>> {
+        Ok(fx.server()?.wm_state().focused_window_id)
+    };
+    let users_own = focused(&fx)?;
+    assert!(users_own.is_some(), "the first window has the focus");
+    let mut windows: Vec<KillOnDrop> = Vec::new();
+    for (scope, count) in [(Some("app-trellisai-x-1.scope"), 2), (None, 3)] {
+        fx.server
+            .as_mut()
+            .ok_or("fixture torn down")?
+            .state_mut()
+            .set_ai_scope_lookup(Box::new(move |_| scope.map(str::to_owned)));
+        windows.push(KillOnDrop(
+            Command::new("xmessage")
+                .args(["-name", "trellis-xwl-probe-ai", "another window"])
+                .env("DISPLAY", &fx.display)
+                .env_remove("WAYLAND_DISPLAY")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        ));
+        let mapped = fx.pump_until(Duration::from_secs(10), |s| probe_count(s) == count)?;
+        assert!(mapped, "windows = {}", fx.windows_debug());
+        assert_eq!(focused(&fx)? == users_own, scope.is_some(), "{scope:?}");
+    }
+    Ok(())
+}

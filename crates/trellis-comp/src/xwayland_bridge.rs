@@ -220,6 +220,15 @@ impl XWaylandShellHandler for HeadlessWaylandState {
     }
 }
 
+/// The process behind an X11 window, as the X server knows it.
+///
+/// Used to decide whose window it is (X-Resource `LocalClientPID`): `_NET_WM_PID` is optional,
+/// and the client writes it itself.
+fn client_pid(window: &X11Surface) -> Option<i32> {
+    let pid = window.get_client_pid().ok().filter(|pid| *pid != 0)?;
+    i32::try_from(pid).ok()
+}
+
 impl XwmHandler for HeadlessWaylandState {
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
         // Smithay only invokes this from the event source registered by `X11Wm::start_wm`,
@@ -296,7 +305,7 @@ impl XwmHandler for HeadlessWaylandState {
             class
         };
         let pid = window.pid().and_then(|p| i32::try_from(p).ok());
-        let (may_focus, owner) = self.focus_on_map(pid, &app_id);
+        let (may_focus, owner) = self.focus_on_map(client_pid(&window).or(pid), &app_id);
         let win_id = if let Some(id) = existing_win_id {
             id
         } else {
