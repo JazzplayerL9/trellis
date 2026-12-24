@@ -259,15 +259,20 @@ fn wait_until(mut pred: impl FnMut() -> bool) -> bool {
 
 /// The middle of `control` on a hovered widget showing `tree`, relative to the widget.
 fn position_of(control: &Control, tree: UiNode, menu: Menu) -> Option<(i32, i32)> {
+    let mut card = Card::at_rest("Test", Contents::Tree(tree), None);
+    card.menu = menu;
+    position_on(card, control)
+}
+
+/// The middle of `control` on `card` while the pointer is on it.
+fn position_on(mut card: Card, control: &Control) -> Option<(i32, i32)> {
     let config = TrellisConfig::default().theme;
     let look = Look {
         text: TextRenderer::system(&config.font_family),
         theme: theme(),
         scale: 1,
     };
-    let mut card = Card::at_rest("Test", Contents::Tree(tree), None);
     card.hovered = true;
-    card.menu = menu;
     let scene = card.compose(&look);
     let (area, _) = scene.hits.iter().find(|(_, c)| c == control)?;
     let middle = |start: u32, len: u32| i32::try_from(start + len / 2).ok();
@@ -380,6 +385,50 @@ fn buttons_checkboxes_and_the_menu_work_with_the_mouse() -> TestResult {
     let widget = || store.find("test").ok();
     assert!(wait_until(|| widget().is_some_and(|w| w.kept)));
     assert!(h.dir.join("config/trellis/sprouts/test.rhai").exists());
+    Ok(())
+}
+
+#[test]
+fn the_menu_takes_back_what_the_ai_did_to_a_kept_widget() -> TestResult {
+    let mut h = Harness::start("undo")?;
+    h.add("Test", "ui_label(\"hello\")")?;
+    let store = h.store()?;
+    store.keep("test")?;
+    store.set_script("test", "ui_label(\"changed\")", Utc::now())?;
+    h.run()?;
+    assert!(wait_until(|| h.at(FIRST)));
+    let mut card = Card::at_rest("Test", Contents::Tree(label("changed")), None);
+    (card.kept, card.changed_by_ai, card.menu) = (true, true, Menu::Open);
+    let (x, y) = position_on(card, &Control::UndoAi).ok_or("not in the menu")?;
+    h.click(RIGHT, FIRST.0 + 130, FIRST.1 + 6)?;
+    h.click(LEFT, FIRST.0 + x, FIRST.1 + y)?;
+    assert!(wait_until(|| store.find("test").is_ok_and(|w| {
+        w.script.contains("hello") && !w.changed_by_ai
+    })));
+    Ok(())
+}
+
+/// The process that tries the AI's scripts out limits itself before it reads any.
+#[test]
+fn the_widget_tool_has_a_memory_limit() -> TestResult {
+    let mut tool = Command::new(env!("CARGO_BIN_EXE_trellis-shell"))
+        .arg("--widget-tool")
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let limits = format!("/proc/{}/limits", tool.id());
+    let limited = wait_until(|| {
+        std::fs::read_to_string(&limits).is_ok_and(|text| {
+            text.lines().any(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                words.starts_with(&["Max", "data", "size", "268435456", "268435456"])
+            })
+        })
+    });
+    let _ = tool.kill();
+    let _ = tool.wait();
+    assert!(limited, "no limit on its memory");
     Ok(())
 }
 

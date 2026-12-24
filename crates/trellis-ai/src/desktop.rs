@@ -163,6 +163,9 @@ impl Desktop for LiveDesktop {
                     .to_owned(),
             );
         }
+        if let Some(why) = conjure_tools::refusal(args) {
+            return Err(why);
+        }
         // A change goes by the supervisor's rate limit and into its audit log, as every action.
         if let Some(step) = conjure_tools::step(tool) {
             self.act(DesktopAction::Conjure { step })
@@ -254,7 +257,7 @@ mod tests {
     #[test]
     fn the_view_marks_focus_and_leaves_out_the_config() {
         let mut snapshot = StateSnapshot::default();
-        for (id, title) in [(4, "foot"), (9, "Tsiar Nomara")] {
+        for (id, title) in [(4, "foot"), (9, "Example Game")] {
             snapshot.wm.windows.push(WindowSummary {
                 id,
                 title: title.to_owned(),
@@ -279,7 +282,7 @@ mod tests {
         assert_eq!(v.pointer("/focused_window_id"), Some(&json!(9)));
         assert_eq!(v.pointer("/windows/0/focused"), Some(&json!(false)));
         assert_eq!(v.pointer("/windows/1/focused"), Some(&json!(true)));
-        assert_eq!(v.pointer("/windows/1/title"), Some(&json!("Tsiar Nomara")));
+        assert_eq!(v.pointer("/windows/1/title"), Some(&json!("Example Game")));
         assert_eq!(v.pointer("/windows/1/workspaces"), Some(&json!([2])));
         assert_eq!(v.pointer("/windows/1/geometry/height"), Some(&json!(4)));
     }

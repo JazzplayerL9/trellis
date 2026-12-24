@@ -58,7 +58,7 @@ ui_column([
     ui_progress("Audio Output", vol_frac),
     ui_progress("Battery Charge", bat_frac),
     ui_separator(),
-    ui_label("Focused: " + state.wm.focused_title)
+    ui_label(`Workspace ${state.wm.workspace}`)
 ])
 "#;
 

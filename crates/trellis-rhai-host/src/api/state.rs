@@ -3,6 +3,7 @@
 //!
 //! Only what a widget can sensibly show is here. Window lists, health messages and
 //! configuration are left out: a script has no use for them that would justify the exposure.
+//! So are window titles: a web page chooses its own, and a widget could hand it to the AI.
 
 use rhai::{Dynamic, Map};
 use trellis_proto::{BatteryStatus, PowerProfile, StateSnapshot};
@@ -108,10 +109,6 @@ pub fn state_map(snapshot: &StateSnapshot, system: &SystemReadings) -> Dynamic {
                 ("output_count", count(snapshot.wm.outputs.len())),
                 ("window_count", count(snapshot.wm.windows.len())),
                 (
-                    "focused_title",
-                    text(output.and_then(|o| o.focused_title.as_ref())),
-                ),
-                (
                     "workspace",
                     i64::from(
                         output
@@ -168,10 +165,6 @@ pub const STATE_FIELDS: &[(&str, &str)] = &[
     ("state.wm.window_count", "number of open windows"),
     ("state.wm.output_count", "number of screens"),
     ("state.wm.workspace", "workspace on display, 1-9"),
-    (
-        "state.wm.focused_title",
-        "title of the active window, or \"\"",
-    ),
     ("state.system.cpu_pct", "processor use 0-100"),
     ("state.system.memory_pct", "memory use 0-100"),
     ("state.system.memory_used_gb", "memory in use, GiB"),
@@ -196,7 +189,13 @@ mod tests {
 
     #[test]
     fn the_field_list_is_exactly_what_scripts_see() {
-        let state = state_map(&StateSnapshot::default(), &SystemReadings::default());
+        let mut snapshot = StateSnapshot::default();
+        snapshot.wm.outputs = vec![trellis_proto::OutputState {
+            focused_title: Some("a page's own words".to_owned()),
+            ..trellis_proto::OutputState::default()
+        }];
+        let state = state_map(&snapshot, &SystemReadings::default());
+        assert!(!format!("{state:?}").contains("own words"), "window titles");
         let mut real = Vec::new();
         for (group, fields) in state.cast::<Map>() {
             for field in fields.cast::<Map>().keys() {

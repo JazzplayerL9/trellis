@@ -9,7 +9,7 @@ use trellis_proto::tool_lifecycle::{ConceptCard, ToolStage, ToolSurfaceMode};
 use super::folder::{self, ScriptFile};
 use super::{
     MAX_AI_TEMPORARY, MAX_DESCRIPTION_CHARS, MAX_STORED_TEMPORARY, MAX_TITLE_CHARS, MAX_VERSIONS,
-    MAX_WIDGETS, NewWidget, Origin, Place, StoredWidget, TEMPORARY_LIFETIME, Widget, clean_line,
+    MAX_WIDGETS, NewWidget, Origin, Place, StoredWidget, TEMPORARY_LIFETIME, Widget, brief, clean_line,
 };
 use crate::api::state::STATE_FIELDS;
 use crate::archive::{ToolArchiveStore, normalize_package_name};
@@ -24,7 +24,9 @@ const SCHEMA: &str = "
         on_top     INTEGER NOT NULL DEFAULT 0,
         storage    TEXT NOT NULL DEFAULT '{}',
         error      TEXT,
-        expires_at TEXT
+        expires_at TEXT,
+        -- What a kept widget ran before the AI changed it, until the user keeps or undoes that.
+        before_ai  TEXT
     );
     CREATE TABLE IF NOT EXISTS widget_places (
         tool_id INTEGER NOT NULL REFERENCES tools(id) ON DELETE CASCADE,
@@ -41,7 +43,8 @@ const SCHEMA: &str = "
 
 const SELECT_ACTIVE: &str = "
     SELECT t.id, t.slug, t.display_name, t.description, t.rhai_source, t.stage_kind = 'pinned',
-           w.origin, w.on_top, w.storage, w.error, w.expires_at, w.file_name
+           w.origin, w.on_top, w.storage, w.error, w.expires_at, w.file_name,
+           w.before_ai IS NOT NULL
     FROM tools t JOIN widgets w ON w.tool_id = t.id
     WHERE t.stage_kind IN ('ephemeral', 'pinned')";
 
@@ -188,17 +191,7 @@ impl WidgetStore {
     /// [`RhaiHostError::ActiveSlugCollision`] when the name is taken, or a storage error.
     pub fn create(&self, new: NewWidget<'_>, now: DateTime<Utc>) -> Result<Widget> {
         let tx = self.begin()?;
-        let active = self.active()?;
-        let temporary = active
-            .iter()
-            .filter(|w| w.origin == Origin::Ai && !w.kept)
-            .count();
-        if temporary >= MAX_AI_TEMPORARY {
-            return Err(RhaiHostError::WidgetLimit(format!(
-                "there are already {MAX_AI_TEMPORARY} temporary widgets; remove or change one, \
-                 or ask the user which to keep"
-            )));
-        }
+        self.check_temporary()?;
         let title = title_of(new.title)?;
         let slug = normalize_package_name(&title).unwrap_or_else(|_| "widget".to_owned());
         let id = self.insert(&slug, &title, new.description, new.script, Origin::Ai)?;
@@ -237,6 +230,22 @@ impl WidgetStore {
         Ok(tool.id)
     }
 
+    /// Whether there is room for another temporary widget of the AI's.
+    fn check_temporary(&self) -> Result<()> {
+        let active = self.active()?;
+        let temporary = active
+            .iter()
+            .filter(|w| w.origin == Origin::Ai && !w.kept)
+            .count();
+        if temporary < MAX_AI_TEMPORARY {
+            return Ok(());
+        }
+        Err(RhaiHostError::WidgetLimit(format!(
+            "there are already {MAX_AI_TEMPORARY} temporary widgets; remove or change one, or \
+             ask the user which to keep"
+        )))
+    }
+
     fn check_room(&self) -> Result<()> {
         if self.active()?.len() < MAX_WIDGETS {
             return Ok(());
@@ -246,8 +255,8 @@ impl WidgetStore {
         )))
     }
 
-    /// Replaces a widget's script, keeping the old one for [`Self::undo`]. A kept widget's file
-    /// changes with it.
+    /// Replaces a widget's script for the AI, keeping the old one for [`Self::undo`]. A kept
+    /// widget's file changes with it, and the user can go back with [`Self::undo_ai`].
     ///
     /// # Errors
     /// As for [`Self::find`], or [`RhaiHostError::Io`].
@@ -257,12 +266,13 @@ impl WidgetStore {
         if widget.script != script {
             self.push_version(widget.id, &widget.script)?;
             self.replace_script(&widget, file.as_deref(), script, now)?;
+            self.note_ai_change(&widget, script)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Goes back to the script before the last [`Self::set_script`].
+    /// Goes back to the script before the last [`Self::set_script`], for the AI.
     ///
     /// # Errors
     /// [`RhaiHostError::InvalidTransition`] when there is none.
@@ -286,6 +296,51 @@ impl WidgetStore {
             params![version],
         )?;
         self.replace_script(&widget, file.as_deref(), &script, now)?;
+        self.note_ai_change(&widget, &script)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remembers what a kept `widget` ran before the AI first changed it to `script`. However
+    /// often the AI changes it, the user's version stays, unlike the ones [`Self::undo`] uses.
+    fn note_ai_change(&self, widget: &Widget, script: &str) -> Result<()> {
+        if widget.kept {
+            self.archive.connection().execute(
+                "UPDATE widgets SET before_ai = NULLIF(COALESCE(before_ai, ?1), ?2)
+                 WHERE tool_id = ?3",
+                params![widget.script, script, widget.id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Takes the script as it is for the user's own.
+    fn accept(&self, id: i64) -> Result<()> {
+        self.archive.connection().execute(
+            "UPDATE widgets SET before_ai = NULL WHERE tool_id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    /// Brings back what a kept widget ran before the AI changed it.
+    ///
+    /// # Errors
+    /// [`RhaiHostError::InvalidTransition`] when the AI has not changed it.
+    pub fn undo_ai(&self, slug: &str, now: DateTime<Utc>) -> Result<()> {
+        let tx = self.begin()?;
+        let (widget, file) = self.row(slug)?;
+        let script: Option<String> = self.archive.connection().query_row(
+            "SELECT before_ai FROM widgets WHERE tool_id = ?1",
+            params![widget.id],
+            |row| row.get(0),
+        )?;
+        let script = script.ok_or_else(|| {
+            RhaiHostError::InvalidTransition(format!("the AI has not changed {slug}"))
+        })?;
+        self.push_version(widget.id, &widget.script)?;
+        self.replace_script(&widget, file.as_deref(), &script, now)?;
+        self.accept(widget.id)?;
         tx.commit()?;
         Ok(())
     }
@@ -337,7 +392,7 @@ impl WidgetStore {
     }
 
     /// Keeps a temporary widget: it no longer expires and becomes a file in the folder.
-    /// Keeping a kept one changes nothing.
+    /// For a kept one it accepts what the AI changed since.
     ///
     /// # Errors
     /// As for [`Self::find`]; [`RhaiHostError::WidgetLimit`] if a different file has its name.
@@ -349,6 +404,7 @@ impl WidgetStore {
             self.mark_kept(widget.id, &name)?;
             folder::write(&self.folder, &name, &widget.script, false)?;
         }
+        self.accept(widget.id)?;
         tx.commit()?;
         Ok(())
     }
@@ -403,8 +459,8 @@ impl WidgetStore {
         Ok(())
     }
 
-    /// Brings a stored widget back as a temporary one, with what it had stored. If its name is
-    /// in use by now it gets a number.
+    /// Brings a stored widget back as a temporary one behind the windows, with what it had
+    /// stored. If its name is in use by now it gets a number.
     ///
     /// # Errors
     /// [`RhaiHostError::ToolNotFound`] for an unknown id, [`RhaiHostError::InvalidTransition`]
@@ -417,10 +473,19 @@ impl WidgetStore {
             .get_by_id(id)?
             .filter(|tool| tool.surface_mode == ToolSurfaceMode::Desktop)
             .ok_or_else(|| RhaiHostError::ToolNotFound(format!("stored widget {id}")))?;
+        let by_ai: bool = self.archive.connection().query_row(
+            "SELECT origin = ?1 FROM widgets WHERE tool_id = ?2",
+            params![Origin::Ai.as_str(), id],
+            |row| row.get(0),
+        )?;
+        if by_ai {
+            self.check_temporary()?;
+        }
         let slug = self.free_slug(&tool.slug)?;
         self.archive.restore_from_cold_storage(id, Some(&slug))?;
         self.archive.connection().execute(
-            "UPDATE widgets SET file_name = NULL, error = NULL WHERE tool_id = ?1",
+            "UPDATE widgets SET file_name = NULL, error = NULL, before_ai = NULL, on_top = 0
+             WHERE tool_id = ?1",
             params![id],
         )?;
         self.expire_at(id, Some(now + self.lifetime))?;
@@ -514,14 +579,15 @@ impl WidgetStore {
         Ok(())
     }
 
-    /// Records why a widget is failing on the desktop, or that it works again.
+    /// Records why a widget is failing on the desktop, or that it works again. The reason is cut
+    /// to [`brief`] text: a script chooses it.
     ///
     /// # Errors
     /// [`RhaiHostError::Sqlite`].
     pub fn set_error(&self, id: i64, error: Option<&str>) -> Result<()> {
         self.archive.connection().execute(
             "UPDATE widgets SET error = ?1 WHERE tool_id = ?2",
-            params![error, id],
+            params![error.map(brief), id],
         )?;
         Ok(())
     }
@@ -592,6 +658,7 @@ impl WidgetStore {
                 Some(widget) if widget.script != *script => {
                     self.push_version(widget.id, &widget.script)?;
                     self.replace_script(widget, None, script, Utc::now())?;
+                    self.accept(widget.id)?;
                 }
                 Some(_) => {}
                 None => self.adopt(file, script, &rows)?,
@@ -664,6 +731,7 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<Row_> {
         expires_at: expires_at
             .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
             .map(|at| at.with_timezone(&Utc)),
+        changed_by_ai: row.get(12)?,
     };
     let file: Option<String> = row.get(11)?;
     Ok((widget, file))

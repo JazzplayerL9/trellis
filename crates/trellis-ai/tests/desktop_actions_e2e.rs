@@ -685,6 +685,14 @@ fn widget_tools_reach_the_shell_only_when_conjure_is_allowed() -> TestResult {
         mcp.call("list_widgets", &json!({}))?,
         Ok("none yet".to_owned())
     );
+    // What stays or covers windows is the user's: the shell never hears of it.
+    for args in [
+        json!({ "name": "a", "keep": true }),
+        json!({ "name": "a", "on_top": true }),
+    ] {
+        let why = mcp.refusal("update_widget", &args)?;
+        assert!(why.contains("Only the user"), "{why}");
+    }
     // Every change is logged without the model's words, and too many are refused.
     let args = json!({ "name": "My secret", "script": "1" });
     let mut refused = None;

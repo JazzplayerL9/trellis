@@ -55,6 +55,8 @@ pub struct Card {
     pub width: u32,
     /// Kept, as opposed to temporary.
     pub kept: bool,
+    /// The AI has changed it since it was kept.
+    pub changed_by_ai: bool,
     /// Whether it floats above windows.
     pub on_top: bool,
     /// The pointer is on it (or its menu is open).
@@ -74,6 +76,7 @@ impl Card {
             contents,
             width: width.unwrap_or(DEFAULT_WIDTH),
             kept: false,
+            changed_by_ai: false,
             on_top: false,
             hovered: false,
             menu: Menu::Closed,
@@ -181,7 +184,9 @@ impl Card {
             w: look.px(24),
             h: area.h - look.px(8),
         };
-        let kind = if self.kept {
+        let kind = if self.kept && self.changed_by_ai {
+            "changed by the AI"
+        } else if self.kept {
             "widget"
         } else {
             "temporary widget"
@@ -228,6 +233,9 @@ impl Card {
         let mut rows: Vec<(&str, Control, Color32)> = Vec::new();
         if !self.kept {
             rows.push(("Keep", Control::Keep, look.theme.accent));
+        } else if self.changed_by_ai {
+            rows.push(("Keep the AI's change", Control::Keep, look.theme.accent));
+            rows.push(("Undo the AI's change", Control::UndoAi, foreground));
         }
         let float = if self.on_top {
             "Put behind windows"
@@ -435,6 +443,14 @@ mod tests {
                 Control::Dismiss,
                 Control::Forget
             ]
+        );
+        let changed = Card {
+            changed_by_ai: true,
+            ..kept
+        };
+        assert_eq!(
+            controls(&changed).get(1..3),
+            Some(&[Control::Keep, Control::UndoAi][..])
         );
         assert_eq!(controls(&card(label("hi"))), []);
     }

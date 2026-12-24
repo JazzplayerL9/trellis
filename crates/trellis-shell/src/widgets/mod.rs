@@ -46,7 +46,7 @@ pub mod system;
 pub mod tool;
 
 pub use app::run_widgets;
-pub use tool::run_widget_tool;
+pub use tool::{limit_process, run_widget_tool};
 
 use thiserror::Error;
 

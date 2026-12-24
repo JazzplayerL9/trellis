@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use trellis_proto::widget_tool::{WidgetReply as Reply, WidgetRequest};
 use trellis_proto::{OutputState, StateSnapshot};
 use trellis_rhai_host::api::state::state_map;
-use trellis_rhai_host::widgets::StoredWidget;
+use trellis_rhai_host::widgets::{StoredWidget, brief};
 use trellis_rhai_host::{
     NewWidget, Origin, RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetStorage, WidgetStore,
 };
@@ -46,6 +46,27 @@ const LISTED_STORED: u32 = 20;
 
 /// Why a call failed, in a sentence for the model.
 type Refusal = String;
+
+/// Most memory this process may use for its data: a script runs into the sandbox's limits long
+/// before, but one that found a way around them must not take the desktop's memory.
+pub const MAX_MEMORY: u64 = 256 * 1024 * 1024;
+
+/// Limits this whole process to [`MAX_MEMORY`], and leaves no core dump, which would hold the
+/// desktop's state. Only for `trellis-shell --widget-tool`, before it reads anything.
+///
+/// # Errors
+/// [`WidgetsError::Io`] if the kernel refuses.
+pub fn limit_process() -> Result<(), WidgetsError> {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    for (what, most) in [(Resource::Data, MAX_MEMORY), (Resource::Core, 0)] {
+        let limit = Rlimit {
+            current: Some(most),
+            maximum: Some(most),
+        };
+        setrlimit(what, limit).map_err(std::io::Error::from)?;
+    }
+    Ok(())
+}
 
 /// Carries out the request on `input` and writes the reply to `output`.
 ///
@@ -152,7 +173,7 @@ fn sentence(err: &RhaiHostError) -> Refusal {
             "There is already a widget called {name}. Change it with update_widget, or pick \
              another name."
         ),
-        other => other.to_string(),
+        other => brief(&other.to_string()),
     }
 }
 
@@ -232,8 +253,8 @@ impl Tools {
         self.put(&widget, place, &card)?;
         let text = format!(
             "The widget \"{}\" is on the desktop (name for the other tools: {}). It is \
-             temporary: it goes away {} h after its last change unless the user keeps it, with \
-             its menu or by telling you. Look at the picture and fix what does not look right.{}{}",
+             temporary: it goes away {} h after its last change unless the user keeps it, \
+             with its menu. Look at the picture and fix what does not look right.{}{}",
             widget.title,
             widget.slug,
             self.snapshot.config.conjure.temporary_hours,
@@ -276,7 +297,8 @@ impl Tools {
         };
         let widget = change().map_err(|e| sentence(&e))?;
         let state = if widget.kept {
-            "It is kept, as a file in ~/.config/trellis/sprouts."
+            "The user has kept it, as a file in ~/.config/trellis/sprouts; its menu shows that you \
+             changed it and lets them undo that."
         } else {
             "It is temporary."
         };
@@ -414,8 +436,7 @@ impl Tools {
         });
         if covered && !widget.on_top {
             " Windows on this workspace cover the desktop, and widgets lie under them: tell the \
-             user it is there, and that you can float it above windows (update_widget with \
-             on_top) if they want."
+             user it is there, and that its menu (right-click) can float it above windows."
                 .to_owned()
         } else {
             String::new()
@@ -601,6 +622,15 @@ mod tests {
     }
 
     #[test]
+    fn a_script_cannot_flood_the_model_with_an_error() -> TestResult {
+        let f = Fixture::new("long")?;
+        let script = "let s = \"ab\"; s.pad(9000, \"b\"); throw s";
+        let why = f.refused("create_widget", &json!({ "name": "L", "script": script }));
+        assert!(why.contains("abbb") && why.len() < 400, "{} bytes", why.len());
+        Ok(())
+    }
+
+    #[test]
     fn arguments_that_do_not_belong_are_refused() -> TestResult {
         let f = Fixture::new("args")?;
         for (tool, args) in [
@@ -649,7 +679,7 @@ mod tests {
             "floating": false, "fullscreen": false, "urgent": false,
             "geometry": { "x": 0, "y": 0, "width": 9, "height": 9 }, "pid": null
         }))?];
-        assert!(make(&f, "Two")?.contains("on_top"));
+        assert!(make(&f, "Two")?.contains("right-click"));
         f.tools.showing = false;
         assert!(make(&f, "Three")?.contains("not running"));
         f.tools.snapshot.privacy.active = true;

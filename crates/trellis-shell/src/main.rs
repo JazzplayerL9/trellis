@@ -16,7 +16,7 @@ use trellis_shell::layer_shell::LayerShellClient;
 use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
 use trellis_shell::theme::{LiveTheme, ResolvedTheme};
-use trellis_shell::widgets::{run_widget_tool, run_widgets};
+use trellis_shell::widgets::{limit_process, run_widget_tool, run_widgets};
 
 /// Command-line flags for `trellis-shell`.
 #[allow(clippy::struct_excessive_bools)]
@@ -39,7 +39,7 @@ struct Cli {
     #[arg(long)]
     launcher: bool,
 
-    /// Run the Rhai `UiNode` slide-out drawer (triggered by `Super+D` or clicking `TOOLS`).
+    /// Run the Rhai `UiNode` slide-out drawer (triggered by `Super+Shift+D` or clicking `TOOLS`).
     #[arg(long)]
     drawer: bool,
 
@@ -365,6 +365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     // Before logging starts: that would mix with the reply on stdout.
     if cli.widget_tool {
+        limit_process()?;
         run_widget_tool(std::io::stdin().lock(), std::io::stdout().lock())?;
         return Ok(());
     }

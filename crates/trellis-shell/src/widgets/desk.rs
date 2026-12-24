@@ -20,6 +20,7 @@ use chrono::{DateTime, Local, Utc};
 use trellis_proto::StateSnapshot;
 use trellis_rhai_host::api::state::state_map;
 use trellis_rhai_host::sandbox::toggled;
+use trellis_rhai_host::widgets::brief;
 use trellis_rhai_host::{
     RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetOutput, WidgetScript, WidgetStore,
 };
@@ -272,6 +273,7 @@ impl Desk {
                 None
             }
             Err((why, limit)) => {
+                let why = brief(&why);
                 item.contents = Some(Contents::Problem(why.clone()));
                 item.failures = item.failures.saturating_add(1);
                 if limit {
@@ -331,7 +333,7 @@ impl Desk {
             Err(RhaiHostError::BlockedByPrivacyBlackout) => {}
             Err(err) => {
                 // Shown until the next run; the stored state is untouched.
-                item.contents = Some(Contents::Problem(err.to_string()));
+                item.contents = Some(Contents::Problem(brief(&err.to_string())));
                 item.due = Some(now + Duration::from_secs(5));
             }
         }

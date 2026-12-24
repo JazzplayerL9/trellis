@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::Local;
+use chrono::{Local, Utc};
 use notify::Watcher as _;
 use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::output::{OutputInfo, OutputState};
@@ -351,6 +351,7 @@ impl App {
         let id = item.widget.id;
         let mut card = Card::at_rest(&item.widget.title, item.contents.clone()?, item.width);
         card.kept = item.widget.kept;
+        card.changed_by_ai = item.widget.changed_by_ai;
         card.on_top = item.widget.on_top;
         card.menu = self
             .pointer
@@ -598,6 +599,7 @@ impl App {
             }
             Control::Forget => store.forget(&slug),
             Control::Keep => store.keep(&slug),
+            Control::UndoAi => store.undo_ai(&slug, Utc::now()),
             Control::Float(on_top) => store.set_on_top(id, *on_top),
             Control::Dismiss => store.put_away(&slug).map(drop),
         };

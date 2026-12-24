@@ -406,7 +406,7 @@ mod tests {
             id,
             "rusty-window",
             "Rusty Window",
-            "/home/zajones/Projects/RustyWindow",
+            "/home/user/Projects/RustyWindow",
             ToolSurfaceMode::SlideOut,
         )?;
         let rec = reg.get(id);

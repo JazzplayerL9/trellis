@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
 use trellis_rhai_host::widgets::{
-    MAX_AI_TEMPORARY, MAX_STORED_TEMPORARY, MAX_TITLE_CHARS, MAX_VERSIONS, Place,
+    MAX_AI_TEMPORARY, MAX_ERROR_CHARS, MAX_STORED_TEMPORARY, MAX_TITLE_CHARS, MAX_VERSIONS, Place,
     TEMPORARY_LIFETIME,
 };
 use trellis_rhai_host::{NewWidget, Origin, RhaiHostError, WidgetStorage, WidgetStore};
@@ -226,6 +226,64 @@ fn earlier_versions_can_be_gone_back_to() -> TestResult {
     Ok(())
 }
 
+/// The AI may change a widget the user kept, but not quietly and not for good.
+#[test]
+fn what_the_ai_does_to_a_kept_widget_can_be_undone() -> TestResult {
+    let home = Home::new()?;
+    let store = home.open()?;
+    let now = Utc::now();
+    store.create(new("K", "mine"), now)?;
+    store.set_script("k", "still temporary", now)?;
+    store.set_script("k", "mine", now)?;
+    store.keep("k")?;
+    assert!(!store.find("k")?.changed_by_ai);
+    assert!(store.undo_ai("k", now).is_err());
+    // More changes than versions are remembered.
+    for n in 0..MAX_VERSIONS + 5 {
+        store.set_script("k", &format!("theirs {n}"), now)?;
+    }
+    assert!(store.find("k")?.changed_by_ai);
+    store.sync_folder()?;
+    assert!(store.find("k")?.changed_by_ai, "its own file is no edit");
+    store.undo_ai("k", now)?;
+    let widget = store.find("k")?;
+    assert_eq!((widget.script.as_str(), widget.changed_by_ai), ("mine", false));
+    assert_eq!(fs::read_to_string(home.sprouts().join("k.rhai"))?, "mine");
+
+    // Back by itself, accepted by the user, or edited by them: nothing left to undo.
+    store.set_script("k", "theirs", now)?;
+    store.undo("k", now)?;
+    assert!(!store.find("k")?.changed_by_ai);
+    store.set_script("k", "theirs", now)?;
+    store.keep("k")?;
+    assert!(!store.find("k")?.changed_by_ai);
+    store.set_script("k", "again", now)?;
+    fs::write(home.sprouts().join("k.rhai"), "my edit")?;
+    store.sync_folder()?;
+    let widget = store.find("k")?;
+    assert_eq!((widget.script.as_str(), widget.changed_by_ai), ("my edit", false));
+    Ok(())
+}
+
+/// Putting widgets away and bringing them back is no way around the limits.
+#[test]
+fn a_widget_comes_back_behind_the_windows_and_within_the_limit() -> TestResult {
+    let home = Home::new()?;
+    let store = home.open()?;
+    let now = Utc::now();
+    let id = store.create(new("Old", "1"), now)?.id;
+    store.set_on_top(id, true)?;
+    store.put_away("old")?;
+    for n in 0..MAX_AI_TEMPORARY {
+        store.create(new(&format!("W {n}"), "1"), now)?;
+    }
+    let refused = store.restore(id, now);
+    assert!(matches!(refused, Err(RhaiHostError::WidgetLimit(_))));
+    store.put_away("w-0")?;
+    assert!(!store.restore(id, now)?.on_top);
+    Ok(())
+}
+
 #[test]
 fn the_ai_cannot_flood_the_desktop_or_the_archive() -> TestResult {
     let home = Home::new()?;
@@ -362,5 +420,10 @@ fn a_failure_is_remembered_until_the_script_changes() -> TestResult {
     assert_eq!(store.find("e")?.error.as_deref(), Some("line 3: no"));
     store.set_script("e", "2", now)?;
     assert_eq!(store.find("e")?.error, None);
+    let long = format!("a\n\u{202e}{}", "b".repeat(100_000));
+    store.set_error(made.id, Some(&long))?;
+    let error = store.find("e")?.error.unwrap_or_default();
+    assert_eq!(error.chars().count(), MAX_ERROR_CHARS);
+    assert!(error.starts_with("a b"), "{error}");
     Ok(())
 }

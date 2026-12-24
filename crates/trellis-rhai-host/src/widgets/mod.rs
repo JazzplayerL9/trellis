@@ -59,6 +59,9 @@ pub const MAX_WIDGETS: usize = 32;
 /// all day cannot fill the disk.
 pub const MAX_STORED_TEMPORARY: usize = 100;
 
+/// Longest error message of a script passed on.
+pub const MAX_ERROR_CHARS: usize = 300;
+
 /// Earlier versions remembered for each widget.
 pub const MAX_VERSIONS: usize = 10;
 
@@ -122,6 +125,8 @@ pub struct Widget {
     pub error: Option<String>,
     /// When it is put away unless the user keeps it. `None` once kept.
     pub expires_at: Option<DateTime<Utc>>,
+    /// The AI has changed the script since the user kept it.
+    pub changed_by_ai: bool,
 }
 
 /// A widget that has been put away.
@@ -147,6 +152,13 @@ pub struct Place {
     pub x: i32,
     /// Pixels from the top.
     pub y: i32,
+}
+
+/// An error message as it is stored, shown and told to the AI: one clean line of at most
+/// [`MAX_ERROR_CHARS`]. A script can put anything into its errors.
+#[must_use]
+pub fn brief(message: &str) -> String {
+    clean_line(message, MAX_ERROR_CHARS)
 }
 
 /// `text` as one trimmed line of at most `max` characters, without control characters or the

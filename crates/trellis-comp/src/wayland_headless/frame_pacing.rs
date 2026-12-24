@@ -8,6 +8,10 @@
 //! # Rules
 //! - A surface tree that is **presented** gets its callbacks after every drawn frame, as
 //!   before, and its commits ask for a redraw.
+//! - A presented surface that commits a frame request **without a new buffer** changes nothing
+//!   on screen, so no drawn frame would ever answer it. It is answered without drawing, at
+//!   most once per [`CALLBACK_INTERVAL`]. Firefox does this between video frames; left
+//!   unanswered, the video froze until something else on screen changed.
 //! - One that is **not presented** gets them at most once per [`HIDDEN_FRAME_INTERVAL`], and
 //!   its commits ask for nothing (the buffer is still stored, so the window is current the
 //!   moment it is shown). Callbacks are never withheld for good: a client blocked on one
@@ -37,7 +41,7 @@
 //!
 //! No code was copied from these projects.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::desktop::utils::send_frames_surface_tree;
 use smithay::reexports::wayland_server::Resource as _;
@@ -49,7 +53,43 @@ use super::{HeadlessError, HeadlessWaylandServer, HeadlessWaylandState};
 /// How often a surface that is not presented gets its frame callbacks.
 pub const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Shortest time between two rounds of frame callbacks that no drawn frame carries: one
+/// refresh at 60 Hz, so a client that only asks for callbacks cannot run faster than that.
+pub const CALLBACK_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Frame callbacks owed to presented surfaces that asked without changing the picture.
+#[derive(Debug, Default)]
+pub(super) struct FrameCallbacks {
+    /// A presented surface waits for a callback that no redraw will bring.
+    pub(super) owed: bool,
+    /// When presented surfaces last got their callbacks.
+    last_sent: Option<Instant>,
+}
+
+impl FrameCallbacks {
+    /// Whether the owed callbacks may go out at `now`.
+    fn due(&self, now: Instant) -> bool {
+        self.owed
+            && self
+                .last_sent
+                .is_none_or(|at| now.saturating_duration_since(at) >= CALLBACK_INTERVAL)
+    }
+
+    /// Presented surfaces were just served.
+    const fn sent(&mut self, now: Instant) {
+        self.owed = false;
+        self.last_sent = Some(now);
+    }
+}
+
 impl HeadlessWaylandState {
+    /// Whether a presented surface waits for a frame callback although nothing will be drawn
+    /// (the event loop then keeps its fast tick).
+    #[must_use]
+    pub const fn frame_callbacks_owed(&self) -> bool {
+        self.frame_callbacks.owed
+    }
+
     /// Whether core window `id` is on screen or may be drawn by a pending layout transaction
     /// or a running animation. Always `false` while the session is locked.
     fn window_is_presented(&self, id: u64) -> bool {
@@ -125,6 +165,7 @@ impl HeadlessWaylandState {
     /// buffers.
     pub fn send_frame_callbacks(&mut self) {
         self.send_frames(false);
+        self.frame_callbacks.sent(Instant::now());
         for buf in self.retired_dmabuf_buffers.drain(..) {
             buf.release();
         }
@@ -132,9 +173,16 @@ impl HeadlessWaylandState {
 
     /// Call regularly whether or not anything is drawn: fires the frame callbacks of surface
     /// trees that are not presented and whose last callback is older than
-    /// [`HIDDEN_FRAME_INTERVAL`], so hidden clients advance slowly instead of stalling.
-    pub fn send_overdue_frame_callbacks(&self) {
-        self.send_frames(true);
+    /// [`HIDDEN_FRAME_INTERVAL`], so hidden clients advance slowly instead of stalling. Also
+    /// answers presented surfaces that asked without a new buffer, at most once per
+    /// 16 ms. GPU buffers are not released here: nothing was drawn.
+    pub fn send_overdue_frame_callbacks(&mut self) {
+        let now = Instant::now();
+        let owed = self.frame_callbacks.due(now);
+        self.send_frames(!owed);
+        if owed {
+            self.frame_callbacks.sent(now);
+        }
     }
 }
 

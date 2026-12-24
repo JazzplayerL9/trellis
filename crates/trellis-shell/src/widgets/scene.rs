@@ -134,6 +134,8 @@ pub enum Control {
     Menu,
     /// Keep the widget.
     Keep,
+    /// Go back to what it was before the AI changed it.
+    UndoAi,
     /// Float it above windows, or put it back.
     Float(bool),
     /// Put it away.
