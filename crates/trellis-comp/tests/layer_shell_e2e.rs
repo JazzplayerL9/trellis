@@ -104,6 +104,7 @@ ignore_events!(
     wl_shm::WlShm,
     wl_shm_pool::WlShmPool,
     wl_buffer::WlBuffer,
+    wl_region::WlRegion,
     wl_seat::WlSeat,
     xdg_toplevel::XdgToplevel,
     wl_region::WlRegion,
@@ -637,6 +638,26 @@ fn layer_surfaces_without_keyboard_interactivity_never_take_the_keyboard() -> Te
         assert_eq!(fb.get_pixel(OUT_W - 1, 0), Some(rgb(0, 255, 0)));
         assert_eq!(fb.get_pixel(OUT_W - 300, 79), Some(rgb(0, 255, 0)));
         assert_ne!(fb.get_pixel(OUT_W - 301, 0), Some(rgb(0, 255, 0)));
+
+        // It gets the pointer, until it sets an empty input region (as tooltips do): then the
+        // window under it does.
+        let _pointer = seat.get_pointer(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let point = (f64::from(OUT_W - 150), 60.0);
+        with_server(&srv, |s| s.handle_pointer_absolute(point.0, point.1))??;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.pointer_focus, Some(note.surface.id()));
+        let region = client
+            .compositor
+            .clone()
+            .ok_or("no wl_compositor")?
+            .create_region(&qh, ());
+        note.surface.set_input_region(Some(&region));
+        note.surface.commit();
+        queue.roundtrip(&mut client)?;
+        with_server(&srv, |s| s.handle_pointer_absolute(point.0 + 1.0, point.1))??;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.pointer_focus, Some(window.id()));
         Ok(())
     })();
 

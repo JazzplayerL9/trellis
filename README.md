@@ -118,6 +118,16 @@ journalctl --user -u 'app-trellis-*'         # the apps' output and start/stop m
 systemctl --user list-units 'app-trellis-*'  # what is running now
 ```
 
+### Status Bar Icons
+![Trellis status bar icons](./docs/screenshots/trellis-bar-icons.png)
+
+Right to left, left of the clock and tray: the battery and power profile (click cycles saver, balanced, performance), the volume (click mutes, scroll changes it), the tools drawer, the AI that would answer, and a cup while something keeps the machine awake. The icons are drawn by Trellis itself, so no icon font or theme is needed. Rest the pointer on one for the full words.
+
+```toml
+[bar]
+style = "icons"   # the default; "text" for words only, "icons_and_text" for both
+```
+
 ### System Tray (`StatusNotifierItem`)
 
 The bar shows tray icons just left of the clock: Insync, KeePassXC, Proton VPN, Discord, Steam and any other app that speaks `StatusNotifierItem` / `AppIndicator` over the session bus. Left click activates the app, middle click is its secondary action, scrolling is passed on, and right click opens the app's menu (labels, separators, checkboxes, radio items, submenus, disabled rows) as a popup that `Escape` or a click elsewhere closes. If no other program provides `org.kde.StatusNotifierWatcher`, the bar provides it. NetworkManager's applet needs its indicator mode to show up:

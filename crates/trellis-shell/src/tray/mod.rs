@@ -48,8 +48,8 @@
 //! - **Hyprland/`dwl`**: no built-in tray (they rely on waybar), nothing to borrow.
 //!
 //! ## Not done yet
-//! SVG-only icons draw a fallback glyph (no rasteriser in the tree); tooltips are read but not
-//! shown; only the `org.kde` flavour of the watcher is served (not `org.freedesktop`); menu
+//! SVG-only icons draw a fallback glyph (no rasteriser in the tree); only the `org.kde` flavour
+//! of the watcher is served (not `org.freedesktop`); menu
 //! icons and shortcuts are not drawn.
 
 pub mod host;

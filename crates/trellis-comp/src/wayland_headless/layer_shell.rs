@@ -152,21 +152,6 @@ fn initial_configure_sent(surface: &LayerSurface) -> bool {
 /// Marks a surface about which [`HeadlessWaylandState::warn_about_undrawn_grabbers`] warned.
 struct UndrawnWarned;
 
-/// Whether `surface` accepts input at surface-local `(x, y)`.
-fn accepts_input_at(surface: &WlSurface, x: f64, y: f64) -> bool {
-    with_states(surface, |states| {
-        states
-            .cached_state
-            .get::<SurfaceAttributes>()
-            .current()
-            .input_region
-            .as_ref()
-            .is_none_or(|region| {
-                region.contains(Point::<f64, Logical>::from((x, y)).to_i32_floor())
-            })
-    })
-}
-
 /// Whether `state` asks for the keyboard on a layer that may take it.
 fn wants_keyboard(state: &LayerSurfaceCachedState) -> bool {
     above_windows(state.layer) && state.keyboard_interactivity == KeyboardInteractivity::Exclusive
@@ -194,6 +179,20 @@ fn logical_shm_size(surface: &WlSurface, buf: &CapturedShmBuffer) -> (u32, u32) 
     }
     let scale = buf.buffer_scale.max(1);
     ((buf.width / scale).max(1), (buf.height / scale).max(1))
+}
+
+/// Whether surface-local `point` is inside `surface`'s committed input region (no region set
+/// means the whole surface). Tooltips set an empty one so clicks pass through.
+fn accepts_input(surface: &LayerSurface, point: Point<f64, Logical>) -> bool {
+    with_states(surface.wl_surface(), |states| {
+        states
+            .cached_state
+            .get::<SurfaceAttributes>()
+            .current()
+            .input_region
+            .as_ref()
+            .is_none_or(|region| region.contains(point.to_i32_floor()))
+    })
 }
 
 impl HeadlessWaylandState {
@@ -458,9 +457,9 @@ impl HeadlessWaylandState {
                 let inside = px >= x0
                     && py >= y0
                     && px < x0 + f64::from(r.width)
-                    && py < y0 + f64::from(r.height)
-                    && accepts_input_at(ls.wl_surface(), px - x0, py - y0);
-                inside.then(|| (ls.wl_surface().clone(), Point::from((x0, y0))))
+                    && py < y0 + f64::from(r.height);
+                (inside && accepts_input(ls, Point::from((px - x0, py - y0))))
+                    .then(|| (ls.wl_surface().clone(), Point::from((x0, y0))))
             })
     }
 

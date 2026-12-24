@@ -121,7 +121,7 @@ A single typed pub/sub daemon mediating between GNU/Linux, local UI, Living Apps
 ### 3.3 Immediate-Mode Shell & Live Mutability (`trellis-shell` + `trellis-rhai-host`)
 Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repainting** (rendering only on input, active animations, or State Graph deltas to keep idle power draw low on laptops).
 
-**System tray (implemented).** `trellis-shell --layer-shell` runs a `StatusNotifierItem` tray (`crates/trellis-shell/src/tray/`): one `zbus` thread serves `org.kde.StatusNotifierWatcher` when no other process owns it, registers as a host either way, keeps item properties and decoded icons in a shared model, and carries out clicks and `com.canonical.dbusmenu` calls; the bar's Wayland thread draws the icons (`tray` module, left of the clock) and shows menus in a full-output `overlay` layer surface with exclusive keyboard. *(Planned: SVG icons, tooltips, the `org.freedesktop` watcher flavour.)*
+**System tray (implemented).** `trellis-shell --layer-shell` runs a `StatusNotifierItem` tray (`crates/trellis-shell/src/tray/`): one `zbus` thread serves `org.kde.StatusNotifierWatcher` when no other process owns it, registers as a host either way, keeps item properties and decoded icons in a shared model, and carries out clicks and `com.canonical.dbusmenu` calls; the bar's Wayland thread draws the icons (`tray` module, left of the clock) and shows menus in a full-output `overlay` layer surface with exclusive keyboard. *(Planned: SVG icons, the `org.freedesktop` watcher flavour.)*
 
 | Tier | Mechanism | Target Reload Speed | Safety Mechanism |
 | :--- | :--- | :--- | :--- |
