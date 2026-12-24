@@ -51,6 +51,22 @@ impl SleepLockStatus {
     }
 }
 
+/// A compositor update that says "locked, but no blackout" (`blackout_on_screen_lock = false`)
+/// while the supervisor holds its own suspend blackout only reports the lock: it must neither
+/// lift that blackout nor count as the unlock in `reconcile_sleep_lock_locked`.
+fn lock_notice_during_sleep(guard: &BrokerInner, update: PrivacyState) -> PrivacyState {
+    if update.session_locked
+        && !update.active
+        && guard.sleep_lock.phase() != SleepLockPhase::Unlocked
+    {
+        return PrivacyState {
+            session_locked: true,
+            ..guard.privacy.clone()
+        };
+    }
+    update
+}
+
 /// The answer to a request the caller's role may not make.
 pub(crate) fn denied(message: &str) -> IpcResponse {
     IpcResponse::Error {
@@ -202,6 +218,7 @@ impl SupervisorBroker {
                             active: true,
                             trigger: Some(PrivacyTrigger::ScreenLock),
                             clipboard_masked: true,
+                            session_locked: true,
                         };
                         privacy_update = Some(next);
                     }
@@ -213,6 +230,7 @@ impl SupervisorBroker {
                                 active: false,
                                 trigger: None,
                                 clipboard_masked: true,
+                                session_locked: false,
                             };
                             privacy_update = Some(next);
                         }
@@ -426,6 +444,7 @@ impl SupervisorBroker {
                 // guard, so a PrepareForSleep landing in between can never be overwritten by a
                 // stale compositor update.
                 let mut guard = self.inner.write().await;
+                let new_privacy = lock_notice_during_sleep(&guard, new_privacy);
                 if let Err(resp) = self.reconcile_sleep_lock_locked(&mut guard, &new_privacy) {
                     return resp;
                 }

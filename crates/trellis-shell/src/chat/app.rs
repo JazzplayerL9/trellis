@@ -52,7 +52,7 @@ use super::voice::Speaker;
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::lock_screen::load_user_config_or_default;
 use crate::text::{TextRenderer, font_px};
-use crate::theme::ResolvedTheme;
+use crate::theme::LiveTheme;
 
 /// Width of the panel in logical pixels; the compositor narrows it on a smaller output.
 pub const PANEL_WIDTH: u32 = 440;
@@ -170,7 +170,7 @@ pub(super) struct App {
     areas: Vec<HitArea>,
     model: ChatModel,
     view: View,
-    theme: ResolvedTheme,
+    theme: LiveTheme,
     voice_config: AiVoiceConfig,
     body: Arc<TextRenderer>,
     /// Loaded after the first frame, so looking the font up never delays opening.
@@ -196,7 +196,7 @@ impl App {
     /// Reads the user's config again: theme, font and voice may have changed since last time.
     fn load_look(&mut self) {
         let config = load_user_config_or_default();
-        self.theme = ResolvedTheme::from_config(&config.theme);
+        self.theme = LiveTheme::new(config.theme.clone());
         self.commands_allowed = config.ai.actions.require(ActionGroup::Terminal).is_ok();
         self.voice_config = config.ai.voice;
         self.body = TextRenderer::system(&config.theme.font_family);
@@ -206,7 +206,7 @@ impl App {
     /// Makes the fonts again if the font, the size or the scale changed.
     fn renew_fonts(&mut self) {
         let mono = self.mono.as_ref().unwrap_or(&self.body);
-        let size = font_px(self.theme.font_size_pt(), self.scale);
+        let size = font_px(self.theme.colors().font_size_pt(), self.scale);
         if self.fonts.are(&self.body, mono, size, self.scale) {
             return;
         }
@@ -649,6 +649,7 @@ impl App {
         };
         panel.size?;
         let now = Instant::now();
+        self.dirty |= self.theme.poll(now);
         let changes = (self.dirty, self.streamed);
         let wait = frame_wait(now, changes, self.drawn, panel.waiting_since)?;
         if !wait.is_zero() {
@@ -665,6 +666,16 @@ impl App {
             return Some(FRAME_TIMEOUT);
         }
         None
+    }
+
+    /// How long to wait at most when nothing is owed: an open panel looks now and then whether
+    /// the night's colors are due.
+    const fn idle_wait(&self) -> Option<Duration> {
+        if self.panel.is_some() {
+            self.theme.longest_sleep()
+        } else {
+            None
+        }
     }
 
     fn draw(&mut self) -> Result<(), String> {
@@ -691,7 +702,7 @@ impl App {
         self.areas = render(
             pixels,
             (w, h),
-            &self.theme,
+            self.theme.colors(),
             &self.fonts,
             (&self.model, self.card.as_ref()),
             &mut self.view,
@@ -758,7 +769,7 @@ pub fn run_chat_panel(
     app.on_signal(request);
 
     let result = loop {
-        let wait = app.draw_if_due();
+        let wait = app.draw_if_due().or_else(|| app.idle_wait());
         if let Err(err) = event_loop.dispatch(wait, &mut app) {
             break Err(ChatError::Loop(err.to_string()));
         }
@@ -816,7 +827,7 @@ fn connect(
         areas: Vec::new(),
         model: ChatModel::default(),
         view: View::default(),
-        theme: ResolvedTheme::from_config(&trellis_proto::config::ThemeConfig::default()),
+        theme: LiveTheme::new(trellis_proto::config::ThemeConfig::default()),
         voice_config: AiVoiceConfig::default(),
         fonts: Fonts::new(Arc::clone(&body), Arc::clone(&body), 16.0, 1),
         body,

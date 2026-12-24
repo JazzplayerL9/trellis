@@ -136,6 +136,7 @@ impl PrivacyGate {
             active,
             trigger,
             clipboard_masked: active || self.clipboard_masked,
+            session_locked: !matches!(self.screen_lock, ScreenLock::Unlocked),
         }
     }
 
@@ -303,6 +304,22 @@ mod tests {
             "policy off while locked must not engage blackout"
         );
         assert_eq!(locked.state().trigger, None);
+    }
+
+    #[test]
+    fn the_exported_state_reports_the_lock_apart_from_blackout() {
+        // Policy off: locked without a blackout.
+        let mut gate = PrivacyGate::new(false, false);
+        assert!(!gate.state().session_locked);
+        let locked = gate.set_screen_locked(true);
+        assert!(locked.session_locked && !locked.active);
+        assert!(!gate.set_screen_locked(false).session_locked);
+        // A user blackout is not a lock, and hides neither the lock nor the unlock.
+        let mut gate = PrivacyGate::new(true, false);
+        assert!(!gate.toggle_user_hotkey().session_locked);
+        assert!(gate.set_screen_locked(true).session_locked);
+        let unlocked = gate.set_screen_locked(false);
+        assert!(unlocked.active && !unlocked.session_locked);
     }
 
     #[test]

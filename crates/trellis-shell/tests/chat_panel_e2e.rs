@@ -26,7 +26,7 @@ use trellis_proto::ai_events::{AiEvent, encode_line};
 use trellis_proto::config::AiProvider;
 use trellis_shell::pam::Authenticator;
 use trellis_shell::text::TextRenderer;
-use trellis_shell::{ResolvedTheme, SessionLockOptions, run_session_locker};
+use trellis_shell::{LiveTheme, ResolvedTheme, SessionLockOptions, run_session_locker};
 use trellis_test_support::install_executable;
 
 #[path = "chat_panel/commands.rs"]
@@ -743,7 +743,7 @@ fn locking_closes_the_panel_and_stops_the_reply() -> TestResult {
         run_session_locker(SessionLockOptions {
             wayland_socket: Some(socket),
             username: "tester".into(),
-            theme: theme(),
+            theme: LiveTheme::new(TrellisConfig::default().theme),
             text,
             font_loader: None,
             authenticator: Arc::new(OneLetter),

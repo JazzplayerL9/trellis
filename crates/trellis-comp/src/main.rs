@@ -216,6 +216,7 @@ fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             active: true,
             trigger: Some(PrivacyTrigger::UserHotkey),
             clipboard_masked: true,
+            session_locked: false,
         },
         ai: AiStatusState {
             provider_mode: AiProviderMode::Local,
