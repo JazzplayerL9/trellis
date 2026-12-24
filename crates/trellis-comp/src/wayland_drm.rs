@@ -1216,8 +1216,13 @@ fn seed_drm_placeholders(server: &mut HeadlessWaylandServer, wayland_display: &s
 fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
     let reason = runtime.exit_reason.unwrap_or(SessionExit::Logout);
     if reason == SessionExit::Logout {
-        // Logging out ends the shells too; only a reload keeps them for reattachment.
-        runtime.server.end_all_terminal_sessions();
+        // Logging out ends the shells too, unless the user asked to keep them; then the next
+        // login reattaches them (`adopt_orphan_terminal_sessions`), as after a reload.
+        if runtime.config.session.keep_terminals_on_logout {
+            info!("keeping terminal sessions for the next login");
+        } else {
+            runtime.server.end_all_terminal_sessions();
+        }
         // The next login starts from `privacy.stay_awake_default`, without a logind lock.
         runtime.server.end_stay_awake();
         // A reload requested in the same dispatch may have saved a checkpoint already; it must

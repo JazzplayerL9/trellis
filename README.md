@@ -75,6 +75,8 @@ At login, `trellis-comp --session` (the process that outlives `trellis-reload`) 
 xdg_autostart = true                      # false: only the polkit agent and [[autostart]]
 autostart_skip = ["pam_kwallet_init"]     # desktop-file ids never started (default shown)
 polkit_agent = "/usr/lib/polkit-kde-authentication-agent-1"   # "" disables it
+keep_terminals_on_logout = false          # true: terminals survive logout and reopen at login
+                                          # (needs shpool and `loginctl enable-linger`)
 
 [[autostart]]
 name = "notes"
@@ -134,6 +136,7 @@ Text is shown plain (markup is removed, links are not opened), and icons must be
 | `Super+R` themed bemenu launcher (`j4-dmenu-desktop` + `bemenu`, `[launcher]` config; general `wlr-layer-shell` placement and exclusive keyboard focus) | 2 | Headless E2E-tested; not yet verified on hardware |
 | `Super+N` quick-note popup (`trellis-shell --note` → `trellis-workshop note`, refused during Privacy Blackout) | 4 | Headless E2E-tested; not yet verified on hardware; needs `trellis-workshop` |
 | Desktop notifications (`org.freedesktop.Notifications`: popups, actions, history, do-not-disturb, held while locked) and the volume/brightness overlay | 2 | Tested on a private `dbus-daemon` and a headless compositor; not yet verified on hardware; no sounds or SVG icons |
+| `Super+Space` AI chat panel (`trellis-shell --chat` → `trellis-ai ask --events`; streamed replies, stop, copy/paste, optional `[ai.voice]`; refused during Privacy Blackout) | 3 | Headless E2E-tested with a fake `trellis-ai`; not yet verified on hardware or with a real provider |
 | System tray: `StatusNotifierWatcher` (served when free) + host, item icons (pixmaps, PNG theme lookup), click dispatch, dbusmenu popup (overlay layer surface, keyboard + pointer) | 2 | Tested on a private `dbus-daemon` and a headless compositor; not yet verified on hardware; no SVG icons or tooltips |
 | Stay awake: app idle inhibitors (`zwp_idle_inhibit_manager_v1`), `trellis-awake on\|sleep\|off\|toggle\|status`, `Super+Shift+A` (no idle lock/screen-off) / `Super+Ctrl+A` (also a logind block on sleep and lid close), bar indicator, `privacy.stay_awake_default` | 2 | Headless E2E-tested with a fake logind; not yet verified on hardware |
 | `trellis-boot-guard` (UAPI boot counting, pstore forensics) | 2 | Built and tested, not yet wired into boot |

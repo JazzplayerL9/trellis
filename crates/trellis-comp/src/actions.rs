@@ -165,7 +165,7 @@ pub enum CompositorAction {
     TogglePrivacyBlackout,
     /// Switch immediately to `trellis-safe-shell` / rollback (`Super+Ctrl+Shift+R`).
     EnterSafeModeRollback,
-    /// Summon or hide the AI slide-out text console (`Super+Space`).
+    /// Open or close the AI chat panel (`Super+Space`, `trellis-shell --chat`).
     ToggleAiConsole,
     /// Start/stop Jarvis Workshop voice dialogue (`Super+Shift+Space`).
     ToggleVoiceWorkshop,

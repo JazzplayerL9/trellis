@@ -25,9 +25,12 @@
 //!   volume/brightness overlay. [`layer_shell`] hosts both surfaces and the bar's bell.
 //! - [`note_popup`]: `Super+N` quick-note popup (`--note`) that hands a one-line remark about
 //!   the previously focused window to `trellis-workshop`.
+//! - [`chat`]: `Super+Space` chat panel (`--chat`), a resident process that asks `trellis-ai`
+//!   and shows, and optionally speaks, its replies.
 
 pub mod bar;
 pub mod canvas;
+pub mod chat;
 pub mod drawer;
 pub mod ipc_client;
 pub mod launcher;

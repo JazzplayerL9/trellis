@@ -135,6 +135,21 @@ impl SupervisorBroker {
         self.privacy_active_tx.subscribe()
     }
 
+    /// Recomputes which AI provider would answer (see [`crate::ai_status`]), telling clients
+    /// only if it changed. `installed` says whether a program is available.
+    pub async fn refresh_ai_provider(&self, installed: impl Fn(&str) -> bool + Send) {
+        let mut guard = self.inner.write().await;
+        let (mode, label) = crate::ai_status::active_provider(&guard.config.ai, installed);
+        if guard.ai.provider_mode == mode && guard.ai.model_label == label {
+            return;
+        }
+        guard.ai.provider_mode = mode;
+        guard.ai.model_label = label;
+        let _ = self
+            .delta_tx
+            .send(StateDelta::AiStatusUpdated(guard.ai.clone()));
+    }
+
     /// Returns whether Privacy Blackout Mode is currently engaged.
     pub async fn is_privacy_active(&self) -> bool {
         self.inner.read().await.privacy.active

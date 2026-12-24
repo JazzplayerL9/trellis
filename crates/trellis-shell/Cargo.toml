@@ -27,7 +27,8 @@ egui.workspace = true
 harfrust.workspace = true
 serde.workspace = true
 skrifa.workspace = true
-smithay-client-toolkit.workspace = true
+rustix.workspace = true
+smithay-client-toolkit = { workspace = true, features = ["calloop"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -43,6 +44,7 @@ libc = "0.2"
 xkbcommon = { version = "0.8", default-features = false }
 
 [dev-dependencies]
+trellis-test-support.workspace = true
 smithay.workspace = true
 trellis-comp = { path = "../trellis-comp" }
 trellis-supervisor = { path = "../trellis-supervisor" }

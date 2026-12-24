@@ -775,12 +775,16 @@ fn format_ai_pill(snapshot: &StateSnapshot) -> String {
     if snapshot.privacy.active || snapshot.ai.voice_state == VoiceState::BlackoutSevered {
         return "AI off".to_owned();
     }
-    let p = match snapshot.ai.provider_mode {
-        AiProviderMode::Local => "local",
-        AiProviderMode::Cloud => "cloud",
-        AiProviderMode::Offline => "offline",
-    };
-    format!("AI {p}")
+    match snapshot.ai.provider_mode {
+        AiProviderMode::Local => "AI local".to_owned(),
+        AiProviderMode::Offline => "AI offline".to_owned(),
+        // Name the provider that would answer.
+        AiProviderMode::Cloud => match snapshot.ai.model_label.as_str() {
+            "claude" => "AI Claude".to_owned(),
+            "gemini" => "AI Gemini".to_owned(),
+            _ => "AI cloud".to_owned(),
+        },
+    }
 }
 
 impl CompositorHandler for LayerBarState {
@@ -1539,6 +1543,15 @@ mod tests {
         );
         snap.ai.provider_mode = AiProviderMode::Local;
         assert_eq!(format_ai_pill(&snap), "AI local");
+        snap.ai.provider_mode = AiProviderMode::Cloud;
+        for (label, shown) in [
+            ("claude", "AI Claude"),
+            ("gemini", "AI Gemini"),
+            ("something else", "AI cloud"),
+        ] {
+            label.clone_into(&mut snap.ai.model_label);
+            assert_eq!(format_ai_pill(&snap), shown);
+        }
         snap.ai.provider_mode = AiProviderMode::Offline;
         assert_eq!(format_ai_pill(&snap), "AI offline");
         snap.privacy.active = true;

@@ -71,11 +71,16 @@ pub(super) fn record_layer_namespace(surface: &LayerSurface, namespace: &str) {
 
 /// Whether `surface` is the Trellis bar (namespace [`TRELLIS_BAR_NAMESPACE`]).
 pub(super) fn is_trellis_bar(surface: &LayerSurface) -> bool {
+    has_namespace(surface, TRELLIS_BAR_NAMESPACE)
+}
+
+/// Whether `surface` was created with `namespace`.
+pub(super) fn has_namespace(surface: &LayerSurface, namespace: &str) -> bool {
     with_states(surface.wl_surface(), |states| {
         states
             .data_map
             .get::<std::sync::Mutex<LayerNamespace>>()
-            .and_then(|ns| ns.lock().ok().map(|ns| ns.0 == TRELLIS_BAR_NAMESPACE))
+            .and_then(|ns| ns.lock().ok().map(|ns| ns.0 == namespace))
             .unwrap_or(false)
     })
 }

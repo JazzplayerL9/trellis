@@ -8,6 +8,7 @@ use chrono::Local;
 use clap::Parser;
 use egui::{Context, ViewportBuilder};
 use trellis_shell::bar::render_status_bar;
+use trellis_shell::chat::run_chat_panel;
 use trellis_shell::drawer::{DrawerState, render_drawer_ui};
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
 use trellis_shell::launcher::{exec_app, run_terminal_launcher};
@@ -61,7 +62,16 @@ struct Cli {
     #[arg(long, requires = "note", allow_hyphen_values = true)]
     workshop_command: Option<String>,
 
-    /// Explicit Wayland socket path for `--layer-shell` (defaults to `WAYLAND_DISPLAY`).
+    /// Open the AI chat panel, or toggle the one already running (`Super+Space`; started by
+    /// `trellis-comp`).
+    #[arg(long)]
+    chat: bool,
+
+    /// `--chat`: Privacy Blackout is on, so only say so.
+    #[arg(long, requires = "chat")]
+    blackout: bool,
+
+    /// Explicit Wayland socket path for `--layer-shell` and `--chat` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
     wayland_socket: Option<PathBuf>,
 
@@ -341,6 +351,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if cli.note {
         return run_note(cli);
+    }
+
+    if cli.chat {
+        // Started by hand, the panel does not know about blackout; `trellis-ai` checks anyway.
+        run_chat_panel(cli.wayland_socket.as_deref(), cli.blackout.then_some(true))?;
+        return Ok(());
     }
 
     let socket_path = match cli.socket {

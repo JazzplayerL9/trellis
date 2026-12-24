@@ -214,3 +214,18 @@ Surveyed per Rule #5 for `crates/trellis-shell/src/notify/` and `osd.rs`; notes 
 | **GNOME Shell** (`js/ui/messageTray.js`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Only critical notifications pop up with banners off; lock-screen details are opt-in; notifications are capped, oldest dropped first. |
 | **KDE Plasma** and **GNOME Shell** on-screen displays | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Volume and brightness on a short-lived, non-interactive overlay separate from notifications. |
 | **Linux `sysfs-class-backlight` ABI** | Kernel documentation | `brightness` / `max_brightness` as the brightness source. |
+
+## Chat panel, event stream and spoken replies (`trellis-shell::chat`, `trellis-ai ask --events`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.rs`, `chat/markdown.rs`, `chat/group.rs` and `trellis_proto::ai_events`. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **SwayNotificationCenter** (`github.com/ErikReider/SwayNotificationCenter`) | GPL-3.0 *(behavior reference only; zero code copied)* | A resident process whose hidden panel a client toggles, on a layer surface with exclusive keyboard focus. |
+| **fuzzel** (`codeberg.org/dnkl/fuzzel`) | MIT *(behavior reference only; zero code copied)* | Key repeat on the client from `wl_keyboard.repeat_info` with a timer; a newer key takes the repeat over. |
+| **wlr-layer-shell-unstable-v1** (v4 protocol text) | MIT *(public protocol)* | `exclusive` keyboard interactivity on the `top` layer; size 0 between opposite anchors; exclusive zone 0 keeps clear of the bar. |
+| **Claude Code** headless and streaming documentation (`code.claude.com/docs`) | Documentation *(interface only)* | `--include-partial-messages` and the `stream_event` → `content_block_delta` → `text_delta` shape that become `delta` events. |
+| **CommonMark** 0.31 specification | CC-BY-SA-4.0 *(specification)* | Which characters delimit emphasis, code spans, fences, lists and links in the small subset the panel lays out. HTML is shown as text. |
+| **Trojan Source** (CVE-2021-42574) and **ECMA-48** | Paper / standard | Why bidirectional overrides and escape sequences are removed from replies, not only C0 control characters. |
+| **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
+| **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |

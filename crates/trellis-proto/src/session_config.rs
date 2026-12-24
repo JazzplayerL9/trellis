@@ -58,6 +58,10 @@ pub struct SessionConfig {
     /// to `OnlyShowIn`). If it is missing, the known agents in [`POLKIT_AGENT_FALLBACKS`] are
     /// tried. An empty string disables the agent entirely.
     pub polkit_agent: String,
+    /// Keep Trellis terminals (and whatever runs in them) alive across a logout; the next
+    /// login reopens them. Off by default: logging out normally ends its shells. Needs
+    /// `shpool`, and lingering (`loginctl enable-linger`), or systemd stops them anyway.
+    pub keep_terminals_on_logout: bool,
 }
 
 impl Default for SessionConfig {
@@ -69,6 +73,7 @@ impl Default for SessionConfig {
                 .map(|s| (*s).to_owned())
                 .collect(),
             polkit_agent: DEFAULT_POLKIT_AGENT.to_owned(),
+            keep_terminals_on_logout: false,
         }
     }
 }
@@ -158,6 +163,8 @@ mod tests {
 
     #[test]
     fn defaults_enable_xdg_autostart_and_the_kde_agent() -> Result<(), ProtoError> {
+        // Logging out must keep ending shells unless the user opts in.
+        assert!(!SessionConfig::default().keep_terminals_on_logout);
         let cfg = SessionConfig::default();
         assert!(cfg.xdg_autostart);
         assert_eq!(cfg.polkit_agent, DEFAULT_POLKIT_AGENT);
