@@ -302,6 +302,12 @@ impl ChatModel {
                 reply.push(Part::Note(clean_line(&label, MAX_LABEL_CHARS)));
                 None
             }
+            AiEvent::NewConversation { provider } => {
+                reply.push(Part::Note(format!(
+                    "{provider} no longer has the earlier conversation; this is a new one"
+                )));
+                None
+            }
             AiEvent::Skipped { provider, reason } => {
                 let note = clean_line(&reason, MAX_LABEL_CHARS);
                 reply.push(Part::Note(format!("skipped {provider}: {note}")));

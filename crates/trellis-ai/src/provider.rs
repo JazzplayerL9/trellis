@@ -30,6 +30,11 @@ launch, type, move windows); if asked to, say so plainly and say what you would 
 /// onto these.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
+    /// The provider no longer has the remembered conversation; what follows is a new one.
+    ConversationLost {
+        /// Which provider.
+        provider: AiProvider,
+    },
     /// The conversation started (or resumed) with this id.
     Started {
         /// Which provider is answering.
@@ -65,6 +70,16 @@ pub enum BrainEvent {
 }
 
 impl BrainEvent {
+    /// The provider's id for the conversation, when the event carries one.
+    #[must_use]
+    pub fn conversation_id(&self) -> Option<&str> {
+        match self {
+            Self::Started { session_id, .. } => Some(session_id),
+            Self::Done { session_id, .. } => session_id.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Whether it shows that a reply is under way: text or a tool call.
     #[must_use]
     pub const fn is_reply(&self) -> bool {

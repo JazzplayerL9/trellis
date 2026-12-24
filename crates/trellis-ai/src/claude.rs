@@ -32,7 +32,7 @@ use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SYSTEM_PROMPT,
     SessionStore,
 };
-use crate::run::{ProcessRun, ask_resuming, no_result, remember, stream_process};
+use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
 use crate::watch::Watch;
 
 /// Tools the brain may use: the desktop's read-only tools, nothing else.
@@ -161,8 +161,8 @@ impl Provider for ClaudeProvider {
             };
             let end = stream_process(&run, watch, |line| {
                 for event in parse_line(line) {
-                    remember(store, &event, &mut outcome)?;
                     on_event(&event);
+                    outcome = outcome_of(&event).or(outcome.take());
                 }
                 Ok(())
             })?;
@@ -232,7 +232,17 @@ pub fn parse_line(line: &str) -> Vec<BrainEvent> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
                 || str_at("/subtype").is_some_and(|s| s != "success"),
-            result: str_at("/result").unwrap_or_default(),
+            // A run that never got to the model says why in `errors` instead.
+            result: str_at("/result").unwrap_or_else(|| {
+                value
+                    .get("errors")
+                    .and_then(Value::as_array)
+                    .map(|errors| {
+                        let texts: Vec<&str> = errors.iter().filter_map(Value::as_str).collect();
+                        texts.join("; ")
+                    })
+                    .unwrap_or_default()
+            }),
             cost_usd: value.get("total_cost_usd").and_then(Value::as_f64),
         }],
         _ => Vec::new(),
@@ -376,6 +386,12 @@ mod tests {
                 cost_usd: None
             }]
         );
+        // As seen when resuming a conversation that does not exist.
+        assert!(matches!(
+            parse_line(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s1","errors":["No conversation found with session ID: s1"]}"#).as_slice(),
+            [BrainEvent::Done { is_error: true, result, .. }]
+                if result == "No conversation found with session ID: s1"
+        ));
         assert_eq!(
             parse_line(r#"{"type":"user","message":{"content":[]}}"#),
             []

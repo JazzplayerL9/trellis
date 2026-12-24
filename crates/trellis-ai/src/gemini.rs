@@ -58,7 +58,7 @@ use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
 };
-use crate::run::{ProcessRun, ask_resuming, no_result, remember, stream_process};
+use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
 use crate::watch::Watch;
 
 /// The desktop tools Gemini may call.
@@ -241,8 +241,8 @@ impl Provider for GeminiProvider {
             };
             let end = stream_process(&run, watch, |line| {
                 for event in stream.parse_line(line) {
-                    remember(store, &event, &mut outcome)?;
                     on_event(&event);
+                    outcome = outcome_of(&event).or(outcome.take());
                 }
                 Ok(())
             })?;

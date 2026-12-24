@@ -275,6 +275,12 @@ impl ChainObserver for Terminal {
             BrainEvent::ToolUse { name, input } => {
                 let _ = writeln!(std::io::stderr(), "  · {}", describe_tool(name, input));
             }
+            BrainEvent::ConversationLost { provider } => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "trellis-ai: {provider} no longer has the last conversation; starting a new one"
+                );
+            }
             BrainEvent::Started { .. } | BrainEvent::TextDelta(_) | BrainEvent::Done { .. } => {}
         }
     }

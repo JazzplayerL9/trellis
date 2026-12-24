@@ -65,6 +65,9 @@ impl<W: Write> ChainObserver for EventStream<W> {
                 name: name.clone(),
                 label: describe_tool(name, input),
             },
+            BrainEvent::ConversationLost { provider } => AiEvent::NewConversation {
+                provider: *provider,
+            },
             BrainEvent::Done { .. } => return,
         };
         self.emit(&line);

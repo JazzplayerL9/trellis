@@ -384,6 +384,8 @@ fn a_conversation_the_cli_lost_is_started_anew_once() -> TestResult {
             "claude",
             "session",
             "--resume",
+            // Exactly what Claude Code 2 prints, on both streams.
+            r#"echo '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"old-1","errors":["No conversation found with session ID: old-1"]}'; echo 'No conversation found with session ID: old-1' >&2"#,
             r#"{"type":"system","subtype":"init","session_id":"new-1"}
 {"type":"result","subtype":"success","is_error":false,"result":"Hi","session_id":"new-1"}"#,
         ),
@@ -391,11 +393,12 @@ fn a_conversation_the_cli_lost_is_started_anew_once() -> TestResult {
             "gemini",
             "gemini-session",
             "--conversation",
+            r#"echo '{"event":"result","result":{"conversation_id":"old-1","status":"ERROR","response":"","error":"conversation \"old-1\" not found"}}'; echo 'error: conversation "old-1" not found' >&2"#,
             r#"{"event":"init","conversation_id":"new-1","init":{}}
 {"event":"result","result":{"conversation_id":"new-1","status":"SUCCESS","response":"Hi"}}"#,
         ),
     ];
-    for (provider, file, flag, answer) in cases {
+    for (provider, file, flag, lost, answer) in cases {
         let sb = Sandbox::new(&format!("lost-{provider}"))?;
         let program = if provider == "claude" {
             "claude"
@@ -407,7 +410,7 @@ fn a_conversation_the_cli_lost_is_started_anew_once() -> TestResult {
             &sb.0.join(program),
             format!(
                 "#!/bin/sh\ncat > /dev/null\ncase \"$*\" in\n*{flag}*) echo resumed >> '{0}'; \
-                 echo 'No conversation found' >&2; exit 1;;\nesac\n\
+                 {lost}; exit 1;;\nesac\n\
                  echo fresh >> '{0}'\ncat <<'E'\n{answer}\nE\n",
                 runs.display()
             )
@@ -422,8 +425,42 @@ fn a_conversation_the_cli_lost_is_started_anew_once() -> TestResult {
             matches!(events.last(), Some(AiEvent::Done { result, .. }) if result == "Hi"),
             "{events:?}"
         );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, AiEvent::NewConversation { .. }))
+                .count(),
+            1,
+            "{events:?}"
+        );
         assert_eq!(std::fs::read_to_string(&runs)?, "resumed\nfresh\n");
         assert_eq!(std::fs::read_to_string(state.join(file))?, "new-1\n");
     }
+    Ok(())
+}
+
+#[test]
+fn stopping_the_retry_keeps_the_old_conversation() -> TestResult {
+    let sb = Sandbox::new("retry-stop")?;
+    sb.claude(&format!(
+        r#"cat > /dev/null
+case "$*" in *--resume*) echo 'No conversation found with session ID: old-1' >&2; exit 1;; esac
+echo '{{"type":"system","subtype":"init","session_id":"new-1"}}'
+echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Half"}}]}}}}'
+echo "$$ $$" > '{0}.t'; mv '{0}.t' '{0}'
+exec sleep 60"#,
+        sb.0.join("pids").display()
+    ))?;
+    let state = sb.0.join("state/trellis/ai");
+    std::fs::create_dir_all(&state)?;
+    std::fs::write(state.join("session"), "old-1\n")?;
+    let child = sb.ask("hi")?;
+    assert!(eventually(|| sb.pids().len() == 2));
+    let sent = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()?;
+    assert!(sent.success());
+    child.wait_with_output()?;
+    assert_eq!(std::fs::read_to_string(state.join("session"))?, "old-1\n");
     Ok(())
 }

@@ -12,6 +12,7 @@
 //! | `delta` | `text` | a piece of reply text, as it is generated |
 //! | `text` | `text` | a complete block of reply text; it **replaces** the `delta`s since the last `text`, `tool` or `started` |
 //! | `tool` | `name`, `label` | it used a tool; `label` is a short human phrase |
+//! | `new_conversation` | `provider` | it no longer has the last conversation; what follows is a new one |
 //! | `skipped` | `provider`, `reason` | this provider was unavailable, the next one is tried |
 //! | `done` | `provider`, `result`, `cost_usd`? | answered; `result` is the final reply |
 //! | `error` | `kind`, `provider`?, `message` | no answer; `kind` is `blackout`, `unavailable` or `failed` |
@@ -86,6 +87,11 @@ pub enum AiEvent {
         /// A short human phrase for it.
         label: String,
     },
+    /// The provider no longer has the last conversation and starts a new one.
+    NewConversation {
+        /// Which one.
+        provider: AiProvider,
+    },
     /// A provider was unavailable.
     Skipped {
         /// Which one.
@@ -116,8 +122,15 @@ pub enum AiEvent {
 }
 
 /// The event names of version 1.
-const KNOWN_EVENTS: [&str; 7] = [
-    "started", "delta", "text", "tool", "skipped", "done", "error",
+const KNOWN_EVENTS: [&str; 8] = [
+    "started",
+    "delta",
+    "text",
+    "tool",
+    "new_conversation",
+    "skipped",
+    "done",
+    "error",
 ];
 
 /// `text` cut to at most `max` bytes at a character boundary, with `…` when cut.
@@ -148,6 +161,7 @@ pub fn encode_line(event: &AiEvent) -> String {
         | AiEvent::Skipped { reason: text, .. }
         | AiEvent::Done { result: text, .. }
         | AiEvent::Error { message: text, .. } => cut(text, MAX_AI_EVENT_TEXT_BYTES),
+        AiEvent::NewConversation { .. } => {}
         AiEvent::Tool { name, label } => {
             cut(name, 1024);
             cut(label, 1024);
@@ -271,6 +285,9 @@ mod tests {
             AiEvent::Tool {
                 name: "screenshot".into(),
                 label: "screenshot of the screen".into(),
+            },
+            AiEvent::NewConversation {
+                provider: AiProvider::Claude,
             },
             AiEvent::Skipped {
                 provider: AiProvider::Gemini,
