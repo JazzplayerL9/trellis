@@ -5,9 +5,10 @@
 //!   missing, its server refuses connections, or it reports a sign-in or quota failure)
 //!   **and it has not started replying** (no text and no tool call yet). Once it has, its
 //!   outcome stands, failure included, so the user never gets two answers to one question.
-//! * Privacy Blackout is checked before *every* attempt, not only the first: blackout stops
-//!   the whole chain, and is never a reason to fall through to the next provider (the local
-//!   one included, even though it never leaves the machine).
+//! * Privacy Blackout is checked before *every* attempt and while one runs ([`crate::watch`]):
+//!   blackout (or the lock, or not being able to tell) ends the running provider and the whole
+//!   chain, and is never a reason to fall through to the next provider (the local one
+//!   included, even though it never leaves the machine).
 //! * Each skip is reported with its reason, so the caller can say why an answer came from
 //!   where it did.
 //!
@@ -19,6 +20,7 @@
 //! ([`decide`]) so its table is tested on its own.
 
 use crate::provider::{AiProvider, BrainEvent, Outcome, Provider, ProviderError, SessionStore};
+use crate::watch::{Paused, Watch};
 
 /// What to do after one provider's attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,9 +55,9 @@ pub fn decide(attempt: &Result<Outcome, ProviderError>, replied: bool) -> Decisi
 /// Why the chain gave no answer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ChainError {
-    /// Privacy Blackout is on.
-    #[error("Privacy Blackout is on; the AI is paused")]
-    Blackout,
+    /// The AI may not run, or no longer.
+    #[error("{0}")]
+    Paused(#[from] Paused),
     /// Every provider was unavailable.
     #[error("no AI provider is available ({})", describe(.0))]
     NoneAvailable(Vec<(AiProvider, String)>),
@@ -82,8 +84,6 @@ fn describe(skipped: &[(AiProvider, String)]) -> String {
 
 /// Hooks the chain reports through.
 pub trait ChainObserver {
-    /// Whether Privacy Blackout is on right now.
-    fn blacked_out(&mut self) -> bool;
     /// `provider` was skipped for `reason`.
     fn skipped(&mut self, provider: AiProvider, reason: &str);
     /// An event from the provider being tried.
@@ -98,20 +98,25 @@ pub fn ask_chain(
     providers: &[&dyn Provider],
     store: &SessionStore,
     prompt: &str,
+    watch: &Watch,
     observer: &mut dyn ChainObserver,
 ) -> Result<Outcome, ChainError> {
     let mut skipped = Vec::new();
     for provider in providers {
-        if observer.blacked_out() {
-            return Err(ChainError::Blackout);
-        }
+        watch.check()?;
         let mut replied = false;
-        let attempt = provider.ask(store, prompt, &mut |event| {
-            if matches!(event, BrainEvent::Text(_) | BrainEvent::ToolUse { .. }) {
-                replied = true;
-            }
-            observer.event(event);
+        let attempt = watch.during(|| {
+            provider.ask(store, prompt, watch, &mut |event| {
+                replied |= event.is_reply();
+                // What was still in the pipe when it was stopped is not shown.
+                if watch.stopped().is_none() {
+                    observer.event(event);
+                }
+            })
         });
+        if let Some(why) = watch.stopped() {
+            return Err(why.into());
+        }
         match decide(&attempt, replied) {
             Decision::FallThrough(reason) => {
                 observer.skipped(provider.kind(), &reason);
@@ -133,6 +138,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::watch::tests::clear;
 
     fn outcome(is_error: bool, result: &str) -> Outcome {
         Outcome {
@@ -206,6 +212,7 @@ mod tests {
             &self,
             _: &SessionStore,
             _: &str,
+            _: &Watch,
             on_event: &mut dyn FnMut(&BrainEvent),
         ) -> Result<Outcome, ProviderError> {
             *self.calls.borrow_mut() += 1;
@@ -218,23 +225,29 @@ mod tests {
 
     #[derive(Default)]
     struct Log {
-        blackout_after: Option<u32>,
-        checks: u32,
         skipped: Vec<(AiProvider, String)>,
         events: Vec<BrainEvent>,
     }
 
     impl ChainObserver for Log {
-        fn blacked_out(&mut self) -> bool {
-            self.checks += 1;
-            self.blackout_after.is_some_and(|n| self.checks > n)
-        }
         fn skipped(&mut self, provider: AiProvider, reason: &str) {
             self.skipped.push((provider, reason.to_owned()));
         }
         fn event(&mut self, event: &BrainEvent) {
             self.events.push(event.clone());
         }
+    }
+
+    /// Blackout begins after `reads` reads of the state.
+    fn blackout_after(mut reads: u32) -> Watch {
+        Watch::new(
+            crate::watch::POLL,
+            Box::new(move || {
+                let on = reads == 0;
+                reads = reads.saturating_sub(1);
+                on.then_some(Paused::Blackout)
+            }),
+        )
     }
 
     fn fake(
@@ -274,7 +287,7 @@ mod tests {
         );
         let local = fake(AiProvider::Local, Vec::new(), Ok(answer(AiProvider::Local)));
         let mut log = Log::default();
-        let result = ask_chain(&[&claude, &gemini, &local], &store, "q", &mut log);
+        let result = ask_chain(&[&claude, &gemini, &local], &store, "q", &clear(), &mut log);
         assert_eq!(
             result,
             Err(ChainError::Failed {
@@ -290,20 +303,20 @@ mod tests {
         );
 
         let mut log = Log::default();
-        let result = ask_chain(&[&claude, &local], &store, "q", &mut log);
+        let result = ask_chain(&[&claude, &local], &store, "q", &clear(), &mut log);
         assert_eq!(result, Ok(answer(AiProvider::Local)));
         assert_eq!(*local.calls.borrow(), 1);
 
         let mut log = Log::default();
         assert_eq!(
-            ask_chain(&[&claude], &store, "q", &mut log),
+            ask_chain(&[&claude], &store, "q", &clear(), &mut log),
             Err(ChainError::NoneAvailable(vec![(
                 AiProvider::Claude,
                 "not installed".into()
             )]))
         );
         assert_eq!(
-            ask_chain(&[], &store, "q", &mut log).map_err(|e| e.to_string()),
+            ask_chain(&[], &store, "q", &clear(), &mut log).map_err(|e| e.to_string()),
             Err("no AI provider is available (none configured)".to_owned())
         );
     }
@@ -326,7 +339,7 @@ mod tests {
         );
         let mut log = Log::default();
         assert!(matches!(
-            ask_chain(&[&looked, &claude], &store, "q", &mut log),
+            ask_chain(&[&looked, &claude], &store, "q", &clear(), &mut log),
             Err(ChainError::Failed {
                 provider: AiProvider::Local,
                 ..
@@ -344,24 +357,24 @@ mod tests {
             Err(ProviderError::Unavailable("not installed".into())),
         );
         let local = fake(AiProvider::Local, Vec::new(), Ok(answer(AiProvider::Local)));
-        let mut log = Log {
-            blackout_after: Some(0),
-            ..Log::default()
-        };
+        let mut log = Log::default();
         assert_eq!(
-            ask_chain(&[&local], &store, "q", &mut log),
-            Err(ChainError::Blackout)
+            ask_chain(&[&local], &store, "q", &blackout_after(0), &mut log),
+            Err(ChainError::Paused(Paused::Blackout))
         );
         assert_eq!(*local.calls.borrow(), 0);
 
         // Blackout that starts while the first provider is being skipped stops the rest.
-        let mut log = Log {
-            blackout_after: Some(1),
-            ..Log::default()
-        };
+        let mut log = Log::default();
         assert_eq!(
-            ask_chain(&[&claude, &local], &store, "q", &mut log),
-            Err(ChainError::Blackout)
+            ask_chain(
+                &[&claude, &local],
+                &store,
+                "q",
+                &blackout_after(1),
+                &mut log
+            ),
+            Err(ChainError::Paused(Paused::Blackout))
         );
         assert_eq!(*claude.calls.borrow(), 1);
         assert_eq!(*local.calls.borrow(), 0);

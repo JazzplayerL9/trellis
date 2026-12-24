@@ -1,0 +1,323 @@
+//! Speaking final replies through the user's own command (`[ai.voice]`).
+//!
+//! Only the final reply is spoken, as plain sentences: no Markdown, no code blocks, no link
+//! targets, cut at a sentence end near [`MAX_SPOKEN_CHARS`]. One utterance at a time: a new one
+//! ends the old one, and so do a new question and closing the panel.
+//!
+//! The command is an argv (no shell). It gets the text as the argument `{text}`, or on stdin
+//! when no argument is `{text}`. Its whole process group is stopped, because helpers such as
+//! `trellis-say` return at once and play in the background; for the same reason the finished
+//! leader stays unreaped until then, which keeps the group's id valid ([`super::group`]).
+//!
+//! # Research
+//! Speech Dispatcher's protocol (SSIP, `text` priority): a new utterance cancels the one being
+//! spoken instead of queueing behind it.
+
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use trellis_proto::ai_voice_config::{AiVoiceConfig, VOICE_TEXT_PLACEHOLDER};
+
+use super::group::Group;
+use super::markdown::{Block, Inline, parse};
+
+/// Longest utterance, in characters.
+pub const MAX_SPOKEN_CHARS: usize = 600;
+
+/// `reply` (cleaned Markdown) as plain sentences to speak; empty if nothing is speakable.
+#[must_use]
+pub fn spoken_text(reply: &str) -> String {
+    let mut out = String::new();
+    for block in parse(reply) {
+        let inlines = match &block {
+            Block::Paragraph(text) | Block::Heading(text) | Block::Item { text, .. } => text,
+            Block::Code(_) => continue,
+        };
+        let sentence = speakable(inlines);
+        if sentence.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&sentence);
+        // Headings and list items rarely end in punctuation; without any, they run together.
+        if !sentence.ends_with(['.', '!', '?', ':', ';', ',', '\u{2026}']) {
+            out.push('.');
+        }
+    }
+    let cut = cut_at_sentence(&out, MAX_SPOKEN_CHARS);
+    // The text may become an argument: never let it look like an option.
+    cut.trim_start_matches(|c: char| c == '-' || c.is_whitespace())
+        .to_owned()
+}
+
+/// The words of `inlines` without link targets and bare web addresses.
+fn speakable(inlines: &[Inline]) -> String {
+    let text: String = inlines
+        .iter()
+        .filter(|i| !i.url)
+        .map(|i| i.text.as_str())
+        .collect();
+    text.split_whitespace()
+        .map(|word| if word.contains("://") { "a link" } else { word })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// At most `max` characters of `text`, ending at a sentence if one ends in the second half,
+/// else at a word.
+fn cut_at_sentence(text: &str, max: usize) -> &str {
+    let Some((limit, _)) = text.char_indices().nth(max) else {
+        return text;
+    };
+    let head = text.get(..limit).unwrap_or(text);
+    let sentence = head
+        .char_indices()
+        .rev()
+        .find(|(i, c)| {
+            matches!(c, '.' | '!' | '?')
+                && head
+                    .get(i + c.len_utf8()..)
+                    .is_none_or(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .filter(|end| *end >= limit / 2);
+    let whole_word = text.get(limit..).is_some_and(|rest| rest.starts_with(' '));
+    let end = sentence
+        .or_else(|| (!whole_word).then(|| head.rfind(' ')).flatten())
+        .unwrap_or(head.len());
+    head.get(..end).unwrap_or(head)
+}
+
+/// The argv for speaking `text`, and whether the text goes to stdin instead.
+fn argv(command: &[String], text: &str, home: Option<&str>) -> Option<(String, Vec<String>, bool)> {
+    let (program, args) = command.split_first()?;
+    let program = match (program.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => format!("{home}/{rest}"),
+        _ => program.clone(),
+    };
+    let on_stdin = !args.iter().any(|a| a == VOICE_TEXT_PLACEHOLDER);
+    let args = args
+        .iter()
+        .map(|a| {
+            if a == VOICE_TEXT_PLACEHOLDER {
+                text.to_owned()
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    Some((program, args, on_stdin))
+}
+
+/// Speaks one utterance at a time.
+#[derive(Debug, Default)]
+pub struct Speaker {
+    current: Option<(Group, std::process::Child)>,
+}
+
+impl Speaker {
+    /// Speaks `reply` (cleaned Markdown) if `config` enables speech, ending any utterance
+    /// still going.
+    ///
+    /// # Errors
+    /// A sentence if the command cannot be started.
+    pub fn say(&mut self, config: &AiVoiceConfig, reply: &str) -> Result<(), String> {
+        self.stop();
+        if !config.enabled {
+            return Ok(());
+        }
+        let text = spoken_text(reply);
+        if text.is_empty() {
+            return Ok(());
+        }
+        let home = std::env::var("HOME").ok();
+        let Some((program, args, on_stdin)) = argv(&config.command, &text, home.as_deref()) else {
+            return Ok(());
+        };
+        let mut command = Command::new(&program);
+        command
+            .args(args)
+            .stdin(if on_stdin {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (group, mut child) =
+            Group::spawn(&mut command).map_err(|e| format!("cannot speak with {program}: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // At most a few KB, which a pipe always takes without waiting.
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        self.current = Some((group, child));
+        Ok(())
+    }
+
+    /// Ends the current utterance, if any.
+    pub fn stop(&mut self) {
+        if let Some((group, mut child)) = self.current.take() {
+            group.stop(Duration::from_millis(500));
+            std::thread::spawn(move || {
+                let _ = group.wait(&mut child);
+            });
+        }
+    }
+}
+
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::group::tests::{eventually, running};
+    use super::*;
+    use std::path::PathBuf;
+    use trellis_test_support::install_executable;
+
+    #[test]
+    fn markup_code_and_addresses_are_not_read_aloud() {
+        assert_eq!(
+            spoken_text(
+                "# Result\n\nIt is **done**, see [the log](http://x/y) or https://z.\n\n- run `make`\n- wait\n\n```\nrm -rf x\n```\n\n| a |\n\nReady?"
+            ),
+            "Result. It is done, see the log or a link. run make. wait. Ready?"
+        );
+        assert_eq!(spoken_text("```\nonly code\n```"), "");
+        assert_eq!(spoken_text(""), "");
+        assert_eq!(spoken_text("\\--help me"), "help me.");
+    }
+
+    #[test]
+    fn long_replies_end_at_a_sentence_or_a_word() {
+        let sentences = "One short sentence here. ".repeat(60);
+        let said = spoken_text(&sentences);
+        assert!(said.chars().count() <= MAX_SPOKEN_CHARS);
+        assert!(said.chars().count() > MAX_SPOKEN_CHARS - 30);
+        assert!(said.ends_with("here."));
+        let words = spoken_text(&"wörd ".repeat(400));
+        assert!(words.ends_with("wörd") && words.chars().count() <= MAX_SPOKEN_CHARS);
+        assert_eq!(cut_at_sentence("Hi. abc def ghi", 11), "Hi. abc def");
+        assert_eq!(
+            cut_at_sentence("version 1.25 is out now", 14),
+            "version 1.25"
+        );
+        assert_eq!(cut_at_sentence("abcdef", 3), "abc");
+        assert_eq!(cut_at_sentence("abc", 3), "abc");
+    }
+
+    #[test]
+    fn the_text_is_one_argument_or_stdin() {
+        let command = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            argv(
+                &command(&["~/bin/say", "-v", "{text}"]),
+                "a; b $c",
+                Some("/home/u")
+            ),
+            Some((
+                "/home/u/bin/say".into(),
+                vec!["-v".into(), "a; b $c".into()],
+                false
+            ))
+        );
+        assert_eq!(
+            argv(&command(&["say", "x{text}"]), "t", None),
+            Some(("say".into(), vec!["x{text}".into()], true))
+        );
+        assert_eq!(argv(&[], "t", None), None);
+    }
+
+    struct Helper(PathBuf);
+
+    impl Helper {
+        /// A speech helper that, like `trellis-say`, plays in the background and returns. It
+        /// appends what it was given to `said` and its player's pid to `pids`.
+        fn new(name: &str) -> std::io::Result<Self> {
+            let dir =
+                std::env::temp_dir().join(format!("trellis-voice-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)?;
+            let script = format!(
+                "#!/bin/sh\ncd '{}'\n[ -n \"$1\" ] && echo \"$1\" >> said || cat >> said\nsleep 60 &\necho $! >> pids\n",
+                dir.display()
+            );
+            install_executable(&dir.join("say"), script.as_bytes())?;
+            Ok(Self(dir))
+        }
+
+        fn config(&self, args: &[&str]) -> AiVoiceConfig {
+            AiVoiceConfig {
+                enabled: true,
+                command: std::iter::once(self.0.join("say").display().to_string())
+                    .chain(args.iter().map(|a| (*a).to_owned()))
+                    .collect(),
+            }
+        }
+
+        fn lines(&self, file: &str) -> Vec<String> {
+            std::fs::read_to_string(self.0.join(file))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    impl Drop for Helper {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn one_utterance_at_a_time_and_stop_ends_the_background_player()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let helper = Helper::new("one")?;
+        let config = helper.config(&["{text}"]);
+        let mut speaker = Speaker::default();
+        speaker.say(&config, "**First** one")?;
+        assert!(eventually(|| helper.lines("pids").len() == 1));
+        speaker.say(&config, "Second.")?;
+        assert!(eventually(|| helper.lines("pids").len() == 2));
+        assert_eq!(helper.lines("said"), ["First one.", "Second."]);
+        let pids = helper.lines("pids");
+        let [first, second] = pids.as_slice() else {
+            return Err("two players".into());
+        };
+        assert!(eventually(|| !running(first)), "the first was ended");
+        assert!(running(second), "the second plays");
+        speaker.stop();
+        assert!(eventually(|| !running(second)));
+        Ok(())
+    }
+
+    #[test]
+    fn stdin_disabled_and_missing_commands() -> Result<(), Box<dyn std::error::Error>> {
+        let helper = Helper::new("stdin")?;
+        let mut speaker = Speaker::default();
+        let mut config = helper.config(&[]);
+        speaker.say(&config, "Through stdin.")?;
+        assert!(eventually(|| helper.lines("pids").len() == 1));
+        assert_eq!(helper.lines("said"), ["Through stdin."]);
+        config.enabled = false;
+        speaker.say(&config, "Not this.")?;
+        config.enabled = true;
+        speaker.say(&config, "```\nnor this\n```")?;
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(helper.lines("said").len(), 1);
+        config.command = vec!["/nonexistent/say".into()];
+        assert!(
+            speaker
+                .say(&config, "x")
+                .is_err_and(|e| e.contains("/nonexistent/say"))
+        );
+        Ok(())
+    }
+}

@@ -6,15 +6,16 @@
 //! image handling. `trellis-ai` therefore drives `claude --print` the way the workshop's
 //! worker does (`trellis-workshop`'s `worker.rs`), with `--output-format stream-json` so text
 //! and tool calls arrive as they happen (Claude Code CLI reference: `--print`,
-//! `--output-format stream-json` needs `--verbose`, `--mcp-config`, `--strict-mcp-config`,
+//! `--output-format stream-json` needs `--verbose`, `--include-partial-messages` adds the
+//! text as it is generated in `stream_event` lines, `--mcp-config`, `--strict-mcp-config`,
 //! `--resume`).
 //!
 //! # What the brain may do
 //! Only the `trellis` MCP server is loaded (`--strict-mcp-config` ignores the user's other
-//! servers), and the allow list names its read-only tools plus read-only file and web tools.
-//! Shell and file-editing tools are disallowed outright: in `--print` mode anything not
-//! allowed is denied rather than prompted, and naming them in `--disallowedTools` makes that
-//! explicit and robust to future defaults.
+//! servers), and the allow list names only its read-only tools. All of Claude Code's own tools
+//! are off ([`ISOLATION_ARGS`]). Checked on 2026-12-23 with the real CLI (2.1.357, empty MCP
+//! config): its `init` event listed 23 built-in tools before these flags and none with them,
+//! and it still signed in and answered.
 //!
 //! # Unavailable vs failed
 //! A missing `claude` program, or a run that ends before saying anything with a sign-in or
@@ -31,22 +32,54 @@ use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SYSTEM_PROMPT,
     SessionStore,
 };
-use crate::run::{ProcessRun, no_result, remember, stream_process};
+use crate::run::{ProcessRun, ask_resuming, no_result, remember, stream_process};
+use crate::watch::Watch;
 
-/// Tools the brain may use without asking: the desktop's read-only tools and read-only file
-/// and web tools.
-pub const DEFAULT_ALLOWED_TOOLS: &[&str] = &[
-    "mcp__trellis__desktop_state",
-    "mcp__trellis__screenshot",
+/// Tools the brain may use: the desktop's read-only tools, nothing else.
+///
+/// File reading plus any way of sending text out (a fetched URL, a search query) would let
+/// text on the screen steer the model into leaking a private file.
+pub const DEFAULT_ALLOWED_TOOLS: &[&str] =
+    &["mcp__trellis__desktop_state", "mcp__trellis__screenshot"];
+
+/// Flags that keep everything but the desktop server out.
+///
+/// `--allowedTools` alone only decides what runs without asking, and the user's own settings
+/// could allow more:
+/// * `--strict-mcp-config`: no other MCP servers;
+/// * `--setting-sources ""`: no user, project or local settings (permission rules, hooks,
+///   plugins, `model`); sign-in is not a setting and still works;
+/// * `--settings`: hooks and the built-in artifacts server off;
+/// * `--tools ""`: no built-in tools (MCP tools are unaffected);
+/// * `--permission-mode dontAsk`: whatever is not allowed is refused.
+///
+/// Source: the CLI reference (`code.claude.com/docs/en/cli-reference`), Claude Code 2.1.357.
+pub const ISOLATION_ARGS: &[&str] = &[
+    "--strict-mcp-config",
+    "--setting-sources",
+    "",
+    "--settings",
+    r#"{"disableAllHooks":true,"enableArtifact":false}"#,
+    "--tools",
+    "",
+    "--permission-mode",
+    "dontAsk",
+    "--disable-slash-commands",
+];
+
+/// Built-in tools denied by name on top of [`ISOLATION_ARGS`], should a default change.
+pub const DISALLOWED_TOOLS: &[&str] = &[
+    "Bash",
+    "Edit",
+    "Write",
+    "NotebookEdit",
     "Read",
     "Glob",
     "Grep",
-    "WebSearch",
     "WebFetch",
+    "WebSearch",
+    "Artifact",
 ];
-
-/// Tools the brain never gets, whatever the allow list says.
-pub const DISALLOWED_TOOLS: &[&str] = &["Bash", "Edit", "Write", "NotebookEdit"];
 
 /// How to run Claude Code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,9 +118,9 @@ impl ClaudeProvider {
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
+            "--include-partial-messages".into(),
             "--mcp-config".into(),
             mcp_config(&self.desktop.program, &self.desktop.args).into(),
-            "--strict-mcp-config".into(),
             "--allowedTools".into(),
             self.allowed_tools.join(",").into(),
             "--disallowedTools".into(),
@@ -95,6 +128,7 @@ impl ClaudeProvider {
             "--append-system-prompt".into(),
             SYSTEM_PROMPT.into(),
         ];
+        args.extend(ISOLATION_ARGS.iter().map(Into::into));
         if let Some(session) = resume {
             args.extend(["--resume".into(), session.into()]);
         }
@@ -114,26 +148,26 @@ impl Provider for ClaudeProvider {
         &self,
         store: &SessionStore,
         prompt: &str,
+        watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
-        let resume = store.current(AiProvider::Claude);
-        let mut outcome = None;
-        let end = stream_process(
-            &ProcessRun {
+        ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
+            let mut outcome = None;
+            let run = ProcessRun {
                 program: &self.claude,
-                args: self.args(resume.as_deref()),
+                args: self.args(resume),
                 cwd: store.dir(),
                 stdin: prompt.as_bytes(),
-            },
-            |line| {
+            };
+            let end = stream_process(&run, watch, |line| {
                 for event in parse_line(line) {
                     remember(store, &event, &mut outcome)?;
                     on_event(&event);
                 }
                 Ok(())
-            },
-        )?;
-        outcome.ok_or_else(|| no_result("claude", &end))
+            })?;
+            outcome.ok_or_else(|| no_result("claude", &end))
+        })
     }
 }
 
@@ -153,7 +187,7 @@ pub fn mcp_config(desktop_mcp: &Path, args: &[String]) -> String {
 }
 
 /// The events in one line of Claude Code's `stream-json` output. Lines it does not
-/// understand (hooks, partial messages, tool results, rate-limit notices) yield nothing.
+/// understand (hooks, tool input pieces, tool results, rate-limit notices) yield nothing.
 #[must_use]
 pub fn parse_line(line: &str) -> Vec<BrainEvent> {
     let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
@@ -178,6 +212,18 @@ pub fn parse_line(line: &str) -> Vec<BrainEvent> {
             .and_then(Value::as_array)
             .map(|blocks| blocks.iter().filter_map(content_event).collect())
             .unwrap_or_default(),
+        // Raw API events, for the main conversation only; the complete block still follows in
+        // an `assistant` line.
+        Some("stream_event")
+            if str_at("/event/type").as_deref() == Some("content_block_delta")
+                && str_at("/event/delta/type").as_deref() == Some("text_delta") =>
+        {
+            str_at("/event/delta/text")
+                .filter(|text| !text.is_empty())
+                .map(BrainEvent::TextDelta)
+                .into_iter()
+                .collect()
+        }
         Some("result") => vec![BrainEvent::Done {
             provider: AiProvider::Claude,
             session_id: str_at("/session_id"),
@@ -240,6 +286,7 @@ mod tests {
             args.contains(&"--verbose".to_owned()),
             "stream-json needs --verbose"
         );
+        assert!(args.contains(&"--include-partial-messages".to_owned()));
         let mcp: Value = serde_json::from_str(after(&args, "--mcp-config").ok_or("no mcp")?)
             .map_err(|e| e.to_string())?;
         assert_eq!(
@@ -250,12 +297,17 @@ mod tests {
             mcp.pointer("/mcpServers/trellis/args"),
             Some(&json!(["--capture-socket", "/run/x"]))
         );
-        let allowed = after(&args, "--allowedTools").ok_or("no allow list")?;
-        assert!(allowed.contains("mcp__trellis__screenshot"));
-        assert!(!allowed.contains("Bash") && !allowed.contains("Edit"));
+        // Exactly the desktop's tools: no file or web tool may come back by default.
+        assert_eq!(
+            after(&args, "--allowedTools"),
+            Some("mcp__trellis__desktop_state,mcp__trellis__screenshot")
+        );
+        assert_eq!(after(&args, "--tools"), Some(""));
+        assert_eq!(after(&args, "--setting-sources"), Some(""));
+        assert_eq!(after(&args, "--permission-mode"), Some("dontAsk"));
         assert_eq!(
             after(&args, "--disallowedTools"),
-            Some("Bash,Edit,Write,NotebookEdit")
+            Some("Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Artifact")
         );
         assert_eq!(after(&args, "--resume"), None);
         assert_eq!(after(&args, "--model"), None);
@@ -287,6 +339,20 @@ mod tests {
                     input: json!({ "window_id": 4 })
                 }
             ]
+        );
+        let delta = |kind: &str| {
+            format!(
+                r#"{{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"{kind}","text":"Loo"}}}}}}"#
+            )
+        };
+        assert_eq!(
+            parse_line(&delta("text_delta")),
+            [BrainEvent::TextDelta("Loo".into())]
+        );
+        assert_eq!(parse_line(&delta("thinking_delta")), []);
+        assert_eq!(
+            parse_line(r#"{"type":"stream_event","event":{"type":"message_stop"}}"#),
+            []
         );
         assert_eq!(
             parse_line(

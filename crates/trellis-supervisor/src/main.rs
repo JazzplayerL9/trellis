@@ -6,6 +6,7 @@ use clap::Parser;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use trellis_proto::TrellisConfig;
+use trellis_supervisor::ai_status::spawn_ai_status;
 use trellis_supervisor::broker::SupervisorBroker;
 use trellis_supervisor::dbus::spawn_system_bus_bridge;
 use trellis_supervisor::pipewire::spawn_pipewire_bridge;
@@ -69,6 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let broker = SupervisorBroker::new(initial_config);
     let _watcher = spawn_config_watcher(config_path.clone(), broker.clone())?;
+    let _ai_status_task = spawn_ai_status(broker.clone());
     let _dbus_task = if cli.no_system_bus {
         None
     } else {

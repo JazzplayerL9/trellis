@@ -114,6 +114,7 @@ use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_r
 
 mod base_frame;
 mod capture_protocol;
+mod chat_panel;
 mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
@@ -2828,6 +2829,9 @@ pub struct HeadlessWaylandServer {
     /// Program run for the `Super+N` quick-note popup (`trellis-shell` on `PATH` by default;
     /// tests point it at the freshly built binary).
     note_popup_program: PathBuf,
+    /// Program run for the `Super+Space` chat panel, and the link to the running one.
+    chat_panel_program: PathBuf,
+    chat_panel: chat_panel::ChatPanelLink,
 }
 
 /// A saved GUI app whose relaunch waits for the old instance (`old_pid`) to exit, or until
@@ -2952,6 +2956,8 @@ impl HeadlessWaylandServer {
             capture_listener: None,
             capture_rendering: CaptureRendering::Cpu,
             note_popup_program: PathBuf::from("trellis-shell"),
+            chat_panel_program: PathBuf::from("trellis-shell"),
+            chat_panel: chat_panel::ChatPanelLink::default(),
         })
     }
 
@@ -3163,12 +3169,15 @@ impl HeadlessWaylandServer {
                 }
             }
             ActionOutcome::SpawnTerminalRequested => {
+                self.hide_chat_panel();
                 self.spawn_terminal();
             }
             ActionOutcome::SpawnLauncherRequested => {
+                self.hide_chat_panel();
                 self.spawn_launcher();
             }
             ActionOutcome::NotePopupRequested(ref target) => {
+                self.hide_chat_panel();
                 self.spawn_note_popup(target.as_ref());
             }
             ActionOutcome::PrivacyChanged(ref privacy) if privacy.active => {
@@ -3176,6 +3185,7 @@ impl HeadlessWaylandServer {
                 self.close_note_popups();
             }
             ActionOutcome::SpawnDrawerRequested => {
+                self.hide_chat_panel();
                 self.spawn_drawer();
             }
             ActionOutcome::LockSessionRequested => {
@@ -3185,6 +3195,7 @@ impl HeadlessWaylandServer {
                 self.state.apply_stay_awake(cmd);
                 self.state.surface_dirty = true;
             }
+            ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("safe_mode") => {
                 self.spawn_safe_shell();
             }
@@ -4305,6 +4316,7 @@ impl HeadlessWaylandServer {
         self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
         self.state.tick_look();
+        self.sync_chat_panel();
         self.poll_stay_awake_trigger();
         self.state.refresh_idle_inhibit();
         if self.state.tick_idle_notifications() {

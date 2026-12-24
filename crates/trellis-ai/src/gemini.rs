@@ -20,9 +20,9 @@
 //!   step_type: user_input|agent_response|tool|system_message|checkpoint, text_delta,
 //!   tool_name, tool_info.{name, parameters, output, error}}`), and one `result`
 //!   (`result.{conversation_id, status: SUCCESS|ERROR|…, response, error, usage}`). Reply
-//!   text arrives as `text_delta` pieces of an `agent_response` step; this parser joins
-//!   them and emits the block when the step is `DONE`, matching Claude's block-sized
-//!   [`BrainEvent::Text`].
+//!   text arrives as `text_delta` pieces of an `agent_response` step; this parser passes
+//!   each on as [`BrainEvent::TextDelta`], joins them, and emits the whole block as
+//!   [`BrainEvent::Text`] when the step is `DONE`, as the Claude provider does.
 //! * **Resume.** `--conversation ID` continues a conversation; each run prints its id.
 //! * **MCP for one run.** `--settings` takes inline JSON of `settings.json` keys and is never
 //!   saved, but it rejects unknown keys and `mcpServers` is not one (`Error: --settings:
@@ -58,7 +58,8 @@ use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
 };
-use crate::run::{ProcessRun, no_result, remember, stream_process};
+use crate::run::{ProcessRun, ask_resuming, no_result, remember, stream_process};
+use crate::watch::Watch;
 
 /// The desktop tools Gemini may call.
 pub const ALLOWED_TOOLS: &[&str] = &["desktop_state", "screenshot"];
@@ -69,6 +70,7 @@ pub const DENIED_ACTIONS: &[&str] = &[
     "write_file(*)",
     "execute_url(*)",
     "download_url(*)",
+    "read_url(*)",
 ];
 
 /// The folder `agy` runs in (its workspace), under the conversation store.
@@ -220,31 +222,32 @@ impl Provider for GeminiProvider {
         &self,
         store: &SessionStore,
         prompt: &str,
+        watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
         let workspace = store.dir().join(WORKSPACE_DIR);
         write_workspace(&workspace, &self.desktop)
             .map_err(|e| ProviderError::Failed(format!("writing {}: {e}", workspace.display())))?;
-        let resume = store.current(AiProvider::Gemini);
         let stdin = stdin_line(prompt);
-        let mut stream = GeminiStream::default();
-        let mut outcome = None;
-        let end = stream_process(
-            &ProcessRun {
+        let others = self.other_servers();
+        ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
+            let mut stream = GeminiStream::default();
+            let mut outcome = None;
+            let run = ProcessRun {
                 program: &self.agy,
-                args: self.args(resume.as_deref(), &self.other_servers()),
+                args: self.args(resume, &others),
                 cwd: &workspace,
                 stdin: stdin.as_bytes(),
-            },
-            |line| {
+            };
+            let end = stream_process(&run, watch, |line| {
                 for event in stream.parse_line(line) {
                     remember(store, &event, &mut outcome)?;
                     on_event(&event);
                 }
                 Ok(())
-            },
-        )?;
-        outcome.ok_or_else(|| no_result("agy", &end))
+            })?;
+            outcome.ok_or_else(|| no_result("agy", &end))
+        })
     }
 }
 
@@ -298,14 +301,17 @@ impl GeminiStream {
         let done = step.get("state").and_then(Value::as_str) == Some("DONE");
         match step.get("step_type").and_then(Value::as_str) {
             Some("agent_response") => {
-                if let Some(delta) = step.get("text_delta").and_then(Value::as_str) {
+                let mut events = Vec::new();
+                if let Some(delta) = step.get("text_delta").and_then(Value::as_str)
+                    && !delta.is_empty()
+                {
                     self.pending.entry(index).or_default().push_str(delta);
+                    events.push(BrainEvent::TextDelta(delta.to_owned()));
                 }
                 if done {
-                    self.flush(index).into_iter().collect()
-                } else {
-                    Vec::new()
+                    events.extend(self.flush(index));
                 }
+                events
             }
             Some("tool") if !self.tools_seen.contains(&index) => {
                 let name = step
@@ -427,6 +433,7 @@ mod tests {
                 "write_file(*)",
                 "execute_url(*)",
                 "download_url(*)",
+                "read_url(*)",
                 "mcp(solidcraft/*)",
                 "mcp(voron-02/*)"
             ]))
@@ -500,6 +507,8 @@ mod tests {
                     provider: AiProvider::Gemini,
                     session_id: ID.into()
                 },
+                BrainEvent::TextDelta("ok".into()),
+                BrainEvent::TextDelta("\n".into()),
                 BrainEvent::Text("ok".into()),
                 BrainEvent::Done {
                     provider: AiProvider::Gemini,
@@ -532,12 +541,21 @@ mod tests {
         ] {
             events.extend(stream.parse_line(&line));
         }
+        let deltas: String = events
+            .iter()
+            .filter_map(|e| match e {
+                BrainEvent::TextDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let whole = "Last reply: ok; configured MCP servers: solidcraft, trellis.";
+        assert_eq!(deltas.trim_end(), whole);
         assert_eq!(
-            events,
-            [BrainEvent::Text(
-                "Last reply: ok; configured MCP servers: solidcraft, trellis.".into()
-            )]
+            events.len(),
+            5,
+            "four deltas (the empty one is dropped), one block"
         );
+        assert_eq!(events.last(), Some(&BrainEvent::Text(whole.into())));
     }
 
     #[test]
@@ -564,7 +582,10 @@ mod tests {
             "step_index": 5, "state": "ACTIVE", "step_type": "agent_response",
             "text_delta": "Half" } })
         .to_string();
-        assert_eq!(stream.parse_line(&partial), []);
+        assert_eq!(
+            stream.parse_line(&partial),
+            [BrainEvent::TextDelta("Half".into())]
+        );
         let failed = json!({ "event": "result", "result": {
             "status": "ERROR", "error": { "type": "QUOTA", "message": "Wait until quota resets" } } })
         .to_string();

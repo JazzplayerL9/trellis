@@ -6,9 +6,14 @@
 //! before it says anything is skipped with a line on stderr saying why, and the last stderr
 //! line names the provider that answered. `--provider NAME` asks only that one. Each provider
 //! continues its own conversation until `trellis-ai new` (or `ask --new`) forgets them all.
-//! Nothing runs during Privacy Blackout.
+//! Nothing runs during Privacy Blackout or while its state cannot be read, and an answer under
+//! way when blackout or the screen lock begins is stopped.
 //!
-//! Exit status: 0 answered, 1 failed, 3 Privacy Blackout, 4 no provider available.
+//! `ask --events` writes the exchange to stdout as versioned JSON lines instead
+//! ([`trellis_proto::ai_events`]), for programs such as the shell's chat panel. It then also
+//! stops itself and the provider if whoever was reading goes away.
+//!
+//! Exit status: 0 answered, 1 failed, 3 paused (Privacy Blackout, lock), 4 no provider available.
 
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
@@ -17,11 +22,13 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use trellis_ai::chain::{ChainError, ChainObserver, ask_chain};
 use trellis_ai::claude::ClaudeProvider;
+use trellis_ai::events::{EventStream, outcome_event, stop_when_reader_leaves};
 use trellis_ai::gemini::GeminiProvider;
 use trellis_ai::local::LocalProvider;
 use trellis_ai::provider::{AiProvider, BrainEvent, DesktopServer, Provider, describe_tool};
 use trellis_ai::run::SessionStore;
-use trellis_client::Answer;
+use trellis_ai::watch::{POLL, Paused, Watch, supervisor_check};
+use trellis_proto::ai_events::{AiErrorKind, AiEvent};
 use trellis_proto::config::AiConfig;
 
 /// Exit status when Privacy Blackout refuses the request.
@@ -45,6 +52,9 @@ enum Command {
         /// Start new conversations instead of continuing the last ones.
         #[arg(long)]
         new: bool,
+        /// Write the exchange as JSON lines (see `trellis_proto::ai_events`) instead of text.
+        #[arg(long)]
+        events: bool,
         /// Ask only this provider (claude, gemini or local), ignoring the configured chain.
         #[arg(long)]
         provider: Option<AiProvider>,
@@ -78,8 +88,18 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    let events = matches!(cli.command, Command::Ask { events: true, .. });
+    match run(cli) {
         Ok(code) => code,
+        Err(error) if events => {
+            EventStream::new(std::io::stdout()).emit(&AiEvent::Error {
+                kind: AiErrorKind::Failed,
+                provider: None,
+                message: error,
+            });
+            ExitCode::FAILURE
+        }
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "trellis-ai: {error}");
             ExitCode::FAILURE
@@ -124,6 +144,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Ask {
             new,
+            events,
             provider,
             model,
             claude,
@@ -183,7 +204,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if new {
                 store.forget_all().map_err(|e| e.to_string())?;
             }
-            converse(&chain, &store, &prompt, supervisor)
+            let check = supervisor_check(supervisor).map_err(|e| e.to_string())?;
+            let watch = Watch::new(POLL, check);
+            watch.end_on_signals().map_err(|e| e.to_string())?;
+            if events {
+                stop_when_reader_leaves(std::io::stdout());
+                Ok(converse_events(&chain, &store, &prompt, &watch))
+            } else {
+                Ok(converse(&chain, &store, &prompt, &watch))
+            }
         }
     }
 }
@@ -220,25 +249,14 @@ impl Providers {
     }
 }
 
-/// Prints events as they come and asks the supervisor about blackout before each provider.
+/// Prints events as they come.
 struct Terminal {
-    supervisor: PathBuf,
-    runtime: tokio::runtime::Runtime,
     /// Whether any text reached stdout, so a reply that came only as the final result is
     /// still printed once.
     printed: bool,
 }
 
 impl ChainObserver for Terminal {
-    fn blacked_out(&mut self) -> bool {
-        // An unreachable supervisor is not blackout: the AI also works outside a session.
-        matches!(
-            self.runtime
-                .block_on(trellis_client::query(&self.supervisor)),
-            Ok(Answer::Blackout)
-        )
-    }
-
     fn skipped(&mut self, provider: AiProvider, reason: &str) {
         let _ = writeln!(
             std::io::stderr(),
@@ -257,8 +275,33 @@ impl ChainObserver for Terminal {
             BrainEvent::ToolUse { name, input } => {
                 let _ = writeln!(std::io::stderr(), "  · {}", describe_tool(name, input));
             }
-            BrainEvent::Started { .. } | BrainEvent::Done { .. } => {}
+            BrainEvent::Started { .. } | BrainEvent::TextDelta(_) | BrainEvent::Done { .. } => {}
         }
+    }
+}
+
+/// `ask --events`: the same exchange as JSON lines, with the same exit statuses.
+fn converse_events(
+    chain: &[&dyn Provider],
+    store: &SessionStore,
+    prompt: &str,
+    watch: &Watch,
+) -> ExitCode {
+    let mut stream = EventStream::new(std::io::stdout());
+    let answer = ask_chain(chain, store, prompt, watch, &mut stream);
+    let last = outcome_event(&answer);
+    stream.emit(&last);
+    match last {
+        AiEvent::Error {
+            kind: AiErrorKind::Blackout,
+            ..
+        } => ExitCode::from(EXIT_BLACKOUT),
+        AiEvent::Error {
+            kind: AiErrorKind::Unavailable,
+            ..
+        } => ExitCode::from(EXIT_UNAVAILABLE),
+        AiEvent::Error { .. } => ExitCode::FAILURE,
+        _ => ExitCode::SUCCESS,
     }
 }
 
@@ -266,45 +309,37 @@ fn converse(
     chain: &[&dyn Provider],
     store: &SessionStore,
     prompt: &str,
-    supervisor: PathBuf,
-) -> Result<ExitCode, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut terminal = Terminal {
-        supervisor,
-        runtime,
-        printed: false,
-    };
+    watch: &Watch,
+) -> ExitCode {
+    let mut terminal = Terminal { printed: false };
     let mut err = std::io::stderr();
-    match ask_chain(chain, store, prompt, &mut terminal) {
+    match ask_chain(chain, store, prompt, watch, &mut terminal) {
         Ok(outcome) if outcome.is_error => {
             let _ = writeln!(
                 err,
                 "trellis-ai: {} failed: {}",
                 outcome.provider, outcome.result
             );
-            Ok(ExitCode::FAILURE)
+            ExitCode::FAILURE
         }
         Ok(outcome) => {
             if !terminal.printed && !outcome.result.is_empty() {
                 let _ = writeln!(std::io::stdout(), "{}", outcome.result);
             }
             let _ = writeln!(err, "trellis-ai: answered by {}", outcome.provider);
-            Ok(ExitCode::SUCCESS)
+            ExitCode::SUCCESS
         }
-        Err(ChainError::Blackout) => {
-            let _ = writeln!(err, "trellis-ai: Privacy Blackout is on; the AI is paused.");
-            Ok(ExitCode::from(EXIT_BLACKOUT))
+        Err(ChainError::Paused(why @ (Paused::Blackout | Paused::Unreadable))) => {
+            let _ = writeln!(err, "trellis-ai: {why}.");
+            ExitCode::from(EXIT_BLACKOUT)
         }
         Err(error @ ChainError::NoneAvailable(_)) => {
             let _ = writeln!(err, "trellis-ai: {error}");
-            Ok(ExitCode::from(EXIT_UNAVAILABLE))
+            ExitCode::from(EXIT_UNAVAILABLE)
         }
-        Err(error @ ChainError::Failed { .. }) => {
+        Err(error @ (ChainError::Paused(_) | ChainError::Failed { .. })) => {
             let _ = writeln!(err, "trellis-ai: {error}");
-            Ok(ExitCode::FAILURE)
+            ExitCode::FAILURE
         }
     }
 }
