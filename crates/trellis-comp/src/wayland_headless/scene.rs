@@ -221,7 +221,7 @@ impl HeadlessWaylandState {
             return self.lock_nodes();
         }
         let wm = self.presented_wm_state();
-        let look = WindowLook::from_theme(&self.core.config().theme, self.output_scale.max(1));
+        let look = WindowLook::from_theme(&self.shown_theme(), self.output_scale.max(1));
         let mut nodes = self.layer_nodes(false);
         self.leaving_nodes(&wm, &look, false, &mut nodes);
         self.ghost_nodes(&wm, &look, &mut nodes);

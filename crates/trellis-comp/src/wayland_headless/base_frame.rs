@@ -63,6 +63,7 @@ impl HeadlessWaylandState {
         let stand_ins = (shows_bar || !wm.windows.is_empty()).then(|| {
             let mut config = config.clone();
             config.bar.enabled = shows_bar;
+            config.theme = self.shown_theme().into_owned();
             let clock = format_local_clock_with(&config.bar.clock_format);
             let snapshot = StateSnapshot {
                 config,
@@ -77,7 +78,7 @@ impl HeadlessWaylandState {
         BaseFrame {
             backdrop: self
                 .backdrop
-                .frame(output.width, output.height, &config.theme),
+                .frame(output.width, output.height, &config.theme, self.light()),
             stand_ins,
             scale: self.output_scale.max(1),
         }

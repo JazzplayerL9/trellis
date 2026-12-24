@@ -15,7 +15,7 @@ use trellis_comp::HeadlessWaylandServer;
 use trellis_proto::TrellisConfig;
 use trellis_shell::pam::Authenticator;
 use trellis_shell::text::TextRenderer;
-use trellis_shell::{AuthVisualState, ResolvedTheme, SessionLockOptions, run_session_locker};
+use trellis_shell::{AuthVisualState, LiveTheme, SessionLockOptions, run_session_locker};
 
 struct MockAuthenticator {
     attempts: Arc<Mutex<Vec<String>>>,
@@ -166,7 +166,7 @@ fn ext_session_lock_engages_rejects_bad_password_then_unlocks()
         let res = run_session_locker(SessionLockOptions {
             wayland_socket: Some(socket_path),
             username: String::from("testuser"),
-            theme: ResolvedTheme::from_config(&TrellisConfig::default().theme),
+            theme: LiveTheme::new(TrellisConfig::default().theme),
             text,
             font_loader: None,
             authenticator: auth,
@@ -270,7 +270,7 @@ fn the_lock_does_not_wait_for_the_font() -> Result<(), Box<dyn std::error::Error
         run_session_locker(SessionLockOptions {
             wayland_socket: Some(socket_path),
             username: String::from("testuser"),
-            theme: ResolvedTheme::from_config(&TrellisConfig::default().theme),
+            theme: LiveTheme::new(TrellisConfig::default().theme),
             text: Arc::new(TextRenderer::pixel_fallback()),
             font_loader: Some(Box::new(move || {
                 let _ = font_wait.recv_timeout(Duration::from_secs(20));
