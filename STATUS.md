@@ -48,10 +48,10 @@ On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
 - Notifications: a card from `notify-send`, and the bell
 - Night wallpaper and night accent, before sunrise
 - Chat panel with real Claude, including actions and undo
+- Lock and unlock, several times: capture was refused while locked and worked again afterwards, and stay-awake kept its inhibitor. Which unlock method was used each time was not recorded.
 
 ### Not yet confirmed on hardware
 
-- Lock and unlock on `9d03ad5` (earlier versions were confirmed), and so Privacy Blackout through the lock
 - Rounded corners, shadows, animations and borders with dmabuf windows
 - Layout transactions with dmabuf windows
 - The wallpaper and accent change at sunrise and sunset
