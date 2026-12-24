@@ -1,0 +1,57 @@
+//! The chat panel (`Super+Space`, `trellis-shell --chat`): ask the desktop's AI from anywhere.
+//!
+//! A panel on the right edge, a `top` layer surface with exclusive keyboard focus while it is
+//! open. `Super+Space` or Escape closes it and the keyboard goes back to the previous window.
+//!
+//! # How it fits together
+//! `trellis-comp` handles the chord and signals the resident panel process over a datagram
+//! socket, or starts it ([`trellis_proto::chat_signal`]). The panel runs `trellis-ai ask
+//! --events` for each question and shows the [`trellis_proto::ai_events`] it prints. It never
+//! talks to a model, a tool or the network itself.
+//!
+//! | module | owns |
+//! | :-- | :-- |
+//! | [`app`] | the process: event loop, surface, what each action does |
+//! | `handlers` | Wayland protocol events |
+//! | [`control`] | one instance per display, the signal socket |
+//! | [`model`] | the conversation and its rules |
+//! | [`editor`], [`keys`], [`keyboard`] | the message box, key bindings, xkb and repeat |
+//! | [`clean`], [`markdown`], [`layout`], [`render`] | from untrusted text to pixels |
+//! | [`runner`], [`group`] | running and stopping `trellis-ai` with everything it started |
+//! | [`voice`] | speaking final replies (`[ai.voice]`) |
+//!
+//! # Privacy
+//! During Privacy Blackout the panel opens only to say so: the conversation is hidden, nothing
+//! can be sent, and a reply that was running has been stopped. `trellis-ai` checks for itself as
+//! well, before every provider. When the session locks the panel closes and a
+//! running reply is stopped. Conversations are kept in memory only (what a provider
+//! remembers is `trellis-ai`'s business), and message contents are never logged. Replies are
+//! untrusted text: escape sequences are removed ([`clean`]), links are shown but never opened.
+//!
+//! # Research (Rule #5); see `ATTRIBUTION.md`
+//! - `SwayNotificationCenter` (GPL-3.0, behaviour only): a resident daemon with a hidden
+//!   control centre that a client toggles, on a layer surface with exclusive keyboard focus, so
+//!   its keys work without a click. Trellis uses the same shape.
+//! - `fuzzel` (MIT, behaviour only): `wl_shm` drawing with no toolkit, key repeat on the
+//!   client with the compositor's `repeat_info`, a newer key taking the repeat over.
+//! - GNOME Shell and KDE `KRunner` close their modal panels on Escape and on the chord that
+//!   opened them, and hand focus back to the window that had it.
+//! - `egui`/`eframe` (used by the drawer) was not used here: it brings up `wgpu` first, which
+//!   takes far longer than drawing this panel in software.
+
+pub mod app;
+pub mod clean;
+pub mod control;
+pub mod editor;
+pub mod group;
+mod handlers;
+pub mod keyboard;
+pub mod keys;
+pub mod layout;
+pub mod markdown;
+pub mod model;
+pub mod render;
+pub mod runner;
+pub mod voice;
+
+pub use app::{ChatError, run_chat_panel};

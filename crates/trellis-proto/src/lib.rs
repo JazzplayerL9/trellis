@@ -18,6 +18,10 @@
 //!   shared by the compositor, `trellis-awake` and the bar.
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
+//! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
+//!   with a bounded reader; **[`ai_voice_config`]** is the `[ai.voice]` section.
+//! - **Chat panel signals ([`chat_signal`]):** the datagrams the compositor toggles the chat
+//!   panel with, and where its socket lives.
 //! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
 //!   expander for every launcher (`Super+R`, session autostart).
 //!
@@ -26,7 +30,10 @@
 //!   and deterministic makes it trivial to unit-test, fuzz, and mutation-test with
 //!   `cargo mutants`.
 
+pub mod ai_events;
+pub mod ai_voice_config;
 pub mod capture;
+pub mod chat_signal;
 pub mod config;
 pub mod contracts;
 pub mod desktop_exec;

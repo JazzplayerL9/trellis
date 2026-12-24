@@ -1,0 +1,233 @@
+//! One chat panel per Wayland display, and the socket the compositor signals it on.
+//!
+//! The first `trellis-shell --chat` takes a lock file (`flock`, released by the kernel however
+//! the process ends) and binds the datagram socket of [`trellis_proto::chat_signal`]. Any later
+//! one finds the lock taken, passes its request on to the first, and exits. The lock decides,
+//! not the socket file: a crash leaves the file behind, and two starts at once could both find
+//! it missing.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::net::UnixDatagram;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use trellis_proto::chat_signal::{ChatSignal, MAX_CHAT_SIGNAL_BYTES, socket_path};
+
+/// How long a second start waits for the first one's socket to appear.
+const HANDOVER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Being the only panel of a display. Dropping it removes the socket file.
+#[derive(Debug)]
+pub struct Instance {
+    socket: UnixDatagram,
+    path: PathBuf,
+    /// Held for as long as the panel runs.
+    _lock: File,
+}
+
+/// What came of starting.
+#[derive(Debug)]
+pub enum Claim {
+    /// This is the panel.
+    First(Instance),
+    /// Another one runs and got the request.
+    HandedOver,
+}
+
+impl Instance {
+    /// Becomes the panel of `wayland_display`, or passes `request` to the one that is.
+    ///
+    /// # Errors
+    /// The I/O error if the lock or socket cannot be made, or the running panel does not
+    /// take the request.
+    pub fn claim(
+        runtime_dir: &Path,
+        wayland_display: &str,
+        request: ChatSignal,
+    ) -> io::Result<Claim> {
+        let path = socket_path(runtime_dir, wayland_display);
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(path.with_extension("lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                hand_over(&path, request)?;
+                return Ok(Claim::HandedOver);
+            }
+            Err(TryLockError::Error(err)) => return Err(err),
+        }
+        // Whatever is there now belonged to a panel that is gone.
+        match std::fs::remove_file(&path) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+        let socket = UnixDatagram::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(Claim::First(Self {
+            socket,
+            path,
+            _lock: lock,
+        }))
+    }
+
+    /// Calls `on_signal` for every message from now on, on a thread of its own.
+    ///
+    /// # Errors
+    /// The I/O error if the socket cannot be shared with the thread.
+    pub fn listen(&self, on_signal: impl Fn(ChatSignal) + Send + 'static) -> io::Result<()> {
+        let socket = self.socket.try_clone()?;
+        std::thread::spawn(move || {
+            // One byte more than allowed, so a longer message is seen to be too long.
+            let mut buffer = [0_u8; MAX_CHAT_SIGNAL_BYTES + 1];
+            loop {
+                match socket.recv(&mut buffer) {
+                    Ok(len) => {
+                        if let Some(signal) =
+                            ChatSignal::parse(buffer.get(..len).unwrap_or_default())
+                        {
+                            on_signal(signal);
+                        } else {
+                            tracing::warn!("ignoring an unknown chat panel message");
+                        }
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Err(err) => {
+                        tracing::warn!(error = %err, "the chat panel's socket failed");
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn hand_over(path: &Path, request: ChatSignal) -> io::Result<()> {
+    let socket = UnixDatagram::unbound()?;
+    socket.set_write_timeout(Some(HANDOVER_TIMEOUT))?;
+    let deadline = Instant::now() + HANDOVER_TIMEOUT;
+    loop {
+        match socket.send_to(request.encode().as_bytes(), path) {
+            Ok(_) => return Ok(()),
+            // The first one holds the lock but has not bound its socket yet.
+            Err(_) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use trellis_proto::chat_signal::ChatAction;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const TOGGLE: ChatSignal = ChatSignal {
+        action: ChatAction::Toggle,
+        blackout: None,
+        locked: None,
+    };
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> io::Result<Self> {
+            let dir =
+                std::env::temp_dir().join(format!("trellis-ctl-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)?;
+            Ok(Self(dir))
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_second_start_hands_its_request_to_the_first() -> TestResult {
+        let dir = Dir::new("second")?;
+        let Claim::First(first) = Instance::claim(&dir.0, "wayland-t", TOGGLE)? else {
+            return Err("nobody else runs".into());
+        };
+        let (tx, rx) = mpsc::channel();
+        first.listen(move |signal| {
+            let _ = tx.send(signal);
+        })?;
+        assert!(matches!(
+            Instance::claim(&dir.0, "wayland-t", TOGGLE)?,
+            Claim::HandedOver
+        ));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, TOGGLE);
+        assert!(
+            matches!(
+                Instance::claim(&dir.0, "wayland-other", TOGGLE)?,
+                Claim::First(_)
+            ),
+            "another display has its own panel"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_leftover_socket_does_not_stop_a_new_panel() -> TestResult {
+        let dir = Dir::new("stale")?;
+        let path = socket_path(&dir.0, "wayland-t");
+        drop(UnixDatagram::bind(&path)?);
+        assert!(path.exists());
+        let Claim::First(first) = Instance::claim(&dir.0, "wayland-t", TOGGLE)? else {
+            return Err("the old one is gone".into());
+        };
+        assert_eq!(
+            std::fs::metadata(&path)?.permissions().mode() & 0o777,
+            0o600
+        );
+        drop(first);
+        assert!(!path.exists(), "removed on the way out");
+        Ok(())
+    }
+
+    #[test]
+    fn junk_is_ignored_and_listening_goes_on() -> TestResult {
+        let dir = Dir::new("junk")?;
+        let Claim::First(first) = Instance::claim(&dir.0, "wayland-t", TOGGLE)? else {
+            return Err("nobody else runs".into());
+        };
+        let (tx, rx) = mpsc::channel();
+        first.listen(move |signal| {
+            let _ = tx.send(signal);
+        })?;
+        let sender = UnixDatagram::unbound()?;
+        let path = socket_path(&dir.0, "wayland-t");
+        let padded = format!("{}{}", TOGGLE.encode(), " ".repeat(MAX_CHAT_SIGNAL_BYTES));
+        for junk in [b"".as_slice(), b"hello", padded.as_bytes()] {
+            sender.send_to(junk, &path)?;
+        }
+        let status = ChatSignal {
+            action: ChatAction::Status,
+            blackout: Some(true),
+            locked: Some(false),
+        };
+        sender.send_to(status.encode().as_bytes(), &path)?;
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, status);
+        Ok(())
+    }
+}

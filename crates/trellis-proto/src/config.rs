@@ -1123,6 +1123,8 @@ pub struct AiConfig {
     pub gemini: AiModelConfig,
     /// Local model settings (`[ai.local]`).
     pub local: LocalAiConfig,
+    /// Speaking replies aloud (`[ai.voice]`).
+    pub voice: crate::ai_voice_config::AiVoiceConfig,
 }
 
 impl Default for AiConfig {
@@ -1132,6 +1134,7 @@ impl Default for AiConfig {
             claude: AiModelConfig::default(),
             gemini: AiModelConfig::default(),
             local: LocalAiConfig::default(),
+            voice: crate::ai_voice_config::AiVoiceConfig::default(),
         }
     }
 }
@@ -1147,11 +1150,12 @@ impl AiConfig {
         }
     }
 
-    /// Validates the chain, every model name and the local endpoint.
+    /// Validates the chain, every model name, the local endpoint and the voice command.
     ///
     /// # Errors
     /// Returns [`ProtoError::Validation`] for an empty chain, a provider listed twice, or an
-    /// invalid model or endpoint (see [`validate_ai_model`] and [`validate_ai_endpoint`]).
+    /// invalid model, endpoint or voice command (see [`validate_ai_model`],
+    /// [`validate_ai_endpoint`] and [`crate::ai_voice_config::AiVoiceConfig::validate`]).
     pub fn validate(&self) -> Result<(), ProtoError> {
         let invalid = |field: &str, reason: String| ProtoError::Validation {
             field: field.to_owned(),
@@ -1189,7 +1193,7 @@ impl AiConfig {
                 format!("must be between 1 and {MAX_LOCAL_AI_TOOL_ROUNDS}"),
             ));
         }
-        Ok(())
+        self.voice.validate()
     }
 }
 
