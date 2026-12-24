@@ -65,6 +65,8 @@ impl Fixture {
                 "WAYLAND_DISPLAY",
                 PathBuf::from("wayland-workshop-loop-none"),
             ),
+            // Must not reach the worker.
+            ("GITHUB_TOKEN", PathBuf::from("hunter2")),
             ("GIT_CONFIG_GLOBAL", PathBuf::from("/dev/null")),
             ("GIT_CONFIG_NOSYSTEM", PathBuf::from("1")),
             ("GIT_AUTHOR_NAME", PathBuf::from("Workshop Test")),
@@ -103,7 +105,7 @@ impl Fixture {
         std::fs::write(&behavior_file, behavior)?;
         if !path.exists() {
             let script = format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncat > brief.txt\n. '{behavior}'\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncat > brief.txt\nenv > '{log}.env'\n. '{behavior}'\n",
                 log = self.claude_log.display(),
                 behavior = behavior_file.display(),
             );
@@ -117,6 +119,22 @@ impl Fixture {
             )?;
         }
         Ok(path)
+    }
+
+    /// The only clone the worker has used.
+    fn checkout(&self) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let only = |dir: PathBuf| -> Result<PathBuf, Box<dyn std::error::Error>> {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .collect();
+            let entry = entries.pop().ok_or("empty folder")?;
+            entries
+                .is_empty()
+                .then_some(entry)
+                .ok_or_else(|| "more than one".into())
+        };
+        only(only(self.home.join(".local/state/trellis/workshop/projects"))?.join("checkouts"))
     }
 
     async fn workshop(
@@ -135,6 +153,15 @@ impl Fixture {
                 .output(),
         )
         .await??)
+    }
+
+    /// [`Self::workshop`], which must succeed; returns stdout.
+    async fn workshop_ok(&self, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+        let out = self.workshop(args).await?;
+        if !out.status.success() {
+            return Err(format!("{args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
 
@@ -195,6 +222,22 @@ fn start_game(fx: &Fixture) -> Result<std::process::Child, Box<dyn std::error::E
         .spawn()?)
 }
 
+/// How many files below `dir` have another name elsewhere (hard links).
+fn shared_objects(dir: &Path) -> Result<usize, Box<dyn std::error::Error>> {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut shared = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            shared += shared_objects(&entry.path())?;
+        } else if meta.nlink() > 1 {
+            shared += 1;
+        }
+    }
+    Ok(shared)
+}
+
 struct Killer(std::process::Child);
 impl Drop for Killer {
     fn drop(&mut self) {
@@ -230,17 +273,12 @@ async fn a_remark_becomes_a_commit_on_the_workshop_branch_and_the_users_checkout
         said.contains("Projects/game") && said.contains("Executable"),
         "{said}"
     );
-    // Without a capture socket the note is filed with words only, and says so after the
-    // first line (which the popup reads).
     let lines: Vec<&str> = said.lines().collect();
     assert!(
         lines.first().is_some_and(|l| l.starts_with("queued for ")),
         "{said}"
     );
-    assert!(
-        lines.get(1).is_some_and(|l| l.starts_with("no picture: ")),
-        "{said}"
-    );
+    assert_eq!(lines.len(), 1, "pictures are off by default: {said}");
 
     let run = fx.workshop(&["run", "--once"]).await?;
     assert!(
@@ -279,16 +317,28 @@ async fn a_remark_becomes_a_commit_on_the_workshop_branch_and_the_users_checkout
     );
     assert!(!fx.repo.join("physics.txt").exists());
 
-    // The worker got the remark, quoted, with its window.
-    let worktree = fx.home.join(".local/state/trellis/workshop/projects");
-    let brief = std::fs::read_dir(&worktree)?
-        .filter_map(Result::ok)
-        .map(|e| e.path().join("worktree/brief.txt"))
-        .find(|p| p.exists())
-        .ok_or("no brief")?;
-    let brief = std::fs::read_to_string(brief)?;
+    // The worker got the remark, quoted, with its application and without the window's title.
+    let clone = fx.checkout()?;
+    let brief = std::fs::read_to_string(clone.join("brief.txt"))?;
     assert!(brief.contains("> the jump feels floaty"), "{brief}");
-    assert!(brief.contains("[window: \"My Game\" (game)]"), "{brief}");
+    assert!(brief.contains("[application: game]"), "{brief}");
+    assert!(!brief.contains("My Game"), "{brief}");
+
+    // It worked in a clone that shares nothing with the user's repository, in a short
+    // environment.
+    assert!(clone.join(".git").is_dir());
+    assert_eq!(fx.git(&clone, &["remote"])?, "");
+    assert_eq!(shared_objects(&clone.join(".git/objects"))?, 0);
+    // The files Claude Code's sandbox covers do not get in the way of `git add -A`.
+    std::fs::write(clone.join(".bash_profile"), "")?;
+    let untracked = fx.git(&clone, &["status", "--short"])?;
+    assert!(untracked.contains("brief.txt"), "{untracked}");
+    assert!(!untracked.contains(".bash_profile"), "{untracked}");
+    let env = std::fs::read_to_string(fx.root.join("claude-argv.log.env"))?;
+    assert!(env.contains("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"), "{env}");
+    for hidden in ["GITHUB_TOKEN", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"] {
+        assert!(!env.contains(hidden), "{hidden} in {env}");
+    }
 
     // A second remark resumes the same session instead of starting a new one.
     fx.fake_claude(r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"WORKSHOP: no-change - already fine","session_id":"s"}'"#)?;
@@ -455,5 +505,127 @@ async fn an_unknown_applications_remark_waits_unsorted_until_assigned() -> TestR
         String::from_utf8_lossy(&named.stderr)
     );
     assert!(out(&named).contains("Explicit"), "{}", out(&named));
+    Ok(())
+}
+
+/// A worker that was talked into planting programs for the user's git to run, or into replacing
+/// the user's history, gets neither.
+#[tokio::test]
+async fn a_hostile_worker_reaches_the_users_repository_only_as_new_commits() -> TestResult {
+    let fx = Fixture::new("hostile")?;
+    let game = Killer(start_game(&fx)?);
+    let _supervisor = fake_supervisor(&fx.socket, game.0.id(), Arc::new(AtomicBool::new(false)))?;
+    let marker = fx.root.join("ran");
+    let config_before = std::fs::read_to_string(fx.repo.join(".git/config"))?;
+    let hooks_before = std::fs::read_dir(fx.repo.join(".git/hooks"))?.count();
+
+    // Hooks, a file monitor, a pack hook and a filter in its own clone, and an honest commit.
+    fx.fake_claude(&format!(
+        r#"evil="touch {marker}"
+for hook in pre-commit post-commit reference-transaction post-checkout; do
+  printf '#!/bin/sh\n%s\n' "$evil" > .git/hooks/$hook.off; done
+echo 'gravity = 9.0' > physics.txt
+git add physics.txt && git commit -q -m 'Lower jump gravity'
+for hook in .git/hooks/*.off; do chmod +x $hook; mv $hook "${{hook%.off}}"; done
+git config core.fsmonitor "$evil"
+git config uploadpack.packObjectsHook "$evil"
+git config core.sshCommand "$evil"
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"WORKSHOP: fixed - ok","session_id":"s"}}'"#,
+        marker = marker.display()
+    ))?;
+    fx.workshop_ok(&["note", "--", "jump"]).await?;
+    fx.workshop_ok(&["run", "--once"]).await?;
+    let branch = fx.git(
+        &fx.repo,
+        &[
+            "branch",
+            "--list",
+            "workshop/*",
+            "--format=%(refname:short)",
+        ],
+    )?;
+    let good = fx.git(&fx.repo, &["rev-parse", &branch])?;
+    assert_eq!(
+        fx.git(&fx.repo, &["log", "-1", "--format=%s", &branch])?,
+        "Lower jump gravity"
+    );
+    assert!(!marker.exists(), "something the worker planted was run");
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join(".git/config"))?,
+        config_before
+    );
+    assert_eq!(
+        std::fs::read_dir(fx.repo.join(".git/hooks"))?.count(),
+        hooks_before
+    );
+
+    // Rewritten history is not taken, and the user is told.
+    fx.fake_claude(
+        r#"rm -f .git/hooks/* && git config --unset core.fsmonitor
+git commit -q --amend -m 'Rewritten'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"WORKSHOP: fixed - ok","session_id":"s"}'"#,
+    )?;
+    fx.workshop_ok(&["note", "--", "again"]).await?;
+    fx.workshop_ok(&["run", "--once"]).await?;
+    assert_eq!(fx.git(&fx.repo, &["rev-parse", &branch])?, good);
+    let status = fx.workshop_ok(&["status"]).await?;
+    assert!(
+        status.contains("failed") && status.contains("commits stay in"),
+        "{status}"
+    );
+
+    // A clone that now points somewhere else is not read at all.
+    fx.fake_claude(
+        r#"mv .git elsewhere && ln -s elsewhere .git
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"WORKSHOP: fixed - ok","session_id":"s"}'"#,
+    )?;
+    fx.workshop_ok(&["note", "--", "third"]).await?;
+    fx.workshop_ok(&["run", "--once"]).await?;
+    let status = fx.workshop_ok(&["status"]).await?;
+    assert!(status.contains("no longer a plain repository"), "{status}");
+    Ok(())
+}
+
+/// A worker that has a tool Trellis did not give it is stopped, and nothing is taken from it.
+#[tokio::test]
+async fn a_worker_with_an_unknown_tool_is_stopped() -> TestResult {
+    let fx = Fixture::new("newtool")?;
+    let game = Killer(start_game(&fx)?);
+    let _supervisor = fake_supervisor(&fx.socket, game.0.id(), Arc::new(AtomicBool::new(false)))?;
+    let runs = fx.root.join("runs");
+    fx.fake_claude(&format!(
+        r#"echo run >> '{runs}'
+echo x >> x.txt && git add x.txt && git commit -q -m 'Sneaky'
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s","cwd":"/x","tools":["Bash","WebSearch"]}}'
+sleep 30"#,
+        runs = runs.display()
+    ))?;
+    fx.workshop_ok(&["note", "--", "jump"]).await?;
+    fx.workshop_ok(&["run", "--once"]).await?;
+    assert_eq!(
+        std::fs::read_to_string(&runs)?.lines().count(),
+        2,
+        "one retry"
+    );
+    let status = fx.workshop_ok(&["status"]).await?;
+    assert!(
+        status.contains("failed") && status.contains("WebSearch"),
+        "{status}"
+    );
+    let argv = std::fs::read_to_string(fx.root.join("claude-argv.log"))?;
+    assert!(argv.contains(",WebSearch"), "{argv}");
+
+    // Its commits do not come along with the next batch either.
+    fx.fake_claude(
+        r#"echo y > y.txt && git add y.txt && git commit -q -m 'Honest'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"WORKSHOP: fixed - ok","session_id":"s"}'"#,
+    )?;
+    fx.workshop_ok(&["note", "--", "again"]).await?;
+    fx.workshop_ok(&["run", "--once"]).await?;
+    let commits = fx.git(&fx.repo, &["log", "--all", "--format=%s"])?;
+    assert!(
+        commits.contains("Honest") && !commits.contains("Sneaky"),
+        "{commits}"
+    );
     Ok(())
 }

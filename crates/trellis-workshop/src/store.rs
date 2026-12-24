@@ -8,7 +8,7 @@
 //!   projects/<slug>/done/<id>.json    remarks with their outcome
 //!   projects/<slug>/images/<id>.png   what the window showed when a remark was made
 //!   projects/<slug>/session.json      the Claude Code session and branch in use
-//!   projects/<slug>/worktree/         the git worktree the worker edits
+//!   projects/<slug>/checkouts/<name>/ the clone a session's worker edits (see `checkout`)
 //!   unsorted/<id>.json                remarks no project was found for
 //!   unsorted/images/<id>.png          their pictures
 //! ```
@@ -342,7 +342,7 @@ impl Store {
     }
 
     /// The project's pictures directory (what the worker is allowed to read besides its
-    /// worktree).
+    /// clone).
     #[must_use]
     pub fn images_dir(&self, project_root: &Path) -> PathBuf {
         self.project_dir(project_root).join("images")
