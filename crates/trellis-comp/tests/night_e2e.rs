@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local, TimeDelta, TimeZone as _, Utc};
 use scene_support::{OUT_H, OUT_W, RED, Scene, TestResult, check, runtime_dir};
 use trellis_proto::config::RgbaColor;
+use trellis_proto::stay_awake::{AwakeCommand, StayAwakeLevel};
 use trellis_proto::{AiStatusState, PrivacyState, TrellisConfig};
 
 const DAY: RgbaColor = rgb(0x7e, 0xa8, 0x7b);
@@ -185,12 +186,21 @@ fn a_dark_screen_or_no_animations_skips_the_fade() -> TestResult {
     let evening = Evening::start("night-dark", |_| ())?;
     {
         let mut server = evening.scene.server()?;
+        // A dark screen must not lock here: that would start the installed locker.
+        server.freeze_spawns();
         server.enable_screen_power();
+        server
+            .state_mut()
+            .apply_stay_awake(AwakeCommand::Set(StayAwakeLevel::Idle));
         server.state_mut().blank_screens();
         check(server.state().screens_dark(), "the screen is off")?;
     }
     evening.set(1)?;
     evening.wait_for_gray(255..=255)?;
+    check(
+        !evening.scene.server()?.state().is_session_locked(),
+        "dark, not locked",
+    )?;
 
     let evening = Evening::start("night-still", |config| config.theme.animations = false)?;
     evening.set(1)?;

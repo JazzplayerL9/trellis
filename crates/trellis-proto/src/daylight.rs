@@ -1,7 +1,7 @@
 //! Day or night? The sun's position, or fixed times, for the `*_night` keys of `[theme]`.
 //!
 //! Everything is a function of the time: nothing is remembered and nothing is announced. The
-//! compositor, the bar, the chat panel and the lock screen each ask [`now`] and get the same
+//! compositor, the bar, the chat panel and the lock screen each ask [`ThemeConfig::light_now`] and get the same
 //! answer, and a resume from suspend, a changed clock or a changed time zone needs no special
 //! handling, because the next question is simply answered for the new time and place.
 //!
@@ -153,7 +153,9 @@ impl Place {
     #[must_use]
     pub fn sun_is_up(&self, at: DateTime<Utc>) -> bool {
         // Days since 2000-01-01 12:00 UTC, where the almanac's formulas start.
-        let seconds = at.signed_duration_since(DateTime::UNIX_EPOCH).as_seconds_f64();
+        let seconds = at
+            .signed_duration_since(DateTime::UNIX_EPOCH)
+            .as_seconds_f64();
         let days = (seconds - 946_728_000.0) / 86_400.0;
         let anomaly = 0.985_600_28f64.mul_add(days, 357.529).to_radians();
         let mean_longitude = 0.985_647_36f64.mul_add(days, 280.459);

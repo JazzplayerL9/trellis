@@ -226,7 +226,8 @@ fn a_clock_set_back_during_the_fade_returns_to_the_day() -> TestResult {
     let rig = Rig::new("back")?;
     let _ = rig.settle(Daylight::DAY, false)?;
     let _ = rig.settle(sunset(30)?, false)?;
-    let _ = rig.settle(sunset(-600)?, false)?;
+    let changes = rig.settle(sunset(-600)?, false)?;
+    assert_eq!(changes, 1, "straight back, not by way of the night");
     assert_eq!(rig.gray(sunset(-600)?), Some(0));
     assert!(!rig.backdrop.is_working());
     Ok(())
