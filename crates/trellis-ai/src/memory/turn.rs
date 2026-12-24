@@ -402,6 +402,15 @@ fn matching<'m>(memory: &'m Memory, words: &str) -> Vec<&'m Entry> {
         .collect()
 }
 
+/// Whether `prompt` talks about memory, so that the model should know how it works even
+/// when nothing is remembered yet ("what do you remember about me?").
+fn mentions_memory(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    ["remember", "memory", "memories", "forget", "know about me"]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
 /// A provider that is given the memory along with the message.
 pub struct WithMemory<'p> {
     inner: &'p dyn Provider,
@@ -443,6 +452,15 @@ impl Provider for WithMemory<'_> {
         let block = block_for(memory, session.store.limits(), session.budget, kind, prompt);
         let sent = Sent(&session.store);
         let fresh = !sessions.file(kind).exists();
+        if memory.entries.is_empty() && !mentions_memory(prompt) && (fresh || !sent.any(kind)) {
+            // Nothing is remembered and this conversation was never told otherwise:
+            // the message goes as it is.
+            if fresh {
+                sent.forget(kind);
+            }
+            let prompt = Self::compose(None, self.note, prompt);
+            return self.inner.ask(sessions, &prompt, watch, on_event);
+        }
         let due = sent.is_due(kind, fresh, &block);
         if due {
             session.ledger.memory_given(kind, &block.given);

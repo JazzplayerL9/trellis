@@ -27,7 +27,6 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use clap::Subcommand;
 
-use super::context::Sent;
 use super::entry::{Entry, Source};
 use super::labels::Labels;
 use super::store::{Edit, Held, Origin, Store, StoreError, Undone, held};
@@ -274,7 +273,9 @@ fn forget_all(store: &Store, yes: bool, term: &mut Terminal<'_>) -> Result<(), C
     if !sure {
         return Err(CliError::Failed("nothing was erased".to_owned()));
     }
-    store.forget_all(&Sent::files())?;
+    // The notes of what each provider was last given (a fingerprint and a count, no
+    // text) stay, so that a conversation under way is told once that memory is empty.
+    store.forget_all(&[])?;
     term.say("Everything is forgotten.");
     Ok(())
 }
@@ -328,7 +329,9 @@ pub fn run(
         } => {
             let edit = Edit {
                 text: text.as_deref(),
-                local_only: local_only.then_some(true).or_else(|| shared.then_some(false)),
+                local_only: local_only
+                    .then_some(true)
+                    .or_else(|| shared.then_some(false)),
             };
             if edit == Edit::default() {
                 return Err(CliError::Failed(

@@ -9,7 +9,7 @@
 //! | [`entry`] | one entry, and the text rules (one plain line, no hidden characters) |
 //! | [`labels`] | the labels every entry carries, and the interface to the conversation ledger |
 //! | [`secrets`] | refusing passwords, keys and tokens, and what that cannot catch |
-//! | [`file`] | the private folder: `0700`/`0600`, no symbolic links, atomic writes |
+//! | [`mod@file`] | the private folder: `0700`/`0600`, no symbolic links, atomic writes |
 //! | [`store`] | the file's format, limits, merging of duplicates, undo |
 //! | [`intent`] | recognising "remember ..." and "forget ..." in the user's own message |
 //! | [`context`] | choosing entries for a prompt and writing them as data |
@@ -34,7 +34,7 @@
 //!    may do, and the supervisor enforces that without ever seeing memory.
 //! 5. **No secrets** ([`secrets`]): refused on the way in, and held back from prompts if
 //!    typed into the file.
-//! 6. **Private on disk** ([`file`]), **silent in logs** (no error or log line here carries
+//! 6. **Private on disk** ([`mod@file`]), **silent in logs** (no error or log line here carries
 //!    entry text; [`store::StoreError`]), and **nothing during Privacy Blackout or lock**
 //!    ([`turn::MemorySession::begin`], [`cli::run`]).
 //! 7. **Local only means local only** ([`context::may_give`]): such an entry is given to

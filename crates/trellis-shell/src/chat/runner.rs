@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(all.len(), 3, "{all:?}");
         assert_eq!(
             std::fs::read_to_string(fake.dir.join("args"))?,
-            "ask --events --new\n"
+            "ask --events --new --origin panel-typed\n"
         );
         assert_eq!(std::fs::read_to_string(fake.dir.join("in"))?, long);
         Ok(())

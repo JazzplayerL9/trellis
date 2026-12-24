@@ -376,11 +376,11 @@ fn forget_in_plain_words_removes_one_entry_and_can_be_undone() -> TestResult {
     assert_eq!(left(&session)?, [1, 2, 3]);
     // By number, and a number that is not there.
     assert_eq!(
-        let _ = session.turn("forget entry 2", TYPED, now()).route,
+        session.turn("forget entry 2", TYPED, now()).route,
         Route::Answer("Forgot entry 2.".to_owned())
     );
     assert_eq!(
-        let _ = session.turn("forget entry 2", TYPED, now()).route,
+        session.turn("forget entry 2", TYPED, now()).route,
         Route::Answer("There is no entry 2.".to_owned())
     );
     // "Forget that" right after a save takes that save back; later it means the talk.
@@ -388,12 +388,12 @@ fn forget_in_plain_words_removes_one_entry_and_can_be_undone() -> TestResult {
     let soon = now() + Duration::minutes(JUST_SAVED_MINUTES);
     let late = soon + Duration::seconds(1);
     assert_eq!(
-        let _ = session.turn("forget that", TYPED, late).route,
+        session.turn("forget that", TYPED, late).route,
         Route::Ask { note: None }
     );
     assert_eq!(left(&session)?, [1, 3, 4]);
     assert_eq!(
-        let _ = session.turn("forget that", TYPED, soon).route,
+        session.turn("forget that", TYPED, soon).route,
         Route::Answer("Forgot entry 4.".to_owned())
     );
     // Everything is never erased from chat.

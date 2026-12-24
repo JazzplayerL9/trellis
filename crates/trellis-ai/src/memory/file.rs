@@ -84,7 +84,7 @@ impl PrivateDir {
     /// Waits until no other process holds the folder, then holds it until `self` is dropped.
     ///
     /// # Errors
-    /// The I/O error, or a timeout after [`LOCK_WAIT`].
+    /// The I/O error, or a timeout after a few seconds of waiting.
     pub fn lock(&self) -> io::Result<()> {
         let started = std::time::Instant::now();
         loop {

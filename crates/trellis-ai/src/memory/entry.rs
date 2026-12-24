@@ -141,8 +141,9 @@ fn is_plain(c: char) -> bool {
         ))
 }
 
-/// `text` as one plain line: characters that are not [`is_plain`] are dropped, every run of
-/// white space becomes one space, and the ends are trimmed.
+/// `text` as one plain line: characters that are not plain (controls, bidirectional and
+/// invisible marks) are dropped, every run of white space becomes one space, and the ends
+/// are trimmed.
 #[must_use]
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -167,7 +168,7 @@ const STOP_WORDS: &[&str] = &[
 ];
 
 /// The words of `text` that carry meaning: lower case, letters and digits only, without
-/// [`STOP_WORDS`], each once, sorted. Used to find duplicates, to match "forget ..." and to
+/// the stop words, each once, sorted. Used to find duplicates, to match "forget ..." and to
 /// choose entries for a prompt.
 #[must_use]
 pub fn key_words(text: &str) -> Vec<String> {

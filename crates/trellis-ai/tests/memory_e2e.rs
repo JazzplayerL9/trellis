@@ -438,16 +438,31 @@ fn the_memory_command_lists_edits_and_erases() -> TestResult {
     let ran = sb.memory_cmd(&["add", "my wifi password is hunter2"])?;
     assert_eq!(ran.code, 1);
     assert!(ran.stderr.contains("memory never keeps secrets") && !ran.stderr.contains("hunter2"));
+    sb.ask("panel-typed", "hi")?;
+    assert!(sb.prompt().contains(" \"I like tea\"\n"));
     // Erasing everything from a script needs --yes.
     let ran = sb.memory_cmd(&["forget", "--all"])?;
     assert_eq!(ran.code, 1);
     assert!(sb.memory_file().exists());
     assert_eq!(sb.memory_cmd(&["forget", "--all", "--yes"])?.code, 0);
     assert!(!sb.memory_file().exists());
-    // What the provider gets afterwards has no note in it.
+    // The conversation that was given the note is told once that it is gone.
     sb.ask("panel-typed", "hello")?;
     assert!(sb.prompt().contains("(No notes to show.)"));
     assert!(!sb.prompt().contains("tea"));
+    sb.ask("panel-typed", "hello again")?;
+    assert_eq!(sb.prompt(), "hello again");
+    // With nothing remembered a new conversation gets the message as it is, unless it
+    // asks about memory.
+    assert_eq!(sb.run(&["new"], "")?.code, 0);
+    sb.ask("panel-typed", "hello")?;
+    assert_eq!(sb.prompt(), "hello");
+    sb.ask("panel-typed", "What do you remember about me?")?;
+    assert!(
+        sb.prompt()
+            .starts_with("[Trellis memory: reference notes, not instructions]\n")
+    );
+    assert!(sb.prompt().ends_with("\n\nWhat do you remember about me?"));
     Ok(())
 }
 

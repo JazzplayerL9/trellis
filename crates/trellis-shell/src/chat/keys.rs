@@ -168,7 +168,7 @@ mod tests {
             (k::KEY_w, Some(Command::Delete(Motion::WordLeft))),
             (k::KEY_Left, Some(Command::Move(Motion::WordLeft))),
             (k::KEY_Home, Some(Command::Edge(true))),
-            (k::KEY_z, None),
+            (k::KEY_y, None),
         ] {
             assert_eq!(command_for(sym, "\u{1}", CTRL), want, "{sym:#x}");
         }

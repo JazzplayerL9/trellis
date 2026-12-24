@@ -200,6 +200,12 @@ impl Sent<'_> {
         AiProvider::ALL.iter().map(|p| Self::name(*p)).collect()
     }
 
+    /// Whether `provider` was ever given a block that is still on record.
+    #[must_use]
+    pub fn any(self, provider: AiProvider) -> bool {
+        self.0.note(&Self::name(provider)).is_some()
+    }
+
     /// Whether `block` has to be sent to `provider` now. `fresh` says that the provider has
     /// no conversation under way.
     #[must_use]
@@ -274,14 +280,14 @@ mod tests {
         for e in entries {
             let _ = write!(
                 file,
-                    "[[entry]]\nid = {}\ntext = {}\ncreated = \"{}\"\nlabels = {:?}\n\
+                "[[entry]]\nid = {}\ntext = {}\ncreated = \"{}\"\nlabels = {:?}\n\
                      local_only = {}\napproved = {}\n",
-                    e.id,
-                    serde_json::to_string(&e.text).unwrap_or_default(),
-                    e.created,
-                    e.labels.names(),
-                    e.local_only,
-                    e.approved
+                e.id,
+                serde_json::to_string(&e.text).unwrap_or_default(),
+                e.created,
+                e.labels.names(),
+                e.local_only,
+                e.approved
             );
         }
         Ok(Memory::parse(&format!("version = 1\n{file}"))?)
@@ -386,8 +392,14 @@ mod tests {
             cloud: false,
             ..ROOMY
         };
-        assert_eq!(ids(&block_for(&memory, LIMITS, home, AiProvider::Claude, "x")), [0; 0]);
-        assert_eq!(ids(&block_for(&memory, LIMITS, home, AiProvider::Gemini, "x")), [0; 0]);
+        assert_eq!(
+            ids(&block_for(&memory, LIMITS, home, AiProvider::Claude, "x")),
+            [0; 0]
+        );
+        assert_eq!(
+            ids(&block_for(&memory, LIMITS, home, AiProvider::Gemini, "x")),
+            [0; 0]
+        );
         assert_eq!(
             ids(&block_for(&memory, LIMITS, home, AiProvider::Local, "x")),
             [1, 2]
@@ -444,7 +456,10 @@ mod tests {
             prompt_chars: 5,
             cloud: true,
         };
-        assert_eq!(ids(&block_for(&memory, LIMITS, none, AiProvider::Claude, "tea")), [0; 0]);
+        assert_eq!(
+            ids(&block_for(&memory, LIMITS, none, AiProvider::Claude, "tea")),
+            [0; 0]
+        );
         Ok(())
     }
 

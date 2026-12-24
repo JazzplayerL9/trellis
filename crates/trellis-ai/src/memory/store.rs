@@ -196,7 +196,7 @@ impl Memory {
             let line = e
                 .span()
                 .and_then(|span| text.get(..span.start))
-                .map(|before| before.lines().count().max(1));
+                .map(|before| before.matches('\n').count().saturating_add(1));
             invalid(line, e.to_string())
         })?;
         if file.version != FILE_VERSION {
