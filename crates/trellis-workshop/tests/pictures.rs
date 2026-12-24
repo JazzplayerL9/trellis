@@ -514,8 +514,9 @@ async fn a_note_carries_a_picture_of_its_window_and_the_brief_names_it() -> Test
     let png = std::fs::read(&picture)?;
     assert_eq!(
         png_size(&png)?,
-        (win.geometry.width, win.geometry.height),
-        "the picture is the window, at its exact size"
+        // The default `theme.border_px` is 2.
+        (win.geometry.width - 4, win.geometry.height - 4),
+        "the picture is the window without its border, at its exact size"
     );
 
     let status = String::from_utf8_lossy(&h.workshop(&["status"]).await?.stdout).into_owned();

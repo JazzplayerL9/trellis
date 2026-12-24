@@ -567,17 +567,26 @@ impl Drop for Harness {
     }
 }
 
+/// Default `theme.border_px`.
+const BORDER: u32 = 2;
+
+/// Size of the client's part of `win`.
+const fn content_size(win: &trellis_proto::WindowSummary) -> (u32, u32) {
+    (
+        win.geometry.width - BORDER * 2,
+        win.geometry.height - BORDER * 2,
+    )
+}
+
 /// Asserts that `image` is exactly the [`pattern`] window, each source pixel shown as a
-/// `scale` x `scale` block starting at `(ox, oy)`, skipping an `inset` pixel frame (where the
-/// compositor draws the window border on screen).
+/// `scale` x `scale` block starting at `(ox, oy)`.
 fn assert_pattern_at(
     image: &trellis_shot::Image,
     (ox, oy): (u32, u32),
     scale: u32,
-    inset: u32,
 ) -> TestResult {
-    for y in inset..u32::try_from(WIN_H)? {
-        for x in inset..u32::try_from(WIN_W)? {
+    for y in 0..u32::try_from(WIN_H)? {
+        for x in 0..u32::try_from(WIN_W)? {
             for (dx, dy) in [
                 (0, 0),
                 (scale - 1, 0),
@@ -610,36 +619,34 @@ fn trusted_tool_captures_a_window_and_the_output_pixel_exact() -> TestResult {
     map_pattern_window(&mut owner, &h.dir, "capture-probe")?;
     let win = h.window("capture-probe")?;
     assert!(win.floating, "the probe must float");
-    let (win_w, win_h) = (win.geometry.width, win.geometry.height);
+    let (win_w, win_h) = content_size(&win);
     assert!(
         win_w > 300 && win_h > 200,
         "floating windows open larger than the buffer"
     );
 
-    // A window capture is the window's on-screen region: the client's 300x200 buffer at its
+    // A window capture is the window without its border: the client's 300x200 buffer at its
     // top-left corner, and transparent pixels where the window shows nothing.
     let shot = h.shoot(&Target::Window(win.id))?;
     assert_eq!((shot.width, shot.height), (win_w, win_h));
-    assert_pattern_at(&shot, (0, 0), 1, 0)?;
+    assert_pattern_at(&shot, (0, 0), 1)?;
     assert_eq!(shot.pixel(300, 0), Some([0, 0, 0, 0]));
     assert_eq!(shot.pixel(0, 200), Some([0, 0, 0, 0]));
     assert_eq!(shot.pixel(win_w - 1, win_h - 1), Some([0, 0, 0, 0]));
 
-    // The whole output, by name and by default: the window sits at its geometry.
+    // The whole output, by name and by default: every pixel of the window is on screen,
+    // inside the border.
     for target in [
         Target::Output(Some("HEADLESS-0".into())),
         Target::Output(None),
     ] {
         let screen = h.shoot(&target)?;
         assert_eq!((screen.width, screen.height), (1280, 800));
-        // On screen the focus border covers the window's outer `border_px` pixels.
-        let border = u32::from(TrellisConfig::default().theme.border_px);
         let origin = (
-            u32::try_from(win.geometry.x)?,
-            u32::try_from(win.geometry.y)?,
+            u32::try_from(win.geometry.x)? + BORDER,
+            u32::try_from(win.geometry.y)? + BORDER,
         );
-        assert_pattern_at(&screen, origin, 1, border)?;
-        assert_ne!(screen.pixel(origin.0, origin.1), Some(pattern(0, 0)));
+        assert_pattern_at(&screen, origin, 1)?;
     }
 
     // A PNG of the capture decodes back to the same pixels.
@@ -676,9 +683,9 @@ fn hidpi_window_capture_is_in_physical_pixels() -> TestResult {
     // A scale-1 buffer on a scale-2 output: every logical pixel is a 2x2 physical block.
     assert_eq!(
         (shot.width, shot.height),
-        (win.geometry.width * 2, win.geometry.height * 2)
+        (content_size(&win).0 * 2, content_size(&win).1 * 2)
     );
-    assert_pattern_at(&shot, (0, 0), 2, 0)?;
+    assert_pattern_at(&shot, (0, 0), 2)?;
     assert_eq!(shot.pixel(600, 0), Some([0, 0, 0, 0]));
     drop(owner);
     Ok(())
@@ -706,7 +713,7 @@ fn capture_is_refused_during_privacy_blackout_and_works_again_after() -> TestRes
     h.toggle_blackout()?;
     assert!(!h.blackout_active()?);
     let shot = h.shoot(&Target::Window(win.id))?;
-    assert_pattern_at(&shot, (0, 0), 1, 0)?;
+    assert_pattern_at(&shot, (0, 0), 1)?;
     drop(owner);
     Ok(())
 }
@@ -745,7 +752,7 @@ fn capture_is_refused_while_locked_even_without_a_lock_blackout() -> TestResult 
     lock.unlock_and_destroy();
     queue.roundtrip(&mut locker)?;
     let shot = h.shoot(&Target::Window(win.id))?;
-    assert_pattern_at(&shot, (0, 0), 1, 0)?;
+    assert_pattern_at(&shot, (0, 0), 1)?;
     drop(owner);
     Ok(())
 }
@@ -1030,7 +1037,7 @@ fn backend_rendered_images_are_checked_before_they_reach_the_client() -> TestRes
     let mut owner = connect(&h.socket)?;
     map_pattern_window(&mut owner, &h.dir, "capture-backend")?;
     let win = h.window("capture-backend")?;
-    let (gw, gh) = (win.geometry.width, win.geometry.height);
+    let (gw, gh) = content_size(&win);
     let (mut conn, session) = raw_window_session(&h, win.id)?;
     assert_eq!(conn.2.session.size, Some((gw, gh)));
     let shm = conn.2.shm.clone().ok_or("shm")?;
