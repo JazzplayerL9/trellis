@@ -18,7 +18,7 @@ On branches, not in `dev`:
 
 In this order:
 
-1. **Memory.** The AI remembers what matters between conversations.
+1. **Memory.** The AI remembers what matters between conversations. After the first version (written only by the user's own words): memories the model proposes, each behind a confirmation card.
 2. **Speaking up first.** It may start a conversation when something needs attention.
 3. **Long jobs.** Work that continues in the background and reports back.
 4. **Workshop: CAD and 3D printing.** The AI designs parts and prepares prints. The user approves every print.

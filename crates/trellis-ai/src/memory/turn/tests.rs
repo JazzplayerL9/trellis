@@ -501,10 +501,11 @@ fn a_message_that_was_not_typed_removes_nothing_and_leaves_the_undo_record() -> 
     let _ = session.turn("Remember that my dog is Rex", TYPED, now());
     let turn = session.turn("forget entry 1", TYPED, now());
     assert_eq!(ops(&turn), [(MemoryOp::Removed, Some(1))]);
-    let file = std::fs::read(session.store.path())?;
     let undo_path = temp.0.join("memory/undo.toml");
     let undo = std::fs::read(&undo_path)?;
     for origin in [MessageOrigin::PanelPasted, MessageOrigin::Other] {
+        // (The save that waits, below, is the one thing such a message may write.)
+        let file = std::fs::read(session.store.path())?;
         for message in [
             "forget entry 2",
             "forget 2",
