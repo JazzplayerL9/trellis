@@ -12,7 +12,11 @@ use std::io::BufWriter;
 use std::path::Path;
 
 use trellis_proto::config::{BarEdge, BarModule, RgbaColor};
-use trellis_proto::{AiProviderMode, OutputState, Rect, StateSnapshot, VoiceState};
+use trellis_proto::{AiProviderMode, OutputState, Rect, StateSnapshot, VoiceState, WindowSummary};
+
+use crate::look::backdrop::gradient;
+use crate::look::paint::SurfacePaint;
+use crate::look::{FrameState, WindowLook};
 
 /// Simple 5×7 uppercase/ASCII pixel font glyph width for deterministic headless UI previews.
 const GLYPH_W: u32 = 5;
@@ -116,27 +120,6 @@ impl Framebuffer {
         }
     }
 
-    /// Paints the whole framebuffer opaque black.
-    ///
-    /// Used while `ext-session-lock-v1` is engaged so nothing but the lock client's own surface
-    /// can ever appear on screen, even before it commits its first buffer or if it crashes.
-    pub fn blank_for_session_lock(&mut self) {
-        self.fill_rect(
-            Rect {
-                x: 0,
-                y: 0,
-                width: self.width(),
-                height: self.height(),
-            },
-            RgbaColor {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 255,
-            },
-        );
-    }
-
     /// Returns framebuffer width in pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {
@@ -172,45 +155,6 @@ impl Framebuffer {
             b: *self.pixels.get(idx + 2)?,
             a: *self.pixels.get(idx + 3)?,
         })
-    }
-
-    /// Returns an integer-upscaled copy of this framebuffer (`scale = 2` doubles width and
-    /// height with crisp nearest-neighbor pixels for `HiDPI` displays).
-    #[must_use]
-    pub fn upscale_integer(&self, scale: u32) -> Self {
-        let s = scale.max(1);
-        if s == 1 {
-            return self.clone();
-        }
-        let out_w = self.width.saturating_mul(s);
-        let out_h = self.height.saturating_mul(s);
-        let s_usize = usize::try_from(s).unwrap_or(1);
-        let src_row_bytes = usize::try_from(self.width).unwrap_or(0).saturating_mul(4);
-        let dst_row_bytes = usize::try_from(out_w).unwrap_or(0).saturating_mul(4);
-        let mut pixels =
-            Vec::with_capacity(dst_row_bytes.saturating_mul(usize::try_from(out_h).unwrap_or(0)));
-        let mut scaled_row = Vec::with_capacity(dst_row_bytes);
-
-        if src_row_bytes > 0 {
-            for src_row in self.pixels.chunks_exact(src_row_bytes) {
-                scaled_row.clear();
-                let (src_pixels, _) = src_row.as_chunks::<4>();
-                for px in src_pixels {
-                    for _ in 0..s_usize {
-                        scaled_row.extend_from_slice(px);
-                    }
-                }
-                for _ in 0..s_usize {
-                    pixels.extend_from_slice(&scaled_row);
-                }
-            }
-        }
-
-        Self {
-            width: out_w,
-            height: out_h,
-            pixels,
-        }
     }
 
     /// Blits an RGBA8 source image onto this framebuffer at `(dst_x, dst_y)`, clipping safely
@@ -596,6 +540,24 @@ impl Framebuffer {
         }
     }
 
+    /// The pixels `(x..x + width, y)`, or an empty slice if they are not all inside.
+    pub(crate) fn row_mut(&mut self, x: u32, y: u32, width: u32) -> &mut [[u8; 4]] {
+        let inside = y < self.height && x.checked_add(width).is_some_and(|end| end <= self.width);
+        let (Ok(x), Ok(y), Ok(width), Ok(stride)) = (
+            usize::try_from(x),
+            usize::try_from(y),
+            usize::try_from(width),
+            usize::try_from(self.width),
+        ) else {
+            return &mut [];
+        };
+        let start = y.saturating_mul(stride).saturating_add(x).saturating_mul(4);
+        let bytes = if inside { width.saturating_mul(4) } else { 0 };
+        self.pixels
+            .get_mut(start..start.saturating_add(bytes))
+            .map_or(&mut [], |row| row.as_chunks_mut::<4>().0)
+    }
+
     /// Encodes the framebuffer as an RGBA8 PNG file at `path`.
     ///
     /// # Errors
@@ -624,8 +586,6 @@ struct Palette {
     fg: RgbaColor,
     muted: RgbaColor,
     accent: RgbaColor,
-    border_focused: RgbaColor,
-    border_unfocused: RgbaColor,
     urgent: RgbaColor,
     privacy: RgbaColor,
 }
@@ -633,97 +593,101 @@ struct Palette {
 impl Palette {
     fn from_snapshot(snapshot: &StateSnapshot) -> Self {
         Self {
-            bg: color_or(&snapshot.config.theme.background, 0x1c, 0x20, 0x1d),
+            // The bar and cards are opaque even if the theme's panels are translucent.
+            bg: RgbaColor {
+                a: 255,
+                ..color_or(&snapshot.config.theme.background, 0x1c, 0x20, 0x1d)
+            },
             fg: color_or(&snapshot.config.theme.foreground, 0xe6, 0xeb, 0xe4),
             muted: color_or(&snapshot.config.theme.muted, 0x8f, 0x9b, 0x8e),
             accent: color_or(&snapshot.config.theme.accent, 0x7e, 0xa8, 0x7b),
-            border_focused: color_or(&snapshot.config.theme.border_focused, 0x7e, 0xa8, 0x7b),
-            border_unfocused: color_or(&snapshot.config.theme.border_unfocused, 0x36, 0x3d, 0x37),
             urgent: color_or(&snapshot.config.theme.urgent, 0xd9, 0x77, 0x57),
             privacy: color_or(&snapshot.config.theme.privacy_indicator, 0xc4, 0x5c, 0x5c),
         }
     }
 }
 
-/// Renders a full desktop scene from `snapshot` (using the focused output's exact geometry,
-/// live theme tokens, status bar modules, tiled windows, and Privacy Blackout border).
+/// Renders a full desktop scene from `snapshot` at scale 1: the generated backdrop with
+/// [`render_desktop_over`] on top (previews and tests; live frames use the cached backdrop).
 #[must_use]
 pub fn render_desktop_snapshot(snapshot: &StateSnapshot, clock_text: &str) -> Framebuffer {
-    let default_out = OutputState {
-        geometry: Rect {
-            x: 0,
-            y: 0,
-            width: 1280,
-            height: 720,
-        },
-        ..OutputState::default()
-    };
-    let output = snapshot
+    let geo = snapshot_output(snapshot).map_or(DEFAULT_PREVIEW_GEOMETRY, |o| o.geometry);
+    let backdrop = gradient(geo.width, geo.height, &snapshot.config.theme);
+    render_desktop_over(backdrop, snapshot, clock_text, 1)
+}
+
+const DEFAULT_PREVIEW_GEOMETRY: Rect = Rect {
+    x: 0,
+    y: 0,
+    width: 1280,
+    height: 720,
+};
+
+fn snapshot_output(snapshot: &StateSnapshot) -> Option<&OutputState> {
+    snapshot
         .wm
         .focused_output
         .as_deref()
         .and_then(|name| snapshot.wm.outputs.iter().find(|o| o.name == name))
         .or_else(|| snapshot.wm.outputs.first())
-        .unwrap_or(&default_out);
+}
 
+/// Draws a card for every window in `snapshot`, the built-in status bar (if enabled) and the
+/// Privacy Blackout frame over `fb`, whose size is the output's logical size times `scale`.
+///
+/// Cards stand in for windows without a client surface (starter hints, previews), with the
+/// same corners, borders and shadows as real ones.
+#[must_use]
+pub fn render_desktop_over(
+    mut fb: Framebuffer,
+    snapshot: &StateSnapshot,
+    clock_text: &str,
+    scale: u32,
+) -> Framebuffer {
+    let default_out = OutputState {
+        geometry: DEFAULT_PREVIEW_GEOMETRY,
+        ..OutputState::default()
+    };
+    let output = snapshot_output(snapshot).unwrap_or(&default_out);
+    let scale = scale.max(1);
     let pal = Palette::from_snapshot(snapshot);
-    let mut fb = render_backdrop(output.geometry, &pal);
-    render_windows(&mut fb, snapshot, output, &pal);
+    render_windows(&mut fb, snapshot, output, &pal, scale);
     if snapshot.config.bar.enabled {
-        render_bar(&mut fb, snapshot, output, &pal, clock_text);
+        let mut bar = Framebuffer::new(
+            output.geometry.width,
+            output.geometry.height,
+            RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+        );
+        render_bar(&mut bar, snapshot, output, &pal, clock_text);
+        fb.blit_rgba_scaled(0, 0, bar.width, bar.height, &bar.pixels, scale);
     }
     if snapshot.privacy.active {
-        fb.stroke_rect(
-            Rect {
-                x: 0,
-                y: 0,
-                width: output.geometry.width,
-                height: output.geometry.height,
-            },
-            u32::from(snapshot.config.privacy.indicator_border_px),
-            pal.privacy,
-        );
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: fb.width,
+            height: fb.height,
+        };
+        let thickness = u32::from(snapshot.config.privacy.indicator_border_px);
+        fb.stroke_rect(whole, thickness.saturating_mul(scale), pal.privacy);
     }
     fb
 }
 
-fn render_backdrop(geo: Rect, pal: &Palette) -> Framebuffer {
-    let wallpaper = RgbaColor {
-        r: pal.bg.r.saturating_sub(10),
-        g: pal.bg.g.saturating_sub(10),
-        b: pal.bg.b.saturating_sub(10),
-        a: 255,
-    };
-    let mut fb = Framebuffer::new(geo.width, geo.height, wallpaper);
-    let grid_col = RgbaColor {
-        r: pal.bg.r.saturating_add(4),
-        g: pal.bg.g.saturating_add(6),
-        b: pal.bg.b.saturating_add(4),
-        a: 255,
-    };
-    for gx in (0..geo.width).step_by(48) {
-        fb.fill_rect(
-            Rect {
-                x: i32::try_from(gx).unwrap_or(0),
-                y: 0,
-                width: 1,
-                height: geo.height,
-            },
-            grid_col,
-        );
+/// `rect` in physical pixels.
+fn scaled(rect: Rect, scale: u32) -> Rect {
+    let s = i32::try_from(scale).unwrap_or(i32::MAX);
+    Rect {
+        x: rect.x.saturating_mul(s),
+        y: rect.y.saturating_mul(s),
+        width: rect.width.saturating_mul(scale),
+        height: rect.height.saturating_mul(scale),
     }
-    for gy in (0..geo.height).step_by(48) {
-        fb.fill_rect(
-            Rect {
-                x: 0,
-                y: i32::try_from(gy).unwrap_or(0),
-                width: geo.width,
-                height: 1,
-            },
-            grid_col,
-        );
-    }
-    fb
 }
 
 fn render_windows(
@@ -731,74 +695,85 @@ fn render_windows(
     snapshot: &StateSnapshot,
     output: &OutputState,
     pal: &Palette,
+    scale: u32,
 ) {
-    let surface_fill = RgbaColor {
-        r: pal.bg.r.saturating_add(5),
-        g: pal.bg.g.saturating_add(7),
-        b: pal.bg.b.saturating_add(6),
-        a: 255,
-    };
-    let header_strip = RgbaColor {
-        r: pal.bg.r.saturating_add(14),
-        g: pal.bg.g.saturating_add(17),
-        b: pal.bg.b.saturating_add(15),
-        a: 255,
-    };
+    let look = WindowLook::from_theme(&snapshot.config.theme, scale);
     let border_px = u32::from(snapshot.config.theme.border_px);
-
     for win in &snapshot.wm.windows {
         if win.output != output.name || (win.tag_mask & output.selected_tags) == 0 {
             continue;
         }
-        let is_focused = snapshot.wm.focused_window_id == Some(win.id);
-        let b_color = if win.urgent {
-            pal.urgent
-        } else if is_focused {
-            pal.border_focused
+        let focused = snapshot.wm.focused_window_id == Some(win.id);
+        let state = if win.urgent {
+            FrameState::Urgent
+        } else if focused {
+            FrameState::Focused
         } else {
-            pal.border_unfocused
+            FrameState::Unfocused
         };
-
-        fb.fill_rect(win.geometry, surface_fill);
-        let content_y = win
-            .geometry
-            .y
-            .saturating_add(i32::try_from(border_px).unwrap_or(2));
-        let content_x = win
-            .geometry
-            .x
-            .saturating_add(i32::try_from(border_px).unwrap_or(2));
-        let inner_w = win
-            .geometry
-            .width
-            .saturating_sub(border_px.saturating_mul(2));
-        fb.fill_rect(
-            Rect {
-                x: content_x,
-                y: content_y,
-                width: inner_w,
-                height: 26,
-            },
-            header_strip,
-        );
-        fb.draw_text(
-            content_x.saturating_add(10),
-            content_y.saturating_add(7),
-            &format!("{}  |  {}", win.app_id, win.title),
-            2,
-            if is_focused { pal.accent } else { pal.muted },
-        );
-        render_window_preview_body(
-            fb,
-            win.geometry,
-            &win.app_id,
-            pal.accent,
-            pal.urgent,
-            pal.fg,
-            pal.muted,
-        );
-        fb.stroke_rect(win.geometry, border_px, b_color);
+        let card = render_card(win, pal, border_px, focused);
+        let rect = scaled(win.geometry, scale);
+        if win.floating
+            && let Some(shadow) = look.shadow(rect, 1.0)
+        {
+            fb.draw_shadow(&shadow);
+        }
+        let border = look.border(rect, state, 1.0);
+        fb.draw_surface(&SurfacePaint {
+            width: card.width,
+            height: card.height,
+            rgba: &card.pixels,
+            dst: rect,
+            clip: look.content_clip(rect, border.as_ref()),
+            alpha: 1.0,
+        });
+        if let Some(border) = &border {
+            fb.draw_border(border);
+        }
     }
+}
+
+/// A stand-in window's content at logical size: a header strip and some neutral text.
+fn render_card(win: &WindowSummary, pal: &Palette, border_px: u32, focused: bool) -> Framebuffer {
+    let raised = |r: u8, g: u8, b: u8| RgbaColor {
+        r: pal.bg.r.saturating_add(r),
+        g: pal.bg.g.saturating_add(g),
+        b: pal.bg.b.saturating_add(b),
+        a: 255,
+    };
+    let mut card = Framebuffer::new(win.geometry.width, win.geometry.height, raised(5, 7, 6));
+    let inset = i32::try_from(border_px).unwrap_or(2);
+    card.fill_rect(
+        Rect {
+            x: inset,
+            y: inset,
+            width: card.width.saturating_sub(border_px.saturating_mul(2)),
+            height: 26,
+        },
+        raised(14, 17, 15),
+    );
+    card.draw_text(
+        inset.saturating_add(10),
+        inset.saturating_add(7),
+        &format!("{}  |  {}", win.app_id, win.title),
+        2,
+        if focused { pal.accent } else { pal.muted },
+    );
+    let at_origin = Rect {
+        x: 0,
+        y: 0,
+        ..win.geometry
+    };
+    render_window_preview_body(
+        &mut card,
+        at_origin,
+        &win.app_id,
+        pal.accent,
+        pal.urgent,
+        pal.fg,
+        pal.muted,
+    );
+    card
 }
 
 fn bar_text_scale_from_pt(font_size_pt: f32) -> u32 {
@@ -1325,35 +1300,6 @@ mod tests {
         });
         let with_hidden = render_desktop_snapshot(&snap, "22:00");
         assert_eq!(baseline.as_rgba(), with_hidden.as_rgba());
-    }
-
-    #[test]
-    fn upscale_integer_doubles_pixels_crisply_for_hidpi() {
-        let mut fb = Framebuffer::new(
-            2,
-            2,
-            RgbaColor {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 255,
-            },
-        );
-        let accent = RgbaColor {
-            r: 0x6b,
-            g: 0xa3,
-            b: 0x68,
-            a: 255,
-        };
-        fb.set_pixel(1, 0, accent);
-
-        let up = fb.upscale_integer(2);
-        assert_eq!((up.width(), up.height()), (4, 4));
-        assert_eq!(up.get_pixel(2, 0), Some(accent));
-        assert_eq!(up.get_pixel(3, 0), Some(accent));
-        assert_eq!(up.get_pixel(2, 1), Some(accent));
-        assert_eq!(up.get_pixel(3, 1), Some(accent));
-        assert_ne!(up.get_pixel(0, 0), Some(accent));
     }
 
     #[test]

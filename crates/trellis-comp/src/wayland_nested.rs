@@ -20,7 +20,7 @@ use smithay::backend::input::{
     PointerAxisEvent as _, PointerButtonEvent as _,
 };
 use smithay::backend::renderer::ImportDma as _;
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::winit::{self, WinitEvent};
 use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::WindowAttributes;
@@ -28,14 +28,12 @@ use smithay::utils::{Size, Transform};
 use thiserror::Error;
 use tracing::info;
 use trellis_proto::config::RgbaColor;
-use trellis_proto::{AiProviderMode, AiStatusState, StateSnapshot, TrellisConfig, VoiceState};
+use trellis_proto::{AiProviderMode, AiStatusState, TrellisConfig, VoiceState};
 
 use crate::actions::{ActionOutcome, EvdevKeyTracker};
 use crate::gles_composite::{ShmTextureCache, composite_frame_gles, upload_base_texture};
-use crate::headless_render::render_desktop_snapshot;
 use crate::rules::WindowKind;
-use crate::runtime_config::format_local_clock;
-use crate::wayland_headless::{HeadlessError, HeadlessWaylandServer};
+use crate::wayland_headless::{BaseFrame, HeadlessError, HeadlessWaylandServer};
 use crate::workspace::NewWindowSpec;
 
 /// Errors produced when initializing or running the nested `winit` compositor window.
@@ -145,6 +143,7 @@ pub fn run_nested_winit(
 
     let mut keys = EvdevKeyTracker::default();
     let mut shm_cache = ShmTextureCache::new();
+    let mut base = None;
     let mut should_exit = false;
     let mut dirty = true;
 
@@ -191,7 +190,7 @@ pub fn run_nested_winit(
         }
 
         if dirty {
-            render_nested_frame(&mut backend, &mut server, &mut shm_cache, config)?;
+            render_nested_frame(&mut backend, &mut server, &mut shm_cache, &mut base, config)?;
             dirty = false;
         } else {
             std::thread::sleep(Duration::from_millis(8));
@@ -263,32 +262,23 @@ fn render_nested_frame(
     backend: &mut winit::WinitGraphicsBackend<GlesRenderer>,
     server: &mut HeadlessWaylandServer,
     shm_cache: &mut ShmTextureCache,
+    base: &mut Option<(BaseFrame, GlesTexture)>,
     config: &TrellisConfig,
 ) -> Result<(), NestedError> {
+    // Animations are drawn for the moment of this frame, not of the last pump.
+    server.state_mut().tick_look();
     let privacy = server.state().core.privacy_gate().state();
-    let snapshot = StateSnapshot {
-        config: config.clone(),
-        wm: server.state().presented_wm_state(),
-        privacy: privacy.clone(),
-        ai: AiStatusState {
-            provider_mode: AiProviderMode::Local,
-            model_label: "nested".to_owned(),
-            voice_state: if privacy.active {
-                VoiceState::BlackoutSevered
-            } else {
-                VoiceState::Off
-            },
-            quota_remaining_pct: None,
+    let ai = AiStatusState {
+        provider_mode: AiProviderMode::Local,
+        model_label: "nested".to_owned(),
+        voice_state: if privacy.active {
+            VoiceState::BlackoutSevered
+        } else {
+            VoiceState::Off
         },
-        ..StateSnapshot::default()
+        quota_remaining_pct: None,
     };
-
-    let clock_text = format_local_clock();
-    let mut fb = render_desktop_snapshot(&snapshot, &clock_text);
-    if server.state().is_session_locked() {
-        // Fail closed: never show window titles/bar behind (or before) the lock surface.
-        fb.blank_for_session_lock();
-    }
+    let wanted = server.state().base_frame(privacy.clone(), ai);
 
     let privacy_col = RgbaColor::parse_hex("privacy_indicator", &config.theme.privacy_indicator)
         .unwrap_or(RgbaColor {
@@ -306,13 +296,17 @@ fn render_nested_frame(
             .map_err(|err| NestedError::Render(err.to_string()))?;
         // OpenGL / EGL winit swapchains have origin at bottom-left, while Smithay and our
         // RGBA framebuffer use top-left origin (`Transform::Flipped180` inverts Y only).
-        let base_tex = upload_base_texture(renderer, &fb).map_err(NestedError::Render)?;
+        if base.as_ref().is_none_or(|(shown, _)| *shown != wanted) {
+            let texture =
+                upload_base_texture(renderer, &wanted.render()).map_err(NestedError::Render)?;
+            *base = Some((wanted, texture));
+        }
         let _ = composite_frame_gles(
             renderer,
             &mut target,
             win_size,
             Transform::Flipped180,
-            &base_tex,
+            base.as_ref().map(|(_, texture)| texture),
             shm_cache,
             server.state(),
             privacy.active,

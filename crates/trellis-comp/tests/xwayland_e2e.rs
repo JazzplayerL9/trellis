@@ -133,10 +133,14 @@ struct Fixture {
 impl Fixture {
     fn start(label: &str) -> Result<Self, Box<dyn Error>> {
         let runtime_dir = isolated_runtime_dir(label);
+        // These checks read whole pixels right after a change.
+        let mut config = TrellisConfig::default();
+        config.theme.animations = false;
+        config.theme.corner_radius_px = 0;
         let mut server = HeadlessWaylandServer::bind_in_dir(
             &runtime_dir,
             "wayland-trellis-xwl-0",
-            TrellisConfig::default(),
+            config,
             1920,
             1080,
         )?;

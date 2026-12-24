@@ -82,6 +82,8 @@ wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 png = "0.18.1"
+# JPEG wallpapers; the same decoder `image`/`tiff` already put in the tree
+zune-jpeg = "0.5.15"
 
 # Shell text: the same pure-Rust font stack egui/epaint 0.37 already builds (no new crates)
 skrifa = { version = "0.44.0", default-features = false, features = ["std"] }

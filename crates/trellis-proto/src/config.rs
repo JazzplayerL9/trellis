@@ -315,6 +315,29 @@ pub struct ThemeConfig {
     pub privacy_indicator: String,
     /// Window border thickness in logical pixels (`0..=32`).
     pub border_px: u16,
+    /// Window corner radius in logical pixels (`0..=48`; `0` for square corners). Fullscreen
+    /// windows are always square.
+    pub corner_radius_px: u16,
+    /// Draw the focused window's border as a subtle diagonal gradient that starts at
+    /// `border_focused`. `false` draws it in that one color.
+    pub border_gradient: bool,
+    /// Color the focused border's gradient ends at (`#RRGGBB[AA]`). Unset: a lighter tint of
+    /// `border_focused`.
+    pub border_focused_end: Option<String>,
+    /// Draw a soft shadow under floating windows and popup menus.
+    pub shadow: bool,
+    /// How far the shadow reaches, in logical pixels (`0..=96`).
+    pub shadow_size_px: u16,
+    /// Shadow color; its alpha is the shadow's strength next to the window (`#RRGGBBAA`).
+    pub shadow_color: String,
+    /// Picture behind the windows (PNG or JPEG; absolute or `~/...`), scaled to cover the
+    /// output. Unset, or if it cannot be read: a gradient made from `background` and `accent`.
+    pub wallpaper: Option<String>,
+    /// Animate windows opening, closing, moving and resizing, and tag switches.
+    pub animations: bool,
+    /// Length of those animations in milliseconds (`0..=500`; `0` is the same as
+    /// `animations = false`).
+    pub animation_ms: u16,
     /// Base UI font family for shell surfaces (note popup, lock screen), resolved through
     /// fontconfig: a family name (`"Inter"`, `"Noto Sans"`) or a generic alias
     /// (`"sans-serif"`, the default, which follows the system's own default sans). Must be
@@ -338,6 +361,15 @@ impl Default for ThemeConfig {
             urgent: "#d97757".to_owned(),
             privacy_indicator: "#c45c5c".to_owned(),
             border_px: 2,
+            corner_radius_px: 10,
+            border_gradient: true,
+            border_focused_end: None,
+            shadow: true,
+            shadow_size_px: 28,
+            shadow_color: "#00000080".to_owned(),
+            wallpaper: None,
+            animations: true,
+            animation_ms: 160,
             font_family: "sans-serif".to_owned(),
             font_size_pt: 13.0,
         }
@@ -345,7 +377,7 @@ impl Default for ThemeConfig {
 }
 
 impl ThemeConfig {
-    /// Validates all hex colors, border thickness, and font size bounds.
+    /// Validates all hex colors, border thickness, look keys, and font size bounds.
     ///
     /// # Errors
     /// Returns [`ProtoError::Validation`] if any theme token is invalid.
@@ -368,6 +400,7 @@ impl ThemeConfig {
                 ),
             });
         }
+        crate::look_config::validate_look(self)?;
         validate_font_family("theme.font_family", &self.font_family)?;
         if !self.font_size_pt.is_finite() || self.font_size_pt < 8.0 || self.font_size_pt > 36.0 {
             return Err(ProtoError::Validation {
@@ -591,8 +624,8 @@ impl Default for TilingConfig {
         Self {
             mfact: 0.55,
             nmaster: 1,
-            inner_gap_px: 6,
-            outer_gap_px: 6,
+            inner_gap_px: 8,
+            outer_gap_px: 10,
             focus_policy: FocusPolicy::FocusFollowsMouse,
             warp_pointer: false,
             enable_window_swallowing: true,

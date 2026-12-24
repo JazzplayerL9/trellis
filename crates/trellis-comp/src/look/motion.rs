@@ -1,0 +1,439 @@
+//! The timeline of window animations: easing, poses, and which window is moving.
+//!
+//! [`Motions`] is told, once per compositor tick, which windows are on screen and where the
+//! layout puts them ([`Motions::observe`]). It works out what changed since the last tick
+//! (a window opened, closed, moved, or the tags switched) and answers how to draw each
+//! window *right now* ([`Motions::pose`]). It decides nothing else: layout, focus and input
+//! use the final positions from the first moment.
+//!
+//! Rules it keeps:
+//! - The clock is a parameter. All windows in a frame are drawn for the same instant.
+//! - Every animation is a single ease-out of fixed length. A change in mid-flight starts a new
+//!   one from the pose on screen, so nothing jumps.
+//! - Once the last one has ended, [`Motions::observe`] asks for one final frame at the
+//!   resting layout and then for none.
+//! - The layout is the truth: a window whose rectangle is not the one being animated to is
+//!   drawn at rest, never at a stale place.
+//! - With a layout transaction pending after a tag switch (`hold`), the windows of the old
+//!   tag stay as they are until the new ones are ready, instead of leaving a blank desktop.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use trellis_proto::Rect;
+
+/// Size of an opening or closing window at the invisible end of its animation.
+const POP_SCALE: f64 = 0.94;
+/// How far windows slide during a tag switch, in logical pixels.
+const TAG_SLIDE_PX: f64 = 48.0;
+/// Most closing windows kept on screen at once; more than that and the oldest vanish.
+const MAX_CLOSING: usize = 8;
+
+/// Ease-out cubic over `t` in `0..=1`: quick start, gentle stop. Clamped outside.
+#[must_use]
+pub fn ease_out(t: f64) -> f64 {
+    let left = 1.0 - t.clamp(0.0, 1.0);
+    left.mul_add(-left * left, 1.0)
+}
+
+/// Where and how strongly a window is drawn. Logical pixels, not rounded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pose {
+    /// Left edge.
+    pub x: f64,
+    /// Top edge.
+    pub y: f64,
+    /// Width.
+    pub w: f64,
+    /// Height.
+    pub h: f64,
+    /// Opacity (`0..=1`).
+    pub alpha: f64,
+}
+
+impl Pose {
+    /// `rect`, fully visible.
+    #[must_use]
+    pub fn rest(rect: Rect) -> Self {
+        Self {
+            x: f64::from(rect.x),
+            y: f64::from(rect.y),
+            w: f64::from(rect.width),
+            h: f64::from(rect.height),
+            alpha: 1.0,
+        }
+    }
+
+    /// Invisible and slightly smaller around the same centre: how windows open from and
+    /// close to.
+    fn popped(self) -> Self {
+        let (w, h) = (self.w * POP_SCALE, self.h * POP_SCALE);
+        Self {
+            x: (self.w - w).mul_add(0.5, self.x),
+            y: (self.h - h).mul_add(0.5, self.y),
+            w,
+            h,
+            alpha: 0.0,
+        }
+    }
+
+    /// Invisible and moved sideways: the far end of a tag switch.
+    fn slid(self, dx: f64) -> Self {
+        Self {
+            x: self.x + dx,
+            alpha: 0.0,
+            ..self
+        }
+    }
+
+    fn lerp(self, to: Self, k: f64) -> Self {
+        let mix = |a: f64, b: f64| (b - a).mul_add(k, a);
+        Self {
+            x: mix(self.x, to.x),
+            y: mix(self.y, to.y),
+            w: mix(self.w, to.w),
+            h: mix(self.h, to.h),
+            alpha: mix(self.alpha, to.alpha),
+        }
+    }
+}
+
+/// One animation. `start` is `None` while it waits for a layout transaction.
+#[derive(Debug, Clone, Copy)]
+struct Motion {
+    from: Pose,
+    to: Pose,
+    start: Option<Instant>,
+}
+
+impl Motion {
+    fn done(&self, now: Instant, duration: Duration) -> bool {
+        self.start
+            .is_some_and(|start| now.saturating_duration_since(start) >= duration)
+    }
+
+    fn pose(&self, now: Instant, duration: Duration) -> Pose {
+        let Some(start) = self.start else {
+            return self.from;
+        };
+        if self.done(now, duration) {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(start).as_secs_f64();
+        self.from
+            .lerp(self.to, ease_out(elapsed / duration.as_secs_f64()))
+    }
+}
+
+/// A window that is on screen, as the layout has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// Core window id.
+    pub id: u64,
+    /// Its rectangle, logical pixels.
+    pub rect: Rect,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Track {
+    rect: Rect,
+    motion: Option<Motion>,
+}
+
+/// A window that is no longer in the visible layout but still fades out from its live buffer.
+#[derive(Debug, Clone, Copy)]
+struct Leaving {
+    id: u64,
+    rect: Rect,
+    motion: Motion,
+}
+
+/// A closed window fading out from a snapshot of its last frame.
+#[derive(Debug)]
+struct Closing<S> {
+    rect: Rect,
+    motion: Motion,
+    snapshot: S,
+}
+
+/// What [`Motions::observe`] wants from its caller.
+#[derive(Debug)]
+pub struct Step<S> {
+    /// Draw a frame: something moves, or has just come to rest.
+    pub redraw: bool,
+    /// Snapshots no longer drawn, for the caller to free.
+    pub freed: Vec<S>,
+}
+
+/// All running window animations of one output. `S` is the frontend's snapshot of a closed
+/// window. See the module docs.
+#[derive(Debug)]
+pub struct Motions<S> {
+    /// `None`: animations are off.
+    duration: Option<Duration>,
+    /// Time of the frame being drawn.
+    now: Option<Instant>,
+    /// Tags at the last observation; `None` until the first one after a [`Self::reset`].
+    tags: Option<u16>,
+    /// A tag switch waiting for its layout: the sign is the direction.
+    switching: Option<f64>,
+    shown: HashMap<u64, Track>,
+    leaving: Vec<Leaving>,
+    closing: Vec<Closing<S>>,
+}
+
+impl<S> Default for Motions<S> {
+    fn default() -> Self {
+        Self {
+            duration: None,
+            now: None,
+            tags: None,
+            switching: None,
+            shown: HashMap::new(),
+            leaving: Vec::new(),
+            closing: Vec::new(),
+        }
+    }
+}
+
+impl<S> Motions<S> {
+    /// Sets the length of animations; `None` or zero turns them off. Turning them off drops
+    /// what is running and returns the snapshots to free.
+    pub fn configure(&mut self, duration: Option<Duration>) -> Vec<S> {
+        self.duration = duration.filter(|d| !d.is_zero());
+        if self.duration.is_none() {
+            return self.reset();
+        }
+        Vec::new()
+    }
+
+    /// `true` if animations are on.
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.duration.is_some()
+    }
+
+    /// Drops every animation at once (session lock, blackout, output change). The next
+    /// observed layout is adopted as it is, without animating to it.
+    pub fn reset(&mut self) -> Vec<S> {
+        self.tags = None;
+        self.switching = None;
+        self.shown.clear();
+        self.leaving.clear();
+        self.closing.drain(..).map(|c| c.snapshot).collect()
+    }
+
+    /// `true` while something moves or waits to move.
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.shown.values().any(|t| t.motion.is_some())
+            || !self.leaving.is_empty()
+            || !self.closing.is_empty()
+    }
+
+    /// How to draw window `id`, which the layout puts at `rect`. `None`: exactly there.
+    #[must_use]
+    pub fn pose(&self, id: u64, rect: Rect) -> Option<Pose> {
+        let (duration, now) = (self.duration?, self.now?);
+        let track = self.shown.get(&id).filter(|t| t.rect == rect)?;
+        track.motion.map(|m| m.pose(now, duration))
+    }
+
+    /// Windows fading out although the layout no longer shows them: id, the rectangle they
+    /// had, and their pose.
+    pub fn leaving(&self) -> impl Iterator<Item = (u64, Rect, Pose)> {
+        let clock = self.duration.zip(self.now);
+        self.leaving.iter().filter_map(move |l| {
+            let (duration, now) = clock?;
+            Some((l.id, l.rect, l.motion.pose(now, duration)))
+        })
+    }
+
+    /// Closed windows fading out: their snapshot, the rectangle they had, and their pose.
+    pub fn closing(&self) -> impl Iterator<Item = (&S, Rect, Pose)> {
+        let clock = self.duration.zip(self.now);
+        self.closing.iter().filter_map(move |c| {
+            let (duration, now) = clock?;
+            Some((&c.snapshot, c.rect, c.motion.pose(now, duration)))
+        })
+    }
+
+    /// `true` if window `id` was on screen at the last observation.
+    #[must_use]
+    pub fn is_shown(&self, id: u64) -> bool {
+        self.shown.contains_key(&id)
+    }
+
+    /// Fades out a window that closed, from `snapshot`, at the rectangle it had on screen.
+    /// Returns snapshots to free: `snapshot` itself when animations are off, or the oldest
+    /// one when too many are closing.
+    pub fn close(&mut self, now: Instant, id: u64, rect: Rect, snapshot: S) -> Vec<S> {
+        let Some(duration) = self.duration else {
+            return vec![snapshot];
+        };
+        let from = self
+            .shown
+            .remove(&id)
+            .filter(|t| t.rect == rect)
+            .and_then(|t| t.motion)
+            .map_or_else(|| Pose::rest(rect), |m| m.pose(now, duration));
+        self.now = Some(self.now.map_or(now, |n| n.max(now)));
+        self.closing.push(Closing {
+            rect,
+            motion: Motion {
+                from,
+                to: Pose::rest(rect).popped(),
+                start: Some(now),
+            },
+            snapshot,
+        });
+        let excess = self.closing.len().saturating_sub(MAX_CLOSING);
+        self.closing.drain(..excess).map(|c| c.snapshot).collect()
+    }
+
+    /// Takes in the layout on screen at `now` and starts, retargets and ends animations.
+    ///
+    /// `tags` is the output's tag selection and `visible` every window with content on it.
+    /// `hold` says a layout transaction is still pending: a tag switch then waits.
+    pub fn observe(&mut self, now: Instant, tags: u16, visible: &[Shown], hold: bool) -> Step<S> {
+        self.now = Some(now);
+        let Some(duration) = self.duration else {
+            return Step {
+                redraw: false,
+                freed: self.reset(),
+            };
+        };
+        let Some(old_tags) = self.tags.replace(tags) else {
+            self.shown = visible
+                .iter()
+                .map(|v| {
+                    (
+                        v.id,
+                        Track {
+                            rect: v.rect,
+                            motion: None,
+                        },
+                    )
+                })
+                .collect();
+            return Step {
+                redraw: false,
+                freed: Vec::new(),
+            };
+        };
+        let mut freed = Vec::new();
+        if old_tags != tags {
+            // Tag 1 is the lowest bit: a higher lowest tag comes in from the right.
+            let forward = tags.trailing_zeros() >= old_tags.trailing_zeros();
+            self.switching = Some(if forward { 1.0 } else { -1.0 });
+            freed.extend(self.closing.drain(..).map(|c| c.snapshot));
+        }
+        let was_active = self.active();
+        self.retire_missing(now, duration, visible);
+        self.track_visible(now, duration, visible);
+        if self.switching.is_some() && !hold {
+            self.release(now);
+        }
+        freed.extend(self.settle(now, duration));
+        Step {
+            redraw: was_active || self.active() || !freed.is_empty(),
+            freed,
+        }
+    }
+
+    /// Windows that left the visible layout start fading out (a closed one has no surface
+    /// left to draw, so the frontend simply finds nothing for it).
+    fn retire_missing(&mut self, now: Instant, duration: Duration, visible: &[Shown]) {
+        let gone: Vec<u64> = self
+            .shown
+            .keys()
+            .copied()
+            .filter(|id| !visible.iter().any(|v| v.id == *id))
+            .collect();
+        for id in gone {
+            let Some(track) = self.shown.remove(&id) else {
+                continue;
+            };
+            let rest = Pose::rest(track.rect);
+            let from = track.motion.map_or(rest, |m| m.pose(now, duration));
+            let (to, start) = self.switching.map_or((rest.popped(), Some(now)), |dir| {
+                (rest.slid(-dir * TAG_SLIDE_PX), None)
+            });
+            self.leaving.retain(|l| l.id != id);
+            self.leaving.push(Leaving {
+                id,
+                rect: track.rect,
+                motion: Motion { from, to, start },
+            });
+        }
+    }
+
+    /// Visible windows: new ones open (or slide in with a tag switch), moved ones move.
+    fn track_visible(&mut self, now: Instant, duration: Duration, visible: &[Shown]) {
+        for v in visible {
+            let rest = Pose::rest(v.rect);
+            let motion = if let Some(track) = self.shown.get(&v.id) {
+                if track.rect == v.rect {
+                    continue;
+                }
+                let from = track
+                    .motion
+                    .map_or_else(|| Pose::rest(track.rect), |m| m.pose(now, duration));
+                Motion {
+                    from,
+                    to: rest,
+                    start: Some(now),
+                }
+            } else {
+                let returning = self
+                    .leaving
+                    .iter()
+                    .position(|l| l.id == v.id)
+                    .map(|i| self.leaving.remove(i).motion.pose(now, duration));
+                let (fresh, start) = self.switching.map_or((rest.popped(), Some(now)), |dir| {
+                    (rest.slid(dir * TAG_SLIDE_PX), None)
+                });
+                Motion {
+                    from: returning.unwrap_or(fresh),
+                    to: rest,
+                    start,
+                }
+            };
+            self.shown.insert(
+                v.id,
+                Track {
+                    rect: v.rect,
+                    motion: Some(motion),
+                },
+            );
+        }
+    }
+
+    /// The tag switch's layout is ready: everything that waited for it starts together.
+    fn release(&mut self, now: Instant) {
+        self.switching = None;
+        let waiting = self
+            .shown
+            .values_mut()
+            .filter_map(|t| t.motion.as_mut())
+            .chain(self.leaving.iter_mut().map(|l| &mut l.motion));
+        for motion in waiting {
+            motion.start.get_or_insert(now);
+        }
+    }
+
+    /// Drops finished animations and returns the snapshots they held.
+    fn settle(&mut self, now: Instant, duration: Duration) -> Vec<S> {
+        for track in self.shown.values_mut() {
+            track.motion = track.motion.filter(|m| !m.done(now, duration));
+        }
+        self.leaving.retain(|l| !l.motion.done(now, duration));
+        self.closing
+            .extract_if(.., |c| c.motion.done(now, duration))
+            .map(|c| c.snapshot)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;
