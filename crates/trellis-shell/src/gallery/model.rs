@@ -45,6 +45,10 @@ pub enum Button {
     Spot(usize),
     /// Floats it above windows, or puts it behind them.
     Float,
+    /// Puts one away that is neither kept nor on the screen.
+    Close,
+    /// Takes note of a timer that ended without a notification.
+    Seen,
     /// Deletes it.
     Delete,
     /// Brings a deleted one back.
@@ -546,6 +550,11 @@ impl Model {
             Button::UndoChange => tell(Act::UndoAi),
             Button::Float => tell(Act::Float(!floats)),
             Button::Delete => tell(Act::Delete),
+            Button::Close => tell(Act::Close),
+            Button::Seen => {
+                let at = tool.missed.as_ref()?.at;
+                tell(Act::AlertSeen { at })
+            }
             Button::Restore | Button::Open => None,
             Button::Place => {
                 let open = self.placing != Some(id);
@@ -759,6 +768,9 @@ pub fn open_buttons(tool: &Tool, placing: bool) -> Vec<Vec<Button>> {
 #[must_use]
 pub fn tool_buttons(tool: &Tool, placing: bool) -> Vec<Vec<Button>> {
     let mut lines = Vec::new();
+    if tool.missed.is_some() {
+        lines.push(vec![Button::Seen]);
+    }
     if tool.changed_by_ai {
         lines.push(vec![Button::KeepChange, Button::UndoChange]);
     }
@@ -775,6 +787,8 @@ pub fn tool_buttons(tool: &Tool, placing: bool) -> Vec<Vec<Button>> {
     }
     if tool.kept {
         line.push(Button::Delete);
+    } else if !tool.on_screen {
+        line.push(Button::Close);
     }
     lines.push(line);
     if placing && tool.on_screen {

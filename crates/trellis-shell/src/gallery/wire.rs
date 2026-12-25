@@ -57,6 +57,11 @@ pub enum Act {
     Float(bool),
     /// Move it to a place of [`PLACE_NAMES`](crate::widgets::place::PLACE_NAMES).
     Place(String),
+    /// The user has read [`Tool::missed`].
+    AlertSeen {
+        /// Which one: [`Missed::at`].
+        at: i64,
+    },
     /// Take it off the screen; one that is not kept goes to the recently closed ones.
     Close,
     /// Put it on the screen.
@@ -188,8 +193,22 @@ pub struct Tool {
     pub hours_left: Option<u32>,
     /// Its script fails.
     pub trouble: bool,
+    /// Its timer ended and no notification could be shown.
+    #[serde(default)]
+    pub missed: Option<Missed>,
     /// Stands for its script; see [`Act::Keep`].
     pub seen: u64,
+}
+
+/// A timer that ended without a notification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missed {
+    /// When, in seconds since 1970: which one it is.
+    pub at: i64,
+    /// The same in words.
+    pub when: String,
+    /// What the widget wanted to say.
+    pub text: String,
 }
 
 /// A recently closed or deleted widget.

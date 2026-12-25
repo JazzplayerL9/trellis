@@ -421,8 +421,10 @@ script leaves the time and the text with `alert_at`, and the widget process show
 without running the script, at most a minute late after the computer slept. During Privacy Blackout
 and behind the lock screen it waits, and then says when it was due. A widget that shows its own
 "done" but does not call `alert_at` says nothing while it is out of sight; that includes copies of
-the ready-made "Focus" that you kept before it had this. A temporary widget stays until its timer is
-over; closing it drops the timer.
+the ready-made "Focus" that you kept before it had this. A temporary widget stays until its
+timer has been told; closing it drops the timer. If the notification cannot be shown (`notify-send`
+is missing or fails), it is tried again after 5 seconds, 30 seconds and 2 minutes; then the widget's
+card in the drawer says that the timer ended, until you press "OK, I have seen it".
 
 Going back to a version of Trellis from before the drawer listed widgets (up to commit `ac46b20`)
 needs no step: it reads the same archive. It does not know "in my tools but off the screen", so

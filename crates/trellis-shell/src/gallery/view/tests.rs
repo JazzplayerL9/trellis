@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::super::wire::Reply;
+use super::super::wire::{Missed, Reply};
 use super::*;
 use crate::text::{TextError, test_renderer};
 use crate::theme::ResolvedTheme;
@@ -386,5 +386,39 @@ fn places_in_the_open_widget_count_from_its_own_corner() -> Result<(), TextError
     rig.draw(None);
     let right = (0..rig.size.1).any(|y| rig.pixel(W - 6, y) == Some([255, 0, 255, 255]));
     assert!(!right);
+    Ok(())
+}
+
+#[test]
+fn a_timer_nobody_was_told_of_is_said_in_the_list_and_in_the_open_widget() -> Result<(), TextError>
+{
+    let mut seen = Vec::new();
+    for text in ["Tea", "Cake"] {
+        let mut rig = Rig::new(1, 1, 900)?;
+        let mut lists = rig.model.lists().cloned().unwrap_or_default();
+        for tool in &mut lists.tools {
+            tool.missed = Some(Missed {
+                at: 1,
+                when: "2:05 PM".to_owned(),
+                text: text.to_owned(),
+            });
+        }
+        rig.model.take(lists, Instant::now());
+        rig.draw(None);
+        let listed = rig.pixels.clone();
+        let later = Instant::now() + std::time::Duration::from_secs(9);
+        let open = Target::Widget(1, Button::Open);
+        rig.model.activate(open, later);
+        rig.draw(None);
+        for (area, target) in rig.view.hits() {
+            assert!(area.x + area.w <= W, "{target:?}");
+        }
+        seen.push((listed, rig.pixels.clone()));
+    }
+    let (Some(tea), Some(cake)) = (seen.first(), seen.get(1)) else {
+        return Ok(());
+    };
+    assert!(tea.0 != cake.0, "in the list");
+    assert!(tea.1 != cake.1, "in the open one");
     Ok(())
 }

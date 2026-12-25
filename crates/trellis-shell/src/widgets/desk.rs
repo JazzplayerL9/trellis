@@ -14,7 +14,7 @@
 //! shows its picture ([`Desk::watch`]).
 //!
 //! A timer needs no script to finish: its handler leaves the time and the text with `alert_at`,
-//! and [`Desk::take_alerts`] hands them out when it is time, wherever the widget is.
+//! and [`Desk::due_alerts`] hands them out when it is time, wherever the widget is.
 //!
 //! A script that keeps hitting a limit is paused after [`MAX_LIMIT_HITS`] runs: it costs
 //! nothing until someone changes it or clicks it. Any other failure is tried again, ever more
@@ -38,6 +38,7 @@ use trellis_rhai_host::{
     RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetOutput, WidgetScript, WidgetStore,
 };
 
+use super::alerts::Alerts;
 use super::card::Contents;
 use super::scene::Control;
 use super::steady::SteadyClock;
@@ -117,6 +118,8 @@ pub struct Desk {
     watched: Option<(Vec<i64>, Instant)>,
     /// For [`Self::fingerprint`].
     hasher: RandomState,
+    /// How far the telling of alerts is.
+    alerts: Alerts,
     /// For what is lost for good when its time is up.
     clock: SteadyClock,
 }
@@ -138,6 +141,7 @@ impl Desk {
             aside: false,
             watched: None,
             hasher: RandomState::new(),
+            alerts: Alerts::default(),
             clock: SteadyClock::start(),
         }
     }
@@ -341,36 +345,62 @@ impl Desk {
         self.items.iter().find(|i| i.widget.id == id)?.due
     }
 
-    /// How long until the next alert a widget has set, on the screen or not.
+    /// How long until the next alert that a widget has set, on the screen or not, is to be told.
     #[must_use]
-    pub fn next_alert(&self, wall: DateTime<Utc>) -> Option<Duration> {
-        let alerts = self.items.iter().filter_map(|i| i.widget.storage.alert());
-        let at = alerts.map(|alert| alert.at).min()?;
-        let left = at.saturating_mul(1000) - wall.timestamp_millis();
-        Some(Duration::from_millis(u64::try_from(left).unwrap_or(0)))
+    pub fn next_alert(&self, wall: DateTime<Utc>, now: Instant) -> Option<Duration> {
+        let left = |item: &Item| {
+            let alert = item.widget.storage.alert()?;
+            self.alerts.left(item.widget.id, &alert, wall, now)
+        };
+        self.items.iter().filter_map(left).min()
     }
 
-    /// Takes the alerts that are due, each once, with the widget's name. None while nothing of
-    /// the widgets may be shown: they wait.
-    pub fn take_alerts(&mut self, wall: DateTime<Utc>) -> Vec<(String, Alert)> {
-        let mut due = Vec::new();
+    /// The alerts to be told now, with the widget's id and name; [`Self::alert_told`] has to say
+    /// what came of each. None while nothing of the widgets may be shown: they wait.
+    pub fn due_alerts(&mut self, wall: DateTime<Utc>, now: Instant) -> Vec<(i64, String, Alert)> {
         if self.snapshot.privacy.hides_content() {
-            return due;
+            return Vec::new();
         }
-        for item in &mut self.items {
-            let alert = item.widget.storage.alert();
-            let Some(alert) = alert.filter(|a| a.at <= wall.timestamp()) else {
-                continue;
-            };
-            // Removing a value breaks no bound.
-            let _ = item.widget.storage.set_alert(None);
-            let (id, storage) = (item.widget.id, &item.widget.storage);
-            if let Err(err) = self.store.set_storage(id, storage) {
-                tracing::warn!(error = %err, "could not save a widget's state");
+        let items = &self.items;
+        self.alerts.retain(|id| {
+            let item = items.iter().find(|i| i.widget.id == id);
+            item.is_some_and(|i| i.widget.storage.alert().is_some())
+        });
+        let mut due = Vec::new();
+        for Item { widget, .. } in items {
+            if let Some(alert) = widget.storage.alert()
+                && self.alerts.left(widget.id, &alert, wall, now) == Some(Duration::ZERO)
+            {
+                self.alerts.begin(widget.id, &alert);
+                due.push((widget.id, widget.title.clone(), alert));
             }
-            due.push((item.widget.title.clone(), alert));
         }
         due
+    }
+
+    /// The user was `told` the `alert` of the widget `id`, which is thereby over, or it did not
+    /// work.
+    pub fn alert_told(&mut self, id: i64, alert: &Alert, told: bool, now: Instant) {
+        self.alerts.end(id, alert, told, now);
+        let item = self.items.iter_mut().find(|i| i.widget.id == id);
+        // The user may have stopped it or set another one since.
+        let same = |i: &&mut Item| i.widget.storage.alert().as_ref() == Some(alert);
+        if told && let Some(item) = item.filter(same) {
+            // Removing a value breaks no bound.
+            let _ = item.widget.storage.set_alert(None);
+            if let Err(err) = self.store.set_storage(id, &item.widget.storage) {
+                tracing::warn!(error = %err, "could not save a widget's state");
+            }
+        }
+    }
+
+    /// The alert of `item` that nobody could be told, for the drawer to say.
+    #[must_use]
+    pub fn missed_alert(&self, item: &Item) -> Option<Alert> {
+        let alert = item.widget.storage.alert()?;
+        self.alerts
+            .is_missed(item.widget.id, &alert)
+            .then_some(alert)
     }
 
     /// Runs every script that is due at `now` (`wall` on the clock).

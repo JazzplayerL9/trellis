@@ -101,7 +101,9 @@ impl Harness {
         );
         install_executable(&dir.join("shell"), drawer.as_bytes())?;
         // Stands in for `notify-send`: a test must not reach the user's own desktop.
-        let notify = format!("#!/bin/sh\nprintf '%s|' \"$@\" >> '{at}/notified'\n");
+        let notify = format!(
+            "#!/bin/sh\nif [ -e '{at}/deaf' ]; then rm '{at}/deaf'; exit 1; fi\nprintf '%s|' \"$@\" >> '{at}/notified'\n"
+        );
         install_executable(&dir.join("notify"), notify.as_bytes())?;
         let config = TrellisConfig::default();
         let mut server =
@@ -925,6 +927,9 @@ fn a_timer_set_in_the_drawer_ends_after_it_closed() -> TestResult {
     h.chord(None, ESCAPE)?;
     assert!(wait_until(|| !h.is_open()));
     assert_eq!(h.lines("notified").len(), 0);
+    // The first try fails.
+    std::fs::write(h.dir.join("deaf"), "")?;
+    assert!(wait_until(|| !h.dir.join("deaf").exists()), "it is tried");
     assert!(wait_until(|| !h.lines("notified").is_empty()), "it ends");
     let said = h.lines("notified").concat();
     assert!(

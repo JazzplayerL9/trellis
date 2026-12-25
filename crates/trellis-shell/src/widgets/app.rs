@@ -53,6 +53,7 @@ use trellis_rhai_host::widgets::Place;
 
 use self::gallery::Asked;
 use super::WidgetsError;
+use super::alerts::tell;
 use super::aside::{Aside, is_covered};
 use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
@@ -61,7 +62,6 @@ use super::place::{Size, find_room, keep_inside};
 use super::previews::Previews;
 use super::scene::{Control, Look, Scene};
 use super::system::Sampler;
-use crate::controls::spawn_detached;
 use crate::gallery::wire::{Act, socket_path};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
@@ -107,6 +107,8 @@ enum Incoming {
     Files,
     /// The drawer asks for something.
     Asked(Box<Asked>),
+    /// A notification for this alert of this widget was shown, or could not be.
+    Told(i64, Alert, bool),
 }
 
 /// One widget's surface.
@@ -183,6 +185,8 @@ pub(super) struct App {
     /// Where the widgets the user has hidden are remembered, and what it says.
     hidden_file: PathBuf,
     hidden: BTreeSet<i64>,
+    /// For the threads that show notifications.
+    sender: Sender<Incoming>,
     /// Shows a widget's alert as a notification.
     notifier: String,
 }
@@ -206,6 +210,12 @@ impl App {
                 self.sync_at = Some(self.sync_at.map_or(soon, |at| at.min(soon)));
             }
             Incoming::Asked(asked) => self.answer(asked),
+            Incoming::Told(id, alert, told) => {
+                let now = Instant::now();
+                self.desk.alert_told(*id, alert, *told, now);
+                // A temporary widget may only have waited for this.
+                self.sync_at = Some(now);
+            }
         }
     }
 
@@ -401,7 +411,7 @@ impl App {
             .then(|| self.supervisor_seen.map(|at| until(at + SUPERVISOR_GRACE)))
             .flatten();
         // The clock these are for goes on while the machine sleeps, and can be set.
-        let alert = self.desk.next_alert(Utc::now());
+        let alert = self.desk.next_alert(Utc::now(), now);
         let alert = alert.map(|left| left.min(ALERT_LOOK));
         // So does the evening.
         let colors = self.colors.longest_sleep();
@@ -445,10 +455,19 @@ impl App {
         let now = Local::now();
         let format = &self.desk.snapshot().config.bar.clock_format;
         let twelve_hour = is_twelve_hour_clock(format);
-        for (title, alert) in self.desk.take_alerts(now.to_utc()) {
+        let at = Instant::now();
+        for (id, title, alert) in self.desk.due_alerts(now.to_utc(), at) {
             let (title, text) = notice(&title, &alert, now, twelve_hour);
             let args = ["--app-name=Trellis widgets", "--", &title, &text];
-            spawn_detached(&self.notifier, &args);
+            let args = args.map(str::to_owned).to_vec();
+            let (sender, what) = (self.sender.clone(), alert.clone());
+            let ended = move |told| {
+                let _ = sender.send(Incoming::Told(id, what, told));
+            };
+            if let Err(err) = tell(self.notifier.clone(), args, ended) {
+                tracing::warn!(error = %err, "could not say that a timer has ended");
+                self.desk.alert_told(id, &alert, false, at);
+            }
         }
     }
 
@@ -749,12 +768,17 @@ fn notice(title: &str, alert: &Alert, now: DateTime<Local>, twelve_hour: bool) -
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    let due = DateTime::from_timestamp(alert.at, 0).map(|at| at.with_timezone(&Local));
-    if let Some(due) = due.filter(|due| now - due > LATE) {
-        let time = if twelve_hour { "%-I:%M %p" } else { "%H:%M" };
-        text = format!("{text} (It was due at {}.)", due.format(time));
+    if now.timestamp() - alert.at > LATE.num_seconds() {
+        text = format!("{text} (It was due at {}.)", due_time(alert, twelve_hour));
     }
     (format!("Widget \u{201c}{title}\u{201d}"), text)
+}
+
+/// When `alert` was due, on the user's clock.
+fn due_time(alert: &Alert, twelve_hour: bool) -> String {
+    let due = DateTime::from_timestamp(alert.at, 0).unwrap_or_default();
+    let time = if twelve_hour { "%-I:%M %p" } else { "%H:%M" };
+    due.with_timezone(&Local).format(time).to_string()
 }
 
 /// Attaches a freshly drawn buffer; the caller commits.
@@ -904,7 +928,7 @@ pub fn run_widgets(
         &event_loop,
         desk,
         hidden_file,
-        Arc::clone(&shared),
+        (Arc::clone(&shared), sender.clone()),
     )?;
     event_loop
         .handle()
@@ -955,7 +979,7 @@ fn connect(
     event_loop: &EventLoop<'static, App>,
     desk: Desk,
     hidden_file: PathBuf,
-    shared: Arc<Mutex<LiveShellState>>,
+    (shared, sender): (Arc<Mutex<LiveShellState>>, Sender<Incoming>),
 ) -> Result<App, WidgetsError> {
     let desk_hidden = desk.away().clone();
     let mut attempts = 0;
@@ -1003,6 +1027,7 @@ fn connect(
         aside: Aside::default(),
         hidden: desk_hidden,
         hidden_file,
+        sender,
         notifier: std::env::var(NOTIFY_COMMAND_ENV).unwrap_or_else(|_| "notify-send".to_owned()),
     };
     // Outputs and the seat first, so the first frame has the right size and scale.

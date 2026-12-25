@@ -38,6 +38,7 @@
 //! - **Conky** redraws everything on a fixed interval; here a script states its interval or
 //!   gets one from what it reads, and an unchanged result touches nothing.
 
+pub mod alerts;
 pub mod app;
 pub mod aside;
 pub mod card;

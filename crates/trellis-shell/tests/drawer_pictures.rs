@@ -15,7 +15,7 @@ use trellis_rhai_host::{NewWidget, WidgetStore};
 use trellis_shell::ResolvedTheme;
 use trellis_shell::gallery::model::{Asking, Button, Gate, Model, Target};
 use trellis_shell::gallery::view::{View, render};
-use trellis_shell::gallery::wire::{Closed, Ready, Reply, State, Tool};
+use trellis_shell::gallery::wire::{Closed, Missed, Ready, Reply, State, Tool};
 use trellis_shell::text::TextRenderer;
 use trellis_shell::widgets::desk::Desk;
 use trellis_shell::widgets::opened::Opened;
@@ -83,6 +83,11 @@ fn reply(
             changed_by_ai: n == 3,
             hours_left: (n % 3 == 2).then_some(19),
             trouble: item.widget.error.is_some(),
+            missed: (n == 2).then(|| Missed {
+                at: 1,
+                when: "2:05 PM".to_owned(),
+                text: "Time is up. Take a break.".to_owned(),
+            }),
             seen: 1,
         });
         if n == 1 {

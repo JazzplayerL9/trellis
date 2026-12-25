@@ -242,6 +242,21 @@ impl Desk {
                 let text = format!("Moved {}", named(&widget));
                 (text, Some(Back::Move(output.clone(), *from)))
             }
+            Act::AlertSeen { at } => {
+                let Widget {
+                    title, mut storage, ..
+                } = store.get(id)?;
+                // Not another one that was set since.
+                if storage.alert().is_some_and(|a| a.at == *at) {
+                    // Removing a value breaks no bound.
+                    let _ = storage.set_alert(None);
+                    store.set_storage(id, &storage)?;
+                }
+                (
+                    format!("You have seen that \u{201c}{title}\u{201d} ended"),
+                    None,
+                )
+            }
             Act::Close => {
                 let widget = store.close(&store.get(id)?.slug)?;
                 if widget.kept {
