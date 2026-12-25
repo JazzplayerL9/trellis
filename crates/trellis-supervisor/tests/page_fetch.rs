@@ -163,8 +163,8 @@ async fn the_request_says_nothing_and_goes_to_the_checked_address() -> TestResul
         } else {
             none
         };
-        let words: Vec<&str> = line.split(' ').collect();
-        assert!(words.contains(&network.to_wire().as_str()), "{line}");
+        let wire = network.to_wire();
+        assert!(line.split(' ').any(|word| word == wire), "{line}");
     }
     let asked = bench.asked.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(
