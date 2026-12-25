@@ -44,14 +44,31 @@ pub fn own_program(name: &str, env: &str) -> PathBuf {
 }
 
 /// Runs `program memory ARGS` and returns the line it printed, or why it did not work.
+///
+/// `shown` is given on its stdin: the entry text the user saw when they pressed the chord
+/// (`memory accept`, `memory share`); other commands read nothing.
 /// Memory commands are quick (one small file), so this simply waits for the process.
 #[must_use]
-pub fn memory_command(program: &Path, args: &[String]) -> String {
+pub fn memory_command(program: &Path, args: &[String], shown: Option<&str>) -> String {
     let output = Command::new(program)
         .arg("memory")
         .args(args)
-        .stdin(Stdio::null())
-        .output();
+        .stdin(if shown.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            // Dropped after the write, which closes it. A program that does not read it
+            // has no use for it, so a failed write is not an error here.
+            if let (Some(mut stdin), Some(shown)) = (child.stdin.take(), shown) {
+                let _ = std::io::Write::write_all(&mut stdin, shown.as_bytes());
+            }
+            child.wait_with_output()
+        });
     match output {
         Ok(output) => {
             let said = if output.status.success() {
@@ -349,20 +366,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         let program = dir.join("trellis-ai");
-        let script = "#!/bin/sh\nif [ \"$*\" = 'memory undo' ]; then echo; \
+        let script = "#!/bin/sh\nif [ \"$*\" = 'memory accept 3' ]; then \
+                      echo \"shown: $(cat)\"; exit 0; fi\n\
+                      if [ \"$*\" = 'memory undo' ]; then echo; \
                       echo 'Undone: entry 3 is forgotten again.'; echo; \
                       else echo 'trellis-ai: there is no recent memory change to undo' >&2; \
                       exit 1; fi\n";
         install_executable(&program, script.as_bytes())?;
         assert_eq!(
-            memory_command(&program, &["undo".to_owned()]),
+            memory_command(&program, &["undo".to_owned()], None),
             "Undone: entry 3 is forgotten again."
         );
         assert_eq!(
-            memory_command(&program, &["undo".to_owned(), "x".to_owned()]),
+            memory_command(&program, &["undo".to_owned(), "x".to_owned()], None),
             "there is no recent memory change to undo"
         );
-        assert!(memory_command(&dir.join("missing"), &[]).starts_with("cannot run "));
+        // The text the user was shown travels on stdin, not as an argument.
+        let accept = ["accept".to_owned(), "3".to_owned()];
+        assert_eq!(
+            memory_command(&program, &accept, Some("tea, not coffee")),
+            "shown: tea, not coffee"
+        );
+        assert_eq!(memory_command(&program, &accept, None), "shown:");
+        assert!(memory_command(&dir.join("missing"), &[], None).starts_with("cannot run "));
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

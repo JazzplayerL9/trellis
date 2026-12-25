@@ -258,12 +258,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             words,
         } => {
             // `--origin` is believed only from the chat panel itself.
-            let origin = origin.believed(
-                std::env::current_exe().ok().as_deref(),
-                std::fs::read_link(format!("/proc/{}/exe", std::os::unix::process::parent_id()))
-                    .ok()
-                    .as_deref(),
-            );
+            let origin = believed(origin);
             let prompt = if words.is_empty() || words == ["-"] {
                 let mut text = String::new();
                 std::io::stdin()
@@ -471,17 +466,51 @@ fn edit_in_editor(path: &Path) -> Result<(), String> {
     }
 }
 
+/// `origin` as far as it is believed: only when the chat panel's own program started this
+/// one ([`MessageOrigin::believed`]).
+fn believed(origin: MessageOrigin) -> MessageOrigin {
+    origin.believed(
+        std::env::current_exe().ok().as_deref(),
+        std::fs::read_link(format!("/proc/{}/exe", std::os::unix::process::parent_id()))
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// The most the chat panel sends as the text it showed; no entry is near this long.
+const MAX_SHOWN_BYTES: u64 = 64 * 1024;
+
+/// For `memory accept` and `memory share`: the entry text the chat panel showed, read from
+/// stdin, and only when the chat panel started this program.
+fn panel_shown(command: &MemoryCommand) -> Option<String> {
+    if !matches!(
+        command,
+        MemoryCommand::Accept { .. } | MemoryCommand::Share { .. }
+    ) || believed(MessageOrigin::PanelTyped) != MessageOrigin::PanelTyped
+    {
+        return None;
+    }
+    let mut shown = String::new();
+    std::io::stdin()
+        .take(MAX_SHOWN_BYTES)
+        .read_to_string(&mut shown)
+        .ok()?;
+    Some(shown)
+}
+
 fn memory_command(command: MemoryCommand, supervisor: PathBuf) -> Result<ExitCode, String> {
     let config = ai_config();
     let store = trellis_ai::memory::turn::store_for(&config.memory, state_dir("memory")?);
     let check = supervisor_check(supervisor, false).map_err(|e| e.to_string())?;
     let watch = Watch::new(POLL, check);
+    let panel_shown = panel_shown(&command);
     let mut out = std::io::stdout();
     let mut term = trellis_ai::memory::cli::Terminal {
         out: &mut out,
         confirm: &mut confirm,
         edit: &mut edit_in_editor,
         local_here: trellis_proto::config::ai_endpoint_is_this_machine(&config.local.endpoint),
+        panel_shown,
     };
     match trellis_ai::memory::cli::run(command, &store, &watch, &mut term, chrono::Utc::now()) {
         Ok(()) => Ok(ExitCode::SUCCESS),
