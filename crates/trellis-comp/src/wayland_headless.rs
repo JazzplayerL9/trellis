@@ -105,7 +105,9 @@ use tracing::{debug, info, warn};
 use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
-use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, resolve_keybind};
+use crate::actions::{
+    ActionOutcome, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, resolve_keybind,
+};
 use crate::headless_render::hit_test_bar_tag;
 use crate::reload::{
     ReloadCheckpoint, SavedGuiApp, SavedTerminal, resolve_client_cmdline, resolve_client_cwd,
@@ -3882,7 +3884,7 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Spawns the Rhai `UiNode` slide-out drawer (`Super+D`) via `trellis-shell --drawer`.
+    /// Spawns the Rhai `UiNode` slide-out drawer ([`DRAWER_SHORTCUT`]) via `trellis-shell --drawer`.
     pub fn spawn_drawer(&mut self) {
         if self.spawns_frozen {
             return;
@@ -3904,11 +3906,19 @@ impl HeadlessWaylandServer {
         }
         match cmd.spawn() {
             Ok(child) => {
-                info!(pid = child.id(), "spawned Super+D Trellis Rhai drawer");
+                info!(
+                    pid = child.id(),
+                    shortcut = DRAWER_SHORTCUT,
+                    "spawned the tools drawer"
+                );
                 self.spawned_children.push(child);
             }
             Err(err) => {
-                warn!(error = %err, "failed to launch Super+D Trellis Rhai drawer");
+                warn!(
+                    error = %err,
+                    shortcut = DRAWER_SHORTCUT,
+                    "failed to launch the tools drawer"
+                );
             }
         }
     }
