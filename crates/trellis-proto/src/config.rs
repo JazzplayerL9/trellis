@@ -761,6 +761,9 @@ pub struct InputConfig {
     pub three_finger_tag_swipe: bool,
     /// Automatically focus windows when the pointer enters them (sloppy focus-follows-mouse).
     pub focus_follows_mouse: bool,
+    /// The power button opens the power menu. `false` leaves the button to `systemd-logind`,
+    /// which normally shuts down at once.
+    pub power_button_menu: bool,
 }
 
 impl Default for InputConfig {
@@ -774,6 +777,7 @@ impl Default for InputConfig {
             touchpad_click_method: TouchpadClickMethod::Default,
             three_finger_tag_swipe: true,
             focus_follows_mouse: true,
+            power_button_menu: true,
         }
     }
 }
@@ -1561,6 +1565,14 @@ mod tests {
         );
         let cfg: TrellisConfig = toml::from_str("[bar]\nmodules = [\"clock\"]\n")?;
         assert!(!cfg.bar.has_module(BarModule::Tray));
+        Ok(())
+    }
+
+    #[test]
+    fn the_power_button_opens_the_menu_unless_turned_off() -> Result<(), toml::de::Error> {
+        assert!(toml::from_str::<TrellisConfig>("")?.input.power_button_menu);
+        let off: TrellisConfig = toml::from_str("[input]\npower_button_menu = false\n")?;
+        assert!(!off.input.power_button_menu);
         Ok(())
     }
 

@@ -15,6 +15,7 @@ use trellis_shell::launcher::{exec_app, run_terminal_launcher};
 use trellis_shell::layer_shell::LayerShellClient;
 use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
+use trellis_shell::power_menu::run_power_menu;
 use trellis_shell::theme::{LiveTheme, ResolvedTheme};
 use trellis_shell::widgets::{limit_process, run_widget_tool, run_widgets};
 
@@ -72,6 +73,11 @@ struct Cli {
     #[arg(long, requires = "chat")]
     blackout: bool,
 
+    /// Show the power menu (started by `trellis-comp`, which it asks over stdin and stdout; see
+    /// `trellis_shell::power_menu`).
+    #[arg(long)]
+    power_menu: bool,
+
     /// Show the desktop widgets (started with the session; see `trellis_shell::widgets`).
     #[arg(long)]
     widgets: bool,
@@ -81,7 +87,7 @@ struct Cli {
     #[arg(long)]
     widget_tool: bool,
 
-    /// Explicit Wayland socket path for `--layer-shell`, `--widgets` and `--chat` (defaults to `WAYLAND_DISPLAY`).
+    /// Explicit Wayland socket path for `--layer-shell`, `--widgets`, `--chat` and `--power-menu` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
     wayland_socket: Option<PathBuf>,
 
@@ -367,6 +373,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.widget_tool {
         limit_process()?;
         run_widget_tool(std::io::stdin().lock(), std::io::stdout().lock())?;
+        return Ok(());
+    }
+    if cli.power_menu {
+        // Its stdout belongs to the compositor as well.
+        run_power_menu(cli.wayland_socket.as_deref())?;
         return Ok(());
     }
     tracing_subscriber::fmt::init();

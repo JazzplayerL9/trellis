@@ -942,6 +942,7 @@ impl CompositorCore {
             CompositorAction::BlankScreens => {
                 ActionOutcome::StayAwakeRequested(trellis_proto::stay_awake::AwakeCommand::Blank)
             }
+            CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired
@@ -1063,6 +1064,12 @@ impl CompositorCore {
         }
         self.ensure_focus_visible();
         self.relayout_all();
+    }
+
+    /// The `app_id` and tags of window `id`, also while it is swallowed or in a scratchpad.
+    pub(crate) fn window_app_and_tags(&self, id: u64) -> Option<(&str, u16)> {
+        let window = self.windows.get(&id)?;
+        Some((&window.app_id, window.tags.bits()))
     }
 
     /// Exports the current State Graph snapshot (`wm.*`) for `trellis-supervisor` and shell UI.
