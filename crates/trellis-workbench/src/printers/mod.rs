@@ -10,7 +10,7 @@
 //! * [`lock`], [`http`], [`moonraker`]: that program.
 //!
 //! What a printer says is not trusted: `trellis-printer-link` parses it, locked into the one
-//! connection it was given, and [`Printers::clean`] takes odd characters, the address and the key
+//! connection it was given, and `Printers::clean` takes odd characters, the address and the key
 //! out before the AI gets it, as data.
 //!
 //! The threats and what is not covered are in `docs/research/workshop-printers.md`.

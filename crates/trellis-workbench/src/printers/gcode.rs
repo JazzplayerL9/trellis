@@ -5,8 +5,8 @@
 //! config or, with a common extension, run programs on the printer's computer. This reads the
 //! whole file before it is stored or printed:
 //! * temperatures above the limits refuse the file;
-//! * commands in [`NEVER`] refuse it;
-//! * a command that is neither those nor in [`KNOWN`] is one of the printer's own; its name is
+//! * commands in `NEVER` refuse it;
+//! * a command that is neither those nor in `KNOWN` is one of the printer's own; its name is
 //!   shown on the card.
 //!
 //! It splits a line as Klipper does (`klippy/gcode.py`), which is more lenient than it looks:
