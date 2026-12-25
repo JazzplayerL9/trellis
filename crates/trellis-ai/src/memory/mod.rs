@@ -14,7 +14,7 @@
 //! | [`intent`] | recognising "remember ..." and "forget ..." in the user's own message |
 //! | [`context`] | choosing entries for a prompt and writing them as data |
 //! | [`turn`] | one `ask`: **the write rule**, the review list, who answers, blackout |
-//! | [`cli`] | `trellis-ai memory`: list, show, add, edit, approve, forget, undo |
+//! | [`cli`] | `trellis-ai memory`: list, show, add, edit, approve, forget, undo; the panel's accept and share |
 //!
 //! # The rules, and where each one is enforced
 //! 1. **A model cannot write memory.** No tool, no parsing of replies ([`turn`]). Text gets

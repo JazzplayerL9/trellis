@@ -305,6 +305,53 @@ allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "
 What the AI can see and do is described under
 [Security and privacy](../README.md#security-and-privacy) in the README.
 
+## AI memory
+
+What the AI knows about you across conversations is one file of short notes that belongs to
+Trellis, so every provider is given the same ones. Only you can write it: no model can add,
+change or remove a note.
+
+```toml
+[ai.memory]
+enabled = true          # false: nothing is read, saved or given to a provider
+cloud = true            # false: no note is given to a provider off this computer
+max_entries = 200       # 1 to 1000; saving another is refused until one is forgotten
+max_entry_chars = 300   # 20 to 1000; the longest note
+prompt_chars = 2000     # 200 to 8000; the most memory added to one message
+```
+
+- **What goes to a cloud provider.** With `cloud = true`, the notes that fit in `prompt_chars`
+  (the most relevant first) are sent to whichever provider answers, Claude and Gemini included,
+  and have then left this computer: forgetting a note later does not call it back. A note marked
+  **local only** is given only to the local model, and only if `[ai.local] endpoint` is this
+  computer (`127.0.0.1`, `::1` or `localhost`); a local model on another machine counts as a cloud
+  provider. `cloud = false` treats every note as local only, and "remember ..." is then answered
+  by Trellis itself and not passed on. Notes that look like a password or key are refused.
+- **Remembering.** In the chat panel, type `remember that I prefer dark wallpapers` (also
+  `keep in mind ...`, `note that ...`, `don't forget ...`). It is saved word for word and the
+  panel shows "Remembered: ..."; `Ctrl+Z` undoes the last change for a day. A privacy word
+  anywhere in the message (`privately`, `private`, `locally`, `local only`, `offline`,
+  `this machine`) makes the note local only; `Ctrl+Enter` right after shares it with cloud
+  providers if that was not meant.
+- **The waiting list.** Only a message you typed key by key in the panel is used at once. A
+  "remember ..." that was pasted or recalled, or came from `trellis-ai ask` in a terminal or
+  script, and anything from `trellis-ai memory add`, waits: it is kept but given to no model
+  and never read aloud. The panel shows a pasted one in full as untrusted text, and
+  `Ctrl+Enter` accepts it as your own words (plain Enter never does). In a terminal,
+  `trellis-ai memory` lists what waits and `trellis-ai memory approve N` asks about one.
+- **`trellis-ai memory`** lists every note; `show N`, `add TEXT`, `edit N --text TEXT`,
+  `edit N --local-only` or `--shared`, `approve N`, `forget N`, `undo` and `path` do what they
+  say, and `edit` alone opens the file in your editor. They work with `enabled = false` too,
+  but not during Privacy Blackout or while the screen is locked.
+- **Forgetting.** Type `forget that I prefer dark wallpapers`, `forget entry 3` or `forget
+  that` (the note just saved) in the panel, or run `trellis-ai memory forget 3`.
+  `trellis-ai memory forget --all` erases everything and cannot be undone. A pasted "forget"
+  removes nothing.
+
+The file is `~/.local/state/trellis/memory/memory.toml`, readable only by you. Any program
+running as you can read or change it, so the waiting list is a hurdle and a visible trace, not
+a wall.
+
 ## Widgets
 
 ```toml

@@ -8,6 +8,7 @@
 //! | `memory edit N [--text T] [--local-only \| --shared]` | changes one entry; new text waits like `add`; `--shared` asks first |
 //! | `memory edit` | opens the file in `$VISUAL`/`$EDITOR`, then checks it |
 //! | `memory approve N` | shows entry N's exact text and asks; puts the user's own waiting words in use (text of outside origin stays unused) |
+//! | `memory accept N`, `memory share N` | the chat panel's Ctrl+Enter, see below; refused from anything else |
 //! | `memory forget N...` | removes entries (undoable) |
 //! | `memory forget --all` | erases everything, after asking; no undo |
 //! | `memory undo` | puts the last change back |
@@ -26,7 +27,18 @@
 //! Putting an entry in use (`approve`) and letting a local-only entry travel (`edit
 //! --shared`) ask a question on the terminal and are refused when stdin is not one;
 //! `approve` prints the exact text first, and the acceptance is bound to the fingerprint
-//! of what was printed. These two belong in the chat panel and will move there.
+//! of what was printed.
+//!
+//! # The chat panel's Ctrl+Enter
+//! The panel shows an entry that was just put on the review list, or just saved as local
+//! only, with its whole text, and Ctrl+Enter there (never plain Enter) runs `memory accept
+//! N` or `memory share N` with that text on stdin. They are honoured only when the process
+//! that started `trellis-ai` is the panel's program
+//! ([`MessageOrigin::believed`](super::turn::MessageOrigin::believed)) and the entry still
+//! has exactly the text that was shown. `accept` puts the entry in use as the user's own
+//! words, pasted or not: they read it and pressed the chord. `share` lets a local-only
+//! entry be given to cloud providers. Entries the panel did not just show (from `memory
+//! add`, or an earlier conversation) are accepted with `approve` in a terminal.
 //!
 //! What this is worth: a hurdle and a visible trace, not a boundary. A program running as
 //! the user can answer a terminal question through a pseudo-terminal, and can edit
@@ -84,6 +96,18 @@ pub enum MemoryCommand {
         /// The entry's number.
         id: u32,
     },
+    /// Accept a waiting entry from the chat panel (Ctrl+Enter there); not for terminals.
+    #[command(hide = true)]
+    Accept {
+        /// The entry's number.
+        id: u32,
+    },
+    /// Let cloud providers see a local-only entry, from the chat panel; not for terminals.
+    #[command(hide = true)]
+    Share {
+        /// The entry's number.
+        id: u32,
+    },
     /// Forget entries by number, or everything with --all.
     Forget {
         /// The entries' numbers.
@@ -133,6 +157,10 @@ pub struct Terminal<'a> {
     pub edit: &'a mut dyn FnMut(&Path) -> Result<(), String>,
     /// Whether `[ai.local] endpoint` is this machine; `show` says where an entry goes.
     pub local_here: bool,
+    /// The entry text the chat panel showed the user, when the chat panel started this
+    /// command ([`MessageOrigin::believed`](super::turn::MessageOrigin::believed)); `None`
+    /// from anything else. `accept` and `share` work only with it.
+    pub panel_shown: Option<String>,
 }
 
 impl Terminal<'_> {
@@ -288,6 +316,60 @@ fn approve(
     Ok(())
 }
 
+/// `accept` and `share`: the chat panel's controls. The panel showed the user the entry's
+/// whole text and they pressed Ctrl+Enter; the text comes along, and it must still be the
+/// entry's. From anything but the panel this is refused: a command the model proposed
+/// can run `trellis-ai memory` as the user.
+fn from_panel(
+    store: &Store,
+    id: u32,
+    share: bool,
+    term: &mut Terminal<'_>,
+    now: DateTime<Utc>,
+) -> Result<(), CliError> {
+    let Some(shown) = term.panel_shown.take() else {
+        return Err(CliError::Failed(if share {
+            format!(
+                "sharing this way is done in the chat panel; in a terminal: trellis-ai \
+                 memory edit {id} --shared"
+            )
+        } else {
+            format!(
+                "accepting this way is done in the chat panel; in a terminal: trellis-ai \
+                 memory approve {id}"
+            )
+        }));
+    };
+    let memory = store.load()?;
+    let entry = memory
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or(StoreError::NoSuchEntry(id))?;
+    if share && !entry.local_only {
+        term.say(&format!("Entry {id} is already shared."));
+        return Ok(());
+    }
+    if !share && held(entry, store.limits()).is_none() {
+        term.say(&format!("Entry {id} is already in use."));
+        return Ok(());
+    }
+    let entry = store.confirm_shown(id, &shown, share, now)?;
+    if share {
+        term.say(&format!(
+            "Entry {id} may now be given to cloud providers too. Ctrl+Z undoes"
+        ));
+    } else if held(&entry, store.limits()).is_some() {
+        term.say(&format!(
+            "Accepted entry {id}, but it is still held back: trellis-ai memory show {id} \
+             says why"
+        ));
+    } else {
+        term.say(&format!("Entry {id} is now in use. Ctrl+Z undoes"));
+    }
+    Ok(())
+}
+
 fn forget_all(store: &Store, yes: bool, term: &mut Terminal<'_>) -> Result<(), CliError> {
     let sure = yes
         || (term.confirm)("Erase everything that is remembered? This cannot be undone. [y/N] ")
@@ -385,6 +467,8 @@ pub fn run(
             Ok(())
         }
         MemoryCommand::Approve { id } => approve(store, id, term, now),
+        MemoryCommand::Accept { id } => from_panel(store, id, false, term, now),
+        MemoryCommand::Share { id } => from_panel(store, id, true, term, now),
         MemoryCommand::Forget { all: true, yes, .. } => forget_all(store, yes, term),
         MemoryCommand::Forget { ids, .. } => {
             for entry in store.forget(&ids, now)? {

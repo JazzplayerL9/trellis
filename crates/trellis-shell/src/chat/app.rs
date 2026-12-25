@@ -359,12 +359,13 @@ impl App {
         }
     }
 
-    /// Runs `trellis-ai memory ARGS` on a thread; what it says becomes the notice.
-    fn memory(&self, args: Vec<String>) {
+    /// Runs `trellis-ai memory ARGS` on a thread; what it says becomes the notice. `shown`
+    /// is the entry text on show when the user confirmed it.
+    fn memory(&self, args: Vec<String>, shown: Option<String>) {
         let sender = self.sender.clone();
         let program = self.ai.clone();
         std::thread::spawn(move || {
-            let said = super::runner::memory_command(&program, &args);
+            let said = super::runner::memory_command(&program, &args, shown.as_deref());
             let _ = sender.send(Incoming::Memory(said));
         });
     }
@@ -416,7 +417,17 @@ impl App {
             Command::New => self.click(Hit::New),
             Command::Copy => self.copy(None),
             Command::Paste => self.paste(),
-            Command::MemoryUndo => self.memory(vec!["undo".to_owned()]),
+            Command::MemoryUndo => self.memory(vec!["undo".to_owned()], None),
+            Command::Confirm => match self.model.take_review() {
+                Some(review) => {
+                    let command = if review.share { "share" } else { "accept" };
+                    let args = vec![command.to_owned(), review.id.to_string()];
+                    self.memory(args, Some(review.text));
+                }
+                None => self.model.set_notice(
+                    "Nothing here waits for Ctrl+Enter; trellis-ai memory lists what waits",
+                ),
+            },
             Command::Insert(text) => {
                 self.model.editor.insert(&text);
             }

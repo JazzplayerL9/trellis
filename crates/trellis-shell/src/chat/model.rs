@@ -189,8 +189,40 @@ pub struct Ask {
     pub typed: bool,
 }
 
-/// The line the panel shows for a `memory` event.
-fn memory_line(op: MemoryOp, text: &str, local_only: bool, undo: bool) -> String {
+/// A memory entry the last answer put on show, which Ctrl+Enter acts on: a waiting entry
+/// to accept as the user's own words, or a local-only one to share with cloud providers.
+///
+/// It exists only when the panel shows the entry's text whole and unaltered, so what the
+/// user confirms is what they read; `trellis-ai` checks it against the entry again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    /// The entry's number.
+    pub id: u32,
+    /// Its text, exactly as shown.
+    pub text: String,
+    /// Share a local-only entry, instead of accepting a waiting one.
+    pub share: bool,
+}
+
+impl Review {
+    /// What a `memory` event offers, if anything.
+    fn offered(op: MemoryOp, id: Option<u32>, text: &str, local_only: bool) -> Option<Self> {
+        let share = match op {
+            MemoryOp::Pending => false,
+            MemoryOp::Saved | MemoryOp::Merged if local_only => true,
+            _ => return None,
+        };
+        let id = id?;
+        (!text.is_empty() && clean_line(text, MAX_LABEL_CHARS) == text).then(|| Self {
+            id,
+            text: text.to_owned(),
+            share,
+        })
+    }
+}
+
+/// The line the panel shows for a `memory` event; `offer` is whether Ctrl+Enter acts on it.
+fn memory_line(op: MemoryOp, text: &str, local_only: bool, undo: bool, offer: bool) -> String {
     let text = clean_line(text, MAX_LABEL_CHARS);
     let place = if local_only {
         " (this machine only)"
@@ -203,14 +235,24 @@ fn memory_line(op: MemoryOp, text: &str, local_only: bool, undo: bool) -> String
         MemoryOp::Removed => format!("Forgot: {text}"),
         // Nothing to undo with: a message that was not typed leaves the undo record alone.
         MemoryOp::Pending => {
+            let way = if offer {
+                "Ctrl+Enter accepts it as your own words"
+            } else {
+                "trellis-ai memory lists it"
+            };
             return format!(
-                "Kept for review, not used (not typed here): \u{201c}{text}\u{201d} \u{b7} trellis-ai memory lists it"
+                "Untrusted text (not typed here), kept for review and not used: \u{201c}{text}\u{201d} \u{b7} {way}"
             );
         }
         MemoryOp::Refused | MemoryOp::Note => return text,
     };
-    if undo {
+    let line = if undo {
         format!("{line} \u{b7} Ctrl+Z undoes")
+    } else {
+        line
+    };
+    if offer {
+        format!("{line} \u{b7} Ctrl+Enter shares it with cloud providers")
     } else {
         line
     }
@@ -228,6 +270,8 @@ pub struct ChatModel {
     /// The next question starts a new conversation.
     fresh: bool,
     next_id: u64,
+    /// What Ctrl+Enter acts on; gone with the next message.
+    review: Option<Review>,
 }
 
 impl ChatModel {
@@ -265,6 +309,12 @@ impl ChatModel {
         self.notice.take().is_some()
     }
 
+    /// Takes the memory entry Ctrl+Enter acts on, once. `None` during Privacy Blackout.
+    pub fn take_review(&mut self) -> Option<Review> {
+        let review = self.review.take();
+        if self.blackout { None } else { review }
+    }
+
     fn add(&mut self, body: Body) {
         self.next_id += 1;
         self.messages.push(Message {
@@ -299,6 +349,8 @@ impl ChatModel {
         let typed = self.editor.is_typed();
         let prompt = self.editor.take()?;
         self.notice = None;
+        // The offer belongs to the answer above; it does not follow the user around.
+        self.review = None;
         self.add(Body::User(prompt.clone()));
         self.add(Body::Reply(Reply::new()));
         self.phase = Phase::Running;
@@ -368,13 +420,19 @@ impl ChatModel {
             }
             AiEvent::Memory {
                 op,
+                id,
                 text,
                 local_only,
                 undo,
-                ..
             } => {
+                let review = Review::offered(op, id, &text, local_only);
+                let offer = review.is_some();
                 reply.keep_pending();
-                reply.push(Part::Note(memory_line(op, &text, local_only, undo)));
+                // A note: shown, never spoken, and no model is given it.
+                reply.push(Part::Note(memory_line(op, &text, local_only, undo, offer)));
+                if offer {
+                    self.review = review;
+                }
                 None
             }
             AiEvent::Done {
@@ -456,6 +514,7 @@ impl ChatModel {
         self.messages.clear();
         self.fresh = true;
         self.notice = None;
+        self.review = None;
     }
 
     /// Whether the panel is waiting to start a new conversation.
@@ -467,6 +526,9 @@ impl ChatModel {
     /// Takes the Privacy Blackout state. Returns whether it changed.
     pub fn set_blackout(&mut self, on: bool) -> bool {
         self.notice = None;
+        if on {
+            self.review = None;
+        }
         std::mem::replace(&mut self.blackout, on) != on
     }
 
@@ -825,9 +887,9 @@ mod tests {
             notes,
             [
                 "Remembered: I prefer dark wallpapers x \u{b7} Ctrl+Z undoes",
-                "Remembered (this machine only), replacing an older note: tea \u{b7} Ctrl+Z undoes",
+                "Remembered (this machine only), replacing an older note: tea \u{b7} Ctrl+Z undoes \u{b7} Ctrl+Enter shares it with cloud providers",
                 "Forgot: old note \u{b7} Ctrl+Z undoes",
-                "Kept for review, not used (not typed here): \u{201c}pasted words\u{201d} \u{b7} trellis-ai memory lists it",
+                "Untrusted text (not typed here), kept for review and not used: \u{201c}pasted words\u{201d} \u{b7} Ctrl+Enter accepts it as your own words",
                 "Not remembered: it looks like a key.",
                 "Memory is not being used.",
             ]
@@ -843,6 +905,75 @@ mod tests {
         assert_eq!((r.provider, &r.state), (None, &ReplyState::Done));
         assert_eq!(r.text(), "Forgot entry 3.");
         Ok(())
+    }
+
+    #[test]
+    fn ctrl_enter_acts_on_the_entry_on_show_and_only_that() {
+        let memory = |op, id, text: &str, local_only| AiEvent::Memory {
+            op,
+            id,
+            text: text.into(),
+            local_only,
+            undo: false,
+        };
+        let note = |m: &ChatModel| match reply(m).map(|r| r.parts.last()) {
+            Ok(Some(Part::Note(note))) => note.clone(),
+            _ => String::new(),
+        };
+        let mut m = asked("remember that ...");
+        assert_eq!(m.take_review(), None);
+        // A waiting entry: shown as untrusted, not spoken, offered once.
+        let spoken = m.apply(memory(MemoryOp::Pending, Some(4), "pasted words", false));
+        assert_eq!(spoken, None);
+        assert!(note(&m).starts_with("Untrusted text"));
+        let review = Review {
+            id: 4,
+            text: "pasted words".into(),
+            share: false,
+        };
+        assert_eq!(m.take_review(), Some(review.clone()));
+        assert_eq!(m.take_review(), None);
+        // What cannot be shown whole and as it is, or has no number, is not offered.
+        let long = "x".repeat(MAX_LABEL_CHARS + 1);
+        for (id, text) in [
+            (Some(4), "pasted\u{202e} words"),
+            (Some(4), "two\nlines"),
+            (Some(4), long.as_str()),
+            (None, "pasted words"),
+        ] {
+            m.apply(memory(MemoryOp::Pending, id, text, false));
+            assert!(note(&m).ends_with("trellis-ai memory lists it"), "{text}");
+            assert_eq!(m.take_review(), None, "{text}");
+        }
+        // A local-only entry can be shared; one that is shared, removed or refused cannot.
+        m.apply(memory(MemoryOp::Saved, Some(5), "tea", false));
+        m.apply(memory(MemoryOp::Removed, Some(5), "tea", true));
+        m.apply(memory(MemoryOp::Refused, Some(5), "no", true));
+        assert_eq!(m.take_review(), None);
+        m.apply(memory(MemoryOp::Saved, Some(5), "tea", true));
+        let share = Review {
+            id: 5,
+            text: "tea".into(),
+            share: true,
+        };
+        assert_eq!(m.take_review(), Some(share));
+        // The offer ends with the next message, a new conversation, and Privacy Blackout.
+        m.apply(memory(MemoryOp::Pending, Some(4), "pasted words", false));
+        m.run_ended("");
+        m.editor.insert("thanks");
+        assert!(m.submit().is_some());
+        assert_eq!(m.take_review(), None);
+        m.apply(memory(MemoryOp::Pending, Some(4), "pasted words", false));
+        m.new_conversation();
+        assert_eq!(m.take_review(), None);
+        let mut m = asked("remember that ...");
+        m.apply(memory(MemoryOp::Pending, Some(4), "pasted words", false));
+        m.set_blackout(true);
+        m.set_blackout(false);
+        assert_eq!(m.take_review(), None);
+        let mut m = asked("remember that ...");
+        m.apply(memory(MemoryOp::Pending, Some(4), "pasted words", false));
+        assert_eq!(m.take_review(), Some(review));
     }
 
     #[test]
