@@ -21,7 +21,7 @@ const TICK: Duration = Duration::from_millis(80);
 
 /// How long the GIF shows its last picture before it begins. Some viewers show only the first
 /// picture, and that should be the finished desktop.
-const PREVIEW_TICKS: usize = 15;
+const PREVIEW_TICKS: usize = 10;
 
 /// A stretch of the recording that the GIF shows faster.
 #[derive(Debug, Clone, Copy)]
