@@ -1219,7 +1219,8 @@ fn nothing_covers_the_chat_panel_on_overlay_while_it_has_the_keyboard() -> TestR
             Ok(above)
         };
         let seen = || -> Result<_, Box<dyn std::error::Error>> {
-            Ok(frame(&srv)?.get_pixel(OUT_W - 100, OUT_H - 100))
+            // Beside the pointer, which is drawn as well.
+            Ok(frame(&srv)?.get_pixel(OUT_W - 180, OUT_H - 200))
         };
         let (red, green) = (Some(rgb(255, 0, 0)), Some(rgb(0, 255, 0)));
 

@@ -58,6 +58,11 @@ fn hung_up(error: &std::io::Error) -> bool {
 impl Desk {
     /// Everything running, with a slow question asked in the open panel.
     fn start(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start_beside(label, false)
+    }
+
+    /// The same, with a window (the note popup) open since before the panel if `window`.
+    fn start_beside(label: &str, window: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let h = Harness::start(label, CONFIG, REPLY)?;
         let mut config = TrellisConfig::default();
         config.ai.actions.allow = vec![ActionGroup::Terminal];
@@ -123,6 +128,11 @@ impl Desk {
             widgets: None,
             _runtime: runtime,
         };
+        if window {
+            desk.h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
+            assert!(wait_until(|| desk.h.note_focused()));
+            thread::sleep(Duration::from_millis(250));
+        }
         desk.h.open()?;
         assert!(wait_until(|| desk.h.is_lit()));
         desk.h.ask_slowly()?;
@@ -179,9 +189,12 @@ impl Desk {
     /// need a moment after the question was sent.
     fn propose(&self) {
         let token = self.token();
-        assert!(wait_until(|| self
-            .propose_for(&token, COMMAND)
-            .is_ok_and(|r| r.is_ok())));
+        let mut last = None;
+        let taken = wait_until(|| {
+            last = self.propose_for(&token, COMMAND).ok();
+            matches!(last, Some(Ok(_)))
+        });
+        assert!(taken, "{last:?}");
         assert!(wait_until(|| self.shows_card()), "the card is drawn");
     }
 
@@ -365,9 +378,9 @@ fn plain_enter_never_approves() -> TestResult {
 /// The keys used just before the panel got the keyboard back were for something else.
 #[test]
 fn ctrl_enter_waits_after_the_keyboard_came_back() -> TestResult {
-    let desk = Desk::start("cmd-focus")?;
-    desk.h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
-    assert!(wait_until(|| desk.h.note_focused()));
+    let desk = Desk::start_beside("cmd-focus", true)?;
+    desk.h.click(desk.h.note_middle()?)?;
+    assert!(wait_until(|| !desk.h.is_lit()));
     desk.propose();
     thread::sleep(SETTLED);
     // On the panel's empty part, beside every button.

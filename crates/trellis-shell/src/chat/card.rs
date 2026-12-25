@@ -4,7 +4,7 @@
 //! be taken for part of a reply, or a reply for it. It names the question it belongs to in the
 //! user's own words; the rest is Trellis's text and the exact content
 //! ([`trellis_proto::confirm::CardText`]), whatever its kind, and always that Trellis does not
-//! judge it: no warning is not a good sign. That content is drawn character by
+//! judge whether it is safe: no warning is not a good sign. That content is drawn character by
 //! character in the code font: no ligature can merge characters, and every character of it is
 //! on screen or there is no button to approve it. The same goes for a font that cannot tell all
 //! characters apart ([`crate::text::TextRenderer::shows_ascii`]).
@@ -78,8 +78,7 @@ impl CardBox {
             details: code_rows(&text.details, code, fonts),
             title: label(
                 &format!(
-                    "{} The AI proposed it; only this box says what it does. Trellis cannot \
-                     tell whether it is safe.",
+                    "{} The AI proposed it. This box says what it does, not whether it is safe.",
                     text.title
                 ),
                 Tone::Normal,

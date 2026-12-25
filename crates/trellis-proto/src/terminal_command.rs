@@ -28,8 +28,8 @@
 //! [`warnings`] points out `sudo`, text fed to something that runs it, and common ways to
 //! delete or overwrite, so that they are not overlooked. It is a simple look at the words of the
 //! command, easily avoided on purpose (a variable, an alias, a script), and says nothing about
-//! the many other ways to do damage. So the card always says that Trellis cannot tell whether
-//! it is safe, warning or not. The person reading the command is the check.
+//! the many other ways to do damage. So the card always says that it does not tell whether
+//! the command is safe, warning or not. The person reading the command is the check.
 //!
 //! # Research
 //! - **"Trojan Source"** (CVE-2021-42574) and **Unicode TR36/TR39**: reordering and confusable
