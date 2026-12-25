@@ -105,8 +105,12 @@ use tracing::{debug, info, warn};
 use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
-use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, resolve_keybind};
+use crate::actions::{
+    ActionOutcome, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, resolve_keybind,
+};
 use crate::headless_render::hit_test_bar_tag;
+use crate::locked_hint::LockedHint;
+use crate::logind::LogindBus;
 use crate::reload::{
     ReloadCheckpoint, SavedGuiApp, SavedTerminal, resolve_client_cmdline, resolve_client_cwd,
     resolve_direct_cwd,
@@ -2777,6 +2781,8 @@ pub struct HeadlessWaylandServer {
     locker_program: PathBuf,
     power_menu: power_menu::PowerMenuLink,
     power_press: power_press::ButtonLink,
+    /// Tells logind whether the session is locked; live backends only.
+    locked_hint: Option<LockedHint>,
 }
 
 /// A saved GUI app whose relaunch waits for the old instance (`old_pid`) to exit, or until
@@ -2909,6 +2915,7 @@ impl HeadlessWaylandServer {
             locker_program: PathBuf::from("trellis-shell"),
             power_menu: power_menu::PowerMenuLink::default(),
             power_press: power_press::ButtonLink::default(),
+            locked_hint: None,
         })
     }
 
@@ -3882,7 +3889,7 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Spawns the Rhai `UiNode` slide-out drawer (`Super+D`) via `trellis-shell --drawer`.
+    /// Spawns the Rhai `UiNode` slide-out drawer ([`DRAWER_SHORTCUT`]) via `trellis-shell --drawer`.
     pub fn spawn_drawer(&mut self) {
         if self.spawns_frozen {
             return;
@@ -3904,11 +3911,19 @@ impl HeadlessWaylandServer {
         }
         match cmd.spawn() {
             Ok(child) => {
-                info!(pid = child.id(), "spawned Super+D Trellis Rhai drawer");
+                info!(
+                    pid = child.id(),
+                    shortcut = DRAWER_SHORTCUT,
+                    "spawned the tools drawer"
+                );
                 self.spawned_children.push(child);
             }
             Err(err) => {
-                warn!(error = %err, "failed to launch Super+D Trellis Rhai drawer");
+                warn!(
+                    error = %err,
+                    shortcut = DRAWER_SHORTCUT,
+                    "failed to launch the tools drawer"
+                );
             }
         }
     }
@@ -4260,6 +4275,9 @@ impl HeadlessWaylandServer {
         let _ = self.display.dispatch_clients(&mut self.state)?;
         self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
+        if let Some(hint) = &mut self.locked_hint {
+            hint.sync(self.state.is_session_locked(), Instant::now());
+        }
         self.state.tick_look();
         self.sync_chat_panel();
         self.sync_power_menu();
@@ -4275,6 +4293,13 @@ impl HeadlessWaylandServer {
         }
         self.display.flush_clients()?;
         Ok(())
+    }
+
+    /// Keeps the `LockedHint` of the session on `bus` in step with the lock screen
+    /// ([`crate::locked_hint`]). Only `--drm` calls this with the real logind; tests pass a
+    /// stand-in's bus.
+    pub fn enable_locked_hint(&mut self, bus: LogindBus) {
+        self.locked_hint = Some(LockedHint::new(bus));
     }
 
     /// Binds the trusted capture socket next to the Wayland socket (named by

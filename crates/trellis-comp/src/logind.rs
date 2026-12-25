@@ -1,5 +1,5 @@
-//! Calls to `systemd-logind` (`org.freedesktop.login1.Manager`): inhibitor locks, and sleep,
-//! restart and power-off.
+//! Calls to `systemd-logind` (`org.freedesktop.login1`): inhibitor locks, sleep, restart and
+//! power-off, and the session's locked hint.
 //!
 //! Every call blocks its caller for up to `CALL_TIMEOUT`, so the compositor makes them on
 //! worker threads only. The bus is a value ([`LogindBus`]): the real session passes the system
@@ -36,6 +36,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const SERVICE: &str = "org.freedesktop.login1";
 const PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
+/// The session the caller belongs to.
+const OWN_SESSION: &str = "/org/freedesktop/login1/session/auto";
+const SESSION: &str = "org.freedesktop.login1.Session";
 
 /// Longest text of another program shown in a message.
 const MAX_REASON_CHARS: usize = 120;
@@ -144,8 +147,23 @@ impl LogindBus {
         connected.map_err(|err| CallError::other(format!("system bus: {err}")))
     }
 
-    /// Calls `method` and reads its reply, on a runtime of its own.
+    /// Calls `method` of the manager and reads its reply.
     fn call<B, R>(&self, method: &str, body: &B) -> Result<R, CallError>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType + Sync,
+        R: serde::de::DeserializeOwned + zbus::zvariant::Type,
+    {
+        self.call_on(PATH, MANAGER, method, body)
+    }
+
+    /// Calls `method` of an object and reads its reply, on a runtime of its own.
+    fn call_on<B, R>(
+        &self,
+        path: &str,
+        interface: &str,
+        method: &str,
+        body: &B,
+    ) -> Result<R, CallError>
     where
         B: serde::Serialize + zbus::zvariant::DynamicType + Sync,
         R: serde::de::DeserializeOwned + zbus::zvariant::Type,
@@ -158,7 +176,7 @@ impl LogindBus {
             let request = async {
                 let bus = self.connect().await?;
                 let reply = bus
-                    .call_method(Some(SERVICE), PATH, Some(MANAGER), method, body)
+                    .call_method(Some(SERVICE), path, Some(interface), method, body)
                     .await?;
                 reply
                     .body()
@@ -180,6 +198,15 @@ impl LogindBus {
             .call("Inhibit", &(what, LOGIND_INHIBIT_WHO, why, "block"))
             .map_err(|err| err.text)?;
         Ok(Box::new(OwnedFd::from(fd)))
+    }
+
+    /// Says whether the caller's session is locked ([`crate::locked_hint`]).
+    ///
+    /// # Errors
+    /// Returns logind's (or D-Bus's) error text, for example when the caller has no session.
+    pub fn set_locked_hint(&self, locked: bool) -> Result<(), String> {
+        self.call_on(OWN_SESSION, SESSION, "SetLockedHint", &locked)
+            .map_err(|err| err.text)
     }
 
     /// The locks held right now.

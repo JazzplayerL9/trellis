@@ -22,6 +22,11 @@
 //!   icon that only exists as SVG reports [`IconLookup::SvgOnly`] and the bar draws a fallback
 //!   glyph. Breeze ships most status icons as SVG; `hicolor` PNGs (`nm-applet`, Insync) and
 //!   `IconPixmap` items (Qt apps such as `KeePassXC`) are covered.
+//! - **Dark monochrome icons** ([`readable_on`]): apps ship them for light panels, and nothing in
+//!   the protocol says which kind an app sent. GTK and KDE avoid the question with symbolic icons
+//!   recoloured by the theme, which needs the SVG. Trellis looks at the pixels when it draws: an
+//!   icon that is nearly black, has no colour and hardly differs from the bar takes on the bar's
+//!   text colour.
 //! - **Absolute `IconName`**: Electron apps (Discord) put a full path to a PNG in `IconName`;
 //!   that path is used directly.
 //!
@@ -31,6 +36,8 @@
 use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+use egui::Color32;
 
 /// Largest width or height accepted from a pixmap or PNG (bigger ones are rejected).
 pub const MAX_ICON_DIM: u32 = 1024;
@@ -259,6 +266,112 @@ pub fn scale_to_fit(img: &IconImage, target: u32) -> IconImage {
         }
     }
     IconImage::new(target, target, out).unwrap_or_else(|| img.clone())
+}
+
+/// Brightest channel a pixel of a "nearly black" icon may have.
+const NEAR_BLACK: u8 = 96;
+/// Largest difference between a grey pixel's channels (`#2e3436`, a usual panel grey, has 8).
+const MAX_GREY_SPREAD: u8 = 24;
+/// Share of an icon that may be brighter or more colourful than that: resampling leftovers, not a
+/// badge.
+const STRAY_SHARE: f32 = 0.02;
+/// Pixels fainter than this do not count: their colour is mostly rounding error.
+const MIN_COUNTED_ALPHA: u8 = 32;
+/// Contrast (WCAG 2) below which an icon is hard to see; 3 is what WCAG asks of graphics.
+const MIN_CONTRAST: f32 = 3.0;
+/// How much darker than the new colour the darkest parts of a recoloured icon are, so that a
+/// drawing in two dark greys stays a drawing.
+const SHADE_DEPTH: f32 = 0.4;
+
+/// WCAG relative luminance of an opaque sRGB colour.
+fn luminance([red, green, blue]: [u8; 3]) -> f32 {
+    let linear = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.0722f32.mul_add(
+        linear(blue),
+        0.2126f32.mul_add(linear(red), 0.7152 * linear(green)),
+    )
+}
+
+/// WCAG contrast ratio of two colours, 1 (the same) to 21.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A premultiplied pixel's own colour as `[R, G, B]`.
+fn straight_rgb([blue, green, red, alpha]: [u8; 4]) -> [u8; 3] {
+    let up = |c: u8| {
+        let full = (u32::from(c) * 255 + u32::from(alpha) / 2) / u32::from(alpha.max(1));
+        u8::try_from(full).unwrap_or(u8::MAX)
+    };
+    [up(red), up(green), up(blue)]
+}
+
+/// The brightest grey of a nearly black icon without colour; `None` for any other icon.
+fn darkness(img: &IconImage) -> Option<u8> {
+    let (mut total, mut stray, mut brightest) = (0.0_f32, 0.0_f32, 0_u8);
+    for px in img.bgra.as_chunks::<4>().0 {
+        let alpha = px[3];
+        if alpha < MIN_COUNTED_ALPHA {
+            continue;
+        }
+        let rgb = straight_rgb(*px);
+        let high = rgb.into_iter().max().unwrap_or(0);
+        let low = rgb.into_iter().min().unwrap_or(0);
+        total += f32::from(alpha);
+        if high > NEAR_BLACK || high - low > MAX_GREY_SPREAD {
+            stray += f32::from(alpha);
+        } else {
+            brightest = brightest.max(high);
+        }
+    }
+    (total > 0.0 && stray <= total * STRAY_SHARE).then_some(brightest)
+}
+
+/// `img` recoloured so that it can be seen on `background`, or `None` if it is fine as it is.
+///
+/// Only a nearly black icon without colour is ever changed, and only where it hardly stands out:
+/// black on a light bar stays black. The shape is kept, and so are differences between its greys.
+/// The new colour is `preferred` (the bar's text colour), or white or black if that would not
+/// stand out either.
+#[must_use]
+pub fn readable_on(img: &IconImage, background: Color32, preferred: Color32) -> Option<IconImage> {
+    let brightest = darkness(img)?;
+    let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+    let background = rgb(background);
+    if contrast([brightest; 3], background) >= MIN_CONTRAST {
+        return None;
+    }
+    let color = if contrast(rgb(preferred), background) >= MIN_CONTRAST {
+        rgb(preferred)
+    } else if contrast([255; 3], background) >= contrast([0; 3], background) {
+        [255; 3]
+    } else {
+        [0; 3]
+    };
+    let mut out = Vec::with_capacity(img.bgra.len());
+    for px in img.bgra.as_chunks::<4>().0 {
+        let alpha = px[3];
+        let grey = straight_rgb(*px).into_iter().max().unwrap_or(0);
+        let below = f32::from(brightest.saturating_sub(grey)) / f32::from(NEAR_BLACK);
+        let shade = below.mul_add(-SHADE_DEPTH, 1.0);
+        let part = |c: u8| {
+            // In range: a colour channel times 0.6 to 1.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let shaded = (f32::from(c) * shade).round().clamp(0.0, 255.0) as u8;
+            premultiply(shaded, alpha)
+        };
+        let [red, green, blue] = color;
+        out.extend_from_slice(&[part(blue), part(green), part(red), alpha]);
+    }
+    IconImage::new(img.width, img.height, out)
 }
 
 /// Decodes a PNG (any colour type and bit depth) into a premultiplied image.
@@ -706,6 +819,80 @@ mod tests {
         assert!(argb_pixmap_to_image(-1, 1, &data).is_none());
         assert!(argb_pixmap_to_image(2000, 1, &[0; 8000]).is_none());
         Ok(())
+    }
+
+    /// A 10 x 10 icon whose first `count` pixels are `first` and whose others are `rest`
+    /// (premultiplied `[B, G, R, A]`).
+    fn two_colours(first: [u8; 4], count: usize, rest: [u8; 4]) -> Option<IconImage> {
+        let pixels = [first.repeat(count), rest.repeat(100 - count)].concat();
+        IconImage::new(10, 10, pixels)
+    }
+
+    const DARK_BAR: Color32 = Color32::from_rgb(0x1c, 0x20, 0x1d);
+    const TEXT: Color32 = Color32::from_rgb(0xe6, 0xeb, 0xe4);
+
+    #[test]
+    fn a_dark_grey_icon_takes_the_text_colour_and_keeps_its_shape() -> TestResult {
+        // Opaque #2e3436, an edge pixel of the same grey at half alpha, black, and nothing.
+        let mut pixels = [0x36, 0x34, 0x2e, 255].repeat(97);
+        pixels.extend([0x1b, 0x1a, 0x17, 128, 0, 0, 0, 255, 0, 0, 0, 0]);
+        let icon = IconImage::new(10, 10, pixels).ok_or("icon")?;
+        let seen = readable_on(&icon, DARK_BAR, TEXT).ok_or("not changed")?;
+        assert_eq!(seen.pixel(0, 0), [0xe4, 0xeb, 0xe6, 255]);
+        let edge = seen.pixel(7, 9);
+        assert_eq!(edge[3], 128, "alpha is kept");
+        assert!(edge[1].abs_diff(0xeb / 2) <= 2, "{edge:?}");
+        assert_eq!(seen.pixel(9, 9), [0; 4]);
+        // The black part is still darker than the grey one, and visible.
+        let [_, green, _, _] = seen.pixel(8, 9);
+        assert!((140..0xd8).contains(&green), "{green}");
+        assert!(contrast([green; 3], [0x1c, 0x20, 0x1d]) > MIN_CONTRAST);
+        Ok(())
+    }
+
+    #[test]
+    fn coloured_bright_and_empty_icons_are_left_alone() -> TestResult {
+        let black = [0, 0, 0, 255];
+        for (what, first, count, rest) in [
+            ("navy", [70, 10, 10, 255], 100, black),
+            ("a red badge", [30, 20, 220, 255], 5, black),
+            ("a white drawing on black", [255; 4], 10, black),
+            ("mid grey", [140, 140, 140, 255], 100, black),
+            ("nothing", [0; 4], 100, black),
+            ("a faint shadow", [0, 0, 0, 20], 100, black),
+        ] {
+            let icon = two_colours(first, count, rest).ok_or("icon")?;
+            assert_eq!(readable_on(&icon, DARK_BAR, TEXT), None, "{what}");
+        }
+        // One stray pixel in a hundred does not make an icon colourful.
+        let stray = two_colours([30, 20, 220, 255], 1, black).ok_or("icon")?;
+        assert!(readable_on(&stray, DARK_BAR, TEXT).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn the_background_decides_whether_and_how_an_icon_changes() -> TestResult {
+        let black = two_colours([0, 0, 0, 255], 100, [0; 4]).ok_or("icon")?;
+        for light in [Color32::WHITE, Color32::from_rgb(0x80, 0x80, 0x80)] {
+            assert_eq!(readable_on(&black, light, TEXT), None);
+        }
+        // A text colour that cannot be seen either is no help.
+        let seen = readable_on(&black, DARK_BAR, Color32::from_rgb(0x30, 0x30, 0x30));
+        assert_eq!(seen.ok_or("not changed")?.pixel(0, 0), [255; 4]);
+        // A bar in a middle grey hides dark grey but not black.
+        let grey = two_colours([90, 90, 90, 255], 100, [0; 4]).ok_or("icon")?;
+        let middle = Color32::from_rgb(0x90, 0x90, 0x90);
+        let seen = readable_on(&grey, middle, middle).ok_or("not changed")?;
+        assert_eq!(seen.pixel(0, 0), [0, 0, 0, 255]);
+        Ok(())
+    }
+
+    #[test]
+    fn contrast_follows_wcag() {
+        assert!((contrast([0; 3], [255; 3]) - 21.0).abs() < 0.01);
+        assert!((contrast([9; 3], [9; 3]) - 1.0).abs() < 0.001);
+        // #767676 on white is the well-known 4.54.
+        assert!((contrast([0x76; 3], [255; 3]) - 4.54).abs() < 0.01);
     }
 
     #[test]
