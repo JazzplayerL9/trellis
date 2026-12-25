@@ -783,17 +783,21 @@ fn x11_windows_go_fullscreen_before_and_after_mapping() -> TestResult {
         b: 0,
         a: 255,
     };
-    let mut fb = Framebuffer::new(1920, 1080, black);
-    fx.server()?.state().composite_shm_windows_only(&mut fb);
     let green = Some(RgbaColor {
         r: 0x30,
         g: 0xb0,
         b: 0x50,
         a: 255,
     });
-    for (x, y) in [(0, 0), (1919, 0), (960, 5), (0, 1079), (1919, 1079)] {
-        assert_eq!(fb.get_pixel(x, y), green, "at {x},{y}");
-    }
+    let corners = [(0, 0), (1919, 0), (960, 5), (0, 1079), (1919, 1079)];
+    let drawn = |s: &HeadlessWaylandServer| {
+        let mut fb = Framebuffer::new(1920, 1080, black);
+        s.state().composite_shm_windows_only(&mut fb);
+        corners.map(|(x, y)| fb.get_pixel(x, y))
+    };
+    // Xwayland may send the first frame of the new size before the new part is painted.
+    fx.pump_until(wait, |s| drawn(s) == [green; 5])?;
+    assert_eq!(drawn(fx.server()?), [green; 5], "at {corners:?}");
 
     let small = ConfigureWindowAux::new().x(50).y(50).width(300).height(200);
     client.connection.configure_window(game, &small)?;
