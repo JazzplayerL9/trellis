@@ -27,7 +27,7 @@ if [ "${1:-}" = "autostart" ]; then
 fi
 
 # Desktop identity (matches DesktopNames=Trellis in trellis.desktop). Apps use it for
-# OnlyShowIn/NotShowIn, and xdg-desktop-portal looks for `trellis-portals.conf` (it lowercases
+# OnlyShowIn/NotShowIn, and xdg-desktop-portal reads `trellis-portals.conf` (it lowercases
 # the name). Display managers set DESKTOP_SESSION to the session file's path or name;
 # normalize it to the name.
 export XDG_CURRENT_DESKTOP="Trellis"
