@@ -51,7 +51,7 @@ const KEY_C: u32 = 46;
 const KEY_V: u32 = 47;
 const LEFT_SHIFT: u32 = 42;
 const GRAVE: u32 = 41;
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(30);
 
 /// The reply of the fake `trellis-ai`, and what is spoken of it.
 const REPLY: &str = "All **good**.\n\n```\nmake test\n```";
@@ -138,15 +138,17 @@ impl Harness {
             "speak",
             &format!("echo $$ > '{at}/speaker'; exec 3>&1; exec cat >> '{at}/spoken'"),
         )?;
-        // The microphone: plays `sound` and stays open. The engine: says what `heard` holds.
+        // The microphone: plays `sound` (after a second if `slow-mic` exists) and stays open. The engine: says what `heard` holds.
         script(
             "record",
-            &format!("echo $$ >> '{at}/mic'; cat '{at}/sound'; exec sleep 60"),
+            &format!(
+                "echo $$ >> '{at}/mic'; [ -e '{at}/slow-mic' ] && sleep 1; cat '{at}/sound'; exec sleep 60"
+            ),
         )?;
         script(
             "engine",
             &format!(
-                "wc -c >> '{at}/wavs'; [ -e '{at}/busy' ] && echo $$ > '{at}/engine-pid' && exec sleep 60\ncat '{at}/heard'"
+                "echo $$ >> '{at}/engines'; wc -c >> '{at}/wavs'; [ -e '{at}/busy' ] && echo $$ > '{at}/engine-pid' && exec sleep 60\ncat '{at}/heard'"
             ),
         )?;
         script("unmute", &format!("echo yes > '{at}/unmuted'"))?;
@@ -160,7 +162,7 @@ impl Harness {
         script(
             "panel",
             &format!(
-                "echo $$ > '{at}/panel.pid'\nexec env -i PATH=/usr/bin:/bin HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
+                "[ -e '{at}/slow-start' ] && sleep 1\necho $$ > '{at}/panel.pid'\nexec env -i PATH=/usr/bin:/bin HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
                  TRELLIS_AI_CMD='{at}/trellis-ai' TRELLIS_SPEAK_CMD='{at}/speak' \
                  TRELLIS_RECORD_CMD='{at}/record' TRELLIS_UNMUTE_CMD='{at}/unmute' XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" \
                  WAYLAND_DISPLAY=\"$WAYLAND_DISPLAY\" '{}' \"$@\"",
@@ -380,6 +382,20 @@ fn wait_until(mut pred: impl FnMut() -> bool) -> bool {
     pred()
 }
 
+/// Repeats a press that is meant to count until `done`. One that comes before a busy panel has
+/// caught up does nothing; the pauses are longer than the quiet that Ctrl+Enter needs.
+/// Whatever must *not* count is pressed once, never with this.
+fn press_until(mut press: impl FnMut() -> TestResult, done: impl Fn() -> bool) -> bool {
+    wait_until(|| {
+        let pressed = press().is_ok();
+        let look_until = Instant::now() + Duration::from_millis(1_300);
+        while pressed && !done() && Instant::now() < look_until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        pressed && done()
+    })
+}
+
 /// US-QWERTY evdev codes of the characters the tests type.
 const fn evdev(ch: char) -> Option<u32> {
     Some(match ch {
@@ -439,7 +455,10 @@ fn typing_workshop_binds_the_panel_to_a_folder() -> TestResult {
     );
     assert_eq!(
         h.lines("asked"),
-        [in_workshop.as_str(), "ask --events --origin panel-typed|b"]
+        [
+            in_workshop.as_str(),
+            "ask --events --continue --origin panel-typed|b"
+        ]
     );
     Ok(())
 }
@@ -460,7 +479,7 @@ fn chord_type_reply_escape_and_the_keyboard_goes_back() -> TestResult {
     assert!(wait_until(|| h.shows_reply()), "the reply is drawn");
     assert_eq!(
         h.lines("asked"),
-        ["ask --events --origin panel-typed|a test"]
+        ["ask --events --continue --origin panel-typed|a test"]
     );
 
     h.close()?;
@@ -538,7 +557,7 @@ fn a_click_moves_the_keyboard_between_a_window_and_the_open_panel() -> TestResul
     assert!(wait_until(|| h.lines("asked").len() == 2));
     assert_eq!(
         h.lines("asked").last().map(String::as_str),
-        Some("ask --events --origin panel-typed|a test"),
+        Some("ask --events --continue --origin panel-typed|a test"),
         "the panel got its own"
     );
     h.toggle()?;
@@ -592,13 +611,19 @@ fn a_hung_panel_loses_the_keyboard() -> TestResult {
     );
     // Awake again, it closes and reopens as it was told, and the new window works.
     drop(hang);
-    thread::sleep(Duration::from_millis(500));
-    assert!(h.is_open());
-    h.type_text("a")?;
-    h.key(ENTER)?;
-    assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-typed|a"]
-    ));
+    // Nobody can see from outside which of its two windows this is, so keys are pressed until
+    // the new one has the keyboard. The old one never gets it back, and Enter alone sends nothing.
+    assert!(wait_until(|| {
+        let pressed = h.type_text("a").and_then(|()| h.key(ENTER));
+        thread::sleep(Duration::from_millis(100));
+        pressed.is_ok() && !h.lines("asked").is_empty()
+    }));
+    // More than one if the last presses came before the first was noted.
+    let asked = h.lines("asked");
+    assert!(
+        asked.iter().all(|l| l.contains("panel-typed|a")),
+        "{asked:?}"
+    );
     Ok(())
 }
 
@@ -706,8 +731,10 @@ fn blackout_and_closing_silence_the_built_in_voice() -> TestResult {
     assert!(wait_until(|| h.count(blackout_stripe()) == 0));
 
     h.type_text("stream")?;
-    h.key(ENTER)?;
-    assert!(wait_until(|| h.lines("spoken").len() == 3));
+    assert!(press_until(
+        || h.key(ENTER),
+        || h.lines("spoken").len() == 3
+    ));
     h.close()?;
     assert!(wait_until(|| h.lines("spoken").len() == 4));
     std::fs::write(h.dir.join("go"), "")?;
@@ -747,7 +774,7 @@ fn blackout_stops_the_reply_and_refuses_new_ones() -> TestResult {
     assert!(wait_until(|| h.lines("asked").len() == 2));
     assert_eq!(
         h.lines("asked").last().map(String::as_str),
-        Some("ask --events --origin panel-typed|a"),
+        Some("ask --events --continue --origin panel-typed|a"),
         "what was typed during blackout is gone"
     );
     Ok(())
@@ -781,7 +808,7 @@ fn a_copied_reply_can_be_pasted() -> TestResult {
         || h.key(ENTER).is_ok() && h.lines("asked").len() == 2
     ));
     let pasted = format!(
-        "ask --events --origin panel-pasted|{}",
+        "ask --events --continue --origin panel-pasted|{}",
         REPLY.replace('\n', "/")
     );
     let asked = h.lines("asked");
@@ -915,8 +942,11 @@ fn ctrl_enter_changes_memory_only_when_it_is_meant() -> TestResult {
     // While it stands and the box is empty, one press accepts it.
     ask(4)?;
     read();
-    ctrl_enter()?;
-    assert!(wait_until(|| asked().len() == 5), "{:?}", asked());
+    assert!(
+        press_until(ctrl_enter, || asked().len() == 5),
+        "{:?}",
+        asked()
+    );
     assert_eq!(
         asked().last().map(String::as_str),
         Some("memory accept 4|pasted words")

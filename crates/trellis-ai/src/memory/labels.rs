@@ -160,7 +160,8 @@ pub trait Ledger {
 }
 
 /// The stand-in ledger `trellis-ai` keeps itself: one file of label names, for all
-/// providers' conversations together, removed by `trellis-ai new`.
+/// providers' conversations together. It moves with them ([`crate::conversations`]) and is
+/// removed by `trellis-ai new`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskLedger {
     file: PathBuf,
@@ -169,7 +170,7 @@ pub struct AskLedger {
 }
 
 /// The stand-in ledger's file name, in the folder of the remembered conversations.
-pub const LEDGER_FILE: &str = "conversation-labels";
+pub const LEDGER_FILE: &str = trellis_proto::ai_conversation::LABELS_FILE;
 
 impl AskLedger {
     /// The ledger in `dir` (the folder of [`crate::run::SessionStore`]).
