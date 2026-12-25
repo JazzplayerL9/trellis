@@ -330,6 +330,9 @@ impl MessageLayout {
                 w.gap(6);
                 w.fill = Fill::None;
             })),
+            Body::Mark(text) => self.tail.push(section(fonts, width, |w| {
+                w.label(text, Tone::Muted);
+            })),
             Body::Reply(reply) => self.reply(reply, width, fonts),
         }
         self.tail.push(section(fonts, width, |w| w.gap(12)));

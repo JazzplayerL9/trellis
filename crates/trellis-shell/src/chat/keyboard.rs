@@ -243,6 +243,7 @@ mod tests {
             Command::Close,
             Command::Stop,
             Command::New,
+            Command::Switch,
             Command::Talk,
         ] {
             assert_eq!(kb.pressed(28, &command), None);

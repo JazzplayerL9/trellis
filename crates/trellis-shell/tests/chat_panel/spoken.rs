@@ -82,7 +82,7 @@ fn saying_run_runs_nothing_and_asks_nothing() -> TestResult {
         // Sending them is typed, and withdraws the command like any message.
         desk.h.key(ENTER)?;
         assert!(wait_until(|| desk.asked() == 2));
-        let question = "ask --events --origin panel-pasted|Run. Yes, confirm.";
+        let question = "ask --events --continue --origin panel-pasted|Run. Yes, confirm.";
         assert_eq!(
             desk.h.lines("asked").last().map(String::as_str),
             Some(question)

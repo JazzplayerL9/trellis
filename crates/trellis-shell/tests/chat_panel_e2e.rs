@@ -455,7 +455,10 @@ fn typing_workshop_binds_the_panel_to_a_folder() -> TestResult {
     );
     assert_eq!(
         h.lines("asked"),
-        [in_workshop.as_str(), "ask --events --origin panel-typed|b"]
+        [
+            in_workshop.as_str(),
+            "ask --events --continue --origin panel-typed|b"
+        ]
     );
     Ok(())
 }
@@ -476,7 +479,7 @@ fn chord_type_reply_escape_and_the_keyboard_goes_back() -> TestResult {
     assert!(wait_until(|| h.shows_reply()), "the reply is drawn");
     assert_eq!(
         h.lines("asked"),
-        ["ask --events --origin panel-typed|a test"]
+        ["ask --events --continue --origin panel-typed|a test"]
     );
 
     h.close()?;
@@ -554,7 +557,7 @@ fn a_click_moves_the_keyboard_between_a_window_and_the_open_panel() -> TestResul
     assert!(wait_until(|| h.lines("asked").len() == 2));
     assert_eq!(
         h.lines("asked").last().map(String::as_str),
-        Some("ask --events --origin panel-typed|a test"),
+        Some("ask --events --continue --origin panel-typed|a test"),
         "the panel got its own"
     );
     h.toggle()?;
@@ -771,7 +774,7 @@ fn blackout_stops_the_reply_and_refuses_new_ones() -> TestResult {
     assert!(wait_until(|| h.lines("asked").len() == 2));
     assert_eq!(
         h.lines("asked").last().map(String::as_str),
-        Some("ask --events --origin panel-typed|a"),
+        Some("ask --events --continue --origin panel-typed|a"),
         "what was typed during blackout is gone"
     );
     Ok(())
@@ -805,7 +808,7 @@ fn a_copied_reply_can_be_pasted() -> TestResult {
         || h.key(ENTER).is_ok() && h.lines("asked").len() == 2
     ));
     let pasted = format!(
-        "ask --events --origin panel-pasted|{}",
+        "ask --events --continue --origin panel-pasted|{}",
         REPLY.replace('\n', "/")
     );
     let asked = h.lines("asked");
