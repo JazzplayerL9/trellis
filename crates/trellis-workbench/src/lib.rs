@@ -14,7 +14,7 @@
 //! * [`approval`]: asking the user, and what an approval is good for;
 //! * [`gateway`]: the list of tools and the decision about a call;
 //! * [`guard`]: Privacy Blackout and the lock;
-//! * [`serve`]: MCP on stdio.
+//! * [`mod@serve`]: MCP on stdio.
 //!
 //! It does **not** own the conversation (`trellis-ai`), the approval cards (`trellis-shell` and
 //! `trellis-supervisor`), or the background fixes of `trellis-workshop`, which share only the

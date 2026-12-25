@@ -4,7 +4,7 @@
 //! and no grant for the project folder. Its scripts can do whatever `SolidCraft` can, there. It
 //! can neither read the user's files nor find or reach a `SolidCraft` window that is open.
 //! Files go in and out one at a time, carried by the gateway ([`Action::OpenInCad`],
-//! [`Action::ExportFromCad`](crate::approval::Action::ExportFromCad)), after the user agreed.
+//! [`Action::ExportFromCad`]), after the user agreed.
 //!
 //! # The design between questions
 //! The gateway lives as long as one question. After every call that may change the design it is
