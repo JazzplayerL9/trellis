@@ -781,6 +781,30 @@ fn a_document_says_which_folder_it_is_in() -> TestResult {
     Ok(())
 }
 
+/// A file system may give a new folder the number of the one that is gone (this one may not, so
+/// it cannot be tried out here). When it was made tells them apart.
+#[test]
+fn a_folder_is_known_by_its_birth_and_the_supervisor_is_told() -> TestResult {
+    let home = Home::new("born")?;
+    let handlers = known_apps(&home)?;
+    home.write("Documents/a.txt", b"hi")?;
+    let folder = home.find("~/Documents").map_err(|c| format!("{c:?}"))?;
+    if let Ok(born) = std::fs::metadata(home.0.join("Documents"))?.created() {
+        let born = born.duration_since(std::time::UNIX_EPOCH)?;
+        let end = format!(":{}.{}", born.as_secs(), born.subsec_nanos());
+        assert!(folder.folder_stamp().ends_with(&end), "{end}");
+    }
+    for (path, with) in [
+        ("~/Documents/a.txt", None),
+        ("~/Documents", Some(("foot", &[][..]))),
+    ] {
+        let told = prepare(&home.0, &handlers, &ask(path, with))?.describe();
+        assert_eq!(told.folder_stamp, folder.folder_stamp(), "{path}");
+        assert!(told.chat_scope().is_some());
+    }
+    Ok(())
+}
+
 #[test]
 fn a_folder_on_a_cloud_mount_or_left_by_insync_counts_as_synced() -> TestResult {
     let home = Home::new("mounted")?;
