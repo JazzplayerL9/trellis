@@ -1,0 +1,15 @@
+#!/bin/sh
+# Pause compilers when the CPU package is hot; resume when it cools. Logs transitions.
+Z=$(for z in /sys/class/thermal/thermal_zone*; do [ "$(cat $z/type)" = x86_pkg_temp ] && echo $z; done | head -1)
+paused=0
+while true; do
+  t=$(( $(cat "$Z/temp") / 1000 ))
+  if [ $paused = 0 ] && [ $t -ge 92 ]; then
+    pkill -STOP -x rustc; pkill -STOP -x cargo; pkill -STOP -x cc1; pkill -STOP -x ld; paused=1
+    echo "$(date +%T) paused builds at ${t}C"
+  elif [ $paused = 1 ] && [ $t -le 80 ]; then
+    pkill -CONT -x rustc; pkill -CONT -x cargo; pkill -CONT -x cc1; pkill -CONT -x ld; paused=0
+    echo "$(date +%T) resumed builds at ${t}C"
+  fi
+  sleep 3
+done

@@ -1,0 +1,112 @@
+# STATE (keep current; read this first)
+
+Updated 2026-12-25, after the security review of `18982f8`.
+
+**Goal, in order:** (1) review fixes F1-F9 on `workshop-printers`, hand back, reviewer looks at F1-F5 again;
+(2) guided set-up for printers (Rule #12), with one question that offers SolidCraft if it is installed;
+(3) slicing on `workshop-slicing` (branch exists at `18982f8`, no changes; bring the fixes in first).
+Mock only throughout: no request to the real network, not even discovery.
+
+**Commits:** `18982f8` = piece 2 as reviewed. On top: a WIP commit with all of F1-F9.
+
+**Done in code:** F1 allow list (`printers/known.rs`, `gcode.rs`, macros read from `/printer/objects/list`);
+F2 plain numbers only; F3 card wording, `written.rs` (who wrote the file, by checksum), negative Z refused,
+comment values marked; F4 lone CR; F5 one free stop per printer and question, then a card, `printers/tell.rs`
+notifies in every case, "EMERGENCY STOP of X" line in the panel; F6 `Request::Settle`; F7 exit status 3;
+F8 `is_file_name`; F9 link not dumpable, zeroize, no Debug of the key, `file` cut; follow-up
+`trellis_sandbox::dialing` (gateway: TCP to the printers' ports only).
+**Differs from the review:** the gateway does NOT set PR_SET_DUMPABLE: the supervisor reads its
+`/proc/<pid>/exe` (role_verify) and would refuse its cards. It has RLIMIT_CORE 0 instead.
+
+**Proved so far:** clippy clean; all tests but two passed in the last full run; both were fixed after it and not
+yet run again. **Not proved:** the deliberate breaks for F1-F9 (`breaks.py fresh`), the older printer breaks
+(`breaks.py printers`), the fullest print card at 900 px with the new facts, real SolidCraft behind the sealed
+gateway (`real.sh` covers SolidCraft, not the seal), full `verify.sh`.
+
+**Next step:** read the result of `p2.sh` with BREAKS=fresh; fix; `breaks.py printers`; merge `dev`; `final.sh`
+(delete the old verify.log first); hand back. Do not edit the tree while breaks.py runs: it changes files and puts
+them back (`workshop-chat/bak-*` is the original if it was killed).
+
+**User's limits for both printers:** nozzle 300, bed 110 (set in their printers.toml at set-up, not in the code).
+
+---
+
+# Printers in workshop chats (piece 2), branch `workshop-printers`, from 4c4233c + dev. MOCK ONLY.
+
+## Design
+
+**No third-party MCP server.** The one set up in opencode (mcp-3d-printer-server 1.2.81, read, never
+started) is Node with 162 packages and about 60 tools, mostly for other printers, slicers and Blender. It
+takes host and key in every call, uploads by path, has no move tool and reports state its own way. An
+approval could not be tied to what it then does. For Klipper it wraps a small HTTP interface (Moonraker).
+Trellis speaks that itself, with a fixed list of typed requests. So "a new or changed tool of the server"
+cannot happen: the list is in Trellis's code.
+
+**Two programs.**
+- The gateway (`trellis-workbench-mcp`) has the tools, limits, cards and `printers.toml`. It connects a TCP
+  socket to the one configured address and does nothing else on the network.
+- `trellis-printer-link`: one process for each request. It gets that connected socket as stdin, locks
+  itself (seccomp: no new sockets, no connect; Landlock: no files, no TCP), then takes one typed request
+  from the gateway, speaks HTTP, and gives one typed answer back. Everything a printer sends is parsed there.
+
+**Is the network limit enforced by the system? Yes, without root,** for the program that handles what the
+printer sends: the kernel lets it use the one connection it was given and open no other. What stays with
+our code: the gateway chooses the address it connects to, from the config, before any byte of the printer
+is read. Limits by address for a whole process would need root (cgroup BPF; `IPAddressAllow=` does not
+work in a user's systemd).
+
+**Config** `~/.config/trellis/printers.toml` (own file: it holds keys; must be readable by the user only if
+it has one). Name, `address` (an IP address in a private range, no host names, so no name can be redirected),
+`port`, `api_key`, limits. The AI sees names only. Address and key are cut out of all text on its way out.
+
+**Tools**
+
+| Tool | Decision |
+|---|---|
+| printer_list, printer_status, printer_files, printer_file_info, printer_history | free |
+| printer_emergency_stop | free, see below |
+| printer_upload, printer_print, printer_pause, printer_resume, printer_cancel, printer_heat, printer_move, printer_home, printer_restart | card, every time |
+| raw G-code, macros, settings, deleting files, camera addresses | do not exist |
+
+**Raw G-code and macros: never, not with a card either.** A card is only worth something if a person can
+tell from it what will happen. `PRINT_START` or `SET_PIN PIN=x VALUE=1` does not say that; macros are
+programs in the printer's config; and no limit can hold for a text we cannot understand. The typed tools
+cover the ordinary needs, and the printer's own web page the rest.
+
+**Emergency stop without a card.** It switches heaters and motors off; the worst it can do is ruin a print.
+A card could come too late, or not at all outside the panel. Risk accepted: text from outside could talk
+the model into it. Starting again (`printer_restart`) needs a card. Pause and cancel need one: not urgent.
+
+**The yes is bound to the state.** The state is read for the card (ready, job, file, temperatures wanted,
+position, homed) and again right after the yes; any difference that matters refuses. For a print the file on
+the printer is read and checked before the card, and its size and date again after the yes.
+
+**Limits, also after a yes.** Temperatures and moves from the config, defaults low (nozzle 250, bed 100,
+10 mm a move, nozzle never below 5 mm). A print file is scanned: temperatures above the limits and commands
+that run programs, change the config or move without checks refuse the upload and the print. The printer's
+own macros in it are named on the card.
+
+**Never hanging.** 3 s to connect, 10 s for an answer, longer for uploads and moves. When an action was
+sent and no answer came, it says so: it may have happened.
+
+## Status
+
+Done on 18982f8 Merge dev (CI) into workshop-printers. verify.sh passed on c84659a (1948 tests); after it only dev's CI commit was merged.
+Changes against the plan above: nothing. Details: docs/research/workshop-printers.md.
+
+# Design: guided set-up (step 2, not begun in code)
+
+`trellis-workshop-setup` (bin in trellis-workbench, module `setup/`): one command, no arguments needed.
+1. SolidCraft: if installed and not in mcp.toml, one question; appends the entry (keeps the file's text).
+2. Printers that announce themselves: `avahi-browse --resolve --parsable --terminate _moonraker._tcp` (Moonraker's
+   `[zeroconf]`; documentation names no service type, so check that at the first real run). No scan.
+3. If OrcaSlicer has machine profiles: one question, then print_host from them (read only). `.local` names go through
+   `avahi-resolve`, other names are refused as in printers.toml.
+4. A numbered list by name; the user picks; one read-only request each through `trellis-printer-link` (new
+   `Request::About`: the state query plus `configfile=settings` for max_temp). 401: ask for the key, not shown.
+5. Limits suggested: hottest filament profile, never above the printer's own max_temp or our ceiling; Enter accepts.
+   `--nozzle-max/--bed-max` set the suggestion (this user: 300 and 110).
+6. Appends to printers.toml, checks the whole with `config::parse`, writes a new file 0600 and renames it.
+Stand-ins in tests: scripts for the avahi programs, the stub printer, invented profiles. PROMPT of workshop chats
+tells the user about the command when printer or SolidCraft tools are missing.
+Steps before: 1F 2N (find IP, copy example, edit, chmod). Goal: 1T and Enters.

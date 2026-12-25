@@ -1,0 +1,54 @@
+# Trellis Desktop: tracker and hand-off
+
+Everything needed to continue Trellis from any computer, with any AI model or none. Updated 2026-12-25.
+This branch (`handoff`) holds the tracker, builders' notes, plans and release scripts. Finished code is in
+[`dev`](https://github.com/JazzplayerL9/trellis/tree/dev), stable code in `main`, unfinished code in the `wip/*` branches ([CODE.md](CODE.md)).
+
+## Start here
+1. `git clone https://github.com/JazzplayerL9/trellis && cd trellis && git checkout dev`
+2. Read `AGENTS.md` (binding rules), `README.md` (build and install), `STATUS.md` (what works, what's unconfirmed), `docs/ROADMAP.md`.
+3. Pick the first open row below, read its note in [notes/](notes), and `git checkout wip/NAME`. A `wip` branch is one snapshot on top of `dev`, saved as it was: it may not compile. Bring it up to date with `dev` first.
+4. Before anything goes to `dev`: `./scripts/verify.sh` passes. `main` only with the owner's OK. Never force-push.
+5. Nothing here needs a particular AI. Trellis' own assistant works with several providers, see `docs/CONFIGURATION.md`.
+
+## Goal
+A desktop with a capable assistant at its centre: it sees what it's allowed to see, speaks and listens, builds small tools, helps in the workshop, and asks before anything that matters. Beside it, everything a daily desktop needs.
+
+## To-do, in order of priority
+| P | What | State | Where | Before it ships |
+|---|---|---|---|---|
+| 1 | AI chats end after 30 idle minutes, a key continues | merged, in full check | dev | install, try |
+| 1 | Push-to-talk: short taps judged by event time; idle-chat follow-ups | testing | wip/late-tap, notes/voice.md | merge |
+| 1 | Talk to the AI without its window; profiles quiet, standard, silent | next | notes/voice.md | security review |
+| 1 | Web search for the AI, provider swappable, off by default | testing | wip/web-lookup, plans/ai-data-safety.md | security review |
+| 1 | The AI configures Trellis: one card per change, undo, reset, history; same by command line | after web search | notes/ai-actions.md | security review |
+| 2 | Stay-awake cup always in the bar; click cycles, right click has levels and timers | building | wip/bar-awake | merge |
+| 2 | Voice profiles, settings program with a voice page and a test box | building | wip/voice-profiles | owner listens to samples |
+| 2 | Mouse move and resize, middle-click paste, pointer lock, activation; then ext-workspace, data-control | building | wip/daily-input | merge |
+| 2 | Screenshots with an area picker | after talking without a window | - | merge |
+| 2 | 3D printers in workshop chats: fix review findings, then guided set-up | fixing | wip/workshop-printers | re-review; first real contact only with the owner beside the printer |
+| 2 | Slicing with the user's own OrcaSlicer profiles | after printers | plans in notes/workshop-printers.md | security review |
+| 3 | Trellis usable in pieces | building | wip/pieces, plans/pieces.md | merge in steps |
+| 3 | Animated demo for the README | recording | wip/readme-demo | owner sees it first |
+| 3 | Easy by default: first start that sets itself up, one-command install, keyboard layout from the system, key sheet, Wi-Fi and Bluetooth, step counts in tests | audited | plans/easy-audit.md | - |
+| 3 | Calendar (local synced copy) | not started | plans/ai-data-safety.md | security review |
+| 4 | Screen sharing (portal), changeable shortcuts, keyboard layouts, touch and gestures, fractional scaling | not started | - | - |
+| 4 | More settings pages, own routines, automatic profiles, wake word, phone | not started | - | - |
+
+Known bugs and small items: `STATUS.md`, "Open problems". New since: `input.xkb_layout` is accepted but does nothing; `Super+Shift+E` logs out without asking; the default provider list falls through to the next provider without asking; `trellis-comp --headless` sends no frame callbacks; tray programs started by hand are lost on reload.
+
+## Decisions that hold
+- **Desktop:** follow desktop standards; usable whole, in pieces or one at a time; easy by default, measured in steps; no distracting pop-ups or stolen focus; everything can be undone or set back to its default; providers are swappable.
+- **AI permissions:** opening documents: asked once. Office files, other folders and programs with options: a card each time; macros never. Terminal commands: a card with the exact command and folder, every time. Typed text may be used for a web search; what was read from the screen or files may not. Remembering something said aloud: reviewed and confirmed. The AI never changes its own permissions, the provider list, memory rules, the lock or Privacy Blackout, and never deletes tools the user kept.
+- **Workshop:** designing is free; opening, overwriting and exporting ask. Printers: looking is free; upload, print, heat, move and settings each need a card. Temperature limits are set per printer by the owner. Tests use stand-ins, never a real printer.
+- **Reviews:** each AI feature that touches permissions gets an independent security review before it ships.
+- **Web search:** Claude's built-in search first; DuckDuckGo doesn't allow programs.
+- **Pieces:** git tags before crates.io; `trellis-*` names stay; the shared crate stays; "pin the version", no promise of support.
+
+## Release
+Scripts in [scripts/](scripts) show the routine (paths are from one computer, adjust them): `bundle.sh` checks, pushes `dev` and builds the package from [packaging/](packaging); `install-bundle.sh` installs, reloads, and goes back by itself if the desktop doesn't answer. Tests never touch the running desktop.
+
+## Rules for this tracker
+- A new wish, decision, merge or finished piece changes this page in the same sitting. Finished rows go; git keeps the history.
+- Each builder keeps a note: goal, commits, what's proved, what isn't, next step.
+- This is public: no names, addresses, keys, home paths, places or anything personal.

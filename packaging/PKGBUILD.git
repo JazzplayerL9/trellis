@@ -1,0 +1,124 @@
+# Maintainer: Trellis Desktop Contributors
+pkgname=trellis-desktop-git
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc="Exploratory Rust + Wayland living desktop environment (git dev branch)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/JazzplayerL9/trellis"
+license=('MIT')
+depends=(
+    'dbus'
+    'fontconfig'  # fc-match picks the shell's fonts (trellis-shell::text)
+    'libdrm'
+    'libinput'
+    'libxkbcommon'
+    'mesa'
+    'pam'
+    'pipewire'
+    'seatd'
+    'sqlite'
+    'systemd-libs'
+    'ttf-font'  # any scalable font (noto-fonts, ttf-dejavu, ...) for shell text
+    'wayland'
+)
+makedepends=(
+    'cargo'
+    'git'
+    'pkgconf'
+    'rust'
+)
+optdepends=(
+    'upower: battery and AC telemetry in trellis-supervisor'
+    'power-profiles-daemon: power profile switching in trellis-supervisor'
+    'wireplumber: PipeWire session management for audio controls'
+    'foot: lightweight Wayland terminal emulator'
+    'xorg-xwayland: run legacy X11 applications (VLC 3.0 Qt5, Steam, etc.)'
+    'shpool: terminals (and the programs running in them) survive trellis-reload (AUR)'
+    'fprintd: fingerprint authentication on the Trellis lock screen'
+    'bubblewrap: sandbox for the commands of the Workshop worker (Claude Code)'
+    'socat: needed by the same sandbox'
+    'bemenu-wayland: the themed Super+R launcher menu (without it Super+R falls back to foot + trellis-shell --launcher)'
+    'j4-dmenu-desktop: lists .desktop apps for the Super+R bemenu launcher'
+)
+provides=('trellis-desktop')
+conflicts=('trellis-desktop' 'trellis-desktop-local')
+source=("trellis::git+https://github.com/JazzplayerL9/trellis.git#branch=dev")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "${srcdir}/trellis"
+    printf "0.1.0.r%s.g%s" \
+        "$(git rev-list --count HEAD)" \
+        "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+    cd "${srcdir}/trellis"
+    export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "${srcdir}/trellis"
+    export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+    export CARGO_TARGET_DIR="${srcdir}/target"
+    # Keep build-machine paths out of the binaries (panic locations, generated bindings).
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${srcdir}=/build --remap-path-prefix=${HOME}/.cargo/registry=/cargo"
+    cargo build --frozen --release --workspace
+}
+
+check() {
+    cd "${srcdir}/trellis"
+    export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+    export CARGO_TARGET_DIR="${srcdir}/target"
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${srcdir}=/build --remap-path-prefix=${HOME}/.cargo/registry=/cargo"
+    cargo test --frozen --workspace
+}
+
+package() {
+    cd "${srcdir}/trellis"
+    local target_dir="${srcdir}/target/release"
+
+    # Binaries
+    install -Dm755 "${target_dir}/trellis-comp" "${pkgdir}/usr/bin/trellis-comp"
+    # Stay awake on demand (`trellis-awake on|sleep|off|toggle|status`).
+    install -Dm755 "${target_dir}/trellis-awake" "${pkgdir}/usr/bin/trellis-awake"
+    install -Dm755 "${target_dir}/trellis-supervisor" "${pkgdir}/usr/bin/trellis-supervisor"
+    # Sandbox launcher for AI/MCP helpers; trellis-supervisor looks for it in its own directory.
+    install -Dm755 "${target_dir}/trellis-sandbox-exec" "${pkgdir}/usr/bin/trellis-sandbox-exec"
+    install -Dm755 "${target_dir}/trellis-mcp" "${pkgdir}/usr/bin/trellis-mcp"
+    install -Dm755 "${target_dir}/trellis-workshop" "${pkgdir}/usr/bin/trellis-workshop"
+    install -Dm755 "${target_dir}/trellis-shot" "${pkgdir}/usr/bin/trellis-shot"
+    install -Dm755 "${target_dir}/trellis-ai" "${pkgdir}/usr/bin/trellis-ai"
+    install -Dm755 "${target_dir}/trellis-speak" "${pkgdir}/usr/bin/trellis-speak"
+    install -Dm755 "${target_dir}/trellis-desktop-mcp" "${pkgdir}/usr/bin/trellis-desktop-mcp"
+    install -Dm755 "${target_dir}/trellis-shell" "${pkgdir}/usr/bin/trellis-shell"
+    install -Dm755 "${target_dir}/trellis-conjure" "${pkgdir}/usr/bin/trellis-conjure"
+    install -Dm755 "${target_dir}/trellis-safe-shell" "${pkgdir}/usr/bin/trellis-safe-shell"
+    install -Dm755 "${target_dir}/trellis-boot-guard" "${pkgdir}/usr/bin/trellis-boot-guard"
+    install -Dm755 "${target_dir}/trellis-rescue-tui" "${pkgdir}/usr/bin/trellis-rescue-tui"
+    install -Dm755 "systemd/trellis-session" "${pkgdir}/usr/bin/trellis-session"
+    install -Dm755 "systemd/trellis-reload" "${pkgdir}/usr/bin/trellis-reload"
+
+    # PAM stack for trellis-shell --lock
+    install -Dm644 "systemd/trellis-lock.pam" \
+        "${pkgdir}/etc/pam.d/trellis-lock"
+
+    # Wayland display-manager session entry
+    install -Dm644 "systemd/trellis.desktop" \
+        "${pkgdir}/usr/share/wayland-sessions/trellis.desktop"
+
+    # systemd --user session target & services
+    install -Dm644 "systemd/trellis-session.target" \
+        "${pkgdir}/usr/lib/systemd/user/trellis-session.target"
+    install -Dm644 "systemd/trellis-supervisor.service" \
+        "${pkgdir}/usr/lib/systemd/user/trellis-supervisor.service"
+    install -Dm644 "systemd/trellis-shell.service" \
+        "${pkgdir}/usr/lib/systemd/user/trellis-shell.service"
+    install -Dm644 "systemd/trellis-conjure.service" \
+        "${pkgdir}/usr/lib/systemd/user/trellis-conjure.service"
+
+    # License & attribution
+    install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 "ATTRIBUTION.md" "${pkgdir}/usr/share/licenses/${pkgname}/ATTRIBUTION.md"
+}
