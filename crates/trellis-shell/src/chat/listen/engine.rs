@@ -11,7 +11,8 @@
 //!
 //! # Research
 //! `whisper.cpp` 1.9 (MIT): `examples/cli/cli.cpp` (`-f -` reads a WAV from stdin and turns
-//! printing off, see [`WHISPER_ARGS`]; `-np` leaves only the text on stdout) and `ggml-vulkan.cpp` (device selection).
+//! printing off unless an output format is asked for; `-np` leaves only the text on stdout) and
+//! `ggml-vulkan.cpp` (device selection).
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
