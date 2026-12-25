@@ -15,14 +15,17 @@
 //!
 //! ## A private D-Bus
 //! [`PrivateBus`] runs a throwaway `dbus-daemon`, so bus tests never see the host session bus.
+//! [`FakeLogind`] is a stand-in `systemd-logind` on one: it only writes down what it is asked.
 
 mod dbus;
+mod logind;
 
 use std::io;
 use std::path::Path;
 use std::process::Command;
 
 pub use dbus::PrivateBus;
+pub use logind::{FakeLogind, HeldLock};
 
 /// Writes `contents` to `dest` with mode `0755`, race-free with respect to other test threads
 /// spawning processes (see the crate docs).

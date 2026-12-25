@@ -11,3 +11,7 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+tokio.workspace = true
+zbus.workspace = true

@@ -49,6 +49,10 @@
 //!   locked; [`awake_battery`] turns the `sleep` level off before a laptop runs flat, and
 //!   [`awake_reload`] keeps its logind lock held while the compositor reloads.
 //!
+//! - [`power_button`]: what a press of the power button does; [`power_key_lock`] keeps logind from
+//!   powering off meanwhile, [`logind`] makes the calls, [`power_losses`] names what an action
+//!   would close, and the `power_menu` submodule of [`wayland_headless`] runs the menu.
+//!
 //! **Cheap redraws:** `wl_shm` commits copy and upload only their damage (the
 //! `shm_store` / `buffer_ingest` submodules of `wayland_headless`, `shm_upload` in
 //! `gles_composite`), the `--drm` loop sleeps until something needs it (`wayland_drm`'s `wake`
@@ -79,10 +83,14 @@ pub mod headless_render;
 pub mod launcher;
 pub mod layer_geometry;
 pub mod layout;
+pub mod logind;
 pub mod look;
 pub mod media_keys;
 pub mod perf_stats;
 pub mod persistence;
+pub mod power_button;
+pub mod power_key_lock;
+pub mod power_losses;
 pub mod privacy;
 pub mod reload;
 pub mod reload_guard;

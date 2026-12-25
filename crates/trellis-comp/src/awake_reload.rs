@@ -91,8 +91,22 @@ pub fn helper_program() -> PathBuf {
 /// # Errors
 /// Returns the I/O error if `program` cannot be started.
 pub fn spawn_holder(program: &Path, runtime_dir: &Path, lock: OwnedFd) -> std::io::Result<Child> {
+    spawn_holder_for(HOLD_COMMAND, program, runtime_dir, lock)
+}
+
+/// As [`spawn_holder`], for the lock that `command` holds ([`HOLD_COMMAND`] or
+/// [`crate::power_key_lock::HOLD_COMMAND`]).
+///
+/// # Errors
+/// Returns the I/O error if `program` cannot be started.
+pub fn spawn_holder_for(
+    command: &str,
+    program: &Path,
+    runtime_dir: &Path,
+    lock: OwnedFd,
+) -> std::io::Result<Child> {
     Command::new(program)
-        .arg(HOLD_COMMAND)
+        .arg(command)
         .env("XDG_RUNTIME_DIR", runtime_dir)
         .stdin(Stdio::from(lock))
         .stdout(Stdio::null())

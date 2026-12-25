@@ -143,6 +143,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+B` | Screen off now |
 | `Super+Ctrl+R` | Reload Trellis (press twice if it warns that a program would end) |
 | `Super+Ctrl+Shift+R` | Safe mode |
+| Power button / `Super+Escape` | Power menu: lock, sleep, restart, shut down, log out |
 | `Super+Shift+E` | Log out, at once and without asking |
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
 | Volume, mute, microphone mute, brightness, play, next, previous, stop | What the key says, also while locked |
