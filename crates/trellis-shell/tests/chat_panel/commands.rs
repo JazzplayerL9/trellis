@@ -190,11 +190,11 @@ impl Desk {
     fn propose(&self) {
         let token = self.token();
         let mut last = None;
-        let taken = wait_until(|| {
+        let shown = wait_until(|| {
             last = self.propose_for(&token, COMMAND).ok();
             matches!(last, Some(Ok(_)))
         });
-        assert!(taken, "{last:?}");
+        assert!(shown, "{last:?}");
         assert!(wait_until(|| self.shows_card()), "the card is drawn");
     }
 

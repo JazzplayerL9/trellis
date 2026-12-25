@@ -12,8 +12,8 @@
 //! is that a command with an accented file name cannot be proposed.
 //!
 //! # Nothing keeps a command away from Trellis's own AI
-//! A command runs as the user, so one that calls `trellis-ai` could teach it something for good
-//! or print private notes. **Nothing prevents that.** [`TerminalCommand::validate`] matches the
+//! A command runs as the user, so one that calls `trellis-ai` or edits its files could teach
+//! it something for good or print private notes. **Nothing prevents that.** [`TerminalCommand::validate`] matches the
 //! text and turns away commands that name Trellis's AI programs or its settings and state
 //! folders. That helps against plain mistakes only: a variable, a pattern or a script gets
 //! around it.
@@ -21,8 +21,9 @@
 //! There is no sandbox. `bwrap` could hide those folders, but it sets `no_new_privs`, so `sudo`
 //! would stop working, and as long as the command has the user's session bus
 //! (`systemd-run --user`) and start-up files such as `~/.bashrc`, it should still get out (not
-//! tried). So `trellis-ai` must not take a call as coming from the user, for example by asking
-//! on a card of its own. That is not built.
+//! tried). Instead `trellis-ai` does not take a call from a command as the user's own words:
+//! what `memory add` or a forged `ask --origin` brings waits for review and reaches no model
+//! until the user accepts it (`trellis_ai::memory`). That too is a hurdle, not a boundary.
 //!
 //! # Warnings are not a security boundary
 //! [`warnings`] points out `sudo`, text fed to something that runs it, and common ways to

@@ -90,7 +90,7 @@ impl Harness {
             text: STREAMED.into(),
         });
         let done = encode_line(&AiEvent::Done {
-            provider: AiProvider::Local,
+            provider: Some(AiProvider::Local),
             result: reply.into(),
             cost_usd: None,
         });
@@ -371,7 +371,10 @@ fn chord_type_reply_escape_and_the_keyboard_goes_back() -> TestResult {
     h.type_text("a test")?;
     h.key(ENTER)?;
     assert!(wait_until(|| h.shows_reply()), "the reply is drawn");
-    assert_eq!(h.lines("asked"), ["ask --events|a test"]);
+    assert_eq!(
+        h.lines("asked"),
+        ["ask --events --origin panel-typed|a test"]
+    );
 
     h.close()?;
     h.type_text("fore")?;
@@ -448,7 +451,7 @@ fn a_click_moves_the_keyboard_between_a_window_and_the_open_panel() -> TestResul
     assert!(wait_until(|| h.lines("asked").len() == 2));
     assert_eq!(
         h.lines("asked").last().map(String::as_str),
-        Some("ask --events|a test"),
+        Some("ask --events --origin panel-typed|a test"),
         "the panel got its own"
     );
     h.toggle()?;
@@ -506,7 +509,9 @@ fn a_hung_panel_loses_the_keyboard() -> TestResult {
     assert!(h.is_open());
     h.type_text("a")?;
     h.key(ENTER)?;
-    assert!(wait_until(|| h.lines("asked") == ["ask --events|a"]));
+    assert!(wait_until(
+        || h.lines("asked") == ["ask --events --origin panel-typed|a"]
+    ));
     Ok(())
 }
 
@@ -655,7 +660,7 @@ fn blackout_stops_the_reply_and_refuses_new_ones() -> TestResult {
     assert!(wait_until(|| h.lines("asked").len() == 2));
     assert_eq!(
         h.lines("asked").last().map(String::as_str),
-        Some("ask --events|a"),
+        Some("ask --events --origin panel-typed|a"),
         "what was typed during blackout is gone"
     );
     Ok(())
@@ -687,7 +692,10 @@ fn a_copied_reply_can_be_pasted() -> TestResult {
     thread::sleep(Duration::from_millis(400));
     h.key(ENTER)?;
     assert!(wait_until(|| h.lines("asked").len() == 2));
-    let pasted = format!("ask --events|{}", REPLY.replace('\n', "/"));
+    let pasted = format!(
+        "ask --events --origin panel-pasted|{}",
+        REPLY.replace('\n', "/")
+    );
     let asked = h.lines("asked");
     assert_eq!(asked.last().map(String::as_str), Some(pasted.as_str()));
     Ok(())

@@ -103,6 +103,8 @@ pub(super) enum Incoming {
     Confirm(u64, ConfirmMessage),
     /// Clipboard text.
     Pasted(String),
+    /// What a memory command (undo) said.
+    Memory(String),
     /// Why the built-in voice cannot speak.
     VoiceProblem(String),
 }
@@ -286,6 +288,12 @@ impl App {
             Incoming::Confirm(id, message) => self.on_confirm(id, message),
             Incoming::Pasted(text) => {
                 if self.panel.is_some() && self.model.paste(&text) {
+                    self.dirty = true;
+                }
+            }
+            Incoming::Memory(said) => {
+                if !self.model.blackout() {
+                    self.model.set_notice(&said);
                     self.dirty = true;
                 }
             }
@@ -509,6 +517,16 @@ impl App {
         })
     }
 
+    /// Runs `trellis-ai memory ARGS` on a thread; what it says becomes the notice.
+    fn memory(&self, args: Vec<String>) {
+        let sender = self.sender.clone();
+        let program = self.ai.clone();
+        std::thread::spawn(move || {
+            let said = super::runner::memory_command(&program, &args);
+            let _ = sender.send(Incoming::Memory(said));
+        });
+    }
+
     fn stop_run(&mut self) {
         self.end_question();
         if self.model.stop()
@@ -564,6 +582,7 @@ impl App {
             Command::New => self.click(Hit::New),
             Command::Copy => self.copy(None),
             Command::Paste => self.paste(),
+            Command::MemoryUndo => self.memory(vec!["undo".to_owned()]),
             Command::Insert(text) => {
                 self.model.editor.insert(&text);
             }

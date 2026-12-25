@@ -306,7 +306,8 @@ allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "
   terminal, **with all your rights and no sandbox**. Read it first: the warnings on the card, and
   the refusal of commands that name Trellis's own AI programs or folders, only look at the text and
   protect against nothing deliberate, and a card without a warning is not a safe one. An approved
-  command can change your settings and what the AI remembers. The AI is not told what the command
+  command can change your settings and what the AI remembers (what it adds with `trellis-ai memory`
+  waits for your review, but it could edit the file itself). The AI is not told what the command
   printed, but it can look at the new window like at any other.
 
 What the AI can see and do is described under

@@ -1,0 +1,347 @@
+//! Tests of `trellis-ai memory`.
+
+use std::cell::RefCell;
+
+use clap::Parser;
+
+use super::*;
+use crate::memory::file::tests::{Temp, TestResult};
+use crate::memory::store::Limits;
+use crate::watch::POLL;
+use crate::watch::tests::clear;
+
+#[derive(Debug, Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: MemoryCommand,
+}
+
+fn now() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_798_000_000, 0).unwrap_or_default()
+}
+
+/// A terminal with scripted answers and a scripted editor.
+struct Desk {
+    store: Store,
+    /// What `confirm` answers; `None` is "not a terminal".
+    answer: Option<bool>,
+    /// What the "editor" writes into the file.
+    typed: Option<String>,
+    asked: RefCell<Vec<String>>,
+    /// Whether the local model is on this machine.
+    local_here: bool,
+}
+
+impl Desk {
+    fn new(temp: &Temp) -> Self {
+        let limits = Limits {
+            max_entries: 10,
+            max_entry_chars: 80,
+        };
+        Self {
+            store: Store::new(temp.0.join("memory"), limits),
+            answer: None,
+            typed: None,
+            asked: RefCell::default(),
+            local_here: true,
+        }
+    }
+
+    /// Runs `trellis-ai memory ARGS` under `watch` and returns what it printed.
+    fn run_under(&self, watch: &Watch, args: &[&str]) -> Result<String, CliError> {
+        let cli = Cli::try_parse_from(std::iter::once("memory").chain(args.iter().copied()))
+            .map_err(|e| CliError::Failed(e.to_string()))?;
+        let mut out = Vec::new();
+        let mut confirm = |question: &str| {
+            self.asked.borrow_mut().push(question.to_owned());
+            self.answer
+        };
+        let mut edit = |path: &Path| {
+            self.typed.as_ref().map_or(Ok(()), |text| {
+                std::fs::write(path, text).map_err(|e| e.to_string())
+            })
+        };
+        let mut term = Terminal {
+            out: &mut out,
+            confirm: &mut confirm,
+            edit: &mut edit,
+            local_here: self.local_here,
+        };
+        run(cli.command, &self.store, watch, &mut term, now())?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    fn run(&self, args: &[&str]) -> Result<String, CliError> {
+        self.run_under(&clear(), args)
+    }
+}
+
+fn failed(result: Result<String, CliError>) -> String {
+    match result {
+        Err(CliError::Failed(why)) => why,
+        other => format!("unexpected: {other:?}"),
+    }
+}
+
+/// Part of the test below: entry 2 is local only and in use when this begins.
+fn sharing_asks_and_new_text_waits(desk: &mut Desk) -> TestResult {
+    // Letting a local-only entry travel is asked on the terminal; a script cannot.
+    assert!(failed(desk.run(&["edit", "2", "--shared"])).contains("needs a terminal"));
+    desk.answer = Some(false);
+    assert_eq!(failed(desk.run(&["edit", "2", "--shared"])), "not shared");
+    assert!(desk.store.load()?.get(2).is_some_and(|e| e.local_only));
+    desk.answer = Some(true);
+    // New text makes the entry wait again.
+    assert_eq!(
+        desk.run(&[
+            "edit",
+            "2",
+            "--shared",
+            "--text",
+            "I see Dr. Imani on Tuesdays"
+        ])?,
+        "Entry 2 now: [to review, not used] I see Dr. Imani on Tuesdays\n"
+    );
+    desk.answer = None;
+    assert_eq!(
+        desk.run(&["edit", "2", "--local-only"])?,
+        "Entry 2 now: [to review, not used] [local only] I see Dr. Imani on Tuesdays\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn add_list_show_edit_forget_and_undo() -> TestResult {
+    let temp = Temp::new("cli-basics")?;
+    let mut desk = Desk::new(&temp);
+    assert_eq!(desk.run(&["list"])?, "Nothing is remembered.\n");
+    // What arrives on the command line waits: a command the model proposed could be the
+    // one calling. No model is given it until the user accepts the exact text.
+    assert_eq!(
+        desk.run(&["add", "I", "prefer", "dark wallpapers"])?,
+        "Kept for review as entry 1 (not used until you accept it: trellis-ai memory approve \
+         1): I prefer dark wallpapers\n"
+    );
+    assert!(
+        desk.run(&["add", "--local-only", "I see Dr. Imani on Mondays"])?
+            .starts_with("Kept for review as entry 2 (not used")
+    );
+    assert_eq!(
+        desk.run(&["list"])?,
+        "   1  2026-12-23  cli   [to review, not used] I prefer dark wallpapers\n   \
+         2  2026-12-23  cli   [to review, not used] [local only] I see Dr. Imani on Mondays\n"
+    );
+    for entry in desk.store.load()?.entries {
+        assert_eq!(held(&entry, desk.store.limits()), Some(Held::Unapproved));
+        assert_eq!(entry.source, Source::Cli);
+    }
+    assert!(failed(desk.run(&["approve", "1"])).contains("needs a terminal"));
+    desk.answer = Some(true);
+    assert!(
+        desk.run(&["approve", "1"])?
+            .ends_with("Entry 1 is now in use: I prefer dark wallpapers\n")
+    );
+    desk.run(&["approve", "2"])?;
+    desk.answer = None;
+    let shown = desk.run(&["show", "2"])?;
+    for line in [
+        "entry:    2",
+        "text:     I see Dr. Imani on Mondays",
+        "saved:    2026-12-23T04:26:40Z",
+        "source:   cli",
+        "labels:   private",
+        "local:    yes",
+        "approved: yes",
+        "use:      given to the local model only",
+    ] {
+        assert!(shown.lines().any(|l| l == line), "{line} in {shown}");
+    }
+    let away = Desk {
+        local_here: false,
+        ..Desk::new(&temp)
+    };
+    assert!(
+        away.run(&["show", "2"])?
+            .contains("use:      given to no model: it is local only, and [ai.local] endpoint is another machine"),
+        "a local model on another machine does not get it"
+    );
+    assert_eq!(failed(desk.run(&["show", "9"])), "there is no entry 9");
+    sharing_asks_and_new_text_waits(&mut desk)?;
+    assert!(failed(desk.run(&["edit", "2"])).contains("say what to change"));
+    assert!(
+        desk.run(&["edit", "2", "--shared", "--local-only"])
+            .is_err()
+    );
+    assert_eq!(
+        desk.run(&["forget", "1", "2"])?,
+        "Forgot entry 1: I prefer dark wallpapers\nForgot entry 2: I see Dr. Imani on Tuesdays\n"
+    );
+    assert_eq!(
+        desk.run(&["undo"])?,
+        "Undone: entry 1, 2 is back as it was.\n"
+    );
+    assert_eq!(
+        failed(desk.run(&["undo"])),
+        "there is no recent memory change to undo"
+    );
+    // A save that waits leaves the undo record alone, so there is nothing to undo.
+    desk.run(&["add", "likes tea"])?;
+    assert_eq!(
+        failed(desk.run(&["undo"])),
+        "there is no recent memory change to undo"
+    );
+    assert_eq!(
+        failed(desk.run(&["forget", "1", "7"])),
+        "there is no entry 7"
+    );
+    assert!(
+        desk.run(&["forget"]).is_err(),
+        "forget needs a number or --all"
+    );
+    assert_eq!(
+        desk.run(&["path"])?,
+        format!("{}\n", temp.0.join("memory/memory.toml").display())
+    );
+    Ok(())
+}
+
+#[test]
+fn secrets_are_refused_here_too() -> TestResult {
+    let temp = Temp::new("cli-secret")?;
+    let desk = Desk::new(&temp);
+    let why = failed(desk.run(&["add", "my wifi password is hunter2"]));
+    assert_eq!(
+        why,
+        "that looks like a password, PIN or key written out, and memory never keeps secrets"
+    );
+    desk.run(&["add", "likes tea"])?;
+    let why = failed(desk.run(&["edit", "1", "--text", "ghp_abcdefghijklmnopqrstuvwxyz0123"]));
+    assert!(why.contains("an access token or API key") && !why.contains("ghp_"));
+    assert_eq!(
+        desk.run(&["list"])?,
+        "   1  2026-12-23  cli   [to review, not used] likes tea\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn erasing_everything_asks_first() -> TestResult {
+    let temp = Temp::new("cli-all")?;
+    let mut desk = Desk::new(&temp);
+    desk.run(&["add", "likes tea"])?;
+    assert!(failed(desk.run(&["forget", "--all"])).contains("needs --yes"));
+    desk.answer = Some(false);
+    assert_eq!(failed(desk.run(&["forget", "--all"])), "nothing was erased");
+    assert_eq!(desk.store.load()?.entries.len(), 1);
+    desk.answer = Some(true);
+    assert_eq!(
+        desk.run(&["forget", "--all"])?,
+        "Everything is forgotten.\n"
+    );
+    assert_eq!(desk.asked.borrow().len(), 3);
+    assert!(std::fs::read_dir(temp.0.join("memory"))?.next().is_none());
+    assert_eq!(
+        failed(desk.run(&["undo"])),
+        "there is no recent memory change to undo"
+    );
+    // With --yes nobody is asked; a file that cannot be read is erased all the same.
+    desk.answer = None;
+    std::fs::write(desk.store.path(), "not toml [")?;
+    assert!(failed(desk.run(&["list"])).contains("has a mistake"));
+    assert_eq!(
+        desk.run(&["forget", "--all", "--yes"])?,
+        "Everything is forgotten.\n"
+    );
+    assert_eq!(desk.run(&["list"])?, "Nothing is remembered.\n");
+    assert!(desk.run(&["forget", "--all", "1"]).is_err());
+    assert!(desk.run(&["forget", "1", "--yes"]).is_err());
+    Ok(())
+}
+
+#[test]
+fn the_file_can_be_edited_by_hand_and_is_checked_afterwards() -> TestResult {
+    let temp = Temp::new("cli-editor")?;
+    let mut desk = Desk::new(&temp);
+    // With nothing saved yet there is still a file to open.
+    assert_eq!(desk.run(&["edit"])?, "The file is fine: 0 entries.\n");
+    assert!(std::fs::read_to_string(desk.store.path())?.contains("version = 1"));
+    desk.typed = Some(
+        "version = 1\n[[entry]]\ntext = \"mine, written here\"\nlabels = [\"private\"]\n\
+         local_only = false\napproved = true\n[[entry]]\ntext = \"from who knows where\"\n\
+         [[entry]]\ntext = \"my words, not yet accepted\"\nlabels = [\"private\"]\n"
+            .to_owned(),
+    );
+    assert_eq!(
+        desk.run(&["edit"])?,
+        "The file is fine: 3 entries.\nWaiting for approval (`trellis-ai memory approve N`): 2, 3\n"
+    );
+    // What needs the user's eye comes first.
+    assert_eq!(
+        desk.run(&["list"])?,
+        "   2  -           file  [to review, not used] [local only] from who knows where\n   \
+         3  -           file  [to review, not used] [local only] my words, not yet accepted\n   \
+         1  -           file  mine, written here\n"
+    );
+    // Accepting shows the exact text and asks. Without a terminal it cannot be done.
+    assert!(failed(desk.run(&["approve", "3"])).contains("needs a terminal"));
+    desk.answer = Some(false);
+    assert_eq!(failed(desk.run(&["approve", "3"])), "not accepted");
+    desk.answer = Some(true);
+    let said = desk.run(&["approve", "3"])?;
+    assert!(said.contains("text:     my words, not yet accepted"));
+    assert!(said.ends_with("Entry 3 is now in use: my words, not yet accepted\n"));
+    assert_eq!(
+        desk.run(&["approve", "3"])?.lines().last(),
+        Some("It is already accepted.")
+    );
+    // Text of unknown origin can be accepted, and is still not used.
+    let said = desk.run(&["approve", "2"])?;
+    assert!(said.contains("use:      on the review list"));
+    assert!(said.contains("still not given to the AI"));
+    assert!(
+        desk.run(&["show", "2"])?
+            .contains("use:      never used: it may not be your words")
+    );
+    assert!(
+        desk.run(&["list"])?
+            .contains("[not used: may not be your words] [local only] from who")
+    );
+    // A mistake is reported with the parser's words, and the file is left alone.
+    desk.typed = Some("version = 1\n[[entry]]\ntext = \"oops\n".to_owned());
+    let why = failed(desk.run(&["edit"]));
+    assert!(why.starts_with("the memory file has a mistake on line 3"));
+    assert!(why.lines().count() > 1, "with the detail: {why}");
+    assert!(std::fs::read_to_string(desk.store.path())?.ends_with("\"oops\n"));
+    Ok(())
+}
+
+#[test]
+fn nothing_is_shown_or_changed_during_blackout() -> TestResult {
+    let temp = Temp::new("cli-blackout")?;
+    let desk = Desk::new(&temp);
+    desk.run(&["add", "likes tea"])?;
+    let before = std::fs::read(desk.store.path())?;
+    for args in [
+        &["list"][..],
+        &["show", "1"],
+        &["add", "plays guitar"],
+        &["edit", "1", "--text", "x"],
+        &["edit"],
+        &["approve", "1"],
+        &["forget", "1"],
+        &["forget", "--all", "--yes"],
+        &["undo"],
+        &["path"],
+    ] {
+        let dark = Watch::new(POLL, Box::new(|| Some(Paused::Blackout)));
+        let result = desk.run_under(&dark, args);
+        assert_eq!(result, Err(CliError::Paused(Paused::Blackout)), "{args:?}");
+        assert_eq!(std::fs::read(desk.store.path())?, before, "{args:?}");
+    }
+    assert!(
+        CliError::Paused(Paused::Blackout)
+            .to_string()
+            .ends_with("memory is neither read nor changed")
+    );
+    Ok(())
+}

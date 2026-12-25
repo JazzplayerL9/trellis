@@ -289,6 +289,23 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
 | **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |
 
+## AI memory (`trellis_ai::memory`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of `memory/mod.rs`, `memory/secrets.rs`, `memory/context.rs` and `memory/file.rs`. No code was copied.
+
+| Project / Publication | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **ChatGPT memory** (OpenAI, 2024) | Proprietary *(behavior reference only)* | A visible "memory updated" line and a list the user can review and delete. Not taken: the model deciding what to save. |
+| **J. Rehberger**, "ChatGPT: Hacking Memories with Prompt Injection" (May 2024), "SpAIware" (September 2024), Gemini delayed tool invocation (February 2025), `embracethered.com` | Blog posts | The attack memory is built against: content the model reads plants a lasting instruction. Hence no memory tool for the model. |
+| **Microsoft Defender Security Research**, "AI Recommendation Poisoning" (2026-02-10, `microsoft.com/security/blog/2026/02/10/ai-recommendation-poisoning/`; MITRE ATLAS AML.T0080) | Blog post | Prefilled "remember ..." prompts the user sends themselves: why pasted and non-panel text is not the user's own words. |
+| **MINJA**, Dong et al., "Memory Injection Attacks on LLM Agents via Query-Only Interaction" (arXiv 2503.03704) and **AgentPoison**, Chen et al. (arXiv 2407.12784) | Papers | Memory poisoned through ordinary interaction steers later answers; entries of outside origin are never recalled. |
+| **OWASP Top 10 for Agentic Applications 2026**, ASI06 Memory & Context Poisoning | CC-BY-SA-4.0 *(guidance)* | Provenance on every entry, separation of trusted and untrusted memory, user review. |
+| **Claude Code** memory files (`CLAUDE.md`) and **Anthropic memory tool** documentation | Documentation *(behavior reference only)* | Memory as plain files the user opens in an editor, given as context and not as system instructions. |
+| **Letta / MemGPT** (arXiv 2310.08560) and **mem0** | Apache-2.0 *(behavior reference only; zero code copied)* | Merging a new fact into an older one. Not taken: self-editing memory. |
+| **Spotlighting**, Hines et al. (arXiv 2403.14720); **CaMeL**, Debenedetti et al. (arXiv 2503.18813); S. Willison, "The lethal trifecta" (2025) | Papers / blog post | Marking memory as quoted data; putting the rule in code around the model, with labels set by code. |
+| **gitleaks**, **TruffleHog**, GitHub token format documentation | MIT; AGPL-3.0 *(behavior reference only; zero code copied)*; documentation | Well-known token prefixes and the keyword-plus-value and random-string checks of the secret detector. |
+| **openat(2)** / **open(2)** man pages (`O_NOFOLLOW`, `O_DIRECTORY`), `rename(2)`, `flock(2)` | Documentation | Opening the private folder once and working beneath it without following links; write-then-rename. |
+
 ## Desktop widgets (`trellis-shell::widgets`, `trellis-rhai-host::{api,widgets,storage}`, 2026-12-23)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `trellis-shell/src/widgets/mod.rs`, `widgets/system.rs` and `trellis-rhai-host/src/widgets/mod.rs`. No code was copied.

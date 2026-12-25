@@ -693,7 +693,7 @@ mod tests {
             self.model.editor.insert("q");
             let _ = self.model.submit();
             self.model.apply(AiEvent::Done {
-                provider: AiProvider::Claude,
+                provider: Some(AiProvider::Claude),
                 result: reply.to_owned(),
                 cost_usd: None,
             });

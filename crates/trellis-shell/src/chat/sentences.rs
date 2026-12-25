@@ -78,7 +78,10 @@ impl Narrator {
                 (self.raw, self.used) = (String::new(), 0);
                 Vec::new()
             }
-            AiEvent::Skipped { .. } | AiEvent::NewConversation { .. } => Vec::new(),
+            // A memory line is shown, never spoken: it can hold what the user keeps private.
+            AiEvent::Skipped { .. } | AiEvent::NewConversation { .. } | AiEvent::Memory { .. } => {
+                Vec::new()
+            }
         }
     }
 
@@ -303,7 +306,7 @@ mod tests {
 
     fn done(result: &str) -> AiEvent {
         AiEvent::Done {
-            provider: AiProvider::Local,
+            provider: Some(AiProvider::Local),
             result: result.into(),
             cost_usd: None,
         }
