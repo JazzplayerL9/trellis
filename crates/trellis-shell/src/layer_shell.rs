@@ -62,7 +62,7 @@ use crate::ipc_client::LiveShellState;
 use crate::notify::{Badge, Clock, NotifyHandle};
 use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
-use crate::tray::icon::scale_to_fit;
+use crate::tray::icon::{readable_on, scale_to_fit};
 use crate::tray::{ItemStatus, TrayButton, TrayCommand, TrayHandle, TrayItemView, click_command};
 
 mod popups;
@@ -694,7 +694,8 @@ fn paint_tray(
 
 /// One tray icon at `(x, top)`, `size` px square: the decoded icon (rescaled if the tray
 /// thread has not caught up with a scale change yet) or a letter glyph, with an accent ring
-/// while the item needs attention.
+/// while the item needs attention. An icon too dark for the bar is lightened
+/// ([`readable_on`]).
 fn paint_tray_icon(p: &mut BarPainter<'_, '_>, x: u32, top: u32, size: u32, item: &TrayItemView) {
     let theme = *p.theme;
     #[allow(clippy::cast_precision_loss)]
@@ -728,6 +729,8 @@ fn paint_tray_icon(p: &mut BarPainter<'_, '_>, x: u32, top: u32, size: u32, item
         return;
     }
     // No decodable icon (SVG-only or missing): a muted disc with the app's initial.
+        let lifted = readable_on(img, theme.background, theme.foreground);
+        let img = lifted.as_ref().unwrap_or(img);
     p.canvas
         .fill_rounded_rect(x, top, size, size, half, theme.muted);
     let letter = item.fallback_letter().to_string();
@@ -1892,6 +1895,48 @@ mod tests {
         let regions = BarHitRegions {
             tray: vec![
                 TraySpan {
+    #[test]
+    fn a_dark_tray_icon_is_lightened_on_a_dark_bar_only() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let text = test_renderer()?;
+        let mut snap = sample_snapshot();
+        let size = tray_icon_px(28, 1);
+        let dark_grey = Color32::from_rgb(0x2e, 0x34, 0x36);
+        for (background, foreground, lightened) in
+            [("#1c201d", "#e6ebe4", true), ("#f4f4f4", "#202020", false)]
+        {
+            background.clone_into(&mut snap.config.theme.background);
+            foreground.clone_into(&mut snap.config.theme.foreground);
+            let theme = ResolvedTheme::from_config(&snap.config.theme);
+            for status in [ItemStatus::Active, ItemStatus::NeedsAttention] {
+                let icon = [dark_grey.r(), dark_grey.g(), dark_grey.b()];
+                let frame = render_full(
+                    &snap,
+                    &text,
+                    1,
+                    None,
+                    &[
+                        tray_item("dark", status, Some(icon), size),
+                        tray_item("navy", status, Some([10, 10, 70]), size),
+                    ],
+                );
+                let centre = |key: &str| {
+                    let span = frame.regions.tray.iter().find(|s| s.key == key)?;
+                    frame.px(u32::midpoint(span.x0, span.x1), 14)
+                };
+                let wanted = if lightened {
+                    theme.foreground
+                } else {
+                    dark_grey
+                };
+                assert_eq!(centre("dark"), Some(bgra(wanted)), "on {background}");
+                let navy = Color32::from_rgb(10, 10, 70);
+                assert_eq!(centre("navy"), Some(bgra(navy)), "a coloured icon");
+            }
+        }
+        Ok(())
+    }
+
                     key: "a".to_owned(),
                     x0: 100,
                     x1: 128,

@@ -231,6 +231,7 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **COSMIC** (`cosmic-applet-status-area`) and **GNOME Shell AppIndicator extension** | GPL-3.0-only / GPL-2.0-or-later *(behavior reference only; zero code copied)* | Start a watcher when none exists and draw the dbusmenu in the shell's own popup instead of asking the app to. |
 | **`system-tray` crate** (ironbar, `github.com/JakeStanger/system-tray`) | MIT *(behavior reference only; zero code copied)* | A Rust + `zbus` SNI client parsing dbusmenu layouts from `zvariant` values, confirming the property names and defaults. |
 | **XDG Icon Theme Specification** and **XDG Base Directory Specification** | Spec text *(public specification)* | Theme search order and roots (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `pixmaps`), `hicolor` as the final fallback; the user's theme from `gtk-icon-theme-name` (GTK `settings.ini`) or `[Icons] Theme` (`kdeglobals`). |
+| **WCAG 2.2** (relative luminance and contrast ratio) and the **symbolic icons** of GTK and KDE | Spec text *(public specification)* / LGPL *(behavior reference only)* | When a dark, colourless tray icon is too close to the bar's background, and drawing it in the bar's text colour then (`tray/icon.rs`, `readable_on`). |
 
 ## Desktop notifications and on-screen display (`trellis-shell`, 2026-12-23)
 
