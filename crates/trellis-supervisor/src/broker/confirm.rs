@@ -2,7 +2,7 @@
 //! carries it out. See [`crate::confirm`] for the rules and [`trellis_proto::confirm`] for the
 //! path.
 
-use trellis_proto::confirm::{ConfirmEvent, Proposal, is_question_token};
+use trellis_proto::confirm::{ConfirmEvent, Decision, Proposal, is_question_token};
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, ClientRole,
@@ -10,7 +10,7 @@ use trellis_proto::{
 };
 
 use super::SupervisorBroker;
-use crate::confirm::ConfirmingPanel;
+use crate::confirm::{Approved, ConfirmingPanel};
 
 /// Refuses during blackout, and while the session is locked: a lock need not black out
 /// (`blackout_on_screen_lock = false`), but nobody is there to decide.
@@ -73,17 +73,21 @@ impl SupervisorBroker {
         result
     }
 
-    /// The chat panel shows question `token` on a connection. Refused during blackout
+    /// The chat panel shows question `token` of conversation `chat` on a connection. Refused during blackout
     /// and while locked.
-    pub(crate) async fn show_offers(&self, token: String) -> Result<ConfirmingPanel, &'static str> {
-        if !is_question_token(&token) {
+    pub(crate) async fn show_offers(
+        &self,
+        token: String,
+        chat: Option<String>,
+    ) -> Result<ConfirmingPanel, &'static str> {
+        if !is_question_token(&token) || chat.as_deref().is_some_and(|c| !is_question_token(c)) {
             return Err("that is not a question token");
         }
         let guard = self.inner.read().await;
         if user_can_decide(&guard.privacy).is_err() {
             return Err("the session is locked or Privacy Blackout is on");
         }
-        let panel = self.actions.confirm().open(token);
+        let panel = self.actions.confirm().open(token, chat);
         drop(guard);
         Ok(panel)
     }
@@ -94,9 +98,9 @@ impl SupervisorBroker {
         panel: &ConfirmingPanel,
         id: u64,
         shown: &Proposal,
-        approve: bool,
+        decision: Decision,
     ) -> ActionResult {
-        let Some(what) = panel.decide(id, shown, approve)? else {
+        let Some(Approved { what, chat }) = panel.decide(id, shown, decision)? else {
             return Ok(ActionReport {
                 summary: "Cancelled.".to_owned(),
                 undo: None,
@@ -105,7 +109,7 @@ impl SupervisorBroker {
         };
         let result = match what {
             Proposal::TerminalCommand(what) => self.run_command(what).await,
-            Proposal::OpenDocument(offer) => self.open_approved(offer).await,
+            Proposal::OpenDocument(offer) => self.open_approved(offer, chat).await,
         };
         if let Err(error) = &result {
             self.actions
@@ -116,12 +120,14 @@ impl SupervisorBroker {
     }
 
     /// Takes back a proposal that waits if `config`, which applies from now on, does not let the
-    /// AI make it. Call it with the state locked: a proposal is checked under that lock, so
+    /// AI make it, and what it was allowed for the chat if it may open nothing. Call it with the state locked: a proposal is checked under that lock, so
     /// none slips in behind this.
     pub(super) fn withdraw_what_is_off(&self, config: &TrellisConfig) {
-        self.actions
-            .confirm()
-            .end_waiting(|what| !config.ai.actions.allows(what.group()));
+        let desk = self.actions.confirm();
+        if !config.ai.actions.allows(ActionGroup::Open) {
+            desk.forget_chat();
+        }
+        desk.end_waiting(|what| !config.ai.actions.allows(what.group()));
     }
 
     /// Has the compositor open the terminal, if that is still allowed.
@@ -168,7 +174,9 @@ mod tests {
     #[tokio::test]
     async fn an_approved_document_is_checked_again_when_its_turn_comes()
     -> Result<(), Box<dyn std::error::Error>> {
-        use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk};
+        use trellis_proto::documents::{
+            Document, DocumentOffer, DocumentPlace, DocumentRisk, OpenAs,
+        };
         let broker = SupervisorBroker::new(TrellisConfig::default());
         let offer = DocumentOffer {
             document: Document {
@@ -176,6 +184,9 @@ mod tests {
                 app: "viewer".to_owned(),
                 app_name: "Viewer".to_owned(),
                 risk: DocumentRisk::None,
+                place: DocumentPlace::Trusted,
+                how: OpenAs::Default,
+                options: Vec::new(),
                 stamp: String::new(),
             },
             standing: true,
@@ -183,7 +194,7 @@ mod tests {
         let turn = broker.actions.take_turn().await;
         let waiting = {
             let broker = broker.clone();
-            tokio::spawn(async move { broker.open_approved(offer).await })
+            tokio::spawn(async move { broker.open_approved(offer, None).await })
         };
         tokio::task::yield_now().await;
         broker

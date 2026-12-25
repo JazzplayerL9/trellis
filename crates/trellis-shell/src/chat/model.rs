@@ -242,6 +242,8 @@ pub struct ChatModel {
     notice: Option<String>,
     /// The next question starts a new conversation.
     fresh: bool,
+    /// Counts the conversations.
+    conversation: u64,
     next_id: u64,
     /// What Ctrl+Enter acts on ([`super::offer`]).
     offer: Option<Offer>,
@@ -525,6 +527,10 @@ impl ChatModel {
             self.memory_event(op, id, &text, local_only, undo);
             return None;
         }
+        if matches!(event, AiEvent::NewConversation { .. }) {
+            // Whether or not its reply is still shown.
+            self.conversation = self.conversation.wrapping_add(1);
+        }
         let reply = self.running_reply()?;
         match event {
             AiEvent::Started { provider, .. } => {
@@ -658,8 +664,17 @@ impl ChatModel {
     pub fn new_conversation(&mut self) {
         self.messages.clear();
         self.fresh = true;
+        self.conversation = self.conversation.wrapping_add(1);
         self.notice = None;
         self.offer = None;
+    }
+
+    /// Which conversation this is, by a number that changes with every new one, whoever starts
+    /// it: the user, the panel, or a provider that no longer has the old one. What the user
+    /// allowed "for this chat" ends with it.
+    #[must_use]
+    pub const fn conversation(&self) -> u64 {
+        self.conversation
     }
 
     /// Whether the panel is waiting to start a new conversation.
@@ -971,13 +986,22 @@ mod tests {
     fn a_new_conversation_is_asked_for_exactly_once() {
         let mut m = asked("old");
         m.run_ended("x");
+        let before = m.conversation();
         m.new_conversation();
         assert!(m.messages().is_empty() && m.is_fresh());
+        let new = m.conversation();
+        assert_ne!(new, before);
         m.editor.insert("a");
         assert_eq!(m.submit().map(|a| a.new), Some(true));
         m.run_ended("x");
         m.editor.insert("b");
         assert_eq!(m.submit().map(|a| a.new), Some(false));
+        assert_eq!(m.conversation(), new, "questions do not change it");
+        // The provider lost the old one.
+        m.apply(AiEvent::NewConversation {
+            provider: AiProvider::Claude,
+        });
+        assert_ne!(m.conversation(), new);
     }
 
     #[test]

@@ -164,6 +164,7 @@ mod tests {
             | A::Arrange(_)
             | A::LaunchApp { .. }
             | A::OpenDocument { .. }
+            | A::OpenWith { .. }
             | A::CloseWindow { .. }
             | A::SetVolume { .. }
             | A::SetBrightness { .. }

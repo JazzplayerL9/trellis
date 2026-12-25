@@ -412,6 +412,8 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | **oletools** (`olevba`) | BSD-2-Clause *(behavior reference only; zero code copied)* | Which parts of an office file mean active content. |
 | **\[MS-CFB\]** and **\[MS-OVBA\]** | *(public specifications)* | Finding the names macros are kept under in old office files. |
 | **CommonMark 0.31** and the **WHATWG URL Standard** | *(public specifications)* | What a preview may read as the address of a picture. |
+| **foot(1)**, **kitty(1)**, the **Dolphin** handbook and **Gwenview**'s options | MIT / GPL-3.0-only / GPL-2.0-or-later *(run as programs; documentation only, zero code copied)* | Which options only change the folder or the window: `crates/trellis-proto/src/known_apps.rs`. |
+| **CWE-88** (argument injection) | *(public reference)* | A list of allowed options instead of forbidden ones; paths that cannot be taken for options. |
 | **VS Code** (Workspace Trust) and **Zed** (worktree trust) | MIT / GPL-3.0-or-later *(documented behavior only; zero code copied)* | Treating a project's source files as something an editor may run. |
 
 ## Fullscreen windows (`trellis-comp`: `workspace::fullscreen`, `wayland_headless::fullscreen`, 2026-12-25)

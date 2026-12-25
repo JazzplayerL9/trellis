@@ -9,9 +9,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::ai_actions::{ActionRequest, ActionResult, DesktopAction};
-use crate::confirm::{Offer, Proposal};
+use crate::confirm::{Decision, Offer, Proposal};
 use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
-use crate::documents::DocumentRequest;
+use crate::documents::{DocumentRequest, OpenRequest};
 use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
 use crate::state::{PrivacyState, StateDelta, StateSnapshot, VoiceState, WmState};
@@ -139,22 +139,30 @@ pub enum IpcRequest {
         /// The command line.
         command: String,
     },
-    /// Open a document ([`ClientRole::AiActions`] only); answered with [`IpcResponse::Action`]
+    /// Open a document or a folder ([`ClientRole::AiActions`] only); answered with [`IpcResponse::Action`]
     /// once it is open, refused, or the user is asked, not when they decide. See
     /// [`crate::documents`].
     OpenDocument {
         /// The token of the question this belongs to; empty outside the chat panel, where the
         /// user cannot be asked.
         question: String,
-        /// Its path, as for [`DesktopAction::OpenDocument`].
-        path: String,
+        /// What to open, and with what.
+        what: OpenRequest,
     },
     /// Show what is proposed for this question on this connection, until it closes
     /// ([`ClientRole::Shell`] only: the chat panel).
     ShowOffers {
         /// The token of the question the panel is showing.
         question: String,
+        /// A token for the conversation the question is part of, made like the question's. What
+        /// the user allows "for this chat" holds for questions with the same one. Without it
+        /// nothing can be allowed for longer than once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<String>,
     },
+    /// The conversation is over although its question goes on: what the user allowed for it ends
+    /// ([`ClientRole::Shell`] only, on the connection that sent [`Self::ShowOffers`]).
+    EndChat,
     /// The user's decision about a [`SupervisorEvent::Offer`], on the connection it was
     /// sent to; answered with [`IpcResponse::Action`].
     AnswerOffer {
@@ -162,8 +170,8 @@ pub enum IpcRequest {
         id: u64,
         /// Exactly what was shown.
         shown: Proposal,
-        /// Whether the user agreed.
-        approve: bool,
+        /// What the user decided.
+        decision: Decision,
     },
     /// Validate a candidate TOML string without applying it, returning ok or exact error.
     ValidateConfigToml {

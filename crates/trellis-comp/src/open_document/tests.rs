@@ -42,6 +42,17 @@ impl Home {
         place::find(&self.0, asked).map_err(|e| e.code)
     }
 
+    /// Finds a document, not a folder, in a trusted folder.
+    fn trusted(&self, asked: &str) -> Result<Found, ActionErrorCode> {
+        self.find(asked).and_then(|found| {
+            if found.is_folder() || found.place() != DocumentPlace::Trusted {
+                Err(ActionErrorCode::Invalid)
+            } else {
+                Ok(found)
+            }
+        })
+    }
+
     /// Whether `asked` may be opened as far as place and kind go.
     fn opens(&self, asked: &str) -> bool {
         self.find(asked).is_ok_and(|found| kind::of(&found).is_ok())
@@ -74,7 +85,6 @@ fn only_files_really_inside_a_trusted_folder() -> TestResult {
     symlink("out.txt", at("Projects/chain.txt"))?;
     home.write("ProjectsOther/x.txt", b"x")?;
     home.write("Google Drive/x.txt", b"x")?;
-    home.write("Projects/Google Drive/x.txt", b"x")?;
     home.write("Projects/app/.env.txt", b"KEY=1")?;
     home.write("Projects/.git/x.txt", b"x")?;
     home.write("Projects/new\nline.txt", b"x")?;
@@ -84,7 +94,6 @@ fn only_files_really_inside_a_trusted_folder() -> TestResult {
     let refused = [
         "~/Projects/../secret.txt",
         "~/Projects/app/../app/note.txt",
-        "~/secret.txt",
         "~/ProjectsOther/x.txt",
         "~/Google Drive/x.txt",
         "~/Projects/folder.txt",
@@ -97,7 +106,7 @@ fn only_files_really_inside_a_trusted_folder() -> TestResult {
     ];
     for asked in refused {
         assert_eq!(
-            home.find(asked).err(),
+            home.trusted(asked).err(),
             Some(ActionErrorCode::Invalid),
             "{asked}"
         );
@@ -127,7 +136,6 @@ fn only_files_really_inside_a_trusted_folder() -> TestResult {
         "~/Projects/app/.absent.txt",
         "~/Projects/.git",
         "~/Projects/.git/x.txt",
-        "~/Projects/Google Drive/x.txt",
         "~/Projects/plain.txt",
         "~/Projects/back.txt",
         "~/Projects/.hidden.txt",
@@ -486,5 +494,255 @@ fn office_files_with_macros_or_in_disguise_are_refused() -> TestResult {
     }
     home.write("Projects/z.docx", &good)?;
     assert!(home.opens("~/Projects/z.docx"));
+    Ok(())
+}
+
+fn ask(path: &str, with: Option<(&str, &[&str])>) -> OpenRequest {
+    OpenRequest {
+        path: path.to_owned(),
+        app: with.map(|(app, _)| app.to_owned()),
+        options: with
+            .map(|(_, options)| options.iter().map(|o| (*o).to_owned()).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// Applications of the list and one that is not, as desktop files.
+fn known_apps(home: &Home) -> std::io::Result<Handlers> {
+    for (id, exec) in [
+        ("foot", "foot"),
+        ("org.kde.dolphin", "dolphin %u"),
+        ("org.kde.gwenview", "gwenview %U"),
+        ("kitty", "kitty --config=/tmp/x"),
+        ("viewer", "viewer %f"),
+    ] {
+        let text = format!("[Desktop Entry]\nType=Application\nName={id}\nExec={exec}\n");
+        home.write(&format!("apps/{id}.desktop"), text.as_bytes())?;
+    }
+    home.write(
+        "apps/mimeinfo.cache",
+        b"[MIME Cache]\ntext/plain=viewer.desktop;\nimage/png=viewer.desktop;\n",
+    )?;
+    Ok(Handlers::new(&[], vec![home.0.join("apps")]))
+}
+
+/// Everything that is not opened outside the trusted folders gets the very same answer.
+#[test]
+fn elsewhere_every_refusal_is_the_same() -> TestResult {
+    let home = Home::new("elsewhere")?;
+    let handlers = known_apps(&home)?;
+    let at = |path: &str| home.0.join(path);
+    home.write("Documents/a.txt", b"hi")?;
+    for name in [
+        ".ssh/a.txt",
+        ".config/a.txt",
+        "Documents/.a.txt",
+        "Documents/passwords.txt",
+        "Documents/My Pass-Word list.md",
+        "Documents/API_KEY.txt",
+        "Secret things/a.txt",
+        "state/trellis/a.txt",
+        "Documents/a.sh",
+        "Documents/a.desktop",
+        "Documents/a.docm",
+        "Documents/a.svg",
+    ] {
+        home.write(name, b"hi")?;
+    }
+    home.write("Documents/script.txt", b"#!/bin/sh\nid")?;
+    home.write("Documents/no-application.pdf", b"%PDF-1.4")?;
+    let run = home.write("Documents/run.txt", b"hi")?;
+    std::fs::set_permissions(run, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::hard_link(at("Documents/run.txt"), at("Documents/hard.txt"))?;
+    symlink("passwords.txt", at("Documents/harmless.txt"))?;
+    symlink("/etc/hostname", at("Documents/out.txt"))?;
+    symlink("../.ssh", at("Documents/keys"))?;
+    let told = |asked: &OpenRequest| prepare(&home.0, &handlers, asked).err();
+    let absent = told(&ask("~/Documents/absent.txt", None));
+    assert_eq!(absent, Some(unavailable()));
+    for path in [
+        "~/.ssh/a.txt",
+        "~/.config/a.txt",
+        "~/.absent/a.txt",
+        "~/Documents/.a.txt",
+        "~/Documents/passwords.txt",
+        "~/Documents/My Pass-Word list.md",
+        "~/Documents/API_KEY.txt",
+        "~/Secret things/a.txt",
+        "~/state/trellis/a.txt",
+        "~/Documents/a.sh",
+        "~/Documents/a.desktop",
+        "~/Documents/a.docm",
+        "~/Documents/a.svg",
+        "~/Documents/script.txt",
+        "~/Documents/no-application.pdf",
+        "~/Documents/run.txt",
+        "~/Documents/hard.txt",
+        "~/Documents/harmless.txt",
+        "~/Documents/out.txt",
+        "~/Documents/keys/a.txt",
+        "~/Documents",
+    ] {
+        assert_eq!(told(&ask(path, None)), absent, "{path}");
+    }
+    let foot: Option<(&str, &[&str])> = Some(("foot", &[]));
+    for path in [
+        "~/.ssh",
+        "~/.absent",
+        "~/absent",
+        "~/Documents/keys",
+        "~/Secret things",
+        "~/state/trellis",
+        "~/Documents/a.txt",
+    ] {
+        assert_eq!(told(&ask(path, foot)), absent, "{path}");
+    }
+    // Outside the home folder nothing is looked at.
+    let outside = told(&ask("/etc/hostname", None));
+    assert_eq!(
+        outside.as_ref().map(|e| e.code),
+        Some(ActionErrorCode::Invalid)
+    );
+    assert_eq!(outside, told(&ask("/etc/absent", None)));
+    assert_eq!(outside, told(&ask("/etc", foot)));
+    Ok(())
+}
+
+#[test]
+fn where_something_is_decides_how_it_is_asked_about() -> TestResult {
+    let home = Home::new("where")?;
+    let handlers = known_apps(&home)?;
+    let at = |path: &str| home.0.join(path);
+    for path in [
+        "Projects/a.txt",
+        "Documents/a.txt",
+        "Google Drive/a.txt",
+        "Projects/My Drive/a.txt",
+        "Cloud/Nextcloud (work)/a.txt",
+        "Shared/deep/er/a.txt",
+        "Projects/shared/x/a.txt",
+        "Projects/token/a.txt",
+    ] {
+        home.write(path, b"hi")?;
+    }
+    std::fs::create_dir(at("Shared/.stfolder"))?;
+    home.write("Projects/shared/.dropbox", b"")?;
+    symlink("Projects/a.txt", at("link.txt"))?;
+    symlink("Google Drive", at("Work"))?;
+    let place = |path: &str, with| {
+        prepare(&home.0, &handlers, &ask(path, with)).map(|opening| opening.describe())
+    };
+    let foot: Option<(&str, &[&str])> = Some(("foot", &[]));
+    for (path, with, want) in [
+        ("~/Projects/a.txt", None, DocumentPlace::Trusted),
+        ("~/Projects/token/a.txt", None, DocumentPlace::Trusted),
+        ("~/link.txt", None, DocumentPlace::Trusted),
+        ("~/Projects", foot, DocumentPlace::Trusted),
+        ("~/Documents/a.txt", None, DocumentPlace::Home),
+        ("~/Documents", foot, DocumentPlace::Home),
+        ("~/", foot, DocumentPlace::Home),
+        ("~/Google Drive/a.txt", None, DocumentPlace::Synced),
+        ("~/Work/a.txt", None, DocumentPlace::Synced),
+        ("~/Work", foot, DocumentPlace::Synced),
+        ("~/Projects/My Drive/a.txt", None, DocumentPlace::Synced),
+        (
+            "~/Cloud/Nextcloud (work)/a.txt",
+            None,
+            DocumentPlace::Synced,
+        ),
+        ("~/Shared/deep/er/a.txt", None, DocumentPlace::Synced),
+        ("~/Shared", foot, DocumentPlace::Synced),
+        ("~/Projects/shared/x/a.txt", None, DocumentPlace::Synced),
+    ] {
+        let found = place(path, with)?;
+        assert_eq!(found.place, want, "{path}");
+        // Asked for by what it was found as, it is the same again.
+        let again = prepare(&home.0, &handlers, &found.request())?;
+        assert_eq!(again.describe(), found, "{path}");
+    }
+    let whole = place("~/", foot)?;
+    assert_eq!(Path::new(&whole.path), home.0, "no slash at the end");
+    Ok(())
+}
+
+#[test]
+fn only_listed_applications_with_listed_options() -> TestResult {
+    let home = Home::new("known")?;
+    let handlers = known_apps(&home)?;
+    home.write("Pictures/a b.png", b"\x89PNG\r\n\x1a\n")?;
+    home.write("Pictures/a.txt", b"hi")?;
+    let real = home.0.join("Pictures").display().to_string();
+    let opened = |path: &str, app: &str, options: &[&str]| {
+        prepare(&home.0, &handlers, &ask(path, Some((app, options))))
+            .map(|opening| (opening.app.argv, opening.how, opening.own_window))
+    };
+    let folder = "~/Pictures";
+    let words = |all: &[&str]| all.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    let in_folder = format!("--working-directory={real}");
+    assert_eq!(
+        opened(folder, "foot", &["--maximized"])?,
+        (
+            words(&["foot", "--maximized", &in_folder]),
+            OpenAs::Shell,
+            true
+        )
+    );
+    assert_eq!(
+        opened(folder, "org.kde.dolphin", &[])?,
+        (
+            words(&["dolphin", "--new-window", &real]),
+            OpenAs::Folder,
+            true
+        )
+    );
+    let picture = format!("{real}/a b.png");
+    assert_eq!(
+        opened("~/Pictures/a b.png", "org.kde.gwenview", &["--fullscreen"])?,
+        (
+            words(&["gwenview", "--fullscreen", &picture]),
+            OpenAs::Chosen,
+            false
+        )
+    );
+    let code =
+        |path: &str, app: &str, options: &[&str]| opened(path, app, options).err().map(|e| e.code);
+    let (unsupported, absent) = (
+        Some(ActionErrorCode::Unsupported),
+        Some(ActionErrorCode::NotFound),
+    );
+    assert_eq!(code(folder, "foot", &["--hold"]), unsupported);
+    assert_eq!(code(folder, "foot", &["-e", "sh"]), unsupported);
+    assert_eq!(code(folder, "viewer", &[]), unsupported, "not on the list");
+    assert_eq!(code(folder, "kitty", &[]), absent, "another command line");
+    // Only pictures for the picture viewer, and no documents for a terminal.
+    assert_eq!(code("~/Pictures/a.txt", "org.kde.gwenview", &[]), absent);
+    assert_eq!(code("~/Pictures/a b.png", "foot", &[]), absent);
+    // Options without an application are nobody's.
+    let odd = OpenRequest {
+        options: words(&["--maximized"]),
+        ..ask("~/Pictures/a.txt", None)
+    };
+    assert_eq!(
+        prepare(&home.0, &handlers, &odd).err().map(|e| e.code),
+        Some(ActionErrorCode::Invalid)
+    );
+    Ok(())
+}
+
+/// A folder stays the same while files come and go in it, but not if it is another one.
+#[test]
+fn a_folder_that_was_swapped_is_noticed() -> TestResult {
+    let home = Home::new("folder-swap")?;
+    home.write("Documents/x/a.txt", b"hi")?;
+    let found = home.find("~/Documents/x").map_err(|c| format!("{c:?}"))?;
+    let stamp = found.stamp();
+    home.write("Documents/x/b.txt", b"hi")?;
+    assert!(found.is_still_there());
+    std::fs::rename(home.0.join("Documents/x"), home.0.join("Documents/y"))?;
+    assert!(!found.is_still_there());
+    std::fs::create_dir(home.0.join("Documents/x"))?;
+    assert!(!found.is_still_there());
+    let now = home.find("~/Documents/x").map_err(|c| format!("{c:?}"))?;
+    assert_ne!(now.stamp(), stamp);
     Ok(())
 }

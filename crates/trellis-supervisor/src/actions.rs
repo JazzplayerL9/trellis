@@ -112,10 +112,14 @@ impl ActionLog {
     /// Any I/O error.
     pub fn append_decision(&self, entry: &ConfirmLogEntry) -> io::Result<()> {
         let files = match entry.confirm_event {
-            ConfirmEvent::Approved | ConfirmEvent::Failed(_) => {
+            ConfirmEvent::Approved | ConfirmEvent::ApprovedForChat | ConfirmEvent::Failed(_) => {
                 (APPROVAL_LOG_FILE, APPROVAL_LOG_OLD_FILE)
             }
-            _ => (PROPOSAL_LOG_FILE, PROPOSAL_LOG_OLD_FILE),
+            ConfirmEvent::Proposed
+            | ConfirmEvent::Cancelled
+            | ConfirmEvent::Expired
+            | ConfirmEvent::Withdrawn
+            | ConfirmEvent::Refused(_) => (PROPOSAL_LOG_FILE, PROPOSAL_LOG_OLD_FILE),
         };
         self.append_line(serde_json::to_string(entry)?, files)
     }

@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use trellis_client::Answer;
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, list_apps};
+use trellis_proto::documents::OpenRequest;
 use trellis_proto::state::{OutputState, StateSnapshot, WindowSummary};
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
 use trellis_proto::{ActionError, ActionErrorCode, ActionGroup, ActionResult, DesktopAction};
@@ -178,12 +179,12 @@ impl Desktop for LiveDesktop {
         ))
     }
 
-    fn open(&mut self, path: String) -> ActionResult {
+    fn open(&mut self, what: OpenRequest) -> ActionResult {
         let question = self.question.clone().unwrap_or_default();
         self.runtime.block_on(trellis_client::open_document(
             &self.supervisor_socket,
             question,
-            path,
+            what,
         ))
     }
 

@@ -112,6 +112,8 @@ impl Proposal {
                     .map(CommandWarning::describe)
                     .collect(),
                 approve: "Run",
+                // Never for a command: it could do anything.
+                chat: None,
             },
             Self::OpenDocument(offer) => offer.card_text(),
         }
@@ -136,6 +138,9 @@ pub struct CardText {
     pub warnings: Vec<&'static str>,
     /// The word on the button that approves.
     pub approve: &'static str,
+    /// The word on a second button, which approves the same again during this chat, if that is
+    /// possible. What "the same" is, is one of [`Self::facts`].
+    pub chat: Option<&'static str>,
 }
 
 impl CardText {
@@ -147,6 +152,19 @@ impl CardText {
             .chain(self.facts.iter().map(|(_, text)| text))
             .all(|text| !text.is_empty() && text.bytes().all(|b| matches!(b, b' '..=b'~')))
     }
+}
+
+/// What the user decided about a proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    /// Nothing happens.
+    No,
+    /// Yes, to exactly this, or to what the card says beyond it.
+    Yes,
+    /// Yes, and to the same again during this chat, as far as the card says
+    /// ([`CardText::chat`]). Not possible for most.
+    ForChat,
 }
 
 /// Where a proposal comes from.
@@ -176,8 +194,10 @@ pub struct Offer {
 pub enum ConfirmEvent {
     /// Shown to the user.
     Proposed,
-    /// The user agreed. The only event logged with the content.
+    /// The user agreed. Logged with the content, as the next one is and no other.
     Approved,
+    /// The user agreed, for the rest of the chat.
+    ApprovedForChat,
     /// The user said no.
     Cancelled,
     /// Nobody decided in time.
@@ -197,7 +217,8 @@ pub struct ConfirmLogEntry {
     pub time: chrono::DateTime<chrono::Utc>,
     /// What happened.
     pub confirm_event: ConfirmEvent,
-    /// What was approved, for [`ConfirmEvent::Approved`] only: a person has read that one. The
+    /// What was approved, for [`ConfirmEvent::Approved`] and
+    /// [`ConfirmEvent::ApprovedForChat`] only: a person has read that one. The
     /// content of any other was chosen by the model alone and is never written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<Proposal>,

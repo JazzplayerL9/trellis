@@ -11,12 +11,19 @@
 //! * Before the first document of all: a yes is remembered, for plain documents in the trusted
 //!   folders ([`DocumentOffer::standing`]). After a no, or none in time, each card is for one
 //!   document only, until the supervisor starts anew.
-//! * Before every document an application may run part of ([`DocumentRisk`]), each time.
+//! * Before every document an application may run part of ([`DocumentRisk`]), and before anything
+//!   in a synced folder ([`DocumentPlace::Synced`]), each time.
+//! * Before anything else: a document outside the trusted folders, a folder, or an application
+//!   the AI chose ([`crate::known_apps`]). Here the user may allow the same for the rest of the
+//!   chat ([`ChatScope`]).
+//!
+//! [`Document::permission`] is the one place that says which. It goes by what the compositor
+//! found, not by what the AI asked for.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ai_actions::{ActionError, ActionErrorCode};
+use crate::ai_actions::{ActionError, ActionErrorCode, DesktopAction};
 use crate::confirm::CardText;
 use crate::desktop_apps::is_app_id;
 use crate::terminal_command::MAX_SPACE_RUN;
@@ -40,7 +47,141 @@ pub enum DocumentRisk {
     OldOffice,
 }
 
-/// A document as the compositor found it.
+impl DocumentRisk {
+    const fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Formulas => Some(
+                "This table has formulas, which can load things from the internet or start \
+                 programs",
+            ),
+            Self::RemotePictures => Some(
+                "This document may load pictures from the internet when shown, and their \
+                 addresses can carry information out",
+            ),
+            Self::Office => Some(
+                "Office files can contain macros (small programs) and can load things from the \
+                 internet",
+            ),
+            Self::OldOffice => Some(
+                "This old Office format can hide macros (small programs) where Trellis cannot \
+                 check for them. Open it only if you know who made it",
+            ),
+        }
+    }
+}
+
+/// Where a document or folder is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentPlace {
+    /// In one of the two trusted folders.
+    Trusted,
+    /// Elsewhere in the user's home folder.
+    Home,
+    /// In a folder that a program keeps in step with other computers.
+    Synced,
+}
+
+/// What is opened, and with what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenAs {
+    /// A document, in the user's default application.
+    Default,
+    /// A document, in an application the AI chose.
+    Chosen,
+    /// A folder.
+    Folder,
+    /// A folder, with a shell in it.
+    Shell,
+}
+
+/// What the AI asks to open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenRequest {
+    /// Path of the document or folder, absolute or starting with `~/`.
+    pub path: String,
+    /// Desktop-file id of the application; the user's default one if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Options for that application.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+}
+
+impl OpenRequest {
+    /// What `action` asks to open, if it is of that kind.
+    #[must_use]
+    pub fn from_action(action: &DesktopAction) -> Option<Self> {
+        match action {
+            DesktopAction::OpenDocument { path } => Some(Self {
+                path: path.clone(),
+                ..Self::default()
+            }),
+            DesktopAction::OpenWith {
+                app_id,
+                path,
+                options,
+            } => Some(Self {
+                path: path.clone(),
+                app: Some(app_id.clone()),
+                options: options.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The same as an action, to be checked and logged as one. Options without an application
+    /// make an action that is refused.
+    #[must_use]
+    pub fn into_action(self) -> DesktopAction {
+        match self.app {
+            None if self.options.is_empty() => DesktopAction::OpenDocument { path: self.path },
+            app => DesktopAction::OpenWith {
+                app_id: app.unwrap_or_default(),
+                path: self.path,
+                options: self.options,
+            },
+        }
+    }
+}
+
+/// How a document may come to be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    /// The user agrees once for all documents like it, for good.
+    Standing,
+    /// The user agrees to this one, or to the same during this chat.
+    Chat,
+    /// The user agrees each time.
+    Once,
+}
+
+/// The one answer to the AI for whatever is not in a trusted folder and is not opened after all.
+/// What the reason was would tell it what is there, without the user having been asked.
+#[must_use]
+pub fn unavailable() -> ActionError {
+    ActionError::new(
+        ActionErrorCode::NotFound,
+        "That cannot be opened from here. Either nothing is there that may be opened, or the user \
+         cannot be asked now; you are not told which. Do not try other paths. Tell the user, who \
+         can open it.",
+    )
+}
+
+/// What "for this chat" covers: this and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatScope {
+    app: String,
+    options: Vec<String>,
+    how: OpenAs,
+    /// The folder itself, or the one the documents are directly in.
+    folder: String,
+}
+
+/// A document or folder as the compositor found it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
@@ -52,6 +193,14 @@ pub struct Document {
     pub app_name: String,
     /// What to warn about.
     pub risk: DocumentRisk,
+    /// Where it is.
+    pub place: DocumentPlace,
+    /// What it is, and how its application was chosen.
+    pub how: OpenAs,
+    /// The application's options, all of them. Empty for the user's default application, which
+    /// is started as its desktop file says.
+    #[serde(default)]
+    pub options: Vec<String>,
     /// Changes with the file. Compared only, never shown.
     pub stamp: String,
 }
@@ -67,6 +216,57 @@ impl Document {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
 
+    /// How it may come to be opened.
+    #[must_use]
+    pub const fn permission(&self) -> Permission {
+        match (self.risk, self.place, self.how) {
+            (DocumentRisk::None, DocumentPlace::Trusted, OpenAs::Default) => Permission::Standing,
+            (DocumentRisk::None, DocumentPlace::Trusted | DocumentPlace::Home, _) => {
+                Permission::Chat
+            }
+            _ => Permission::Once,
+        }
+    }
+
+    /// What "for this chat" covers if it is said about this one; `None` if it cannot be.
+    #[must_use]
+    pub fn chat_scope(&self) -> Option<ChatScope> {
+        let folder = match self.how {
+            OpenAs::Folder | OpenAs::Shell => self.path.as_str(),
+            OpenAs::Default | OpenAs::Chosen => match self.path.rsplit_once('/')? {
+                ("", _) => "/",
+                (folder, _) => folder,
+            },
+        };
+        (self.permission() == Permission::Chat).then(|| ChatScope {
+            app: self.app.clone(),
+            options: self.options.clone(),
+            how: self.how,
+            folder: folder.to_owned(),
+        })
+    }
+
+    /// The request that leads to this again.
+    #[must_use]
+    pub fn request(&self) -> OpenRequest {
+        OpenRequest {
+            path: self.path.clone(),
+            app: (self.how != OpenAs::Default).then(|| self.app.clone()),
+            options: self.options.clone(),
+        }
+    }
+
+    /// What the panel says was opened.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self.how {
+            OpenAs::Default | OpenAs::Chosen => self.name().to_owned(),
+            OpenAs::Folder | OpenAs::Shell => {
+                format!("the folder {} in {}", self.name(), self.app_name)
+            }
+        }
+    }
+
     /// Checks that a card can show it as exactly what it is.
     ///
     /// # Errors
@@ -76,14 +276,15 @@ impl Document {
             && self.path.starts_with('/')
             && self.path.len() <= MAX_CARD_PATH_BYTES
             && !self.path.contains(&" ".repeat(MAX_SPACE_RUN + 1));
-        if shown && is_app_id(&self.app) && is_plain(&self.app) {
+        let options = self.options.iter().all(|option| is_plain(option));
+        if shown && options && is_app_id(&self.app) && is_plain(&self.app) {
             return Ok(());
         }
         Err(ActionError::new(
             ActionErrorCode::Unsupported,
-            "The user has to be asked before this document is opened, but its path or application \
-             cannot be shown exactly: it is very long, or has accents or symbols. Tell them where \
-             the document is instead.",
+            "The user has to be asked before this is opened, but its path or application cannot \
+             be shown exactly: it is very long, or has accents or symbols. Tell them where it is \
+             instead.",
         ))
     }
 }
@@ -106,7 +307,7 @@ impl DocumentOffer {
     /// # Errors
     /// Why not, as a sentence for the model.
     pub fn validate(&self) -> Result<(), ActionError> {
-        if self.standing && self.document.risk != DocumentRisk::None {
+        if self.standing && self.document.permission() != Permission::Standing {
             return Err(ActionError::new(
                 ActionErrorCode::Invalid,
                 "That document can only be opened once at a time.",
@@ -118,48 +319,68 @@ impl DocumentOffer {
     /// What its card says.
     #[must_use]
     pub fn card_text(&self) -> CardText {
-        let Document { app, app_name, .. } = &self.document;
-        let app = if is_plain(app_name) {
-            format!("{app_name} ({app})")
+        let document = &self.document;
+        let app = if is_plain(&document.app_name) {
+            format!("{} ({})", document.app_name, document.app)
         } else {
-            app.clone()
+            document.app.clone()
         };
+        let mut facts = vec![("Opens in", app)];
+        if !document.options.is_empty() {
+            facts.push(("With the options", document.options.join(" ")));
+        }
+        let chat = document.chat_scope();
+        if let Some(scope) = &chat {
+            facts.push(match scope.how {
+                OpenAs::Default | OpenAs::Chosen => (
+                    "\"For this chat\" also covers other plain documents directly in",
+                    scope.folder.clone(),
+                ),
+                OpenAs::Folder | OpenAs::Shell => (
+                    "\"For this chat\" covers opening the same again, until you press New or lock",
+                    scope.folder.clone(),
+                ),
+            });
+        }
+        CardText {
+            title: self.title(),
+            details: document.path.clone(),
+            facts,
+            warnings: self.warnings(),
+            approve: if self.standing { "Allow" } else { "Open" },
+            chat: chat.map(|_| "For this chat"),
+        }
+    }
+
+    const fn title(&self) -> &'static str {
+        match self.document.how {
+            _ if self.standing => "Let the AI open this document, and others later?",
+            OpenAs::Default | OpenAs::Chosen => "Open this document, this one time?",
+            OpenAs::Folder => "Open this folder?",
+            OpenAs::Shell => "Open a terminal in this folder?",
+        }
+    }
+
+    fn warnings(&self) -> Vec<&'static str> {
+        let document = &self.document;
         let mut warnings = vec![READS];
         if self.standing {
             warnings.push(
                 "From now on it opens documents in Projects and TrellisWorkspace without asking",
             );
         }
-        warnings.extend(match self.document.risk {
-            DocumentRisk::None => None,
-            DocumentRisk::Formulas => Some(
-                "This table has formulas, which can load things from the internet or start \
-                 programs",
-            ),
-            DocumentRisk::RemotePictures => Some(
-                "This document may load pictures from the internet when shown, and their \
-                 addresses can carry information out",
-            ),
-            DocumentRisk::Office => Some(
-                "Office files can contain macros (small programs) and can load things from the \
-                 internet",
-            ),
-            DocumentRisk::OldOffice => Some(
-                "This old Office format can hide macros (small programs) where Trellis cannot \
-                 check for them. Open it only if you know who made it",
-            ),
-        });
-        CardText {
-            title: if self.standing {
-                "Let the AI open this document, and others later?"
-            } else {
-                "Open this document, this one time?"
-            },
-            details: self.document.path.clone(),
-            facts: vec![("Opens in", app)],
-            warnings,
-            approve: if self.standing { "Allow" } else { "Open" },
+        if document.how == OpenAs::Shell {
+            warnings.push(
+                "A shell starts there, and its own set-up may run things it finds in the folder",
+            );
         }
+        if document.place == DocumentPlace::Synced {
+            warnings.push(
+                "This is in a synced folder: what is changed there also changes on other computers",
+            );
+        }
+        warnings.extend(document.risk.warning());
+        warnings
     }
 }
 
@@ -167,8 +388,8 @@ impl DocumentOffer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentStep {
-    /// Say what is at this path, as the AI gave it. Opens nothing.
-    Inspect(String),
+    /// Say what this is, as the AI asked for it. Opens nothing.
+    Inspect(OpenRequest),
     /// Open this, if it is still exactly this.
     Open(Document),
 }
@@ -193,6 +414,9 @@ mod tests {
                 app: "writer".to_owned(),
                 app_name: "Writer".to_owned(),
                 risk,
+                place: DocumentPlace::Trusted,
+                how: OpenAs::Default,
+                options: Vec::new(),
                 stamp: "1".to_owned(),
             },
             standing,
@@ -240,5 +464,142 @@ mod tests {
         );
         odd.document.app = "\u{e4}".to_owned();
         assert!(odd.validate().is_err());
+    }
+
+    fn at(place: DocumentPlace, how: OpenAs, risk: DocumentRisk) -> Document {
+        Document {
+            place,
+            how,
+            ..offer("/home/me/Documents/a.md", risk, false).document
+        }
+    }
+
+    #[test]
+    fn who_is_asked_how_often() {
+        use DocumentPlace::{Home, Synced, Trusted};
+        use OpenAs::{Chosen, Default, Folder, Shell};
+        let risks = [
+            DocumentRisk::Formulas,
+            DocumentRisk::RemotePictures,
+            DocumentRisk::Office,
+            DocumentRisk::OldOffice,
+        ];
+        for place in [Trusted, Home, Synced] {
+            for how in [Default, Chosen, Folder, Shell] {
+                let plain = at(place, how, DocumentRisk::None);
+                let want = match (place, how) {
+                    (Trusted, Default) => Permission::Standing,
+                    (Synced, _) => Permission::Once,
+                    _ => Permission::Chat,
+                };
+                assert_eq!(plain.permission(), want, "{place:?} {how:?}");
+                for risk in risks {
+                    let warned = at(place, how, risk);
+                    assert_eq!(warned.permission(), Permission::Once, "{place:?} {how:?}");
+                    assert_eq!(warned.chat_scope(), None);
+                }
+                // The card has the second button exactly then, and says what it covers.
+                for standing in [false, true] {
+                    let offer = DocumentOffer {
+                        document: plain.clone(),
+                        standing,
+                    };
+                    let allowed = !standing || want == Permission::Standing;
+                    assert_eq!(offer.validate().is_ok(), allowed);
+                    let card = offer.card_text();
+                    let covers = card
+                        .facts
+                        .iter()
+                        .any(|(what, _)| what.contains("For this chat"));
+                    assert_eq!(card.chat.is_some(), want == Permission::Chat);
+                    assert_eq!(covers, card.chat.is_some());
+                    assert!(card.is_plain());
+                    let synced = card.warnings.iter().any(|w| w.contains("synced"));
+                    assert_eq!(synced, place == Synced);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_chat_covers_one_folder_one_application_and_its_options() {
+        let first = at(DocumentPlace::Home, OpenAs::Default, DocumentRisk::None);
+        let scope = first.chat_scope();
+        let with = |change: &dyn Fn(&mut Document)| {
+            let mut other = first.clone();
+            change(&mut other);
+            other.chat_scope()
+        };
+        assert!(scope.is_some());
+        assert_eq!(
+            with(&|d| "/home/me/Documents/b.pdf".clone_into(&mut d.path)),
+            scope
+        );
+        for (what, other) in [
+            (
+                "below",
+                with(&|d| "/home/me/Documents/x/b.md".clone_into(&mut d.path)),
+            ),
+            ("above", with(&|d| "/home/me/b.md".clone_into(&mut d.path))),
+            (
+                "beside",
+                with(&|d| "/home/me/Documents2/b.md".clone_into(&mut d.path)),
+            ),
+            ("application", with(&|d| "other".clone_into(&mut d.app))),
+            (
+                "options",
+                with(&|d| d.options.push("--fullscreen".to_owned())),
+            ),
+            ("chosen", with(&|d| d.how = OpenAs::Chosen)),
+            (
+                "the folder itself",
+                with(&|d| {
+                    d.how = OpenAs::Folder;
+                    "/home/me/Documents".clone_into(&mut d.path);
+                }),
+            ),
+        ] {
+            assert!(other.is_some() && other != scope, "{what}");
+        }
+        let shell = at(DocumentPlace::Home, OpenAs::Shell, DocumentRisk::None);
+        let in_folder = |path: &str| {
+            Document {
+                path: path.to_owned(),
+                ..shell.clone()
+            }
+            .chat_scope()
+        };
+        let one = in_folder("/home/me/a");
+        assert_eq!(one, in_folder("/home/me/a"));
+        for other in ["/home/me/b", "/home/me", "/home/me/a/b"] {
+            assert_ne!(one, in_folder(other), "{other}");
+        }
+        assert_ne!(
+            shell.chat_scope(),
+            at(DocumentPlace::Home, OpenAs::Folder, DocumentRisk::None).chat_scope()
+        );
+    }
+
+    #[test]
+    fn a_request_and_its_action_say_the_same() {
+        let plain = OpenRequest {
+            path: "~/a.md".to_owned(),
+            ..OpenRequest::default()
+        };
+        let with = OpenRequest {
+            app: Some("foot".to_owned()),
+            options: vec!["--maximized".to_owned()],
+            ..plain.clone()
+        };
+        for request in [plain.clone(), with] {
+            let action = request.clone().into_action();
+            assert!(action.validate().is_ok());
+            assert_eq!(OpenRequest::from_action(&action), Some(request));
+        }
+        let odd = OpenRequest {
+            options: vec!["--maximized".to_owned()],
+            ..plain
+        };
+        assert!(odd.into_action().validate().is_err(), "options for nothing");
     }
 }

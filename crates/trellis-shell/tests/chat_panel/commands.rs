@@ -13,6 +13,7 @@ use trellis_comp::supervisor_bridge::SupervisorBridge;
 use trellis_proto::ai_events::{AiEvent, MemoryOp, encode_line};
 use trellis_proto::config::RgbaColor;
 use trellis_proto::confirm::{ConfirmEvent, ConfirmLogEntry, is_question_token};
+use trellis_proto::documents::OpenRequest;
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
@@ -224,6 +225,59 @@ impl Desk {
         Err("no answer".into())
     }
 
+    /// Notes in `folder`, and an application for them that writes down what it opened.
+    fn with_notes(&self, folder: &str, names: &[&str]) -> TestResult {
+        let dir = &self.h.dir;
+        let (folder, apps) = (dir.join(folder), dir.join("applications"));
+        std::fs::create_dir_all(&folder)?;
+        std::fs::create_dir_all(&apps)?;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+        for name in names {
+            std::fs::write(folder.join(name), "# Notes")?;
+        }
+        let viewer = dir.join("viewer");
+        let opened = dir.join("viewed");
+        install_executable(
+            &viewer,
+            format!("#!/bin/sh\necho \"$1\" >> '{}'\n", opened.display()).as_bytes(),
+        )?;
+        std::fs::write(
+            apps.join("viewer.desktop"),
+            format!(
+                "[Desktop Entry]\nType=Application\nName=V\nExec={} %f\n",
+                viewer.display()
+            ),
+        )?;
+        std::fs::write(
+            apps.join("mimeinfo.cache"),
+            "[MIME Cache]\ntext/markdown=viewer.desktop;\n",
+        )?;
+        Ok(())
+    }
+
+    /// Asks to open `path` in answer to the question on screen.
+    fn open(&self, path: &str) -> Result<ActionResult, Box<dyn std::error::Error>> {
+        self.ask_as_ai(IpcRequest::OpenDocument {
+            question: self.token(),
+            what: OpenRequest {
+                path: path.to_owned(),
+                ..OpenRequest::default()
+            },
+        })
+    }
+
+    /// Asks to open `path` until the panel's line to the supervisor is there, and waits for the
+    /// card.
+    fn open_with_card(&self, path: &str) {
+        let mut last = None;
+        let asked = wait_until(|| {
+            last = self.open(path).ok();
+            matches!(last, Some(Ok(_)))
+        });
+        assert!(asked, "{last:?}");
+        assert!(wait_until(|| self.shows_card()), "{last:?}");
+    }
+
     /// Whether nothing can be proposed for the question named `token` any more.
     fn is_over(&self, token: &str) -> bool {
         self.propose_for(token, "ls")
@@ -251,6 +305,17 @@ impl Desk {
     /// The middle of Run and of Cancel on the 1280 px wide output: the two boxes in the first
     /// rows below the command that hold two.
     fn buttons(&self) -> Result<[(f64, f64); 2], Box<dyn std::error::Error>> {
+        let found = self.boxes(true, 2)?;
+        <[(f64, f64); 2]>::try_from(found).map_err(|_| "two buttons".into())
+    }
+
+    /// The middles of the boxes in the first rows that hold `count` of them, below the exact
+    /// text of the card if `card`.
+    fn boxes(
+        &self,
+        card: bool,
+        count: usize,
+    ) -> Result<Vec<(f64, f64)>, Box<dyn std::error::Error>> {
         let surface = theme().panel_surface();
         let surface = [surface.r(), surface.g(), surface.b()];
         let buffer = self
@@ -263,10 +328,13 @@ impl Desk {
             .clone();
         let (width, code) = (usize::try_from(buffer.width)?, code_background());
         let rows: Vec<&[[u8; 4]]> = buffer.rgba.as_chunks::<4>().0.chunks(width).collect();
-        let below = rows
-            .iter()
-            .rposition(|row| row.iter().any(|p| p.starts_with(&code)))
-            .ok_or("no command")?;
+        let below = if card {
+            rows.iter()
+                .rposition(|row| row.iter().any(|p| p.starts_with(&code)))
+                .ok_or("no command")?
+        } else {
+            0
+        };
         for (y, row) in rows.iter().enumerate().skip(below) {
             let mut boxes = Vec::new();
             let mut x = 0;
@@ -276,13 +344,13 @@ impl Desk {
                 }
                 x += run.len();
             }
-            if let [run, cancel] = boxes[..] {
+            if boxes.len() == count {
                 let at = |x: usize| -> Result<(f64, f64), Box<dyn std::error::Error>> {
                     let left = 1_280 - width;
                     let y = f64::from(u32::try_from(y)?) + 4.0;
                     Ok((f64::from(u32::try_from(left + x)?), y))
                 };
-                return Ok([at(run)?, at(cancel)?]);
+                return boxes.into_iter().map(at).collect();
             }
         }
         Err("no buttons".into())
@@ -733,36 +801,9 @@ fn without_the_permission_there_is_no_token() -> TestResult {
 #[test]
 fn a_first_document_is_asked_about_and_each_opened_document_is_shown() -> TestResult {
     let desk = Desk::start_allowing("opened", false, ActionGroup::Open)?;
-    let dir = &desk.h.dir;
-    let (folder, apps) = (dir.join("Projects"), dir.join("applications"));
-    std::fs::create_dir_all(&folder)?;
-    std::fs::create_dir_all(&apps)?;
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
-    std::fs::write(folder.join("notes.md"), "# Notes")?;
-    let viewer = dir.join("viewer");
-    let opened = dir.join("viewed");
-    install_executable(
-        &viewer,
-        format!("#!/bin/sh\necho \"$1\" >> '{}'\n", opened.display()).as_bytes(),
-    )?;
-    std::fs::write(
-        apps.join("viewer.desktop"),
-        format!(
-            "[Desktop Entry]\nType=Application\nName=V\nExec={} %f\n",
-            viewer.display()
-        ),
-    )?;
-    std::fs::write(
-        apps.join("mimeinfo.cache"),
-        "[MIME Cache]\ntext/markdown=viewer.desktop;\n",
-    )?;
+    desk.with_notes("Projects", &["notes.md"])?;
     assert!(wait_until(|| is_question_token(&desk.token())));
-    let open = |path: &str| {
-        desk.ask_as_ai(IpcRequest::OpenDocument {
-            question: desk.token(),
-            path: path.to_owned(),
-        })
-    };
+    let open = |path: &str| desk.open(path);
     let times = || desk.h.lines("viewed").len();
     // The panel's line to the supervisor may need a moment.
     let mut last = None;
@@ -793,5 +834,41 @@ fn a_first_document_is_asked_about_and_each_opened_document_is_shown() -> TestRe
     assert!(wait_until(|| picture() != before), "it says so");
     assert!(wait_until(|| times() == 2), "without asking");
     assert!(!desk.shows_card());
+    Ok(())
+}
+
+/// The second button of the card, in the real panel: the rest of the chat, and no longer.
+#[test]
+fn for_this_chat_ends_with_new() -> TestResult {
+    let desk = Desk::start_allowing("for-chat", false, ActionGroup::Open)?;
+    desk.with_notes("Documents", &["a.md", "b.md"])?;
+    assert!(wait_until(|| is_question_token(&desk.token())));
+    let times = || desk.h.lines("viewed").len();
+    desk.open_with_card("~/Documents/a.md");
+    thread::sleep(SETTLED);
+    let [for_chat, _, _] = desk.boxes(true, 3)?[..] else {
+        return Err("three buttons".into());
+    };
+    desk.h.click(for_chat)?;
+    assert!(wait_until(|| times() == 1), "it opens");
+    assert!(wait_until(|| !desk.shows_card()));
+    desk.open("~/Documents/b.md")??;
+    assert!(wait_until(|| times() == 2), "without asking");
+    assert!(!desk.shows_card());
+
+    // New, and another question.
+    let first = desk.token();
+    let pid = desk.h.lines("provider").concat();
+    let new = desk.boxes(false, 2)?.pop().ok_or("Stop and New")?;
+    desk.h.click(new)?;
+    assert!(wait_until(|| !running(&pid)), "New ends the reply");
+    desk.h.type_text("slow")?;
+    desk.h.key(ENTER)?;
+    assert!(wait_until(
+        || is_question_token(&desk.token()) && desk.token() != first
+    ));
+    desk.open_with_card("~/Documents/b.md");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(times(), 2, "asked again");
     Ok(())
 }

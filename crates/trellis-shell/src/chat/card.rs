@@ -24,6 +24,7 @@ pub(super) struct CardBox {
     /// Everything can be read, so it may be approved.
     readable: bool,
     approve: &'static str,
+    chat: Option<&'static str>,
     /// How to decide with the keyboard, or that it takes a click.
     hint: String,
     /// Its height, with the space below it.
@@ -107,6 +108,7 @@ impl CardBox {
                 .flat_map(|warning| label(&format!("! {warning}"), Tone::Urgent))
                 .collect(),
             approve: text.approve,
+            chat: text.chat,
             hint: hint(card),
             readable: fonts.face(true).shows_ascii(),
             height: 0,
@@ -185,7 +187,11 @@ impl CardBox {
         let cancel = p.button(right, y, "Cancel", theme.foreground, Hit::Cancel(self.id));
         if self.readable {
             let run = cancel.saturating_sub(gap);
-            let run = p.button(run, y, self.approve, theme.accent, Hit::Run(self.id));
+            let mut run = p.button(run, y, self.approve, theme.accent, Hit::Run(self.id));
+            if let Some(chat) = self.chat {
+                let left = run.saturating_sub(gap);
+                run = p.button(left, y, chat, theme.accent, Hit::ForChat(self.id));
+            }
             let room = run.saturating_sub(gap).saturating_sub(x);
             let hint = fonts.face(false).ellipsize(&self.hint, fonts.size_px, room);
             p.text(x, y.saturating_add(fonts.px(3)), &hint, false, theme.muted);

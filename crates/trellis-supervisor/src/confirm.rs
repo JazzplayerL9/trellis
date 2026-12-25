@@ -20,6 +20,15 @@
 //! most [`MAX_OFFERS`]. After one that nobody decided about in time it gets no other: a press
 //! meant for the old one must not find a new one.
 //!
+//! # "For this chat"
+//! The panel names the conversation too, with another random token, and the user may allow
+//! opening the same again until it ends ([`Decision::ForChat`],
+//! [`trellis_proto::documents::ChatScope`]). That is kept here, in memory only. It counts for
+//! questions of the same conversation, while the panel has them open, and is forgotten when the
+//! panel names another one or says it is over ([`ConfirmingPanel::end_chat`]), on lock and
+//! blackout, and when opening is no longer allowed. A reload keeps the supervisor running; the
+//! panel starts anew then, with a new token.
+//!
 //! # Nothing else moves
 //! While one is waiting, every action of the AI is refused ([`ConfirmDesk::admit_action`]), its
 //! undo too: it could put a widget with its own text, or a window, next to what the user is
@@ -44,8 +53,9 @@ use tokio::sync::mpsc;
 use tracing::warn;
 use trellis_proto::clock::Clock;
 use trellis_proto::confirm::{
-    ConfirmEvent, ConfirmLogEntry, OFFER_LIFETIME, Offer, Origin, Proposal,
+    ConfirmEvent, ConfirmLogEntry, Decision, OFFER_LIFETIME, Offer, Origin, Proposal,
 };
+use trellis_proto::documents::{ChatScope, Document};
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{ActionError, ActionErrorCode, SupervisorEvent};
 
@@ -59,6 +69,31 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Most proposals for one question, so that Cancel cannot be worn down.
 pub const MAX_OFFERS: u32 = 3;
+
+/// Most different things allowed for one chat. After that the user is asked again.
+const MAX_CHAT_SCOPES: usize = 32;
+
+/// The conversation of the question the panel shows, or showed last.
+#[derive(Debug)]
+struct Chat {
+    token: String,
+    /// Tells it from the same conversation before a lock, for which something was allowed.
+    number: u64,
+    allowed: Vec<ChatScope>,
+}
+
+/// What the user agreed to.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Approved {
+    /// What to carry out.
+    pub what: Proposal,
+    /// The chat to allow it for once it was carried out, if they said so.
+    pub chat: Option<ChatNumber>,
+}
+
+/// Names a conversation for [`ConfirmDesk::allow_for_chat`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatNumber(u64);
 
 #[derive(Debug)]
 struct Pending {
@@ -82,6 +117,8 @@ struct Question {
 struct State {
     question: Option<Question>,
     last_generation: u64,
+    chat: Option<Chat>,
+    last_chat: u64,
     /// The user did not agree to have documents opened without asking.
     standing_declined: bool,
 }
@@ -150,10 +187,22 @@ impl ConfirmingPanel {
         &self,
         id: u64,
         shown: &Proposal,
-        approve: bool,
-    ) -> Result<Option<Proposal>, ActionError> {
+        decision: Decision,
+    ) -> Result<Option<Approved>, ActionError> {
         self.desk
-            .decide(self.generation, Clock::now(), id, shown, approve)
+            .decide(self.generation, Clock::now(), id, shown, decision)
+    }
+
+    /// The conversation is over; the question may go on.
+    pub fn end_chat(&self) {
+        let mut state = self.desk.state();
+        if state
+            .question
+            .as_ref()
+            .is_some_and(|q| q.generation == self.generation)
+        {
+            state.chat = None;
+        }
     }
 }
 
@@ -243,7 +292,8 @@ impl ConfirmDesk {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes one log line. `approved` is given for [`ConfirmEvent::Approved`] alone.
+    /// Writes one log line. `approved` is given for [`ConfirmEvent::Approved`] and
+    /// [`ConfirmEvent::ApprovedForChat`] alone.
     pub fn record(&self, event: ConfirmEvent, approved: Option<&Proposal>) {
         let Some(log) = &self.log else {
             return;
@@ -258,12 +308,22 @@ impl ConfirmDesk {
         }
     }
 
-    /// The panel shows the question named `token` now; an earlier one is over.
+    /// The panel shows the question named `token` now, part of the conversation named `chat`; an
+    /// earlier one is over. So is what was allowed for any other conversation.
     #[must_use]
-    pub fn open(&self, token: String) -> ConfirmingPanel {
+    pub fn open(&self, token: String, chat: Option<String>) -> ConfirmingPanel {
         self.end(None);
         let (tx, events) = mpsc::unbounded_channel();
         let mut state = self.state();
+        if state.chat.as_ref().map(|c| &c.token) != chat.as_ref() {
+            state.last_chat = state.last_chat.wrapping_add(1);
+            let number = state.last_chat;
+            state.chat = chat.map(|token| Chat {
+                token,
+                number,
+                allowed: Vec::new(),
+            });
+        }
         state.last_generation = state.last_generation.wrapping_add(1);
         let generation = state.last_generation;
         state.question = Some(Question {
@@ -285,6 +345,46 @@ impl ConfirmDesk {
     /// Ends the question, or only question `generation`. A waiting offer goes with it.
     pub fn end(&self, generation: Option<u64>) {
         self.end_if(|q| generation.is_none_or(|g| g == q.generation));
+    }
+
+    /// Ends the question and forgets what was allowed for its conversation.
+    pub fn end_all(&self) {
+        self.forget_chat();
+        self.end(None);
+    }
+
+    /// Forgets what was allowed for the conversation.
+    pub fn forget_chat(&self) {
+        self.state().chat = None;
+    }
+
+    /// Whether the user allowed opening `document` for the conversation that question `token`,
+    /// which the panel has open, is part of.
+    #[must_use]
+    pub fn chat_allows(&self, token: &str, document: &Document) -> bool {
+        let Some(scope) = document.chat_scope() else {
+            return false;
+        };
+        let state = self.state();
+        state.question.as_ref().is_some_and(|q| q.token == token)
+            && state
+                .chat
+                .as_ref()
+                .is_some_and(|chat| chat.allowed.contains(&scope))
+    }
+
+    /// Allows opening `document` and its like for the conversation `chat`, unless that is over.
+    pub fn allow_for_chat(&self, chat: ChatNumber, document: &Document) {
+        let Some(scope) = document.chat_scope() else {
+            return;
+        };
+        let mut state = self.state();
+        if let Some(chat) = state.chat.as_mut().filter(|c| c.number == chat.0)
+            && chat.allowed.len() < MAX_CHAT_SCOPES
+            && !chat.allowed.contains(&scope)
+        {
+            chat.allowed.push(scope);
+        }
     }
 
     /// Ends the question if an offer waits that is one of `which`.
@@ -436,11 +536,12 @@ impl ConfirmDesk {
         now: Clock,
         id: u64,
         shown: &Proposal,
-        approve: bool,
-    ) -> Result<Option<Proposal>, ActionError> {
+        decision: Decision,
+    ) -> Result<Option<Approved>, ActionError> {
         // Taken out in the same step as it is checked: it can never count twice.
-        let pending = {
+        let (pending, chat) = {
             let mut state = self.state();
+            let chat = state.chat.as_ref().map(|chat| ChatNumber(chat.number));
             state
                 .question
                 .as_mut()
@@ -450,7 +551,7 @@ impl ConfirmDesk {
                     if self.is_over(&pending, now) {
                         q.shut = Some(TOO_LATE);
                     }
-                    Some(pending)
+                    Some((pending, chat))
                 })
         }
         .ok_or_else(gone)?;
@@ -459,21 +560,34 @@ impl ConfirmDesk {
             self.record(ConfirmEvent::Expired, None);
             return Err(gone());
         }
-        if pending.offer.what != *shown {
+        let for_chat = decision == Decision::ForChat;
+        // The panel has no such button on a card that does not say what it would cover.
+        let possible = !for_chat || pending.offer.what.card_text().chat.is_some();
+        if pending.offer.what != *shown || !possible {
             self.record(ConfirmEvent::Refused(ActionErrorCode::Invalid), None);
             return Err(ActionError::new(
                 ActionErrorCode::Invalid,
                 "What was shown is not what was proposed, so nothing was done.",
             ));
         }
-        if !approve {
+        if decision == Decision::No {
             self.note_declined(&pending.offer.what);
             self.record(ConfirmEvent::Cancelled, None);
             return Ok(None);
         }
         // Before it is carried out, so that the log has it whatever happens next.
-        self.record(ConfirmEvent::Approved, Some(&pending.offer.what));
-        Ok(Some(pending.offer.what))
+        // Without a chat (over since the card came up) the yes is good for once.
+        let chat = chat.filter(|_| for_chat);
+        let event = if chat.is_some() {
+            ConfirmEvent::ApprovedForChat
+        } else {
+            ConfirmEvent::Approved
+        };
+        self.record(event, Some(&pending.offer.what));
+        Ok(Some(Approved {
+            what: pending.offer.what,
+            chat,
+        }))
     }
 }
 
@@ -509,35 +623,35 @@ mod tests {
                 .map_or(0, |p| p.offer.id)
         };
 
-        let panel = desk.open("a".to_owned());
+        let panel = desk.open("a".to_owned(), None);
         desk.offer("a", what.clone())?;
         let id = id_of(&desk);
         assert_eq!(desk.expire(panel.generation, asleep(50)), None);
         let left = desk.time_left(panel.generation, asleep(50));
         assert!(left.is_some_and(|left| left <= Duration::from_secs(10)));
         // A decision right after waking finds it too old, before any timer did.
-        let late = desk.decide(panel.generation, asleep(61), id, &what, true);
+        let late = desk.decide(panel.generation, asleep(61), id, &what, Decision::Yes);
         assert_eq!(late.map_err(|e| e.code), Err(ActionErrorCode::NotFound));
         let more = desk.offer("a", what.clone());
         assert_eq!(more.map_err(|e| e.code), Err(ActionErrorCode::RateLimited));
 
-        let panel = desk.open("b".to_owned());
+        let panel = desk.open("b".to_owned(), None);
         desk.offer("b", what.clone())?;
         let id = id_of(&desk);
         assert_eq!(desk.expire(panel.generation, asleep(61)), Some(id));
 
-        let panel = desk.open("c".to_owned());
+        let panel = desk.open("c".to_owned(), None);
         desk.offer("c", what.clone())?;
         let id = id_of(&desk);
-        let in_time = desk.decide(panel.generation, asleep(50), id, &what, true)?;
-        assert_eq!(in_time, Some(what));
+        let in_time = desk.decide(panel.generation, asleep(50), id, &what, Decision::Yes)?;
+        assert_eq!(in_time, Some(Approved { what, chat: None }));
         Ok(())
     }
 
     /// The laptop slept through a card that asked for good, and the answer came before any timer.
     #[test]
     fn a_standing_yes_that_came_too_late_counts_as_declined() -> Result<(), ActionError> {
-        use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk};
+        use trellis_proto::documents::{DocumentOffer, DocumentPlace, DocumentRisk, OpenAs};
         let desk = ConfirmDesk::default();
         let what = Proposal::OpenDocument(DocumentOffer {
             document: Document {
@@ -545,11 +659,14 @@ mod tests {
                 app: "viewer".to_owned(),
                 app_name: "Viewer".to_owned(),
                 risk: DocumentRisk::None,
+                place: DocumentPlace::Trusted,
+                how: OpenAs::Default,
+                options: Vec::new(),
                 stamp: String::new(),
             },
             standing: true,
         });
-        let panel = desk.open("a".to_owned());
+        let panel = desk.open("a".to_owned(), None);
         desk.offer("a", what.clone())?;
         let id = desk
             .state()
@@ -558,7 +675,7 @@ mod tests {
             .and_then(|q| q.pending.as_ref())
             .map_or(0, |p| p.offer.id);
         assert!(!desk.standing_declined());
-        let late = desk.decide(panel.generation, asleep(61), id, &what, true);
+        let late = desk.decide(panel.generation, asleep(61), id, &what, Decision::Yes);
         assert_eq!(late.map_err(|e| e.code), Err(ActionErrorCode::NotFound));
         assert!(desk.standing_declined());
         Ok(())

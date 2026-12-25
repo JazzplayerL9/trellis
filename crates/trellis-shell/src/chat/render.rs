@@ -34,6 +34,8 @@ pub enum Hit {
     Copy(u64),
     /// Run the proposed command with this id.
     Run(u64),
+    /// Approve the proposal with this id, and the same again during this chat.
+    ForChat(u64),
     /// Refuse the proposed command with this id.
     Cancel(u64),
 }
@@ -861,6 +863,49 @@ mod tests {
             shown.push(rig.pixels.clone());
         }
         assert_ne!(shown.first(), shown.last());
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_card_that_says_what_it_covers_offers_the_whole_chat() -> Result<(), TextError> {
+        use trellis_proto::documents::{
+            Document, DocumentOffer, DocumentPlace, DocumentRisk, OpenAs,
+        };
+        let mut rig = Rig::new(1)?;
+        rig.card = card("ls");
+        rig.draw();
+        assert!(rig.area(Hit::Run(5)).is_some() && rig.area(Hit::ForChat(5)).is_none());
+        for (place, offered) in [
+            (DocumentPlace::Home, true),
+            (DocumentPlace::Synced, false),
+            (DocumentPlace::Trusted, true),
+        ] {
+            let offer = trellis_proto::confirm::Offer {
+                id: 5,
+                what: trellis_proto::confirm::Proposal::OpenDocument(DocumentOffer {
+                    document: Document {
+                        path: "/home/me/Documents/letters".to_owned(),
+                        app: "org.kde.dolphin".to_owned(),
+                        app_name: "Dolphin".to_owned(),
+                        risk: DocumentRisk::None,
+                        place,
+                        how: OpenAs::Folder,
+                        options: vec!["--new-window".to_owned()],
+                        stamp: String::new(),
+                    },
+                    standing: false,
+                }),
+                origin: trellis_proto::confirm::Origin::Question("t".to_owned()),
+                expires_in_ms: 60_000,
+            };
+            rig.card = Card::new(offer, ("t", "q"), trellis_proto::clock::Clock::now());
+            rig.draw();
+            let run = rig.area(Hit::Run(5)).unwrap_or_default();
+            let chat = rig.area(Hit::ForChat(5));
+            assert_eq!(chat.is_some(), offered, "{place:?}");
+            // Apart from the other button, and inside the panel.
+            assert!(run.2 > 0 && chat.is_none_or(|c| c.0 > 0 && c.0 + c.2 < run.0));
+        }
         Ok(())
     }
 

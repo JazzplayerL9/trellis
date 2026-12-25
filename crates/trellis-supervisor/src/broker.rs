@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use tokio::sync::{RwLock, broadcast, watch};
+use trellis_proto::documents::OpenRequest;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionReport, ActionResult, AiStatusState, AudioState,
     BatteryStatus, CURRENT_PROTOCOL_VERSION, ClientRole, DesktopAction, HealthEvent,
@@ -471,11 +472,11 @@ impl SupervisorBroker {
                 IpcResponse::Action(self.propose_command(role, &question, command).await)
             }
             // The server itself takes these from the chat panel's connection.
-            IpcRequest::ShowOffers { .. } | IpcRequest::AnswerOffer { .. } => {
-                denied("only the chat panel may confirm proposals")
-            }
-            IpcRequest::OpenDocument { question, path } => {
-                IpcResponse::Action(self.open_document(role, &question, path).await)
+            IpcRequest::ShowOffers { .. }
+            | IpcRequest::EndChat
+            | IpcRequest::AnswerOffer { .. } => denied("only the chat panel may confirm proposals"),
+            IpcRequest::OpenDocument { question, what } => {
+                IpcResponse::Action(self.open_document(role, &question, what).await)
             }
             IpcRequest::PerformAction(action) => {
                 IpcResponse::Action(self.perform_action(role, action).await)
@@ -585,9 +586,9 @@ impl SupervisorBroker {
 
     /// Carries out one AI action; see [`crate::actions`] for the order of checks.
     async fn perform_action(&self, role: ClientRole, action: DesktopAction) -> ActionResult {
-        if let DesktopAction::OpenDocument { path } = action {
+        if let Some(what) = OpenRequest::from_action(&action) {
             // Without a question the user cannot be asked, but may have agreed before.
-            return self.open_document(role, "", path).await;
+            return self.open_document(role, "", what).await;
         }
         self.may_act(role).await?;
         self.admit(Some(&action)).await?;
@@ -820,7 +821,7 @@ impl SupervisorBroker {
         }
         if new_privacy.active || new_privacy.session_locked {
             // Under the same guard a proposal is checked under, so none slips in behind this.
-            self.actions.confirm().end(None);
+            self.actions.confirm().end_all();
         }
         let _ = self.delta_tx.send(StateDelta::PrivacyUpdated(new_privacy));
         let _ = self

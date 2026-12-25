@@ -61,6 +61,7 @@ pub mod desktop_exec;
 pub mod documents;
 pub mod error;
 pub mod ipc;
+pub mod known_apps;
 pub mod launcher_config;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
