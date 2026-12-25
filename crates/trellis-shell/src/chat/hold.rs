@@ -3,7 +3,7 @@
 //! `Super+Ctrl+Space` and `Ctrl+Space` are held with Control down, so an Enter that slips in is
 //! Ctrl+Enter, the chord that approves a command or a memory entry. From the press on, until the
 //! message has been worked out and no modifier key is down any more, and for a moment after
-//! that ([`SETTLE`]), nothing in the panel approves anything, by key or by click.
+//! that ([`super::confirm::SETTLE`]), nothing in the panel approves anything, by key or by click.
 //!
 //! # Research
 //! `xdotool`'s `--clearmodifiers` (behaviour only) exists for the same trouble: keys that are

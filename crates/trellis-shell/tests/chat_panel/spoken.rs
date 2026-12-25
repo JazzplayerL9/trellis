@@ -241,7 +241,8 @@ fn a_spoken_question_may_be_answered_with_a_command() -> TestResult {
     ));
     let first = desk.token();
     std::fs::write(desk.h.dir.join("go"), "")?;
-    assert!(wait_until(|| desk.h.shows_reply()));
+    // The panel knows that the reply has ended, so the next question can be sent.
+    assert!(wait_until(|| desk.is_over(&first)));
     std::fs::remove_file(desk.h.dir.join("go"))?;
     std::fs::remove_file(desk.h.dir.join("token"))?;
     std::fs::write(desk.h.dir.join("heard"), " A slow one.\n")?;
