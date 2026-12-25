@@ -40,6 +40,13 @@ impl Found {
         &self.file
     }
 
+    /// Changes when the file is replaced or changed, and differs between files.
+    #[must_use]
+    pub fn stamp(&self) -> String {
+        let (dev, ino, size, seconds, nanos) = self.identity;
+        format!("{dev}:{ino}:{size}:{seconds}.{nanos}")
+    }
+
     /// Its name.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -91,18 +98,20 @@ fn open(root: &Path, relative: &Path) -> std::io::Result<File> {
     Ok(File::from(file))
 }
 
-/// The trusted folder `name`, resolved, if it is a real folder that only the user can change. A
-/// symbolic link in its place could make any folder trusted, a cloud drive's too.
+/// The trusted folder `name` below `home` (both without symbolic links), if it is a real folder
+/// that only the user can change. A symbolic link in its place could make any folder trusted, a
+/// cloud drive's too.
 fn trusted_root(home: &Path, name: &str) -> Option<PathBuf> {
-    let root = home.canonicalize().ok()?.join(name);
+    let root = home.join(name);
     let meta = std::fs::symlink_metadata(&root).ok()?;
     let private = meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o022 == 0;
     (meta.is_dir() && private).then_some(root)
 }
 
 /// Whether a folder or file name keeps its content from being opened: hidden ones hold settings
-/// and secrets, control or invisible characters could make one look like another, and a folder that looks like a synced Google Drive is never trusted, even inside
-/// a trusted one. (The last goes by the name alone. A drive elsewhere is not trusted anyway.)
+/// and secrets, control or invisible characters could make one look like another, and a folder that
+/// looks like a synced Google Drive is never trusted, even inside a trusted one. (The last goes by
+/// the name alone. A drive elsewhere is not trusted anyway.)
 fn is_off_limits(name: &str) -> bool {
     let plain: String = name
         .chars()
@@ -164,9 +173,16 @@ fn resolve(root: &Path, relative: &Path) -> Option<PathBuf> {
 /// Why it cannot be opened. A path outside, a hidden one and a link that leads out get the same
 /// answer whether or not something is there.
 pub fn find(home: &Path, asked: &str) -> Result<Found, ActionError> {
-    let wanted = asked
-        .strip_prefix("~/")
-        .map_or_else(|| PathBuf::from(asked), |rest| home.join(rest));
+    // A path that was resolved before starts with the home folder's real path.
+    let real = home.canonicalize().map_err(|_| missing())?;
+    let wanted = match (
+        asked.strip_prefix("~/"),
+        Path::new(asked).strip_prefix(home),
+    ) {
+        (Some(rest), _) => real.join(rest),
+        (None, Ok(rest)) => real.join(rest),
+        (None, Err(_)) => PathBuf::from(asked),
+    };
     let climbs = wanted
         .components()
         .any(|c| matches!(c, Component::ParentDir | Component::CurDir));
@@ -174,7 +190,7 @@ pub fn find(home: &Path, asked: &str) -> Result<Found, ActionError> {
         return refused("Give the document's full path, starting with ~/ and without `..`.");
     }
     let inside = TRUSTED_FOLDERS.into_iter().find_map(|name| {
-        let relative = wanted.strip_prefix(home.join(name)).ok()?;
+        let relative = wanted.strip_prefix(real.join(name)).ok()?;
         Some((name, relative))
     });
     let Some((name, relative)) = inside else {
@@ -183,7 +199,7 @@ pub fn find(home: &Path, asked: &str) -> Result<Found, ActionError> {
     if !is_open_to_all(relative) {
         return Err(missing());
     }
-    let Some(root) = trusted_root(home, name) else {
+    let Some(root) = trusted_root(&real, name) else {
         return refused(
             "That folder is missing, a link, or can be changed by other users, so nothing in it \
              is opened.",

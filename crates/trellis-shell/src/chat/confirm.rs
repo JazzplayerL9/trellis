@@ -1,5 +1,5 @@
 //! The panel's side of what the AI proposes: its line to the supervisor ([`Link`]) and the
-//! rules for the user's decision ([`Card`]). A terminal command is the only kind so far.
+//! rules for the user's decision ([`Card`]).
 //!
 //! A proposal comes from the supervisor over a connection the panel opened for the question on
 //! screen, never out of the reply: nothing the model writes, however much it looks like one,
@@ -34,7 +34,8 @@
 //! stands takes clicks only, for as long as it is there: the user was just told to press
 //! Ctrl+Enter, for something else. A held key does not repeat the chord,
 //! and time asleep counts against the card ([`Clock`]).
-//! There is no way to approve anything in advance.
+//! The only thing that can be approved in advance is opening plain documents, and that card
+//! says so ([`trellis_proto::documents`]).
 //!
 //! # After the reply
 //! A card outlives the reply it came with, for the user to decide in peace, but once that
@@ -486,7 +487,7 @@ mod tests {
         let done: ActionResult = Ok(ActionReport {
             summary: "Running.".to_owned(),
             undo: None,
-            opened: None,
+            document: None,
         });
         say(&SupervisorEvent::Response(IpcResponse::Action(
             done.clone(),

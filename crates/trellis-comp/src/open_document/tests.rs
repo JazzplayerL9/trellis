@@ -108,6 +108,9 @@ fn only_files_really_inside_a_trusted_folder() -> TestResult {
     assert_eq!(told("~/secret.txt"), told("~/absent.txt"));
     symlink(at("absent.txt"), at("Projects/dangling.txt"))?;
     symlink("app/.env.txt", at("Projects/env.txt"))?;
+    // Out and back in again, and a hidden name for a document that may be opened.
+    symlink("../Projects/app/note.txt", at("Projects/back.txt"))?;
+    symlink("app/note.txt", at("Projects/.hidden.txt"))?;
     let missing = told("~/Projects/no.txt");
     assert_eq!(
         missing.as_ref().map(|e| e.code),
@@ -126,6 +129,8 @@ fn only_files_really_inside_a_trusted_folder() -> TestResult {
         "~/Projects/.git/x.txt",
         "~/Projects/Google Drive/x.txt",
         "~/Projects/plain.txt",
+        "~/Projects/back.txt",
+        "~/Projects/.hidden.txt",
     ] {
         assert_eq!(told(asked), missing, "{asked}");
     }
@@ -223,8 +228,8 @@ fn only_documents_by_name_and_content() -> TestResult {
         ("c.log", b"GET /?q=<script>x</script>", false),
         ("d.txt", b"[x](&#106;avascript:x)", false),
         ("a.csv", b"a,b\n1,-2\n", true),
-        ("b.csv", b"a,b\n1,=2\n", false),
-        ("b.tsv", b"a\t@x", false),
+        ("b.csv", b"a,b\n1,=2\n", true),
+        ("b.tsv", b"a\t@x", true),
         ("c.csv", b"<iframe src=x>", false),
         // The name is.
         ("a.sh", b"hi", false),
@@ -235,6 +240,8 @@ fn only_documents_by_name_and_content() -> TestResult {
         ("a.svg", b"hi", false),
         ("a.odt", b"PK\x03\x04", false),
         ("a.docm", b"PK\x03\x04", false),
+        ("a.docx", b"PK\x03\x04", false),
+        ("a.doc", b"PK\x03\x04", false),
         ("a.ipynb", b"{}", false),
         ("a.txt.sh", b"hi", false),
         ("Makefile", b"hi", false),
@@ -326,5 +333,128 @@ fn the_workspace_is_made_once_and_private() -> TestResult {
     home.write("TrellisWorkspace/a.txt", b"hi")?;
     create_workspace(&home.0);
     assert!(home.opens("~/TrellisWorkspace/a.txt"));
+    Ok(())
+}
+
+/// An archive with these uncompressed entries, as office programs write them.
+fn archive(entries: &[(&str, &str)]) -> Vec<u8> {
+    let (mut out, mut directory) = (Vec::new(), Vec::new());
+    let two = |n: usize| u16::try_from(n).unwrap_or(u16::MAX).to_le_bytes();
+    let four = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes();
+    for (name, content) in entries {
+        let at = out.len();
+        // Version, flags, method, time, date and checksum do not matter here.
+        out.extend(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
+        out.extend([four(content.len()), four(content.len())].concat());
+        out.extend([two(name.len()), two(0)].concat());
+        out.extend(name.bytes().chain(content.bytes()));
+        directory.extend(b"PK\x01\x02\x14\0\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
+        directory.extend([four(content.len()), four(content.len())].concat());
+        directory.extend([two(name.len()), two(0), two(0), two(0), two(0)].concat());
+        directory.extend([four(0), four(at)].concat());
+        directory.extend(name.bytes());
+    }
+    let at = out.len();
+    out.extend(&directory);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend([two(entries.len()), two(entries.len())].concat());
+    out.extend([four(directory.len()), four(at)].concat());
+    out.extend(two(0));
+    out
+}
+
+const TYPES: (&str, &str) = ("[Content_Types].xml", "<Types/>");
+const ODT: (&str, &str) = ("mimetype", "application/vnd.oasis.opendocument.text");
+
+#[test]
+fn what_an_application_may_run_part_of_is_told() -> TestResult {
+    use DocumentRisk::{Formulas, None as Plain, Office, OldOffice};
+    let home = Home::new("risk")?;
+    let old = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1....";
+    let word = archive(&[TYPES, ("word/document.xml", "<w/>")]);
+    for (name, content, risk) in [
+        ("a.txt", &b"=1"[..], Plain),
+        ("a.csv", b"1,2", Plain),
+        ("b.csv", b"1,=2", Formulas),
+        ("b.tsv", b"1\t=2", Formulas),
+        ("a.docx", &word, Office),
+        (
+            "a.xlsx",
+            &archive(&[TYPES, ("xl/workbook.xml", "<w/>")]),
+            Office,
+        ),
+        (
+            "a.pptx",
+            &archive(&[TYPES, ("ppt/presentation.xml", "<w/>")]),
+            Office,
+        ),
+        ("a.odt", &archive(&[ODT, ("content.xml", "<o/>")]), Office),
+        ("a.doc", old, OldOffice),
+        ("a.xls", old, OldOffice),
+        ("a.ppt", old, OldOffice),
+    ] {
+        home.write(&format!("Projects/{name}"), content)?;
+        let found = home.find(&format!("~/Projects/{name}"));
+        let found = found.map_err(|c| format!("{name}: {c:?}"))?;
+        assert_eq!(kind::of(&found).map(|(_, risk)| risk), Ok(risk), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn office_files_with_macros_or_in_disguise_are_refused() -> TestResult {
+    let home = Home::new("office")?;
+    let word = ("word/document.xml", "<w/>");
+    let good = archive(&[TYPES, word]);
+    let with = |extra: &str| archive(&[TYPES, word, (extra, "x")]);
+    let template = (
+        "mimetype",
+        "application/vnd.oasis.opendocument.text-template",
+    );
+    let mut cut = good.clone();
+    cut.truncate(good.len() - 1);
+    let mut longer = good.clone();
+    longer.push(b'x');
+    let shifted = [&b"PK\x03\x04"[..], &good].concat();
+    // A second list of parts just before the end record: some programs would read that one.
+    let (before, end) = good.split_at(good.len() - 22);
+    let between = [before, b"PK\x01\x02", end].concat();
+    let cases = [
+        ("a.docm", good.clone()),
+        ("a.xlsb", good.clone()),
+        ("a.docx", with("word/vbaProject.bin")),
+        ("b.docx", with("word\\VBAPROJECT.BIN")),
+        ("c.docx", with("xl/macrosheets/sheet1.xml")),
+        ("d.docx", with("word/activeX/activeX1.xml")),
+        ("e.docx", archive(&[word])),
+        ("f.docx", archive(&[TYPES, ("xl/workbook.xml", "<w/>")])),
+        ("g.docx", cut),
+        ("h.docx", longer),
+        ("i.docx", shifted),
+        ("i2.docx", between),
+        ("j.odt", good.clone()),
+        ("k.docx", archive(&[ODT, ("content.xml", "<o/>")])),
+        (
+            "l.odt",
+            archive(&[ODT, ("content.xml", "<o/>"), ("Basic/Standard/M.xml", "x")]),
+        ),
+        (
+            "m.odt",
+            archive(&[ODT, ("content.xml", "<o/>"), ("Scripts/python/m.py", "x")]),
+        ),
+        ("n.odt", archive(&[template, ("content.xml", "<o/>")])),
+        ("o.ods", archive(&[ODT, ("content.xml", "<o/>")])),
+        ("p.odt", archive(&[ODT])),
+    ];
+    for (name, content) in cases {
+        home.write(&format!("Projects/{name}"), &content)?;
+        assert!(!home.opens(&format!("~/Projects/{name}")), "{name}");
+    }
+    // The reason is the right one: there is no asking for these.
+    let found = place::find(&home.0, "~/Projects/a.docm")?;
+    let why = kind::of(&found).err().map(|e| e.message);
+    assert!(why.is_some_and(|why| why.contains("not even with permission")));
+    home.write("Projects/z.docx", &good)?;
+    assert!(home.opens("~/Projects/z.docx"));
     Ok(())
 }

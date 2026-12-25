@@ -76,6 +76,7 @@ fn drain(stream: &StdUnixStream) -> std::io::Result<Vec<String>> {
                 Ok(SupervisorEvent::Action(_)) => "action".to_owned(),
                 Ok(
                     SupervisorEvent::RunCommand(_)
+                    | SupervisorEvent::Document(_)
                     | SupervisorEvent::Offer(_)
                     | SupervisorEvent::OfferGone(_)
                     | SupervisorEvent::DocumentOpened { .. },

@@ -25,8 +25,9 @@
 //! (`wayland_headless::ai_windows`).
 //!
 //! # Documents
-//! `open_document` starts an application the same way, with one argument more; which documents
-//! and applications is decided in [`crate::open_document`].
+//! They come as two steps ([`trellis_proto::documents`]), so that the supervisor can ask the user
+//! in between. Opening starts an application the same way, with one argument more; which
+//! documents and applications is decided in [`crate::open_document`].
 //!
 //! # Closing
 //! Only a window on a tag that is being shown. Whether an id is "fresh" cannot be known here,
@@ -56,6 +57,7 @@ use std::time::{Duration, Instant};
 
 use trellis_proto::ai_actions::{Arrangement, TagView, WindowMove};
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app};
+use trellis_proto::documents::DocumentStep;
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, DesktopAction,
@@ -199,6 +201,10 @@ impl ActionServer {
         for request in bridge.take_actions() {
             let request = match request {
                 SupervisorEvent::Action(request) => request,
+                SupervisorEvent::Document(request) => {
+                    answers.push((request.id, self.document(server, &request.step)));
+                    continue;
+                }
                 SupervisorEvent::RunCommand(request) => {
                     answers.push((request.id, run_command(server, &request.what)));
                     continue;
@@ -249,7 +255,6 @@ impl ActionServer {
         }
         match action {
             DesktopAction::LaunchApp { app_id } => Step::Done(self.launch(server, app_id)),
-            DesktopAction::OpenDocument { path } => Step::Done(self.open(server, path)),
             DesktopAction::CloseWindow { window_id }
                 if server.state().core.has_window(*window_id)
                     && !server.state().core.is_on_display(*window_id) =>
@@ -323,8 +328,22 @@ impl ActionServer {
         ))
     }
 
-    /// Opens a document in the user's default application; see [`crate::open_document`].
-    fn open(&mut self, server: &mut HeadlessWaylandServer, asked: &str) -> ActionResult {
+    /// Looks at a document or opens it; see [`crate::open_document`].
+    fn document(
+        &mut self,
+        server: &mut HeadlessWaylandServer,
+        step: &DocumentStep,
+    ) -> ActionResult {
+        let asked = match step {
+            DocumentStep::Inspect(path) => path,
+            DocumentStep::Open(document) => &document.path,
+        };
+        may_act(
+            server,
+            &DesktopAction::OpenDocument {
+                path: asked.clone(),
+            },
+        )?;
         let Some((home, handlers)) = &self.documents else {
             return Err(ActionError::new(
                 ActionErrorCode::Unsupported,
@@ -332,7 +351,22 @@ impl ActionServer {
             ));
         };
         create_workspace(home);
-        let Opening { found, app } = open_document::prepare(home, handlers, asked)?;
+        let opening = open_document::prepare(home, handlers, asked)?;
+        let now = opening.describe();
+        let report = |summary: String| ActionReport {
+            document: Some(Box::new(now.clone())),
+            ..done(summary, None)
+        };
+        let DocumentStep::Open(document) = step else {
+            return Ok(report("Found it.".to_owned()));
+        };
+        if now != *document {
+            return Err(ActionError::new(
+                ActionErrorCode::Failed,
+                "The document changed since it was looked at, so it was not opened; try again.",
+            ));
+        }
+        let Opening { found, app, .. } = &opening;
         // A running application shows it in the window the user is typing into, perhaps, and no
         // compositor can keep it from doing that.
         if !app.terminal && server.state().user_is_in(&app.window_names()) {
@@ -343,17 +377,13 @@ impl ActionServer {
             ));
         }
         // Never in a shell session: those are given their command as one line of text.
-        self.start(server, &app, false, || found.is_still_there())?;
-        let summary = format!(
+        self.start(server, app, false, || found.is_still_there())?;
+        Ok(report(format!(
             "Opened {} in {}. If it opens a new window, that is on the tag being viewed and does \
              not take the focus.",
             found.name(),
             app.id
-        );
-        Ok(ActionReport {
-            opened: Some(found.name().to_owned()),
-            ..done(summary, None)
-        })
+        )))
     }
 
     /// Starts `app`, if `still_right` says so at the last moment.
@@ -535,7 +565,7 @@ const fn done(summary: String, undo: Option<DesktopAction>) -> ActionReport {
     ActionReport {
         summary,
         undo,
-        opened: None,
+        document: None,
     }
 }
 

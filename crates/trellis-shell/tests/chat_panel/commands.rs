@@ -16,11 +16,12 @@ use trellis_proto::confirm::{ConfirmEvent, ConfirmLogEntry, is_question_token};
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
-    DesktopAction, IpcRequest, IpcResponse, SupervisorEvent,
+    IpcRequest, IpcResponse, SupervisorEvent,
 };
 use trellis_rhai_host::{NewWidget, WidgetStore};
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
+use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::{RoleVerifier, exe_matches_role};
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 
@@ -93,9 +94,10 @@ impl Desk {
 
         let socket = h.dir.join("trellis/supervisor.sock");
         let home = h.dir.display().to_string();
+        let consent = Consent::new(h.dir.join("consent"));
         let broker = SupervisorBroker::new(config.clone()).with_actions(
             ActionDesk::with_log(ActionLog::new(h.dir.join("audit")))
-                .with_confirm(|desk| desk.with_dir(Some(home))),
+                .with_confirm(|desk| desk.with_dir(Some(home)).with_consent(consent)),
         );
         // The compositor and the AI are this test; the panel passes the production check.
         let me = std::env::current_exe()?;
@@ -699,10 +701,10 @@ fn the_reply_comes_back_after_the_decision() -> TestResult {
     Ok(())
 }
 
-/// Without the user's permission the panel does not even open a line for commands.
+/// Without the user's permission for commands or documents the panel does not even open a line.
 #[test]
 fn without_the_permission_there_is_no_token() -> TestResult {
-    let h = Harness::start("cmd-off", "", REPLY)?;
+    let h = Harness::start("cmd-off", "[ai.actions]\nallow = [\"focus\"]\n", REPLY)?;
     h.open()?;
     h.type_text("a")?;
     h.key(ENTER)?;
@@ -711,9 +713,10 @@ fn without_the_permission_there_is_no_token() -> TestResult {
     Ok(())
 }
 
-/// The panel says what was opened, without a card and without letting the AI propose commands.
+/// The first document gets a card in the real panel; after a yes it and the next one open, and
+/// the panel says so.
 #[test]
-fn an_opened_document_is_shown_in_the_reply() -> TestResult {
+fn a_first_document_is_asked_about_and_each_opened_document_is_shown() -> TestResult {
     let desk = Desk::start_allowing("opened", false, ActionGroup::Open)?;
     let dir = &desk.h.dir;
     let (folder, apps) = (dir.join("Projects"), dir.join("applications"));
@@ -721,33 +724,59 @@ fn an_opened_document_is_shown_in_the_reply() -> TestResult {
     std::fs::create_dir_all(&apps)?;
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
     std::fs::write(folder.join("notes.md"), "# Notes")?;
+    let viewer = dir.join("viewer");
+    let opened = dir.join("viewed");
+    install_executable(
+        &viewer,
+        format!("#!/bin/sh\necho \"$1\" >> '{}'\n", opened.display()).as_bytes(),
+    )?;
     std::fs::write(
         apps.join("viewer.desktop"),
-        "[Desktop Entry]\nType=Application\nName=V\nExec=/bin/true %f\n",
+        format!(
+            "[Desktop Entry]\nType=Application\nName=V\nExec={} %f\n",
+            viewer.display()
+        ),
     )?;
     std::fs::write(
         apps.join("mimeinfo.cache"),
         "[MIME Cache]\ntext/markdown=viewer.desktop;\n",
     )?;
-    assert_eq!(desk.token(), "", "nothing can be proposed");
+    assert!(wait_until(|| is_question_token(&desk.token())));
+    let open = |path: &str| {
+        desk.ask_as_ai(IpcRequest::OpenDocument {
+            question: desk.token(),
+            path: path.to_owned(),
+        })
+    };
+    let times = || desk.h.lines("viewed").len();
+    // The panel's line to the supervisor may need a moment.
+    let mut last = None;
+    let asked = wait_until(|| {
+        last = open("~/Projects/notes.md").ok();
+        matches!(last, Some(Ok(_)))
+    });
+    assert!(asked, "{last:?}");
+    assert!(wait_until(|| desk.shows_card()));
+    thread::sleep(SETTLED);
+    assert_eq!(times(), 0, "asked first");
+    desk.approve()?;
+    assert!(wait_until(|| times() == 1), "it opens");
+    assert!(wait_until(|| !desk.shows_card()));
+
     let picture = || -> Option<Vec<u8>> {
         let srv = desk.h.srv.lock().ok()?;
         Some(srv.chat_panel_buffer()?.rgba.clone())
     };
-    // The panel's line to the supervisor may need a moment, and so may its last frame.
     thread::sleep(Duration::from_millis(700));
     let before = picture();
     thread::sleep(Duration::from_millis(700));
     assert!(picture() == before, "nothing moves by itself");
-    let open = |path: &str| {
-        desk.ask_as_ai(IpcRequest::PerformAction(DesktopAction::OpenDocument {
-            path: path.to_owned(),
-        }))
-    };
     assert!(open("~/Projects/absent.md")?.is_err());
     thread::sleep(Duration::from_millis(300));
     assert!(picture() == before, "nothing was opened");
     open("~/Projects/notes.md")??;
     assert!(wait_until(|| picture() != before), "it says so");
+    assert!(wait_until(|| times() == 2), "without asking");
+    assert!(!desk.shows_card());
     Ok(())
 }

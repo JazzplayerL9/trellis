@@ -58,6 +58,7 @@ pub mod contracts;
 pub mod daylight;
 pub mod desktop_apps;
 pub mod desktop_exec;
+pub mod documents;
 pub mod error;
 pub mod ipc;
 pub mod launcher_config;

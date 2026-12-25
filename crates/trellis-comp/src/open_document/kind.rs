@@ -2,13 +2,15 @@
 
 use std::os::unix::fs::FileExt as _;
 
+use trellis_proto::documents::DocumentRisk;
 use trellis_proto::{ActionError, ActionErrorCode};
 
+use super::office::{self, Parts};
 use super::place::Found;
 use super::refused;
 
-/// How much of a PDF or picture is read to tell what it is.
-const LOOK_AT: usize = 64;
+/// How much of anything but text is read to tell what it is.
+const LOOK_AT: usize = 256;
 
 /// The largest text file of any kind opened: all of it is read and searched.
 const MAX_TEXT: usize = 1024 * 1024;
@@ -38,6 +40,24 @@ pub enum Kind {
     Bmp,
     /// TIFF.
     Tiff,
+    /// Word (`.docx`).
+    Docx,
+    /// Excel (`.xlsx`).
+    Xlsx,
+    /// `PowerPoint` (`.pptx`).
+    Pptx,
+    /// `OpenDocument` text.
+    Odt,
+    /// `OpenDocument` spreadsheet.
+    Ods,
+    /// `OpenDocument` presentation.
+    Odp,
+    /// Word before 2007.
+    Doc,
+    /// Excel before 2007.
+    Xls,
+    /// `PowerPoint` before 2007.
+    Ppt,
 }
 
 /// Every accepted file name ending, in lower case.
@@ -58,6 +78,20 @@ const ENDINGS: &[(&str, Kind)] = &[
     ("bmp", Kind::Bmp),
     ("tif", Kind::Tiff),
     ("tiff", Kind::Tiff),
+    ("docx", Kind::Docx),
+    ("xlsx", Kind::Xlsx),
+    ("pptx", Kind::Pptx),
+    ("odt", Kind::Odt),
+    ("ods", Kind::Ods),
+    ("odp", Kind::Odp),
+    ("doc", Kind::Doc),
+    ("xls", Kind::Xls),
+    ("ppt", Kind::Ppt),
+];
+
+/// Office types made to carry macros, or in a format that hides them (`.xlsb`).
+const MACRO_ENDINGS: [&str; 12] = [
+    "docm", "dotm", "xlsm", "xltm", "xlsb", "xlam", "xla", "pptm", "potm", "ppsm", "ppam", "sldm",
 ];
 
 /// Build scripts that end like a text file, in lower case.
@@ -79,6 +113,19 @@ impl Kind {
             Self::Webp => &["image/webp"],
             Self::Bmp => &["image/bmp"],
             Self::Tiff => &["image/tiff"],
+            Self::Docx => {
+                &["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
+            }
+            Self::Xlsx => &["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+            Self::Pptx => {
+                &["application/vnd.openxmlformats-officedocument.presentationml.presentation"]
+            }
+            Self::Odt => &["application/vnd.oasis.opendocument.text"],
+            Self::Ods => &["application/vnd.oasis.opendocument.spreadsheet"],
+            Self::Odp => &["application/vnd.oasis.opendocument.presentation"],
+            Self::Doc => &["application/msword"],
+            Self::Xls => &["application/vnd.ms-excel"],
+            Self::Ppt => &["application/vnd.ms-powerpoint"],
         }
     }
 
@@ -99,8 +146,25 @@ impl Kind {
             Self::Webp => starts(b"RIFF") && head.get(8..12) == Some(b"WEBP"),
             Self::Bmp => starts(b"BM"),
             Self::Tiff => starts(b"II*\0") || starts(b"MM\0*"),
+            Self::Docx | Self::Xlsx | Self::Pptx => starts(b"PK\x03\x04"),
+            Self::Odt | Self::Ods | Self::Odp => {
+                self.mimes().iter().any(|mime| is_open_document(head, mime))
+            }
+            Self::Doc | Self::Xls | Self::Ppt => starts(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
         }
     }
+}
+
+/// Whether an archive begins with an uncompressed entry `mimetype` that says exactly `mime`, as
+/// ODF demands. (A template's type only begins the same.)
+fn is_open_document(head: &[u8], mime: &str) -> bool {
+    let no_extra = head.get(28..30) == Some(b"\0\0");
+    let rest = head.get(30..).and_then(|h| h.strip_prefix(b"mimetype"));
+    head.starts_with(b"PK\x03\x04")
+        && no_extra
+        && rest
+            .and_then(|rest| rest.strip_prefix(mime.as_bytes()))
+            .is_some_and(|rest| rest.starts_with(b"PK"))
 }
 
 /// UTF-8 without control characters other than white space, that is not something else in
@@ -240,22 +304,26 @@ fn has_event_handler(text: &str) -> bool {
     })
 }
 
-/// The kind of document `found` is.
+/// The kind of document `found` is, and what the user has to be warned about.
 ///
 /// # Errors
-/// If it is none, or its name and content disagree.
-pub fn of(found: &Found) -> Result<Kind, ActionError> {
+/// If it is none, if its name and content disagree, or if it has something an application runs.
+pub fn of(found: &Found) -> Result<(Kind, DocumentRisk), ActionError> {
     let name = found.name().to_ascii_lowercase();
-    let ending = name.rsplit_once('.').map(|(_, ending)| ending);
+    let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
+    if MACRO_ENDINGS.contains(&ending) {
+        return refused(HAS_MACROS);
+    }
     let kind = ENDINGS
         .iter()
-        .find(|(known, _)| ending == Some(*known))
+        .find(|(known, _)| ending == *known)
         .filter(|_| !BUILD_SCRIPTS.contains(&name.as_str()))
         .map(|(_, kind)| *kind);
     let Some(kind) = kind else {
         return refused(
-            "Only plain text, Markdown, CSV, PDF and pictures can be opened. Programs, scripts, \
-             source code, office files and web pages cannot. Tell the user where it is instead.",
+            "Only plain text, Markdown, CSV, PDF, pictures and office files can be opened. \
+             Programs, scripts, source code and web pages cannot. Tell the user where it is \
+             instead.",
         );
     };
     let limit = if kind.is_text() { MAX_TEXT } else { LOOK_AT };
@@ -267,29 +335,53 @@ pub fn of(found: &Found) -> Result<Kind, ActionError> {
         );
     }
     if !kind.fits(&head) {
-        return refused("The document's content is not what its name says, so it is not opened.");
+        return refused(NOT_WHAT_IT_SAYS);
     }
-    if kind.is_text() {
-        check_text(kind, std::str::from_utf8(&head).unwrap_or_default())?;
-    }
-    Ok(kind)
+    let risk = match kind {
+        Kind::Text | Kind::Markdown | Kind::Csv | Kind::Tsv => {
+            text_risk(kind, std::str::from_utf8(&head).unwrap_or_default())?
+        }
+        Kind::Docx => office_risk(found, "word/")?,
+        Kind::Xlsx => office_risk(found, "xl/")?,
+        Kind::Pptx => office_risk(found, "ppt/")?,
+        Kind::Odt | Kind::Ods | Kind::Odp => office_risk(found, "")?,
+        Kind::Doc | Kind::Xls | Kind::Ppt => DocumentRisk::OldOffice,
+        Kind::Pdf | Kind::Png | Kind::Jpeg | Kind::Gif | Kind::Webp | Kind::Bmp | Kind::Tiff => {
+            DocumentRisk::None
+        }
+    };
+    Ok((kind, risk))
 }
 
-/// Refuses text that an application might run part of.
-fn check_text(kind: Kind, text: &str) -> Result<(), ActionError> {
+const NOT_WHAT_IT_SAYS: &str =
+    "The document's content is not what its name says, so it is not opened.";
+
+const HAS_MACROS: &str = "That office file has macros or other active content, so the AI cannot \
+                          open it, not even with permission. Tell the user where it is instead.";
+
+/// Refuses an office file that shows macros.
+fn office_risk(found: &Found, main: &str) -> Result<DocumentRisk, ActionError> {
+    match office::parts(found, main) {
+        Parts::Fine => Ok(DocumentRisk::Office),
+        Parts::Macros => refused(HAS_MACROS),
+        Parts::Unclear => refused(NOT_WHAT_IT_SAYS),
+    }
+}
+
+/// Refuses text that a previewer might run part of.
+fn text_risk(kind: Kind, text: &str) -> Result<DocumentRisk, ActionError> {
     if has_active_html(text) {
         return refused(
             "That file contains HTML or a link that a previewer might run (a script, a frame, an \
              event handler), perhaps only as text. It is not opened.",
         );
     }
-    if matches!(kind, Kind::Csv | Kind::Tsv) && has_formula(text) {
-        return refused(
-            "That table has a cell that a spreadsheet may take for a formula (it starts with =, \
-             @, + or -). It is not opened.",
-        );
-    }
-    Ok(())
+    let table = matches!(kind, Kind::Csv | Kind::Tsv);
+    Ok(if table && has_formula(text) {
+        DocumentRisk::Formulas
+    } else {
+        DocumentRisk::None
+    })
 }
 
 /// At most the first `limit` bytes, and whether that is all.

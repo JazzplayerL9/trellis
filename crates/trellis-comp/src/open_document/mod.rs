@@ -1,30 +1,37 @@
 //! `open_document`: the AI opens a document of the user's in its default application.
 //!
-//! It does so without asking, if all of this holds. Everything else is refused; asking the user
-//! about other places and other kinds is a later step *(planned)*.
+//! The user is asked before the first one, and before every one an application may run part of
+//! ([`trellis_proto::documents`]). Everything outside these rules is refused without asking:
 //!
 //! * **Where** ([`place`]): really inside `~/Projects` or `~/TrellisWorkspace`, after every
 //!   symbolic link is resolved. The two are fixed, not a setting.
-//! * **What** ([`kind`]): plain text, Markdown, CSV/TSV, PDF or a picture, by its name *and* its
-//!   content. Nothing that is a program, or that the application may run.
+//! * **What** ([`kind`]): plain text, Markdown, CSV/TSV, PDF, a picture or an office file, by its
+//!   name *and* its content. Nothing that is a program.
 //! * **With what** ([`handler`]): the user's default application for that type, started as an
 //!   argument vector. No shell reads the path, and the AI chooses neither application nor
 //!   options.
 //!
 //! # Content that applications run
-//! Opening is only harmless while the application merely shows the file. So these are no
-//! documents here, whatever folder they are in:
+//! Opening is only harmless while the application merely shows the file. So the user is asked
+//! every time about
+//!
+//! * office files, which may hold macros and load templates and pictures from elsewhere; only the
+//!   application's settings decide what comes of it;
+//! * tables with formulas, which may fetch from the network or start programs.
+//!
+//! And these are no documents here, whatever folder they are in:
 //!
 //! * scripts and source code, and project files: an editor may start a language server for
 //!   them, which runs the project's build scripts, or run tasks the project defines;
-//! * office files: they may hold macros, load templates and pictures from elsewhere, and only
-//!   the application's settings decide what comes of it;
+//! * office files with macros: the types made for them (`.docm`, `.xlsm`, `.pptm`, ...) and any
+//!   other in which some are found. Such a file is a program, and "open this file and allow its
+//!   content" is the usual way to have one run. A card the AI brings up must not be the first
+//!   half of that. The user can still open it;
 //! * HTML, SVG and notebooks: scripts by design. Markdown may contain HTML, and some previews
 //!   run it; and a Markdown editor may be the application for plain text. So text files of any
 //!   kind with scripts, frames, event handlers or `javascript:` links are refused as well.
 //!   Pictures from the internet stay allowed: a preview may load them, which tells their server
 //!   that the document was opened;
-//! * tables with formulas, which may fetch from the network or start programs;
 //! * anything with an executable bit, and `.desktop` files.
 //!
 //! `CMakeLists.txt` and its like are refused by name. A text file may still address its editor:
@@ -56,11 +63,13 @@
 
 pub mod handler;
 pub mod kind;
+mod office;
 pub mod place;
 
 use std::path::PathBuf;
 
 use trellis_proto::desktop_apps::InstalledApp;
+use trellis_proto::documents::{Document, DocumentRisk};
 use trellis_proto::{ActionError, ActionErrorCode};
 
 use self::handler::Handlers;
@@ -71,6 +80,8 @@ use self::place::Found;
 pub struct Opening {
     /// The document.
     pub found: Found,
+    /// What the user has to be warned about.
+    pub risk: DocumentRisk,
     /// The user's default application for it, with the document in its command line.
     pub app: InstalledApp,
 }
@@ -86,7 +97,7 @@ pub fn prepare(
     asked: &str,
 ) -> Result<Opening, ActionError> {
     let found = place::find(home, asked)?;
-    let kind = kind::of(&found)?;
+    let (kind, risk) = kind::of(&found)?;
     let app = handlers
         .for_file(kind.mimes(), found.path())
         .ok_or_else(|| {
@@ -95,7 +106,21 @@ pub fn prepare(
                 "The user has no application for that kind of document.",
             )
         })?;
-    Ok(Opening { found, app })
+    Ok(Opening { found, risk, app })
+}
+
+impl Opening {
+    /// What the supervisor and the user get to know about it.
+    #[must_use]
+    pub fn describe(&self) -> Document {
+        Document {
+            path: self.found.path().to_string_lossy().into_owned(),
+            app: self.app.id.clone(),
+            app_name: self.app.name.clone(),
+            risk: self.risk,
+            stamp: self.found.stamp(),
+        }
+    }
 }
 
 /// The folders whose documents the AI may open, below the home folder.

@@ -22,6 +22,7 @@ use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::{ActionGroup, ClientRole, TrellisConfig, WmState};
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
+use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::{RoleVerifier, exe_matches_role};
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 use wayland_client::protocol::{wl_compositor, wl_registry, wl_surface};
@@ -53,9 +54,11 @@ impl Desktop {
         std::fs::create_dir_all(dir.join("data/applications"))?;
         let socket = dir.join("sup/supervisor.sock");
 
-        let broker = SupervisorBroker::new(config.clone()).with_actions(ActionDesk::with_log(
-            ActionLog::new(dir.join("state/trellis/audit")),
-        ));
+        let consent = Consent::new(dir.join("state/trellis/consent"));
+        let broker = SupervisorBroker::new(config.clone()).with_actions(
+            ActionDesk::with_log(ActionLog::new(dir.join("state/trellis/audit")))
+                .with_confirm(|desk| desk.with_consent(consent)),
+        );
         // The compositor runs inside this test; the AI's programs pass the production check.
         let me = std::env::current_exe()?;
         let verifier = RoleVerifier::with_exe_policy(move |role, exe| {
@@ -157,6 +160,11 @@ impl Desktop {
             .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::null())
             .output()
+    }
+
+    /// The user has said yes to a first document, some time ago.
+    fn agree(&self) -> std::io::Result<()> {
+        Consent::new(self.dir.join("state/trellis/consent")).give()
     }
 
     fn undo(&self) -> std::io::Result<Output> {
@@ -569,8 +577,13 @@ fn a_document_opens_and_only_what_was_opened_is_logged() -> TestResult {
     connected(&mut mcp)?;
     let reason = mcp.refusal("open_document", &json!({ "path": "~/Projects/salary.sh" }))?;
     assert!(reason.contains("source code"), "{reason}");
+    // Nobody has agreed yet, and there is no panel to ask in.
+    let plan = json!({ "path": "~/Projects/plan.md" });
+    let reason = mcp.refusal("open_document", &plan)?;
+    assert!(reason.contains("chat panel"), "{reason}");
     assert!(!launched.exists());
-    let told = mcp.call("open_document", &json!({ "path": "~/Projects/plan.md" }))??;
+    desktop.agree()?;
+    let told = mcp.call("open_document", &plan)??;
     assert!(told.contains("plan.md in viewer"), "{told}");
     eventually("it opens", || {
         Ok(std::fs::read_to_string(&launched).is_ok_and(|t| t == "1 wayland-aiact-0\n"))
@@ -612,6 +625,8 @@ fn a_running_application_does_not_take_the_focus_with_a_document() -> TestResult
     let mut mcp = Mcp::start(&desktop, Some(ALL_BUT_CLOSE))?;
     connected(&mut mcp)?;
     let (browser, viewer) = (desktop.window("browser")?.id, desktop.window("Viewer")?.id);
+
+    desktop.agree()?;
 
     // The user is in it.
     assert_eq!(desktop.wm()?.focused_window_id, Some(viewer));

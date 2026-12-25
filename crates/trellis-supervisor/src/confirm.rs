@@ -1,6 +1,6 @@
 //! The one thing the AI has proposed and the user has not decided about yet.
 //!
-//! What it is does not matter here ([`Proposal`]); a terminal command is the only kind so far.
+//! What it is does not matter here ([`Proposal`]).
 //!
 //! # Who can approve
 //! The chat panel opens a connection of its own for each question
@@ -12,7 +12,8 @@
 //! same user that is not sandboxed can pass for the panel).
 //!
 //! # What an approval is good for
-//! For the exact content that was shown, once, within [`OFFER_LIFETIME`], which goes on while
+//! For the exact content that was shown (which may say that it is good for more, see
+//! [`crate::consent`]), once, within [`OFFER_LIFETIME`], which goes on while
 //! the computer sleeps ([`Clock`]). The answer repeats
 //! it; if anything differs, the offer is used up and nothing happens. While one is waiting no
 //! other is taken, so it cannot be swapped under the user's finger, and a question gets at
@@ -49,6 +50,7 @@ use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{ActionError, ActionErrorCode, SupervisorEvent};
 
 use crate::actions::ActionLog;
+use crate::consent::Consent;
 
 /// How often the wall clock is looked at while a proposal waits: timers stand still during
 /// sleep. Longer than a decision after waking may take, which is why [`ConfirmDesk::decide`]
@@ -89,6 +91,7 @@ pub struct ConfirmDesk {
     lifetime: Duration,
     log: Option<ActionLog>,
     dir: Option<String>,
+    consent: Consent,
 }
 
 impl Default for ConfirmDesk {
@@ -98,6 +101,7 @@ impl Default for ConfirmDesk {
             lifetime: OFFER_LIFETIME,
             log: None,
             dir: None,
+            consent: Consent::default(),
         }
     }
 }
@@ -192,6 +196,19 @@ impl ConfirmDesk {
     pub fn with_dir(mut self, dir: Option<String>) -> Self {
         self.dir = dir;
         self
+    }
+
+    /// Keeps what the user agrees to for good there.
+    #[must_use]
+    pub fn with_consent(mut self, consent: Consent) -> Self {
+        self.consent = consent;
+        self
+    }
+
+    /// What the user agreed to for good.
+    #[must_use]
+    pub const fn consent(&self) -> &Consent {
+        &self.consent
     }
 
     /// `command` in the folder commands run in, checked.

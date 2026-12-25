@@ -394,6 +394,8 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | :--- | :--- | :--- |
 | **MIME Applications Associations** and **Desktop Entry Specification** (freedesktop.org) | *(public specifications)* | Finding the default application in `mimeapps.list` and `mimeinfo.cache`, and giving it the file through `%f`/`%u`. |
 | **`xdg-desktop-portal`** (`OpenURI.OpenFile`) | LGPL-2.1-or-later *(public D-Bus API; behavior reference only, zero code copied)* | Deciding about an open file rather than about a path. |
+| **ECMA-376 Part 2**, **OASIS ODF 1.3 Part 2** and **APPNOTE.TXT** (ZIP) | *(public specifications)* | Reading an office file's list of parts to find macros. |
+| **oletools** (`olevba`) | BSD-2-Clause *(behavior reference only; zero code copied)* | Which parts of an office file mean active content. |
 | **VS Code** (Workspace Trust) and **Zed** (worktree trust) | MIT / GPL-3.0-or-later *(documented behavior only; zero code copied)* | Treating a project's source files as something an editor may run. |
 
 ## Fullscreen windows (`trellis-comp`: `workspace::fullscreen`, `wayland_headless::fullscreen`, 2026-12-25)

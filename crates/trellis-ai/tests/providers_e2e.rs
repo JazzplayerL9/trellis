@@ -685,10 +685,12 @@ fn blackout_stops_every_provider_before_it_starts_including_local() -> TestResul
     Ok(())
 }
 
-/// Commands need both the user's permission and a question the chat panel is showing.
+/// Commands need both the user's permission and a question the chat panel is showing. The
+/// desktop server also gets the question when only documents may be opened, to ask about them.
 #[test]
 fn commands_are_only_offered_to_an_answer_the_panel_shows() -> TestResult {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    const NEITHER: &str = "[ai.actions]\nallow = [\"focus\"]\n";
     let sb = Sandbox::new("commands")?;
     let claude = sb.fake("claude", CLAUDE_OK, 0)?.display().to_string();
     let args = ["ask", "--provider", "claude", "--claude", &claude, "hi"];
@@ -703,7 +705,8 @@ fn commands_are_only_offered_to_an_answer_the_panel_shows() -> TestResult {
         assert!(!given.contains(TOKEN), "{given}");
         assert!(!sb.read("claude.env")?.contains(QUESTION_ENV));
         let server = format!(r#""env":{{"{QUESTION_ENV}":"{TOKEN}"}}"#);
-        assert_eq!(sb.read("claude.mcp")?.contains(&server), tool);
+        let asks = token == Some(TOKEN) && config != NEITHER;
+        assert_eq!(sb.read("claude.mcp")?.contains(&server), asks, "{config}");
         let left = std::fs::read_dir(sb.path("run/trellis")).map_or(0, Iterator::count);
         assert_eq!(left, 0, "the file is gone");
         assert_eq!(given.contains("propose one with"), tool, "{given}");
@@ -714,6 +717,7 @@ fn commands_are_only_offered_to_an_answer_the_panel_shows() -> TestResult {
     assert!(!offered(allowed, None)?);
     assert!(!offered(allowed, Some("--allow-actions=terminal"))?);
     assert!(!offered("", Some(TOKEN))?, "off by default");
+    assert!(!offered(NEITHER, Some(TOKEN))?);
     Ok(())
 }
 

@@ -54,6 +54,7 @@ use trellis_proto::confirm::{
     PROPOSAL_LOG_OLD_FILE,
 };
 use trellis_proto::desktop_apps::find_app;
+use trellis_proto::documents::{DocumentRequest, DocumentStep};
 use trellis_proto::terminal_command::{CommandRequest, TerminalCommand};
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionLogEntry, ActionRequest, ActionResult, DesktopAction,
@@ -194,7 +195,8 @@ pub struct ServingLink {
 }
 
 impl ServingLink {
-    /// The next action or approved command to send to the compositor; `None` once a newer link replaced this one.
+    /// The next action, document or approved command to send to the compositor; `None` once a
+    /// newer link replaced this one.
     pub async fn next(&mut self) -> Option<SupervisorEvent> {
         self.requests.recv().await
     }
@@ -344,6 +346,15 @@ impl ActionDesk {
     /// As for [`Self::forward`].
     pub async fn forward_command(&self, what: TerminalCommand) -> ActionResult {
         self.hand_over(|id| SupervisorEvent::RunCommand(CommandRequest { id, what }))
+            .await
+    }
+
+    /// Has the compositor look at a document or open it, as [`Self::forward`] does.
+    ///
+    /// # Errors
+    /// As for [`Self::forward`].
+    pub async fn forward_document(&self, step: DocumentStep) -> ActionResult {
+        self.hand_over(|id| SupervisorEvent::Document(DocumentRequest { id, step }))
             .await
     }
 

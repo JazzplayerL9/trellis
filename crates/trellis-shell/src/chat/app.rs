@@ -539,12 +539,7 @@ impl App {
         self.runs += 1;
         self.link = self.open_link();
         let sender = self.sender.clone();
-        // Without the token nothing can be proposed.
-        let question = self
-            .link
-            .as_ref()
-            .filter(|_| self.allowed.allows(ActionGroup::Terminal))
-            .map(Link::token);
+        let question = self.link.as_ref().map(Link::token);
         let started = Run::start(&self.ai, self.runs, &ask, question, move |id, message| {
             let _ = sender.send(Incoming::Run(id, message));
         });
@@ -554,8 +549,8 @@ impl App {
         }
     }
 
-    /// The line for commands proposed and documents opened in the run that starts now, if the
-    /// user allows either.
+    /// The line for what the AI asks the user, and the documents it opens, in the run that starts
+    /// now, if the user allows commands or documents.
     fn open_link(&self) -> Option<Link> {
         if !(self.allowed.allows(ActionGroup::Terminal) || self.allowed.allows(ActionGroup::Open)) {
             return None;

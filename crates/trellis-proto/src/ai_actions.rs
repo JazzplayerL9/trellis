@@ -24,6 +24,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::conjure::ConjureStep;
+use crate::documents::Document;
 use crate::error::ProtoError;
 use crate::state::Rect;
 
@@ -356,7 +357,8 @@ pub enum DesktopAction {
         app_id: String,
     },
     /// Open a document in the user's default application for it. The compositor decides whether
-    /// it is one, and whether it is in a trusted folder.
+    /// it is one, and whether it is in a trusted folder; the user may be asked first. So this is
+    /// not handed to the compositor as it is, but as [`crate::documents::DocumentStep`]s.
     OpenDocument {
         /// Its path, absolute or starting with `~/`.
         path: String,
@@ -621,7 +623,7 @@ impl ActionError {
 }
 
 /// A carried-out action.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ActionReport {
     /// What changed, in a sentence without window titles.
     pub summary: String,
@@ -629,9 +631,9 @@ pub struct ActionReport {
     /// to the supervisor, which keeps it and never sends it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<DesktopAction>,
-    /// The name of the document that was opened, as it is on disk, for the user to see.
+    /// The document it was about. Like [`Self::undo`], from the compositor to the supervisor only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opened: Option<String>,
+    pub document: Option<Box<Document>>,
 }
 
 /// How an action ended.

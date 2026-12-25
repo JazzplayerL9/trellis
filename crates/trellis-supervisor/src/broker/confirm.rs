@@ -13,7 +13,7 @@ use crate::confirm::ConfirmingPanel;
 
 /// Refuses during blackout, and while the session is locked: a lock need not black out
 /// (`blackout_on_screen_lock = false`), but nobody is there to decide.
-fn user_can_decide(privacy: &PrivacyState) -> Result<(), ActionError> {
+pub(super) fn user_can_decide(privacy: &PrivacyState) -> Result<(), ActionError> {
     if privacy.active {
         return Err(ActionError::blackout());
     }
@@ -54,7 +54,7 @@ impl SupervisorBroker {
                       what it does, and end your reply: you can do nothing else until then."
                 .to_owned(),
             undo: None,
-            opened: None,
+            document: None,
         })
     }
 
@@ -99,11 +99,12 @@ impl SupervisorBroker {
             return Ok(ActionReport {
                 summary: "Cancelled.".to_owned(),
                 undo: None,
-                opened: None,
+                document: None,
             });
         };
         let result = match what {
             Proposal::TerminalCommand(what) => self.run_command(what).await,
+            Proposal::OpenDocument(offer) => self.open_approved(offer).await,
         };
         if let Err(error) = &result {
             self.actions

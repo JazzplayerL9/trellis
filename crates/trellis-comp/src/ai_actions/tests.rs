@@ -3,6 +3,7 @@
 //! temporary directory; nothing reaches the real session. The whole path is tested in
 //! `trellis-ai`'s `desktop_actions_e2e`.
 
+use trellis_proto::documents::{Document, DocumentRisk};
 use trellis_proto::{ActionGroup, Rect, TrellisConfig, WmState};
 
 use super::*;
@@ -394,7 +395,24 @@ fn only_known_applications_start_and_without_a_shell() -> TestResult {
     Ok(())
 }
 
-/// A document inside a trusted folder opens in the user's default application, as one argument.
+impl Desk {
+    fn inspect(&mut self, path: &str) -> Result<Document, ActionError> {
+        let step = DocumentStep::Inspect(path.to_owned());
+        let report = self.actions.document(&mut self.server, &step)?;
+        report
+            .document
+            .map(|document| *document)
+            .ok_or_else(|| ActionError::new(ActionErrorCode::Failed, "no document"))
+    }
+
+    fn open(&mut self, document: &Document) -> ActionResult {
+        let step = DocumentStep::Open(document.clone());
+        self.actions.document(&mut self.server, &step)
+    }
+}
+
+/// A document inside a trusted folder opens in the user's default application, as one argument,
+/// and only if it is still the one that was looked at.
 #[test]
 fn a_document_opens_in_the_default_application() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
@@ -416,29 +434,38 @@ fn a_document_opens_in_the_default_application() -> TestResult {
         apps.join("mimeinfo.cache"),
         "[MIME Cache]\ntext/plain=viewer.desktop;\n",
     )?;
-    let open = |path: &str| DesktopAction::OpenDocument {
-        path: path.to_owned(),
-    };
-    let ask = open("~/Projects/a b;$(id).txt");
-    assert_eq!(desk.code(&ask), Some(ActionErrorCode::Unsupported));
+    let ask = "~/Projects/a b;$(id).txt";
+    let code = |found: Result<Document, ActionError>| found.err().map(|e| e.code);
+    assert_eq!(code(desk.inspect(ask)), Some(ActionErrorCode::Unsupported));
 
     let handlers = Handlers::new(&[], vec![apps]);
     desk.actions = ActionServer::isolated().with_documents(home.clone(), handlers.clone());
     let file = home.join("Projects/a b;$(id).txt");
-    assert_eq!(desk.code(&ask), Some(ActionErrorCode::NotFound));
+    assert_eq!(code(desk.inspect(ask)), Some(ActionErrorCode::NotFound));
     assert!(home.join("TrellisWorkspace").is_dir(), "made on first use");
     std::fs::write(&file, "hi")?;
-    let report = desk.act(&ask)?;
-    assert_eq!(report.opened.as_deref(), Some("a b;$(id).txt"));
+    let document = desk.inspect(ask)?;
+    let real = file.canonicalize()?.display().to_string();
+    assert_eq!((&document.path, document.app.as_str()), (&real, "viewer"));
+    assert_eq!(document.risk, DocumentRisk::None);
+    std::fs::write(home.join("Projects/t.csv"), "1,=2")?;
+    let table = desk.inspect("~/Projects/t.csv")?;
+    assert_eq!(table.risk, DocumentRisk::Formulas, "to warn the user of");
+    // As an action it is refused: nobody would have asked the user.
+    let action = DesktopAction::OpenDocument {
+        path: ask.to_owned(),
+    };
+    assert_eq!(desk.code(&action), Some(ActionErrorCode::Unsupported));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!out.exists(), "looking opens nothing");
+
+    let report = desk.open(&document)?;
     assert!(
         report.summary.contains("a b;$(id).txt in viewer"),
         "{}",
         report.summary
     );
-    assert_eq!(
-        read_when_done(&out)?,
-        format!("--view|{}|end\n", file.canonicalize()?.display())
-    );
+    assert_eq!(read_when_done(&out)?, format!("--view|{real}|end\n"));
 
     // Its window will not take the focus from the user's.
     desk.map("editor");
@@ -446,13 +473,35 @@ fn a_document_opens_in_the_default_application() -> TestResult {
 
     std::fs::remove_file(&out)?;
     std::fs::write(home.join("secret.txt"), "secret")?;
+    let outside = desk.inspect("~/secret.txt");
+    assert_eq!(code(outside), Some(ActionErrorCode::Invalid));
+    // Anything about it is not what the user was asked about.
+    for other in [
+        Document {
+            app: "other".to_owned(),
+            ..document.clone()
+        },
+        Document {
+            risk: DocumentRisk::Office,
+            ..document.clone()
+        },
+        Document {
+            stamp: "1".to_owned(),
+            ..document.clone()
+        },
+    ] {
+        let opened = desk.open(&other).map_err(|e| e.code);
+        assert_eq!(opened.err(), Some(ActionErrorCode::Failed), "{other:?}");
+    }
+    // Changed while a card waited: another text of the same kind and length.
+    std::fs::write(&file, "ho")?;
     assert_eq!(
-        desk.code(&open("~/secret.txt")),
-        Some(ActionErrorCode::Invalid)
+        desk.open(&document).err().map(|e| e.code),
+        Some(ActionErrorCode::Failed)
     );
-    // Swapped between the decision and the start.
-    let Opening { found, app } =
-        open_document::prepare(&home, &handlers, "~/Projects/a b;$(id).txt")?;
+    // Swapped between the last look and the start.
+    let Opening { found, app, .. } = open_document::prepare(&home, &handlers, ask)?;
+    let document = desk.inspect(ask)?;
     std::fs::remove_file(&file)?;
     std::os::unix::fs::symlink(home.join("secret.txt"), &file)?;
     let started = desk
@@ -466,7 +515,9 @@ fn a_document_opens_in_the_default_application() -> TestResult {
         .allow
         .retain(|group| *group != ActionGroup::Open);
     desk.server.state_mut().apply_config(config)?;
-    assert_eq!(desk.code(&ask), Some(ActionErrorCode::NotAllowed));
+    assert_eq!(code(desk.inspect(ask)), Some(ActionErrorCode::NotAllowed));
+    let opened = desk.open(&document).err().map(|e| e.code);
+    assert_eq!(opened, Some(ActionErrorCode::NotAllowed));
     std::thread::sleep(Duration::from_millis(200));
     assert!(!out.exists(), "nothing else was started");
     Ok(())
