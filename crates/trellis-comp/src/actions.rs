@@ -278,6 +278,9 @@ pub enum ActionOutcome {
     NoOp,
 }
 
+/// The chord for [`CompositorAction::SpawnDrawer`], as log messages name it.
+pub const DRAWER_SHORTCUT: &str = "Super+Shift+D";
+
 /// Resolves a physical or simulated `(KeyModifiers, KeySymbol)` chord into a
 /// [`CompositorAction`].
 ///
@@ -545,6 +548,23 @@ mod tests {
             resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('l')),
             Some(CompositorAction::LockSession)
         );
+    }
+
+    #[test]
+    fn the_logged_drawer_shortcut_is_the_one_that_opens_it() -> Result<(), &'static str> {
+        let (mods, key) = DRAWER_SHORTCUT.rsplit_once('+').ok_or("no modifiers")?;
+        let mods = match mods {
+            "Super" => KeyModifiers::SUPER,
+            "Super+Shift" => KeyModifiers::SUPER_SHIFT,
+            "Super+Ctrl" => KeyModifiers::SUPER_CTRL,
+            _ => return Err("unknown modifiers"),
+        };
+        let key = key.chars().next().ok_or("no key")?.to_ascii_lowercase();
+        assert_eq!(
+            resolve_keybind(mods, KeySymbol::Letter(key)),
+            Some(CompositorAction::SpawnDrawer)
+        );
+        Ok(())
     }
 
     #[test]

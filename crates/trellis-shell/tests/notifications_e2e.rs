@@ -260,7 +260,7 @@ impl Desk {
         let clock: Clock = Arc::new(move || Duration::from_millis(ticks.load(Ordering::Acquire)));
         bar.set_osd_sources(Arc::clone(&clock), dir.join("backlight"));
         let icons = IconSearch::new(Vec::new(), Vec::new(), None);
-        let notify = spawn_on(Some(bus.address().to_owned()), icons, clock);
+        let notify = spawn_on(Some(bus.address().to_owned()), icons, clock, || {});
         bar.set_notifications(Some(notify.clone()));
         let window = map_window(&socket, &dir)?;
 

@@ -231,6 +231,17 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **COSMIC** (`cosmic-applet-status-area`) and **GNOME Shell AppIndicator extension** | GPL-3.0-only / GPL-2.0-or-later *(behavior reference only; zero code copied)* | Start a watcher when none exists and draw the dbusmenu in the shell's own popup instead of asking the app to. |
 | **`system-tray` crate** (ironbar, `github.com/JakeStanger/system-tray`) | MIT *(behavior reference only; zero code copied)* | A Rust + `zbus` SNI client parsing dbusmenu layouts from `zvariant` values, confirming the property names and defaults. |
 | **XDG Icon Theme Specification** and **XDG Base Directory Specification** | Spec text *(public specification)* | Theme search order and roots (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `pixmaps`), `hicolor` as the final fallback; the user's theme from `gtk-icon-theme-name` (GTK `settings.ini`) or `[Icons] Theme` (`kdeglobals`). |
+| **WCAG 2.2** (relative luminance and contrast ratio) and the **symbolic icons** of GTK and KDE | Spec text *(public specification)* / LGPL *(behavior reference only)* | When a dark, colourless tray icon is too close to the bar's background, and drawing it in the bar's text colour then (`tray/icon.rs`, `readable_on`). |
+
+## The bar's event loop (`trellis-shell::bar_loop`, 2026-12-25)
+
+Surveyed per Rule #5; the notes are in the `//!` docs of `bar_loop.rs`. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **`timerfd_create(2)`**, **`inotify(7)`**, **`eventfd(2)`** | Manual pages *(public API)* | One `poll` for everything the bar shows; a wall-clock timer that also fires when the clock is set or after a sleep. |
+| **Linux** (`drivers/video/backlight/backlight.c`, `sysfs-class-backlight`) | GPL-2.0 *(behavior reference only)* | Brightness changes are announced on the sysfs files, so nobody has to read them at intervals. |
+| **waybar** and **swaybar** | MIT *(behavior reference only)* | Sleeping until the clock's next change; one `poll` loop for the bar. |
 
 ## Desktop notifications and on-screen display (`trellis-shell`, 2026-12-23)
 
@@ -362,6 +373,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | :--- | :--- | :--- |
 | **systemd** (`logind-button.c`, `logind-action.c`, `logind-inhibit.c`, `logind-dbus.c`; `logind.conf(5)`, `org.freedesktop.login1(5)`) | LGPL-2.1-or-later *(behavior reference only; zero code copied)* | The `handle-power-key` block lock as a file descriptor, which locks count for whom, and calls that neither ask for a password nor override another program's lock. |
 | **KDE `PowerDevil`** | GPL-2.0-or-later *(behavior reference only)* | Holding `handle-power-key` for the length of the session instead of changing `logind.conf`. |
+| **`org.freedesktop.login1(5)`** (`SetLockedHint`, `session/auto`), **GNOME Shell** (`js/ui/screenShield.js`) and **KDE `kscreenlocker`** | LGPL-2.1-or-later / GPL-2.0-or-later *(public D-Bus API; behavior reference only, zero code copied)* | Telling logind whether the session is locked, from the lock screen's real state: `crates/trellis-comp/src/locked_hint.rs`. |
 | **`bemenu`** | GPL-3.0-or-later / LGPL-3.0-or-later *(run by the launcher; only its look is followed)* | The menu's layout and colors, as Trellis themes the launcher. |
 | **shpool** (`SHPOOL_SESSION_NAME`) | Apache-2.0 *(run as a program)* | Finding the programs inside a kept terminal by the session name in their environment. |
 | **wlr-layer-shell-unstable-v1** | MIT *(public protocol)* | An `overlay` surface with the exclusive keyboard, above fullscreen windows. |

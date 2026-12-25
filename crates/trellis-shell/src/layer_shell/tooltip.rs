@@ -176,6 +176,13 @@ impl LayerBarState {
         }
     }
 
+    /// When the item under the pointer is due for its tooltip, if that is after `now`. A tooltip
+    /// that is due but has nothing to say waits for the next change.
+    pub(super) fn tooltip_due(&self, now: Instant) -> Option<Instant> {
+        let due = self.hover.since? + DELAY;
+        (self.hover.popup.is_none() && now < due).then_some(due)
+    }
+
     /// Whether a tooltip is on screen (or being mapped).
     pub(super) const fn tooltip_open(&self) -> bool {
         self.hover.popup.is_some()

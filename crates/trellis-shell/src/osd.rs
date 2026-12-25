@@ -32,9 +32,10 @@ pub const OSD_SIZE: (u32, u32) = (240, 64);
 /// Where the kernel lists screen backlights.
 pub const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 /// Most backlight devices watched.
-const MAX_BACKLIGHTS: usize = 4;
-/// Time between brightness readings.
-const BACKLIGHT_POLL: Duration = Duration::from_millis(100);
+pub const MAX_BACKLIGHTS: usize = 4;
+/// Least time between brightness readings, unless a change was reported
+/// ([`BacklightWatch::changed`]).
+pub const BACKLIGHT_POLL: Duration = Duration::from_millis(100);
 
 /// What the overlay is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +113,12 @@ impl Osd {
         self.shown = Some((view, now.saturating_add(OSD_TIME)));
     }
 
+    /// When what was shown last goes away.
+    #[must_use]
+    pub fn ends_at(&self) -> Option<Duration> {
+        self.shown.map(|(_, until)| until)
+    }
+
     /// What to show at `now`, if anything.
     #[must_use]
     pub fn view(&self, now: Duration) -> Option<OsdView> {
@@ -121,7 +128,7 @@ impl Osd {
     }
 }
 
-/// Reads the screen brightness from sysfs, a few times a second.
+/// Reads the screen brightness from sysfs, at most a few times a second.
 #[derive(Debug)]
 pub struct BacklightWatch {
     root: PathBuf,
@@ -141,6 +148,11 @@ impl BacklightWatch {
             seen: Vec::new(),
             latest: None,
         }
+    }
+
+    /// The kernel reported a change: the next [`Self::poll`] reads, however soon it comes.
+    pub const fn changed(&mut self) {
+        self.next = Duration::ZERO;
     }
 
     /// The brightness of the device that changed last (the first one until then).

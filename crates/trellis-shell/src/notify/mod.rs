@@ -14,15 +14,15 @@
 //! ## Threads and data flow
 //! [`spawn_on`] starts one thread with a single-threaded Tokio runtime and a `zbus`
 //! connection, the pattern of [`crate::tray`]. The [`Center`] sits behind a mutex. The bus
-//! thread adds notifications, runs the timers and emits signals; the Wayland thread looks at
-//! [`Center::generation`] on every pass of its loop, redraws when it moved, and reports clicks
-//! and hovering through [`NotifyHandle::with`], which wakes the bus thread. Dropping the last
-//! handle releases the bus name.
+//! thread adds notifications, runs the timers and emits signals, and wakes the Wayland thread
+//! after a change; that one looks at [`Center::generation`] on every pass of its loop, redraws
+//! when it moved, and reports clicks and hovering through [`NotifyHandle::with`], which wakes
+//! the bus thread. Dropping the last handle releases the bus name.
 //!
 //! ## Privacy
 //! - **Locked session**: the compositor reports `PrivacyState::session_locked`; the center then
 //!   shows nothing and holds what arrives until the unlock. The compositor itself draws no
-//!   layer surface while locked, so the up to 50 ms until the shell reacts show nothing either.
+//!   layer surface while locked, so the moment until the shell reacts shows nothing either.
 //! - **Privacy Blackout**: the compositor refuses every screen capture and stops running ones
 //!   (`trellis-comp`'s `capture` module), so cards stay visible to the user and to nobody else.
 //! - The history is in memory only and is not published to the supervisor or the AI.
@@ -119,17 +119,18 @@ impl NotifyHandle {
     }
 }
 
-/// Starts the notification service on the user's session bus.
-#[must_use]
-pub fn spawn() -> NotifyHandle {
-    spawn_on(None, IconSearch::from_env(), monotonic_clock())
-}
-
 /// Starts the notification service on the bus at `address` (`None`: the session bus).
 ///
-/// Tests pass a private `dbus-daemon`'s address, an empty icon search and their own clock.
+/// `on_change` is called, on the service's thread, after the center changed or the service began
+/// or stopped serving. Tests pass a private `dbus-daemon`'s address, an empty icon search and
+/// their own clock.
 #[must_use]
-pub fn spawn_on(address: Option<String>, icons: IconSearch, clock: Clock) -> NotifyHandle {
+pub fn spawn_on(
+    address: Option<String>,
+    icons: IconSearch,
+    clock: Clock,
+    on_change: impl Fn() + Send + Sync + 'static,
+) -> NotifyHandle {
     let center: Shared = Arc::default();
     let (kick, mut kicks) = unbounded_channel();
     let serving = Arc::new(AtomicBool::new(false));
@@ -155,20 +156,19 @@ pub fn spawn_on(address: Option<String>, icons: IconSearch, clock: Clock) -> Not
                 Ok(conn) => {
                     let (center, clock) = (Arc::clone(&center), Arc::clone(&clock));
                     let icons = icons.clone();
-                    service::run(
-                        conn,
+                    let served = service::Served {
                         center,
                         clock,
                         icons,
-                        weak.clone(),
-                        &mut kicks,
-                        &serving,
-                    )
-                    .await
+                        serving: &serving,
+                        on_change: &on_change,
+                    };
+                    service::run(conn, served, weak.clone(), &mut kicks).await
                 }
                 Err(e) => Err(e),
             };
             serving.store(false, Ordering::Release);
+            on_change();
             match ended {
                 Ok(()) => return,
                 Err(e) => tracing::debug!(error = %e, "notifications: no session bus; retrying"),

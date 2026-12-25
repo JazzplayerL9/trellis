@@ -29,7 +29,7 @@ eframe.workspace = true
 egui.workspace = true
 harfrust.workspace = true
 skrifa.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["event", "time"] }
 smithay-client-toolkit = { workspace = true, features = ["calloop"] }
 thiserror.workspace = true
 tokio.workspace = true
