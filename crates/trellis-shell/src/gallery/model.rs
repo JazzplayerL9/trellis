@@ -70,6 +70,8 @@ pub enum Target {
     Add(u32, bool),
     /// Goes from the open widget back to the lists.
     Back,
+    /// Brings the hidden widgets back.
+    BringBack,
 }
 
 /// What the process has to do for the model.
@@ -286,6 +288,9 @@ impl Model {
         let Some(lists) = self.lists() else {
             return rows;
         };
+        if lists.hidden {
+            rows.push(vec![Target::BringBack]);
+        }
         for tool in &lists.tools {
             for line in tool_buttons(tool, self.placing == Some(tool.id)) {
                 rows.push(
@@ -494,6 +499,7 @@ impl Model {
         match target {
             Target::Close => Some(Effect::Close),
             Target::Back => self.back(now),
+            Target::BringBack => Some(Effect::Tell(Request::HideAll(Some(false)))),
             Target::Widget(id, Button::Open) => self.open(id, now),
             Target::Ask => None,
             Target::Send => self.send(),

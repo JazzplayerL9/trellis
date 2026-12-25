@@ -520,3 +520,19 @@ fn another_script_in_the_open_widget_is_announced_and_takes_no_click_yet() {
     model.activate(on(1, Button::Open), ms(9000));
     assert!(!model.changed_since);
 }
+
+#[test]
+fn hidden_widgets_can_be_brought_back_from_the_drawer() {
+    let mut lists = reply(vec![tool(1, true, true)]);
+    let shown = open(lists.clone());
+    assert!(!shown.rows().concat().contains(&Target::BringBack));
+    lists.hidden = true;
+    let mut model = open(lists);
+    model.move_row(true);
+    assert_eq!(model.focus(), Target::BringBack);
+    let back = Effect::Tell(Request::HideAll(Some(false)));
+    assert_eq!(
+        model.activate(Target::BringBack, Instant::now()),
+        Some(back)
+    );
+}

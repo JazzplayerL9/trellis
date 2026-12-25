@@ -436,6 +436,13 @@ impl Draw<'_> {
         y.saturating_sub(gap)
     }
 
+    /// Says that the widgets are hidden, with the way back.
+    fn hidden(&self, width: u32) -> Block {
+        let button = ("Bring them back", Target::BringBack);
+        let how = "Super+Shift+W hides them and brings them back";
+        self.put_away("Your widgets are hidden", how, &[button], width)
+    }
+
     /// The widget that is used inside the drawer: a frame of the drawer's with its picture, and
     /// below it what can be done with it.
     fn open(&self, tool: &Tool, width: u32) -> Block {
@@ -633,6 +640,9 @@ impl Draw<'_> {
             return vec![(gap, self.open(tool, width))];
         }
         let mut out = Vec::new();
+        if lists.hidden {
+            out.push((gap, self.hidden(width)));
+        }
         out.push((0, self.heading("Your widgets")));
         if lists.tools.is_empty() {
             let hint = "None yet. Ask for one above, or add one of the ready-made ones below.";
@@ -879,7 +889,9 @@ impl Draw<'_> {
 }
 
 const fn on_screen_mark(tool: &Tool, theme: &ResolvedTheme) -> (&'static str, Color32) {
-    if tool.on_screen {
+    if tool.hidden {
+        ("\u{25d0} On screen, hidden now", theme.accent)
+    } else if tool.on_screen {
         ("\u{25cf} On screen", theme.accent)
     } else {
         ("\u{25cb} Off screen", theme.muted)

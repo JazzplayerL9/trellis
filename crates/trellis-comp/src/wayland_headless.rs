@@ -106,7 +106,8 @@ use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
 use crate::actions::{
-    ActionOutcome, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, resolve_keybind,
+    ActionOutcome, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, WIDGETS_SHORTCUT,
+    resolve_keybind,
 };
 use crate::headless_render::hit_test_bar_tag;
 use crate::locked_hint::LockedHint;
@@ -3132,6 +3133,9 @@ impl HeadlessWaylandServer {
                 self.hide_chat_panel();
                 self.spawn_drawer();
             }
+            ActionOutcome::ToggleWidgetsRequested => {
+                self.spawn_shell("--toggle-widgets", WIDGETS_SHORTCUT);
+            }
             ActionOutcome::LockSessionRequested => {
                 self.spawn_screen_locker();
             }
@@ -3892,6 +3896,11 @@ impl HeadlessWaylandServer {
     /// Opens the drawer of the user's widgets ([`DRAWER_SHORTCUT`]) with `trellis-shell --drawer`; a
     /// drawer that is open already closes.
     pub fn spawn_drawer(&mut self) {
+        self.spawn_shell("--drawer", DRAWER_SHORTCUT);
+    }
+
+    /// Starts `trellis-shell` with `option`, because the user pressed `shortcut`.
+    fn spawn_shell(&mut self, option: &str, shortcut: &str) {
         if self.spawns_frozen {
             return;
         }
@@ -3900,7 +3909,7 @@ impl HeadlessWaylandServer {
             .parent()
             .unwrap_or_else(|| Path::new("/tmp"));
         let mut cmd = Command::new(&self.chat_panel_program);
-        cmd.arg("--drawer")
+        cmd.arg(option)
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_RUNTIME_DIR", runtime_dir)
             .env("XDG_SESSION_TYPE", "wayland")
@@ -3912,18 +3921,13 @@ impl HeadlessWaylandServer {
         }
         match cmd.spawn() {
             Ok(child) => {
-                info!(
-                    pid = child.id(),
-                    shortcut = DRAWER_SHORTCUT,
-                    "started the drawer"
-                );
+                info!(pid = child.id(), shortcut, option, "started trellis-shell");
                 self.spawned_children.push(child);
             }
             Err(err) => {
                 warn!(
                     error = %err,
-                    shortcut = DRAWER_SHORTCUT,
-                    "failed to start the drawer"
+                    shortcut, option, "failed to start trellis-shell"
                 );
             }
         }

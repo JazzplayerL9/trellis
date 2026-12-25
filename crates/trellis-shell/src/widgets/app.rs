@@ -19,6 +19,7 @@
 
 mod gallery;
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,7 @@ use trellis_rhai_host::widgets::Place;
 
 use self::gallery::Asked;
 use super::WidgetsError;
+use super::aside::{Aside, is_covered};
 use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
 use super::opened::Opened;
@@ -176,6 +178,11 @@ pub(super) struct App {
     previews: Previews,
     /// The widget that is open in the drawer.
     opened: Opened,
+    /// Whether floating widgets make way for a window.
+    aside: Aside,
+    /// Where the widgets the user has hidden are remembered, and what it says.
+    hidden_file: PathBuf,
+    hidden: BTreeSet<i64>,
     /// Shows a widget's alert as a notification.
     notifier: String,
 }
@@ -352,14 +359,19 @@ impl App {
             self.pointer.refusal = None;
         }
         self.recolor(now);
+        self.make_way(now);
         self.desk.run_due(now, Local::now());
         self.tell_alerts();
         let desk = &self.desk;
         self.surfaces.retain(|s| {
             desk.items()
                 .iter()
-                .any(|i| i.widget.id == s.id && i.widget.on_screen)
+                .any(|i| i.widget.id == s.id && desk.is_shown(i))
         });
+        let gone = |id: i64| !self.surfaces.iter().any(|s| s.id == id);
+        if self.pointer.over.is_some_and(|(id, _)| gone(id)) {
+            self.pointer = PointerState::default();
+        }
         for index in 0..self.desk.items().len() {
             if let Err(why) = self.show(index, now) {
                 tracing::warn!(why, "could not draw a widget");
@@ -397,6 +409,7 @@ impl App {
             sync,
             pictures,
             alert,
+            self.aside.due().map(until),
             refusal,
             self.desk.next_due(now).map(until),
             frame,
@@ -406,6 +419,25 @@ impl App {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// Lets floating widgets make way for a window that covers their screen, and remembers what
+    /// the user has hidden.
+    fn make_way(&mut self, now: Instant) {
+        let snapshot = self.desk.snapshot();
+        let covered = snapshot.config.conjure.step_aside
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|output| is_covered(&snapshot.wm, &output.name));
+        let aside = self.aside.update(covered, now);
+        self.desk.set_aside(aside);
+        if *self.desk.away() != self.hidden {
+            self.hidden.clone_from(self.desk.away());
+            if let Err(err) = remember(&self.hidden_file, &self.hidden) {
+                tracing::warn!(error = %err, "hidden widgets will be back after a reload");
+            }
+        }
     }
 
     /// Tells the user what widgets asked to have said by now.
@@ -464,7 +496,7 @@ impl App {
         let (Some(item), Some(output)) = (self.desk.items().get(index), self.output.clone()) else {
             return Ok(());
         };
-        if !item.widget.on_screen {
+        if !self.desk.is_shown(item) {
             return Ok(());
         }
         let Some(card) = self.card(item) else {
@@ -526,8 +558,8 @@ impl App {
         let store = self.desk.store();
         let place = store.place(id, &output.name).ok().flatten();
         let place = place.unwrap_or_else(|| {
-            let taken: Vec<(Place, Size)> =
-                self.surfaces.iter().map(|s| (s.place, s.size)).collect();
+            let shown = self.surfaces.iter().map(|s| (s.place, s.size));
+            let taken: Vec<(Place, Size)> = shown.chain(self.places_kept(output)).collect();
             let place = find_room(size, &taken, output.area);
             if let Err(err) = store.set_place(id, &output.name, place) {
                 tracing::warn!(error = %err, "could not remember a widget's place");
@@ -560,6 +592,22 @@ impl App {
             on_top,
             waiting_since: None,
         });
+    }
+
+    /// Where widgets will be again that are out of sight for now.
+    fn places_kept(&self, output: &Output) -> Vec<(Place, Size)> {
+        let desk = &self.desk;
+        let waiting = desk
+            .items()
+            .iter()
+            .filter(|i| i.widget.on_screen && !desk.is_shown(i));
+        waiting
+            .filter_map(|item| {
+                let place = desk.store().place(item.widget.id, &output.name).ok()??;
+                let scene = self.card(item)?.compose(&self.look);
+                Some((place, logical(scene.size, self.look.scale)))
+            })
+            .collect()
     }
 
     fn surface_id(&self, surface: &wl_surface::WlSurface) -> Option<i64> {
@@ -768,6 +816,29 @@ pub fn lock_path(runtime_dir: &Path, wayland_display: &str) -> PathBuf {
     runtime_dir.join(format!("{name}.widgets.lock"))
 }
 
+/// Where the widgets that the user has hidden are remembered. The runtime directory lives as
+/// long as the login, so a reload keeps them hidden and a new login does not.
+#[must_use]
+pub fn hidden_path(runtime_dir: &Path, wayland_display: &str) -> PathBuf {
+    lock_path(runtime_dir, wayland_display).with_extension("hidden")
+}
+
+/// The widgets remembered in the file at `path`.
+#[must_use]
+pub fn hidden_in(path: &Path) -> BTreeSet<i64> {
+    let text = std::fs::read(path).unwrap_or_default();
+    serde_json::from_slice(&text).unwrap_or_default()
+}
+
+fn remember(path: &Path, hidden: &BTreeSet<i64>) -> std::io::Result<()> {
+    if hidden.is_empty() {
+        return std::fs::remove_file(path);
+    }
+    let new = path.with_extension("hidden-new");
+    std::fs::write(&new, serde_json::to_vec(hidden)?)?;
+    std::fs::rename(&new, path)
+}
+
 fn open_lock(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .create(true)
@@ -817,6 +888,8 @@ pub fn run_widgets(
     };
     let mut desk = Desk::new(WidgetStore::open(&db, &folder)?, Sampler::default());
     desk.remember_deleted();
+    let hidden_file = hidden_path(&runtime_dir, &display);
+    desk.hide_again(hidden_in(&hidden_file));
 
     let mut event_loop: EventLoop<'static, App> =
         EventLoop::try_new().map_err(|e| WidgetsError::Loop(e.to_string()))?;
@@ -826,7 +899,13 @@ pub fn run_widgets(
         tracing::warn!(error = %err, "the drawer will not find the widgets");
     }
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
-    let mut app = connect(wayland_socket, &event_loop, desk, Arc::clone(&shared))?;
+    let mut app = connect(
+        wayland_socket,
+        &event_loop,
+        desk,
+        hidden_file,
+        Arc::clone(&shared),
+    )?;
     event_loop
         .handle()
         .insert_source(incoming, |event, &mut (), app| {
@@ -875,8 +954,10 @@ fn connect(
     wayland_socket: Option<&Path>,
     event_loop: &EventLoop<'static, App>,
     desk: Desk,
+    hidden_file: PathBuf,
     shared: Arc<Mutex<LiveShellState>>,
 ) -> Result<App, WidgetsError> {
+    let desk_hidden = desk.away().clone();
     let mut attempts = 0;
     let conn = loop {
         match crate::wayland_connect::connect(wayland_socket) {
@@ -919,6 +1000,9 @@ fn connect(
         sync_at: None,
         previews: Previews::default(),
         opened: Opened::default(),
+        aside: Aside::default(),
+        hidden: desk_hidden,
+        hidden_file,
         notifier: std::env::var(NOTIFY_COMMAND_ENV).unwrap_or_else(|_| "notify-send".to_owned()),
     };
     // Outputs and the seat first, so the first frame has the right size and scale.

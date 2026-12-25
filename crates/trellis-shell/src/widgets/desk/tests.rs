@@ -612,3 +612,61 @@ fn a_timer_ends_wherever_its_widget_is() -> TestResult {
     assert_eq!(f.desk.next_alert(early), None);
     Ok(())
 }
+
+#[test]
+fn hidden_widgets_run_nothing_and_are_otherwise_as_they_were() -> TestResult {
+    let mut f = Fixture::new("hidden")?;
+    let script = "refresh_every(1);\nui_label(format_time(\"%S\"))";
+    let clock = f.add("Clock", script)?;
+    let before = f.desk.store().find("clock")?;
+    f.run(0);
+    assert_eq!(f.desk.hide_all(), 1);
+    assert_eq!(f.next(), None);
+    f.run(5000);
+    assert_eq!(f.text(clock), "05");
+    assert_eq!(f.desk.store().find("clock")?, before);
+
+    // One that comes later is there.
+    let later = f.add("Later", "ui_label(1)")?;
+    let shown = |f: &Fixture| -> Vec<i64> {
+        let items = f.desk.items().iter();
+        items
+            .filter(|i| f.desk.is_shown(i))
+            .map(|i| i.widget.id)
+            .collect()
+    };
+    assert_eq!(shown(&f), [later]);
+    f.desk.bring_back();
+    assert_eq!(shown(&f), [clock, later]);
+    f.run(7000);
+    assert_eq!(f.text(clock), "12");
+
+    // Taken off the screen while hidden, and put there again: the user wants to see it.
+    f.desk.hide_all();
+    act(&mut f, clock, &Act::Close)?;
+    f.desk.undo(f.start)?;
+    assert_eq!(shown(&f), [clock]);
+    f.desk.hide_all();
+    act(&mut f, later, &Act::Show)?;
+    assert_eq!(shown(&f), [later]);
+    Ok(())
+}
+
+#[test]
+fn only_floating_widgets_make_way() -> TestResult {
+    let mut f = Fixture::new("aside")?;
+    let float = f.add("Float", "refresh_every(1); ui_label(1)")?;
+    let behind = f.add("Behind", "ui_label(1)")?;
+    act(&mut f, float, &Act::Float(true))?;
+    f.run(0);
+    f.desk.set_aside(true);
+    let shown = |f: &Fixture, id| {
+        let item = f.desk.items().iter().find(|i| i.widget.id == id);
+        item.is_some_and(|i| f.desk.is_shown(i))
+    };
+    assert!(!shown(&f, float) && shown(&f, behind));
+    assert_eq!(f.next(), None, "it runs nothing");
+    f.desk.set_aside(false);
+    assert!(shown(&f, float));
+    Ok(())
+}

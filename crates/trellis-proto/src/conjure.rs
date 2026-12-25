@@ -12,6 +12,7 @@ use crate::error::ProtoError;
 /// [conjure]
 /// enabled = true
 /// temporary_hours = 24
+/// step_aside = true
 /// ```
 ///
 /// Whether the AI may conjure them is `conjure` in `[ai.actions] allow`.
@@ -22,6 +23,8 @@ pub struct ConjureConfig {
     pub enabled: bool,
     /// Hours a widget nobody kept stays after its last change (1 to 720).
     pub temporary_hours: u16,
+    /// Whether floating widgets leave the screen while a window covers all of it.
+    pub step_aside: bool,
 }
 
 impl Default for ConjureConfig {
@@ -29,6 +32,7 @@ impl Default for ConjureConfig {
         Self {
             enabled: true,
             temporary_hours: 24,
+            step_aside: true,
         }
     }
 }
@@ -146,7 +150,9 @@ mod tests {
     #[test]
     fn the_section_is_optional_and_bounded() -> Result<(), crate::ProtoError> {
         let default = TrellisConfig::parse_and_validate("")?.conjure;
-        assert!(default.enabled);
+        assert!(default.enabled && default.step_aside);
+        let off = TrellisConfig::parse_and_validate("[conjure]\nstep_aside = false")?;
+        assert!(!off.conjure.step_aside);
         let set = "[conjure]\nenabled = false\ntemporary_hours = 720";
         assert!(!TrellisConfig::parse_and_validate(set)?.conjure.enabled);
         for bad in ["temporary_hours = 0", "temporary_hours = 721", "max = 3"] {

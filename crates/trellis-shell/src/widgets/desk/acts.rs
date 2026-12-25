@@ -130,6 +130,9 @@ impl Desk {
         if let Ok((label, Some(back))) = &done {
             self.remember(id, back.clone(), label.clone());
         }
+        if *act == Act::Show && done.is_ok() {
+            self.away.remove(&id);
+        }
         if *act == Act::Undelete && done.is_ok() {
             self.steps
                 .retain(|s| s.id != id || s.back != Back::Undelete);

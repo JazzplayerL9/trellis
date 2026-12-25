@@ -39,6 +39,7 @@ impl Rig {
             scale,
         };
         let long = "A very long name that goes on and on and on";
+        let tools_count = tools;
         let tools = (1..=tools)
             .map(|n| Tool {
                 id: i64::try_from(n).unwrap_or(0),
@@ -75,6 +76,7 @@ impl Rig {
                     when: "tomorrow, 2:05 PM".to_owned(),
                     was_kept: true,
                 }],
+                hidden: tools_count % 2 == 0,
                 undo: Some(long.repeat(5)),
                 ..Reply::default()
             },

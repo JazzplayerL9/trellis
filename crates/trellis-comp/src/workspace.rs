@@ -923,6 +923,7 @@ impl CompositorCore {
             CompositorAction::SpawnLauncher => ActionOutcome::SpawnLauncherRequested,
             CompositorAction::OpenNotePopup => self.note_popup_outcome(),
             CompositorAction::SpawnDrawer => ActionOutcome::SpawnDrawerRequested,
+            CompositorAction::ToggleWidgets => ActionOutcome::ToggleWidgetsRequested,
             CompositorAction::LockSession => ActionOutcome::LockSessionRequested,
             CompositorAction::ToggleStayAwake(level) => ActionOutcome::StayAwakeRequested(
                 trellis_proto::stay_awake::AwakeCommand::Toggle(level),

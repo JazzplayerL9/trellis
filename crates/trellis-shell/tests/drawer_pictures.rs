@@ -78,6 +78,7 @@ fn reply(
             about: item.widget.description.clone(),
             kept: n % 3 != 2,
             on_screen: n % 2 == 0,
+            hidden: false,
             floats: n == 0,
             changed_by_ai: n == 3,
             hours_left: (n % 3 == 2).then_some(19),
@@ -220,6 +221,13 @@ fn pictures_of_the_drawer() -> TestResult {
         let mut model = open(one);
         model.asking = Asking::Running("conjuring \"Tea timer\"...".to_owned());
         picture(&named("one"), &look, &mut model, &mut view())?;
+
+        let mut hidden = reply(&look, &named("hidden"), many.get(..2).unwrap_or_default())?;
+        hidden.hidden = true;
+        for tool in &mut hidden.tools {
+            tool.hidden = tool.on_screen;
+        }
+        picture(&named("hidden"), &look, &mut open(hidden), &mut view())?;
 
         let mut all = reply(&look, &named("many"), &many)?;
         all.closed = vec![Closed {

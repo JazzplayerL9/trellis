@@ -10,8 +10,8 @@
 //! and after a click. Intervals end on whole multiples of wall-clock time, so ten widgets that
 //! show seconds cost one wake-up a second, not ten.
 //!
-//! A widget that is off the screen runs only while the drawer shows its picture
-//! ([`Desk::watch`]).
+//! A widget that is off the screen, hidden or making way for a window runs only while the drawer
+//! shows its picture ([`Desk::watch`]).
 //!
 //! A timer needs no script to finish: its handler leaves the time and the text with `alert_at`,
 //! and [`Desk::take_alerts`] hands them out when it is time, wherever the widget is.
@@ -24,6 +24,7 @@ mod acts;
 
 pub use acts::Move;
 
+use std::collections::BTreeSet;
 use std::hash::{BuildHasher as _, RandomState};
 use std::time::{Duration, Instant};
 
@@ -107,6 +108,11 @@ pub struct Desk {
     version: Option<i64>,
     /// What the user did last, newest at the end.
     steps: Vec<acts::Step>,
+    /// The widgets the user has hidden for now, all with one key. They are still on the screen as
+    /// far as their own record goes.
+    away: BTreeSet<i64>,
+    /// Whether floating widgets are making way for a window.
+    aside: bool,
     /// Widgets off the screen whose picture is on view, and until when to believe that.
     watched: Option<(Vec<i64>, Instant)>,
     /// For [`Self::fingerprint`].
@@ -128,6 +134,8 @@ impl Desk {
             items: Vec::new(),
             version: None,
             steps: Vec::new(),
+            away: BTreeSet::new(),
+            aside: false,
             watched: None,
             hasher: RandomState::new(),
             clock: SteadyClock::start(),
@@ -191,6 +199,11 @@ impl Desk {
             self.items.push(item);
         }
         self.version = Some(version);
+        let items = &self.items;
+        self.away.retain(|id| {
+            let item = items.iter().find(|i| i.widget.id == *id);
+            item.is_some_and(|i| i.widget.on_screen)
+        });
         Ok(())
     }
 
@@ -255,10 +268,47 @@ impl Desk {
         self.watched = Some((ids, until));
     }
 
-    /// Whether `item`'s script may run at `now`: nobody sees one that is off the screen, unless
+    /// Hides every widget that is on the screen now, until [`Self::bring_back`]. One that comes
+    /// later is shown. Nothing about the widgets themselves changes. Returns how many.
+    pub fn hide_all(&mut self) -> usize {
+        let shown = self.items.iter().filter(|i| i.widget.on_screen);
+        self.away = shown.map(|i| i.widget.id).collect();
+        self.away.len()
+    }
+
+    /// Hides these, as remembered from before this process started.
+    pub fn hide_again(&mut self, ids: BTreeSet<i64>) {
+        self.away = ids;
+    }
+
+    /// Shows what [`Self::hide_all`] hid.
+    pub fn bring_back(&mut self) {
+        self.away.clear();
+    }
+
+    /// What is hidden.
+    #[must_use]
+    pub const fn away(&self) -> &BTreeSet<i64> {
+        &self.away
+    }
+
+    /// Sets whether floating widgets make way for a window.
+    pub const fn set_aside(&mut self, aside: bool) {
+        self.aside = aside;
+    }
+
+    /// Whether `item` is to be seen on the screen now.
+    #[must_use]
+    pub fn is_shown(&self, item: &Item) -> bool {
+        item.widget.on_screen
+            && !self.away.contains(&item.widget.id)
+            && !(self.aside && item.widget.on_top)
+    }
+
+    /// Whether `item`'s script may run at `now`: nobody sees one that is not shown, unless
     /// the drawer shows its picture.
     fn runs(&self, item: &Item, now: Instant) -> bool {
-        item.widget.on_screen
+        self.is_shown(item)
             || self
                 .watched
                 .as_ref()
