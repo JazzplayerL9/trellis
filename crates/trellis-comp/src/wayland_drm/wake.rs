@@ -26,7 +26,7 @@
 //! - **Nothing with a deadline under [`IDLE_TICK`] waits for the idle tick:** layout
 //!   transactions (200 ms), animations, pending captures, a redraw that could not be drawn
 //!   yet, deferred relaunches, the chat panel's close limit (500 ms) and start-up
-//!   announcement, a running AI level change, and state not yet handed to the supervisor all
+//!   announcement, the power menu, a running AI level change, and state not yet handed to the supervisor all
 //!   keep the fast tick. Everything else the tick drives has seconds of slack: idle
 //!   notifications and the idle lock, the dark-screen policy and its lock retries, the
 //!   battery valve (20 s), the stay-awake trigger file (the CLI waits 3 s), child reaping,
@@ -91,6 +91,8 @@ pub(super) struct TickActivity {
     pub(super) ai_action: bool,
     /// The chat panel is closing or being told the privacy state.
     pub(super) chat_panel: bool,
+    /// The power menu is open, or an action chosen in it is under way.
+    pub(super) power_menu: bool,
     /// The wake sources could not be registered: clients are only heard on the tick, so it
     /// must stay as fast as it always was.
     pub(super) polling: bool,
@@ -108,6 +110,7 @@ impl TickActivity {
             || self.unsent_state
             || self.ai_action
             || self.chat_panel
+            || self.power_menu
             || self.polling
     }
 }
@@ -271,6 +274,7 @@ impl DrmRuntime {
             unsent_state: self.unsent_state,
             ai_action: self.ai_actions.is_busy(),
             chat_panel: self.server.chat_panel_needs_ticks(),
+            power_menu: self.server.power_menu_needs_ticks(),
             polling: self.wake.polling,
         }
     }
@@ -419,6 +423,10 @@ mod tests {
             },
             TickActivity {
                 chat_panel: true,
+                ..TickActivity::default()
+            },
+            TickActivity {
+                power_menu: true,
                 ..TickActivity::default()
             },
             TickActivity {

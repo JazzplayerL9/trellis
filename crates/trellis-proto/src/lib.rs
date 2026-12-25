@@ -34,6 +34,7 @@
 //!
 //! - **AI actions ([`ai_actions`]):** the closed list of things the desktop's AI may do, the
 //!   `[ai.actions]` permission groups, and the audit-log entry.
+//! - **Power menu ([`power_menu`]):** the lines between the compositor and its power menu.
 //! - **Installed applications ([`desktop_apps`]):** finding an application by desktop-file id.
 //!
 //! ## What This Crate Intentionally Does NOT Own
@@ -64,6 +65,7 @@ pub mod line_reader;
 pub mod look_config;
 pub mod notifications_config;
 pub mod power;
+pub mod power_menu;
 pub mod runtime_paths;
 pub mod session_config;
 pub mod speech;

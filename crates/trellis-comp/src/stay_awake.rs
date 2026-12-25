@@ -80,8 +80,6 @@ pub const LOGIND_INHIBIT_WHAT: &str = "sleep:idle:handle-lid-switch";
 pub const LOGIND_INHIBIT_WHO: &str = "Trellis";
 /// The inhibitor's `why`.
 pub const LOGIND_INHIBIT_WHY: &str = "Stay awake is on";
-/// How long one logind request may take before it counts as failed.
-const LOGIND_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long to wait before asking logind again after it refused or failed.
 pub const SLEEP_BLOCK_RETRY: Duration = Duration::from_secs(30);
 /// A handed-over status file older than this belongs to a reload that never finished.
@@ -160,6 +158,8 @@ impl SleepBlocker for NoSleepBlocker {
 /// nothing outlives it.
 pub struct ThreadedSleepBlocker {
     call: InhibitCall,
+    /// What the lock covers, for the log.
+    what: &'static str,
     wanted: bool,
     held: Option<InhibitGuard>,
     in_flight: Option<Receiver<Result<InhibitGuard, String>>>,
@@ -184,12 +184,20 @@ impl ThreadedSleepBlocker {
     pub fn with_call(call: InhibitCall) -> Self {
         Self {
             call,
+            what: LOGIND_INHIBIT_WHAT,
             wanted: false,
             held: None,
             in_flight: None,
             error: None,
             retry_at: None,
         }
+    }
+
+    /// Names something else than sleep in the log ([`crate::power_key_lock`]).
+    #[must_use]
+    pub const fn covering(mut self, what: &'static str) -> Self {
+        self.what = what;
+        self
     }
 
     /// The production blocker: `org.freedesktop.login1.Manager.Inhibit` on the system bus
@@ -233,7 +241,7 @@ impl SleepBlocker for ThreadedSleepBlocker {
             self.poll(now);
         } else {
             if self.held.take().is_some() {
-                info!("released the logind sleep inhibitor");
+                info!(what = self.what, "released a logind inhibitor");
             }
             self.error = None;
             self.retry_at = None;
@@ -247,17 +255,14 @@ impl SleepBlocker for ThreadedSleepBlocker {
                     self.in_flight = None;
                     match result {
                         Ok(guard) if self.wanted => {
-                            info!(
-                                what = LOGIND_INHIBIT_WHAT,
-                                "holding a logind sleep inhibitor"
-                            );
+                            info!(what = self.what, "holding a logind inhibitor");
                             self.held = Some(guard);
                             self.error = None;
                         }
                         // Turned off while the request ran: release it right away.
                         Ok(guard) => drop(guard),
                         Err(err) => {
-                            warn!(error = %err, "logind refused the stay-awake sleep inhibitor");
+                            warn!(error = %err, what = self.what, "logind refused an inhibitor");
                             self.error = Some(err);
                             self.retry_at = Some(now + SLEEP_BLOCK_RETRY);
                         }
@@ -295,46 +300,12 @@ impl SleepBlocker for ThreadedSleepBlocker {
 }
 
 /// Asks `systemd-logind` for a block inhibitor on [`LOGIND_INHIBIT_WHAT`] and returns its file
-/// descriptor as the guard. Blocking: runs a private single-threaded Tokio runtime, and gives
-/// up after 10 seconds.
+/// descriptor as the guard. Blocking; see [`crate::logind`].
 ///
 /// # Errors
 /// Returns logind's (or D-Bus's) error text, for example when polkit refuses the lock.
 pub fn logind_block_inhibit() -> Result<InhibitGuard, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| format!("tokio runtime: {err}"))?;
-    runtime.block_on(async {
-        let request = async {
-            let conn = zbus::Connection::system()
-                .await
-                .map_err(|err| format!("system bus: {err}"))?;
-            let reply = conn
-                .call_method(
-                    Some("org.freedesktop.login1"),
-                    "/org/freedesktop/login1",
-                    Some("org.freedesktop.login1.Manager"),
-                    "Inhibit",
-                    &(
-                        LOGIND_INHIBIT_WHAT,
-                        LOGIND_INHIBIT_WHO,
-                        LOGIND_INHIBIT_WHY,
-                        "block",
-                    ),
-                )
-                .await
-                .map_err(|err| err.to_string())?;
-            let fd: zbus::zvariant::OwnedFd = reply
-                .body()
-                .deserialize()
-                .map_err(|err| format!("unexpected Inhibit reply: {err}"))?;
-            Ok::<InhibitGuard, String>(Box::new(OwnedFd::from(fd)))
-        };
-        tokio::time::timeout(LOGIND_CALL_TIMEOUT, request)
-            .await
-            .map_err(|_| "logind did not answer within 10 s".to_owned())?
-    })
+    crate::logind::LogindBus::system().inhibit(LOGIND_INHIBIT_WHAT, LOGIND_INHIBIT_WHY)
 }
 
 /// The manual stay-awake level, its sleep blocker, and (once enabled) its files.
@@ -538,7 +509,7 @@ impl StayAwake {
 }
 
 /// Writes `contents` to `dest` atomically with mode `0600`, creating the private parent.
-fn write_private_atomic(dest: &Path, contents: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private_atomic(dest: &Path, contents: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let parent = dest
         .parent()
@@ -562,7 +533,7 @@ fn write_private_atomic(dest: &Path, contents: &[u8]) -> io::Result<()> {
 }
 
 /// Reads at most `limit` bytes of `path`; longer files are an error.
-fn read_capped(path: &Path, limit: u64) -> io::Result<String> {
+pub(crate) fn read_capped(path: &Path, limit: u64) -> io::Result<String> {
     use std::io::Read as _;
     let file = std::fs::File::open(path)?;
     let mut text = String::new();
@@ -726,6 +697,10 @@ pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcom
         crate::awake_reload::HOLD_COMMAND => {
             // The inhibitor is our stdin; exiting releases it.
             crate::awake_reload::hold_until_over(runtime_dir, crate::awake_reload::HOLD_TIMEOUT);
+            return CliOutcome::ok(String::new());
+        }
+        crate::power_key_lock::HOLD_COMMAND => {
+            crate::power_key_lock::hold_until_over(runtime_dir);
             return CliOutcome::ok(String::new());
         }
         _ => {}
