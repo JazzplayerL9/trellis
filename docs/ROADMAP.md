@@ -8,16 +8,16 @@ what was.
 
 On branches, not in `dev`:
 
-- **AI memory.** Also the first item below.
+- **Accepting remembered entries in the chat panel.** The memory itself is in `dev`.
+- **Widgets** kept in the tools menu, on the screen, or both.
 - **Terminal commands**, each approved by the user.
 - **MCP servers for the AI** in separate workshop chats, which cannot reach the user's files, memory, calendar or the web.
-- **Two security fixes:** Gemini becomes chat only, and the Workshop worker no longer gets window titles or screenshots.
 
 ## What comes next
 
 In this order:
 
-1. **Memory.** The AI remembers what matters between conversations. After the first version (written only by the user's own words): memories the model proposes, each behind a confirmation card.
+1. **Memory.** The AI remembers what matters between conversations. The first version is in `dev` (written only by the user's own words). Next: memories the model proposes, each behind a confirmation card.
 2. **Speaking up first.** It may start a conversation when something needs attention.
 3. **Long jobs.** Work that continues in the background and reports back.
 4. **Workshop: CAD and 3D printing.** The AI designs parts and prepares prints. The user approves every print.

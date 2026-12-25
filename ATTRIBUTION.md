@@ -352,3 +352,15 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | **Anvil** (Smithay's example compositor, `anvil/src/udev.rs`, `src/state.rs`) and **calloop 0.14** (`generic`, `ping`, `LoopHandle::{disable, enable}`) | MIT *(behavior reference and API use; zero code copied)* | No repaint timer: the Wayland display's poll descriptor is an event source, and the loop sleeps until a client, input, a page flip or a deadline needs it. |
 | **niri** (`src/niri.rs`) and **sway / wlroots** (`wl_event_loop`) | GPL-3.0; MIT *(behavior reference only; zero code copied)* | Redraws and client dispatch are driven by events; timers exist only for deadlines. |
 | **Smithay 0.7** (`desktop::utils::send_frames_surface_tree`), **Anvil** (`post_repaint`) and **niri** (`send_frame_callbacks`) | MIT; MIT; GPL-3.0 *(API used; behavior reference only; zero code copied)* | Frame callbacks go to what is on screen after every frame, and to everything else about once a second, so hidden clients neither drive rendering nor stall. |
+
+## Power button and power menu (`trellis-comp`: `power_button`, `power_key_lock`, `logind`, `power_losses`; `trellis-shell::power_menu`, 2026-12-24)
+
+Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **systemd** (`logind-button.c`, `logind-action.c`, `logind-inhibit.c`, `logind-dbus.c`; `logind.conf(5)`, `org.freedesktop.login1(5)`) | LGPL-2.1-or-later *(behavior reference only; zero code copied)* | The `handle-power-key` block lock as a file descriptor, which locks count for whom, and calls that neither ask for a password nor override another program's lock. |
+| **KDE `PowerDevil`** | GPL-2.0-or-later *(behavior reference only)* | Holding `handle-power-key` for the length of the session instead of changing `logind.conf`. |
+| **`bemenu`** | GPL-3.0-or-later / LGPL-3.0-or-later *(run by the launcher; only its look is followed)* | The menu's layout and colors, as Trellis themes the launcher. |
+| **shpool** (`SHPOOL_SESSION_NAME`) | Apache-2.0 *(run as a program)* | Finding the programs inside a kept terminal by the session name in their environment. |
+| **wlr-layer-shell-unstable-v1** | MIT *(public protocol)* | An `overlay` surface with the exclusive keyboard, above fullscreen windows. |

@@ -263,9 +263,11 @@ impl App {
     pub(super) fn set_focused(&mut self, focused: bool) {
         if !focused {
             self.keyboard.release_all();
-            // The release of a key held here goes elsewhere. `Super+Ctrl+Space` is watched by
-            // the compositor and does not need the focus.
-            if self.talk_key.take().is_some() {
+            // The release of a key held here goes elsewhere, and with the button held something
+            // else took over, such as the power menu. `Super+Ctrl+Space` is watched by the
+            // compositor and does not need the focus.
+            let key = self.talk_key.take().is_some();
+            if std::mem::take(&mut self.talk_button) || key {
                 self.cancel_talk();
             }
         }

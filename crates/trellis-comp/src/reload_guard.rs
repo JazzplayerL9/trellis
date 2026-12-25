@@ -173,7 +173,7 @@ pub fn running_programs(terminal: &str, children: &[ProcessNode]) -> Vec<String>
 }
 
 /// `text` fit for a terminal or a notification: no control characters, and short.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control())
         .take(MAX_NAME_CHARS)

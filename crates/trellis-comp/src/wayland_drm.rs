@@ -68,6 +68,7 @@ use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
 mod perf;
+mod power_button;
 mod screen_power;
 mod wake;
 
@@ -288,6 +289,8 @@ struct DrmRuntime {
     dirty: bool,
     /// Whether the displays are off (DPMS) or need a retry.
     power: DisplayPower,
+    /// The power button and the logind lock behind it.
+    power_button: power_button::ButtonState,
     /// The optional ten-second `trellis_perf` log line.
     perf_log: perf::PerfLog,
     /// When the loop wakes and ticks (see the `wake` submodule).
@@ -357,6 +360,7 @@ impl DrmRuntime {
         }
         self.fulfill_captures();
         self.wake_screens_after_suspend();
+        self.tick_power_button();
         self.apply_screen_power();
         self.render_all_outputs();
     }
@@ -1176,6 +1180,10 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
                 return;
             }
 
+            if state.take_power_key(evdev, pressed) {
+                return;
+            }
+
             if state.swallow_waking_key(xkb_keycode, key_state) {
                 return;
             }
@@ -1249,6 +1257,7 @@ fn seed_drm_placeholders(server: &mut HeadlessWaylandServer, wayland_display: &s
 
 fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
     let reason = runtime.exit_reason.unwrap_or(SessionExit::Logout);
+    runtime.power_button.finish(reason, &runtime.runtime_dir);
     if reason == SessionExit::Logout {
         // Logging out ends the shells too, unless the user asked to keep them; then the next
         // login reattaches them (`adopt_orphan_terminal_sessions`), as after a reload.
@@ -1379,6 +1388,10 @@ fn initialize_wayland_for_drm(
         Box::new(crate::stay_awake::ThreadedSleepBlocker::logind()),
     );
     server.set_battery_reader(crate::awake_battery::sysfs_battery());
+    server.enable_power_actions(
+        crate::logind::LogindBus::system(),
+        power_button::user_lingers(),
+    );
     server.enable_screen_power();
     let _ = consume_reload_trigger(runtime_dir);
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {
@@ -1412,6 +1425,8 @@ pub fn run_drm_session(
     scale_override: Option<u32>,
     inherited_listener: Option<UnixListener>,
 ) -> Result<SessionExit, DrmBackendError> {
+    let power_button =
+        power_button::ButtonState::start(runtime_dir, config.input.power_button_menu);
     let (mut session, session_notifier) = acquire_seat_with_retry()?;
     let seat_name = session.seat();
     let gpu_path = resolve_primary_gpu(&seat_name)?;
@@ -1505,6 +1520,7 @@ pub fn run_drm_session(
         keys: EvdevKeyTracker::default(),
         active: true,
         power: DisplayPower::default(),
+        power_button,
         perf_log: perf::PerfLog::from_env(),
         wake,
         unsent_state: false,

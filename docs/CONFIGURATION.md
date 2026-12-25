@@ -124,7 +124,30 @@ touchpad_tap_to_click = true
 touchpad_natural_scroll = true
 touchpad_click_method = "default"   # "button_areas" or "clickfinger"
 focus_follows_mouse = true
+power_button_menu = true        # false: the power button shuts down at once, as without Trellis
 ```
+
+### Power button
+
+A press opens the power menu; `Super+Escape` opens it too, whatever `power_button_menu` says. On
+the lock screen the button turns the screen off, and any press wakes a dark screen. Pressing it
+again while the menu is open does nothing. Holding it for several seconds still cuts the power:
+the firmware does that.
+
+| Choice | What ends |
+| :-- | :-- |
+| Lock, Sleep | Nothing. Sleep locks first, and is whatever `SleepOperation=` in `logind.conf` picks: suspend-then-hibernate where the machine supports it. |
+| Restart, Shut down | Everything, including programs in terminals that survive a reload or a logout. |
+| Log out | Programs with a window. Programs in terminals stay for the next login with `[session] keep_terminals_on_logout` and `loginctl enable-linger`. |
+
+![The power menu, and its question before a restart](./screenshots/trellis-power-menu.png)
+
+If anything would be closed, the menu names it and asks. It cannot see programs that run without a
+window or a terminal. A program that blocks sleep or shutdown (`systemd-inhibit --list`) is
+respected, and the menu says which one it is.
+
+With `power_button_menu = false`, and on another virtual terminal, `systemd-logind` decides
+(`HandlePowerKey=` in `logind.conf`). It also does if Trellis crashes.
 
 ## Window rules
 
@@ -338,8 +361,8 @@ exactly `{text}` is replaced by the text; without one the text goes to its stand
 ### Talking to the AI
 
 Hold `Super+Ctrl+Space`, or `Ctrl+Space` in the chat panel, speak, and let go. The microphone is
-open only while the keys are down; the panel and the bar show "Listening" for that long. The sound
-is never stored and never leaves the computer: `whisper-cli` turns it into text on the processor.
+open only while the keys are down; the panel and the bar show "Listening" for that long. It also
+ends when the power menu opens, the session locks or Privacy Blackout begins. The sound is never stored and never leaves the computer: `whisper-cli` turns it into text on the processor.
 Only the text goes to the AI. Install the engine and a model once:
 
 ```sh

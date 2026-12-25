@@ -209,7 +209,10 @@ impl HeadlessWaylandServer {
     /// Opens the chat panel listening, with the keyboard, until [`Self::end_talk`].
     pub(super) fn talk_to_chat_panel(&mut self) {
         // Frozen: the session is about to be locked or replaced. No time to open a microphone.
-        if self.spawns_frozen || matches!(self.chat_panel.talk, Talk::Down(_)) {
+        if self.spawns_frozen
+            || self.power_menu_open()
+            || matches!(self.chat_panel.talk, Talk::Down(_))
+        {
             return;
         }
         self.chat_panel.talk = Talk::Down(false);
@@ -230,7 +233,8 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// `Super+Ctrl+Space` is no longer held, or input stops reaching the compositor.
+    /// `Super+Ctrl+Space` is no longer held, input stops reaching the compositor, or the
+    /// power menu opens.
     pub fn end_talk(&mut self) {
         match self.chat_panel.talk {
             Talk::Down(true) => {

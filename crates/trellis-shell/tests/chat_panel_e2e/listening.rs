@@ -303,6 +303,88 @@ fn the_button_listens_while_it_is_pressed() -> TestResult {
     Ok(())
 }
 
+/// Lets `Super+Escape` start the power menu under test: the panel's program and environment,
+/// but it must not pass for the panel.
+fn use_real_menu(h: &Harness) -> TestResult {
+    let menu = h.dir.join("menu");
+    let script = std::fs::read_to_string(h.dir.join("panel"))?.replace("panel.pid", "menu.pid");
+    install_executable(&menu, script.as_bytes())?;
+    h.srv
+        .lock()
+        .map_err(|_| "compositor mutex poisoned")?
+        .set_power_menu_program(menu);
+    Ok(())
+}
+
+/// Whether the power menu is on the screen.
+fn menu_shows(h: &Harness) -> bool {
+    h.srv
+        .lock()
+        .is_ok_and(|srv| srv.power_menu_buffer().is_some())
+}
+
+#[test]
+fn the_power_menu_ends_every_recording() -> TestResult {
+    let h = Harness::start("menu", LISTEN, REPLY)?;
+    use_real_menu(&h)?;
+
+    // The chord stays down all the while: what was said until then counts as said.
+    h.talk_chord()?;
+    let mic = h.recording(1);
+    thread::sleep(HOLD);
+    assert!(running(&mic));
+    h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
+    assert!(wait_until(|| !running(&mic)));
+    assert!(wait_until(|| menu_shows(&h)));
+    assert!(wait_until(|| h.lines("asked").len() == 1));
+    h.talk_chord()?;
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(h.lines("mic").len(), 1, "not while the menu is open");
+    h.evdev(SPACE, false)?;
+    h.key(ESCAPE)?;
+    assert!(wait_until(|| !menu_shows(&h)));
+    assert!(
+        wait_until(|| h.is_lit()),
+        "the panel has the keyboard again"
+    );
+
+    // The panel's own key: its release goes to the menu.
+    h.evdev(CTRL, true)?;
+    h.evdev(SPACE, true)?;
+    let mic = h.recording(2);
+    thread::sleep(HOLD);
+    h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
+    assert!(wait_until(|| !running(&mic)));
+    assert!(wait_until(|| menu_shows(&h)));
+    h.evdev(SPACE, false)?;
+    h.evdev(CTRL, false)?;
+    h.key(ESCAPE)?;
+    assert!(wait_until(|| !menu_shows(&h) && h.is_lit()));
+    assert_eq!(h.lines("asked").len(), 1, "taken back, not sent");
+    h.assert_clean();
+    Ok(())
+}
+
+/// The panel's button, still held when the power menu takes the keyboard.
+#[test]
+fn the_power_menu_ends_a_recording_by_the_button() -> TestResult {
+    let h = Harness::start("menubutton", LISTEN, REPLY)?;
+    use_real_menu(&h)?;
+    h.open()?;
+    h.button((1_240.0, 18.0), ButtonState::Pressed)?;
+    let mic = h.recording(1);
+    thread::sleep(HOLD);
+    assert!(running(&mic));
+    h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
+    assert!(wait_until(|| !running(&mic)));
+    assert!(wait_until(|| menu_shows(&h)));
+    h.button((1_240.0, 18.0), ButtonState::Released)?;
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(h.lines("asked").len(), 0, "taken back, not sent");
+    h.assert_clean();
+    Ok(())
+}
+
 #[test]
 fn review_shows_the_text_and_enter_sends_it() -> TestResult {
     let h = Harness::start("review", &format!("{LISTEN}review = true\n"), REPLY)?;

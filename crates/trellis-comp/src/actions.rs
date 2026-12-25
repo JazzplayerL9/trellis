@@ -222,6 +222,8 @@ pub enum CompositorAction {
     /// Turn the displays off now (`Super+Shift+B`); any input wakes them. See
     /// [`crate::screen_power`].
     BlankScreens,
+    /// Open the power menu (`Super+Escape`), as the power button does.
+    OpenPowerMenu,
 }
 
 impl CompositorAction {
@@ -270,6 +272,8 @@ pub enum ActionOutcome {
     /// Apply this stay-awake command in the Wayland frontend (`Super+Shift+A` / `Super+Ctrl+A` /
     /// `Super+Shift+B`).
     StayAwakeRequested(AwakeCommand),
+    /// Request the Wayland frontend to open the power menu (`Super+Escape`).
+    PowerMenuRequested,
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
@@ -342,6 +346,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
             Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Sleep))
         }
         (false, true, KeySymbol::Letter('b' | 'B')) => Some(CompositorAction::BlankScreens),
+        (false, false, KeySymbol::Escape) => Some(CompositorAction::OpenPowerMenu),
         (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
         (false, true, KeySymbol::Return) => {
             Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))
@@ -568,6 +573,7 @@ mod tests {
             (ss, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Idle)),
             (sc, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Sleep)),
             (ss, Letter('b'), A::BlankScreens),
+            (s, KeySymbol::Escape, A::OpenPowerMenu),
             (s, Return, A::SpawnTerminal),
             (ss, Return, A::ToggleScratchpad("terminal".to_owned())),
         ];
