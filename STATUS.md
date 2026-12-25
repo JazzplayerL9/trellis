@@ -54,6 +54,7 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 - Fullscreen, with floating widgets making way
 - AI memory with real Claude
 - A terminal command proposed by real Claude, approved on its card, run in a new terminal
+- Push-to-talk with the built-in microphone (package of `0aaf7f0`): no first word cut off; a spoken request led to a terminal command, another to a description of the screen
 
 ### Not yet confirmed on hardware
 
@@ -146,6 +147,8 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| Spoken units: `trellis-speak` says quantities as an engineer does (`0.4mm`, `±0.005"`, `N·m`, `1/4-20`), and leaves "5 in stock" alone | full `verify.sh`; 8 breaks caught | see `units.rs` |
+| Push-to-talk: hold `Super+Ctrl+Space` (or `Ctrl+Space` in the panel), speak, let go. Recognised on this computer by whisper.cpp; nothing spoken approves a card or a memory. Two independent security reviews | full `verify.sh`; 118 of 121 breaks caught, three are second layers; works with a real microphone | `89934cf`, `fb0d06f` |
 | Rare failures of `shm_upload_gles` were flaws in the tests, not stale pixels: two draws straddled a minute of the bar clock, and parallel tests closed the EGL display they share. `look_gles` had the second one too | full `verify.sh`; 760 clean runs; a broken partial upload is still caught | branch `fix-partial-upload` |
 | Power menu: a short press of the power button or `Super+Escape` opens Lock, Sleep, Restart, Shut down, Log out | full `verify.sh`; 37 deliberate breaks caught; not tried on hardware | `2b8bd98`, merge `a6671f2` |
 | Widgets out of the way: `Super+Shift+W` hides and restores them all, floating ones leave for a window that covers the screen; timers survive the lock and a failed notification | full `verify.sh`; 31 breaks caught | `6c5e559`, `eb72571` |
@@ -162,6 +165,11 @@ checked. The full text of Session 19 and earlier is in the
 `clock.rs` and `ai_memory_config.rs` in `trellis-proto` (101) and `workspace/fullscreen.rs` in `trellis-comp` (28).
 No defect found; 12 changes had survived, and new tests catch them all. NOT RUN on the other files of this
 session: one change in `trellis-comp` takes over a minute on this laptop.
+
+Miri, 2026-12-25, on `658f4f1`: no undefined behaviour. `trellis-proto`: 139 of 145 tests, 6 stopped after
+5 minutes. `trellis-comp` (`workspace`, `tags`, `layout`, `rules`, `privacy`, `power_losses`, `power_button`,
+`shm_store`): 99 of 101, one stopped after 5 minutes, one calls `kill`, which Miri does not support. Run it with
+`cargo miri nextest run -j2`: one test after the other takes hours.
 
 ### 2026-12-24 — Session 20 (branch `dev`: documentation before the merge to `main`)
 

@@ -459,7 +459,8 @@ The built-in voice (`trellis-speak`) runs the Kokoro model through the `cadenzia
 computer. It needs the two model files, which Trellis does not download: `kokoro-v1.0.int8.onnx`
 and `voices-v1.0.bin`, in `$CADENZIA_MODEL_DIR` or `~/.cache/cadenzia/kokoro-v1.0`. The
 [cadenzia documentation](https://crates.io/crates/cadenzia) says where to get them. Voice and speed
-are set in `~/.config/cadenzia/say.conf`, pronunciations in `lexicon.tsv` beside it.
+are set in `~/.config/cadenzia/say.conf`, pronunciations in `lexicon.tsv` beside it. Units after a
+number are spelled out by themselves: `0.4mm` as "0.4 millimeters", `0.005 in` as "5 thou".
 
 With a `command`, that program is run for each finished reply instead. An argument that is
 exactly `{text}` is replaced by the text; without one the text goes to its standard input.

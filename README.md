@@ -192,7 +192,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | AI memory | Tested, not yet used with a real model; new |
 | Power menu | Tested, not yet used on hardware; new |
 | Spoken replies (`trellis-speak`) | Used on hardware |
-| Push-to-talk (recognised on this computer) | Tested with synthesized speech; never tried with a real microphone |
+| Push-to-talk (recognised on this computer) | Works; tried with one laptop microphone so far |
 | Notifications | Cards and bell seen on hardware; buttons and history only tested; no sounds, no SVG icons |
 | Volume and brightness overlay | Tested; not confirmed on hardware |
 | Startup programs, polkit agent | Tested; not confirmed on hardware |
