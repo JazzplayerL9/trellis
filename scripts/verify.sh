@@ -13,6 +13,9 @@ fi
 echo "==> crate boundaries"
 ./scripts/check-deps.sh
 
+echo "==> package recipe"
+./scripts/check-package.sh
+
 echo "==> cargo fmt --check"
 cargo fmt --all --check
 

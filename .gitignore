@@ -9,3 +9,7 @@
 
 # Claude Code agent worktrees (temporary, local only)
 /.claude/worktrees/
+
+# What makepkg leaves behind.
+/packaging/arch/*
+!/packaging/arch/PKGBUILD
