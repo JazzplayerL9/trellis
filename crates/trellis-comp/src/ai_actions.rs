@@ -523,11 +523,16 @@ fn move_window(core: &mut CompositorCore, to: &WindowMove) -> ActionResult {
             if after.floating {
                 "floating".to_owned()
             } else {
-                "fullscreen".to_owned()
+                "tiled".to_owned()
             }
         },
         |(at, of)| format!("tiled at position {at} of {of}"),
     );
+    let fullscreen = if core.is_fullscreen(id) {
+        " (fullscreen now)"
+    } else {
+        ""
+    };
     let hidden = if core.is_window_shown(id) {
         ""
     } else {
@@ -535,7 +540,7 @@ fn move_window(core: &mut CompositorCore, to: &WindowMove) -> ActionResult {
     };
     Ok(done(
         format!(
-            "Window {id} is on tag {}, {place}.{hidden}",
+            "Window {id} is on tag {}, {place}{fullscreen}.{hidden}",
             tag_names(after.tags)
         ),
         Some(undo),

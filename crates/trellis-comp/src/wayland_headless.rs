@@ -130,6 +130,7 @@ mod chat_panel;
 mod content;
 mod daylight_state;
 mod frame_pacing;
+mod fullscreen;
 mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
@@ -337,6 +338,8 @@ pub struct HeadlessWaylandState {
     /// dropped and would then call `XwmHandler::xwm_state` with nothing to return.
     pub(crate) xwm: Option<X11Wm>,
     pub(crate) x11_display: Option<String>,
+    /// Our own X11 connection, for what Smithay's window manager does not read.
+    pub(crate) x11_reader: Option<crate::xwayland_bridge::X11Reader>,
     /// Bounded queue of Wayland-client paste requests targeting an X11 clipboard owner,
     /// drained on the `XWayland` calloop thread inside [`crate::XWaylandRuntime::dispatch`]
     /// so [`HeadlessWaylandState`] stays `Send`.
@@ -370,6 +373,10 @@ pub struct HeadlessWaylandState {
     /// note, the launcher) for an instant and resized every tiled neighbour twice. See
     /// [`Self::map_toplevel_on_initial_commit`].
     unmapped_toplevels: HashMap<ObjectId, ToplevelSurface>,
+    /// Unmapped toplevels that asked to be fullscreen.
+    fullscreen_on_map: std::collections::HashSet<ObjectId>,
+    /// The fullscreen window as of the last layout that reached the screen.
+    shown_cover: Option<u64>,
     /// Maps X11 window IDs to tracked `XWayland` windows (normal + override-redirect menus).
     pub(crate) x11_windows: HashMap<u32, TrackedX11Window>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
@@ -500,6 +507,7 @@ impl HeadlessWaylandState {
             xwayland_shell_state,
             xwm: None,
             x11_display: None,
+            x11_reader: None,
             pending_x11_selection_sends: Vec::new(),
             output,
             output_size: (logical_width, logical_height),
@@ -516,6 +524,8 @@ impl HeadlessWaylandState {
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
             unmapped_toplevels: HashMap::new(),
+            fullscreen_on_map: std::collections::HashSet::new(),
+            shown_cover: None,
             x11_windows: HashMap::new(),
             layer_surfaces: Vec::new(),
             overdue_layer: None,
@@ -953,25 +963,29 @@ impl HeadlessWaylandState {
     /// the logical position of each popup's *surface* origin.
     ///
     /// Same placement rule as Smithay's desktop renderer: window position + popup offset
-    /// (relative to the parent's window geometry) - the popup's own geometry origin.
+    /// (relative to the parent's window geometry) - the popup's own geometry origin. Behind a
+    /// fullscreen window there are none.
     fn visible_popups(&self) -> Vec<(WlSurface, Point<i32, Logical>)> {
         if self.session_locked || self.toplevels.is_empty() {
             return Vec::new();
         }
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let cover = self.fullscreen_cover();
         let mut out = Vec::new();
-        for want_floating in [false, true] {
+        for level in [0, 1] {
             for summary in &wm.windows {
-                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                if self.stack_level(summary, cover) != Some(level)
+                    || (summary.tag_mask & active_tags) == 0
+                {
                     continue;
                 }
                 let Some(tracked) = self.toplevels.values().find(|t| t.window_id == summary.id)
                 else {
                     continue;
                 };
-                let content = self.content_rect(summary.geometry);
-                let win_loc = Point::<i32, Logical>::from((content.x, content.y));
+                let client = self.client_rect(tracked.surface.wl_surface(), summary.geometry);
+                let win_loc = Point::<i32, Logical>::from((client.x, client.y));
                 for (popup, offset) in
                     PopupManager::popups_for_surface(tracked.surface.wl_surface())
                 {
@@ -1095,6 +1109,7 @@ impl HeadlessWaylandState {
                 && self
                     .free_layer_under_pointer(self.pointer_pos.0, self.pointer_pos.1, true)
                     .is_none()
+                && self.fullscreen_cover().is_none()
             {
                 self.core.view_tags(mask);
                 self.release_on_demand_layer();
@@ -1185,6 +1200,7 @@ impl HeadlessWaylandState {
         }
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let cover = self.fullscreen_cover();
 
         // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.
         for x11 in self.x11_windows.values() {
@@ -1206,7 +1222,10 @@ impl HeadlessWaylandState {
 
         // 2. Top/bottom `wlr-layer-shell` status bar (`trellis-shell --layer-shell`) so
         // clickable & scrollable right-side widgets (Audio, Power, Tools) receive `wl_pointer`.
-        if let Some(ls) = self.trellis_bar_layer() {
+        // A fullscreen window covers it.
+        if cover.is_none()
+            && let Some(ls) = self.trellis_bar_layer()
+        {
             let bar_cfg = &self.core.config().bar;
             if bar_cfg.enabled {
                 let bar_h = f64::from(u32::from(bar_cfg.height_px));
@@ -1225,16 +1244,20 @@ impl HeadlessWaylandState {
             }
         }
 
-        // 3. Managed Wayland and XWayland windows (floating above tiled).
-        for want_floating in [true, false] {
+        // 3. Managed Wayland and XWayland windows (floating above tiled; or the fullscreen window
+        // and what rose above it).
+        for level in [1, 0] {
             for (tracked, summary) in self.toplevels_in_stack_order(&wm).into_iter().rev() {
-                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                if self.stack_level(summary, cover) != Some(level)
+                    || (summary.tag_mask & active_tags) == 0
+                {
                     continue;
                 }
                 if contains(summary.geometry, px, py) {
                     let geo_off = xdg_geometry_offset(&tracked.surface);
                     let root = tracked.surface.wl_surface().clone();
-                    return Some(self.window_hit(summary, root, geo_off));
+                    let client = self.client_rect(&root, summary.geometry);
+                    return Some(self.window_hit(summary.id, client, root, geo_off));
                 }
             }
             for x11 in self.x11_windows.values() {
@@ -1244,14 +1267,17 @@ impl HeadlessWaylandState {
                 let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) else {
                     continue;
                 };
-                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                if self.stack_level(summary, cover) != Some(level)
+                    || (summary.tag_mask & active_tags) == 0
+                {
                     continue;
                 }
                 let Some(wl) = x11.surface.wl_surface() else {
                     continue;
                 };
                 if contains(summary.geometry, px, py) {
-                    return Some(self.window_hit(summary, wl, Point::from((0, 0))));
+                    let client = self.content_rect(summary.geometry);
+                    return Some(self.window_hit(summary.id, client, wl, Point::from((0, 0))));
                 }
             }
         }
@@ -1260,28 +1286,41 @@ impl HeadlessWaylandState {
             .map(|(surface, origin)| PointerHit::other(surface, origin))
     }
 
-    /// The hit on window `summary`, whose frame the pointer is in. On its border that is the
-    /// window but none of its surfaces: a client only hears about the pointer over its content.
+    /// Which windows to look at first: `1` for those above, `0` for those below, `None` for one
+    /// hidden behind `cover`.
+    fn stack_level(&self, window: &trellis_proto::WindowSummary, cover: Option<u64>) -> Option<u8> {
+        if cover.is_none() {
+            return Some(u8::from(window.floating));
+        }
+        if cover == Some(window.id) {
+            return Some(0);
+        }
+        self.core.is_above_fullscreen(window.id).then_some(1)
+    }
+
+    /// The hit on a window whose frame the pointer is in and whose client is at `client`. On the
+    /// border, or the black around a small fullscreen client, that is the window but none of
+    /// its surfaces: a client only hears about the pointer over its content.
     fn window_hit(
         &self,
-        summary: &trellis_proto::WindowSummary,
+        window: u64,
+        client: Rect,
         root: WlSurface,
         geometry_offset: Point<i32, Logical>,
     ) -> PointerHit {
-        let content = self.content_rect(summary.geometry);
         let (px, py) = self.pointer_pos;
-        let origin = Point::<i32, Logical>::from((content.x, content.y)) - geometry_offset;
+        let origin = Point::<i32, Logical>::from((client.x, client.y)) - geometry_offset;
         PointerHit {
-            window: Some(summary.id),
-            surface: contains(content, px, py).then(|| (root, origin.to_f64())),
+            window: Some(window),
+            surface: contains(client, px, py).then(|| (root, origin.to_f64())),
         }
     }
 
     /// Pushes every tiled/floating window's authoritative [`Rect`] from [`CompositorCore`]
     /// back to its Wayland `xdg_toplevel` or `XWayland` `X11Surface`.
     ///
-    /// A Wayland toplevel gets a `configure` only if its size or states (activated, tiled
-    /// edges) differ from what it was last sent, or if it has not had its first configure yet.
+    /// A Wayland toplevel gets a `configure` only if its size or states (activated, fullscreen,
+    /// tiled edges) differ from what it was last sent, or if it has not had its first configure yet.
     ///
     /// Every call also reports the layout to the layout transaction (see
     /// [`crate::transaction`]): resized tiled windows keep being drawn at their previous
@@ -1295,13 +1334,18 @@ impl HeadlessWaylandState {
                 let w = i32::try_from(content.width).unwrap_or(0);
                 let h = i32::try_from(content.height).unwrap_or(0);
                 let is_focused = wm.focused_window_id == Some(tracked.window_id);
-                let is_tiled = !summary.floating;
+                let is_tiled = !summary.floating && !summary.fullscreen;
                 tracked.surface.with_pending_state(|state| {
                     state.size = Some(Size::from((w, h)));
                     if is_focused {
                         state.states.set(xdg_toplevel::State::Activated);
                     } else {
                         state.states.unset(xdg_toplevel::State::Activated);
+                    }
+                    if summary.fullscreen {
+                        state.states.set(xdg_toplevel::State::Fullscreen);
+                    } else {
+                        state.states.unset(xdg_toplevel::State::Fullscreen);
                     }
                     for edge in [
                         xdg_toplevel::State::TiledLeft,
@@ -1362,6 +1406,9 @@ impl HeadlessWaylandState {
                             height: target.1,
                         },
                     );
+                }
+                if x11.surface.is_fullscreen() != summary.fullscreen {
+                    let _ = x11.surface.set_fullscreen(summary.fullscreen);
                 }
                 let _ = x11.surface.configure(x11_rect(content));
                 let _ = x11.surface.set_activated(is_focused);
@@ -1861,6 +1908,7 @@ impl HeadlessWaylandState {
             may_focus && !restored_now,
         );
         self.note_window_owner(window_id, owner);
+        let wants_fullscreen = self.fullscreen_on_map.remove(&surf_id);
         self.toplevels.insert(
             surf_id,
             TrackedToplevel {
@@ -1884,6 +1932,9 @@ impl HeadlessWaylandState {
             if may_focus {
                 self.core.focus_window(Some(window_id));
             }
+        }
+        if wants_fullscreen {
+            let _ = self.core.set_fullscreen(window_id, true);
         }
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
@@ -2106,6 +2157,7 @@ impl CompositorHandler for HeadlessWaylandState {
         }
         let _ = self.shm_buffers.remove(&id);
         let _ = self.unmapped_toplevels.remove(&id);
+        let _ = self.fullscreen_on_map.remove(&id);
         if let Some(committed) = self.dmabuf_buffers.remove(&id)
             && committed.buffer.is_alive()
         {
@@ -2219,6 +2271,22 @@ impl XdgShellHandler for HeadlessWaylandState {
         self.sync_toplevel_metadata(&surface);
     }
 
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        self.request_fullscreen(&surface, true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.request_fullscreen(&surface, false);
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.send_configure_if_mapped(&surface);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.send_configure_if_mapped(&surface);
+    }
+
     fn popup_destroyed(&mut self, surface: PopupSurface) {
         self.purge_surface_tree_buffers(surface.wl_surface());
         self.popups.cleanup();
@@ -2254,6 +2322,7 @@ impl XdgShellHandler for HeadlessWaylandState {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let surf_id = surface.wl_surface().id();
         let _ = self.unmapped_toplevels.remove(&surf_id);
+        let _ = self.fullscreen_on_map.remove(&surf_id);
         let _ = self.remove_tracked_toplevel(surface.wl_surface());
     }
 }

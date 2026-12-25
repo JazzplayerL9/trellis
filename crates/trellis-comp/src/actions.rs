@@ -194,6 +194,8 @@ pub enum CompositorAction {
     IncNmaster(i8),
     /// Switch the focused output's tiling layout.
     SetLayout(LayoutKind),
+    /// Make the focused window fullscreen, or end that (`Super+Shift+F`).
+    ToggleFullscreen,
     /// Request graceful close (`xdg_toplevel::close`) on the currently focused window.
     CloseFocused,
     /// Launch the user's Wayland terminal emulator (`Super+Return`).
@@ -331,6 +333,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false, KeySymbol::Letter('f' | 'F')) => {
             Some(CompositorAction::SetLayout(LayoutKind::Floating))
         }
+        (false, true, KeySymbol::Letter('f' | 'F')) => Some(CompositorAction::ToggleFullscreen),
         (false, false | true, KeySymbol::Letter('c' | 'C'))
         | (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
         (false, false, KeySymbol::Letter('r' | 'R')) => Some(CompositorAction::SpawnLauncher),
@@ -576,6 +579,7 @@ mod tests {
             (s, Letter('t'), A::SetLayout(LayoutKind::Tile)),
             (s, Letter('m'), A::SetLayout(LayoutKind::Monocle)),
             (s, Letter('f'), A::SetLayout(LayoutKind::Floating)),
+            (ss, Letter('f'), A::ToggleFullscreen),
             (ss, Letter('q'), A::CloseFocused),
             (s, Letter('r'), A::SpawnLauncher),
             (s, Letter('n'), A::OpenNotePopup),
