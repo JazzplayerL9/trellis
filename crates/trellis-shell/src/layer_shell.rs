@@ -69,6 +69,7 @@ mod popups;
 mod segments;
 mod tooltip;
 mod tray_menu;
+mod wait;
 
 /// Errors produced when connecting or dispatching the `wlr-layer-shell-v1` surface client.
 #[derive(Debug, Error)]
@@ -84,6 +85,10 @@ pub enum LayerShellError {
     /// Wayland dispatch or flush error.
     #[error("Wayland event queue error: {0}")]
     Dispatch(String),
+
+    /// Waiting for something to happen failed, or what it needs could not be set up.
+    #[error("waiting for events: {0}")]
+    Wait(std::io::Error),
 
     /// Shared-memory pool creation error.
     #[error("failed creating wl_shm SlotPool: {0}")]
@@ -724,13 +729,13 @@ fn paint_tray_icon(p: &mut BarPainter<'_, '_>, x: u32, top: u32, size: u32, item
             scaled = scale_to_fit(icon, size);
             &scaled
         };
+        let lifted = readable_on(img, theme.background, theme.foreground);
+        let img = lifted.as_ref().unwrap_or(img);
         p.canvas
             .blit_premultiplied(x, top, img.width(), img.height(), img.pixels());
         return;
     }
     // No decodable icon (SVG-only or missing): a muted disc with the app's initial.
-        let lifted = readable_on(img, theme.background, theme.foreground);
-        let img = lifted.as_ref().unwrap_or(img);
     p.canvas
         .fill_rounded_rect(x, top, size, size, half, theme.muted);
     let letter = item.fallback_letter().to_string();
@@ -1296,7 +1301,7 @@ impl LayerShellClient {
         self.queue
             .roundtrip(&mut self.state)
             .map_err(|e| LayerShellError::Dispatch(e.to_string()))?;
-        // Sent by the next flush; the event loop comes back here every 50 ms.
+        // Sent by the next flush.
         self.state.sync_tooltip(std::time::Instant::now());
         Ok(())
     }
@@ -1310,10 +1315,7 @@ impl LayerShellClient {
     pub fn redraw_and_flush(&mut self) -> Result<(), LayerShellError> {
         self.state.draw();
         self.state.sync_tray_menu();
-        self.queue
-            .flush()
-            .map_err(|e| LayerShellError::Dispatch(e.to_string()))?;
-        Ok(())
+        self.flush().map(|_| ())
     }
 
     /// Attaches the system tray thread ([`crate::tray::spawn_tray`]): its items are drawn in
@@ -1324,7 +1326,7 @@ impl LayerShellClient {
         self.state.tray_icon_px = 0;
     }
 
-    /// Attaches the notification service ([`crate::notify::spawn`]), or stops it (`None`):
+    /// Attaches the notification service ([`crate::notify::spawn_on`]), or stops it (`None`):
     /// dropping the handle releases the D-Bus name.
     pub fn set_notifications(&mut self, notify: Option<NotifyHandle>) {
         self.state.popups.set_notify(notify);
@@ -1342,6 +1344,11 @@ impl LayerShellClient {
         self.state.popups.set_osd_sources(clock, backlight_root);
     }
 
+    /// The brightness of a screen was set: the next [`Self::sync_popups`] reads it.
+    pub const fn brightness_changed(&mut self) {
+        self.state.popups.brightness_changed();
+    }
+
     /// Brings the notification popups, the volume/brightness overlay and the bar's bell up to
     /// date. Cheap when nothing changed; call it on every pass of the event loop.
     ///
@@ -1349,9 +1356,7 @@ impl LayerShellClient {
     /// Returns [`LayerShellError::Dispatch`] if flushing the Wayland connection fails.
     pub fn sync_popups(&mut self) -> Result<(), LayerShellError> {
         self.state.sync_popups();
-        self.queue
-            .flush()
-            .map_err(|e| LayerShellError::Dispatch(e.to_string()))
+        self.flush().map(|_| ())
     }
 
     /// Where the bar's widgets were in the last frame (logical pixels).
@@ -1891,11 +1896,6 @@ mod tests {
     }
 
     #[test]
-    fn tray_hit_test_finds_the_span() {
-        let regions = BarHitRegions {
-            tray: vec![
-                TraySpan {
-    #[test]
     fn a_dark_tray_icon_is_lightened_on_a_dark_bar_only() -> Result<(), Box<dyn std::error::Error>>
     {
         let text = test_renderer()?;
@@ -1937,6 +1937,11 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn tray_hit_test_finds_the_span() {
+        let regions = BarHitRegions {
+            tray: vec![
+                TraySpan {
                     key: "a".to_owned(),
                     x0: 100,
                     x1: 128,

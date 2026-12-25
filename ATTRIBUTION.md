@@ -233,6 +233,16 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **XDG Icon Theme Specification** and **XDG Base Directory Specification** | Spec text *(public specification)* | Theme search order and roots (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `pixmaps`), `hicolor` as the final fallback; the user's theme from `gtk-icon-theme-name` (GTK `settings.ini`) or `[Icons] Theme` (`kdeglobals`). |
 | **WCAG 2.2** (relative luminance and contrast ratio) and the **symbolic icons** of GTK and KDE | Spec text *(public specification)* / LGPL *(behavior reference only)* | When a dark, colourless tray icon is too close to the bar's background, and drawing it in the bar's text colour then (`tray/icon.rs`, `readable_on`). |
 
+## The bar's event loop (`trellis-shell::bar_loop`, 2026-12-25)
+
+Surveyed per Rule #5; the notes are in the `//!` docs of `bar_loop.rs`. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **`timerfd_create(2)`**, **`inotify(7)`**, **`eventfd(2)`** | Manual pages *(public API)* | One `poll` for everything the bar shows; a wall-clock timer that also fires when the clock is set or after a sleep. |
+| **Linux** (`drivers/video/backlight/backlight.c`, `sysfs-class-backlight`) | GPL-2.0 *(behavior reference only)* | Brightness changes are announced on the sysfs files, so nobody has to read them at intervals. |
+| **waybar** and **swaybar** | MIT *(behavior reference only)* | Sleeping until the clock's next change; one `poll` loop for the bar. |
+
 ## Desktop notifications and on-screen display (`trellis-shell`, 2026-12-23)
 
 Surveyed per Rule #5 for `crates/trellis-shell/src/notify/` and `osd.rs`; notes are in their `//!` docs. No code was copied.
