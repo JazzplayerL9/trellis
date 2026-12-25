@@ -127,6 +127,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
 | `Super+I` / `Super+D` | One more / one fewer window in the master area |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
+| `Super+Shift+F` | The window fullscreen, or back to its place |
 | **Tags** | |
 | `Super+1` … `9` | Show a tag |
 | `Super+Ctrl+1` … `9` | Add a tag to the view, or remove it |

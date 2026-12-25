@@ -15,6 +15,7 @@
 //!    until its neighbour has redrawn at its new size (X11 windows have no configure serials,
 //!    so a growing one is ready when it commits a buffer of the tile's size; a shrinking one
 //!    is never waited for, because X11 clients need not redraw after a shrink).
+//! 7. X11 windows can be fullscreen, asked for before or after they map.
 //!
 //! Both tests skip (pass trivially) when `Xwayland`, `xmessage`, or `kill` is not installed.
 
@@ -23,9 +24,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use smithay::reexports::x11rb::connection::Connection as _;
+use smithay::reexports::x11rb::protocol::xproto::{
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux,
+    EventMask, PropMode, WindowClass,
+};
+use smithay::reexports::x11rb::rust_connection::RustConnection;
+use smithay::reexports::x11rb::wrapper::ConnectionExt as _;
+use smithay::reexports::x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT};
+use trellis_comp::headless_render::Framebuffer;
 use trellis_comp::{CaptureTarget, HeadlessWaylandServer, XWaylandRuntime};
 use trellis_proto::TrellisConfig;
-use trellis_proto::config::WindowRuleConfig;
+use trellis_proto::config::{RgbaColor, WindowRuleConfig};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -293,7 +303,6 @@ fn empty_pixels_in(
     server: &HeadlessWaylandServer,
     rect: trellis_proto::Rect,
 ) -> Result<u32, Box<dyn Error>> {
-    use trellis_comp::headless_render::Framebuffer;
     use trellis_proto::config::RgbaColor;
 
     const SENTINEL: RgbaColor = RgbaColor {
@@ -622,5 +631,206 @@ fn x11_windows_are_sized_to_the_inside_of_their_border() -> TestResult {
         })
     })?;
     assert!(drawn, "windows = {}", fx.windows_debug());
+    Ok(())
+}
+
+/// An X11 client of our own, for what `xmessage` cannot ask.
+struct X11Client {
+    connection: RustConnection,
+    root: u32,
+    state: u32,
+    fullscreen: u32,
+}
+
+impl X11Client {
+    fn connect(display: &str) -> Result<Self, Box<dyn Error>> {
+        let (connection, screen) = RustConnection::connect(Some(display))?;
+        let root = connection
+            .setup()
+            .roots
+            .get(screen)
+            .ok_or("no X11 screen")?
+            .root;
+        let state = connection.intern_atom(false, b"_NET_WM_STATE")?;
+        let state = state.reply()?.atom;
+        let fullscreen = connection.intern_atom(false, b"_NET_WM_STATE_FULLSCREEN")?;
+        let fullscreen = fullscreen.reply()?.atom;
+        Ok(Self {
+            connection,
+            root,
+            state,
+            fullscreen,
+        })
+    }
+
+    /// Maps a window, with the fullscreen state already set if `fullscreen`.
+    fn open(&self, class: &str, fullscreen: bool) -> Result<u32, Box<dyn Error>> {
+        let id = self.connection.generate_id()?;
+        let look = CreateWindowAux::new().background_pixel(0x0030_b050);
+        self.connection.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            id,
+            self.root,
+            0,
+            0,
+            400,
+            300,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            COPY_FROM_PARENT,
+            &look,
+        )?;
+        // The fixture's rule floats a window with this title.
+        let title = if class == "trellis-floats" {
+            "trellis-sized"
+        } else {
+            class
+        };
+        self.connection.change_property8(
+            PropMode::REPLACE,
+            id,
+            AtomEnum::WM_NAME,
+            AtomEnum::STRING,
+            title.as_bytes(),
+        )?;
+        let class = format!("{class}\0{class}\0");
+        self.connection.change_property8(
+            PropMode::REPLACE,
+            id,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            class.as_bytes(),
+        )?;
+        if fullscreen {
+            self.connection.change_property32(
+                PropMode::REPLACE,
+                id,
+                self.state,
+                AtomEnum::ATOM,
+                &[self.fullscreen],
+            )?;
+        }
+        self.connection.map_window(id)?;
+        self.connection.flush()?;
+        Ok(id)
+    }
+
+    /// Asks the window manager to add or remove the fullscreen state.
+    fn ask(&self, window: u32, on: bool) -> Result<(), Box<dyn Error>> {
+        let data = [u32::from(on), self.fullscreen, 0, 1, 0];
+        let event = ClientMessageEvent::new(32, window, self.state, data);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.connection.send_event(false, self.root, mask, event)?;
+        self.connection.flush()?;
+        Ok(())
+    }
+
+    fn says_fullscreen(&self, window: u32) -> Result<bool, Box<dyn Error>> {
+        let cookie =
+            self.connection
+                .get_property(false, window, self.state, AtomEnum::ATOM, 0, 64)?;
+        let reply = cookie.reply()?;
+        Ok(reply
+            .value32()
+            .is_some_and(|mut atoms| atoms.any(|atom| atom == self.fullscreen)))
+    }
+}
+
+fn x11_window(server: &HeadlessWaylandServer, class: &str) -> Option<trellis_proto::WindowSummary> {
+    let windows = server.wm_state().windows;
+    windows.into_iter().find(|w| w.app_id == class)
+}
+
+/// X11 windows are fullscreen from the property they map with, or from a client message; the
+/// client sees the state, cannot resize itself meanwhile, and goes back to its tile.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn x11_windows_go_fullscreen_before_and_after_mapping() -> TestResult {
+    if !x11_tools_available() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-fullscreen")?;
+    let client = X11Client::connect(&fx.display)?;
+    let wait = Duration::from_secs(10);
+    let screen = trellis_proto::Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let is = |class: &'static str, full: bool| {
+        move |s: &HeadlessWaylandServer| {
+            x11_window(s, class)
+                .is_some_and(|w| w.fullscreen == full && (w.geometry == screen) == full)
+        }
+    };
+
+    let game = client.open("trellis-game", true)?;
+    if !fx.pump_until(wait, is("trellis-game", true))? {
+        return Err(format!("not fullscreen from the start: {}", fx.windows_debug()).into());
+    }
+    let id = x11_window(fx.server()?, "trellis-game").map(|w| w.id);
+    let shown = fx.pump_until(wait, |s| {
+        let size = id
+            .and_then(|id| s.state().window_shm_buffer(id))
+            .map(|b| (b.width, b.height));
+        size == Some((1920, 1080)) && !s.state().layout_transaction_pending()
+    })?;
+    assert!(shown, "never drew at the size of the screen");
+    let black = RgbaColor {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    let mut fb = Framebuffer::new(1920, 1080, black);
+    fx.server()?.state().composite_shm_windows_only(&mut fb);
+    let green = Some(RgbaColor {
+        r: 0x30,
+        g: 0xb0,
+        b: 0x50,
+        a: 255,
+    });
+    for (x, y) in [(0, 0), (1919, 0), (960, 5), (0, 1079), (1919, 1079)] {
+        assert_eq!(fb.get_pixel(x, y), green, "at {x},{y}");
+    }
+
+    let small = ConfigureWindowAux::new().x(50).y(50).width(300).height(200);
+    client.connection.configure_window(game, &small)?;
+    client.connection.flush()?;
+    let _ = fx.pump_until(Duration::from_millis(300), |_| false)?;
+    assert!(is("trellis-game", true)(fx.server()?), "resized itself");
+
+    client.ask(game, false)?;
+    assert!(fx.pump_until(wait, is("trellis-game", false))?, "stuck");
+    let _ = fx.pump_until(Duration::from_millis(100), |_| false)?;
+    assert!(!client.says_fullscreen(game)?, "the client was not told");
+    client.ask(game, true)?;
+    assert!(fx.pump_until(wait, is("trellis-game", true))?, "ignored");
+    let _ = fx.pump_until(Duration::from_millis(100), |_| false)?;
+    assert!(client.says_fullscreen(game)?, "the client was not told");
+
+    // The window is gone: so is its hold on the screen.
+    client.connection.destroy_window(game)?;
+    client.connection.flush()?;
+    let gone =
+        |s: &HeadlessWaylandServer| s.wm_state().fullscreen_window_on("HEADLESS-0").is_none();
+    assert!(fx.pump_until(wait, gone)?, "covers after it closed");
+
+    // What a floating one asks for meanwhile does not change where it goes back to.
+    let floats = client.open("trellis-floats", false)?;
+    assert!(fx.pump_until(wait, is("trellis-floats", false))?);
+    let _ = fx.pump_until(Duration::from_millis(100), |_| false)?;
+    let place = x11_window(fx.server()?, "trellis-floats").map(|w| (w.floating, w.geometry));
+    client.ask(floats, true)?;
+    assert!(fx.pump_until(wait, is("trellis-floats", true))?);
+    client.connection.configure_window(floats, &small)?;
+    client.connection.flush()?;
+    let _ = fx.pump_until(Duration::from_millis(300), |_| false)?;
+    client.ask(floats, false)?;
+    assert!(fx.pump_until(wait, is("trellis-floats", false))?);
+    let restored = x11_window(fx.server()?, "trellis-floats").map(|w| (w.floating, w.geometry));
+    assert!(place.is_some_and(|(floating, _)| floating), "{place:?}");
+    assert_eq!(restored, place);
     Ok(())
 }

@@ -18,8 +18,8 @@ use smithay::backend::input::ButtonState;
 use smithay_client_toolkit::reexports::protocols::xdg::shell::client::{
     xdg_surface, xdg_toplevel, xdg_wm_base,
 };
-use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
+use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::config::{BarStyle, NotificationPosition, RgbaColor};
 use trellis_proto::{AudioState, TrellisConfig};
 use trellis_shell::LayerShellClient;
@@ -504,6 +504,27 @@ fn a_card_appears_under_the_bar_and_only_the_card_takes_clicks() -> TestResult {
     desk.until("an empty screen", |d| Ok(d.find(PINK)?.is_none()))?;
     assert!(desk.point(card_x, PICTURE.y)?, "nothing is left in the way");
     assert!(!desk.bar.is_closed());
+    Ok(())
+}
+
+#[test]
+fn a_card_appears_and_works_over_a_fullscreen_window() -> TestResult {
+    let mut desk = Desk::start("fullscreen")?;
+    let bar = |d: &Desk| -> Result<bool, Box<dyn std::error::Error>> {
+        let frame = d.frame()?;
+        let black = frame.get_pixel(0, OUT_H / 2);
+        Ok((0..OUT_W).any(|x| frame.get_pixel(x, 10) != black))
+    };
+    assert!(bar(&desk)?, "no bar to cover");
+    desk.comp(|c| c.simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('f')))??;
+    // The window never draws again, so the change waits for the layout timeout.
+    desk.until("the window to cover the bar", |d| Ok(!bar(d)?))?;
+    let id = desk.post(&[], 0)?;
+    desk.until("the card", |d| Ok(d.find(PINK)? == Some(PICTURE)))?;
+    assert!(!bar(&desk)?, "the bar came with it");
+    desk.advance(CLICK_GUARD);
+    desk.click(PICTURE.x, PICTURE.y, RIGHT)?;
+    assert_eq!(desk.signal()?, ("NotificationClosed".to_owned(), id));
     Ok(())
 }
 

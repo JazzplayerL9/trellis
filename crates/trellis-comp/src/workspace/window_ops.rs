@@ -21,10 +21,10 @@ pub struct WindowPlacement {
     pub tags: TagMask,
     /// Floating rather than tiled.
     pub floating: bool,
-    /// Its geometry.
+    /// Its geometry; for a fullscreen window the one it goes back to.
     pub geometry: Rect,
     /// 1-based place among the tiled windows sharing its tags, and how many there are;
-    /// `None` while it is floating or fullscreen.
+    /// `None` while it is floating. A fullscreen window keeps its place.
     pub position: Option<(u16, u16)>,
 }
 
@@ -70,7 +70,7 @@ impl CompositorCore {
         Some(WindowPlacement {
             tags: win.tags,
             floating: win.floating,
-            geometry: win.geometry,
+            geometry: win.windowed_geometry(),
             position,
         })
     }
@@ -86,10 +86,7 @@ impl CompositorCore {
             .copied()
             .filter(|&other| {
                 self.addressable(other).is_some_and(|w| {
-                    w.output == win.output
-                        && !w.floating
-                        && !w.fullscreen
-                        && w.tags.intersects(win.tags)
+                    w.output == win.output && !w.floating && w.tags.intersects(win.tags)
                 })
             })
             .collect()
@@ -157,11 +154,12 @@ impl CompositorCore {
             if let Some(floating) = to.floating {
                 if floating && !win.floating {
                     let share = |side: u32| (side / 3).saturating_mul(2).max(1);
-                    win.geometry = center_rect(
+                    let old = win.windowed_geometry();
+                    win.set_windowed_geometry(center_rect(
                         work,
-                        win.geometry.width.min(share(work.width)),
-                        win.geometry.height.min(share(work.height)),
-                    );
+                        old.width.min(share(work.width)),
+                        old.height.min(share(work.height)),
+                    ));
                 }
                 win.floating = floating;
             }

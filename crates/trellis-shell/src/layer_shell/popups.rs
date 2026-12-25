@@ -398,7 +398,8 @@ impl LayerBarState {
             place(&overlay.layer);
             overlay.resize(size);
         } else {
-            let overlay = self.create_overlay(NOTIFICATIONS_NAMESPACE, Layer::Top, size, place);
+            // Not `Layer::Top`: a fullscreen window covers that.
+            let overlay = self.create_overlay(NOTIFICATIONS_NAMESPACE, Layer::Overlay, size, place);
             self.popups.cards = Some(overlay);
         }
         self.paint_cards(style, &metrics);
