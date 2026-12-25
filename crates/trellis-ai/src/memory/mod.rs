@@ -53,8 +53,12 @@
 //!   hold the block until `trellis-ai new`.
 //! * The model never proposes memories, so memory learns nothing by itself. That needs
 //!   the confirmation card the terminal tool is getting and the supervisor's ledger; the
-//!   `pending` event, the review list and [`store::Store::approve`] (bound to the
-//!   fingerprint of the text shown) are shaped for it.
+//!   `pending` event, the review list, [`store::Store::approve`] and the panel's
+//!   [`store::Store::confirm_shown`] (both bound to the text shown) are shaped for it.
+//! * The chat panel offers Ctrl+Enter only for the entry its last answer showed, for two
+//!   minutes, while the note is on screen and the message box is empty. Entries that wait
+//!   from `memory add` or an earlier conversation are accepted in a terminal; there is no
+//!   list of them in the panel.
 //! * A local-only entry given to the local model sits in that conversation; if a later
 //!   message in it is answered by a cloud provider, Trellis sends that provider only its
 //!   own conversation, but the plan's "local conversations started on purpose" are the
@@ -68,11 +72,13 @@
 //! * `trellis-ai memory` and the memory folder are in reach of any program of the user,
 //!   and so of a command the model proposes and the user confirms. What is done here is a
 //!   hurdle and a visible trace: text from the command line only waits ([`cli`]), putting
-//!   an entry in use or sharing a local-only one asks on a terminal, and "typed in the
-//!   panel" is believed only from the panel's own program
-//!   ([`turn::MessageOrigin::believed`]). It is not a boundary: such a program can fake a
-//!   terminal, run a copy of `trellis-ai` beside its own `trellis-shell`, or write the
-//!   file. Keeping the folder out of reach belongs to the terminal tool's sandbox.
+//!   an entry in use or sharing a local-only one asks on a terminal or is Ctrl+Enter in
+//!   the chat panel (`memory accept`, `memory share`), and "typed in the panel" and those
+//!   two are believed only from the panel's own program
+//!   ([`turn::MessageOrigin::believed`]). That check proves that some process of the
+//!   installed `trellis-shell` started `trellis-ai`, not that a key was pressed. It is not
+//!   a boundary: such a program can fake a terminal, run a copy of `trellis-ai` beside its
+//!   own `trellis-shell`, or write the file. Keeping the folder out of reach belongs to the terminal tool's sandbox.
 //!   Accepting and sharing are to move into the chat panel (not built).
 //! * The stand-in ledger ([`labels::AskLedger`]) and the panel's "typed, not pasted" word
 //!   are honest records, not boundaries: another program running as the user can forge

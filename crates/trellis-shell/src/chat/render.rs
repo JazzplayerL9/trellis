@@ -118,6 +118,29 @@ impl View {
         self.scroll
     }
 
+    /// Whether message `id` is on screen as of the last frame: its top is in view, with
+    /// all of it or at least half a page of it. Notes are at the top of a reply, so this
+    /// is what "the user can see the note" means for the panel.
+    #[must_use]
+    pub fn shows(&self, id: u64) -> bool {
+        // As in `paint_conversation`: a conversation shorter than the page starts at the top.
+        let first = self
+            .total
+            .saturating_sub(self.page)
+            .saturating_sub(self.scroll);
+        let last = first.saturating_add(self.page);
+        let mut top = 0_u32;
+        for laid in &self.laid {
+            let bottom = top.saturating_add(laid.height);
+            if laid.id == id {
+                let seen = bottom.min(last).saturating_sub(top);
+                return top >= first && laid.height > 0 && seen >= laid.height.min(self.page / 2);
+            }
+            top = bottom;
+        }
+        false
+    }
+
     /// Everything has to be laid out again; the place in the conversation is kept.
     pub fn fonts_changed(&mut self) {
         self.laid_for = (0, 0, 0);
@@ -723,6 +746,25 @@ mod tests {
         assert_eq!(inside(x + w - 1, y + h - 1), Some(Hit::Copy(id)));
         assert_eq!(inside(x + w, y), None);
         assert_eq!(inside(x, y + h), None);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_message_on_screen_counts_as_shown() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        assert!(!rig.view.shows(2), "nothing is drawn yet");
+        rig.exchange("first");
+        rig.exchange(&"line\n\n".repeat(60));
+        rig.exchange("last");
+        rig.draw();
+        let ids: Vec<u64> = rig.model.messages().iter().map(|m| m.id).collect();
+        let id = |n: usize| ids.get(n).copied().unwrap_or(0);
+        let (first, last) = (id(1), id(5));
+        assert!(rig.view.shows(last) && !rig.view.shows(first));
+        rig.view.scroll_to_start();
+        rig.draw();
+        assert!(rig.view.shows(first) && !rig.view.shows(last));
+        assert!(!rig.view.shows(999), "no such message");
         Ok(())
     }
 

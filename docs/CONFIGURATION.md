@@ -347,21 +347,31 @@ prompt_chars = 2000     # 200 to 8000; the most memory added to one message
   (the most relevant first) are sent to whichever provider answers, Claude and Gemini included,
   and have then left this computer: forgetting a note later does not call it back. A note marked
   **local only** is given only to the local model, and only if `[ai.local] endpoint` is this
-  computer (`127.0.0.1`, `::1` or `localhost`); a local model on another machine counts as a cloud
+  computer (an address in `127.0.0.0/8`, `::1` or `localhost`); a local model on another machine counts as a cloud
   provider. `cloud = false` treats every note as local only, and "remember ..." is then answered
   by Trellis itself and not passed on. Notes that look like a password or key are refused.
 - **Remembering.** In the chat panel, type `remember that I prefer dark wallpapers` (also
   `keep in mind ...`, `note that ...`, `don't forget ...`). It is saved word for word and the
   panel shows "Remembered: ..."; `Ctrl+Z` undoes the last change for a day. A privacy word
   anywhere in the message (`privately`, `private`, `locally`, `local only`, `offline`,
-  `this machine`) makes the note local only; `Ctrl+Enter` right after shares it with cloud
-  providers if that was not meant.
+  `this machine`) makes the note local only. If that was not meant, `Ctrl+Enter` pressed twice
+  right after shares it with cloud providers: the first press only changes the note to say
+  where the text will go, and any other key, or ten seconds, calls it off.
 - **The waiting list.** Only a message you typed key by key in the panel is used at once. A
   "remember ..." that was pasted or recalled, or came from `trellis-ai ask` in a terminal or
   script, and anything from `trellis-ai memory add`, waits: it is kept but given to no model
-  and never read aloud. The panel shows a pasted one in full as untrusted text, and
-  `Ctrl+Enter` accepts it as your own words (plain Enter never does). In a terminal,
-  `trellis-ai memory` lists what waits and `trellis-ai memory approve N` asks about one.
+  and never read aloud. The panel shows a pasted one as untrusted text, and `Ctrl+Enter`
+  accepts it (plain Enter never does). Text over 300 characters, or with characters that cannot
+  be shown as they are, is shown cut and can only be accepted in a terminal. An accepted note
+  stays marked as not typed (`trellis-ai memory` shows `[accepted in the panel, not typed]`).
+  In a terminal, `trellis-ai memory` lists what waits and `trellis-ai memory approve N` asks
+  about one that came from `trellis-ai memory add`.
+- **When `Ctrl+Enter` works.** Only for the note the last answer showed, for two minutes, while
+  that note is on screen and the message box is empty; not after the panel was closed or the
+  screen locked. It never sends a message. If `TRELLIS_AI_CMD` points the panel at a wrapper
+  script, `Ctrl+Enter` (and "typed in the panel") is refused, because `trellis-ai` checks that
+  the panel itself started it. That check shows that the panel's program started the command,
+  not that a key was pressed.
 - **`trellis-ai memory`** lists every note; `show N`, `add TEXT`, `edit N --text TEXT`,
   `edit N --local-only` or `--shared`, `approve N`, `forget N`, `undo` and `path` do what they
   say, and `edit` alone opens the file in your editor. They work with `enabled = false` too,

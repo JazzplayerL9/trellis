@@ -9,7 +9,7 @@
 //! | label | meaning |
 //! | :-- | :-- |
 //! | `private` | it is about the user or from their machine. Always set for memory |
-//! | `untrusted` | someone else could have written the text: it was pasted or recalled, did not come from the chat panel's keyboard, or its origin is not known. Nothing removes it, the user's acceptance included; only the user typing the text again does |
+//! | `untrusted` | someone else could have written the text: it was pasted or recalled, did not come from the chat panel's keyboard, or its origin is not known. Nothing removes it, the user's acceptance included: accepting such text in the chat panel is recorded beside the label (`accepted`, [`crate::memory::entry::Entry::is_accepted`]) and puts the entry in use with the label still on it. Only the user typing the text again makes it their own |
 //!
 //! **Unknown or missing means the most restrictive**: an entry without a `labels` field, or
 //! with a label this build does not know, has both ([`Labels::ALL`]).
@@ -97,8 +97,8 @@ impl Labels {
 
     /// What a conversation gains when an entry with these labels is put into it: the
     /// entry's own labels, and `private`, since memory always is. Nothing takes `untrusted`
-    /// away, the user's acceptance included (entries that have it are not given to models
-    /// today at all; a later recall tool must pass it on).
+    /// away, the user's acceptance included: an entry the user accepted in the chat panel
+    /// is given to models with the label still on it, so the conversation gains it here.
     #[must_use]
     pub const fn given(self) -> Self {
         Self {

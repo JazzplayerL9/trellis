@@ -304,7 +304,7 @@ fn the_file_can_be_edited_by_hand_and_is_checked_afterwards() -> TestResult {
     assert!(said.contains("still not given to the AI"));
     assert!(
         desk.run(&["show", "2"])?
-            .contains("use:      never used: it may not be your words")
+            .contains("use:      not used: it may not be your words")
     );
     assert!(
         desk.run(&["list"])?
@@ -385,8 +385,18 @@ fn the_panel_accepts_and_shares_exactly_what_it_showed() -> TestResult {
         "Entry 1 is now in use. Ctrl+Z undoes\n"
     );
     let entry = desk.store.load()?.get(1).cloned().ok_or("entry 1")?;
-    assert!(entry.approved && !entry.labels.untrusted && entry.local_only);
+    assert!(entry.approved && entry.local_only);
+    // Where the words came from stays on record; the acceptance is beside it.
+    assert!(entry.labels.untrusted && entry.is_accepted());
     assert_eq!(held(&entry, desk.store.limits()), None);
+    assert!(
+        desk.run(&["list"])?
+            .contains("[accepted in the panel, not typed] [local only] the garden gate sticks")
+    );
+    assert!(
+        desk.run(&["show", "1"])?
+            .contains("accepted: yes, in the chat panel")
+    );
     assert_eq!(desk.run(&["accept", "1"])?, "Entry 1 is already in use.\n");
     assert_eq!(
         desk.run(&["share", "1"])?,
@@ -399,5 +409,49 @@ fn the_panel_accepts_and_shares_exactly_what_it_showed() -> TestResult {
     // The way back is the usual one.
     desk.run(&["undo"])?;
     assert!(desk.store.load()?.get(1).is_some_and(|e| e.local_only));
+    // A typed note that says nearly the same is kept apart, not merged into it.
+    let typed = Origin {
+        labels: Labels::PRIVATE,
+        approved: true,
+        ..pasted
+    };
+    let saved = desk.store.add("The garden gate sticks", typed, now())?;
+    assert!(!saved.merged && saved.entry.id == 2);
+    // Other words in the file end the acceptance: the entry is held back again.
+    let file = std::fs::read_to_string(desk.store.path())?;
+    assert!(file.contains("accepted = \""), "{file}");
+    std::fs::write(
+        desk.store.path(),
+        file.replace("the garden gate sticks\"", "the garden gate is open\""),
+    )?;
+    let entry = desk.store.load()?.get(1).cloned().ok_or("entry 1")?;
+    assert_eq!(held(&entry, desk.store.limits()), Some(Held::Outside));
+    assert!(
+        desk.run(&["show", "1"])?
+            .contains("accepted: no: the text changed")
+    );
+    // So does new text through the command, which then waits like any other.
+    desk.run(&["edit", "1", "--text", "the gate is fixed"])?;
+    let entry = desk.store.load()?.get(1).cloned().ok_or("entry 1")?;
+    assert!(entry.accepted.is_none() && !entry.approved);
+    Ok(())
+}
+
+/// A file from before acceptance was recorded loads as it did.
+#[test]
+fn a_file_without_the_accepted_field_still_loads() -> TestResult {
+    let temp = Temp::new("cli-old-file")?;
+    let desk = Desk::new(&temp);
+    desk.run(&["add", "likes tea"])?;
+    let file = std::fs::read_to_string(desk.store.path())?;
+    assert!(
+        !file.contains("accepted ="),
+        "typed entries carry no such field"
+    );
+    let old = "version = 1\n[[entry]]\nid = 4\ntext = \"pasted once\"\nlabels = [\"private\", \
+               \"untrusted\"]\nlocal_only = false\napproved = true\n";
+    std::fs::write(desk.store.path(), old)?;
+    let entry = desk.store.load()?.get(4).cloned().ok_or("entry 4")?;
+    assert_eq!(held(&entry, desk.store.limits()), Some(Held::Outside));
     Ok(())
 }

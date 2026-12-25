@@ -328,7 +328,8 @@ impl<'a> MemorySession<'a> {
             let answer = format!(
                 "Kept for review as entry {id}, but not used: pasted text, and text that \
                  did not come from the chat panel's keyboard, is not taken as your own \
-                 words. To use it, type it here, or in a terminal type it and accept it \
+                 words. To use it, accept it in the chat panel while the note offers \
+                 Ctrl+Enter, or type it here, or in a terminal type it and accept it \
                  (`trellis-ai memory edit {id} --text \"...\"`, then `trellis-ai memory \
                  approve {id}`). `trellis-ai memory forget {id}` drops it."
             );

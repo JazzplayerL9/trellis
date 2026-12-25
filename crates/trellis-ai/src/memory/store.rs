@@ -80,7 +80,8 @@ const HEADER: &str = "\
 # `trellis-ai memory list` shows how it was understood; `trellis-ai memory edit` checks it.
 # Never put passwords or keys here.
 # An entry is given to the AI only with approved = true and without the label \"untrusted\"
-# (text that may not be your own words). An entry without labels has all of them, so for
+# (text that may not be your own words; `accepted` records that you accepted such text in
+# the chat panel, for exactly that text). An entry without labels has all of them, so for
 # an entry you write here yourself add:  labels = [\"private\"]  and  approved = true
 # local_only = true keeps an entry from cloud providers; that is also what a missing
 # local_only means.
@@ -259,9 +260,10 @@ impl Memory {
 pub enum Held {
     /// The user has not accepted its exact text: it is on the review list.
     Unapproved,
-    /// Its words may not be the user's own (`untrusted`). `memory approve` does not change
-    /// that; Ctrl+Enter on it in the chat panel does, and so does typing it again
-    /// (`trellis-ai memory edit N --text ...`).
+    /// Its words may not be the user's own (`untrusted`) and the user has not accepted
+    /// this exact text in the chat panel. `memory approve` does not change that; Ctrl+Enter
+    /// on it in the panel records the acceptance (the label stays), and typing it again
+    /// (`trellis-ai memory edit N --text ...`) makes it the user's own.
     Outside,
     /// It looks like a secret.
     Secret(Secret),
@@ -275,7 +277,7 @@ pub fn held(entry: &Entry, limits: Limits) -> Option<Held> {
     if !entry.approved {
         return Some(Held::Unapproved);
     }
-    if entry.labels.untrusted {
+    if entry.labels.untrusted && !entry.is_accepted() {
         return Some(Held::Outside);
     }
     if entry.text.chars().count() > limits.max_entry_chars {
@@ -489,7 +491,10 @@ impl Store {
             let twin = memory
                 .entries
                 .iter_mut()
-                .filter(|old| mergeable && held(old, self.limits).is_none())
+                // Text accepted in the panel is not merged into either: the acceptance is
+                // for those words, and new words would silently end it.
+                .filter(|old| mergeable && !old.labels.untrusted)
+                .filter(|old| held(old, self.limits).is_none())
                 .find(|old| same_enough(&text, &old.text));
             if let Some(old) = twin {
                 let before = old.clone();
@@ -520,6 +525,7 @@ impl Store {
                 conversation: origin.conversation,
                 local_only: origin.local_only,
                 approved: origin.approved,
+                accepted: None,
             };
             memory.entries.push(entry.clone());
             let saved = Saved {
@@ -565,6 +571,7 @@ impl Store {
                 entry.source = Source::Cli;
                 entry.provider = None;
                 entry.labels.untrusted = false;
+                entry.accepted = None;
                 entry.conversation = Labels::NONE;
                 // Whoever ran the command, the new text waits until it is accepted.
                 entry.approved = false;
@@ -579,9 +586,10 @@ impl Store {
     /// The chat panel's two controls, each bound to the text the panel showed (`shown`):
     /// the user saw exactly that and pressed the panel's chord for it.
     ///
-    /// With `share` false this accepts a waiting entry as the user's own words: it is
-    /// approved and no longer counts as `untrusted`, so it is in use from then on (unlike
-    /// [`Self::approve`] in a terminal, which leaves the label). With `share` true it lets
+    /// With `share` false this accepts a waiting entry: it is approved, and the
+    /// acceptance of this exact text is recorded ([`Entry::accepted`]), which puts an
+    /// `untrusted` entry in use while its label stays (unlike [`Self::approve`] in a
+    /// terminal, which records nothing of the kind). With `share` true it lets
     /// a local-only entry be given to cloud providers; nothing else about it changes.
     ///
     /// # Errors
@@ -603,7 +611,8 @@ impl Store {
             } else {
                 self.admit(&entry.text)?;
                 entry.approved = true;
-                entry.labels.untrusted = false;
+                // The label stays: where the words came from is not rewritten.
+                entry.accepted = Some(entry.check());
             }
             Ok(())
         })

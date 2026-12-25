@@ -35,9 +35,18 @@
 //! N` or `memory share N` with that text on stdin. They are honoured only when the process
 //! that started `trellis-ai` is the panel's program
 //! ([`MessageOrigin::believed`](super::turn::MessageOrigin::believed)) and the entry still
-//! has exactly the text that was shown. `accept` puts the entry in use as the user's own
-//! words, pasted or not: they read it and pressed the chord. `share` lets a local-only
-//! entry be given to cloud providers. Entries the panel did not just show (from `memory
+//! has exactly the text that was shown. `accept` puts the entry in use, pasted or not:
+//! they read it and pressed the chord. Its `untrusted` label stays and the acceptance is
+//! recorded beside it for that exact text, so `list` and `show` still tell it from typed
+//! words. `share` lets a local-only entry be given to cloud providers; the panel asks for
+//! a second Ctrl+Enter first.
+//!
+//! What the parent check proves is that *some* process of the installed `trellis-shell`
+//! program started this one, not that a key was pressed: anything that can make that
+//! program run `trellis-ai memory accept` gets past it. And when the panel is told to run
+//! `trellis-ai` through a wrapper (`TRELLIS_AI_CMD` naming a script), the parent is the
+//! wrapper, so `accept` and `share` are refused and Ctrl+Enter in the panel does nothing
+//! but say so; "typed in the panel" is not believed then either. Entries the panel did not just show (from `memory
 //! add`, or an earlier conversation) are accepted with `approve` in a terminal.
 //!
 //! What this is worth: a hurdle and a visible trace, not a boundary. A program running as
@@ -179,6 +188,9 @@ fn marks(entry: &Entry, store: &Store) -> String {
         Some(Held::TooLong) => marks.push_str("[held back: too long] "),
         None => {}
     }
+    if entry.labels.untrusted && entry.is_accepted() {
+        marks.push_str("[accepted in the panel, not typed] ");
+    }
     if entry.local_only {
         marks.push_str("[local only] ");
     }
@@ -234,6 +246,18 @@ fn show(store: &Store, id: u32, term: &mut Terminal<'_>) -> Result<Entry, CliErr
         "approved: {}",
         if entry.approved { "yes" } else { "no" }
     ));
+    if entry.labels.untrusted {
+        term.say(&format!(
+            "accepted: {}",
+            if entry.is_accepted() {
+                "yes, in the chat panel, as shown there; the text was not typed"
+            } else if entry.accepted.is_some() {
+                "no: the text changed after it was accepted in the chat panel"
+            } else {
+                "no"
+            }
+        ));
+    }
     let state = match held(entry, store.limits()) {
         None if entry.local_only && term.local_here => "given to the local model only".to_owned(),
         None if entry.local_only => "given to no model: it is local only, and [ai.local] \
@@ -242,14 +266,15 @@ fn show(store: &Store, id: u32, term: &mut Terminal<'_>) -> Result<Entry, CliErr
             .to_owned(),
         None => "given to whichever provider answers".to_owned(),
         Some(Held::Unapproved) if entry.labels.untrusted => {
-            "on the review list; never used unless you type it yourself (edit --text) and \
-             accept it (approve)"
+            "on the review list, not used. The chat panel offers Ctrl+Enter on it right after \
+             it was pasted there; otherwise type it yourself (edit --text) and accept it \
+             (approve)"
                 .to_owned()
         }
         Some(Held::Unapproved) => "not used until you approve it (memory approve)".to_owned(),
         Some(Held::Outside) => {
-            "never used: it may not be your words. Type it yourself (edit --text) and accept \
-             it (approve) to use it"
+            "not used: it may not be your words, and approve alone does not change that. \
+             Type it yourself (edit --text) and accept it (approve) to use it"
                 .to_owned()
         }
         Some(Held::Secret(kind)) => format!("never used: it looks like {kind}"),
