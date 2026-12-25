@@ -126,7 +126,7 @@ A single typed pub/sub daemon mediating between GNU/Linux, local UI, Living Apps
 ---
 
 ### 3.3 Immediate-Mode Shell & Live Mutability (`trellis-shell` + `trellis-rhai-host`)
-Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repainting** (rendering only on input, active animations, or State Graph deltas to keep idle power draw low on laptops).
+Built on **`smithay-client-toolkit` and `wl_shm` buffers drawn by the processor** (`egui` + `wgpu` only for the optional preview window, feature `preview`) with **event-driven repainting** (rendering only on input, active animations, or State Graph deltas to keep idle power draw low on laptops).
 
 **Bar event loop (implemented).** The `--layer-shell` bar sleeps in one `poll` (`crates/trellis-shell/src/bar_loop.rs`) until the compositor, the supervisor, the tray, a notification, a watched file (stay-awake status, screen brightness) or the clock's next change wakes it; an idle bar wakes once a minute for its clock, or every 20 s while its colors follow the daylight.
 
@@ -374,7 +374,7 @@ trellis/
 │   ├── trellis-rescue-tui/        # Minimal TTY recovery console for broken boot/GPU/Wayland states (local LLM & rollback)
 │   ├── trellis-mcp/               # Bidirectional MCP engine (stdio/HTTP Client, Inbound Desktop MCP Server, keyring/policy)
 │   ├── trellis-craft/             # Craft & Graft engine (REA-style MCP inspector, MECHANICS/ATTRIBUTION generator, headless + AccessKit verification runner)
-│   ├── trellis-shell/             # Main egui+wgpu layer-shell (Bar + AI Quota Pill, Launcher, App Manager, Notifs, Quick Settings, Tray, Polkit, Lock, Screenshot, Wallpaper, AI Console)
+│   ├── trellis-shell/             # Main layer-shell program (Bar + AI Quota Pill, Launcher, App Manager, Notifs, Quick Settings, Tray, Polkit, Lock, Screenshot, Wallpaper, AI Console)
 │   ├── trellis-rhai-host/         # Sandboxed Rhai -> egui + egui_plot + State Graph runtime & ephemeral app host
 │   ├── trellis-app-sdk/           # Shared Living App SDK (live theme sync, AccessKit/egui_mcp endpoint, pipe API, Bubblewrap/Landlock manifest harness)
 │   ├── trellis-safe-shell/        # Minimal recovery shell & fallback screen locker
