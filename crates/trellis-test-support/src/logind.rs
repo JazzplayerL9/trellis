@@ -1,5 +1,6 @@
 //! A stand-in `systemd-logind` on a [`PrivateBus`]: it hands out inhibitor locks that behave like
-//! the real ones, and writes requests to sleep, restart or power off down instead of obeying.
+//! the real ones, writes requests to sleep, restart or power off down instead of obeying, and
+//! keeps what the session says about its lock screen.
 
 use std::io::{self, Read as _};
 use std::os::fd::OwnedFd;
@@ -41,6 +42,7 @@ struct Book {
     locks: Vec<Arc<HeldLock>>,
     others: Vec<LockEntry>,
     refuse: bool,
+    locked_hints: Vec<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -103,6 +105,22 @@ impl Manager {
     }
 }
 
+/// The caller's session (`/org/freedesktop/login1/session/auto`).
+struct Session(Manager);
+
+#[zbus::interface(name = "org.freedesktop.login1.Session")]
+impl Session {
+    fn set_locked_hint(&self, locked: bool) -> zbus::fdo::Result<()> {
+        self.0.with(|book| {
+            if book.refuse {
+                return Err(zbus::fdo::Error::AccessDenied("refused".to_owned()));
+            }
+            book.locked_hints.push(locked);
+            Ok(())
+        })
+    }
+}
+
 /// The stand-in; it leaves its bus when dropped.
 pub struct FakeLogind {
     manager: Manager,
@@ -118,6 +136,7 @@ impl FakeLogind {
     pub fn start(bus: &PrivateBus) -> io::Result<Self> {
         let manager = Manager::default();
         let (address, served) = (bus.address().to_owned(), manager.clone());
+        let session = Session(manager.clone());
         let (ready_tx, ready) = mpsc::channel();
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = std::thread::Builder::new().spawn(move || {
@@ -131,6 +150,7 @@ impl FakeLogind {
                             zbus::connection::Builder::address(address.as_str())?
                                 .name("org.freedesktop.login1")?
                                 .serve_at("/org/freedesktop/login1", served)?
+                                .serve_at("/org/freedesktop/login1/session/auto", session)?
                                 .build()
                                 .await
                         }
@@ -176,6 +196,12 @@ impl FakeLogind {
         self.manager.with(|book| book.locks.clone())
     }
 
+    /// Every `SetLockedHint` so far, oldest first.
+    #[must_use]
+    pub fn locked_hints(&self) -> Vec<bool> {
+        self.manager.with(|book| book.locked_hints.clone())
+    }
+
     /// Lets another program hold a lock: `(what, who, why, mode)`, by another user.
     pub fn add_inhibitor(&self, what: &str, who: &str, why: &str, mode: &str) {
         self.manager.with(|book| {
@@ -190,7 +216,7 @@ impl FakeLogind {
         });
     }
 
-    /// From now on every request to sleep, restart or power off is refused.
+    /// From now on every request to sleep, restart or power off, and every locked hint, is refused.
     pub fn refuse_everything(&self) {
         self.manager.with(|book| book.refuse = true);
     }

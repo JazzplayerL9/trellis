@@ -52,6 +52,7 @@
 //! - [`power_button`]: what a press of the power button does; [`power_key_lock`] keeps logind from
 //!   powering off meanwhile, [`logind`] makes the calls, [`power_losses`] names what an action
 //!   would close, and the `power_menu` submodule of [`wayland_headless`] runs the menu.
+//! - [`locked_hint`]: tells logind whether the session is locked.
 //!
 //! **Cheap redraws:** `wl_shm` commits copy and upload only their damage (the
 //! `shm_store` / `buffer_ingest` submodules of `wayland_headless`, `shm_upload` in
@@ -83,6 +84,7 @@ pub mod headless_render;
 pub mod launcher;
 pub mod layer_geometry;
 pub mod layout;
+pub mod locked_hint;
 pub mod logind;
 pub mod look;
 pub mod media_keys;
