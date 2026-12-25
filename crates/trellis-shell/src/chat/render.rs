@@ -12,6 +12,7 @@ use super::clean::clean_line;
 use super::confirm::Card;
 use super::input_layout::{InputLayout, InputRows};
 use super::layout::{Fill, Fonts, Line, MessageLayout, Tone, plain_lines};
+use super::listen::{Status, banner};
 use super::model::{BLACKOUT_TEXT, Body, ChatModel, Message, Phase, Reply, ReplyState};
 use crate::canvas::Canvas;
 use crate::theme::ResolvedTheme;
@@ -26,6 +27,10 @@ pub enum Hit {
     New,
     /// Stop the running reply.
     Stop,
+    /// Talk, for as long as it is pressed.
+    Talk,
+    /// Unmute the microphone.
+    Unmute,
     /// Copy the reply with this message id.
     Copy(u64),
     /// Run the proposed command with this id.
@@ -196,7 +201,7 @@ impl View {
 
 /// A frame being drawn.
 pub(super) struct Painter<'p, 'c> {
-    canvas: Canvas<'c>,
+    pub(super) canvas: Canvas<'c>,
     pub(super) theme: &'p ResolvedTheme,
     pub(super) fonts: &'p Fonts,
     areas: Vec<HitArea>,
@@ -299,7 +304,7 @@ impl Painter<'_, '_> {
     }
 
     /// A line whose top is `y` (possibly above the canvas), in the column starting at `left`.
-    fn line(&mut self, left: u32, y: i64, line: &Line) {
+    pub(super) fn line(&mut self, left: u32, y: i64, line: &Line) {
         // Partly hidden lines at the top are covered by the header, drawn later; the canvas
         // cannot draw at negative positions, so those are skipped.
         let Ok(top) = u32::try_from(y) else {
@@ -455,7 +460,17 @@ fn paint_header(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32) {
                 .saturating_sub(p.fonts.px(8));
         }
         if is_answering(model) {
-            p.button(right, button_top, "Stop", theme.urgent, Hit::Stop);
+            right = p
+                .button(right, button_top, "Stop", theme.urgent, Hit::Stop)
+                .saturating_sub(p.fonts.px(8));
+        }
+        if model.can_listen {
+            let color = if matches!(model.listen, Status::Recording { .. }) {
+                theme.urgent
+            } else {
+                theme.muted
+            };
+            p.button(right, button_top, "Hold to talk", color, Hit::Talk);
         }
     }
     let rule = height.saturating_sub(p.fonts.px(1));
@@ -578,7 +593,7 @@ fn paint_input(
             let hint = if !focused {
                 "Click here or press Super+Space to type"
             } else if model.phase() == Phase::Idle {
-                "Enter sends \u{b7} Shift+Enter new line \u{b7} Esc closes"
+                "Enter sends \u{b7} hold Ctrl+Space to talk \u{b7} Esc closes"
             } else {
                 "Ctrl+. stops \u{b7} Esc closes, the reply goes on"
             };
@@ -613,7 +628,12 @@ pub fn render(
         // The conversation may be about what the user is hiding, so it is not shown either.
         paint_header(&mut p, model, width);
         let mut y = i64::from(header_height(fonts).saturating_add(fonts.px(26)));
-        let text = format!("{BLACKOUT_TEXT}\nSuper+Shift+P turns it off.");
+        let hint = if model.is_claimed() {
+            "If it is off by now, press Esc and open this panel again."
+        } else {
+            "Super+Shift+P turns it off."
+        };
+        let text = format!("{BLACKOUT_TEXT}\n{hint}");
         let indent = fonts.px(10);
         let room = column.saturating_sub(indent.saturating_mul(2));
         for line in &plain_lines(&text, Tone::Normal, room, fonts) {
@@ -631,13 +651,14 @@ pub fn render(
         ..InputBox::new(model, &mut input_layout, fonts, (width, height))
     };
     view.input = input_layout;
+    let banner = banner::Banner::new(&model.listen, width, input.start, fonts);
     let top = header.saturating_add(fonts.px(8));
     let card = card.map(|card| {
-        let room = input.start.saturating_sub(top);
+        let room = banner.top.saturating_sub(top);
         CardBox::new(card, fonts, column, room)
     });
     let below = card.as_ref().map_or(0, |card| card.height);
-    let bottom = input.start.saturating_sub(below);
+    let bottom = banner.top.saturating_sub(below);
     view.update(model.messages(), column, bottom.saturating_sub(top), fonts);
     if model.messages().is_empty() {
         let hint = match (model.workshop().is_some(), model.is_fresh()) {
@@ -668,6 +689,7 @@ pub fn render(
             .fill_rect(0, bottom, width, below, theme.background);
         card.paint(&mut p, (pad, bottom, column));
     }
+    banner.paint(&mut p, &model.listen, width);
     // The edge is lit while the panel has the keyboard.
     let (edge, color) = if view.unfocused {
         (1, theme.panel_surface())
@@ -1038,6 +1060,10 @@ mod tests {
             rig.pixels, with_talk,
             "nothing of the conversation shows through"
         );
+        rig.model = ChatModel::default();
+        rig.model.claim_blackout();
+        rig.draw();
+        assert_ne!(rig.pixels, with_talk, "it says how to get out of it");
         let marker = rig.theme.privacy_indicator;
         assert_eq!(
             rig.count(marker, (0, H)),
@@ -1176,6 +1202,42 @@ mod tests {
         assert!(rig.view.total > total);
         let moved = share(rig.view.scroll(), rig.view.total) - share(scroll, total);
         assert!(moved.abs() < 0.001, "{moved}");
+        Ok(())
+    }
+
+    #[test]
+    fn talking_has_a_button_a_meter_and_an_offer_to_unmute() -> Result<(), TextError> {
+        let mut rig = Rig::new(2)?;
+        rig.draw();
+        let has = |rig: &Rig, hit| rig.areas.iter().any(|a| a.hit == hit);
+        assert!(!has(&rig, Hit::Talk), "turned off");
+        rig.model.can_listen = true;
+        rig.draw();
+        assert!(has(&rig, Hit::Talk));
+        let urgent = rig.theme.urgent;
+        let red = |rig: &Rig| {
+            let bgra = [urgent.b(), urgent.g(), urgent.r()];
+            let (pixels, _) = rig.pixels.as_chunks::<4>();
+            pixels.iter().filter(|p| p.starts_with(&bgra)).count()
+        };
+        let idle = red(&rig);
+        let recording = |level| Status::Recording {
+            seconds: 7,
+            levels: vec![level; crate::chat::listen::METER_BARS],
+        };
+        rig.model.listen = recording(0.0);
+        rig.draw();
+        let quiet = red(&rig);
+        rig.model.listen = recording(0.9);
+        rig.draw();
+        assert!(idle < quiet && quiet * 2 < red(&rig), "the meter moves");
+        assert!(!has(&rig, Hit::Unmute));
+        rig.model.listen = Status::Trouble {
+            text: "Muted.".to_owned(),
+            muted: true,
+        };
+        rig.draw();
+        assert!(has(&rig, Hit::Unmute));
         Ok(())
     }
 }

@@ -370,6 +370,19 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | **`openat2(2)`** (Linux man-pages) | Documentation | `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_XDEV` keep every file access inside the project folder without comparing paths. |
 | **`cap-std`** (`github.com/bytecodealliance/cap-std`) | Apache-2.0 WITH LLVM-exception / Apache-2.0 / MIT *(model only; not used)* | Reaching files only through a directory handle. |
 
+## Push to talk (`chat::listen`, 2026-12-23)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **whisper.cpp** 1.9 (`github.com/ggml-org/whisper.cpp`) | MIT *(run as a program)* | `whisper-cli -f -` reads a WAV from stdin; its options, model files and published CPU benchmarks (issue 89); how `ggml-vulkan` picks devices, to keep it off the GPU. |
+| **Whisper** (OpenAI; `ggml` conversions at `huggingface.co/ggerganov/whisper.cpp`) | MIT *(model weights; downloaded by the user)* | The recognition models. |
+| **xdotool** (`github.com/jordansissel/xdotool`) | BSD-3-Clause *(behaviour only)* | `--clearmodifiers`: keys still held from a shortcut change what follows; hence nothing is approved until the chord to talk is up (`chat::hold`). |
+| `unix(7)`, `prctl(2)`, `sudoers(5)` `secure_path` | Manual pages | Who sent a datagram (`SCM_CREDENTIALS`), children that end with their parent, no core dump while the panel holds sound, and looking for programs only in system folders. |
+| **PipeWire** `pw-record` | MIT *(run as a program)* | Raw samples on stdout, ended with SIGTERM. |
+| Rabiner & Sambur, "An algorithm for determining the endpoints of isolated utterances" (1975) | Paper | Finding speech by loudness against a noise floor taken from the recording itself. |
+| Koenecke et al., "Careless Whisper" (2024); Barański et al., "Investigation of Whisper ASR Hallucinations Induced by Non-Speech Audio" (2025) | Papers | Which phrases Whisper makes up from silence. |
+| **Mumble**, Discord, TeamSpeak | BSD-3-Clause; proprietary *(behaviour only)* | Recording can go on briefly after the push-to-talk key is released; not adopted: here releasing closes the microphone. |
+
 ## Cheap redraws (`trellis-comp`: `perf_stats`, `wayland_headless::{shm_store, buffer_ingest, frame_pacing}`, `gles_composite::shm_upload`, `wayland_drm::wake`, 2026-12-23)
 
 Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code was copied.

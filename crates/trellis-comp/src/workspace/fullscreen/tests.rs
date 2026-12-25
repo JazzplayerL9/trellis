@@ -208,6 +208,30 @@ fn a_focused_floating_window_rises_and_stays_above() -> Result<(), ProtoError> {
 }
 
 #[test]
+fn fullscreen_on_another_tag_buries_nothing_here() -> Result<(), ProtoError> {
+    let mut core = core()?;
+    assert!(!core.any_fullscreen());
+    let video = tiled(&mut core);
+    assert!(!core.any_fullscreen());
+    core.set_fullscreen(video, true);
+    let note = dialog(&mut core);
+    assert!(core.is_above_fullscreen(note));
+    // Without the focus, so that coming back does not raise the note again.
+    core.focus_window(Some(video));
+    core.view_tags(tag(2));
+    assert!(core.any_fullscreen(), "it still is, on its own tag");
+    let game = tiled(&mut core);
+    assert!(core.set_fullscreen(game, true));
+    core.view_tags(TagMask::TAG_ONE);
+    assert_eq!(cover(&core), Some(video));
+    assert!(core.is_above_fullscreen(note), "the note was buried");
+    core.set_fullscreen(video, false);
+    core.set_fullscreen(game, false);
+    assert!(!core.any_fullscreen());
+    Ok(())
+}
+
+#[test]
 fn only_one_shown_window_covers() -> Result<(), ProtoError> {
     let mut core = core()?;
     let a = tiled(&mut core);

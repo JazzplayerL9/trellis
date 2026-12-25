@@ -210,6 +210,8 @@ impl HeadlessWaylandServer {
             }
             return;
         }
+        // It takes the keyboard, and nobody dictates to the AI while choosing in it.
+        self.talk_meets_power_menu();
         match self.start_power_menu() {
             Ok(menu) => {
                 info!(pid = menu.child.id(), "opened the power menu");

@@ -22,6 +22,8 @@
 //! | [`clean`], [`markdown`], [`layout`], [`render`] | from untrusted text to pixels |
 //! | [`runner`], [`group`] | running and stopping `trellis-ai` with everything it started |
 //! | [`confirm`], `card` | what the AI proposes: the user's decision, how it is shown |
+//! | [`listen`], `listening` | push to talk: recording, local recognition; its place in the panel |
+//! | `hold` | talking approves nothing |
 //! | [`voice`] | speaking replies (`[ai.voice]`), with the built-in voice or a command |
 //! | [`workshop`] | `/workshop FOLDER` and `/chat`: which kind of conversation this is |
 //! | [`sentences`], [`resident`] | sentences of a reply as they complete; the `trellis-speak` process |
@@ -56,10 +58,13 @@ pub mod editor;
 pub mod fonts;
 pub mod group;
 pub(crate) mod handlers;
+pub mod hold;
 pub mod input_layout;
 pub mod keyboard;
 pub mod keys;
 pub mod layout;
+pub mod listen;
+mod listening;
 pub mod markdown;
 pub mod model;
 pub mod offer;

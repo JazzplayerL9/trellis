@@ -464,6 +464,53 @@ are set in `~/.config/cadenzia/say.conf`, pronunciations in `lexicon.tsv` beside
 With a `command`, that program is run for each finished reply instead. An argument that is
 exactly `{text}` is replaced by the text; without one the text goes to its standard input.
 
+### Talking to the AI
+
+Hold `Super+Ctrl+Space`, or `Ctrl+Space` or the "Hold to talk" button in the chat panel, speak, and
+let go. The microphone is open only while you hold; the panel and the bar show "Listening" for that
+long, and without `trellis-supervisor`, which tells the bar, it is not opened. The sound is never
+written to a file and never leaves the computer: `whisper-cli` turns it into text on the processor.
+
+Only letting go sends the text. The lock, Privacy Blackout and switching to another terminal end
+the recording and drop what was said. The power menu, another window taking the keyboard and the
+limit of one minute end it too, and leave the text in the message box until you press Enter. If
+there is text in the box already, typed or left from such an end, what you say is added to it and
+Enter sends it all.
+
+No spoken word approves a command the AI proposes. While one waits, what you say is put in the box
+and not sent, and approving takes a click or Ctrl+Enter after you have let go of all keys.
+
+A panel you start yourself with `trellis-shell --chat` closes the microphone on the lock and Privacy
+Blackout too, but cannot be sure when they are over. Press Esc and open it again to go on.
+
+Only the text goes to the AI. Install the engine and a model once:
+
+```sh
+sudo pacman -S whisper-cpp
+trellis-voice-setup           # downloads the model (60 MB) and checks it
+trellis-voice-setup --check   # optional: read five sentences aloud and compare; each recording is
+                              # in a private file in memory until it was recognised
+```
+
+```toml
+[ai.voice]
+listen = true                   # false: no talking at all
+engine_command = ["whisper-cli"]
+model = "~/.local/share/trellis/whisper/ggml-base.en-q5_1.bin"
+threads = 3                     # 1 to 8
+language = "en"                 # or "auto", with a model that is not ".en"
+words = ["Trellis", "btop", "conjure"]   # names to expect, spelled as they should appear
+review = false                  # true: look at the text, then press Enter
+```
+
+Another engine works if it reads a WAV file on its standard input and prints the text. If one of
+its arguments contains `{model}`, `{threads}`, `{language}` or `{words}`, the command is run as
+written; otherwise `whisper-cli`'s arguments are added.
+
+A spoken "remember ..." is kept for review and not used, like a pasted one: it may be misheard, or
+somebody else in the room. Type it to have it remembered. Starting to talk calls off a
+share that waits for its second Ctrl+Enter, and spoken words block Ctrl+Enter like typed ones.
+
 ## Workshop
 
 `Super+N` hands a remark to the program named here:

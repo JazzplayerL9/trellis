@@ -9,7 +9,6 @@ what was.
 On branches, not in `dev`:
 
 - **Opening documents** in trusted folders at the AI's request.
-- **Push-to-talk.**
 - **MCP servers for the AI** in separate workshop chats, which cannot reach the user's files, memory, calendar or the web.
 
 ## What comes next
@@ -112,6 +111,7 @@ In this order:
 - [x] Chat panel: `Super+Space` opens `trellis-shell --chat` on the right edge (streamed replies from `trellis-ai ask --events`, stop, copy/paste, optional spoken replies through `[ai.voice]`; refused during Privacy Blackout)
 - [x] AI memory: one private TOML file the user can read and edit (`trellis-ai memory`), written only from the user's own typed "remember ..." or the command, never by a model; labels and a review list for text of outside origin; local-only entries; refused secrets; panel line with `Ctrl+Z` undo
 - [x] `trellis-speak`: resident `cadenzia` voice for the chat panel; replies are spoken sentence by sentence while they are written, with the user's own voice settings and pronunciations
+- [x] Push to talk in the chat panel (`Super+Ctrl+Space`, or `Ctrl+Space` inside it): local `whisper.cpp` recognition, microphone open only while talking, refused during Privacy Blackout and the lock
 - [x] `trellis-ai`: Claude (Claude Code), Gemini (`agy`) and a local OpenAI-compatible server, tried in order; the desktop as an MCP server (`trellis-desktop-mcp`)
 - [x] AI desktop actions within `[ai.actions]`, rate limits, audit log (`trellis-ai log`) and `trellis-ai undo`
 - [ ] The items under [In progress](#in-progress) and [What comes next](#what-comes-next)

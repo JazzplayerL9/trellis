@@ -137,6 +137,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Enter` | Terminal |
 | `Super+R` | Launcher |
 | `Super+Space` | AI chat panel, open or close |
+| `Super+Ctrl+Space`, held | Talk to the AI; let go to send |
 | `Super+N` | Note about this window, for the Workshop |
 | `Super+Shift+D` | The drawer with your widgets, open or close |
 | `Super+Shift+W` | Hide all widgets, or bring them back |
@@ -162,6 +163,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Esc` | Close it |
 | **In the chat panel** | |
 | `Enter` / `Shift+Enter` | Send / new line |
+| `Ctrl+Space`, held | Talk instead of typing |
 | `Ctrl+.` | Stop the reply |
 | `Ctrl+N` | New conversation |
 | `Ctrl+C` / `Ctrl+V` | Copy the newest reply / paste |
@@ -191,6 +193,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | AI memory | Tested, not yet used with a real model; new |
 | Power menu | Tested, not yet used on hardware; new |
 | Spoken replies (`trellis-speak`) | Used on hardware |
+| Push-to-talk (recognised on this computer) | Tested with synthesized speech; never tried with a real microphone |
 | Notifications | Cards and bell seen on hardware; buttons and history only tested; no sounds, no SVG icons |
 | Volume and brightness overlay | Tested; not confirmed on hardware |
 | Startup programs, polkit agent | Tested; not confirmed on hardware |
@@ -207,7 +210,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 windows with the mouse, configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
-**In progress:** push-to-talk, and 3D printers in workshop chats. See the [roadmap](./docs/ROADMAP.md).
+**In progress:** 3D printers in workshop chats. See the [roadmap](./docs/ROADMAP.md).
 
 ## Widgets made by the AI
 
