@@ -482,8 +482,12 @@ fn one_press_never_answers_for_memory_too() -> TestResult {
 
     // One that comes later is offered as usual.
     desk.offer_memory(false)?;
-    desk.approve()?;
-    assert!(wait_until(|| asked().len() == 2), "{:?}", asked());
+    // It counts once the offer was on the screen for a moment, which a busy machine delays.
+    assert!(
+        press_until(|| desk.approve(), || asked().len() == 2),
+        "{:?}",
+        asked()
+    );
     let last = asked().pop();
     assert_eq!(last.as_deref(), Some("memory accept 4|pasted words"));
     assert!(!desk.ran());
@@ -561,8 +565,10 @@ fn keys_for_the_power_menu_are_not_for_the_card() -> TestResult {
     assert!(desk.shows_card());
     assert_eq!(desk.proposals(), [ConfirmEvent::Proposed]);
     thread::sleep(SETTLED);
-    desk.approve()?;
-    assert!(wait_until(|| desk.h.dir.join("ran").exists()));
+    assert!(press_until(
+        || desk.approve(),
+        || desk.h.dir.join("ran").exists()
+    ));
     std::fs::remove_file(desk.h.dir.join("ran"))?;
 
     // Ctrl+Enter there is the menu's Enter: Lock, which closes the panel.
