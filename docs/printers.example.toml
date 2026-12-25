@@ -1,0 +1,26 @@
+# Example for ~/.config/trellis/printers.toml: 3D printers for workshop chats.
+#
+# Works with printers that run Klipper with Moonraker (Mainsail and Fluidd use it too).
+# If you add an api_key, make the file yours alone: chmod 600 ~/.config/trellis/printers.toml
+#
+# The AI is told the names in brackets and the limits. It never sees an address or a key.
+# Looking at a printer is free. Copying a file to it, printing, pausing, resuming, cancelling,
+# heating, moving, homing and restarting each ask you, every time. An emergency stop asks nobody.
+
+[printers.voron-a]
+# An IP address in your own network; names like "printer.local" are refused. The addresses here
+# are examples that belong to nobody and are refused as they are: put your own.
+address = "192.0.2.2"
+# port = 7125
+# api_key = "..."
+
+[printers.voron-b]
+address = "192.0.2.3"
+
+# What the AI cannot go beyond, not even with your yes. These are the defaults, for each printer.
+# Degrees Celsius and millimetres; more than 320, 130 and 100 is refused.
+[printers.voron-b.limits]
+nozzle_max = 250
+bed_max = 100
+move_max = 10
+nozzle_above_bed = 5

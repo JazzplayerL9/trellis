@@ -70,6 +70,7 @@ pub mod look_config;
 pub mod notifications_config;
 pub mod power;
 pub mod power_menu;
+pub mod printer_call;
 pub mod runtime_paths;
 pub mod session_config;
 pub mod speech;

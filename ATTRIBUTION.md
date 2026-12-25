@@ -372,6 +372,10 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | **`cap-std`** (`github.com/bytecodealliance/cap-std`) | Apache-2.0 WITH LLVM-exception / Apache-2.0 / MIT *(model only; not used)* | Reaching files only through a directory handle. |
 | **util-linux** `unshare(1)`, Linux man-pages `pid_namespaces(7)`, `pidfd_open(2)` | GPL-2.0-or-later *(run as a program)* / documentation | A process namespace around a limited MCP server, so nothing it started outlives it. |
 | **systemd** `systemd-run(1)`, `systemd.resource-control(5)` | LGPL-2.1-or-later *(run as a program)* | A transient scope with `CPUQuota`, `MemoryMax` and `TasksMax` around the CAD program. |
+| **Moonraker** documentation, *External API* (`github.com/Arksine/moonraker`) | GPL-3.0 *(documentation only)* | The HTTP requests Trellis sends to a 3D printer and what their answers mean (`printers::moonraker`). |
+| **Klipper** documentation (`github.com/Klipper3d/klipper`) | GPL-3.0 *(documentation and behaviour only)* | The states of a printer, how a line of G-code is split, and which commands heat, move unchecked or change the config (`printers::gcode`). |
+| **`mcp-3d-printer-server`** (npm) | GPL-2.0 *(read; not used)* | What to do differently: there the model passes host and key in every call. |
+| **RFC 9112**; **`httparse`** (`github.com/seanmonstar/httparse`) | Standard; MIT / Apache-2.0 *(dependency)* | One HTTP/1.1 exchange over a given connection (`printers::http`). |
 | **`diff`** (textbook longest common subsequence) | Algorithm | Which lines a new version of a file adds and removes, for the card. |
 
 ## Push to talk (`chat::listen`, 2026-12-23)

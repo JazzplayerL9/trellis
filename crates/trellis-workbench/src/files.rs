@@ -346,6 +346,22 @@ impl ProjectFiles {
         Ok((path, bytes))
     }
 
+    /// Reads a sliced file whole, for a printer.
+    ///
+    /// # Errors
+    /// A sentence for the model.
+    pub fn print_file(&self, text: &str) -> Result<(RelPath, Vec<u8>), String> {
+        let path = allowed(text)?;
+        let bytes = self
+            .folder
+            .read(&path, MAX_MODEL_FILE)
+            .map_err(|e| say(&e))?;
+        if holds_private_key(&bytes) {
+            return Err(SECRET.to_owned());
+        }
+        Ok((path, bytes))
+    }
+
     /// Where an export may go, and the file that is there now.
     ///
     /// # Errors
@@ -400,6 +416,7 @@ impl ProjectFiles {
                 )
             }
             Action::OpenInCad { path, .. } => (Ok(format!("Took {path}.")), String::new()),
+            Action::Printer(_) => return Err("That is not a step on a file.".to_owned()),
         };
         done.map(|done| done + &kept).map_err(|e| say(&e))
     }
