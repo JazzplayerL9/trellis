@@ -16,6 +16,8 @@ The printer server's source was read; it was never started.
    every time; there is no "always".
 3. A workshop chat sees the files of its project folder and nothing outside it. Reading and
    creating is free; overwriting and deleting asks.
+4. Folders in `~/Projects` and `~/TrellisWorkspace` are fine; Google Drive and others only by
+   permission.
 
 ## Shape
 
@@ -67,36 +69,105 @@ can only take tools away. `docs/mcp.example.toml` is a complete example.
 | 3 | A hard link in the folder to a file outside | A file with more than one link is not read or overwritten. |
 | 4 | A FIFO or device blocks or does something when opened | Opened non-blocking; only regular files of the user are read. |
 | 5 | Secrets in the folder go to the cloud | See the rule below. |
-| 6 | A new file makes another program act (git hook, editor task, `CLAUDE.md`) | Names starting with a dot, and the instruction files of AI tools, cannot be written. |
+| 6 | A new file makes another program act (git hook, editor task, `CLAUDE.md`, `build.rs`) | Names starting with a dot, and the instruction files of AI tools, cannot be written. Files that build tools and others run by themselves need a card: see below. No file is created executable. |
 | 7 | A script in SolidCraft reads or writes the user's files | Kernel sandbox; the project folder is not granted either. |
+| 7a | A script leaves something in its home that the next start runs | Everything there but the design is deleted before each start, without following links. |
+| 7b | A script loops or fills the memory | A systemd scope: two cores' worth of time, 4 GiB, no swap, 256 tasks. Without the scope SolidCraft does not start. |
+| 7c | The model fills the disk or buries the project in files | At most 100 files and 16 MiB for each question without asking. |
 | 8 | SolidCraft leaves a link in its scratch folder where an export should be | The gateway reads that folder through the same confined handle. |
 | 9 | What was approved is not what happens | An approval is for one step on one path with one content (SHA-256), and for the exact file it replaces. The gateway carries out the call it stored, with the bytes it holds. An existing file that changed meanwhile is left alone. |
 | 10 | A server adds, removes or changes tools | Only names on Trellis's list are offered. A tool whose definition differs from the one at the start is refused. |
-| 11 | Privacy Blackout, lock, Stop, closed panel | Read before each call and every second during one; the gateway then ends, and SolidCraft with it. The end of its input ends it too. |
+| 11 | Privacy Blackout, lock, Stop, closed panel | Read before each call and every second during one; the gateway then ends, and SolidCraft with it. The end of its input ends it too, even while an answer is not being read, and so does the end of the program that started it, if something else still holds the pipe open. |
 | 12 | A normal chat gets into a workshop chat or the other way round | Separate conversation store per folder. Claude only; no other provider is asked. |
+| 12a | The user approves a replacement or deletion by mistake | The card shows the change, and the old version is kept: see below. |
 | 13 | The wrong folder is bound (`/`, home, `~/.config`) | Refused: see "Which folders". The model has no tool to choose or change it. |
 
 Not covered: a hostile program already running as the user (it has the files anyway); wrong or
-manipulative answers; a created file that is harmful once the user runs or renders it; secrets
-under ordinary names; a script that fills the disk or uses the processor (the sandbox has no
-resource limits yet).
+manipulative answers; a created file that is harmful once the user runs or renders it; a Python
+file named like a standard module (`json.py`), which the next script started in that folder
+loads; secrets under ordinary names; a script that fills the disk while it runs (the next start
+clears it).
+
+### Files that run by themselves
+
+A new file does nothing until somebody uses it, so creating is free. `build.rs`, `Cargo.toml`,
+`Makefile`, `conftest.py`, `package.json`, `vite.config.js`, `Dockerfile` or `x.desktop` are used
+by the next build, test or install without anybody deciding to. Creating one asks, with the
+first lines on the card. The list is in `trellis_workbench::runnable`; it goes by name, in any
+folder and any capitals, and is generous, but cannot be complete.
+
+### SolidCraft's home
+
+Checked with version 0.72.0 in its own namespaces, by tracing its file system calls from the
+start through a few tool calls: in its home it makes `.local/share/solidcraft/recovery` and
+looks for **plugins** in `.local/share/solidcraft/plugins`. It opened no settings and no skills
+there; `skill_reference` answers from the program itself. So a script could plant a plugin for
+the next question. The sandbox still holds it, but it could change what the user is told about a
+design, or what is exported.
+
+### Old versions
+
+Before a file is replaced or deleted it is copied to
+`~/.local/state/trellis/workshop-kept/<project>-<id>/`, for the user alone. The card names the
+folder and the answer the file. If the copy cannot be made, nothing is changed. Copies are
+removed after 30 days, and earlier beyond 200 files or 256 MiB for a project, the oldest first.
+
+A file with a private key in it is **not** copied, and the card says that it is lost: whoever
+deletes or replaces a key wants it gone, and a second copy in a place they may not know would
+outlive that. Files with secret names cannot be changed here at all.
+
+### What Claude Code brings along
+
+Checked on 2026-12-25 with version 2.1.358 in its own namespaces, against a scripted API and a
+throwaway home. The home, the project folder and the folder Claude Code runs in held marked
+`CLAUDE.md`, `CLAUDE.local.md` and rule files, an auto memory, user, project and local settings
+with hooks and permissions, a plugin with a hook, a skill and a server, skills, commands, an
+agent, an output style, and four MCP servers. Started plainly, Claude Code sent every kind of
+mark to the API but the servers' tool descriptions, which it loads later, ran twelve hooks and
+started all four servers. Started by
+`trellis-ai ask --workshop`, it sent **no mark**, ran no hook and started none of them; the
+request had only the workshop's tools and Claude Code's inert `DeferredToolPlaceholder`. It does
+send the path of the folder it runs in, the shell's name, the kernel version and the date.
+
+Not covered by that check: settings an administrator puts in `/etc/claude-code`.
 
 ### The rule for secrets
 
 Not listed, read or written, wherever they are in the folder, folders included:
 
 * every name that starts with a dot (`.git`, `.env`, `.ssh`, `.envrc`, `.npmrc`, `.vscode`);
-* endings `env`, `pem`, `key`, `p12`, `pfx`, `jks`, `keystore`, `kdbx`, `ppk`, `gpg`;
-* `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` with any ending;
-* `secret(s)`, `credential(s)`, `password(s)`, `passwd`, `token(s)`, `netrc` with any ending.
+* endings like `env`, `pem`, `key`, `p12`, `pfx`, `jks`, `keystore`, `kdbx`, `ppk`, `gpg`,
+  `tfstate`, `tfvars`, also with `.bak`, `.old` and the like after them;
+* the words `secret(s)`, `credential(s)`, `password(s)`, `passwd`, `token(s)`, `netrc`,
+  `apikey`, and the pairs `id_rsa` (and its relatives), `api_key`, `private_key`,
+  `service-account`, as whole parts between `_`, `-`, `.` and spaces: `api-token.txt`, but not
+  `tokenizer.py`. `token.rs` is kept back too;
+* `auth.json`.
 
 A file that holds a PEM private key is not read whatever its name. Capitals make no difference.
 Listings say how many names were left out. The rule is by name, so it is incomplete.
 
+A name with characters that cannot be seen or that reorder text is refused everywhere.
+
 ### Which folders
 
 An existing folder of the user, given by its real path. Refused: `/`, the home folder and what
-contains it, any path with a hidden folder in it, system folders, and Trellis's own folders.
+contains it, any path with a hidden folder in it, system folders, and Trellis's own folders. Also
+`~/Projects` and `~/TrellisWorkspace` themselves: that would be every project at once.
+
+A folder in one of those two starts right away. For any other the panel shows a card first, with
+the whole path; nothing has been sent to the model by then. The yes is remembered next to the
+conversation, for the folder at that path (device and inode), and forgotten with it: **New** asks
+again. It is one of the question's three cards. In a terminal there is no card, so such a folder
+is refused there.
+
+A folder that looks synced or shared over the network always asks, in the two trusted folders
+too, and the card says so, by name for Google Drive. There is no way to ask the system, so this
+goes by usual folder names, files that sync programs leave, and the kind of file system. A sync
+folder with another name and none of these is not recognised; outside the two folders the card
+comes anyway, without the hint.
+
+`~/TrellisWorkspace` is created, for the user alone, when a folder in it is first named.
 
 ## Tools
 
@@ -107,7 +178,7 @@ contains it, any path with a hidden folder in it, system folders, and Trellis's 
 | Tool | |
 | :-- | :-- |
 | `list_files`, `read_file` | allow |
-| `write_file`, new name | allow |
+| `write_file`, new name | allow, up to a limit; confirm if other programs run it by themselves |
 | `write_file`, existing file | confirm |
 | `delete_file` | confirm |
 
@@ -160,8 +231,18 @@ cards, so three exports; after that the user asks again. Card text is one line o
 ASCII, at most 200 characters. A file name with any other character is refused for "confirm"
 tools with a sentence saying so; it is never shown altered.
 
-The card shows sizes and the start of the checksum, not what is in a file. The user cannot see
-from it what a new version would change.
+### What the card says about the content
+
+Size, the start of the checksum, and for a text file that is written: how many lines are added
+and removed, and up to four of the first changed ones. Only lines that look like what they are
+are shown: printable ASCII, at most 100 characters, no tab, no gap, no space at the end. The list
+stops at the first other one, and the card says how many are not shown. If it cannot say anything
+(not text, too large, a private key in it, a design file) it says that.
+
+Those lines are the file's text, so they may read like Trellis. They are drawn in a box of their
+own, each behind a `+` or `-` in a column of its own, under a label saying whose text it is; they
+never reach a title or a warning. If they do not fit, the card is shown without them and says so.
+They are left out of the log of decisions.
 
 ### New and renamed tools
 
@@ -175,3 +256,4 @@ unknown tool could not say what it does.
 * Flatpak's document portal: a sandboxed program gets single files, carried by a trusted part.
 * MCP specification, *Tools*: annotations are untrusted unless the server is.
 * Claude Code CLI reference: `--strict-mcp-config`, `--allowedTools`.
+* `systemd-run(1)`, `systemd.resource-control(5)`: transient scopes and their limits.

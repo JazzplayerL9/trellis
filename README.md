@@ -273,8 +273,11 @@ protection. The AI can look at the terminal it opens like at any other window.
 
 **Workshop chats.** `/workshop ~/Projects/my-part` in the chat panel starts a separate conversation
 about that folder; `/chat` goes back. The AI (Claude only) can read files there and make new ones.
-Overwriting or deleting one shows a card first, and so does every file that goes into or comes out
-of its SolidCraft. It has no web, screen or memory, and reaches nothing outside the folder. What it
+Overwriting or deleting one shows a card first, with the first changed lines, and the old version is
+kept for up to 30 days where the card says. Creating a file that build tools run by themselves
+(`build.rs`, `package.json`) and every file that goes into or comes out of its SolidCraft ask too.
+In a folder outside `~/Projects` and `~/TrellisWorkspace`, or one that looks synced, the AI starts
+only after you agree. It has no web, screen or memory, and reaches nothing outside the folder. What it
 reads goes to Anthropic. Hidden files and names like `secrets.txt` are kept from it, but only by
 name. SolidCraft needs [an entry in `mcp.toml`](./docs/CONFIGURATION.md#mcp-servers).
 
