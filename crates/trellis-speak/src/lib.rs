@@ -13,6 +13,7 @@
 //! - [`settings`] and [`lexicon`]: the user's voice (`~/.config/cadenzia/say.conf`) and
 //!   pronunciations (`lexicon.tsv`), the same files `trellis-say` reads. Changes are heard from
 //!   the next sentence on.
+//! - [`units`]: quantities said in words, `0.4mm` as "0.4 millimeters".
 //! - [`pieces`]: cutting a sentence of a reply so the first sound comes early and the rest is
 //!   ready in time. Announcements (`--say`) are not cut: they start later instead.
 //! - [`quiet`]: trimming the silence where a sentence was cut.
@@ -41,4 +42,5 @@ pub mod player;
 pub mod quiet;
 pub mod settings;
 pub mod share;
+pub mod units;
 pub mod worker;
