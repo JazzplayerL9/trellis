@@ -37,6 +37,21 @@ pub(super) enum Talk {
     Release,
 }
 
+/// What to say instead of sending what was heard. `cut`: something else than letting go ended
+/// it. `draft`: there was text in the message box already, typed or kept from another time, and
+/// the user has not said that it is to be sent. `None`: send it.
+const fn why_wait(cut: bool, draft: bool, review: bool) -> Option<&'static str> {
+    if cut {
+        Some("Listening was cut off, so this was not sent. Enter sends it.")
+    } else if draft {
+        Some("Added to what was in the box. Enter sends it all.")
+    } else if review {
+        Some("Enter sends it")
+    } else {
+        None
+    }
+}
+
 /// While this lives, a crash of the panel leaves no core dump and other programs of the user
 /// cannot read its memory: it holds what the user said.
 ///
@@ -115,6 +130,13 @@ impl App {
                 self.dirty = true;
                 return;
             }
+            if self.listener.switch().is_claimed() {
+                self.model.set_notice(
+                    "Not while the screen is locked. If it is not: Esc, then open this again",
+                );
+                self.dirty = true;
+                return;
+            }
         }
         let outcome = match talk {
             Talk::Press => self.listener.press(now, false),
@@ -158,14 +180,11 @@ impl App {
             }
             Outcome::Started => self.start_ticking(),
             Outcome::Heard { text, cut } => {
+                let draft = !self.model.editor.text().trim().is_empty();
                 self.model.editor.append(&text);
-                if cut {
-                    self.model
-                        .set_notice("Listening was cut off, so this was not sent. Enter sends it.");
-                } else if self.voice_config.review {
-                    self.model.set_notice("Enter sends it");
-                } else {
-                    self.send();
+                match why_wait(cut, draft, self.voice_config.review) {
+                    Some(why) => self.model.set_notice(why),
+                    None => self.send(),
                 }
             }
         }
@@ -248,5 +267,25 @@ impl App {
                 .set_notice("Unmuting did not work; try the microphone key");
         }
         self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::why_wait;
+
+    #[test]
+    fn only_a_whole_message_in_an_empty_box_is_sent() {
+        assert_eq!(why_wait(false, false, false), None);
+        for (cut, draft, review, says) in [
+            (true, false, false, "cut off"),
+            (true, true, true, "cut off"),
+            (false, true, false, "Added"),
+            (false, true, true, "Added"),
+            (false, false, true, "Enter"),
+        ] {
+            let why = why_wait(cut, draft, review).unwrap_or_default();
+            assert!(why.contains(says) && why.contains("Enter sends"), "{why}");
+        }
     }
 }

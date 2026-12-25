@@ -125,7 +125,7 @@ pub use rules::WindowKind;
 pub use tags::TagMask;
 pub use wayland_headless::{
     CaptureRendering, CaptureTarget, CapturedShmBuffer, HeadlessError, HeadlessWaylandServer,
-    HeadlessWaylandState,
+    HeadlessWaylandState, PointerLoss,
 };
 pub use workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 pub use xwayland_bridge::XWaylandRuntime;

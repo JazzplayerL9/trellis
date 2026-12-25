@@ -37,6 +37,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use smithay::backend::input::KeyState;
+use smithay::input::pointer::MotionEvent;
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -45,7 +46,7 @@ use tracing::{info, warn};
 use trellis_proto::PrivacyTrigger;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal, socket_path};
 
-use super::{CapturedShmBuffer, HeadlessWaylandServer, layer_shell};
+use super::{CapturedShmBuffer, HeadlessWaylandServer, HeadlessWaylandState, layer_shell};
 
 /// How long after starting the panel its state is re-sent until it arrives: a blackout or lock
 /// may begin after the process was spawned but before its socket exists.
@@ -67,6 +68,18 @@ enum Talk {
     Down(bool),
     /// Up, but the panel could not be told in this way yet.
     Ending(ChatAction),
+}
+
+/// A way for a client to lose the pointer, for [`HeadlessWaylandServer::lose_pointer`].
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerLoss {
+    /// It leaves the surface although a button is down, as when a grab is broken.
+    Leave,
+    /// The seat has no pointer any more.
+    Unplugged,
+    /// The seat itself is gone.
+    Seat,
 }
 
 /// What the compositor remembers about the panel.
@@ -264,6 +277,36 @@ impl HeadlessWaylandServer {
     /// The power menu takes the keyboard.
     pub(super) fn talk_meets_power_menu(&mut self) {
         self.cut_talk(ChatAction::TalkKeep);
+    }
+
+    /// Takes the pointer away from the clients. For tests: no input here breaks a pointer grab,
+    /// and the seat stays for good, but the panel must not rely on that.
+    #[doc(hidden)]
+    pub fn lose_pointer(&mut self, how: PointerLoss) {
+        let state = &mut self.state;
+        match how {
+            PointerLoss::Leave => {
+                let (serial, time) = (state.alloc_serial(), state.elapsed_ms());
+                let pointer = state.pointer.clone();
+                pointer.unset_grab(state, serial, time);
+                let location = pointer.current_location();
+                let event = MotionEvent {
+                    location,
+                    serial,
+                    time,
+                };
+                pointer.motion(state, None, &event);
+                pointer.frame(state);
+            }
+            PointerLoss::Unplugged => state.seat.remove_pointer(),
+            PointerLoss::Seat => {
+                if let Some(seat) = state.seat.global() {
+                    state
+                        .display_handle
+                        .remove_global::<HeadlessWaylandState>(seat);
+                }
+            }
+        }
     }
 
     /// Sends the start or an end of talking and notes whether it arrived. `false` if there is no panel.

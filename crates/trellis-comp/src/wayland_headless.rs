@@ -127,6 +127,8 @@ mod base_frame;
 mod buffer_ingest;
 mod capture_protocol;
 mod chat_panel;
+#[doc(hidden)]
+pub use chat_panel::PointerLoss;
 mod content;
 mod daylight_state;
 mod frame_pacing;

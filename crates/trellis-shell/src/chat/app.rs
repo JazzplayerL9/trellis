@@ -35,7 +35,7 @@ use thiserror::Error;
 use trellis_proto::ai_voice_config::AiVoiceConfig;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
-use super::control::{Claim, Instance};
+use super::control::{Claim, Heard, Instance};
 use super::editor::MAX_INPUT_BYTES;
 use super::keyboard::Keyboard;
 use super::keys::Command;
@@ -95,8 +95,8 @@ pub enum ChatError {
 /// What reaches the event loop from other threads.
 #[derive(Debug)]
 pub(super) enum Incoming {
-    /// The compositor's (or a second start's) message.
-    Signal(ChatSignal),
+    /// The compositor's (or another program's) message.
+    Signal(Heard),
     /// Something from run number `.0`.
     Run(u64, RunMessage),
     /// Clipboard text.
@@ -295,7 +295,7 @@ impl App {
 
     fn on_incoming(&mut self, incoming: Incoming) {
         match incoming {
-            Incoming::Signal(signal) => self.on_signal(signal),
+            Incoming::Signal(heard) => self.on_signal(heard),
             Incoming::Run(id, message) => self.on_run(id, message),
             Incoming::Pasted(text) => {
                 if self.panel.is_some() && self.model.paste(&text) {
@@ -317,9 +317,9 @@ impl App {
         }
     }
 
-    fn on_signal(&mut self, signal: ChatSignal) {
+    fn on_signal(&mut self, Heard { signal, sure }: Heard) {
         if let Some(on) = signal.blackout {
-            self.set_blackout(on);
+            self.set_blackout(on, sure);
         }
         if signal.locked == Some(true) {
             self.stop_run();
@@ -343,14 +343,28 @@ impl App {
         }
     }
 
-    fn set_blackout(&mut self, on: bool) {
+    /// Privacy Blackout is on or off; `sure` is whether the compositor says so.
+    fn set_blackout(&mut self, on: bool, sure: bool) {
         if on {
             self.stop_run();
             self.speaker.stop();
             self.cancel_talk();
         }
-        if self.model.set_blackout(on) {
-            self.dirty = true;
+        if on && !sure {
+            self.model.claim_blackout();
+        } else {
+            self.model.set_blackout(on);
+        }
+        self.dirty = true;
+    }
+
+    /// The user pressed Escape: the panel closes, and what others than the compositor said of
+    /// Privacy Blackout and the lock is forgotten with it.
+    fn close_in_person(&mut self) {
+        self.close();
+        self.listener.switch().forgive();
+        if self.model.is_claimed() {
+            self.model.set_blackout(false);
         }
     }
 
@@ -504,7 +518,7 @@ impl App {
         if command == Command::Close {
             // Escape takes back what is being said before it closes the panel.
             if !self.cancel_talk() {
-                self.close();
+                self.close_in_person();
             }
             return;
         }
@@ -764,8 +778,14 @@ pub fn run_chat_panel(
     let signals = sender.clone();
     let mut app = connect(wayland_socket, &event_loop, sender)?;
     let switch = app.listener.switch();
-    instance.obey(compositor, switch, move |signal| {
-        let _ = signals.send(Incoming::Signal(signal));
+    // Whoever started this may not be the compositor. First, so that nothing newer is undone.
+    let request = Heard {
+        signal: request,
+        sure: false,
+    };
+    switch.hear(request);
+    instance.obey(compositor, switch, move |heard| {
+        let _ = signals.send(Incoming::Signal(heard));
     })?;
     event_loop
         .handle()

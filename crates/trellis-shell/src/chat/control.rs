@@ -8,9 +8,13 @@
 //!
 //! Every program of the user can write to the socket, and some signals open the microphone. The
 //! kernel says which process sent each message (`SO_PASSCRED`, `unix(7)`), and only the one that
-//! started the panel is believed: the compositor. Not the process at the other end of the
-//! Wayland connection: in a session that is the wrapper which opened the socket. A panel started
-//! by hand therefore has no `Super+Ctrl+Space`, but everything in the panel works.
+//! started the panel is believed in everything: the compositor. Not the process at the other end
+//! of the Wayland connection: in a session that is the wrapper which opened the socket. A panel
+//! started by hand therefore has no `Super+Ctrl+Space`, but everything in the panel works.
+//!
+//! What only restricts the panel is obeyed whoever says it: a panel started by hand has to hear
+//! of the lock and Privacy Blackout, too. That they are over is believed of the compositor, or
+//! the user closes the panel with Escape ([`Switch::forgive`]).
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -38,29 +42,37 @@ pub struct Instance {
     _lock: File,
 }
 
-/// A message, by who sent it.
+/// A message to obey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Heard {
-    /// The compositor.
-    Compositor(ChatSignal),
-    /// Another process, which may only ask for the panel. What it says of Privacy Blackout and
-    /// the lock is left out.
-    Toggle(ChatSignal),
+pub struct Heard {
+    /// What it says; from another process than the compositor only what it may say.
+    pub signal: ChatSignal,
+    /// Whether the compositor sent it.
+    pub sure: bool,
 }
 
 impl Heard {
-    fn new(signal: ChatSignal, from_compositor: bool) -> Option<Self> {
-        if from_compositor {
-            Some(Self::Compositor(signal))
-        } else if signal.action == ChatAction::Toggle {
-            Some(Self::Toggle(ChatSignal {
-                blackout: None,
-                locked: None,
-                ..signal
-            }))
-        } else {
-            None
+    /// `None` if there is nothing in it to obey. Another process than the compositor may ask for
+    /// the panel, close it, end a recording without sending it, and say that Privacy Blackout or
+    /// the lock is on. It may not start a recording, have one sent, or say that they are off.
+    #[must_use]
+    pub fn new(signal: ChatSignal, sure: bool) -> Option<Self> {
+        if sure {
+            return Some(Self { signal, sure });
         }
+        let blackout = signal.blackout.filter(|on| *on);
+        let locked = signal.locked.filter(|on| *on);
+        let action = match signal.action {
+            ChatAction::Talk | ChatAction::TalkEnd => ChatAction::Status,
+            other => other,
+        };
+        let empty = action == ChatAction::Status && blackout.is_none() && locked.is_none();
+        let signal = ChatSignal {
+            action,
+            blackout,
+            locked,
+        };
+        (!empty).then_some(Self { signal, sure })
     }
 }
 
@@ -125,17 +137,11 @@ impl Instance {
         &self,
         compositor: Option<Pid>,
         switch: Switch,
-        later: impl Fn(ChatSignal) + Send + 'static,
+        later: impl Fn(Heard) + Send + 'static,
     ) -> io::Result<()> {
         self.listen(compositor, move |heard| {
-            let signal = match heard {
-                Heard::Compositor(signal) => {
-                    switch.hear(signal);
-                    signal
-                }
-                Heard::Toggle(signal) => signal,
-            };
-            later(signal);
+            switch.hear(heard);
+            later(heard);
         })
     }
 
@@ -146,14 +152,14 @@ impl Instance {
     /// The I/O error if the socket cannot be shared with the thread.
     pub fn on_toggle(&self, on_toggle: impl Fn() + Send + 'static) -> io::Result<()> {
         self.listen(None, move |heard| {
-            if let Heard::Toggle(_) = heard {
+            if heard.signal.action == ChatAction::Toggle {
                 on_toggle();
             }
         })
     }
 
     /// Calls `on_signal` for every message from now on, on a thread of its own. `compositor` is
-    /// the process to believe.
+    /// the process to believe in everything.
     ///
     /// # Errors
     /// The I/O error if the socket cannot be shared with the thread.
@@ -262,6 +268,10 @@ mod tests {
         }
     }
 
+    const fn sure(signal: ChatSignal) -> Heard {
+        Heard { signal, sure: true }
+    }
+
     #[test]
     fn a_second_start_hands_its_request_to_the_first() -> TestResult {
         let dir = Dir::new("second")?;
@@ -276,10 +286,7 @@ mod tests {
             Instance::claim(&dir.0, "wayland-t", TOGGLE)?,
             Claim::HandedOver
         ));
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5))?,
-            Heard::Compositor(TOGGLE)
-        );
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, sure(TOGGLE));
         assert!(
             matches!(
                 Instance::claim(&dir.0, "wayland-other", TOGGLE)?,
@@ -330,10 +337,7 @@ mod tests {
             locked: Some(false),
         };
         sender.send_to(status.encode().as_bytes(), &path)?;
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5))?,
-            Heard::Compositor(status)
-        );
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, sure(status));
         Ok(())
     }
 
@@ -370,7 +374,7 @@ mod tests {
         UnixDatagram::unbound()?
             .send_to(lock.encode().as_bytes(), socket_path(&dir.0, "wayland-t"))?;
         assert!(ends_soon(pid.trim()));
-        assert_eq!(never_read.recv_timeout(Duration::from_secs(5))?, lock);
+        assert_eq!(never_read.recv_timeout(Duration::from_secs(5))?, sure(lock));
         drop(microphone);
         Ok(())
     }
@@ -395,40 +399,77 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_stranger_may_open_the_panel_and_nothing_else() -> TestResult {
-        let dir = Dir::new("stranger")?;
-        let Claim::First(first) = Instance::claim(&dir.0, "wayland-t", TOGGLE)? else {
+    /// Sends `signals` as somebody the panel does not know, then a toggle; returns what of all
+    /// that is obeyed before the toggle.
+    fn from_a_stranger(name: &str, signals: &[ChatSignal]) -> Result<Vec<ChatSignal>, String> {
+        let dir = Dir::new(name).map_err(|e| e.to_string())?;
+        let claim = Instance::claim(&dir.0, "wayland-t", TOGGLE).map_err(|e| e.to_string())?;
+        let Claim::First(first) = claim else {
             return Err("nobody else runs".into());
         };
         let (tx, rx) = mpsc::channel();
-        // Somebody else than this process, which sends.
-        first.listen(Some(Pid::INIT), move |signal| {
-            let _ = tx.send(signal);
-        })?;
-        let sender = UnixDatagram::unbound()?;
+        first
+            .listen(Some(Pid::INIT), move |heard| {
+                let _ = tx.send(heard);
+            })
+            .map_err(|e| e.to_string())?;
+        let sender = UnixDatagram::unbound().map_err(|e| e.to_string())?;
         let path = socket_path(&dir.0, "wayland-t");
-        for action in [
-            ChatAction::Talk,
-            ChatAction::TalkEnd,
-            ChatAction::TalkDrop,
-            ChatAction::TalkKeep,
-            ChatAction::Hide,
-            ChatAction::Status,
-            ChatAction::Toggle,
-        ] {
-            let signal = ChatSignal {
-                action,
-                blackout: Some(false),
-                locked: Some(false),
-            };
-            sender.send_to(signal.encode().as_bytes(), &path)?;
+        for signal in signals.iter().chain(&[TOGGLE]) {
+            sender
+                .send_to(signal.encode().as_bytes(), &path)
+                .map_err(|e| e.to_string())?;
         }
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5))?,
-            Heard::Toggle(TOGGLE)
-        );
-        assert!(rx.try_recv().is_err());
+        let mut obeyed = Vec::new();
+        loop {
+            let heard = rx
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|e| e.to_string())?;
+            assert!(!heard.sure);
+            if heard.signal == TOGGLE {
+                return Ok(obeyed);
+            }
+            obeyed.push(heard.signal);
+        }
+    }
+
+    #[test]
+    fn a_stranger_may_not_start_or_send_a_recording_or_end_a_lock() -> TestResult {
+        let all_clear = |action| ChatSignal {
+            action,
+            blackout: Some(false),
+            locked: Some(false),
+        };
+        let refused = [ChatAction::Talk, ChatAction::TalkEnd, ChatAction::Status].map(all_clear);
+        assert_eq!(from_a_stranger("refused", &refused)?, []);
+        // Asking for the panel is fine, but it says nothing about the lock.
+        let toggle = all_clear(ChatAction::Toggle);
+        assert_eq!(from_a_stranger("clearing", &[toggle])?, []);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stranger_is_obeyed_in_what_restricts_the_panel() -> TestResult {
+        let plain = |action| ChatSignal { action, ..TOGGLE };
+        let blackout = ChatSignal {
+            blackout: Some(true),
+            ..plain(ChatAction::Status)
+        };
+        let lock = ChatSignal {
+            locked: Some(true),
+            ..plain(ChatAction::Status)
+        };
+        let ends = [ChatAction::Hide, ChatAction::TalkDrop, ChatAction::TalkKeep].map(plain);
+        let mut said = vec![blackout, lock];
+        said.extend(ends);
+        assert_eq!(from_a_stranger("restricting", &said)?, said);
+        // The restricting half of a mixed message counts, and nothing else of it.
+        let mixed = ChatSignal {
+            action: ChatAction::Talk,
+            blackout: Some(false),
+            locked: Some(true),
+        };
+        assert_eq!(from_a_stranger("mixed", &[mixed])?, [lock]);
         Ok(())
     }
 }

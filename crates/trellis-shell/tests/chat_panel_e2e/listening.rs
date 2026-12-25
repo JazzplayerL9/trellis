@@ -11,12 +11,17 @@ use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{IpcRequest, IpcResponse, SupervisorEvent, VoiceState};
 
 use super::*;
+use trellis_comp::PointerLoss;
 
 /// How long the chord or key is held in these tests: longer than a tap.
 const HOLD: Duration = Duration::from_millis(700);
 
 /// Pixels of the accent colour that the offer to unmute has and the text cursor has not.
 const OFFER: usize = 100;
+
+fn theme_background() -> [u8; 3] {
+    rgb(theme().background)
+}
 
 /// Starts a compositor, and a supervisor that agrees to everything.
 fn start(label: &str, config: &str) -> Result<Harness, Box<dyn std::error::Error>> {
@@ -115,6 +120,14 @@ impl Harness {
         Ok((f64::from(left + x), f64::from(y)))
     }
 
+    fn lose_pointer(&self, how: PointerLoss) -> TestResult {
+        self.srv
+            .lock()
+            .map_err(|_| "compositor mutex poisoned")?
+            .lose_pointer(how);
+        Ok(())
+    }
+
     /// Moves the pointer and presses or releases its left button.
     fn button(&self, (x, y): (f64, f64), state: ButtonState) -> TestResult {
         let mut guard = self.srv.lock().map_err(|_| "compositor mutex poisoned")?;
@@ -132,6 +145,13 @@ impl Harness {
         thread::sleep(HOLD);
         self.evdev(SPACE, false)?;
         self.evdev(CTRL, false)
+    }
+
+    /// Waits for the engine to have heard recording number `n`; nothing may be sent then.
+    fn added_but_not_sent(&self, n: usize) {
+        assert!(wait_until(|| self.lines("wavs").len() == n));
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(self.lines("asked"), Vec::<String>::new());
     }
 
     /// Holds `Ctrl+Space` where no recording may begin.
@@ -337,7 +357,10 @@ fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
     std::fs::remove_file(h.dir.join("busy"))?;
     assert!(h.is_open() && h.lines("asked").is_empty());
 
+    // What was typed is not sent by talking: the words are added, and Enter sends it all.
     h.hold_ctrl_space(3)?;
+    h.added_but_not_sent(1);
+    h.key(ENTER)?;
     assert!(wait_until(
         || h.lines("asked") == ["ask --events --origin panel-pasted|so A test."]
     ));
@@ -402,6 +425,11 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     thread::sleep(HOLD);
     assert!(running(&mic));
     h.evdev(SPACE, false)?;
+    // What was cut off before is still in the box, so this is not sent either.
+    h.added_but_not_sent(2);
+    h.toggle()?;
+    assert!(wait_until(|| h.is_lit()));
+    h.key(ENTER)?;
     assert!(wait_until(
         || h.lines("asked") == ["ask --events --origin panel-pasted|A test. A test."]
     ));
@@ -437,6 +465,132 @@ fn a_held_button_ends_with_the_focus_and_with_the_panel() -> TestResult {
     assert_eq!(h.lines("wavs").len(), 1, "what was said is forgotten");
     assert_eq!(h.lines("asked"), Vec::<String>::new());
     h.assert_clean();
+    Ok(())
+}
+
+/// The pointer is gone while the button is down, in each way it can go: what was said stays.
+#[test]
+fn a_held_button_ends_with_the_pointer_and_the_seat() -> TestResult {
+    let h = start("pointerloss", LISTEN)?;
+    h.open()?;
+    for (n, how) in [(1, PointerLoss::Leave), (2, PointerLoss::Unplugged)] {
+        h.button(TALK_BUTTON, ButtonState::Pressed)?;
+        let mic = h.recording(n);
+        thread::sleep(HOLD);
+        assert!(running(&mic));
+        h.lose_pointer(how)?;
+        assert!(ends_soon(&mic), "{how:?}");
+        if how == PointerLoss::Leave {
+            h.button(TALK_BUTTON, ButtonState::Released)?;
+        }
+        h.added_but_not_sent(n);
+    }
+    h.assert_clean();
+    drop(h);
+
+    // The whole seat, with the button and then with the panel's key.
+    for key in [false, true] {
+        let h = start("seatloss", LISTEN)?;
+        h.open()?;
+        if key {
+            h.evdev(CTRL, true)?;
+            h.evdev(SPACE, true)?;
+        } else {
+            h.button(TALK_BUTTON, ButtonState::Pressed)?;
+        }
+        let mic = h.recording(1);
+        thread::sleep(HOLD);
+        assert!(running(&mic));
+        h.lose_pointer(PointerLoss::Seat)?;
+        assert!(ends_soon(&mic), "key {key}");
+        h.added_but_not_sent(1);
+        h.assert_clean();
+    }
+    Ok(())
+}
+
+/// The compositor did not start this panel, so it is not believed when it says that the lock or
+/// Privacy Blackout is over; but it must be when they begin.
+#[test]
+fn a_panel_started_by_hand_obeys_blackout_and_lock() -> TestResult {
+    let h = start("byhand", LISTEN)?;
+    // A shell in between: the compositor is this very process.
+    let mut shell = std::process::Command::new("/bin/sh")
+        .args(["-c", "\"$0\" --chat; exit 0"])
+        .arg(h.dir.join("panel"))
+        .env("XDG_RUNTIME_DIR", &h.dir)
+        .env("WAYLAND_DISPLAY", "wayland-trellis-chat-0")
+        .spawn()?;
+    assert!(wait_until(|| h.is_open()));
+    let hold = |n| -> Result<String, Box<dyn std::error::Error>> {
+        h.evdev(CTRL, true)?;
+        h.evdev(SPACE, true)?;
+        let mic = h.recording(n);
+        thread::sleep(HOLD);
+        assert!(running(&mic));
+        Ok(mic)
+    };
+    let let_go = || h.evdev(SPACE, false).and_then(|()| h.evdev(CTRL, false));
+
+    let mic = hold(1)?;
+    h.press(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
+    assert!(ends_soon(&mic), "blackout closes the microphone");
+    let_go()?;
+    assert!(wait_until(|| h.count(blackout_stripe()) > 0));
+    h.press(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
+    thread::sleep(Duration::from_millis(300));
+    assert!(h.count(blackout_stripe()) > 0, "anybody could say so");
+    h.close()?;
+    h.open()?;
+    assert!(wait_until(|| h.count(theme_background()) > 1_000));
+    assert_eq!(h.count(blackout_stripe()), 0, "the user knows better");
+
+    let mic = hold(2)?;
+    let locker = lock(&h)?;
+    assert!(ends_soon(&mic), "the lock closes the microphone");
+    assert!(wait_until(|| !h.is_open()), "and the panel");
+    let_go()?;
+    h.type_text("a")?;
+    h.key(ENTER)?;
+    locker.join().map_err(|_| "the locker panicked")??;
+    h.open()?;
+    h.hold_ctrl_space_in_vain()?;
+    assert_eq!(h.lines("mic").len(), 2, "it still counts as locked");
+    h.close()?;
+    h.open()?;
+    h.hold_ctrl_space(3)?;
+    let question = "ask --events --origin panel-pasted|A test.";
+    assert!(wait_until(|| h.lines("asked") == [question]));
+    h.assert_clean();
+    drop(h);
+    shell.wait()?;
+    Ok(())
+}
+
+/// Another program can say that Privacy Blackout is on; the compositor's next word ends it.
+#[test]
+fn a_false_blackout_lasts_until_the_compositor_speaks() -> TestResult {
+    let h = start("falseblackout", LISTEN)?;
+    h.open()?;
+    let false_alarm = || -> TestResult {
+        // Hands "toggle, and it is blackout" to the panel that runs, and ends.
+        let status = std::process::Command::new(env!("CARGO_BIN_EXE_trellis-shell"))
+            .args(["--chat", "--blackout"])
+            .env_clear()
+            .env("XDG_RUNTIME_DIR", &h.dir)
+            .env("WAYLAND_DISPLAY", "wayland-trellis-chat-0")
+            .status()?;
+        assert!(status.success());
+        Ok(())
+    };
+    false_alarm()?;
+    assert!(wait_until(|| !h.is_open()));
+    false_alarm()?;
+    assert!(wait_until(|| h.count(blackout_stripe()) > 0));
+    h.talk_chord()?;
+    let _ = h.recording(1);
+    assert!(wait_until(|| h.count(blackout_stripe()) == 0));
+    h.evdev(SPACE, false)?;
     Ok(())
 }
 

@@ -575,7 +575,12 @@ pub fn render(
         // The conversation may be about what the user is hiding, so it is not shown either.
         paint_header(&mut p, model, width);
         let mut y = i64::from(header_height(fonts).saturating_add(fonts.px(26)));
-        let text = format!("{BLACKOUT_TEXT}\nSuper+Shift+P turns it off.");
+        let hint = if model.is_claimed() {
+            "If it is off by now, press Esc and open this panel again."
+        } else {
+            "Super+Shift+P turns it off."
+        };
+        let text = format!("{BLACKOUT_TEXT}\n{hint}");
         let indent = fonts.px(10);
         let room = column.saturating_sub(indent.saturating_mul(2));
         for line in &plain_lines(&text, Tone::Normal, room, fonts) {
@@ -858,6 +863,10 @@ mod tests {
             rig.pixels, with_talk,
             "nothing of the conversation shows through"
         );
+        rig.model = ChatModel::default();
+        rig.model.claim_blackout();
+        rig.draw();
+        assert_ne!(rig.pixels, with_talk, "it says how to get out of it");
         let marker = rig.theme.privacy_indicator;
         assert_eq!(
             rig.count(marker, (0, H)),

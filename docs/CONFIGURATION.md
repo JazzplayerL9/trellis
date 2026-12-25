@@ -434,7 +434,12 @@ written to a file and never leaves the computer: `whisper-cli` turns it into tex
 
 Only letting go sends the text. The lock, Privacy Blackout and switching to another terminal end
 the recording and drop what was said. The power menu, another window taking the keyboard and the
-limit of one minute end it too, and leave the text in the message box until you press Enter.
+limit of one minute end it too, and leave the text in the message box until you press Enter. If
+there is text in the box already, typed or left from such an end, what you say is added to it and
+Enter sends it all.
+
+A panel you start yourself with `trellis-shell --chat` closes the microphone on the lock and Privacy
+Blackout too, but cannot be sure when they are over. Press Esc and open it again to go on.
 
 Only the text goes to the AI. Install the engine and a model once:
 

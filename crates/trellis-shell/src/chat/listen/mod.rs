@@ -443,6 +443,7 @@ fn nothing_heard() -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use super::super::control::Heard;
     use super::super::group::Group;
     use super::super::group::tests::ends_soon;
     use super::audio::tests::sound;
@@ -799,12 +800,54 @@ mod tests {
         Ok(())
     }
 
-    fn signal(action: ChatAction, locked: bool) -> ChatSignal {
-        ChatSignal {
-            action,
-            blackout: Some(false),
-            locked: Some(locked),
+    fn signal(action: ChatAction, locked: bool) -> Heard {
+        Heard {
+            signal: ChatSignal {
+                action,
+                blackout: Some(false),
+                locked: Some(locked),
+            },
+            sure: true,
         }
+    }
+
+    /// Somebody else than the compositor says that the screen is locked. That closes the
+    /// microphone and keeps it closed until the compositor knows better or the user closes the
+    /// panel; nobody else can take it back.
+    #[test]
+    fn a_strangers_lock_holds_until_the_compositor_or_the_user_ends_it() -> TestResult {
+        let mut rig = Rig::new("claimed", &sound(1500, 6000.0), None)?;
+        let switch = rig.listener.switch();
+        let claim = |locked| Heard {
+            sure: false,
+            ..signal(ChatAction::Status, locked)
+        };
+        assert_eq!(rig.press(0), Outcome::Started);
+        rig.sound()?;
+        switch.hear(claim(true));
+        assert!(rig.microphone_closed());
+        rig.listener.cancel();
+        switch.hear(claim(false));
+        assert!(switch.is_claimed());
+        assert_eq!(rig.press(1000), Outcome::Nothing);
+        switch.hear(signal(ChatAction::Status, false));
+        assert!(!switch.is_claimed());
+        assert_eq!(rig.press(2000), Outcome::Started);
+        rig.listener.cancel();
+
+        switch.hear(claim(true));
+        assert_eq!(rig.press(3000), Outcome::Nothing);
+        switch.forgive();
+        assert_eq!(rig.press(4000), Outcome::Started);
+        rig.listener.cancel();
+
+        // The compositor's own word is not the user's to take back.
+        switch.hear(signal(ChatAction::Status, true));
+        switch.hear(claim(true));
+        assert!(!switch.is_claimed());
+        switch.forgive();
+        assert_eq!(rig.press(5000), Outcome::Nothing);
+        Ok(())
     }
 
     /// The event loop is stuck: nobody gives the listener an event while the signals arrive.

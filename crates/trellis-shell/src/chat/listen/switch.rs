@@ -13,8 +13,9 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use trellis_proto::chat_signal::{ChatAction, ChatSignal};
+use trellis_proto::chat_signal::ChatAction;
 
+use super::super::control::Heard;
 use super::recorder::{Recorder, Stopper};
 
 /// An end the user did not mean as "send it".
@@ -40,8 +41,10 @@ struct Message {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// Privacy Blackout is on or the session locked, as last heard.
+    /// Privacy Blackout is on or the session locked, as the compositor last said.
     blocked: bool,
+    /// Somebody else said so, and the compositor has not said otherwise since.
+    claimed: bool,
     /// `Super+Ctrl+Space` is down, as last heard.
     chord: bool,
     message: Option<Message>,
@@ -85,14 +88,19 @@ impl Switch {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes note of a signal from the compositor, before the event loop hears of it.
-    pub fn hear(&self, signal: ChatSignal) {
+    /// Takes note of a signal, before the event loop hears of it.
+    pub fn hear(&self, Heard { signal, sure }: Heard) {
         let mut inner = self.inner();
         if signal.blackout == Some(true) || signal.locked == Some(true) {
-            inner.blocked = true;
+            if sure {
+                inner.blocked = true;
+            } else {
+                inner.claimed = true;
+            }
             inner.cut(Cut::Drop);
-        } else if signal.blackout == Some(false) && signal.locked == Some(false) {
+        } else if sure && signal.blackout == Some(false) && signal.locked == Some(false) {
             inner.blocked = false;
+            inner.claimed = false;
         }
         inner.chord = match signal.action {
             ChatAction::Talk => true,
@@ -111,6 +119,20 @@ impl Switch {
             _ => {}
         }
         drop(inner);
+    }
+
+    /// Whether the microphone stays closed only because somebody other than the compositor said
+    /// that Privacy Blackout or the lock is on.
+    #[must_use]
+    pub fn is_claimed(&self) -> bool {
+        let inner = self.inner();
+        inner.claimed && !inner.blocked
+    }
+
+    /// The user closed the panel in person: what others than the compositor said is forgotten.
+    /// Without this a panel the compositor did not start could never listen again.
+    pub fn forgive(&self) {
+        self.inner().claimed = false;
     }
 
     /// Message `number` begins, by the chord or by something in the panel.
@@ -136,7 +158,7 @@ impl Switch {
         start: impl FnOnce() -> Result<Recorder, String>,
     ) -> Result<Option<Recorder>, String> {
         let mut inner = self.inner();
-        let (blocked, held) = (inner.blocked, inner.chord);
+        let (blocked, held) = (inner.blocked || inner.claimed, inner.chord);
         let Some(message) = inner.message.as_mut().filter(|m| m.number == number) else {
             return Ok(None);
         };
