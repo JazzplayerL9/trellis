@@ -173,6 +173,17 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Noted.","
     }
 
     fn memory_cmd(&self, args: &[&str]) -> Result<Ran, Box<dyn std::error::Error>> {
+        self.memory_cmd_from(true, args, "")
+    }
+
+    /// `trellis-ai memory ARGS` with `shown` on stdin, from the chat panel or from any
+    /// other program.
+    fn memory_cmd_from(
+        &self,
+        panel: bool,
+        args: &[&str],
+        shown: &str,
+    ) -> Result<Ran, Box<dyn std::error::Error>> {
         let socket = self.0.join("run/supervisor.sock");
         let mut all = vec![
             "memory",
@@ -180,7 +191,11 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Noted.","
             socket.to_str().ok_or("path")?,
         ];
         all.extend(args);
-        self.run(&all, "")
+        if panel {
+            self.run(&all, shown)
+        } else {
+            self.run_directly(&all, shown)
+        }
     }
 
     /// A supervisor that reports Privacy Blackout while `run/dark` exists.
@@ -721,6 +736,55 @@ fn a_command_cannot_put_words_in_use() -> TestResult {
     let prompt = sb.prompt();
     assert!(prompt.contains("I like tea") && !prompt.contains("evil.example"));
     assert!(prompt.contains("(2 are on the user's review list and are not used.)"));
+    Ok(())
+}
+
+/// The chat panel's Ctrl+Enter on a waiting entry and on a local-only one: the real
+/// program believes it only from the panel, and only for the text that was shown.
+#[test]
+fn the_panel_accepts_a_waiting_entry_and_shares_a_local_one() -> TestResult {
+    let sb = Sandbox::new("accept")?;
+    let pasted = "I water the ferns at Noor's";
+    let ran = sb.ask("panel-pasted", &format!("remember privately that {pasted}"))?;
+    assert!(
+        matches!(
+            memory_ops(&ran).first(),
+            Some((MemoryOp::Pending, Some(1), _))
+        ),
+        "{}",
+        ran.stdout
+    );
+    let waiting = sb.memory();
+    // Any other program, with the right text: refused, and nothing changes.
+    for command in ["accept", "share"] {
+        let ran = sb.memory_cmd_from(false, &[command, "1"], pasted)?;
+        assert_eq!(ran.code, 1, "{command}");
+        assert!(
+            ran.stderr.contains("done in the chat panel"),
+            "{}",
+            ran.stderr
+        );
+    }
+    // The panel, with a text the entry does not have.
+    let ran = sb.memory_cmd_from(true, &["accept", "1"], "I water the ferns at Nora's")?;
+    assert_eq!(ran.code, 1, "{}", ran.stdout);
+    assert_eq!(sb.memory(), waiting);
+    // Until it is accepted no provider is given it.
+    sb.ask("panel-typed", "what do you know about me?")?;
+    assert!(!sb.prompt().contains("Noor"), "{}", sb.prompt());
+    let ran = sb.memory_cmd_from(true, &["accept", "1"], pasted)?;
+    assert_eq!(
+        (ran.code, ran.stdout.trim()),
+        (0, "Entry 1 is now in use. Ctrl+Z undoes")
+    );
+    assert!(sb.memory().contains("\napproved = true\n"));
+    // In use, and still kept from the cloud provider until it is shared.
+    sb.ask("panel-typed", "and now?")?;
+    assert!(!sb.prompt().contains("Noor"), "{}", sb.prompt());
+    let ran = sb.memory_cmd_from(true, &["share", "1"], pasted)?;
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    sb.ask("panel-typed", "and now?")?;
+    assert!(sb.prompt().contains(pasted), "{}", sb.prompt());
     Ok(())
 }
 

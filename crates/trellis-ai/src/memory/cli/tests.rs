@@ -30,6 +30,8 @@ struct Desk {
     asked: RefCell<Vec<String>>,
     /// Whether the local model is on this machine.
     local_here: bool,
+    /// The text the chat panel showed; `None` when the panel did not start the command.
+    panel_shown: Option<String>,
 }
 
 impl Desk {
@@ -44,6 +46,7 @@ impl Desk {
             typed: None,
             asked: RefCell::default(),
             local_here: true,
+            panel_shown: None,
         }
     }
 
@@ -66,6 +69,7 @@ impl Desk {
             confirm: &mut confirm,
             edit: &mut edit,
             local_here: self.local_here,
+            panel_shown: self.panel_shown.clone(),
         };
         run(cli.command, &self.store, watch, &mut term, now())?;
         Ok(String::from_utf8_lossy(&out).into_owned())
@@ -300,7 +304,7 @@ fn the_file_can_be_edited_by_hand_and_is_checked_afterwards() -> TestResult {
     assert!(said.contains("still not given to the AI"));
     assert!(
         desk.run(&["show", "2"])?
-            .contains("use:      never used: it may not be your words")
+            .contains("use:      not used: it may not be your words")
     );
     assert!(
         desk.run(&["list"])?
@@ -318,8 +322,9 @@ fn the_file_can_be_edited_by_hand_and_is_checked_afterwards() -> TestResult {
 #[test]
 fn nothing_is_shown_or_changed_during_blackout() -> TestResult {
     let temp = Temp::new("cli-blackout")?;
-    let desk = Desk::new(&temp);
+    let mut desk = Desk::new(&temp);
     desk.run(&["add", "likes tea"])?;
+    desk.panel_shown = Some("likes tea".to_owned());
     let before = std::fs::read(desk.store.path())?;
     for args in [
         &["list"][..],
@@ -328,6 +333,8 @@ fn nothing_is_shown_or_changed_during_blackout() -> TestResult {
         &["edit", "1", "--text", "x"],
         &["edit"],
         &["approve", "1"],
+        &["accept", "1"],
+        &["share", "1"],
         &["forget", "1"],
         &["forget", "--all", "--yes"],
         &["undo"],
@@ -343,5 +350,108 @@ fn nothing_is_shown_or_changed_during_blackout() -> TestResult {
             .to_string()
             .ends_with("memory is neither read nor changed")
     );
+    Ok(())
+}
+
+/// The chat panel's Ctrl+Enter: only the panel, and only for the text it showed.
+#[test]
+fn the_panel_accepts_and_shares_exactly_what_it_showed() -> TestResult {
+    let temp = Temp::new("cli-panel")?;
+    let mut desk = Desk::new(&temp);
+    let pasted = Origin {
+        source: Source::Chat,
+        labels: Labels::OUTSIDE,
+        conversation: Labels::NONE,
+        local_only: true,
+        approved: false,
+    };
+    desk.store.add("the garden gate sticks", pasted, now())?;
+    let before = std::fs::read(desk.store.path())?;
+    // Not from the panel: refused, whatever it says, and the way for a terminal is named.
+    assert!(failed(desk.run(&["accept", "1"])).ends_with("trellis-ai memory approve 1"));
+    assert!(failed(desk.run(&["share", "1"])).ends_with("trellis-ai memory edit 1 --shared"));
+    // From the panel, but the entry is not what the user was shown.
+    desk.panel_shown = Some("the garden gate is open".to_owned());
+    for command in ["accept", "share"] {
+        let why = failed(desk.run(&[command, "1"]));
+        assert_eq!(why, StoreError::Changed(1).to_string(), "{command}");
+    }
+    assert_eq!(std::fs::read(desk.store.path())?, before);
+    assert!(failed(desk.run(&["accept", "7"])).contains('7'));
+    // Shown and accepted: in use as the user's own words, still on this machine only.
+    desk.panel_shown = Some("the garden gate sticks".to_owned());
+    assert_eq!(
+        desk.run(&["accept", "1"])?,
+        "Entry 1 is now in use. Ctrl+Z undoes\n"
+    );
+    let entry = desk.store.load()?.get(1).cloned().ok_or("entry 1")?;
+    assert!(entry.approved && entry.local_only);
+    // Where the words came from stays on record; the acceptance is beside it.
+    assert!(entry.labels.untrusted && entry.is_accepted());
+    assert_eq!(held(&entry, desk.store.limits()), None);
+    assert!(
+        desk.run(&["list"])?
+            .contains("[accepted in the panel, not typed] [local only] the garden gate sticks")
+    );
+    assert!(
+        desk.run(&["show", "1"])?
+            .contains("accepted: yes, in the chat panel")
+    );
+    assert_eq!(desk.run(&["accept", "1"])?, "Entry 1 is already in use.\n");
+    assert_eq!(
+        desk.run(&["share", "1"])?,
+        "Entry 1 may now be given to cloud providers too. Ctrl+Z undoes\n"
+    );
+    assert!(desk.store.load()?.get(1).is_some_and(|e| !e.local_only));
+    assert_eq!(desk.run(&["share", "1"])?, "Entry 1 is already shared.\n");
+    // Nobody was asked on a terminal: the panel's chord was the question.
+    assert!(desk.asked.borrow().is_empty());
+    // The way back is the usual one.
+    desk.run(&["undo"])?;
+    assert!(desk.store.load()?.get(1).is_some_and(|e| e.local_only));
+    // A typed note that says nearly the same is kept apart, not merged into it.
+    let typed = Origin {
+        labels: Labels::PRIVATE,
+        approved: true,
+        ..pasted
+    };
+    let saved = desk.store.add("The garden gate sticks", typed, now())?;
+    assert!(!saved.merged && saved.entry.id == 2);
+    // Other words in the file end the acceptance: the entry is held back again.
+    let file = std::fs::read_to_string(desk.store.path())?;
+    assert!(file.contains("accepted = \""), "{file}");
+    std::fs::write(
+        desk.store.path(),
+        file.replace("the garden gate sticks\"", "the garden gate is open\""),
+    )?;
+    let entry = desk.store.load()?.get(1).cloned().ok_or("entry 1")?;
+    assert_eq!(held(&entry, desk.store.limits()), Some(Held::Outside));
+    assert!(
+        desk.run(&["show", "1"])?
+            .contains("accepted: no: the text changed")
+    );
+    // So does new text through the command, which then waits like any other.
+    desk.run(&["edit", "1", "--text", "the gate is fixed"])?;
+    let entry = desk.store.load()?.get(1).cloned().ok_or("entry 1")?;
+    assert!(entry.accepted.is_none() && !entry.approved);
+    Ok(())
+}
+
+/// A file from before acceptance was recorded loads as it did.
+#[test]
+fn a_file_without_the_accepted_field_still_loads() -> TestResult {
+    let temp = Temp::new("cli-old-file")?;
+    let desk = Desk::new(&temp);
+    desk.run(&["add", "likes tea"])?;
+    let file = std::fs::read_to_string(desk.store.path())?;
+    assert!(
+        !file.contains("accepted ="),
+        "typed entries carry no such field"
+    );
+    let old = "version = 1\n[[entry]]\nid = 4\ntext = \"pasted once\"\nlabels = [\"private\", \
+               \"untrusted\"]\nlocal_only = false\napproved = true\n";
+    std::fs::write(desk.store.path(), old)?;
+    let entry = desk.store.load()?.get(4).cloned().ok_or("entry 4")?;
+    assert_eq!(held(&entry, desk.store.limits()), Some(Held::Outside));
     Ok(())
 }

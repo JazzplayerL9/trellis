@@ -217,7 +217,14 @@ mod tests {
     #[test]
     fn sending_and_closing_never_repeat_and_rate_zero_turns_it_off() {
         let mut kb = Keyboard::default();
-        for command in [Command::Send, Command::Close, Command::Stop, Command::New] {
+        // Confirm least of all: a held Ctrl+Enter must not be the second press of a share.
+        for command in [
+            Command::Confirm,
+            Command::Send,
+            Command::Close,
+            Command::Stop,
+            Command::New,
+        ] {
             assert_eq!(kb.pressed(28, &command), None);
         }
         kb.set_repeat(0, 300);
