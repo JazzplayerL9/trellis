@@ -32,3 +32,6 @@ pub mod pixel_font;
 pub mod text;
 
 pub use ecolor::Color32;
+
+/// Largest integer buffer scale surfaces are drawn at (matches `display.scale`'s cap).
+pub const MAX_BUFFER_SCALE: u32 = 4;

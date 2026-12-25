@@ -11,7 +11,7 @@ use chrono::Local;
 use egui::{Context, ViewportBuilder};
 use trellis_shell::bar::render_status_bar;
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
-use trellis_shell::theme::ResolvedTheme;
+use trellis_shell::theme::{ResolvedTheme, apply_to_ctx};
 
 struct ShellApp {
     shared: Arc<Mutex<LiveShellState>>,
@@ -28,7 +28,7 @@ impl eframe::App for ShellApp {
 
         let theme = ResolvedTheme::current(&snapshot.config.theme);
         if self.last_theme != Some(theme) {
-            theme.apply_to_ctx(&ctx);
+            apply_to_ctx(&theme, &ctx);
             self.last_theme = Some(theme);
         }
 

@@ -1,0 +1,33 @@
+[package]
+name = "trellis-lock"
+description = "Screen locker for Wayland compositors with ext-session-lock: password and fingerprint at the same time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trellis-lock"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+libc.workspace = true
+smithay-client-toolkit.workspace = true
+thiserror.workspace = true
+tracing-subscriber.workspace = true
+trellis-draw = { workspace = true, features = ["text"] }
+trellis-proto.workspace = true
+xkbcommon.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+trellis-comp.workspace = true
+trellis-draw = { workspace = true, features = ["testing"] }

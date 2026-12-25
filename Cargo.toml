@@ -10,6 +10,7 @@ members = [
     "crates/trellis-boot-guard",
     "crates/trellis-rhai-host",
     "crates/trellis-sandbox",
+    "crates/trellis-lock",
     "crates/trellis-mcp",
     "crates/trellis-notify",
     "crates/trellis-client",
@@ -56,6 +57,7 @@ print_stderr = "warn"
 trellis-proto = { path = "crates/trellis-proto" }
 trellis-draw = { path = "crates/trellis-draw", default-features = false }
 trellis-supervisor = { path = "crates/trellis-supervisor" }
+trellis-lock = { path = "crates/trellis-lock" }
 trellis-notify = { path = "crates/trellis-notify" }
 trellis-tray = { path = "crates/trellis-tray" }
 trellis-sandbox = { path = "crates/trellis-sandbox" }
@@ -95,6 +97,7 @@ ecolor = "0.37.0"
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
 smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop", "xwayland"] }
 smithay-client-toolkit = { version = "0.19.2", default-features = false }
+xkbcommon = { version = "0.8", default-features = false }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }

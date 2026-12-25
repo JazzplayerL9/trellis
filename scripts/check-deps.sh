@@ -33,6 +33,7 @@ ALLOW = {
     "trellis-speak": {"trellis-proto"},
     "trellis-web": set(),
     "trellis-workbench": {"trellis-client", "trellis-mcp", "trellis-proto", "trellis-sandbox"},
+    "trellis-lock": {"trellis-draw", "trellis-proto"},  # a program as well
     # Programs.
     "trellis-ai": {
         "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot", "trellis-workbench",
@@ -40,7 +41,8 @@ ALLOW = {
     "trellis-boot-guard": {"trellis-proto"},
     "trellis-comp": {"trellis-pointer", "trellis-proto"},
     "trellis-shell": {
-        "trellis-draw", "trellis-notify", "trellis-proto", "trellis-rhai-host", "trellis-tray",
+        "trellis-draw", "trellis-lock", "trellis-notify", "trellis-proto", "trellis-rhai-host",
+        "trellis-tray",
     },
     "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},
@@ -59,7 +61,7 @@ ONLY = {
     "seccompiler": {"trellis-sandbox"},
     "skrifa": {"trellis-draw"},
     "smithay": {"trellis-comp"},
-    "smithay-client-toolkit": {"trellis-shell"},
+    "smithay-client-toolkit": {"trellis-lock", "trellis-shell"},
 }
 
 packages = json.load(sys.stdin)["packages"]

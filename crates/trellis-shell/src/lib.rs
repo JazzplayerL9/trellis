@@ -21,6 +21,8 @@
 //!   [`trellis_proto::StateDelta`] updates into shared state and triggers event-driven
 //!   repaints only when desktop state actually changes.
 //! - [`text`], [`canvas`] and [`pixel_font`]: drawing, from the crate `trellis-draw`.
+//! - [`lock_screen`], [`pam`] and [`wayland_connect`]: from the crate `trellis-lock`;
+//!   `trellis-shell --lock` and `trellis-safe-shell --lock` run it in their own process.
 //! - [`tray`]: the system tray (`StatusNotifierItem` watcher + host on a `zbus` thread, icon
 //!   decoding and theme lookup, dbusmenu parsing and the popup menu's layout and input);
 //!   the bar draws it and hosts the menu's overlay surface ([`layer_shell`]).
@@ -45,22 +47,21 @@ pub mod gallery;
 pub mod ipc_client;
 pub mod launcher;
 pub mod layer_shell;
-pub mod lock_screen;
 pub mod note_popup;
 pub mod notify;
 pub mod osd;
-pub mod pam;
 pub mod power_menu;
 pub mod status_icons;
 pub mod stay_awake;
 pub mod theme;
 pub mod tray;
-pub mod wayland_connect;
 pub mod widgets;
 
 /// The drawing of every surface lives in `trellis-draw`; these are its modules under their names
 /// from before.
 pub use trellis_draw::{canvas, pixel_font, text};
+/// The lock screen lives in `trellis-lock`, with what every Wayland client of ours needs.
+pub use trellis_lock::{lock_screen, pam, wayland_connect};
 
 pub use layer_shell::{LayerShellClient, LayerShellError};
 pub use lock_screen::{

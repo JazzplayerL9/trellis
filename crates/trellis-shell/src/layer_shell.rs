@@ -330,8 +330,7 @@ impl LayerBarState {
     }
 }
 
-/// Largest integer buffer scale the shell surfaces honour (matches `display.scale`'s cap).
-pub const MAX_BUFFER_SCALE: u32 = 4;
+pub use trellis_draw::MAX_BUFFER_SCALE;
 
 // Bar geometry, in logical pixels (multiplied by the buffer scale when drawing).
 //
