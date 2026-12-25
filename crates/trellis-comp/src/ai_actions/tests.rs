@@ -394,6 +394,83 @@ fn only_known_applications_start_and_without_a_shell() -> TestResult {
     Ok(())
 }
 
+/// A document inside a trusted folder opens in the user's default application, as one argument.
+#[test]
+fn a_document_opens_in_the_default_application() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut desk = Desk::new("open", TrellisConfig::default())?;
+    let out = desk.dir.join("out");
+    let script = format!("{{ printf '%s|' \"$@\"; echo end; }} > '{}'", out.display());
+    let program = desk.script("viewer", &script)?;
+    let (apps, home) = (desk.dir.join("applications"), desk.dir.join("home"));
+    std::fs::create_dir_all(&apps)?;
+    std::fs::create_dir_all(home.join("Projects"))?;
+    let private = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(home.join("Projects"), private)?;
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=V\nExec={} --view %f\n",
+        program.display()
+    );
+    std::fs::write(apps.join("viewer.desktop"), entry)?;
+    std::fs::write(
+        apps.join("mimeinfo.cache"),
+        "[MIME Cache]\ntext/plain=viewer.desktop;\n",
+    )?;
+    let open = |path: &str| DesktopAction::OpenDocument {
+        path: path.to_owned(),
+    };
+    let ask = open("~/Projects/a b;$(id).txt");
+    assert_eq!(desk.code(&ask), Some(ActionErrorCode::Unsupported));
+
+    let handlers = Handlers::new(&[], vec![apps]);
+    desk.actions = ActionServer::isolated().with_documents(home.clone(), handlers.clone());
+    let file = home.join("Projects/a b;$(id).txt");
+    assert_eq!(desk.code(&ask), Some(ActionErrorCode::NotFound));
+    assert!(home.join("TrellisWorkspace").is_dir(), "made on first use");
+    std::fs::write(&file, "hi")?;
+    let report = desk.act(&ask)?;
+    assert!(
+        report.summary.contains("a b;$(id).txt in viewer"),
+        "{}",
+        report.summary
+    );
+    assert_eq!(
+        read_when_done(&out)?,
+        format!("--view|{}|end\n", file.canonicalize()?.display())
+    );
+
+    // Its window will not take the focus from the user's.
+    desk.map("editor");
+    assert!(!desk.server.state().focus_on_map(None, "viewer").0);
+
+    std::fs::remove_file(&out)?;
+    std::fs::write(home.join("secret.txt"), "secret")?;
+    assert_eq!(
+        desk.code(&open("~/secret.txt")),
+        Some(ActionErrorCode::Invalid)
+    );
+    // Swapped between the decision and the start.
+    let Opening { found, app } =
+        open_document::prepare(&home, &handlers, "~/Projects/a b;$(id).txt")?;
+    std::fs::remove_file(&file)?;
+    std::os::unix::fs::symlink(home.join("secret.txt"), &file)?;
+    let started = desk
+        .actions
+        .start(&mut desk.server, &app, false, || found.is_still_there());
+    assert_eq!(started.map_err(|e| e.code), Err(ActionErrorCode::Failed));
+    let mut config = TrellisConfig::default();
+    config
+        .ai
+        .actions
+        .allow
+        .retain(|group| *group != ActionGroup::Open);
+    desk.server.state_mut().apply_config(config)?;
+    assert_eq!(desk.code(&ask), Some(ActionErrorCode::NotAllowed));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!out.exists(), "nothing else was started");
+    Ok(())
+}
+
 /// "Open btop": the entry says `Terminal=true`, and a real `foot` opens a window running it.
 #[test]
 fn a_terminal_program_opens_in_a_terminal_of_its_own() -> TestResult {

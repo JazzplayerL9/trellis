@@ -24,6 +24,10 @@
 //! when it maps, so that it does not take the keyboard from the user
 //! (`wayland_headless::ai_windows`).
 //!
+//! # Documents
+//! `open_document` starts an application the same way, with one argument more; which documents
+//! and applications is decided in [`crate::open_document`].
+//!
 //! # Closing
 //! Only a window on a tag that is being shown. Whether an id is "fresh" cannot be known here,
 //! but this rule makes it matter less: the user sees what is asked to close, and any dialog
@@ -60,6 +64,8 @@ use trellis_proto::{
 
 use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component, session_env};
 use crate::launcher::program_on_path;
+use crate::open_document::handler::Handlers;
+use crate::open_document::{self, Opening, create_workspace};
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::tags::TagMask;
 use crate::terminal_app::{RUN_IN_TERMINAL_FLAG, RUNNER_PROGRAM};
@@ -92,6 +98,8 @@ pub struct ActionServer {
     /// `brightnessctl`, when brightness may be changed.
     brightness_tool: Option<PathBuf>,
     running: Vec<LevelChange>,
+    /// The user's home and default applications, when documents may be opened.
+    documents: Option<(PathBuf, Handlers)>,
 }
 
 /// A volume or brightness change whose tool is still running.
@@ -122,6 +130,7 @@ impl ActionServer {
             volume_tool: None,
             brightness_tool: None,
             running: Vec::new(),
+            documents: None,
         }
     }
 
@@ -142,6 +151,10 @@ impl ActionServer {
             volume_tool: Some("wpctl".into()),
             brightness_tool: Some("brightnessctl".into()),
             running: Vec::new(),
+            documents: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| (home, Handlers::live(application_dirs()))),
         }
     }
 
@@ -149,6 +162,14 @@ impl ActionServer {
     #[must_use]
     pub fn with_app_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.app_dirs = dirs;
+        self
+    }
+
+    /// Opens documents in the trusted folders below `home` with `handlers` (tests: a temporary
+    /// one).
+    #[must_use]
+    pub fn with_documents(mut self, home: PathBuf, handlers: Handlers) -> Self {
+        self.documents = Some((home, handlers));
         self
     }
 
@@ -228,6 +249,7 @@ impl ActionServer {
         }
         match action {
             DesktopAction::LaunchApp { app_id } => Step::Done(self.launch(server, app_id)),
+            DesktopAction::OpenDocument { path } => Step::Done(self.open(server, path)),
             DesktopAction::CloseWindow { window_id }
                 if server.state().core.has_window(*window_id)
                     && !server.state().core.is_on_display(*window_id) =>
@@ -284,23 +306,63 @@ impl ActionServer {
     }
 
     fn launch(&mut self, server: &mut HeadlessWaylandServer, app_id: &str) -> ActionResult {
-        if server.spawns_frozen() {
-            return Err(ActionError::new(
-                ActionErrorCode::Failed,
-                "Trellis is reloading; try again in a few seconds.",
-            ));
-        }
         let app = find_app(&self.app_dirs, app_id).ok_or_else(|| {
             ActionError::new(
                 ActionErrorCode::NotFound,
                 "No installed application has that id. Call list_apps and use one of its ids.",
             )
         })?;
+        // As for the launcher: a terminal program survives a reload in a session of its own.
+        self.start(server, &app, server.terminal_sessions_enabled(), || true)?;
+        Ok(done(
+            format!(
+                "Started {app_id}. Its window opens on the tag being viewed, without taking the \
+                 focus from the window the user is in; call desktop_state in a moment for its id."
+            ),
+            None,
+        ))
+    }
+
+    /// Opens a document in the user's default application; see [`crate::open_document`].
+    fn open(&mut self, server: &mut HeadlessWaylandServer, asked: &str) -> ActionResult {
+        let Some((home, handlers)) = &self.documents else {
+            return Err(ActionError::new(
+                ActionErrorCode::Unsupported,
+                "Documents cannot be opened in this session.",
+            ));
+        };
+        create_workspace(home);
+        let Opening { found, app } = open_document::prepare(home, handlers, asked)?;
+        // Never in a shell session: those are given their command as one line of text.
+        self.start(server, &app, false, || found.is_still_there())?;
+        Ok(done(
+            format!(
+                "Opened {} in {}. If it opens a new window, that is on the tag being viewed and \
+                 does not take the focus.",
+                found.name(),
+                app.id
+            ),
+            None,
+        ))
+    }
+
+    /// Starts `app`, if `still_right` says so at the last moment.
+    fn start(
+        &mut self,
+        server: &mut HeadlessWaylandServer,
+        app: &InstalledApp,
+        sessions: bool,
+        still_right: impl FnOnce() -> bool,
+    ) -> Result<(), ActionError> {
+        let failed = |why: String| Err(ActionError::new(ActionErrorCode::Failed, why));
+        if server.spawns_frozen() {
+            return failed("Trellis is reloading; try again in a few seconds.".to_owned());
+        }
+        let app_id = &app.id;
         let env = app_env(server);
         let path = env.get("PATH").map(std::ffi::OsStr::new);
-        // As for the launcher: a terminal program survives a reload in a session of its own.
-        let sessions = server.terminal_sessions_enabled() && program_on_path(RUNNER_PROGRAM, path);
-        let argv = app_command(&app, &self.app_wrapper, sessions);
+        let sessions = sessions && program_on_path(RUNNER_PROGRAM, path);
+        let argv = app_command(app, &self.app_wrapper, sessions);
         for program in [
             app.argv.first().map(String::as_str),
             app.terminal.then_some(TERMINAL),
@@ -309,30 +371,22 @@ impl ActionServer {
         .flatten()
         {
             if !program_on_path(program, path) {
-                return Err(ActionError::new(
-                    ActionErrorCode::Failed,
-                    format!("`{app_id}` needs the program `{program}`, which is not installed."),
+                return failed(format!(
+                    "`{app_id}` needs the program `{program}`, which is not installed."
                 ));
             }
+        }
+        if !still_right() {
+            return failed("The document changed just now; try again.".to_owned());
         }
         let unit = scope_name(app_id, self.runner.random());
         match self.runner.start(&unit, &argv, &env) {
             Ok(pid) => {
                 tracing::info!(app_id, pid, %unit, "launched an application for the AI");
                 server.state_mut().expect_ai_window(app_id);
-                Ok(done(
-                    format!(
-                        "Started {app_id}. Its window opens on the tag being viewed, without \
-                         taking the focus from the window the user is in; call desktop_state \
-                         in a moment for its id."
-                    ),
-                    None,
-                ))
+                Ok(())
             }
-            Err(err) => Err(ActionError::new(
-                ActionErrorCode::Failed,
-                format!("`{app_id}` could not be started: {err}"),
-            )),
+            Err(err) => failed(format!("`{app_id}` could not be started: {err}")),
         }
     }
 }
@@ -486,6 +540,7 @@ fn change_windows(core: &mut CompositorCore, action: &DesktopAction) -> ActionRe
         DesktopAction::SwitchTag(view) => switch_tag(core, view),
         DesktopAction::Arrange(arrangement) => arrange(core, arrangement),
         DesktopAction::LaunchApp { .. }
+        | DesktopAction::OpenDocument { .. }
         | DesktopAction::CloseWindow { .. }
         | DesktopAction::SetVolume { .. }
         | DesktopAction::SetBrightness { .. }

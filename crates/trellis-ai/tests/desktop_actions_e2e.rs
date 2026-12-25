@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use trellis_comp::ai_actions::ActionServer;
+use trellis_comp::open_document::handler::Handlers;
 use trellis_comp::supervisor_bridge::SupervisorBridge;
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::{ActionGroup, ClientRole, TrellisConfig, WmState};
@@ -33,7 +34,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 type AnyError = Box<dyn std::error::Error>;
 type TestResult = Result<(), AnyError>;
 
-const ALL_BUT_CLOSE: &str = "focus,move,tags,arrange,launch,volume,brightness";
+const ALL_BUT_CLOSE: &str = "focus,move,tags,arrange,launch,open,volume,brightness";
 
 /// Supervisor, compositor and bridge, running.
 struct Desktop {
@@ -89,6 +90,10 @@ impl Desktop {
         )?;
         let mut actions = ActionServer::isolated()
             .with_app_dirs(vec![dir.join("data/applications")])
+            .with_documents(
+                dir.join("home"),
+                Handlers::new(&[], vec![dir.join("data/applications")]),
+            )
             .with_level_tools(levels.clone(), levels);
         let mut bridge = SupervisorBridge::spawn(socket.clone());
         let srv = Arc::new(Mutex::new(server));
@@ -544,6 +549,43 @@ fn focus_float_order_and_layout_really_change() -> TestResult {
     Ok(())
 }
 
+/// From the model's call to the application, and what the audit log keeps of it.
+#[test]
+fn a_document_opens_and_only_what_was_opened_is_logged() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let desktop = Desktop::start("open", &TrellisConfig::default())?;
+    let launched = install_app(&desktop.dir, "viewer")?;
+    std::fs::write(
+        desktop.dir.join("data/applications/mimeinfo.cache"),
+        "[MIME Cache]\ntext/markdown=viewer.desktop;\n",
+    )?;
+    let folder = desktop.dir.join("home/Projects");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::write(folder.join("plan.md"), "# Plan")?;
+    std::fs::write(folder.join("salary.sh"), "id")?;
+    let _windows = Windows::open(&desktop, &["browser"])?;
+    let mut mcp = Mcp::start(&desktop, Some(ALL_BUT_CLOSE))?;
+    connected(&mut mcp)?;
+    let reason = mcp.refusal("open_document", &json!({ "path": "~/Projects/salary.sh" }))?;
+    assert!(reason.contains("source code"), "{reason}");
+    assert!(!launched.exists());
+    let told = mcp.call("open_document", &json!({ "path": "~/Projects/plan.md" }))??;
+    assert!(told.contains("plan.md in viewer"), "{told}");
+    eventually("it opens", || {
+        Ok(std::fs::read_to_string(&launched).is_ok_and(|t| t == "1 wayland-aiact-0\n"))
+    })?;
+    let mut logs = String::new();
+    for file in ["actions.jsonl", "refused.jsonl"] {
+        logs += &std::fs::read_to_string(desktop.dir.join("state/trellis/audit").join(file))?;
+    }
+    assert!(
+        logs.contains("plan.md") && !logs.contains("salary"),
+        "{logs}"
+    );
+    Ok(())
+}
+
 #[test]
 fn hostile_calls_change_nothing() -> TestResult {
     let desktop = Desktop::start("hostile", &TrellisConfig::default())?;
@@ -615,6 +657,7 @@ fn blackout_and_the_lock_refuse_everything() -> TestResult {
         ("switch_tag", json!({ "tag": 2 })),
         ("move_window", json!({ "window_id": browser, "tag": 2 })),
         ("launch_app", json!({ "app_id": "term" })),
+        ("open_document", json!({ "path": "~/Projects/a.md" })),
         ("set_volume", json!({ "percent": 5 })),
     ];
 

@@ -313,7 +313,7 @@ endpoint = "http://127.0.0.1:8080"   # an OpenAI-compatible server, plain HTTP
 max_tool_rounds = 8             # 1 to 32
 
 [ai.actions]
-allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "conjure"]
+allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "brightness", "conjure"]
 ```
 
 - **Providers.** `claude` runs the Claude Code program (`claude`), `gemini` the Antigravity
@@ -324,6 +324,12 @@ allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "
 - **Actions** in the list run without asking you. `allow = []` makes the AI read-only. `close`
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
+- **Documents.** `open` lets the AI open a document of yours in its default application, without
+  asking: plain text, Markdown, CSV, PDF and pictures, only in `~/Projects` and
+  `~/TrellisWorkspace` (made the first time it is needed). Programs, scripts, source code, office
+  files, web pages, hidden files, links that lead out of those folders and anything elsewhere are
+  refused. **The AI can then look at the window**, so with `open` it can read those documents, and
+  what it reads goes to its provider. A list of `allow` you wrote yourself needs `"open"` added.
 - **Commands.** `terminal`, also off by default, lets the AI propose a command in the chat panel.
   Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it;
   if a note about memory was waiting for Ctrl+Enter just then, only the click runs it), in a new

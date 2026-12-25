@@ -5,10 +5,12 @@
 //! argv vector the same way. This module is that one implementation (it used to live in
 //! `trellis-shell`'s launcher). It follows the [Desktop Entry Specification, "The Exec key"]:
 //! quoting with `"`/`'`, backslash escapes, and the `%f %F %u %U %i %c %k %%` field codes, for
-//! a launch **without** files or URLs. The result is only ever passed straight to `exec`;
-//! no shell is involved, so shell metacharacters are plain text.
+//! a launch **without** files or URLs, or with one document ([`expand_exec_for_file`]). The
+//! result is only ever passed straight to `exec`; no shell is involved, so shell metacharacters are plain text.
 //!
 //! [Desktop Entry Specification, "The Exec key"]: https://specifications.freedesktop.org/desktop-entry-spec/latest/exec-variables.html
+
+use std::path::Path;
 
 /// Values substituted for the `%c`, `%i`, and `%k` field codes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,9 +49,76 @@ pub fn sanitize_exec_tokens(exec: &str) -> Vec<String> {
 pub fn expand_exec(exec: &str, ctx: &ExecContext) -> Vec<String> {
     let mut out = Vec::new();
     for (token, quoted) in split_exec_tokens(exec) {
-        expand_token(&token, quoted, ctx, &mut out);
+        expand_token(&token, quoted, ctx, None, &mut out);
     }
     out
+}
+
+/// [`expand_exec`] for a launch with one file, named by its absolute path. `%f %F` become the
+/// path and `%u %U` its `file:` URL, as an argument of its own or as the value of an option
+/// (`--open=%f`).
+///
+/// `None` unless the file ends up in the command line exactly once, or if it is not an absolute
+/// path in UTF-8. Also `None` if the code is inside other text, as in `sh -c "view %f"`: there
+/// a shell would read the file's name as part of its script.
+#[must_use]
+pub fn expand_exec_for_file(exec: &str, ctx: &ExecContext, file: &Path) -> Option<Vec<String>> {
+    let path = file.to_str().filter(|_| file.is_absolute())?;
+    let names = FileNames {
+        path,
+        url: &file_url(path),
+    };
+    let mut out = Vec::new();
+    let mut times = 0_usize;
+    for (token, quoted) in split_exec_tokens(exec) {
+        if has_file_code(&token) && !is_file_argument(&token) {
+            return None;
+        }
+        times = times.saturating_add(expand_token(&token, quoted, ctx, Some(names), &mut out));
+    }
+    (times == 1).then_some(out)
+}
+
+/// Whether `token` contains `%f`, `%F`, `%u` or `%U`.
+fn has_file_code(token: &str) -> bool {
+    let mut chars = token.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' && matches!(chars.next(), Some('f' | 'F' | 'u' | 'U')) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `token` is one file code, alone or after `-option=`.
+fn is_file_argument(token: &str) -> bool {
+    let (option, code) = token.rsplit_once('=').unwrap_or(("-", token));
+    matches!(code, "%f" | "%F" | "%u" | "%U")
+        && option.starts_with('-')
+        && option
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+/// The two ways to name a file.
+#[derive(Clone, Copy)]
+struct FileNames<'a> {
+    path: &'a str,
+    url: &'a str,
+}
+
+/// The `file:` URL of an absolute path. Everything but unreserved characters and `/` is encoded.
+fn file_url(path: &str) -> String {
+    use std::fmt::Write as _;
+    let mut url = String::from("file://");
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            url.push(char::from(byte));
+        } else {
+            let _ = write!(url, "%{byte:02X}");
+        }
+    }
+    url
 }
 
 /// Tokenizes with double/single quotes and backslash escapes; returns `(token, was_quoted)`.
@@ -105,14 +174,22 @@ fn split_exec_tokens(exec: &str) -> Vec<(String, bool)> {
     out
 }
 
-fn expand_token(token: &str, quoted: bool, ctx: &ExecContext, out: &mut Vec<String>) {
+/// Adds what `token` stands for to `out`. Returns how often `file` is in it.
+fn expand_token(
+    token: &str,
+    quoted: bool,
+    ctx: &ExecContext,
+    file: Option<FileNames<'_>>,
+    out: &mut Vec<String>,
+) -> usize {
     if token == "%i" {
         if let Some(icon) = &ctx.icon {
             out.push("--icon".to_owned());
             out.push(icon.clone());
         }
-        return;
+        return 0;
     }
+    let mut times = 0_usize;
     let mut result = String::with_capacity(token.len());
     let mut had_code = false;
     let mut chars = token.chars();
@@ -124,8 +201,13 @@ fn expand_token(token: &str, quoted: bool, ctx: &ExecContext, out: &mut Vec<Stri
         match chars.next() {
             // `%%` unescapes to `%`; a trailing lone `%` is kept literally.
             Some('%') | None => result.push('%'),
-            // File/URL codes: we never pass files, so the whole argument is meaningless.
-            Some('f' | 'F' | 'u' | 'U' | 'd' | 'D' | 'n' | 'N') => return,
+            Some(code @ ('f' | 'F' | 'u' | 'U')) if file.is_some() => {
+                let is_path = matches!(code, 'f' | 'F');
+                result.push_str(file.map_or("", |f| if is_path { f.path } else { f.url }));
+                times = times.saturating_add(1);
+            }
+            // File/URL codes without a file: the whole argument is meaningless.
+            Some('f' | 'F' | 'u' | 'U' | 'd' | 'D' | 'n' | 'N') => return 0,
             Some('c') => {
                 had_code = true;
                 result.push_str(ctx.name.as_deref().unwrap_or_default());
@@ -139,14 +221,44 @@ fn expand_token(token: &str, quoted: bool, ctx: &ExecContext, out: &mut Vec<Stri
         }
     }
     if result.is_empty() && (had_code || !quoted) {
-        return;
+        return 0;
     }
     out.push(result);
+    times
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_one_argument_exactly_once() {
+        let file = Path::new("/a b/%f;$x.txt");
+        let with = |exec: &str| expand_exec_for_file(exec, &ExecContext::default(), file);
+        let argv = |args: &[&str]| Some(args.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(with("v %f"), argv(&["v", "/a b/%f;$x.txt"]));
+        assert_eq!(
+            with("v --at=%F -n"),
+            argv(&["v", "--at=/a b/%f;$x.txt", "-n"])
+        );
+        assert_eq!(with("v %u"), argv(&["v", "file:///a%20b/%25f%3B%24x.txt"]));
+        assert_eq!(with("v"), None);
+        assert_eq!(with("v %f %u"), None);
+        assert_eq!(with("v %d"), None);
+        assert_eq!(with("v \"%f\""), argv(&["v", "/a b/%f;$x.txt"]));
+        // Text that another program would read as a script or an address.
+        for exec in [
+            "sh -c \"v %f\"",
+            "sh -c v\\ %f",
+            "sh -c 'x=%f'",
+            "env F=%f v",
+            "v dvd://%f",
+        ] {
+            assert_eq!(with(exec), None, "{exec}");
+        }
+        let relative = expand_exec_for_file("v %f", &ExecContext::default(), Path::new("-x"));
+        assert_eq!(relative, None);
+    }
 
     #[test]
     fn autostart_exec_lines_split_into_argv_without_a_shell() {

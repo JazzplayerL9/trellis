@@ -387,3 +387,11 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | **`bemenu`** | GPL-3.0-or-later / LGPL-3.0-or-later *(run by the launcher; only its look is followed)* | The menu's layout and colors, as Trellis themes the launcher. |
 | **shpool** (`SHPOOL_SESSION_NAME`) | Apache-2.0 *(run as a program)* | Finding the programs inside a kept terminal by the session name in their environment. |
 | **wlr-layer-shell-unstable-v1** | MIT *(public protocol)* | An `overlay` surface with the exclusive keyboard, above fullscreen windows. |
+
+## Opening documents for the AI (`trellis-comp`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **MIME Applications Associations** and **Desktop Entry Specification** (freedesktop.org) | *(public specifications)* | Finding the default application in `mimeapps.list` and `mimeinfo.cache`, and giving it the file through `%f`/`%u`. |
+| **`xdg-desktop-portal`** (`OpenURI.OpenFile`) | LGPL-2.1-or-later *(public D-Bus API; behavior reference only, zero code copied)* | Deciding about an open file rather than about a path. |
+| **VS Code** (Workspace Trust) and **Zed** (worktree trust) | MIT / GPL-3.0-or-later *(documented behavior only; zero code copied)* | Treating a project's source files as something an editor may run. |

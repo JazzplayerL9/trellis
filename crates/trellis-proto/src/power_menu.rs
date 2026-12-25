@@ -155,6 +155,7 @@ mod tests {
             | A::SwitchTag(_)
             | A::Arrange(_)
             | A::LaunchApp { .. }
+            | A::OpenDocument { .. }
             | A::CloseWindow { .. }
             | A::SetVolume { .. }
             | A::SetBrightness { .. }

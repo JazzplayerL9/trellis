@@ -17,7 +17,8 @@
 //! [`ActionLog`] appends one JSON object per line, mode 0600, and keeps at most two files of
 //! [`MAX_LOG_BYTES`] for what was done and two for what was refused, so a flood of refusals
 //! cannot push out what happened. No text the model chose gets in: windows are ids, an
-//! application or output name is kept only if it exists here ([`DesktopAction::for_log`]), and
+//! application or output name is kept only if it exists here, a document's path only if the
+//! document was opened ([`DesktopAction::for_log`]), and
 //! a refusal is a code. The folder is not the one the providers' programs run in, and a
 //! symbolic link or other special file in the log's place is refused. Refusals during a
 //! blackout are not logged: a blackout leaves no trace of what was attempted.
@@ -417,6 +418,7 @@ impl ActionDesk {
             action: action.for_log(
                 |id| result.is_ok() || find_app(&self.app_dirs, id).is_some(),
                 |name| outputs.iter().any(|output| output == name),
+                result.is_ok(),
             ),
             result: LoggedResult::from(result),
         };

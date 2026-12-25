@@ -462,6 +462,7 @@ fn the_local_loop_runs_a_tool_on_the_real_desktop_server_and_sends_the_result_ba
             "arrange",
             "list_apps",
             "launch_app",
+            "open_document",
             "set_volume",
             "set_brightness",
             "widget_reference",
