@@ -1154,7 +1154,11 @@ mod tests {
         assert_eq!(awake.level(), Sleep, "one second left");
         awake.apply(AwakeCommand::Blank);
         awake.apply(AwakeCommand::Lock);
-        assert_eq!(end(&awake), Some(1060), "the screen has nothing to do with it");
+        assert_eq!(
+            end(&awake),
+            Some(1060),
+            "the screen has nothing to do with it"
+        );
         clock.store(1060, Ordering::SeqCst);
         assert!(awake.tick(Instant::now()));
         assert_eq!((awake.level(), end(&awake)), (Off, None));
@@ -1319,7 +1323,11 @@ mod tests {
         for words in [&["on", "--for", "2h"][..], &["on", "--for=1h30m"]] {
             let out = run_cli(&args(words), &dir, wait);
             assert_eq!(out.exit_code, 0, "{words:?}: {}", out.text);
-            let time = if words.len() == 3 { "2 h" } else { "1 h 30 min" };
+            let time = if words.len() == 3 {
+                "2 h"
+            } else {
+                "1 h 30 min"
+            };
             let told = out.text.contains(&format!("turns itself off: in {time}\n"));
             assert!(told, "{words:?}: {}", out.text);
         }

@@ -29,9 +29,7 @@ use tracing::warn;
 
 use crate::awake_reload::HOLD_TIMEOUT;
 use crate::logind::LogindBus;
-use crate::stay_awake::{
-    InhibitCall, SleepBlocker as _, ThreadedSleepBlocker, read_capped,
-};
+use crate::stay_awake::{InhibitCall, SleepBlocker as _, ThreadedSleepBlocker, read_capped};
 
 /// What the lock covers.
 pub const POWER_KEY_WHAT: &str = "handle-power-key";

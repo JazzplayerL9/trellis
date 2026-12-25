@@ -22,8 +22,19 @@ use crate::tray::{MenuSnapshot, TrayCommand};
 /// Layer-shell namespace of the menu surface.
 pub const TRAY_MENU_NAMESPACE: &str = "trellis-tray-menu";
 
+/// Whose menu it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuOwner {
+    /// A tray icon's: the tray thread publishes it and hears about clicks.
+    Tray,
+    /// The stay-awake cup's (`layer_shell/awake_menu.rs`).
+    Cup,
+}
+
 /// The open menu's surface and state.
 pub(super) struct MenuSurface {
+    owner: MenuOwner,
+    anchor_x: i32,
     layer: LayerSurface,
     pool: Option<SlotPool>,
     ui: MenuUi,
@@ -43,6 +54,15 @@ pub(super) struct MenuSurface {
 const SCROLL_PX_PER_ROW: f64 = 10.0;
 
 impl MenuSurface {
+    pub(super) const fn owner(&self) -> MenuOwner {
+        self.owner
+    }
+
+    /// Logical x the menu was opened at.
+    pub(super) const fn anchor_x(&self) -> i32 {
+        self.anchor_x
+    }
+
     /// Adds one axis event and returns the whole rows to scroll by.
     fn scroll_rows(&mut self, axis: AxisScroll) -> i32 {
         if axis.discrete != 0 {
@@ -79,7 +99,11 @@ impl LayerBarState {
             .and_then(|t| t.model.lock().ok().and_then(|m| m.menu.clone()));
         let Some(snap) = snapshot else {
             self.dismissed_menu = None;
-            if self.menu.is_some() {
+            if self
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.owner == MenuOwner::Tray)
+            {
                 self.close_menu(false);
             }
             return;
@@ -87,22 +111,30 @@ impl LayerBarState {
         if self.dismissed_menu == Some(snap.serial) {
             return;
         }
-        if let Some(m) = &mut self.menu
-            && m.ui.serial() == snap.serial
-            && m.ui.item_key == snap.item_key
-        {
-            if m.revision != snap.revision || m.ui.root() != &snap.root {
-                m.ui.refresh(&snap);
-                m.revision = snap.revision;
-                self.draw_menu();
-            }
-            return;
+        if !self.refresh_menu(&snap) {
+            self.open_menu_surface(&snap, MenuOwner::Tray);
         }
-        self.open_menu_surface(&snap);
+    }
+
+    /// Shows `snap` in the open menu if it is a newer state of the same one.
+    pub(super) fn refresh_menu(&mut self, snap: &MenuSnapshot) -> bool {
+        let Some(m) = self
+            .menu
+            .as_mut()
+            .filter(|m| m.ui.serial() == snap.serial && m.ui.item_key == snap.item_key)
+        else {
+            return false;
+        };
+        if m.revision != snap.revision || m.ui.root() != &snap.root {
+            m.ui.refresh(snap);
+            m.revision = snap.revision;
+            self.draw_menu();
+        }
+        true
     }
 
     /// Creates the overlay surface for `snap` (replacing any open menu).
-    fn open_menu_surface(&mut self, snap: &MenuSnapshot) {
+    pub(super) fn open_menu_surface(&mut self, snap: &MenuSnapshot, owner: MenuOwner) {
         self.menu = None;
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(
@@ -118,6 +150,8 @@ impl LayerBarState {
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
         self.menu = Some(MenuSurface {
+            owner,
+            anchor_x: snap.anchor_x,
             layer,
             pool: None,
             ui: MenuUi::new(snap),
@@ -136,12 +170,18 @@ impl LayerBarState {
     /// surface keeps swallowing the user's clicks and keys.
     pub(super) fn close_menu(&mut self, notify: bool) {
         if let Some(m) = self.menu.take() {
-            self.dismissed_menu = Some(m.ui.serial());
+            let of_tray = m.owner == MenuOwner::Tray;
+            if of_tray {
+                self.dismissed_menu = Some(m.ui.serial());
+            }
             drop(m);
             if let Err(e) = self.conn.flush() {
                 tracing::debug!(error = %e, "flushing the closed tray menu failed");
             }
-            if notify && let Some(tray) = &self.tray {
+            if notify
+                && of_tray
+                && let Some(tray) = &self.tray
+            {
                 tray.send(TrayCommand::CloseMenu);
             }
         }
@@ -282,6 +322,14 @@ impl LayerBarState {
     }
 
     fn apply_menu_action(&mut self, action: MenuAction) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.owner == MenuOwner::Cup)
+        {
+            self.awake_menu_action(action);
+            return;
+        }
         let key = self.menu.as_ref().map(|m| m.ui.item_key.clone());
         let (Some(key), Some(tray)) = (key, self.tray.clone()) else {
             return;

@@ -100,8 +100,8 @@ modules = ["tags", "window_title", "ai_status", "tray", "clock"]
 clock_format = "%a %b %d  %H:%M"   # chrono/strftime syntax; widgets show 12 or 24 hours as this does
 ```
 
-`modules` turns modules on and off; it does not change their order. The battery, volume, tools
-and stay-awake widgets are always shown when there is something to show. `enabled = false` does
+`modules` turns modules on and off; it does not change their order. The tools and the
+stay-awake cup are always there; the battery and the volume are shown when there is one. `enabled = false` does
 not hide the bar of a running `trellis-shell` yet.
 
 ## Tiling
@@ -256,15 +256,28 @@ mask_clipboard_after_blackout = true
 `mask_clipboard_after_blackout` is a rule for AI clients that read the clipboard. No such client
 exists yet, so it changes nothing you can see.
 
-Stay-awake has two levels, on the keyboard or with `trellis-awake`:
+Stay-awake has two levels. The cup on the bar, right of the tools, shows what is on, and rests
+cold while nothing is. Click it for the next level: no idle lock, then no sleep either, then off.
+Right-click it for a time (30 minutes, 1 hour, 2 hours, or until you turn it off), "Screen off
+now" and "Lock now". Rest the pointer on it to read what is on, how much time is left, which app
+keeps the computer awake, and what a click does. The wheel does nothing.
+
+The same on the keyboard and with `trellis-awake`:
 
 | Command | Key | Effect |
 | :-- | :-- | :-- |
 | `trellis-awake on` | `Super+Shift+A` | No idle lock. The screen may still go dark, and wakes unlocked. |
 | `trellis-awake sleep` | `Super+Ctrl+A` | Also blocks suspend and sleep on lid close. |
+| `trellis-awake on --for 1h` | | As `on` or `sleep`, but turns itself off: `45m`, `1h30m`, at most `168h`. |
 | `trellis-awake off` | the same key again | Normal behaviour. |
 | `trellis-awake blank` | `Super+Shift+B` | Screen off now. |
+| `trellis-awake lock` | `Super+Shift+L` | Lock now. |
 | `trellis-awake status` | | What keeps the computer awake. |
+
+A time counts on while the computer sleeps and survives `trellis-reload`. After a crash or a new
+login stay-awake starts from `stay_awake_default`. Clicking the cup or picking another level in its
+menu keeps a time that is running; the keys and `trellis-awake on` or `sleep` without `--for` end
+it. If the system refuses to block sleep, the cup shows an exclamation mark and says so.
 
 ## Startup programs
 

@@ -154,6 +154,9 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+E` | Log out, at once and without asking |
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
 | Volume, mute, microphone mute, brightness, play, next, previous, stop | What the key says, also while locked |
+| **On the cup in the bar** | |
+| Click | Stay awake: no idle lock, then no sleep either, then off |
+| Right-click | Its menu: for 30 minutes, 1 hour, 2 hours or no end; screen off; lock |
 | **On a widget** | |
 | Drag / right-click | Move it / its menu: keep in your tools, float, take off the screen |
 | **In the drawer** | |
@@ -185,7 +188,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Bar, launcher, live settings, volume and brightness keys | Used daily |
 | `trellis-reload`, terminals that survive it | Used daily |
 | Lock screen with password and fingerprint, idle lock | Used daily |
-| Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit is only tested |
+| Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit, times and the cup's clicks are only tested |
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
