@@ -1,5 +1,5 @@
 //! The user's settings that decide what the panel may do: what the AI may ask the user about
-//! (`[ai.actions]`), and `[ai.voice]`.
+//! (`[ai.actions]`), whether it may look things up (`[ai.web]`), and `[ai.voice]`.
 //!
 //! They are read when the panel opens, for each question and each time the user starts to talk,
 //! so that a change in the file counts at once, as it does for `trellis-ai`, which reads the
@@ -27,6 +27,8 @@ pub(super) struct Settings {
     pub(super) voice: AiVoiceConfig,
     /// The file could not be used.
     pub(super) broken: bool,
+    /// Web lookups are on (`[ai.web] search`).
+    pub(super) web: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +41,7 @@ impl Default for Settings {
                 ..AiVoiceConfig::default()
             },
             broken: true,
+            web: false,
         }
     }
 }
@@ -70,12 +73,16 @@ impl Settings {
             actions: config.ai.actions,
             voice: config.ai.voice,
             broken: false,
+            web: config.ai.web.is_on(),
         })
     }
 
-    /// Whether the AI may ask the user about something: a command or a document.
+    /// Whether the AI may need the user's connection: to ask about a command or a document, or
+    /// for a web lookup.
     pub(super) fn asks(&self) -> bool {
-        self.actions.allows(ActionGroup::Terminal) || self.actions.allows(ActionGroup::Open)
+        self.web
+            || self.actions.allows(ActionGroup::Terminal)
+            || self.actions.allows(ActionGroup::Open)
     }
 
     /// Why the user cannot talk, if so.

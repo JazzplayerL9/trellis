@@ -481,7 +481,7 @@ impl Provider for LocalProvider {
             session_id: conversation.id.clone(),
         });
 
-        let mut system = system_prompt(&self.desktop.actions);
+        let mut system = system_prompt(&self.desktop.actions, self.desktop.web);
         if let Some(instructions) = desktop.instructions() {
             system.push_str("\n\n");
             system.push_str(instructions);
@@ -682,6 +682,7 @@ mod tests {
                 args: Vec::new(),
                 question: None,
                 actions: Vec::new(),
+                web: false,
             },
         );
         assert_eq!(provider.url("/props"), "http://127.0.0.1:8080/props");

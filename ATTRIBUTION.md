@@ -439,3 +439,15 @@ Surveyed per Rule #5; notes are in the `//!` docs of the two modules. No code wa
 | **`KWin`** (`src/window.cpp` `isActiveFullScreen`, `src/layers.cpp`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Only the active window may cover everything else. |
 | **niri** (`src/niri.rs`, `src/layout/scrolling.rs`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | The `top` layer goes below a fullscreen window, `overlay` stays above. |
 | **xdg-shell**, **EWMH** (`_NET_WM_STATE_FULLSCREEN`) and **wlr-layer-shell-unstable-v1** | MIT / public specifications | Every request is answered with a configure; a smaller client is centred on black; states and layers. |
+
+## Web lookups (`trellis-web`, `trellis-supervisor`'s `web`, `trellis-ai`'s `search_worker`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Claude Code** (`WebSearch`, `CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION`, `--output-format stream-json`) | Proprietary *(used as an external program)* | The search of the `claude` provider, in a run that has no other tool; where the words, pages and counts are in its output. |
+| **curl** (`--resolve`, `--proto`, `--max-redirs`, `--path-as-is`, `--disable`) | curl license *(used as an external program)* | Fetching from exactly the address that was checked. |
+| **OWASP Server-Side Request Forgery Prevention Cheat Sheet** | CC-BY-SA-4.0 *(ideas only)* | Checking the resolved address, connecting to that one, and checking again after each redirect. |
+| **"The lethal trifecta"** (S. Willison) and **CaMeL** (Debenedetti et al., 2025) | *(published articles)* | Private data, untrusted text and a way out never meet: the search words come from a path the model has no part in. |
+| **RFC 3986**, **RFC 9110**, **RFC 9112**, IANA special-purpose address registries and special-use domain names | *(public specifications)* | Which addresses are accepted, how redirects and response heads are read, which networks are not public. |
+| **WHATWG HTML Standard** §13.2 | CC-BY-4.0 *(behavior reference only)* | Comments, raw text elements and character references when a page is turned into text. |
+| **Landlock** (`LANDLOCK_ACCESS_NET_CONNECT_TCP`) and **seccomp-bpf** | *(kernel interfaces)* | A sandbox that may connect to one TCP port and has no other kind of socket. |

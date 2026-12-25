@@ -29,13 +29,17 @@ use trellis_proto::{
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::action_limits::LAUNCHES_WINDOW;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
-use trellis_supervisor::confirm::MAX_OFFERS;
+use trellis_supervisor::confirm::{MAX_OFFERS, WEB_READ_FILE};
 use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::RoleVerifier;
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
+use trellis_supervisor::web::WebDesk;
 
 #[path = "commands/workshop_calls.rs"]
 mod workshop_calls;
+
+#[path = "commands/web_lookup.rs"]
+mod web_lookup;
 
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), AnyError>;
@@ -137,20 +141,36 @@ impl Session {
         lifetime: Duration,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> Result<Self, AnyError> {
+        Self::start_with(name, config, lifetime, clock, None)
+    }
+
+    fn start_with(
+        name: &str,
+        config: &str,
+        lifetime: Duration,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+        web: Option<WebDesk>,
+    ) -> Result<Self, AnyError> {
         let dir =
             std::env::temp_dir().join(format!("trellis-supcmd-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let socket = dir.join("run/supervisor.sock");
-        let broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(config)?)
+        let mut broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(config)?)
             .with_actions(
                 ActionDesk::with_log(ActionLog::new(dir.join("audit")))
                     .with_clock(clock)
+                    .with_app_dirs(vec![dir.join("home/apps"), dir.join("system")])
+                    .with_home(Some(dir.join("home")))
                     .with_confirm(|desk| {
                         desk.with_dir(Some("/home/me".to_owned()))
                             .with_consent(Consent::new(dir.join("consent")))
+                            .with_web_mark(Some(dir.join("consent").join(WEB_READ_FILE)))
                             .with_lifetime(lifetime)
                     }),
             );
+        if let Some(web) = web {
+            broker = broker.with_web(web);
+        }
         let me = std::env::current_exe()?;
         let verifier = RoleVerifier::with_exe_policy(move |_, exe| exe == me);
         let serving = serve_with_verifier(
@@ -239,6 +259,8 @@ fn confirm(question: &str) -> IpcRequest {
     IpcRequest::ShowOffers {
         question: question.to_owned(),
         chat: None,
+        typed: Vec::new(),
+        begins: false,
     }
 }
 
@@ -859,6 +881,7 @@ async fn the_first_document_asks_and_a_yes_is_remembered() -> TestResult {
         assert_eq!(told.document, None, "the AI gets no path");
         let mut offer = panel.offer().await?;
         let expected = DocumentOffer {
+            after_web: false,
             document: notes.clone(),
             standing: true,
         };
@@ -871,6 +894,7 @@ async fn the_first_document_asks_and_a_yes_is_remembered() -> TestResult {
             panel.event().await?;
         } else {
             offer.what = Proposal::OpenDocument(DocumentOffer {
+                after_web: false,
                 standing: false,
                 ..expected
             });
@@ -949,6 +973,7 @@ async fn a_risky_document_asks_every_time() -> TestResult {
         assert_eq!(
             offer.what,
             Proposal::OpenDocument(DocumentOffer {
+                after_web: false,
                 document: letter.clone(),
                 standing: false,
             })
@@ -1192,6 +1217,8 @@ async fn in_chat(session: &Session, question: &str, chat: &str) -> Result<Client
     let request = IpcRequest::ShowOffers {
         question: question.to_owned(),
         chat: Some(chat.to_owned()),
+        typed: Vec::new(),
+        begins: false,
     };
     assert_eq!(client.ask(&request).await?, ok());
     Ok(client)

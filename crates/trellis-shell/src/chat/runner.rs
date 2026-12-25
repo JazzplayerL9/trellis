@@ -318,6 +318,7 @@ mod tests {
             new,
             typed: true,
             workshop: None,
+            lookup: Vec::new(),
         }
     }
 

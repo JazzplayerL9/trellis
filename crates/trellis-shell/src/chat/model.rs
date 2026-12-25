@@ -16,12 +16,14 @@ use std::time::Instant;
 
 use trellis_proto::ai_events::{AiErrorKind, AiEvent, MemoryOp};
 use trellis_proto::config::AiProvider;
+use trellis_proto::web::{MAX_WORDS_CHARS, WebEvent};
 
 use super::clean::{clean_line, clean_text};
 use super::editor::Editor;
 use super::offer::{
     Clock, MemoryNotes, OFFER_LASTS, Review, SEEN_FOR, SHARE_WAITS, Stage, memory_notes,
 };
+use super::typed::TypedTurns;
 use super::workshop::Switch;
 
 /// Most messages kept; the oldest go first.
@@ -35,6 +37,9 @@ pub const MAX_REPLY_PARTS: usize = 400;
 
 /// Longest one-line label (tool activity, errors), in characters.
 const MAX_LABEL_CHARS: usize = 300;
+
+/// Longest line about a web lookup, in characters: the words are never cut.
+const MAX_WEB_CHARS: usize = MAX_WORDS_CHARS + 100;
 
 /// What the panel says instead of the conversation during Privacy Blackout.
 pub const BLACKOUT_TEXT: &str =
@@ -204,6 +209,8 @@ pub struct Ask {
     pub workshop: Option<PathBuf>,
     /// Whether all of it was typed on the panel's keyboard (nothing pasted or recalled).
     pub typed: bool,
+    /// What a web lookup for it may use: typed messages, this one first ([`super::typed`]).
+    pub lookup: Vec<String>,
 }
 
 /// An offer that stands: what Ctrl+Enter would do, and where its note is.
@@ -253,6 +260,11 @@ pub struct ChatModel {
     next_id: u64,
     /// What Ctrl+Enter acts on ([`super::offer`]).
     offer: Option<Offer>,
+    /// What the user typed, and which messages it has looked at.
+    turns: TypedTurns,
+    looked_at: u64,
+    /// The question under way begins a conversation, and nobody has begun to answer yet.
+    beginning: bool,
 }
 
 impl ChatModel {
@@ -456,15 +468,37 @@ impl ChatModel {
         self.notice = None;
         // The offer belongs to the answer above; it does not follow the user around.
         self.end_offer();
+        let lookup = self.typed_turns(&prompt, typed);
         self.add(Body::User(prompt.clone()));
         self.add(Body::Reply(Reply::new()));
         self.phase = Phase::Running;
+        self.beginning = std::mem::take(&mut self.fresh);
         Some(Ask {
             prompt,
-            new: std::mem::take(&mut self.fresh),
+            new: self.beginning,
             workshop: self.workshop.clone(),
             typed,
+            lookup,
         })
+    }
+
+    /// Notes what was shown since the last question, then the new one. Returns what a web lookup
+    /// for it may use; nothing in a workshop chat, which has none.
+    fn typed_turns(&mut self, prompt: &str, typed: bool) -> Vec<String> {
+        for message in self.messages.iter().filter(|m| m.id > self.looked_at) {
+            if let Body::Reply(reply) = &message.body {
+                for part in &reply.parts {
+                    let (Part::Text(text) | Part::Note(text)) = part;
+                    self.turns.saw(text);
+                }
+            }
+        }
+        self.looked_at = self.next_id;
+        let lookup = self.turns.sent(prompt, typed);
+        if self.workshop.is_some() {
+            return Vec::new();
+        }
+        lookup
     }
 
     /// Shows a `memory` event as notes, which are never spoken and which no model is
@@ -537,6 +571,9 @@ impl ChatModel {
         if matches!(event, AiEvent::NewConversation { .. }) {
             // Whether or not its reply is still shown.
             self.conversation = self.conversation.wrapping_add(1);
+        }
+        if matches!(event, AiEvent::Started { .. }) {
+            self.beginning = false;
         }
         let reply = self.running_reply()?;
         match event {
@@ -630,6 +667,19 @@ impl ChatModel {
         }
     }
 
+    /// Shows what a web lookup does: in the reply, or below it if that was stopped meanwhile.
+    pub fn note_web(&mut self, event: &WebEvent) {
+        for line in super::web_notes::lines(event) {
+            let note = clean_line(&line, MAX_WEB_CHARS);
+            if let Some(reply) = self.running_reply() {
+                reply.keep_pending();
+                reply.push(Part::Note(note));
+            } else {
+                self.set_notice(&note);
+            }
+        }
+    }
+
     /// Ends the running reply with `reason`.
     pub fn fail(&mut self, reason: &str) {
         if let Some(reply) = self.running_reply() {
@@ -663,6 +713,10 @@ impl ChatModel {
         ) {
             self.fail(why);
         }
+        if self.phase != Phase::Idle && std::mem::take(&mut self.beginning) {
+            // It never came to a conversation: the old one may still be there.
+            self.fresh = true;
+        }
         self.phase = Phase::Idle;
     }
 
@@ -670,6 +724,8 @@ impl ChatModel {
     /// running reply first ([`Self::stop`]).
     pub fn new_conversation(&mut self) {
         self.messages.clear();
+        self.turns.new_conversation();
+        self.beginning = false;
         self.fresh = true;
         self.conversation = self.conversation.wrapping_add(1);
         self.notice = None;
@@ -715,6 +771,7 @@ impl ChatModel {
         if self.workshop != to {
             self.end_offer();
             self.messages.clear();
+            self.turns.new_conversation();
             self.fresh = false;
             self.workshop = to;
             // What was allowed "for this chat" stays in the chat it was allowed in.
@@ -934,6 +991,7 @@ mod tests {
                 new: false,
                 typed: true,
                 workshop: None,
+                lookup: vec!["next".into(), "hi".into()],
             })
         );
         Ok(())
@@ -1075,6 +1133,13 @@ mod tests {
         assert_ne!(new, before);
         m.editor.insert("a");
         assert_eq!(m.submit().map(|a| a.new), Some(true));
+        m.run_ended("x");
+        m.editor.insert("a");
+        assert_eq!(m.submit().map(|a| a.new), Some(true), "nobody had begun");
+        m.apply(AiEvent::Started {
+            provider: AiProvider::Claude,
+            session_id: "s".into(),
+        });
         m.run_ended("x");
         m.editor.insert("b");
         assert_eq!(m.submit().map(|a| a.new), Some(false));
