@@ -63,6 +63,7 @@ On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
 - Plugging in a second screen
 - The power button and its menu: a real press through libinput and logind, and each entry of the menu. During the first reload into this version a press may still switch the computer off
 - AI memory with a real model
+- The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; a dark tray icon (KeePassXC); `LockedHint` with the real logind
 
 ## Open problems
 
@@ -90,6 +91,7 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - The tools drawer shows little of use and needs a redesign.
 
 **Session**
+- Tray apps started by hand that die in a reload (Qt 5) are not started again. Each launched app first needs a scope named after its desktop entry.
 - The logout step of `keep_terminals_on_logout` has no automated test: `shpool kill` would act on real sessions.
 - `fprintd` with the ELAN `04f3:0c4c` reader crashes on a mismatch (upstream driver). The lock screen retries. After a resume the reader needs a USB reset, done by a systemd unit outside this repository.
 
@@ -134,6 +136,7 @@ checked. The full text of Session 19 and earlier is in the
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
 | Power menu: a short press of the power button or `Super+Escape` opens Lock, Sleep, Restart, Shut down, Log out | full `verify.sh`; 37 deliberate breaks caught; not tried on hardware | `2b8bd98`, merge `a6671f2` |
+| Small fixes: the bar sleeps until something changes (headless: 154 wake-ups in 4 s before, 0 after), dark tray icons are lightened, started commands are reaped, logind learns about the lock | full `verify.sh`; 10 breaks caught | `4dbbd62` to `ed749df`, merge `d214bf4` |
 | Memory in the chat panel: `Ctrl+Enter` accepts a waiting entry, or shares a local one after a second press; independent security review, its findings fixed | full `verify.sh`; 91 of 92 breaks caught, one does not compile | `5c92a1a`, `3d2ff1d`, `f1cd33a` |
 | AI memory: written only from the user's own typed words or the command, with labels and a review list | full `verify.sh`; 59 of 60 breaks caught, one does not compile | `948476d`, merge `1b05a46` |
 | Smoother voice in `trellis-speak`: no gaps inside sentences, but speech starts later | full `verify.sh`; 11 breaks caught; approved by ear on the laptop | `e157658` |
