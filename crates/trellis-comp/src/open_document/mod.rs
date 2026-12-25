@@ -123,11 +123,9 @@ impl Opening {
     }
 }
 
-/// The folders whose documents the AI may open, below the home folder.
-pub const TRUSTED_FOLDERS: [&str; 2] = ["Projects", WORKSPACE_FOLDER];
-
-/// The trusted folder made for this: created when the first document is asked for.
-pub const WORKSPACE_FOLDER: &str = "TrellisWorkspace";
+/// The folders whose documents the AI may open, below the home folder, and the one of them made
+/// for this, which is created when the first document is asked for.
+pub use trellis_proto::trusted_folders::{TRUSTED_FOLDERS, WORKSPACE_FOLDER};
 
 /// Creates [`WORKSPACE_FOLDER`], private to the user, if nothing has that name.
 pub fn create_workspace(home: &std::path::Path) {

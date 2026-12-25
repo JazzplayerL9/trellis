@@ -1,0 +1,21 @@
+# Example for ~/.config/trellis/mcp.toml: the MCP servers Trellis may start.
+# Every server runs in a sandbox: no network and no access to your files unless it is given here.
+
+# SolidCraft in workshop chats. Type "/workshop ~/Projects/my-part" in the chat panel
+# (Super+Space) to start one.
+#
+# This is a SolidCraft of its own, without a window; the one you have open is not touched.
+# Trellis sets its arguments, its folder and its lack of network, so "args", "env", "read_only"
+# and "network" are refused here.
+[servers.solidcraft]
+command = "/usr/bin/solidcraft-cli"
+workshop = "solidcraft"
+
+# Optional: take tools away ("deny"). Opening and exporting files always asks; "allow" does not
+# change that. The names are find_commands, skill_reference, call_command, batch, run_script,
+# inspect_design, measure, body_topology, screenshot, open_file and export_file.
+# [servers.solidcraft.tools]
+# run_script = "deny"
+
+# The 3D printers are not supported yet. Do not add them here: a server without
+# workshop = "..." is not used in a workshop chat.

@@ -29,7 +29,14 @@
 //! something new at any time), an application or web page opened before, and whatever the AI
 //! wrote or said until then.
 //!
+//! # Who hears the decision
+//! Whoever asked with [`ConfirmDesk::ask`] waits for it ([`Asking`]) and learns yes or no;
+//! "no" also stands for "too late" and "gone". Whoever used [`ConfirmDesk::offer`] is not told.
+//!
 //! # When it goes away
+//! When the one who asked stops waiting; the question then gets no other, for the same reason
+//! as above.
+//!
 //! With its connection: the panel closes that for a new question, Stop, when it is closed
 //! itself, and on blackout. Blackout and lock (which need not black out) also end it from this
 //! side, and so does a configuration that no longer lets the AI propose it, or cannot be read.
@@ -40,7 +47,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 use trellis_proto::clock::Clock;
 use trellis_proto::confirm::{
@@ -64,6 +71,50 @@ pub const MAX_OFFERS: u32 = 3;
 struct Pending {
     offer: Offer,
     since: Clock,
+    /// Who waits for the decision. Dropped without an answer, it means no.
+    asker: Option<oneshot::Sender<Proposal>>,
+}
+
+/// Someone waiting for the user's decision. Dropping it withdraws what was asked.
+#[derive(Debug)]
+pub struct Asking {
+    desk: ConfirmDesk,
+    id: u64,
+    answer: oneshot::Receiver<Proposal>,
+}
+
+impl Asking {
+    /// What the user approved, or `None` for anything else. Safe to drop and call again until
+    /// it has answered.
+    pub async fn decision(&mut self) -> Option<Proposal> {
+        (&mut self.answer).await.ok()
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.desk.withdraw(self.id);
+    }
+}
+
+/// Something the user approved, to be carried out now.
+#[derive(Debug)]
+pub struct Approved {
+    /// What.
+    pub what: Proposal,
+    asker: Option<oneshot::Sender<Proposal>>,
+}
+
+impl Approved {
+    /// Tells whoever waits for the decision, who then carries it out.
+    ///
+    /// # Errors
+    /// [`ActionErrorCode::NotFound`] if nobody waits any more.
+    pub fn hand_back(self) -> Result<(), ActionError> {
+        self.asker
+            .and_then(|asker| asker.send(self.what).ok())
+            .ok_or_else(gone)
+    }
 }
 
 /// The question the panel is showing.
@@ -151,7 +202,7 @@ impl ConfirmingPanel {
         id: u64,
         shown: &Proposal,
         approve: bool,
-    ) -> Result<Option<Proposal>, ActionError> {
+    ) -> Result<Option<Approved>, ActionError> {
         self.desk
             .decide(self.generation, Clock::now(), id, shown, approve)
     }
@@ -165,6 +216,9 @@ impl Drop for ConfirmingPanel {
 
 const TOO_LATE: &str = "The user did not decide about the last proposal in time. Do not propose \
                         more for this question; they can ask again.";
+
+const WITHDRAWN: &str = "The last proposal was withdrawn before the user decided. Do not \
+                         propose more for this question; they can ask again.";
 
 const WIDGET_CHANGED: &str = "Nothing can be proposed after a widget was changed in answer to \
                               the same question. Tell the user instead; they can ask again.";
@@ -251,7 +305,7 @@ impl ConfirmDesk {
         let entry = ConfirmLogEntry {
             time: std::time::SystemTime::now().into(),
             confirm_event: event,
-            approved: approved.cloned(),
+            approved: approved.map(Proposal::for_log),
         };
         if let Err(err) = log.append_decision(&entry) {
             warn!(error = %err, "could not write the log of decisions");
@@ -346,6 +400,48 @@ impl ConfirmDesk {
     /// # Errors
     /// Why not, as a sentence for the model.
     pub fn offer(&self, token: &str, what: Proposal) -> Result<(), ActionError> {
+        self.show(token, what, None).map(|_| ())
+    }
+
+    /// Like [`Self::offer`], for one who waits for the decision.
+    ///
+    /// # Errors
+    /// As for [`Self::offer`].
+    pub fn ask(&self, token: &str, what: Proposal) -> Result<Asking, ActionError> {
+        let (asker, answer) = oneshot::channel();
+        let id = self.show(token, what, Some(asker))?;
+        Ok(Asking {
+            desk: self.clone(),
+            id,
+            answer,
+        })
+    }
+
+    /// Takes offer `id` back if it still waits, because nobody waits for the decision any more.
+    fn withdraw(&self, id: u64) {
+        let withdrawn = {
+            let mut state = self.state();
+            state.question.as_mut().is_some_and(|question| {
+                let waited = question.pending.take_if(|p| p.offer.id == id).is_some();
+                if waited {
+                    question.shut = Some(WITHDRAWN);
+                    let _ = question.events.send(SupervisorEvent::OfferGone(id));
+                }
+                waited
+            })
+        };
+        if withdrawn {
+            self.record(ConfirmEvent::Withdrawn, None);
+        }
+    }
+
+    /// Shows `what` and returns the offer's id.
+    fn show(
+        &self,
+        token: &str,
+        what: Proposal,
+        asker: Option<oneshot::Sender<Proposal>>,
+    ) -> Result<u64, ActionError> {
         // Not in the log or anywhere else before the user has decided.
         let id = random_id().map_err(|e| {
             ActionError::new(ActionErrorCode::Failed, format!("No random numbers: {e}"))
@@ -392,10 +488,11 @@ impl ConfirmDesk {
         question.pending = Some(Pending {
             offer,
             since: Clock::now(),
+            asker,
         });
         drop(state);
         self.record(ConfirmEvent::Proposed, None);
-        Ok(())
+        Ok(id)
     }
 
     /// How much longer the offer of question `generation` waits, if one does.
@@ -437,7 +534,7 @@ impl ConfirmDesk {
         id: u64,
         shown: &Proposal,
         approve: bool,
-    ) -> Result<Option<Proposal>, ActionError> {
+    ) -> Result<Option<Approved>, ActionError> {
         // Taken out in the same step as it is checked: it can never count twice.
         let pending = {
             let mut state = self.state();
@@ -473,7 +570,10 @@ impl ConfirmDesk {
         }
         // Before it is carried out, so that the log has it whatever happens next.
         self.record(ConfirmEvent::Approved, Some(&pending.offer.what));
-        Ok(Some(pending.offer.what))
+        Ok(Some(Approved {
+            what: pending.offer.what,
+            asker: pending.asker,
+        }))
     }
 }
 
@@ -517,7 +617,7 @@ mod tests {
         assert!(left.is_some_and(|left| left <= Duration::from_secs(10)));
         // A decision right after waking finds it too old, before any timer did.
         let late = desk.decide(panel.generation, asleep(61), id, &what, true);
-        assert_eq!(late.map_err(|e| e.code), Err(ActionErrorCode::NotFound));
+        assert_eq!(late.err().map(|e| e.code), Some(ActionErrorCode::NotFound));
         let more = desk.offer("a", what.clone());
         assert_eq!(more.map_err(|e| e.code), Err(ActionErrorCode::RateLimited));
 
@@ -530,7 +630,7 @@ mod tests {
         desk.offer("c", what.clone())?;
         let id = id_of(&desk);
         let in_time = desk.decide(panel.generation, asleep(50), id, &what, true)?;
-        assert_eq!(in_time, Some(what));
+        assert_eq!(in_time.map(|approved| approved.what), Some(what));
         Ok(())
     }
 
@@ -559,7 +659,7 @@ mod tests {
             .map_or(0, |p| p.offer.id);
         assert!(!desk.standing_declined());
         let late = desk.decide(panel.generation, asleep(61), id, &what, true);
-        assert_eq!(late.map_err(|e| e.code), Err(ActionErrorCode::NotFound));
+        assert_eq!(late.err().map(|e| e.code), Some(ActionErrorCode::NotFound));
         assert!(desk.standing_declined());
         Ok(())
     }

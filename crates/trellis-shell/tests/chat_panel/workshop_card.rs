@@ -1,0 +1,89 @@
+//! A step of a workshop chat, with the real panel and a real supervisor. The test plays
+//! `trellis-workbench-mcp`: it has the question's token from the fake `trellis-ai`, and asks
+//! with the function the real one uses.
+
+use trellis_client::actions::ask_user;
+use trellis_proto::confirm::is_question_token;
+use trellis_proto::workshop_call::{OldFile, WorkshopCall, WorkshopStep};
+use trellis_proto::{ActionError, ActionErrorCode};
+
+use super::commands::{Desk, SETTLED};
+use super::*;
+
+type Heard = Result<Option<WorkshopCall>, ActionError>;
+
+fn delete(path: &str) -> WorkshopCall {
+    WorkshopCall {
+        project: "/home/me/lamp".to_owned(),
+        path: path.to_owned(),
+        step: WorkshopStep::Delete {
+            old: OldFile {
+                size: 7,
+                kept: None,
+            },
+        },
+        digest: "0".repeat(64),
+    }
+}
+
+/// Asks from a thread and waits for the decision there. A panel that has not connected yet is
+/// asked again.
+fn ask(desk: &Desk, call: WorkshopCall) -> JoinHandle<Result<Heard, std::io::Error>> {
+    let socket = desk.h.dir.join("trellis/supervisor.sock");
+    let token = desk.token();
+    thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        for _ in 0..100 {
+            let heard = runtime.block_on(ask_user(&socket, token.clone(), call.clone()));
+            match heard {
+                Err(e) if e.code == ActionErrorCode::Unsupported => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                heard => return Ok(heard),
+            }
+        }
+        Err(std::io::ErrorKind::TimedOut.into())
+    })
+}
+
+/// Nothing on the desktop is allowed here: a workshop chat does not need that.
+#[test]
+fn a_workshop_step_waits_for_ctrl_enter_and_escape_says_no() -> TestResult {
+    let desk = Desk::running("ws-card", "[ai.actions]\nallow = []\n", Vec::new())?;
+    std::fs::create_dir(desk.h.dir.join("lamp"))?;
+    desk.h.open()?;
+    desk.h.type_text("/workshop ")?;
+    desk.h.chord(Some(LEFT_SHIFT), GRAVE)?;
+    desk.h.type_text("/lamp")?;
+    desk.h.key(ENTER)?;
+    desk.h.ask_slowly()?;
+    assert!(wait_until(|| is_question_token(&desk.token())));
+
+    let asking = ask(&desk, delete("old.stl"));
+    assert!(wait_until(|| desk.shows_card()), "the card is drawn");
+    desk.approve()?;
+    thread::sleep(Duration::from_millis(200));
+    assert!(!asking.is_finished(), "too soon after it appeared");
+    thread::sleep(SETTLED);
+    desk.approve()?;
+    let heard = asking.join().map_err(|_| "the asking thread failed")??;
+    assert_eq!(heard, Ok(Some(delete("old.stl"))));
+    assert!(wait_until(|| !desk.shows_card()));
+
+    let asking = ask(&desk, delete("new.stl"));
+    assert!(wait_until(|| desk.shows_card()));
+    desk.h.key(ESCAPE)?;
+    let heard = asking.join().map_err(|_| "the asking thread failed")??;
+    assert_eq!(heard, Ok(None));
+
+    // Stop takes the last one away.
+    let asking = ask(&desk, delete("other.stl"));
+    assert!(wait_until(|| desk.shows_card()));
+    desk.h.chord(Some(CTRL), PERIOD)?;
+    let heard = asking.join().map_err(|_| "the asking thread failed")??;
+    assert_eq!(heard, Ok(None));
+    assert!(wait_until(|| !desk.shows_card()));
+    Ok(())
+}

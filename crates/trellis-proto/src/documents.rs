@@ -158,6 +158,7 @@ impl DocumentOffer {
             details: self.document.path.clone(),
             facts: vec![("Opens in", app)],
             warnings,
+            excerpt: Vec::new(),
             approve: if self.standing { "Allow" } else { "Open" },
         }
     }

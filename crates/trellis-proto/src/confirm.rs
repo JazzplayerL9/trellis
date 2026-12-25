@@ -12,11 +12,16 @@
 //! the same does anything happen. Nothing in an offer is an explanation by the model: what a
 //! card says about it is Trellis's own text.
 //!
+//! A step of a workshop chat ([`WorkshopCall`]) comes from `trellis-workbench-mcp` instead,
+//! with [`AskUser`](crate::IpcRequest::AskUser): it waits for the decision, and carries the
+//! step out itself.
+//!
 //! # More kinds, more origins
-//! Kinds so far: a terminal command, and a document to open ([`crate::documents`]). Another is a
-//! [`Proposal`] variant: its exact content, its check in [`Proposal::validate`], its
-//! [`CardText`], its log line and what carries it out. The panel draws every kind from its
-//! [`CardText`] alone. The matches on it have no catch-all, so the compiler asks for each.
+//! Kinds so far: a terminal command, a document to open ([`crate::documents`]) and a workshop
+//! step. Another is a [`Proposal`] variant: its exact content, its check in
+//! [`Proposal::validate`], its [`CardText`], its log line and what carries it out. The panel
+//! draws every kind from its [`CardText`] alone. The matches on it have no catch-all, so the
+//! compiler asks for each.
 //! An offer that does not belong to a question on screen (from a background job, say) needs an
 //! [`Origin`] of its own and a list of its own: the panel shows nothing next to a question
 //! that is not from that question. A peer that does not know a kind or an origin cannot decode
@@ -34,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::ai_actions::{ActionError, ActionErrorCode, ActionGroup};
 use crate::documents::DocumentOffer;
 use crate::terminal_command::{CommandWarning, TerminalCommand, warnings};
+use crate::workshop_call::WorkshopCall;
 
 /// How long a proposal can be approved.
 pub const OFFER_LIFETIME: Duration = Duration::from_mins(1);
@@ -74,6 +80,8 @@ pub fn random_question_token() -> std::io::Result<String> {
 pub enum Proposal {
     /// Run this command in a new terminal.
     TerminalCommand(TerminalCommand),
+    /// Let a workshop chat do this to a file of its project.
+    WorkshopCall(WorkshopCall),
     /// Open this document, and perhaps later ones without asking.
     OpenDocument(DocumentOffer),
 }
@@ -87,15 +95,27 @@ impl Proposal {
         match self {
             Self::TerminalCommand(what) => what.validate(),
             Self::OpenDocument(offer) => offer.validate(),
+            Self::WorkshopCall(what) => what.validate(),
         }
     }
 
-    /// The group of actions the user has to allow for the AI to propose it.
+    /// The same, as it is written to the log: without lines of the user's files.
     #[must_use]
-    pub const fn group(&self) -> ActionGroup {
+    pub fn for_log(&self) -> Self {
         match self {
-            Self::TerminalCommand(_) => ActionGroup::Terminal,
-            Self::OpenDocument(_) => ActionGroup::Open,
+            Self::TerminalCommand(_) | Self::OpenDocument(_) => self.clone(),
+            Self::WorkshopCall(what) => Self::WorkshopCall(what.for_log()),
+        }
+    }
+
+    /// The group of actions the user has to allow for the AI to propose it. `None` for a step
+    /// of a workshop chat: those groups are about the desktop, and the user started that chat.
+    #[must_use]
+    pub const fn group(&self) -> Option<ActionGroup> {
+        match self {
+            Self::TerminalCommand(_) => Some(ActionGroup::Terminal),
+            Self::OpenDocument(_) => Some(ActionGroup::Open),
+            Self::WorkshopCall(_) => None,
         }
     }
 
@@ -111,8 +131,10 @@ impl Proposal {
                     .into_iter()
                     .map(CommandWarning::describe)
                     .collect(),
+                excerpt: Vec::new(),
                 approve: "Run",
             },
+            Self::WorkshopCall(what) => what.card_text(),
             Self::OpenDocument(offer) => offer.card_text(),
         }
     }
@@ -134,19 +156,36 @@ pub struct CardText {
     pub facts: Vec<(&'static str, String)>,
     /// What to point out. These inform; they are not a security boundary.
     pub warnings: Vec<&'static str>,
+    /// Lines from a file, for the decision. The card draws them in a box of their own, each
+    /// behind its mark, and says that the text is not Trellis's.
+    pub excerpt: Vec<ExcerptLine>,
     /// The word on the button that approves.
     pub approve: &'static str,
 }
 
+/// A line of somebody else's text on a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcerptLine {
+    /// Whether it would be added (`+`) or removed (`-`).
+    pub added: bool,
+    /// The line. May be empty.
+    pub text: String,
+}
+
 impl CardText {
-    /// Whether the details and facts are one line of printable ASCII each, so that what is
+    /// Whether the details, facts and excerpt are lines of printable ASCII, so that what is
     /// seen is what is there. Others get no card, whatever [`Proposal::validate`] says.
     #[must_use]
     pub fn is_plain(&self) -> bool {
         std::iter::once(&self.details)
             .chain(self.facts.iter().map(|(_, text)| text))
-            .all(|text| !text.is_empty() && text.bytes().all(|b| matches!(b, b' '..=b'~')))
+            .all(|text| !text.is_empty() && is_printable(text))
+            && self.excerpt.iter().all(|line| is_printable(&line.text))
     }
+}
+
+fn is_printable(text: &str) -> bool {
+    text.bytes().all(|b| matches!(b, b' '..=b'~'))
 }
 
 /// Where a proposal comes from.
@@ -296,6 +335,14 @@ mod tests {
                 ..text.clone()
             };
             assert!(!details.is_plain() && !fact.is_plain(), "{bad:?}");
+            let excerpt = CardText {
+                excerpt: vec![ExcerptLine {
+                    added: true,
+                    text: bad.to_owned(),
+                }],
+                ..text.clone()
+            };
+            assert_eq!(excerpt.is_plain(), bad.is_empty(), "{bad:?}");
         }
     }
 

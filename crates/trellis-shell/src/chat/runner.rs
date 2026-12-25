@@ -125,6 +125,9 @@ impl Run {
         if ask.new {
             command.arg("--new");
         }
+        if let Some(folder) = &ask.workshop {
+            command.arg("--workshop").arg(folder);
+        }
         command.env_remove(QUESTION_ENV);
         if let Some(token) = question {
             command.env(QUESTION_ENV, token);
@@ -314,6 +317,7 @@ mod tests {
             prompt: prompt.to_owned(),
             new,
             typed: true,
+            workshop: None,
         }
     }
 

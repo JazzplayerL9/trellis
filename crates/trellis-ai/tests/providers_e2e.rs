@@ -685,6 +685,112 @@ fn blackout_stops_every_provider_before_it_starts_including_local() -> TestResul
     Ok(())
 }
 
+#[test]
+fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() -> TestResult {
+    let sb = Sandbox::new("workshop")?;
+    sb.config("[ai]\nproviders = [\"gemini\", \"claude\"]\n")?;
+    let claude = sb.fake("claude", CLAUDE_OK, 0)?;
+    let agy = sb.fake("agy", GEMINI_OK, 0)?;
+    let (claude, agy) = (claude.display().to_string(), agy.display().to_string());
+    let programs = ["--claude", &claude, "--agy", &agy];
+    let cad = "[servers.solidcraft]\ncommand = \"/nonexistent\"\nworkshop = \"solidcraft\"\n";
+    std::fs::write(sb.path("config/trellis/mcp.toml"), cad)?;
+    let project = sb.path("home/Projects/lamp");
+    std::fs::create_dir_all(&project)?;
+    let folder = project.canonicalize()?.display().to_string();
+    let ask = |rest: &[&str]| sb.trellis_ai(&[&["ask"], &programs[..], rest].concat());
+
+    // The normal conversation first, so there is something to mix up.
+    assert!(ask(&["--provider", "claude", "hi"])?.status.success());
+    let normal = std::fs::read_to_string(sb.state("session"))?;
+    let out = ask(&["--workshop", &folder, "make a lamp"])?;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!sb.ran("agy"), "gemini is first, but not for this");
+    let args = sb.read("claude.args")?;
+    assert!(
+        !args.contains("--resume"),
+        "not the normal conversation: {args}"
+    );
+    assert!(!args.contains("trellis-desktop-mcp") && !args.contains("mcp__trellis__"));
+    assert!(args.contains("trellis-workbench-mcp") && args.contains(&folder));
+    let tools: Vec<&str> = args
+        .lines()
+        .find(|line| line.starts_with("mcp__"))
+        .ok_or("no tools allowed")?
+        .split(',')
+        .collect();
+    let cad = trellis_workbench::cad_server(Some(sb.path("config/trellis/mcp.toml")))?;
+    assert!(cad.is_some());
+    let expected: Vec<String> = trellis_workbench::tool_names(cad.as_ref())
+        .iter()
+        .map(|tool| format!("mcp__workshop__{tool}"))
+        .collect();
+    assert_eq!(tools, expected);
+    assert_eq!(sb.read("claude.stdin")?.trim(), "make a lamp");
+    let cwd = sb.read("claude.cwd")?;
+    assert!(cwd.contains("/ai/workshop/"), "not in the project: {cwd}");
+
+    // It continues itself, and forgetting it leaves the normal one alone.
+    assert!(ask(&["--workshop", &folder, "taller"])?.status.success());
+    assert!(sb.read("claude.args")?.contains("--resume"));
+    let forgot = sb.trellis_ai(&["new", "--workshop", &folder])?;
+    assert!(forgot.status.success());
+    assert!(ask(&["--workshop", &folder, "again"])?.status.success());
+    assert!(!sb.read("claude.args")?.contains("--resume"));
+    assert_eq!(std::fs::read_to_string(sb.state("session"))?, normal);
+
+    // Without memory: these are words for the model like any others.
+    let words = "remember that I like tea";
+    assert!(ask(&["--workshop", &folder, words])?.status.success());
+    assert_eq!(sb.read("claude.stdin")?.trim(), words);
+    let memory = sb.trellis_ai(&["memory", "list"])?;
+    assert!(!text(&memory.stdout).contains("tea"));
+
+    std::fs::remove_file(sb.path("claude.args"))?;
+    let all = sb.path("home/Projects").display().to_string();
+    for refused in [
+        vec!["--provider", "gemini", "--workshop", &folder, "x"],
+        vec!["--workshop", "/usr", "x"],
+        vec!["--workshop", "/", "x"],
+        vec!["--workshop", &all, "x"],
+    ] {
+        assert!(!ask(&refused)?.status.success(), "{refused:?}");
+    }
+    let home = sb.path("home").display().to_string();
+    assert!(!ask(&["--workshop", &home, "x"])?.status.success());
+    assert!(!sb.ran("claude") && !sb.ran("agy"));
+    Ok(())
+}
+
+/// Only the workshop's server gets the panel's token, and it needs no `[ai.actions]`.
+#[test]
+fn a_workshop_chat_can_ask_the_user_if_the_panel_shows_it() -> TestResult {
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    let sb = Sandbox::new("workshop-token")?;
+    let claude = sb.fake("claude", CLAUDE_OK, 0)?.display().to_string();
+    let project = sb.path("home/Projects/lamp");
+    std::fs::create_dir_all(&project)?;
+    let folder = project.canonicalize()?.display().to_string();
+    let args = ["ask", "--claude", &claude, "--workshop", &folder, "hi"];
+    for token in [Some(TOKEN), None, Some("--not-a-token")] {
+        let out = sb.trellis_ai_for(token, &args)?;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let args = sb.read("claude.args")?;
+        assert!(!args.contains(TOKEN));
+        assert!(!sb.read("claude.env")?.contains(QUESTION_ENV));
+        // In a file with the token, else as an argument.
+        let server = args + &sb.read("claude.mcp")?;
+        assert!(server.contains("trellis-workbench-mcp"), "{server}");
+        assert!(!server.contains("trellis-desktop-mcp"), "{server}");
+        let given = format!(r#""env":{{"{QUESTION_ENV}":"{TOKEN}"}}"#);
+        assert_eq!(server.contains(&given), token == Some(TOKEN), "{server}");
+        assert!(!server.contains("--not-a-token"));
+        let left = std::fs::read_dir(sb.path("run/trellis")).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "the file is gone");
+    }
+    Ok(())
+}
+
 /// Commands need both the user's permission and a question the chat panel is showing. The
 /// desktop server also gets the question when only documents may be opened, to ask about them.
 #[test]

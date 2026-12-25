@@ -7,6 +7,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, info, warn};
+use trellis_proto::confirm::Proposal;
 use trellis_proto::line_reader::BoundedLineReader;
 use trellis_proto::{
     ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent,
@@ -16,7 +17,7 @@ use trellis_proto::{StateDelta, VoiceState};
 
 use crate::actions::ServingLink;
 use crate::broker::{SupervisorBroker, denied};
-use crate::confirm::ConfirmingPanel;
+use crate::confirm::{Asking, ConfirmingPanel};
 use crate::error::SupervisorError;
 use crate::role_verify::RoleVerifier;
 
@@ -233,6 +234,8 @@ struct ClientSession {
     serving: Option<ServingLink>,
     /// Set while the chat panel shows a question on this connection.
     confirming: Option<ConfirmingPanel>,
+    /// Set while this connection waits for the user's decision.
+    asking: Option<Asking>,
 }
 
 impl ClientSession {
@@ -252,6 +255,7 @@ impl ClientSession {
             binding,
             serving: None,
             confirming: None,
+            asking: None,
         }
     }
 }
@@ -351,7 +355,9 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
         session.subscribed = true;
     }
 
-    let resp = respond(req, session, broker).await;
+    let Some(resp) = respond(req, session, broker).await else {
+        return ClientControl::Continue;
+    };
     if send_event(write_half, &SupervisorEvent::Response(resp))
         .await
         .is_ok()
@@ -363,13 +369,13 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
 }
 
 /// Answers a request: here if it is about this very connection, noting what the connection's
-/// end must undo, else by the broker.
+/// end must undo, else by the broker. `None` if the answer comes later.
 async fn respond(
     req: IpcRequest,
     session: &mut ClientSession,
     broker: &SupervisorBroker,
-) -> IpcResponse {
-    match (req, session.role) {
+) -> Option<IpcResponse> {
+    let response = match (req, session.role) {
         (IpcRequest::ServeActions, ClientRole::Compositor) => {
             session.serving = Some(broker.actions().open_link());
             IpcResponse::Ok
@@ -400,8 +406,34 @@ async fn respond(
                 None => denied("nothing was offered on this connection"),
             }
         }
+        (IpcRequest::AskUser { question, call }, role) => {
+            if session.asking.is_some() {
+                denied("this connection is already waiting for a decision")
+            } else {
+                match broker.ask_user(role, &question, call).await {
+                    Ok(asking) => {
+                        session.asking = Some(asking);
+                        return None;
+                    }
+                    Err(why) => IpcResponse::Action(Err(why)),
+                }
+            }
+        }
         (req, role) => broker.handle_request(role, req).await,
-    }
+    };
+    Some(response)
+}
+
+/// The user's decision this connection waits for; never resolves on one that does not wait.
+async fn next_decision(asking: &mut Option<Asking>) -> IpcResponse {
+    let approved = match asking {
+        Some(asking) => asking.decision().await,
+        None => std::future::pending().await,
+    };
+    IpcResponse::Decision(match approved {
+        Some(Proposal::WorkshopCall(call)) => Some(Box::new(call)),
+        Some(Proposal::TerminalCommand(_) | Proposal::OpenDocument(_)) | None => None,
+    })
 }
 
 /// What to tell the chat panel next; never resolves on any other connection.
@@ -417,6 +449,29 @@ async fn next_action(serving: &mut Option<ServingLink>) -> Option<SupervisorEven
     match serving {
         Some(link) => link.next().await,
         None => std::future::pending().await,
+    }
+}
+
+/// What this connection is told without having asked just now: an action to carry out, an offer
+/// to show, or the user's decision. Safe to drop and call again.
+async fn next_message(session: &mut ClientSession) -> SupervisorEvent {
+    loop {
+        tokio::select! {
+            action = next_action(&mut session.serving) => match action {
+                Some(request) => return request,
+                // A newer connection took over.
+                None => session.serving = None,
+            },
+            offer = next_offer(&mut session.confirming) => match offer {
+                Some(event) => return event,
+                // Blackout or a newer question ended this one.
+                None => session.confirming = None,
+            },
+            decision = next_decision(&mut session.asking) => {
+                session.asking = None;
+                return SupervisorEvent::Response(decision);
+            }
+        }
     }
 }
 
@@ -493,26 +548,9 @@ async fn serve_client(
                     Err(RecvError::Closed) => break,
                 }
             }
-            action = next_action(&mut session.serving) => {
-                match action {
-                    Some(request) => {
-                        if send_event(&mut write_half, &request).await.is_err() {
-                            break;
-                        }
-                    }
-                    // A newer connection took over.
-                    None => session.serving = None,
-                }
-            }
-            offer = next_offer(&mut session.confirming) => {
-                match offer {
-                    Some(event) => {
-                        if send_event(&mut write_half, &event).await.is_err() {
-                            break;
-                        }
-                    }
-                    // Blackout or a newer question ended this one.
-                    None => session.confirming = None,
+            message = next_message(&mut session) => {
+                if send_event(&mut write_half, &message).await.is_err() {
+                    break;
                 }
             }
             read_res = reader.read_line() => {
