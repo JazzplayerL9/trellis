@@ -22,7 +22,6 @@ mod gallery;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,6 +49,7 @@ use trellis_proto::StateSnapshot;
 use trellis_rhai_host::WidgetStore;
 use trellis_rhai_host::widgets::Place;
 
+use self::gallery::Asked;
 use super::WidgetsError;
 use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
@@ -57,14 +57,14 @@ use super::place::{Size, find_room, keep_inside};
 use super::previews::Previews;
 use super::scene::{Control, Look, Scene};
 use super::system::Sampler;
-use crate::gallery::wire::{Act, Reply, Request, socket_path};
+use crate::gallery::wire::{Act, socket_path};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::text::TextRenderer;
 use crate::theme::LiveTheme;
 
 /// Namespace of the widgets' layer surfaces.
-pub const WIDGET_NAMESPACE: &str = "trellis-widget";
+pub const WIDGET_NAMESPACE: &str = trellis_proto::conjure::WIDGET_NAMESPACE;
 
 /// How long the supervisor may be gone before the widgets hide: without it nobody would say
 /// that a blackout began.
@@ -79,6 +79,9 @@ const SETTLE: Duration = Duration::from_millis(60);
 /// Longest time between two looks at the folder, in case a change was missed.
 const MAX_SYNC_GAP: Duration = Duration::from_secs(600);
 
+/// How long a widget says why its menu did nothing.
+const REFUSAL: Duration = Duration::from_secs(4);
+
 /// Travel before a press becomes a drag, in logical pixels.
 const DRAG_THRESHOLD: f64 = 4.0;
 
@@ -88,8 +91,8 @@ enum Incoming {
     State,
     /// Something in the watched folders changed.
     Files,
-    /// The drawer asks for something and waits for the reply.
-    Asked(Request, SyncSender<Reply>),
+    /// The drawer asks for something.
+    Asked(Box<Asked>),
 }
 
 /// One widget's surface.
@@ -130,6 +133,8 @@ struct PointerState {
     over: Option<(i64, (f64, f64))>,
     press: Option<Press>,
     menu: Option<(i64, Menu)>,
+    /// Why a menu's row did nothing, shown on that widget until then.
+    refusal: Option<(i64, String, Instant)>,
 }
 
 /// The process's state.
@@ -177,7 +182,7 @@ impl App {
                 let soon = Instant::now() + SETTLE;
                 self.sync_at = Some(self.sync_at.map_or(soon, |at| at.min(soon)));
             }
-            Incoming::Asked(request, reply) => self.answer(request, reply),
+            Incoming::Asked(asked) => self.answer(asked),
         }
     }
 
@@ -222,7 +227,7 @@ impl App {
     fn allowed(&self, now: Instant) -> bool {
         let connected = self.shared.lock().is_ok_and(|s| s.connected);
         let snapshot = self.desk.snapshot();
-        !snapshot.privacy.active
+        !snapshot.privacy.hides_content()
             && snapshot.config.conjure.enabled
             && self.supervisor_seen.is_some_and(|seen| {
                 connected || now.saturating_duration_since(seen) < SUPERVISOR_GRACE
@@ -321,6 +326,14 @@ impl App {
             self.pointer = PointerState::default();
             return;
         }
+        if self
+            .pointer
+            .refusal
+            .as_ref()
+            .is_some_and(|(_, _, until)| *until <= now)
+        {
+            self.pointer.refusal = None;
+        }
         self.recolor(now);
         self.desk.run_due(now, Local::now());
         let desk = &self.desk;
@@ -341,9 +354,11 @@ impl App {
         let now = Instant::now();
         let until = |at: Instant| at.saturating_duration_since(now);
         let sync = self.sync_at.map(until);
+        let pictures = self.previews.due().map(until);
         if !self.allowed(now) {
-            return sync;
+            return sync.into_iter().chain(pictures).min();
         }
+        let refusal = self.pointer.refusal.as_ref().map(|(_, _, at)| until(*at));
         let frame = self
             .surfaces
             .iter()
@@ -358,6 +373,8 @@ impl App {
         let colors = self.colors.longest_sleep();
         [
             sync,
+            pictures,
+            refusal,
             self.desk.next_due(now).map(until),
             frame,
             gone,
@@ -382,6 +399,12 @@ impl App {
             .menu
             .filter(|(menu_of, _)| *menu_of == id)
             .map_or(Menu::Closed, |(_, menu)| menu);
+        card.refusal = self
+            .pointer
+            .refusal
+            .as_ref()
+            .filter(|(of, _, _)| *of == id)
+            .map(|(_, why, _)| why.clone());
         if let Some((over, at)) = self.pointer.over
             && over == id
         {
@@ -623,6 +646,7 @@ impl App {
         };
         if let Err(why) = self.act(id, &act, now) {
             tracing::warn!(why, id, "a widget's menu did not work");
+            self.pointer.refusal = Some((id, why, now + REFUSAL));
         }
     }
 }
@@ -717,6 +741,7 @@ pub fn run_widgets(
         |path| path.to_string_lossy().into_owned(),
     );
     let runtime_dir = trellis_proto::runtime_paths::runtime_base_dir()?;
+    trellis_proto::runtime_paths::verify_private_dir(&runtime_dir)?;
     let lock = open_lock(&lock_path(&runtime_dir, &display))?;
     match lock.try_lock() {
         Ok(()) => {}

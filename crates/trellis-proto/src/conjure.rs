@@ -49,6 +49,10 @@ impl ConjureConfig {
     }
 }
 
+/// Namespace of the widgets' layer surfaces. The compositor keeps them under every other surface
+/// of their layer, so none can cover the drawer, the chat panel or anything else of the desktop's.
+pub const WIDGET_NAMESPACE: &str = "trellis-widget";
+
 /// What the AI is asked when the user wants the widget `wish`, from the drawer or the command line.
 #[must_use]
 pub fn wish_prompt(wish: &str) -> String {

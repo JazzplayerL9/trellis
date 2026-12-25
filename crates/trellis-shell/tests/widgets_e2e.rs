@@ -4,6 +4,7 @@
 //! What is on the screen is checked by colour in the composited frame, and the pointer goes
 //! through the compositor's real input path.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,6 +70,7 @@ impl Harness {
         let dir = std::env::temp_dir().join(format!("trellis-w-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         let config = TrellisConfig::default();
         let server =
             HeadlessWaylandServer::bind_in_dir(&dir, "wayland-w", config.clone(), 1280, 720)?;
@@ -396,6 +398,8 @@ fn buttons_checkboxes_and_the_menu_work_with_the_mouse() -> TestResult {
 
     // The menu: keep it, then float it.
     let keep = position_of(&Control::Keep, tree(true), Menu::Open).ok_or("not in the menu")?;
+    // Long enough to have seen it.
+    thread::sleep(Duration::from_millis(1600));
     h.open_menu(keep.1)?;
     press(&Control::Keep, true, Menu::Open)?;
     let widget = || store.find("test").ok();

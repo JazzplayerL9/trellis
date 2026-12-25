@@ -59,6 +59,7 @@ fn reply(
     let mut desk = Desk::new(store, Sampler::default());
     let mut snapshot = StateSnapshot::default();
     snapshot.power.battery_pct = Some(82);
+    "%-I:%M %p".clone_into(&mut snapshot.config.bar.clock_format);
     snapshot.audio.sink_volume_pct = 45;
     let now = Instant::now();
     desk.set_snapshot(snapshot, now);
@@ -151,7 +152,7 @@ fn example(name: &str) -> Result<String, std::io::Error> {
 fn open(reply: Reply) -> Model {
     let mut model = Model::default();
     model.set_gate(Gate::Open);
-    model.take(reply);
+    model.take(reply, Instant::now());
     model
 }
 
@@ -171,7 +172,7 @@ fn pictures_of_the_drawer() -> TestResult {
     let many = [
         (
             "Today",
-            "The time, the battery and a countdown to 5 PM",
+            "The time, the battery and a countdown to the end of work",
             day.as_str(),
         ),
         ("Focus", "A focus timer that counts your rounds", &focus),
@@ -189,7 +190,8 @@ fn pictures_of_the_drawer() -> TestResult {
             &system,
         ),
     ];
-    let ready = |title: &str, about: &str| Ready {
+    let ready = |id: u32, title: &str, about: &str| Ready {
+        id,
         title: title.to_owned(),
         about: about.to_owned(),
     };
@@ -203,7 +205,8 @@ fn pictures_of_the_drawer() -> TestResult {
         };
         none.ready = trellis_shell::gallery::ready::ALL
             .iter()
-            .map(|r| ready(r.title, r.about))
+            .zip(0..)
+            .map(|(r, id)| ready(id, r.title, r.about))
             .collect();
         picture(&named("zero"), &look, &mut open(none.clone()), &mut view())?;
 
@@ -220,6 +223,12 @@ fn pictures_of_the_drawer() -> TestResult {
             when: "5 min ago".to_owned(),
             was_kept: false,
         }];
+        all.deleted = vec![Closed {
+            id: 901,
+            title: "Tea timer".to_owned(),
+            when: "tomorrow, 2:05 PM".to_owned(),
+            was_kept: true,
+        }];
         all.undo = Some(format!("Took \u{201c}{long}\u{201d} off the screen"));
         let mut model = open(all);
         let first = model
@@ -233,7 +242,7 @@ fn pictures_of_the_drawer() -> TestResult {
         picture(&named("many-middle"), &look, &mut model, &mut scrolled)?;
         scrolled.scroll_by(1e9);
         picture(&named("many-end"), &look, &mut model, &mut scrolled)?;
-        model.activate(Target::Widget(first, Button::Place));
+        model.activate(Target::Widget(first, Button::Place), Instant::now());
         picture(&named("placing"), &look, &mut model, &mut view())?;
         model.set_gate(Gate::Blackout);
         picture(&named("blackout"), &look, &mut model, &mut view())?;

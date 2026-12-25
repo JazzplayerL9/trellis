@@ -17,12 +17,21 @@ use crate::error::{Result, RhaiHostError};
 
 /// Columns added since the first version of the table, and their definitions. More answers than
 /// yes and no (on which workspaces, in which set) can go into columns or tables of their own.
-const NEW_COLUMNS: [(&str, &str); 3] = [
+const NEW_COLUMNS: [(&str, &str); 5] = [
     ("on_screen", "INTEGER NOT NULL DEFAULT 1"),
     ("deleted_at", "TEXT"),
+    // When its tool record last changed at that moment; see `IS_DELETED`.
+    ("deleted_row", "TEXT"),
     // Whether it was in the user's tools when it was deleted.
     ("deleted_kept", "INTEGER NOT NULL DEFAULT 0"),
+    // Whether it has ever been in the user's tools: such a one is never dropped for being old.
+    ("once_kept", "INTEGER NOT NULL DEFAULT 0"),
 ];
+
+/// Whether the widget `w` of the tool `t` is deleted. A version of Trellis from before there was
+/// deleting knows nothing of the mark and lists the widget as put away; if it touches the tool,
+/// say by bringing it back, the mark no longer counts, so nothing used there is removed here.
+pub(super) const IS_DELETED: &str = "(w.deleted_at IS NOT NULL AND w.deleted_row IS t.updated_at)";
 
 impl WidgetStore {
     /// Brings an archive of an earlier version up to date. Every widget it shows stays on the
@@ -48,6 +57,10 @@ impl WidgetStore {
         for change in missing()? {
             tx.execute(&change, [])?;
         }
+        tx.execute(
+            "UPDATE widgets SET once_kept = 1 WHERE file_name IS NOT NULL",
+            [],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -136,7 +149,10 @@ impl WidgetStore {
             .archive
             .connection()
             .query_row(
-                "SELECT deleted_at IS NOT NULL FROM widgets WHERE tool_id = ?1",
+                &format!(
+                    "SELECT {IS_DELETED} FROM widgets w JOIN tools t ON t.id = w.tool_id
+                     WHERE t.id = ?1"
+                ),
                 [id],
                 |row| row.get(0),
             )
@@ -182,7 +198,8 @@ impl WidgetStore {
         let slug = self.free_slug(&tool.slug)?;
         self.archive.restore_from_cold_storage(id, Some(&slug))?;
         connection.execute(
-            "UPDATE widgets SET file_name = NULL, error = NULL, before_ai = NULL,
+            "UPDATE widgets SET once_kept = once_kept OR file_name IS NOT NULL,
+                    file_name = NULL, error = NULL, before_ai = NULL,
                     on_top = on_top AND ?2, on_screen = 1
              WHERE tool_id = ?1",
             params![id, floating],
@@ -213,7 +230,9 @@ impl WidgetStore {
         let taken: Vec<String> = self.rows()?.into_iter().filter_map(|(_, f)| f).collect();
         self.archive.restore_from_cold_storage(id, Some(&slug))?;
         let mut name = format!("{slug}.rhai");
-        for n in 2_u32.. {
+        // Far more than the folder may hold. If it cannot be read at all no name is certainly
+        // free, and writing says why.
+        for n in 2..=1000_u32 {
             // A file of the user's own under that name is left alone.
             if !taken.contains(&name) && folder::is_gone(&self.folder, &name) {
                 break;
@@ -237,10 +256,6 @@ impl WidgetStore {
             None => self.closed(id)?.display_name,
         };
         let kept = active.as_ref().is_some_and(|(widget, _)| widget.kept);
-        self.archive.connection().execute(
-            "UPDATE widgets SET deleted_at = ?1, deleted_kept = ?2 WHERE tool_id = ?3",
-            params![now.to_rfc3339(), kept, id],
-        )?;
         if let Some((widget, file)) = active {
             if let Some(name) = &file
                 && let Some(script) = folder::script(&self.folder, name)
@@ -254,6 +269,12 @@ impl WidgetStore {
                 folder::remove(&self.folder, &name)?;
             }
         }
+        self.archive.connection().execute(
+            "UPDATE widgets SET deleted_at = ?1, deleted_kept = ?2,
+                    deleted_row = (SELECT updated_at FROM tools WHERE id = ?3)
+             WHERE tool_id = ?3",
+            params![now.to_rfc3339(), kept, id],
+        )?;
         tx.commit()?;
         Ok(title)
     }
@@ -271,15 +292,19 @@ impl WidgetStore {
             .archive
             .connection()
             .query_row(
-                "SELECT deleted_kept, on_screen FROM widgets
-                 WHERE tool_id = ?1 AND deleted_at IS NOT NULL",
+                &format!(
+                    "SELECT w.deleted_kept, w.on_screen
+                     FROM widgets w JOIN tools t ON t.id = w.tool_id
+                     WHERE t.id = ?1 AND {IS_DELETED}"
+                ),
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(|_| unknown(id))?;
         let room = self.has_room()?;
         self.archive.connection().execute(
-            "UPDATE widgets SET deleted_at = NULL, deleted_kept = 0 WHERE tool_id = ?1",
+            "UPDATE widgets SET deleted_at = NULL, deleted_row = NULL, deleted_kept = 0
+             WHERE tool_id = ?1",
             [id],
         )?;
         if kept {
@@ -295,7 +320,7 @@ impl WidgetStore {
     /// # Errors
     /// [`RhaiHostError::Sqlite`].
     pub fn deleted(&self) -> Result<Vec<StoredWidget>> {
-        let mut found = self.stored_where("w.deleted_at IS NOT NULL", u32::MAX)?;
+        let mut found = self.stored_where(IS_DELETED, u32::MAX)?;
         found.sort_by(|a, b| b.stored_at.cmp(&a.stored_at));
         Ok(found)
     }

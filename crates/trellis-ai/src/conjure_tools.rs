@@ -134,7 +134,8 @@ pub fn refusal(args: &Value) -> Option<String> {
              drawer (Super+Shift+D), or with trellis-conjure keep NAME. Tell them that."
                 .to_owned(),
         )
-    } else if asks("on_top") {
+    } else if args.get("on_top").is_some() {
+        // Putting one behind the windows that the user floats is as much their business.
         Some(
             "Only the user can float a widget above windows, from its menu (right-click it) \
              or the drawer (Super+Shift+D). Tell them that."
@@ -281,6 +282,7 @@ mod tests {
         for args in [
             json!({ "name": "a", "keep": true }),
             json!({ "name": "a", "on_top": true }),
+            json!({ "name": "a", "on_top": false }),
             json!({ "name": "a", "script": "1", "keep": "true" }),
         ] {
             assert!(

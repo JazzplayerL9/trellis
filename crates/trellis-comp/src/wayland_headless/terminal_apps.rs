@@ -17,10 +17,7 @@ use crate::reload_guard::{
 pub(super) fn is_own_window(app_id_lower: &str) -> bool {
     matches!(
         app_id_lower,
-        "trellis-launcher"
-            | crate::actions::DRAWER_APP_ID
-            | "trellis-shell"
-            | super::NOTE_POPUP_APP_ID
+        "trellis-launcher" | "trellis-shell" | super::NOTE_POPUP_APP_ID
     )
 }
 

@@ -416,17 +416,33 @@ impl Draw<'_> {
     }
 
     fn closed(&self, closed: &Closed, width: u32) -> Block {
-        let look = self.look;
-        let mut block = Block::default();
-        let inner = look.px(INNER);
-        let (body, small) = (look.size(1.0), self.small());
         let when = if closed.was_kept {
             format!("was in your tools, closed {}", closed.when)
         } else {
             format!("closed {}", closed.when)
         };
+        let labels = ["Bring back", "Keep in my tools", "Delete"];
+        let buttons: Vec<(&str, Target)> = labels
+            .into_iter()
+            .zip(CLOSED_BUTTONS.map(|b| Target::Widget(closed.id, b)))
+            .collect();
+        self.put_away(&closed.title, &when, &buttons, width)
+    }
+
+    fn deleted(&self, deleted: &Closed, width: u32) -> Block {
+        let until = format!("Deleted, can be brought back until {}", deleted.when);
+        let button = ("Bring back", Target::Widget(deleted.id, Button::Restore));
+        self.put_away(&deleted.title, &until, &[button], width)
+    }
+
+    /// A widget without a picture: its name, what became of it and its buttons.
+    fn put_away(&self, title: &str, when: &str, buttons: &[(&str, Target)], width: u32) -> Block {
+        let look = self.look;
+        let mut block = Block::default();
+        let inner = look.px(INNER);
+        let (body, small) = (look.size(1.0), self.small());
         let room = width.saturating_sub(inner * 2);
-        let title = look.text.ellipsize(&closed.title, body, room);
+        let title = look.text.ellipsize(title, body, room);
         self.text(
             &mut block,
             (inner, inner),
@@ -435,21 +451,16 @@ impl Draw<'_> {
             look.theme.foreground,
         );
         let y = inner + self.line_height(body);
-        let when = look.text.ellipsize(&when, small, room);
+        let when = look.text.ellipsize(when, small, room);
         self.text(&mut block, (inner, y), &when, small, look.theme.muted);
         let y = y + self.line_height(small) + look.px(6);
-        let labels = ["Bring back", "Keep in my tools", "Delete"];
-        let buttons: Vec<(&str, Target)> = labels
-            .into_iter()
-            .zip(CLOSED_BUTTONS.map(|b| Target::Widget(closed.id, b)))
-            .collect();
         let right = width.saturating_sub(inner);
-        block.height = self.buttons(&mut block, (inner, y, right), &buttons) + inner;
+        block.height = self.buttons(&mut block, (inner, y, right), buttons) + inner;
         self.card(&mut block, width);
         block
     }
 
-    fn ready(&self, index: usize, ready: &Ready, width: u32) -> Block {
+    fn ready(&self, ready: &Ready, width: u32) -> Block {
         let look = self.look;
         let mut block = Block::default();
         let inner = look.px(INNER);
@@ -475,7 +486,7 @@ impl Draw<'_> {
             w,
             h,
         };
-        self.button(&mut block, area, "Add", Target::Add(index));
+        self.button(&mut block, area, "Add", Target::Add(ready.id));
         self.card(&mut block, width);
         block
     }
@@ -494,6 +505,7 @@ impl Draw<'_> {
                     "Privacy Blackout is on, so your widgets are hidden and the AI \
                                    is paused. Super+Shift+P turns it off."
                 }
+                Gate::Locked => "The screen is locked, so your widgets are hidden.",
                 Gate::Alone => {
                     "Waiting for trellis-supervisor. Until it is back, your widgets \
                                 stay hidden."
@@ -521,10 +533,13 @@ impl Draw<'_> {
             out.push((gap, self.heading("Recently closed")));
             out.extend(lists.closed.iter().map(|c| (gap, self.closed(c, width))));
         }
+        if !lists.deleted.is_empty() {
+            out.push((gap, self.heading("Deleted")));
+            out.extend(lists.deleted.iter().map(|d| (gap, self.deleted(d, width))));
+        }
         if !lists.ready.is_empty() {
             out.push((gap, self.heading("Ready-made")));
-            let ready = lists.ready.iter().enumerate();
-            out.extend(ready.map(|(n, r)| (gap, self.ready(n, r, width))));
+            out.extend(lists.ready.iter().map(|r| (gap, self.ready(r, width))));
         }
         out
     }
@@ -759,6 +774,7 @@ fn label(button: Button, tool: &Tool) -> &'static str {
         Button::Float if tool.floats => "Put behind",
         Button::Float => "Float",
         Button::Delete => "Delete",
+        Button::Restore => "Bring back",
     }
 }
 
@@ -796,14 +812,21 @@ fn clipped(area: Area, over: u32, top: u32, bottom: u32) -> Option<Area> {
     })
 }
 
-/// Draws the picture in the middle of `well`, paler than the widget itself.
+/// Draws the picture in the middle of `well`, paler than the widget itself. Whatever its size,
+/// nothing is painted outside: there may be a button.
 fn paint_picture(canvas: &mut Canvas<'_>, well: Area, picture: &Picture) {
-    let (w, h) = picture.size;
-    let x = well.x + well.w.saturating_sub(w) / 2;
-    let y = well.y + well.h.saturating_sub(h) / 2;
+    let (w, h) = (picture.size.0.min(well.w), picture.size.1.min(well.h));
+    let x = well.x + (well.w - w) / 2;
+    let y = well.y + (well.h - h) / 2;
+    let bytes = |pixels: u32| usize::try_from(pixels).unwrap_or(0).saturating_mul(4);
+    if w == 0 || h == 0 {
+        return;
+    }
     let paler: Vec<u8> = picture
         .pixels
-        .iter()
+        .chunks_exact(bytes(picture.size.0))
+        .take(usize::try_from(h).unwrap_or(0))
+        .flat_map(|row| row.iter().take(bytes(w)))
         .map(|v| u8::try_from(u16::from(*v) * PREVIEW_STRENGTH / 255).unwrap_or(u8::MAX))
         .collect();
     canvas.blit_premultiplied(x, y, w, h, &paler);

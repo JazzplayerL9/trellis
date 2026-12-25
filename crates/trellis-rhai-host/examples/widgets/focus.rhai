@@ -27,7 +27,7 @@ if ends == 0 {
     ui_column([
         ui_heading("Focus"),
         ui_big(format_duration(left), "accent"),
-        ui_progress("until " + format_time(ends, "%H:%M"), 1.0 - left / length.to_float()),
+        ui_progress("until " + clock_time(ends), 1.0 - left / length.to_float()),
         ui_button("Stop", "stop"),
     ])
 } else {

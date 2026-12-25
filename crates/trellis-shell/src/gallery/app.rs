@@ -53,6 +53,10 @@ use crate::theme::LiveTheme;
 use crate::widgets::app::SUPERVISOR_GRACE;
 use crate::widgets::scene::Look;
 
+/// How long a click may wait for the widget process to be free. One that has waited longer is not
+/// carried out: the user has moved on, and the lists may have too.
+const FRESH: Duration = Duration::from_secs(1);
+
 /// Namespace of the drawer's layer surface; the compositor gives it the keyboard when it
 /// appears.
 pub const DRAWER_NAMESPACE: &str = trellis_proto::chat_signal::DRAWER_NAMESPACE;
@@ -95,8 +99,8 @@ enum Incoming {
     Signal(ChatSignal),
     /// The supervisor's state changed.
     State,
-    /// The widget process answered, or could not be reached.
-    Reply(io::Result<Reply>),
+    /// The widget process answered a change (`true`) or a look, or could not be reached.
+    Reply(bool, io::Result<Reply>),
     /// Something from run number `.0`.
     Run(u64, RunMessage),
     /// Clipboard text.
@@ -142,7 +146,9 @@ pub(super) struct App {
     /// When the supervisor was last there, or when this process began.
     supervisor_seen: Instant,
     /// Asks the widget process, in order, on a thread of its own.
-    requests: mpsc::Sender<Request>,
+    requests: mpsc::Sender<(Request, Instant)>,
+    /// A change has been asked for and not answered. Only an undo is taken meanwhile.
+    changing: bool,
     /// A look has been asked for and not answered.
     looking: bool,
     next_look: Instant,
@@ -159,6 +165,8 @@ impl App {
             .clamp(1, MAX_BUFFER_SCALE);
         if scale != self.look.scale {
             self.look.scale = scale;
+            // They are for the other scale, and may not fit.
+            self.model.pictures.clear();
             self.look_soon();
         }
     }
@@ -214,7 +222,7 @@ impl App {
         match incoming {
             Incoming::Signal(signal) => self.on_signal(signal),
             Incoming::State => self.take_state(Instant::now()),
-            Incoming::Reply(reply) => self.on_reply(reply),
+            Incoming::Reply(change, reply) => self.on_reply(change, reply),
             Incoming::Run(id, message) => self.on_run(id, message),
             Incoming::Pasted(text) => {
                 if self.panel.is_some() && self.model.may_ask() {
@@ -253,6 +261,7 @@ impl App {
             _ if alone => Gate::Alone,
             None => Gate::Waiting,
             Some(snapshot) if snapshot.privacy.active => Gate::Blackout,
+            Some(snapshot) if snapshot.privacy.hides_content() => Gate::Locked,
             Some(_) => Gate::Open,
         };
         if let Some(snapshot) = snapshot {
@@ -274,21 +283,19 @@ impl App {
         }
     }
 
-    fn on_reply(&mut self, reply: io::Result<Reply>) {
+    fn on_reply(&mut self, change: bool, reply: io::Result<Reply>) {
+        if change {
+            self.changing = false;
+        } else {
+            self.looking = false;
+        }
         if self.model.gate != Gate::Open {
             // It was under way when the gate closed.
-            self.looking = false;
             return;
         }
         match reply {
-            Ok(reply) => {
-                if reply.said.is_none() {
-                    self.looking = false;
-                }
-                self.dirty |= self.model.take(reply);
-            }
+            Ok(reply) => self.dirty |= self.model.take(reply, Instant::now()),
             Err(err) => {
-                self.looking = false;
                 tracing::debug!(error = %err, "the widget process does not answer");
                 self.dirty |= self.model.lost();
             }
@@ -300,6 +307,7 @@ impl App {
             return;
         }
         self.dirty = true;
+        let before = self.model.asking.clone();
         match message {
             RunMessage::Event(event) => self.model.hear(event),
             RunMessage::Ended(why) => {
@@ -307,6 +315,10 @@ impl App {
                 self.model.run_ended(&why);
                 self.look_soon();
             }
+        }
+        // What it says may take more or fewer lines, and the lists are below.
+        if self.model.asking != before {
+            self.model.hold(Instant::now());
         }
     }
 
@@ -340,9 +352,13 @@ impl App {
                 }
                 self.model.stopped();
             }
+            // The one before has not been answered, so the lists may be about to change. Undo
+            // means whatever came last.
+            Some(Effect::Tell(request)) if self.changing && request != Request::Undo => {}
             Some(Effect::Tell(request)) => {
-                let _ = self.requests.send(request);
-                self.next_look = Instant::now();
+                let now = Instant::now();
+                self.changing = self.requests.send((request, now)).is_ok();
+                self.next_look = now;
             }
         }
     }
@@ -387,11 +403,11 @@ impl App {
                     .move_next(!mods.shift && sym != k::KEY_ISO_Left_Tab);
             }
             k::KEY_z | k::KEY_Z if mods.ctrl => {
-                let undo = self.model.activate(Target::Undo);
+                let undo = self.model.activate(Target::Undo, Instant::now());
                 self.carry_out(undo);
             }
             k::KEY_space if !mods.ctrl && self.model.focus() != Target::Ask => {
-                let effect = self.model.activate(self.model.focus());
+                let effect = self.model.activate(self.model.focus(), Instant::now());
                 self.carry_out(effect);
             }
             _ => return false,
@@ -416,7 +432,7 @@ impl App {
                 self.carry_out(effect);
             }
             Command::Send => {
-                let effect = self.model.activate(self.model.focus());
+                let effect = self.model.activate(self.model.focus(), Instant::now());
                 self.carry_out(effect);
             }
             Command::Stop => self.carry_out(Some(Effect::Stop)),
@@ -480,7 +496,7 @@ impl App {
             && self.target_at(at) == pressed
         {
             self.model.focus_on(target);
-            let effect = self.model.activate(target);
+            let effect = self.model.activate(target, Instant::now());
             self.carry_out(effect);
         }
     }
@@ -529,15 +545,21 @@ impl App {
         {
             return;
         }
+        // Those out of view are not kept: they could add up.
+        let wells = self.view.wells();
+        self.model
+            .pictures
+            .retain(|id, _| wells.iter().any(|(_, seen)| seen == id));
         let version = |id| self.model.pictures.get(id).map_or(0, |p| p.version);
         let want = self.view.wells().iter();
         let want = want.map(|(_, id)| (*id, version(id))).collect();
         self.looking = true;
         self.next_look = now + LOOK_EVERY;
-        let _ = self.requests.send(Request::Look {
+        let look = Request::Look {
             want,
             scale: self.look.scale,
-        });
+        };
+        let _ = self.requests.send((look, now));
     }
 
     /// One turn: ask and draw what is due. Returns how long the loop may sleep.
@@ -654,6 +676,7 @@ pub fn run_drawer(
         |path| path.to_string_lossy().into_owned(),
     );
     let runtime_dir = trellis_proto::runtime_paths::runtime_base_dir()?;
+    trellis_proto::runtime_paths::verify_private_dir(&runtime_dir)?;
     let instance = match Instance::claim(&runtime_dir, &format!("{display}-drawer"), request)? {
         Claim::First(instance) => instance,
         Claim::HandedOver => return Ok(()),
@@ -665,7 +688,10 @@ pub fn run_drawer(
     instance.listen(move |signal| {
         let _ = signals.send(Incoming::Signal(signal));
     })?;
-    let requests = ask_on_a_thread(socket_path(&runtime_dir, &display), sender.clone());
+    let replies = sender.clone();
+    let requests = ask_on_a_thread(socket_path(&runtime_dir, &display), move |change, reply| {
+        replies.send(Incoming::Reply(change, reply)).is_ok()
+    });
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
     let states = sender.clone();
     spawn_ipc_thread(supervisor_socket, Arc::clone(&shared), move || {
@@ -696,12 +722,22 @@ pub fn run_drawer(
     result
 }
 
-/// Sends every request to the widget process at `path`, one after the other.
-fn ask_on_a_thread(path: PathBuf, sender: Sender<Incoming>) -> mpsc::Sender<Request> {
-    let (requests, todo): (_, Receiver<Request>) = mpsc::channel();
+/// Sends every request to the widget process at `path`, one after the other, and passes on
+/// whether it was a change and what came of it. A change that had to wait too long is not sent.
+fn ask_on_a_thread(
+    path: PathBuf,
+    answer: impl Fn(bool, io::Result<Reply>) -> bool + Send + 'static,
+) -> mpsc::Sender<(Request, Instant)> {
+    let (requests, todo): (_, Receiver<(Request, Instant)>) = mpsc::channel();
     std::thread::spawn(move || {
-        for request in todo {
-            if sender.send(Incoming::Reply(ask(&path, &request))).is_err() {
+        for (request, asked) in todo {
+            let change = !matches!(request, Request::Look { .. });
+            let reply = if change && asked.elapsed() > FRESH {
+                Err(io::Error::from(io::ErrorKind::TimedOut))
+            } else {
+                ask(&path, &request)
+            };
+            if !answer(change, reply) {
                 return;
             }
         }
@@ -715,7 +751,7 @@ fn connect(
     event_loop: &EventLoop<'static, App>,
     sender: Sender<Incoming>,
     shared: Arc<Mutex<LiveShellState>>,
-    requests: mpsc::Sender<Request>,
+    requests: mpsc::Sender<(Request, Instant)>,
 ) -> Result<App, DrawerError> {
     let conn = crate::wayland_connect::connect(wayland_socket).map_err(DrawerError::Connect)?;
     let (globals, mut queue) =
@@ -756,6 +792,7 @@ fn connect(
         shared,
         supervisor_seen: now,
         requests,
+        changing: false,
         looking: false,
         next_look: now,
         ai: ai_program(),
@@ -780,4 +817,65 @@ fn connect(
         .insert(event_loop.handle())
         .map_err(|e| DrawerError::Loop(e.to_string()))?;
     Ok(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gallery::wire::{Act, read_request, write_reply};
+    use std::os::unix::net::UnixListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_click_that_waited_for_a_slow_answer_is_not_carried_out() -> TestResult {
+        let path = std::env::temp_dir().join(format!("trellis-late-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path)?;
+        let (heard, requests_seen) = mpsc::channel();
+        std::thread::spawn(move || -> io::Result<()> {
+            for stream in listener.incoming() {
+                let stream = stream?;
+                let request = read_request(&stream)?;
+                let slow = matches!(request, Request::Look { scale: 1, .. });
+                let _ = heard.send(request);
+                if slow {
+                    std::thread::sleep(FRESH + Duration::from_millis(500));
+                }
+                write_reply(&stream, &Reply::default())?;
+            }
+            Ok(())
+        });
+        let (answered, answers) = mpsc::channel();
+        let requests = ask_on_a_thread(path.clone(), move |change, reply| {
+            answered.send((change, reply.is_ok())).is_ok()
+        });
+        let look = |scale| Request::Look {
+            want: Vec::new(),
+            scale,
+        };
+        let delete = Request::Do {
+            id: 1,
+            act: Act::Delete,
+        };
+        for request in [look(1), delete.clone(), look(2)] {
+            requests.send((request, Instant::now()))?;
+        }
+        let wait = Duration::from_secs(20);
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.push(answers.recv_timeout(wait)?);
+        }
+        assert_eq!(got, [(false, true), (true, false), (false, true)]);
+        assert_eq!(
+            requests_seen.try_iter().collect::<Vec<_>>(),
+            [look(1), look(2)]
+        );
+        // A fresh one is.
+        requests.send((delete.clone(), Instant::now()))?;
+        assert_eq!(answers.recv_timeout(wait)?, (true, true));
+        assert_eq!(requests_seen.try_iter().collect::<Vec<_>>(), [delete]);
+        std::fs::remove_file(&path)?;
+        Ok(())
+    }
 }

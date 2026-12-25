@@ -163,16 +163,17 @@ impl WidgetStore {
     /// # Errors
     /// [`RhaiHostError::Sqlite`].
     pub fn stored(&self, limit: u32) -> Result<Vec<StoredWidget>> {
-        self.stored_where("w.deleted_at IS NULL", limit)
+        self.stored_where(&format!("NOT {}", life::IS_DELETED), limit)
     }
 
     fn stored_where(&self, which: &str, limit: u32) -> Result<Vec<StoredWidget>> {
         let mut query = self.archive.connection().prepare(&format!(
-            "SELECT t.id, t.display_name, t.description, COALESCE(w.deleted_at, t.updated_at),
-                    t.slug, w.file_name IS NOT NULL
+            "SELECT t.id, t.display_name, t.description, CASE WHEN {} THEN w.deleted_at ELSE t.updated_at END,
+                    t.slug, w.once_kept OR w.file_name IS NOT NULL
              FROM tools t JOIN widgets w ON w.tool_id = t.id
              WHERE t.stage_kind = 'cold_storage' AND {which}
-             ORDER BY t.updated_at DESC, t.id DESC LIMIT ?1"
+             ORDER BY t.updated_at DESC, t.id DESC LIMIT ?1",
+            life::IS_DELETED
         ))?;
         let rows = query.query_map(params![limit], |row| {
             Ok(StoredWidget {
@@ -457,7 +458,8 @@ impl WidgetStore {
             params![stage, Utc::now().to_rfc3339(), id],
         )?;
         connection.execute(
-            "UPDATE widgets SET file_name = ?1, expires_at = NULL WHERE tool_id = ?2",
+            "UPDATE widgets SET file_name = ?1, expires_at = NULL, once_kept = 1
+             WHERE tool_id = ?2",
             params![file_name, id],
         )?;
         Ok(())
@@ -468,11 +470,15 @@ impl WidgetStore {
     fn store_row(&self, widget: &Widget) -> Result<()> {
         self.archive.move_to_cold_storage(&widget.slug)?;
         self.archive.connection().execute(
-            "DELETE FROM tools WHERE id IN
-             (SELECT t.id FROM tools t JOIN widgets w ON w.tool_id = t.id
-              WHERE t.stage_kind = 'cold_storage' AND w.file_name IS NULL
-                AND w.deleted_at IS NULL
-              ORDER BY t.updated_at DESC, t.id DESC LIMIT -1 OFFSET ?1)",
+            &format!(
+                "DELETE FROM tools WHERE id IN
+                 (SELECT t.id FROM tools t JOIN widgets w ON w.tool_id = t.id
+                  WHERE t.stage_kind = 'cold_storage' AND w.file_name IS NULL
+                    AND NOT w.once_kept
+                    AND NOT {}
+                  ORDER BY t.updated_at DESC, t.id DESC LIMIT -1 OFFSET ?1)",
+                life::IS_DELETED
+            ),
             params![i64::try_from(MAX_STORED_TEMPORARY).unwrap_or(i64::MAX)],
         )?;
         Ok(())

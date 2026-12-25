@@ -14,9 +14,6 @@ use trellis_proto::{LayoutKind, PrivacyState};
 /// close it when Privacy Blackout engages, and skip it in reload checkpoints.
 pub const NOTE_POPUP_APP_ID: &str = "trellis-note";
 
-/// Wayland `app_id` of the tools drawer (`trellis-shell --drawer`).
-pub const DRAWER_APP_ID: &str = "trellis-drawer";
-
 /// Longest window title (in characters) passed to the note popup as its hint.
 pub const MAX_NOTE_TITLE_CHARS: usize = 256;
 
@@ -207,7 +204,7 @@ pub enum CompositorAction {
     /// Open the quick-note popup about the focused window (`Super+N`); refused during
     /// Privacy Blackout because notes go to the AI workshop.
     OpenNotePopup,
-    /// Launch the Rhai ephemeral-tool slide-out drawer (`Super+Shift+D`).
+    /// Open or close the drawer of the user's widgets (`Super+Shift+D`).
     SpawnDrawer,
     /// Lock the active Wayland session via `trellis-shell --lock` (`Super+Shift+L`).
     LockSession,
@@ -257,7 +254,7 @@ pub enum ActionOutcome {
     /// Request the Wayland frontend to spawn the `Super+N` quick-note popup about the given
     /// window (`None`: no window was focused). Never produced during Privacy Blackout.
     NotePopupRequested(Option<NoteTarget>),
-    /// Request the Wayland frontend to spawn the Rhai slide-out drawer (`Super+Shift+D`).
+    /// Request the Wayland frontend to open or close the drawer (`Super+Shift+D`).
     SpawnDrawerRequested,
     /// Request the Wayland frontend to lock the session via `trellis-shell --lock`.
     LockSessionRequested,

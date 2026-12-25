@@ -5,6 +5,7 @@
 //! Where a control is follows from what the widget process says and the drawer's own layout, so
 //! the tests ask the one and compute the other.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +75,7 @@ impl Harness {
         let dir = std::env::temp_dir().join(format!("trellis-d-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("trellis"))?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         let at = dir.display().to_string();
         let done = encode_line(&AiEvent::Done {
             provider: Some(AiProvider::Local),
@@ -280,10 +282,13 @@ impl Harness {
     fn drawer(&self) -> Result<View, Box<dyn std::error::Error>> {
         let mut model = Model::default();
         model.set_gate(Gate::Open);
-        model.take(self.ask(&Request::Look {
-            want: Vec::new(),
-            scale: 1,
-        })?);
+        model.take(
+            self.ask(&Request::Look {
+                want: Vec::new(),
+                scale: 1,
+            })?,
+            Instant::now(),
+        );
         let config = TrellisConfig::default().theme;
         let look = Look {
             text: TextRenderer::system(&config.font_family),
@@ -307,10 +312,13 @@ impl Harness {
     }
 
     fn privacy(&self, active: bool) {
-        let state = PrivacyState {
+        self.set_privacy(PrivacyState {
             active,
             ..PrivacyState::default()
-        };
+        });
+    }
+
+    fn set_privacy(&self, state: PrivacyState) {
         let request = IpcRequest::SetPrivacyState(state);
         let answer = self
             .runtime
@@ -426,6 +434,8 @@ fn a_kept_widget_comes_off_the_screen_stays_a_tool_and_goes_back_with_undo() -> 
         wait_until(|| h.on_screen()),
         "Ctrl+Z puts it back in its place"
     );
+    // Clicks do nothing just after the lists have moved.
+    thread::sleep(Duration::from_millis(1200));
     h.press(button)?;
     assert!(wait_until(|| !h.on_screen()));
     thread::sleep(Duration::from_millis(1200));
@@ -614,5 +624,129 @@ fn the_power_menu_has_the_keyboard_whichever_of_the_two_opened_last() -> TestRes
     h.chord(None, ESCAPE)?;
     assert!(wait_until(|| !h.power_menu_shows()));
     assert!(h.drawer_runs(), "Escape was the menu's");
+    Ok(())
+}
+
+/// With `blackout_on_screen_lock = false` a lock is no blackout, and hides them all the same.
+#[test]
+fn a_locked_screen_hides_the_widgets_and_refuses_every_change() -> TestResult {
+    let h = Harness::start("locked")?;
+    let id = h.add("Secret", "ui_label(\"plan\")")?;
+    assert!(wait_until(|| h.on_screen()));
+    h.open()?;
+    h.set_privacy(PrivacyState {
+        session_locked: true,
+        ..PrivacyState::default()
+    });
+    assert!(wait_until(|| !h.on_screen()), "off the desktop");
+    let look = Request::Look {
+        want: vec![(id, 0)],
+        scale: 1,
+    };
+    let delete = Request::Do {
+        id,
+        act: Act::Delete,
+    };
+    for request in [look.clone(), delete] {
+        assert_eq!(h.ask(&request)?, Reply::default(), "{request:?}");
+    }
+    h.privacy(false);
+    assert!(wait_until(|| h.on_screen()));
+    assert_eq!(h.ask(&look)?.tools.len(), 1);
+    Ok(())
+}
+
+/// It comes to the screen after the drawer opened, at the place where the drawer is.
+#[test]
+fn a_floating_widget_never_covers_the_drawer() -> TestResult {
+    let h = Harness::start("cover")?;
+    let id = h.add(
+        "Cover",
+        "ui_column([ui_big(\"Close\"), ui_big(\"Delete\")])",
+    )?;
+    assert!(wait_until(|| h.on_screen()));
+    h.open()?;
+    let head = || -> Vec<Option<RgbaColor>> {
+        (30..280)
+            .step_by(3)
+            .flat_map(|x| (26..40).step_by(3).map(move |y| (x, y)))
+            .map(|(x, y)| h.pixel(x, y))
+            .collect()
+    };
+    let before = head();
+    // Long enough to have seen it.
+    thread::sleep(Duration::from_millis(1600));
+    for act in [
+        Act::Keep {
+            seen: h.ask(&Request::Undo)?.tools.first().map_or(0, |t| t.seen),
+        },
+        Act::Place("top-left".to_owned()),
+        Act::Float(true),
+        Act::Close,
+        Act::Show,
+    ] {
+        let reply = h.ask(&Request::Do { id, act })?;
+        assert!(!reply.refused, "{:?}", reply.said);
+        thread::sleep(Duration::from_millis(300));
+    }
+    assert!(!h.on_screen(), "it has moved");
+    thread::sleep(Duration::from_millis(500));
+    assert!(head() == before, "the drawer is on top");
+    h.toggle()?;
+    assert!(wait_until(|| !h.is_open()));
+    assert!(
+        wait_until(|| h.pixel(100, 34).is_some_and(|p| p != EMPTY)),
+        "and there it is"
+    );
+    Ok(())
+}
+
+/// Someone who sends their request a byte at a time holds the others up for two seconds at most.
+#[test]
+fn a_dribbling_client_does_not_lock_the_drawer_out() -> TestResult {
+    let h = Harness::start("dribble")?;
+    let slow = std::os::unix::net::UnixStream::connect(socket_path(&h.dir, DISPLAY))?;
+    let dribble = thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end && std::io::Write::write_all(&mut &slow, b" ").is_ok() {
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    thread::sleep(Duration::from_millis(200));
+    let answer = h.ask(&Request::Undo);
+    dribble.join().map_err(|_| "the client broke")?;
+    assert_eq!(answer?.state, State::Ready);
+    Ok(())
+}
+
+#[test]
+fn neither_process_uses_a_folder_others_can_get_into() -> TestResult {
+    let h = Harness::start("open")?;
+    let open = h.dir.join("open");
+    std::fs::create_dir(&open)?;
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755))?;
+    for part in ["--widgets", "--drawer"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_trellis-shell"))
+            .arg(part)
+            .arg("--socket")
+            .arg(h.dir.join("supervisor.sock"))
+            .arg("--wayland-socket")
+            .arg(h.dir.join(DISPLAY))
+            .env_clear()
+            .env("HOME", &h.dir)
+            .env("XDG_RUNTIME_DIR", &open)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut status = None;
+        let ended = wait_until(|| {
+            status = child.try_wait().ok().flatten();
+            status.is_some()
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(ended && status.is_some_and(|s| !s.success()), "{part}");
+        assert_eq!(std::fs::read_dir(&open)?.count(), 0, "{part} made nothing");
+    }
     Ok(())
 }

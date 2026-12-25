@@ -57,6 +57,7 @@ use smithay::wayland::shell::wlr_layer::{
 use smithay::wayland::viewporter::ViewportCachedState;
 use trellis_proto::Rect;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, DRAWER_NAMESPACE};
+use trellis_proto::conjure::WIDGET_NAMESPACE;
 
 use super::{CapturedShmBuffer, FloatingShmPlacement, HeadlessWaylandState};
 use crate::layer_geometry::{
@@ -289,8 +290,9 @@ impl HeadlessWaylandState {
             Layer::Top => 2,
             Layer::Overlay => 3,
         };
-        // Stable: surfaces on the same layer keep creation order.
-        found.sort_by_key(|(_, _, layer)| rank(*layer));
+        // Stable: surfaces on the same layer keep creation order, but a widget, whose looks an AI
+        // wrote, never covers anything else there.
+        found.sort_by_key(|(ls, _, layer)| (rank(*layer), !has_namespace(ls, WIDGET_NAMESPACE)));
         found
     }
 

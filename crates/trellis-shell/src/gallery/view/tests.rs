@@ -2,6 +2,7 @@
 //! or overlaps at any size.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::super::wire::Reply;
 use super::*;
@@ -52,23 +53,33 @@ impl Rig {
             .collect::<Vec<_>>();
         let mut model = Model::default();
         model.set_gate(Gate::Open);
-        model.take(Reply {
-            state: State::Ready,
-            pictures: tools.iter().map(|t| glaring(t.id, scale)).collect(),
-            tools,
-            closed: vec![Closed {
-                id: 99,
-                title: long.to_owned(),
-                when: "5 min ago".to_owned(),
-                was_kept: true,
-            }],
-            ready: vec![Ready {
-                title: "Focus".to_owned(),
-                about: long.to_owned(),
-            }],
-            undo: Some(long.repeat(5)),
-            ..Reply::default()
-        });
+        model.take(
+            Reply {
+                state: State::Ready,
+                pictures: tools.iter().map(|t| glaring(t.id, scale)).collect(),
+                tools,
+                closed: vec![Closed {
+                    id: 99,
+                    title: long.to_owned(),
+                    when: "5 min ago".to_owned(),
+                    was_kept: true,
+                }],
+                ready: vec![Ready {
+                    id: 1,
+                    title: "Focus".to_owned(),
+                    about: long.to_owned(),
+                }],
+                deleted: vec![Closed {
+                    id: 98,
+                    title: long.to_owned(),
+                    when: "tomorrow, 2:05 PM".to_owned(),
+                    was_kept: true,
+                }],
+                undo: Some(long.repeat(5)),
+                ..Reply::default()
+            },
+            Instant::now(),
+        );
         let size = (W * scale, height * scale);
         let mut rig = Self {
             look,
@@ -140,6 +151,34 @@ fn nothing_in_a_picture_can_be_clicked_at_any_scroll_position() -> Result<(), Te
             rig.draw(None);
         }
         assert!(pictures > 60, "there was something to look at");
+    }
+    Ok(())
+}
+
+/// Whoever sent the picture, and whatever scale it was made for.
+#[test]
+fn a_picture_of_any_size_stays_in_its_frame() -> Result<(), TextError> {
+    let mut rig = Rig::new(3, 1, 700)?;
+    let plain = rig.pixels.clone();
+    for scale in [2, 4] {
+        for id in 1..=3 {
+            rig.model.pictures.insert(id, glaring(id, scale));
+        }
+        rig.draw(None);
+        let wells = rig.view.wells().to_vec();
+        assert_ne!(wells, []);
+        let mut now = rig.pixels.clone();
+        let mut before = plain.clone();
+        let (w, h) = rig.size;
+        let (now, before) = (Canvas::new(&mut now, w, h), Canvas::new(&mut before, w, h));
+        for y in 0..h {
+            for x in 0..w {
+                let at = (f64::from(x), f64::from(y));
+                if !wells.iter().any(|(well, _)| well.contains(at)) {
+                    assert_eq!(now.pixel(x, y), before.pixel(x, y), "{at:?}");
+                }
+            }
+        }
     }
     Ok(())
 }

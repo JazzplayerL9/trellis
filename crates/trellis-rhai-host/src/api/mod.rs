@@ -52,6 +52,8 @@ pub enum Phase {
 pub struct Frame {
     /// The time, fixed for the whole evaluation.
     pub now: DateTime<Local>,
+    /// Whether the user's clock counts to twelve.
+    pub twelve_hour: bool,
     /// The `state` variable.
     pub state: Dynamic,
     /// The widget's stored values.
@@ -72,6 +74,7 @@ impl Default for Frame {
     fn default() -> Self {
         Self {
             now: Local::now(),
+            twelve_hour: false,
             state: Dynamic::from_map(rhai::Map::new()),
             storage: WidgetStorage::default(),
             phase: Phase::Drawing,

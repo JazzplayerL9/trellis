@@ -5,7 +5,7 @@
 //! is said, and nothing done, while the widgets are hidden.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -14,19 +14,21 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
+use trellis_proto::is_twelve_hour_clock;
 use trellis_rhai_host::Widget;
-use trellis_rhai_host::widgets::{MAX_STORED_TEMPORARY, StoredWidget};
+use trellis_rhai_host::widgets::{DELETED_FOR, MAX_STORED_TEMPORARY, StoredWidget};
 
 use super::{App, Incoming, Output};
 use crate::gallery::ready;
 use crate::gallery::wire::{
-    Act, Closed, MAX_PICTURES, Ready, Reply, Request, State, Tool, read_request, write_reply,
+    Act, Closed, MAX_LISTED, MAX_PICTURES, Ready, Reply, Request, State, Timed, Tool, read_request,
+    write_reply,
 };
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::widgets::desk::Move;
 use crate::widgets::place::named;
 
-/// Longest a client may take to send its request or to read the reply.
+/// Longest a client may take for everything: its request, the wait and reading the reply.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long a picture stays wanted after the drawer asked for it. It asks every second.
@@ -34,6 +36,26 @@ const WATCH: Duration = Duration::from_secs(3);
 
 /// Closed widgets listed; those that had been in the user's tools are always listed.
 const LISTED_CLOSED: usize = 20;
+
+/// A request on its way to the event loop.
+pub(super) struct Asked {
+    request: Request,
+    reply: SyncSender<Reply>,
+    /// Nobody waits for the reply after this.
+    until: Instant,
+    peer: UnixStream,
+}
+
+/// Whether whoever is at the other end of `peer` has hung up. They send nothing after their
+/// request, so there is either nothing to read or the end.
+fn has_hung_up(mut peer: &UnixStream) -> bool {
+    if peer.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let read = peer.read(&mut [0]);
+    let back = peer.set_nonblocking(false);
+    back.is_err() || !matches!(read, Err(err) if err.kind() == io::ErrorKind::WouldBlock)
+}
 
 /// Listens at `path` for drawers. The caller holds this display's lock, so whatever is at
 /// `path` was left behind.
@@ -61,16 +83,23 @@ pub(super) fn listen(path: &Path, sender: Sender<Incoming>) -> io::Result<()> {
 }
 
 fn serve(stream: &UnixStream, sender: &Sender<Incoming>) -> io::Result<()> {
-    stream.set_read_timeout(Some(CLIENT_TIMEOUT))?;
-    stream.set_write_timeout(Some(CLIENT_TIMEOUT))?;
-    let request = read_request(stream)?;
+    let until = Instant::now() + CLIENT_TIMEOUT;
+    let request = read_request(Timed::new(stream, until))?;
     let (reply, answer) = sync_channel(1);
     let gone = |_| io::Error::from(io::ErrorKind::BrokenPipe);
-    sender.send(Incoming::Asked(request, reply)).map_err(gone)?;
+    let asked = Asked {
+        request,
+        reply,
+        until,
+        peer: stream.try_clone()?,
+    };
+    sender
+        .send(Incoming::Asked(Box::new(asked)))
+        .map_err(gone)?;
     let answer = answer
-        .recv_timeout(CLIENT_TIMEOUT)
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?;
-    write_reply(stream, &answer)
+    write_reply(Timed::new(stream, until), &answer)
 }
 
 fn ago(at: &str, now: DateTime<Utc>) -> String {
@@ -84,6 +113,20 @@ fn ago(at: &str, now: DateTime<Utc>) -> String {
         60..=1439 => format!("{} h ago", minutes / 60),
         1440..=2879 => "yesterday".to_owned(),
         _ => at.with_timezone(&Local).format("%-d %B").to_string(),
+    }
+}
+
+/// Until when what was deleted at `at` can be brought back.
+fn until(at: &str, now: DateTime<Local>, twelve_hour: bool) -> String {
+    let Ok(at) = DateTime::parse_from_rfc3339(at) else {
+        return String::new();
+    };
+    let end = at.with_timezone(&Local) + DELETED_FOR;
+    let time = end.format(if twelve_hour { "%-I:%M %p" } else { "%H:%M" });
+    if end.date_naive() > now.date_naive() {
+        format!("tomorrow, {time}")
+    } else {
+        time.to_string()
     }
 }
 
@@ -103,9 +146,19 @@ fn closed(stored: Vec<StoredWidget>, now: DateTime<Utc>) -> Vec<Closed> {
 }
 
 impl App {
-    /// Answers `request` through `reply`.
-    pub(super) fn answer(&mut self, request: &Request, reply: &SyncSender<Reply>) {
+    /// Answers a request, unless nobody waits any more: a change must not come after the user
+    /// has seen it fail.
+    pub(super) fn answer(&mut self, asked: &Asked) {
+        let Asked {
+            request,
+            reply,
+            until,
+            peer,
+        } = asked;
         let now = Instant::now();
+        if now >= *until || has_hung_up(peer) {
+            return;
+        }
         // The drawer is gone if this fails.
         let _ = reply.try_send(self.reply_to(request, now));
     }
@@ -113,7 +166,7 @@ impl App {
     fn reply_to(&mut self, request: &Request, now: Instant) -> Reply {
         if !self.allowed(now) {
             let off = self.supervisor_seen.is_some()
-                && !self.desk.snapshot().privacy.active
+                && !self.desk.snapshot().privacy.hides_content()
                 && !self.desk.snapshot().config.conjure.enabled;
             return Reply {
                 state: if off { State::Off } else { State::Hidden },
@@ -186,8 +239,10 @@ impl App {
         let tools: Vec<Tool> = self.desk.items().iter().map(|i| tool(&i.widget)).collect();
         let ready = ready::ALL
             .iter()
-            .filter(|r| !tools.iter().any(|t| t.title.eq_ignore_ascii_case(r.title)))
-            .map(|r| Ready {
+            .zip(0..)
+            .filter(|(r, _)| !tools.iter().any(|t| t.title.eq_ignore_ascii_case(r.title)))
+            .map(|(r, id)| Ready {
+                id,
                 title: r.title.to_owned(),
                 about: r.about.to_owned(),
             })
@@ -196,10 +251,27 @@ impl App {
             state: State::Ready,
             tools,
             closed: closed(self.desk.store().stored(u32::MAX).unwrap_or_default(), now),
+            deleted: self.deleted(),
             ready,
             undo: self.desk.undo_label().map(str::to_owned),
             ..Reply::default()
         }
+    }
+
+    fn deleted(&self) -> Vec<Closed> {
+        let format = &self.desk.snapshot().config.bar.clock_format;
+        let twelve_hour = is_twelve_hour_clock(format);
+        let deleted = self.desk.store().deleted().unwrap_or_default();
+        deleted
+            .into_iter()
+            .take(MAX_LISTED)
+            .map(|w| Closed {
+                id: w.id,
+                when: until(&w.stored_at, Local::now(), twelve_hour),
+                title: w.title,
+                was_kept: w.was_kept,
+            })
+            .collect()
     }
 
     /// Adds the pictures of `want` that differ from what the drawer has.
@@ -245,6 +317,31 @@ mod tests {
                 .is_some_and(char::is_numeric)
         );
         assert_eq!(ago("nonsense", now), "");
+    }
+
+    #[test]
+    fn the_end_of_the_day_to_undo_is_in_the_bars_clock() -> Result<(), &'static str> {
+        use chrono::TimeZone as _;
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 23, 14, 30, 0)
+            .earliest()
+            .ok_or("no such time")?;
+        let just = now.to_rfc3339();
+        assert_eq!(until(&just, now, true), "tomorrow, 2:30 PM");
+        assert_eq!(until(&just, now, false), "tomorrow, 14:30");
+        let before = (now - TimeDelta::hours(20)).to_rfc3339();
+        assert_eq!(until(&before, now, true), "6:30 PM");
+        assert_eq!(until("nonsense", now, true), "");
+        Ok(())
+    }
+
+    #[test]
+    fn whoever_hung_up_gets_nothing_done() -> io::Result<()> {
+        let (ours, theirs) = UnixStream::pair()?;
+        assert!(!has_hung_up(&ours));
+        drop(theirs);
+        assert!(has_hung_up(&ours));
+        Ok(())
     }
 
     #[test]

@@ -77,11 +77,17 @@ impl Previews {
         self.looked = Some(now);
     }
 
+    /// When [`Self::tidy`] has something to do.
+    #[must_use]
+    pub fn due(&self) -> Option<Instant> {
+        self.looked.map(|at| at + KEEP)
+    }
+
     /// Drops the pictures once the drawer is closed.
     pub fn tidy(&mut self, now: Instant) {
         if self
             .looked
-            .is_some_and(|at| now.saturating_duration_since(at) > KEEP)
+            .is_some_and(|at| now.saturating_duration_since(at) >= KEEP)
         {
             self.shown.clear();
             self.looked = None;
@@ -196,5 +202,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pictures_have_a_time_to_go() {
+        let mut previews = Previews::default();
+        let now = Instant::now();
+        assert_eq!(previews.due(), None);
+        previews.looked(&[], now);
+        assert_eq!(previews.due(), Some(now + KEEP));
+        previews.tidy(now + KEEP);
+        assert_eq!(previews.due(), None, "no wake-up for nothing");
     }
 }

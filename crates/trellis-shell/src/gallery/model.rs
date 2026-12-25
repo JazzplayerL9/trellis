@@ -3,7 +3,8 @@
 //! The keyboard and the pointer both work on [`Target`]s: the same value is what has the focus,
 //! what the pointer is on and what a click activates, so nothing can be reached one way only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use trellis_proto::ai_events::AiEvent;
 use trellis_rhai_host::widgets::{MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS};
@@ -15,6 +16,10 @@ use crate::widgets::place::PLACE_NAMES;
 
 /// Longest status or answer shown under the box, in characters.
 const MAX_STATUS: usize = 400;
+
+/// How long nothing that changes a widget can be activated after the lists have moved: a click
+/// or key that was meant for what was there before must not hit what is there now.
+const HOLD: Duration = Duration::from_millis(300);
 
 /// A control on one widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,6 +40,8 @@ pub enum Button {
     Float,
     /// Deletes it.
     Delete,
+    /// Brings a deleted one back.
+    Restore,
 }
 
 /// Something that can be activated.
@@ -52,8 +59,8 @@ pub enum Target {
     Undo,
     /// A control of the widget with this id.
     Widget(i64, Button),
-    /// Adds the ready-made widget at this position.
-    Add(usize),
+    /// Adds the ready-made widget with this id.
+    Add(u32),
 }
 
 /// What the process has to do for the model.
@@ -79,6 +86,8 @@ pub enum Gate {
     Open,
     /// Privacy Blackout.
     Blackout,
+    /// The screen is locked, which need not be a blackout.
+    Locked,
     /// The supervisor is gone, and with it any word of a blackout.
     Alone,
 }
@@ -121,10 +130,33 @@ pub struct Model {
     /// Scroll this into view with the next frame.
     pub reveal: Option<Target>,
     focus: Option<Target>,
+    /// Nothing that changes a widget is activated before this.
+    held_until: Option<Instant>,
 }
 
 fn about(text: &str) -> String {
     clean_text(text).chars().take(MAX_STATUS).collect()
+}
+
+/// `reply` with every text in it short, on one line and without control characters. The widget
+/// process cleans them too; what this one draws, it checks itself.
+fn cleaned(mut reply: Reply) -> Reply {
+    for tool in &mut reply.tools {
+        tool.title = clean_line(&tool.title, MAX_TITLE_CHARS);
+        tool.about = clean_line(&tool.about, MAX_DESCRIPTION_CHARS);
+    }
+    for closed in reply.closed.iter_mut().chain(&mut reply.deleted) {
+        closed.title = clean_line(&closed.title, MAX_TITLE_CHARS);
+        closed.when = clean_line(&closed.when, MAX_TITLE_CHARS);
+    }
+    for ready in &mut reply.ready {
+        ready.title = clean_line(&ready.title, MAX_TITLE_CHARS);
+        ready.about = clean_line(&ready.about, MAX_DESCRIPTION_CHARS);
+    }
+    for text in [&mut reply.said, &mut reply.undo].into_iter().flatten() {
+        *text = clean_line(text, MAX_STATUS);
+    }
+    reply
 }
 
 impl Model {
@@ -157,6 +189,11 @@ impl Model {
             .is_some_and(|r| r.closed.iter().any(|c| c.id == id))
     }
 
+    fn is_deleted(&self, id: i64) -> bool {
+        self.lists()
+            .is_some_and(|r| r.deleted.iter().any(|c| c.id == id))
+    }
+
     /// Everything the keyboard can reach, row by row.
     #[must_use]
     pub fn rows(&self) -> Vec<Vec<Target>> {
@@ -187,7 +224,13 @@ impl Model {
                     .collect(),
             );
         }
-        rows.extend((0..lists.ready.len()).map(|n| vec![Target::Add(n)]));
+        rows.extend(
+            lists
+                .deleted
+                .iter()
+                .map(|d| vec![Target::Widget(d.id, Button::Restore)]),
+        );
+        rows.extend(lists.ready.iter().map(|r| vec![Target::Add(r.id)]));
         if lists.undo.is_some() {
             rows.push(vec![Target::Undo]);
         }
@@ -265,20 +308,32 @@ impl Model {
         }
     }
 
+    /// Ignores what would change a widget for a moment, because things have moved.
+    pub fn hold(&mut self, now: Instant) {
+        self.held_until = Some(now + HOLD);
+    }
+
     /// Does what `target` is for.
-    pub fn activate(&mut self, target: Target) -> Option<Effect> {
+    pub fn activate(&mut self, target: Target, now: Instant) -> Option<Effect> {
+        // Undo stays where it is, and takes back the user's own last step whatever the AI does.
+        let changes = matches!(target, Target::Add(_) | Target::Widget(_, _));
+        if changes && self.held_until.is_some_and(|until| now < until) {
+            return None;
+        }
         match target {
             Target::Close => Some(Effect::Close),
             Target::Ask => None,
             Target::Send => self.send(),
             Target::Stop => Some(Effect::Stop),
             Target::Undo => {
-                self.lists()?.undo.as_ref()?;
+                // Also without a label: the change it is for may not have been answered yet. The
+                // widget process says so if there is nothing to undo.
+                self.lists()?;
                 Some(Effect::Tell(Request::Undo))
             }
-            Target::Add(n) => {
-                let title = self.lists()?.ready.get(n)?.title.clone();
-                Some(Effect::Tell(Request::Add(title)))
+            Target::Add(id) => {
+                let ready = self.lists()?.ready.iter().find(|r| r.id == id)?;
+                Some(Effect::Tell(Request::Add(ready.title.clone())))
             }
             Target::Widget(id, button) => self.press(id, button),
         }
@@ -294,6 +349,11 @@ impl Model {
                 _ => None,
             };
         }
+        if self.is_deleted(id) {
+            return (button == Button::Restore)
+                .then(|| tell(Act::Undelete))
+                .flatten();
+        }
         let tool = self.tool(id)?;
         let (on_screen, floats, seen) = (tool.on_screen, tool.floats, tool.seen);
         match button {
@@ -303,6 +363,7 @@ impl Model {
             Button::UndoChange => tell(Act::UndoAi),
             Button::Float => tell(Act::Float(!floats)),
             Button::Delete => tell(Act::Delete),
+            Button::Restore => None,
             Button::Place => {
                 let open = self.placing != Some(id);
                 self.placing = open.then_some(id);
@@ -348,7 +409,7 @@ impl Model {
         if matches!(self.asking, Asking::Running(_)) {
             self.asking = Asking::Failed(about(why));
         }
-        self.keep_focus(&[]);
+        self.keep_focus();
     }
 
     /// The user stopped it, or a blackout did.
@@ -356,12 +417,19 @@ impl Model {
         if matches!(self.asking, Asking::Running(_)) {
             self.asking = Asking::Failed("Stopped.".to_owned());
         }
-        self.keep_focus(&[]);
+        self.keep_focus();
+    }
+
+    /// What there is to activate, and on what script it would act.
+    fn offered(&self) -> (Vec<Vec<Target>>, Vec<u64>) {
+        let seen = self.lists().map(|l| l.tools.iter().map(|t| t.seen));
+        (self.rows(), seen.into_iter().flatten().collect())
     }
 
     /// Takes the widget process's answer. Returns whether anything on view changed.
-    pub fn take(&mut self, mut reply: Reply) -> bool {
-        let before = self.rows();
+    pub fn take(&mut self, reply: Reply, now: Instant) -> bool {
+        let mut reply = cleaned(reply);
+        let before = self.offered();
         let mut changed = !reply.pictures.is_empty() || self.missing;
         self.missing = false;
         if let Some(said) = reply.said.take() {
@@ -369,31 +437,28 @@ impl Model {
             changed = true;
         }
         reply.refused = false;
-        // The widget process cleans names too; what this one draws, it checks itself.
-        for tool in &mut reply.tools {
-            tool.title = clean_line(&tool.title, MAX_TITLE_CHARS);
-            tool.about = clean_line(&tool.about, MAX_DESCRIPTION_CHARS);
-        }
-        for closed in &mut reply.closed {
-            closed.title = clean_line(&closed.title, MAX_TITLE_CHARS);
-        }
         for picture in reply.pictures.drain(..) {
             self.pictures.insert(picture.id, picture);
         }
         if self.reply.as_ref() != Some(&reply) {
             changed = true;
-            let known = |id| self.tool(id).is_some() || self.is_closed(id);
-            let fresh = reply.tools.iter().rev().find(|t| !known(t.id));
             // Bring one that has just been conjured or added into view.
-            if self.lists().is_some()
-                && let Some(tool) = fresh
-            {
-                self.reveal = Some(Target::Widget(tool.id, Button::Screen));
+            let had_lists = self.lists().is_some();
+            if let Some(lists) = self.lists() {
+                let gone = lists.closed.iter().chain(&lists.deleted).map(|c| c.id);
+                let known: HashSet<i64> = lists.tools.iter().map(|t| t.id).chain(gone).collect();
+                let fresh = reply.tools.iter().rev().find(|t| !known.contains(&t.id));
+                if let Some(tool) = fresh {
+                    self.reveal = Some(Target::Widget(tool.id, Button::Screen));
+                }
             }
-            self.pictures
-                .retain(|id, _| reply.tools.iter().any(|t| t.id == *id));
+            let there: HashSet<i64> = reply.tools.iter().map(|t| t.id).collect();
+            self.pictures.retain(|id, _| there.contains(id));
             self.reply = Some(reply);
-            self.keep_focus(&before);
+            self.keep_focus();
+            if had_lists && self.offered() != before {
+                self.hold(now);
+            }
         }
         changed
     }
@@ -404,7 +469,7 @@ impl Model {
         self.missing = true;
         self.reply = None;
         self.pictures.clear();
-        self.keep_focus(&[]);
+        self.keep_focus();
         news
     }
 
@@ -425,8 +490,9 @@ impl Model {
         changed
     }
 
-    /// Keeps the focus near where it was in the rows `before` when its control is gone.
-    fn keep_focus(&mut self, before: &[Vec<Target>]) {
+    /// Keeps the focus on the same widget when its control is gone, and never moves it to
+    /// another one that has taken its place.
+    fn keep_focus(&mut self) {
         if self
             .placing
             .is_some_and(|id| self.tool(id).is_none_or(|t| !t.on_screen))
@@ -438,15 +504,17 @@ impl Model {
             return;
         }
         let focus = self.focus();
-        // Another control of the same widget first: it may only have moved to another list.
-        let same = |t: &&Target| matches!((**t, focus), (Target::Widget(a, _), Target::Widget(b, _)) if a == b);
-        let sibling = rows.iter().flatten().find(same).copied();
-        self.focus = sibling.or_else(|| {
-            let (y, _) = self.position(before)?;
-            rows.get(y.min(rows.len().checked_sub(1)?))?
-                .first()
-                .copied()
-        });
+        // It may only have moved to another list. These two can always be taken back.
+        self.focus = rows
+            .iter()
+            .flatten()
+            .find(|t| match (**t, focus) {
+                (Target::Widget(a, Button::Screen | Button::Restore), Target::Widget(b, _)) => {
+                    a == b
+                }
+                _ => false,
+            })
+            .copied();
     }
 }
 

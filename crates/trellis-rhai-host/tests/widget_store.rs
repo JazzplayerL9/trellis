@@ -325,7 +325,8 @@ fn widgets_of_the_first_version_carry_over() -> TestResult {
                  (SELECT id FROM tools WHERE slug = 'dismissed');
              ALTER TABLE widgets DROP COLUMN on_screen;
              ALTER TABLE widgets DROP COLUMN deleted_at;
-             ALTER TABLE widgets DROP COLUMN deleted_kept;",
+             ALTER TABLE widgets DROP COLUMN deleted_kept;
+             ALTER TABLE widgets DROP COLUMN deleted_row;",
         )?;
     }
     let store = home.open()?;
@@ -347,6 +348,47 @@ fn widgets_of_the_first_version_carry_over() -> TestResult {
     let kept = store.keep_closed(dismissed.id)?;
     assert_eq!((kept.script.as_str(), kept.kept), ("Dismissed", true));
     assert_eq!(home.files(), ["dismissed.rhai", "shown.rhai"]);
+    Ok(())
+}
+
+/// The installer goes back to the version before by itself. That one lists a deleted widget as
+/// put away and can bring it back; after the next upgrade it must not be removed for the old
+/// deletion.
+#[test]
+fn what_an_older_version_brought_back_is_not_deleted_later() -> TestResult {
+    let home = Home::new()?;
+    let store = home.open()?;
+    let now = Utc::now();
+    let mut ids = Vec::new();
+    for title in ["Used", "Put away", "Untouched"] {
+        let widget = store.create(new(title, title), now)?;
+        store.keep(&widget.slug)?;
+        store.delete(widget.id, now)?;
+        ids.push(widget.id);
+    }
+    let [used, put_away, untouched] = ids.as_slice() else {
+        return Err("three".into());
+    };
+    // What the older version's `restore`, and then its `put_away`, write.
+    let db = rusqlite::Connection::open(home.0.join("data/tools.db"))?;
+    let later = (now + TimeDelta::minutes(5)).to_rfc3339();
+    db.execute(
+        "UPDATE tools SET stage_kind = 'ephemeral', updated_at = ?1 WHERE id IN (?2, ?3)",
+        rusqlite::params![later, used, put_away],
+    )?;
+    db.execute(
+        "UPDATE tools SET stage_kind = 'cold_storage', updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![(now + TimeDelta::minutes(6)).to_rfc3339(), put_away],
+    )?;
+
+    let store = home.open()?;
+    let deleted: Vec<_> = store.deleted()?.into_iter().map(|w| w.id).collect();
+    assert_eq!(deleted, [*untouched]);
+    store.close("used")?;
+    store.drop_deleted(now + TimeDelta::days(3))?;
+    let mut closed: Vec<_> = store.stored(9)?.into_iter().map(|w| w.id).collect();
+    closed.sort_unstable();
+    assert_eq!(closed, [*used, *put_away]);
     Ok(())
 }
 
@@ -515,6 +557,28 @@ fn the_ai_cannot_flood_the_desktop_or_the_archive() -> TestResult {
         stored.iter().any(|s| s.title == "W 0"),
         "one the user had kept is not dropped"
     );
+    Ok(())
+}
+
+/// Also after it came back as a temporary widget and was closed again.
+#[test]
+fn a_widget_that_was_ever_kept_is_not_dropped_for_being_old() -> TestResult {
+    let home = Home::new()?;
+    let store = home.open()?;
+    let now = Utc::now();
+    let id = store.create(new("Dear", "1"), now)?.id;
+    store.keep("dear")?;
+    fs::remove_file(home.sprouts().join("dear.rhai"))?;
+    store.sync_folder()?;
+    assert!(!store.restore(id, now)?.kept);
+    store.close("dear")?;
+    for _ in 0..MAX_STORED_TEMPORARY + 5 {
+        store.create(new("Other", "1"), now)?;
+        store.close("other")?;
+    }
+    let stored = store.stored(1000)?;
+    assert_eq!(stored.len(), MAX_STORED_TEMPORARY + 1);
+    assert!(stored.iter().any(|s| s.id == id && s.was_kept));
     Ok(())
 }
 

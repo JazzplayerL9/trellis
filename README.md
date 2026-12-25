@@ -218,7 +218,8 @@ changes in the same conversation.
   keeps its place and what it stored; one click in the drawer puts it back.
 - A widget you do not keep closes 24 hours after its last change. The drawer lists it under
   "Recently closed", where you can bring it back or keep it.
-- Deleting is a button in the drawer, and can be undone for a day.
+- Deleting is a button in the drawer, and can be undone for a day: deleted widgets are listed there
+  with the time until when you can bring them back.
 - Kept widgets are files in `~/.config/trellis/sprouts/` that you can edit. If the AI changes one
   later, its menu says so and can undo it.
 - `trellis-conjure list`, `show`, `keep`, `close` and `restore` work without the AI. The

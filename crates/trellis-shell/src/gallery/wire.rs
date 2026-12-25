@@ -8,7 +8,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +24,11 @@ pub const MAX_PICTURES: usize = 40;
 /// Largest preview, in logical pixels.
 pub const PREVIEW: (u32, u32) = (150, 112);
 
-/// Longest wait for the widget process.
+/// Most widgets, closed and deleted ones and ready-made ones taken from a reply. The widget
+/// process stays far below; this keeps whatever else may answer from filling the drawer.
+pub const MAX_LISTED: usize = 200;
+
+/// Longest wait for the widget process, all of its answer included.
 const TIMEOUT: Duration = Duration::from_secs(4);
 
 /// A change the user makes to one widget.
@@ -49,6 +53,8 @@ pub enum Act {
     Show,
     /// Delete it, with a day to undo that.
     Delete,
+    /// Bring a deleted one back.
+    Undelete,
 }
 
 /// What the drawer asks for.
@@ -114,14 +120,14 @@ pub struct Tool {
     pub seen: u64,
 }
 
-/// A recently closed widget.
+/// A recently closed or deleted widget.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Closed {
     /// Its id.
     pub id: i64,
     /// Its name.
     pub title: String,
-    /// When it was closed, in words.
+    /// In words, when it was closed, or until when a deleted one can be brought back.
     pub when: String,
     /// It was in the user's tools until then.
     pub was_kept: bool,
@@ -130,6 +136,8 @@ pub struct Closed {
 /// A widget that comes with Trellis.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ready {
+    /// Which one it is, whatever else is offered.
+    pub id: u32,
     /// Its name.
     pub title: String,
     /// What it is for.
@@ -159,6 +167,8 @@ pub struct Reply {
     pub tools: Vec<Tool>,
     /// Recently closed widgets, newest first.
     pub closed: Vec<Closed>,
+    /// Deleted widgets that can still be brought back, the last one first.
+    pub deleted: Vec<Closed>,
     /// Ready-made widgets the user does not have.
     pub ready: Vec<Ready>,
     /// What [`Request::Undo`] would take back.
@@ -179,6 +189,48 @@ pub fn socket_path(runtime_dir: &Path, wayland_display: &str) -> PathBuf {
 
 fn bad(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_owned())
+}
+
+/// A connection with one deadline for everything, so a peer that sends a byte now and then
+/// cannot hold the other side for longer.
+#[derive(Debug)]
+pub struct Timed<'s> {
+    stream: &'s UnixStream,
+    until: Instant,
+}
+
+impl<'s> Timed<'s> {
+    /// `stream` until `until`.
+    #[must_use]
+    pub const fn new(stream: &'s UnixStream, until: Instant) -> Self {
+        Self { stream, until }
+    }
+
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Reads one request.
@@ -205,20 +257,25 @@ pub fn write_reply(mut output: impl Write, reply: &Reply) -> io::Result<()> {
     output.flush()
 }
 
-/// The bytes of a picture of `size`, if a preview at any scale may be that large.
-fn picture_len((w, h): (u32, u32)) -> Option<usize> {
-    let most = crate::layer_shell::MAX_BUFFER_SCALE;
+/// The bytes of a picture of `size`, if a preview at `scale` may be that large.
+fn picture_len((w, h): (u32, u32), scale: u32) -> Option<usize> {
+    let most = scale.clamp(1, crate::layer_shell::MAX_BUFFER_SCALE);
     if w > PREVIEW.0 * most || h > PREVIEW.1 * most {
         return None;
     }
     usize::try_from(u64::from(w) * u64::from(h) * 4).ok()
 }
 
-/// Reads one reply.
+/// Reads the reply to `request`. Lists that are too long are cut.
 ///
 /// # Errors
-/// The I/O error, or `InvalidData` for anything that is not one or holds too much.
-pub fn read_reply(input: impl Read) -> io::Result<Reply> {
+/// The I/O error, or `InvalidData` for anything that is not one, holds too much or has a picture
+/// that `request` did not ask for.
+pub fn read_reply(input: impl Read, request: &Request) -> io::Result<Reply> {
+    let (want, scale) = match request {
+        Request::Look { want, scale } => (want.as_slice(), *scale),
+        _ => (&[][..], 1),
+    };
     let mut input = BufReader::new(input);
     let mut line = String::new();
     input.by_ref().take(MAX_HEAD).read_line(&mut line)?;
@@ -226,8 +283,15 @@ pub fn read_reply(input: impl Read) -> io::Result<Reply> {
     if reply.pictures.len() > MAX_PICTURES {
         return Err(bad("too many pictures"));
     }
+    reply.tools.truncate(MAX_LISTED);
+    reply.closed.truncate(MAX_LISTED);
+    reply.deleted.truncate(MAX_LISTED);
+    reply.ready.truncate(MAX_LISTED);
+    let mut open: Vec<i64> = want.iter().map(|(id, _)| *id).collect();
     for picture in &mut reply.pictures {
-        let len = picture_len(picture.size).ok_or_else(|| bad("a picture is too large"))?;
+        let asked = open.iter().position(|id| *id == picture.id);
+        open.swap_remove(asked.ok_or_else(|| bad("a picture nobody asked for"))?);
+        let len = picture_len(picture.size, scale).ok_or_else(|| bad("a picture is too large"))?;
         picture.pixels = vec![0; len];
         input.read_exact(&mut picture.pixels)?;
     }
@@ -239,13 +303,12 @@ pub fn read_reply(input: impl Read) -> io::Result<Reply> {
 /// # Errors
 /// The I/O error if it is not there, does not answer in time or answers nonsense.
 pub fn ask(path: &Path, request: &Request) -> io::Result<Reply> {
-    let mut stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
+    let until = Instant::now() + TIMEOUT;
+    let stream = UnixStream::connect(path)?;
     let mut line = serde_json::to_vec(request)?;
     line.push(b'\n');
-    stream.write_all(&line)?;
-    read_reply(stream)
+    Timed::new(&stream, until).write_all(&line)?;
+    read_reply(Timed::new(&stream, until), request)
 }
 
 #[cfg(test)]
@@ -263,6 +326,14 @@ mod tests {
         }
     }
 
+    /// Asks for three pictures of the widget 3 at `scale`.
+    fn look(scale: u32) -> Request {
+        Request::Look {
+            want: vec![(3, 0); MAX_PICTURES],
+            scale,
+        }
+    }
+
     #[test]
     fn a_reply_survives_with_its_pixels() -> TestResult {
         let reply = Reply {
@@ -276,9 +347,9 @@ mod tests {
         };
         let mut bytes = Vec::new();
         write_reply(&mut bytes, &reply)?;
-        assert_eq!(read_reply(bytes.as_slice())?, reply);
+        assert_eq!(read_reply(bytes.as_slice(), &look(1))?, reply);
         bytes.pop();
-        assert!(read_reply(bytes.as_slice()).is_err(), "cut short");
+        assert!(read_reply(bytes.as_slice(), &look(1)).is_err(), "cut short");
         Ok(())
     }
 
@@ -287,7 +358,7 @@ mod tests {
         let read = |reply: &Reply| -> io::Result<Reply> {
             let mut bytes = Vec::new();
             write_reply(&mut bytes, reply)?;
-            read_reply(bytes.as_slice())
+            read_reply(bytes.as_slice(), &look(1))
         };
         let with = |pictures| Reply {
             pictures,
@@ -297,12 +368,84 @@ mod tests {
         assert!(read(&with(vec![picture((u32::MAX, u32::MAX), 0)])).is_err());
         assert!(read(&with(vec![picture((0, 0), 0); MAX_PICTURES + 1])).is_err());
         assert!(read(&with(vec![picture((0, 0), 0); MAX_PICTURES])).is_ok());
-        assert!(read_reply(&b"{\"state\":"[..]).is_err());
+        assert!(read_reply(&b"{\"state\":"[..], &look(1)).is_err());
 
         assert_eq!(read_request(&b"\"undo\"\n"[..])?, Request::Undo);
         let long = format!("{{\"add\":\"{}\"}}", "x".repeat(70_000));
         assert!(read_request(long.as_bytes()).is_err());
         assert!(read_request(&b"{\"run\":\"rm\"}\n"[..]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_pictures_asked_for_are_taken_and_no_larger() {
+        let read = |request: &Request, size: (u32, u32)| -> io::Result<Reply> {
+            let mut bytes = Vec::new();
+            let len = usize::try_from(size.0 * size.1 * 4).unwrap_or(0);
+            let reply = Reply {
+                pictures: vec![picture(size, len)],
+                ..Reply::default()
+            };
+            write_reply(&mut bytes, &reply)?;
+            read_reply(bytes.as_slice(), request)
+        };
+        let twice = (PREVIEW.0 * 2, PREVIEW.1 * 2);
+        assert!(read(&look(1), PREVIEW).is_ok());
+        assert!(read(&look(1), twice).is_err(), "asked for at scale 1");
+        assert!(read(&look(2), twice).is_ok());
+        assert!(read(&look(9000), (PREVIEW.0 * 9, 1)).is_err());
+        let other = Request::Look {
+            want: vec![(4, 0)],
+            scale: 1,
+        };
+        assert!(read(&other, (1, 1)).is_err());
+        assert!(read(&Request::Undo, (1, 1)).is_err());
+    }
+
+    #[test]
+    fn endless_lists_are_cut() -> TestResult {
+        let reply = Reply {
+            tools: vec![Tool::default(); 3000],
+            closed: vec![Closed::default(); 3000],
+            deleted: vec![Closed::default(); 3000],
+            ready: vec![
+                Ready {
+                    id: 0,
+                    title: String::new(),
+                    about: String::new(),
+                };
+                3000
+            ],
+            ..Reply::default()
+        };
+        let mut bytes = Vec::new();
+        write_reply(&mut bytes, &reply)?;
+        let got = read_reply(bytes.as_slice(), &Request::Undo)?;
+        let counts = [
+            got.tools.len(),
+            got.closed.len(),
+            got.deleted.len(),
+            got.ready.len(),
+        ];
+        assert_eq!(counts, [MAX_LISTED; 4]);
+        Ok(())
+    }
+
+    /// Every byte comes in time, the whole never does.
+    #[test]
+    fn a_peer_that_dribbles_is_given_up() -> TestResult {
+        let (ours, theirs) = UnixStream::pair()?;
+        let dribble = std::thread::spawn(move || {
+            while (&theirs).write_all(b" ").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let start = Instant::now();
+        let read = read_request(Timed::new(&ours, start + Duration::from_millis(300)));
+        assert!(read.is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        drop(ours);
+        dribble.join().map_err(|_| "the writer broke")?;
         Ok(())
     }
 }

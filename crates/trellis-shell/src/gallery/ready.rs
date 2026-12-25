@@ -16,7 +16,7 @@ pub struct ReadyMade {
 pub const ALL: [ReadyMade; 4] = [
     ReadyMade {
         title: "Today",
-        about: "The time, the battery and a countdown to 5 PM",
+        about: "The time, the battery and a countdown to the end of work",
         script: include_str!("../../../trellis-rhai-host/examples/widgets/day.rhai"),
     },
     ReadyMade {

@@ -6,7 +6,7 @@
 //!
 //! [`WidgetStore`]: trellis_rhai_host::WidgetStore
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use trellis_rhai_host::widgets::{Place, brief};
@@ -16,8 +16,13 @@ use super::Desk;
 use crate::gallery::ready;
 use crate::gallery::wire::Act;
 
-/// Most steps back.
-const MAX_UNDO: usize = 20;
+/// Most steps back. Deleting is not among those that make room for others: its step stays as long
+/// as it can be taken back ([`DELETED_FOR`](trellis_rhai_host::widgets::DELETED_FOR)).
+pub(super) const MAX_UNDO: usize = 20;
+
+/// How long a script must have been there unchanged before it can be kept, so the user has seen
+/// what they keep and not what the AI swapped in under the pointer.
+const MIN_LOOK: Duration = Duration::from_millis(1500);
 
 /// How to take one change back.
 #[derive(Debug, Clone, PartialEq)]
@@ -81,7 +86,6 @@ impl Desk {
         let deleted = self.store.deleted().unwrap_or_default();
         self.steps = deleted
             .into_iter()
-            .take(MAX_UNDO)
             .rev()
             .map(|w| Step {
                 id: w.id,
@@ -89,6 +93,16 @@ impl Desk {
                 label: format!("Deleted \u{201c}{}\u{201d}", w.title),
             })
             .collect();
+    }
+
+    /// Forgets the steps back of what is deleted for good.
+    pub(super) fn forget_dropped(&mut self) {
+        if self.steps.iter().any(|s| s.back == Back::Undelete)
+            && let Ok(deleted) = self.store.deleted()
+        {
+            self.steps
+                .retain(|s| s.back != Back::Undelete || deleted.iter().any(|w| w.id == s.id));
+        }
     }
 
     /// What [`Self::undo`] would take back.
@@ -109,19 +123,33 @@ impl Desk {
         to: Option<&Move>,
         now: Instant,
     ) -> Result<String, String> {
-        let done = self.change(id, act, to);
-        let loaded = self.reload(now);
-        let (label, back) = done.map_err(|e| sentence(&e))?;
-        loaded.map_err(|e| sentence(&e))?;
-        if let Some(back) = back {
-            self.remember(id, back, label.clone());
+        let done = self.change(id, act, to, now);
+        // A change that was made has a way back, whatever comes after.
+        if let Ok((label, Some(back))) = &done {
+            self.remember(id, back.clone(), label.clone());
         }
-        Ok(label)
+        if *act == Act::Undelete && done.is_ok() {
+            self.steps
+                .retain(|s| s.id != id || s.back != Back::Undelete);
+        }
+        self.load_after_change(now);
+        done.map(|(label, _)| label).map_err(|e| sentence(&e))
+    }
+
+    /// Loads what a change made. A failure is not one of the change: the next look at the archive
+    /// catches up.
+    fn load_after_change(&mut self, now: Instant) {
+        if let Err(err) = self.reload(now) {
+            tracing::warn!(error = %err, "could not load the widgets after a change");
+        }
     }
 
     fn remember(&mut self, id: i64, back: Back, label: String) {
-        if self.steps.len() >= MAX_UNDO {
-            self.steps.remove(0);
+        let passing = |s: &Step| s.back != Back::Undelete;
+        if self.steps.iter().filter(|s| passing(s)).count() >= MAX_UNDO
+            && let Some(oldest) = self.steps.iter().position(passing)
+        {
+            self.steps.remove(oldest);
         }
         self.steps.push(Step { id, back, label });
     }
@@ -131,6 +159,7 @@ impl Desk {
         id: i64,
         act: &Act,
         to: Option<&Move>,
+        at: Instant,
     ) -> trellis_rhai_host::Result<(String, Option<Back>)> {
         let store = &self.store;
         let now = Utc::now();
@@ -140,6 +169,16 @@ impl Desk {
                 format!("Deleted \u{201c}{}\u{201d}", store.delete(id, now)?),
                 Some(Back::Undelete),
             ),
+            Act::Undelete => {
+                store.undelete(id)?;
+                let title = store.get(id).map(|w| w.title).ok();
+                let title = title.or_else(|| {
+                    let closed = store.stored(u32::MAX).ok()?;
+                    closed.into_iter().find(|w| w.id == id).map(|w| w.title)
+                });
+                let title = title.unwrap_or_default();
+                (format!("Brought back \u{201c}{title}\u{201d}"), None)
+            }
             Act::Show => {
                 let widget = store.show(id, now)?;
                 let text = format!("Put {} on the screen", named(&widget));
@@ -147,6 +186,10 @@ impl Desk {
             }
             Act::Keep { seen } => {
                 let widget = match self.items.iter().find(|i| i.widget.id == id) {
+                    Some(item) if at.saturating_duration_since(item.changed) < MIN_LOOK => {
+                        let why = "it changed a moment ago; look at it, then keep it";
+                        return Err(RhaiHostError::InvalidTransition(why.to_owned()));
+                    }
                     // What the user saw is what is kept, not what the AI made of it since.
                     Some(item) if self.fingerprint(&item.widget.script) == *seen => {
                         store.keep_seen(&item.widget.slug, &item.widget.script)?;
@@ -214,9 +257,9 @@ impl Desk {
             script: made.script,
         };
         let widget = self.store.add(new, Utc::now()).map_err(|e| sentence(&e))?;
-        self.reload(now).map_err(|e| sentence(&e))?;
         let label = format!("Added \u{201c}{}\u{201d}", widget.title);
         self.remember(widget.id, Back::Close, label.clone());
+        self.load_after_change(now);
         Ok(label)
     }
 
@@ -224,7 +267,7 @@ impl Desk {
     ///
     /// # Errors
     /// A sentence for the user. A step that has become impossible is dropped, so the next one
-    /// can be tried.
+    /// can be tried; any other stays and can be tried again.
     pub fn undo(&mut self, now: Instant) -> Result<String, String> {
         let step = self.steps.pop().ok_or("There is nothing to undo.")?;
         let store = &self.store;
@@ -241,8 +284,19 @@ impl Desk {
                 .and_then(|_| store.set_place(id, output, *place)),
             Back::AiChange => store.get(id).and_then(|w| store.undo(&w.slug, wall)),
         };
-        let loaded = self.reload(now);
-        done.and(loaded).map_err(|e| sentence(&e))?;
-        Ok(format!("Undone: {}", step.label))
+        self.load_after_change(now);
+        match done {
+            Ok(()) => Ok(format!("Undone: {}", step.label)),
+            Err(err) => {
+                let gone = matches!(err, RhaiHostError::ToolNotFound(_));
+                // A deletion's step goes only with the widget; the others' never work again.
+                let never = matches!(err, RhaiHostError::InvalidTransition(_))
+                    && step.back != Back::Undelete;
+                if !gone && !never {
+                    self.steps.push(step);
+                }
+                Err(sentence(&err))
+            }
+        }
     }
 }

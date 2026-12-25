@@ -17,6 +17,8 @@ struct Fixture {
     /// The moment the test began, and 14:30:05.250 on the clock.
     start: Instant,
     wall: DateTime<Local>,
+    /// How long the user has looked, in milliseconds.
+    looked: u32,
 }
 
 impl Fixture {
@@ -34,6 +36,7 @@ impl Fixture {
             dir,
             start: Instant::now(),
             wall,
+            looked: 0,
         })
     }
 
@@ -119,6 +122,20 @@ fn clocks_turn_over_together_on_the_whole_second() -> TestResult {
     f.run(753);
     assert_eq!(f.text(seconds), "14:30:06");
     assert_eq!(f.next(), Some(1753));
+    Ok(())
+}
+
+#[test]
+fn times_follow_the_clock_in_the_bar() -> TestResult {
+    let mut f = Fixture::new("twelve")?;
+    let id = f.add("Clock", "ui_label(clock_time())")?;
+    let mut snapshot = StateSnapshot::default();
+    for (format, ends) in [("%-I:%M %p", true), ("%H:%M", false)] {
+        format.clone_into(&mut snapshot.config.bar.clock_format);
+        f.desk.set_snapshot(snapshot.clone(), f.start);
+        f.run(200);
+        assert_eq!(f.text(id).ends_with('M'), ends, "{}", f.text(id));
+    }
     Ok(())
 }
 
@@ -282,14 +299,20 @@ fn reloading_keeps_what_did_not_change() -> TestResult {
     Ok(())
 }
 
-/// Acts as the drawer and the menus do.
+/// Acts as the drawer and the menus do; before keeping something, the user looks at it.
 fn act(f: &mut Fixture, id: i64, act: &Act) -> Result<String, String> {
     let to = Move {
         output: "eDP-1".to_owned(),
         from: Place { x: 1, y: 1 },
         to: Place { x: 9, y: 9 },
     };
-    f.desk.act(id, act, Some(&to), f.start)
+    let now = if matches!(act, Act::Keep { .. }) {
+        f.looked += 2000;
+        f.at(f.looked)
+    } else {
+        f.start
+    };
+    f.desk.act(id, act, Some(&to), now)
 }
 
 #[test]
@@ -393,6 +416,111 @@ fn a_step_back_that_cannot_be_taken_gives_way_to_the_one_before() -> TestResult 
     f.desk.remember_deleted();
     f.desk.undo(f.start)?;
     assert!(f.desk.store().find_stored("b").is_ok());
+    Ok(())
+}
+
+/// Whatever else the user does afterwards, for the whole day.
+#[test]
+fn deleting_can_be_undone_however_much_came_after() -> TestResult {
+    let mut f = Fixture::new("undo-many")?;
+    let (a, b) = (f.add("A", "1")?, f.add("B", "1")?);
+    f.desk.store().keep("a")?;
+    act(&mut f, a, &Act::Delete)?;
+    for n in 0..acts::MAX_UNDO + 5 {
+        act(&mut f, b, &Act::Float(n % 2 == 0))?;
+    }
+    for _ in 0..acts::MAX_UNDO {
+        assert!(f.desk.undo(f.start)?.contains('B'));
+    }
+    assert!(f.desk.undo(f.start)?.contains("Deleted"));
+    assert!(f.desk.store().find("a")?.kept);
+
+    // From the list of deleted ones, which leaves no second way back behind.
+    act(&mut f, a, &Act::Delete)?;
+    act(&mut f, a, &Act::Undelete)?;
+    assert!(f.desk.store().find("a")?.kept);
+    assert_eq!(f.desk.undo_label(), None);
+    assert!(act(&mut f, a, &Act::Undelete).is_err());
+
+    // Once it is gone for good there is nothing to offer.
+    act(&mut f, a, &Act::Delete)?;
+    let later = Utc::now() + chrono::TimeDelta::days(2);
+    f.desk.store().drop_deleted(later)?;
+    f.desk.put_away_expired(f.start)?;
+    assert_eq!(f.desk.undo_label(), None);
+    Ok(())
+}
+
+#[test]
+fn an_undo_that_fails_can_be_tried_again() -> TestResult {
+    let mut f = Fixture::new("undo-again")?;
+    let id = f.add("A", "1")?;
+    f.desk.store().keep("a")?;
+    act(&mut f, id, &Act::Delete)?;
+    // Its file cannot be written.
+    let (folder, aside) = (f.dir.join("sprouts"), f.dir.join("aside"));
+    std::fs::rename(&folder, &aside)?;
+    std::fs::write(&folder, "")?;
+    assert!(f.desk.undo(f.start).is_err());
+    assert_eq!(f.desk.undo_label(), Some("Deleted \u{201c}A\u{201d}"));
+    std::fs::remove_file(&folder)?;
+    std::fs::rename(&aside, &folder)?;
+    f.desk.undo(f.start)?;
+    assert!(f.desk.store().find("a")?.kept);
+    Ok(())
+}
+
+#[test]
+fn a_change_has_a_way_back_even_if_loading_fails_after_it() -> TestResult {
+    let mut f = Fixture::new("undo-load")?;
+    let (a, b) = (f.add("A", "1")?, f.add("B", "1")?);
+    f.desk.store().keep("a")?;
+    let other = rusqlite::Connection::open(f.dir.join("tools.db"))?;
+    let set = |text: &str| {
+        other.execute(
+            "UPDATE widgets SET on_top = ?1 WHERE tool_id = ?2",
+            rusqlite::params![text, b],
+        )
+    };
+    set("nonsense")?;
+    assert!(f.desk.reload(f.start).is_err(), "it cannot be loaded");
+    act(&mut f, a, &Act::Delete)?;
+    assert_eq!(f.desk.undo_label(), Some("Deleted \u{201c}A\u{201d}"));
+    set("0")?;
+    f.desk.undo(f.start)?;
+    assert!(f.desk.store().find("a")?.kept);
+    Ok(())
+}
+
+#[test]
+fn a_script_is_kept_only_after_it_was_there_to_be_seen() -> TestResult {
+    let mut f = Fixture::new("glance")?;
+    let id = f.add("A", "ui_label(1)")?;
+    let seen = f.desk.fingerprint("ui_label(1)");
+    let keep = |f: &mut Fixture, ms| {
+        let now = f.at(ms);
+        f.desk.act(id, &Act::Keep { seen }, None, now)
+    };
+    let why = keep(&mut f, 1499).err();
+    assert!(why.is_some_and(|w| w.contains("a moment ago")));
+    assert!(!f.desk.store().find("a")?.kept);
+    keep(&mut f, 1500)?;
+    assert!(f.desk.store().find("a")?.kept);
+    Ok(())
+}
+
+#[test]
+fn a_locked_session_is_as_good_as_a_blackout() -> TestResult {
+    let mut f = Fixture::new("locked")?;
+    let id = f.add("A", "ui_label(state.audio.sink_volume_pct)")?;
+    let mut locked = volume(20);
+    locked.privacy.session_locked = true;
+    f.desk.set_snapshot(locked, f.start);
+    f.run(500);
+    assert_eq!(f.text(id), "None", "nothing runs");
+    f.desk.set_snapshot(volume(20), f.start);
+    f.run(500);
+    assert_eq!(f.text(id), "20");
     Ok(())
 }
 

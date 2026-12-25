@@ -26,13 +26,18 @@ fn reply(tools: Vec<Tool>) -> Reply {
 fn open(reply: Reply) -> Model {
     let mut model = Model::default();
     model.set_gate(Gate::Open);
-    model.take(reply);
+    model.take(reply, Instant::now());
     model
 }
 
 #[allow(clippy::unnecessary_wraps)] // what it is compared with
 fn told(id: i64, act: Act) -> Option<Effect> {
     Some(Effect::Tell(Request::Do { id, act }))
+}
+
+/// When nothing is held back any more.
+fn later() -> Instant {
+    Instant::now() + Duration::from_secs(60)
 }
 
 const fn on(id: i64, button: Button) -> Target {
@@ -48,8 +53,12 @@ fn every_button_asks_for_what_it_says() {
         id: 9,
         ..Closed::default()
     }];
+    lists.deleted = vec![Closed {
+        id: 8,
+        ..Closed::default()
+    }];
     let mut model = open(lists);
-    let mut press = |id, button| model.activate(on(id, button));
+    let mut press = |id, button| model.activate(on(id, button), later());
     assert_eq!(press(1, Button::Screen), told(1, Act::Show));
     assert_eq!(press(2, Button::Screen), told(2, Act::Close));
     assert_eq!(press(2, Button::Keep), told(2, Act::Keep { seen: 77 }));
@@ -60,6 +69,8 @@ fn every_button_asks_for_what_it_says() {
     assert_eq!(press(9, Button::Keep), told(9, Act::Keep { seen: 0 }));
     assert_eq!(press(9, Button::Delete), told(9, Act::Delete));
     assert_eq!(press(9, Button::Float), None);
+    assert_eq!(press(8, Button::Restore), told(8, Act::Undelete));
+    assert_eq!(press(8, Button::Delete), None);
     assert_eq!(press(4, Button::Delete), None, "gone by now");
 }
 
@@ -91,12 +102,18 @@ fn each_widget_offers_what_applies() {
 fn the_keyboard_reaches_every_control() {
     let mut lists = reply(vec![tool(1, true, true), tool(2, false, true)]);
     lists.ready = vec![super::super::wire::Ready {
+        id: 7,
         title: "Focus".to_owned(),
         about: String::new(),
     }];
     lists.undo = Some("x".to_owned());
+    lists.deleted = vec![Closed {
+        id: 8,
+        ..Closed::default()
+    }];
     let mut model = open(lists);
     let all: Vec<Target> = model.rows().concat();
+    assert!(all.contains(&on(8, Button::Restore)));
     let mut seen = vec![model.focus()];
     for _ in 1..all.len() {
         model.move_next(true);
@@ -131,23 +148,23 @@ fn the_keyboard_reaches_every_control() {
 #[test]
 fn a_place_is_chosen_like_a_corner_of_the_screen() {
     let mut model = open(reply(vec![tool(1, true, true)]));
-    assert_eq!(model.activate(on(1, Button::Place)), None);
+    assert_eq!(model.activate(on(1, Button::Place), later()), None);
     assert_eq!(model.focus(), on(1, Button::Spot(0)));
     for _ in 0..2 {
         model.move_row(true);
         model.move_column(true);
     }
-    let effect = model.activate(model.focus());
+    let effect = model.activate(model.focus(), later());
     assert_eq!(effect, told(1, Act::Place("bottom-right".to_owned())));
     assert_eq!((model.placing, model.focus()), (None, on(1, Button::Place)));
     // Escape closes the choice first, then the drawer.
-    model.activate(on(1, Button::Place));
+    model.activate(on(1, Button::Place), later());
     assert_eq!(model.escape(), None);
     assert_eq!(model.escape(), Some(Effect::Close));
 }
 
 #[test]
-fn the_focus_stays_close_when_its_control_goes_away() {
+fn the_focus_stays_on_its_widget_or_goes_back_to_the_box() {
     let mut model = open(reply(vec![
         tool(1, true, true),
         tool(2, true, true),
@@ -159,12 +176,12 @@ fn the_focus_stays_close_when_its_control_goes_away() {
         tool(2, true, false),
         tool(3, true, true),
     ]);
-    model.take(off.clone());
+    model.take(off.clone(), Instant::now());
     assert_eq!(model.focus(), on(2, Button::Screen), "the same widget");
     off.tools.remove(1);
-    model.take(off);
-    assert_eq!(model.focus(), on(3, Button::Screen), "what took its place");
-    model.take(reply(Vec::new()));
+    model.take(off, Instant::now());
+    assert_eq!(model.focus(), Target::Ask, "never what took its place");
+    model.take(reply(Vec::new()), Instant::now());
     assert_eq!(model.focus(), Target::Ask);
 }
 
@@ -195,10 +212,16 @@ fn one_wish_at_a_time_and_its_answer_is_shown() {
 fn a_widget_that_appears_is_scrolled_to_but_not_on_opening() {
     let mut model = open(reply(vec![tool(1, true, true)]));
     assert_eq!(model.reveal, None);
-    model.take(reply(vec![tool(1, true, true), tool(2, false, true)]));
+    model.take(
+        reply(vec![tool(1, true, true), tool(2, false, true)]),
+        Instant::now(),
+    );
     assert_eq!(model.reveal, Some(on(2, Button::Screen)));
     assert!(
-        !model.take(reply(vec![tool(1, true, true), tool(2, false, true)])),
+        !model.take(
+            reply(vec![tool(1, true, true), tool(2, false, true)]),
+            Instant::now()
+        ),
         "the same again needs no drawing"
     );
 }
@@ -222,7 +245,7 @@ fn a_blackout_leaves_nothing_behind() {
     assert_eq!(model.asking, Asking::Idle);
     model.editor.insert("x");
     assert_eq!(model.send(), None);
-    assert_eq!(model.activate(on(1, Button::Delete)), None);
+    assert_eq!(model.activate(on(1, Button::Delete), later()), None);
     // Without the supervisor nobody would say that a blackout began.
     model.set_gate(Gate::Alone);
     assert!(!model.may_ask());
@@ -238,4 +261,77 @@ fn names_cannot_reorder_or_fill_the_drawer() {
         .and_then(|l| l.tools.first())
         .map(|t| &t.title);
     assert!(title.is_some_and(|t| t.starts_with("ab x") && t.len() <= MAX_TITLE_CHARS));
+}
+
+#[test]
+fn no_text_of_the_widget_process_is_drawn_as_it_comes() {
+    let bad = format!("a\u{202e}b\n{}", "x".repeat(5000));
+    let mut lists = reply(Vec::new());
+    let closed = Closed {
+        id: 1,
+        title: bad.clone(),
+        when: bad.clone(),
+        was_kept: false,
+    };
+    (lists.closed, lists.deleted) = (vec![closed.clone()], vec![closed]);
+    lists.ready = vec![super::super::wire::Ready {
+        id: 1,
+        title: bad.clone(),
+        about: bad.clone(),
+    }];
+    (lists.undo, lists.said) = (Some(bad.clone()), Some(bad));
+    let model = open(lists);
+    let mut texts: Vec<&str> = Vec::new();
+    texts.extend(model.said.iter().map(|(text, _)| text.as_str()));
+    if let Some(lists) = model.lists() {
+        texts.extend(lists.undo.as_deref());
+        for closed in lists.closed.iter().chain(&lists.deleted) {
+            texts.extend([closed.title.as_str(), closed.when.as_str()]);
+        }
+        for ready in &lists.ready {
+            texts.extend([ready.title.as_str(), ready.about.as_str()]);
+        }
+    }
+    assert_eq!(texts.len(), 8);
+    for text in texts {
+        assert!(text.starts_with("ab x") && text.len() < 1000, "{text}");
+    }
+}
+
+#[test]
+fn an_undo_right_after_a_change_is_not_lost() {
+    let mut model = open(reply(vec![tool(1, true, true)]));
+    assert_eq!(model.lists().and_then(|l| l.undo.clone()), None);
+    let undo = Some(Effect::Tell(Request::Undo));
+    assert_eq!(model.activate(Target::Undo, Instant::now()), undo);
+    model.set_gate(Gate::Blackout);
+    assert_eq!(model.activate(Target::Undo, later()), None);
+}
+
+/// A click or key meant for what was there a moment ago must not hit what is there now.
+#[test]
+fn nothing_is_changed_just_after_the_lists_moved() {
+    let first = reply(vec![tool(1, true, true), tool(2, true, true)]);
+    let mut model = open(first.clone());
+    let now = Instant::now();
+    let delete = on(2, Button::Delete);
+    let press = |model: &mut Model, ms| model.activate(delete, now + Duration::from_millis(ms));
+    model.take(first, now);
+    assert_eq!(press(&mut model, 0), told(2, Act::Delete), "nothing moved");
+
+    // One above goes away.
+    model.take(reply(vec![tool(2, true, true)]), now);
+    assert_eq!(press(&mut model, 299), None);
+    assert_eq!(press(&mut model, 300), told(2, Act::Delete));
+    assert_eq!(
+        model.activate(Target::Close, now),
+        Some(Effect::Close),
+        "closing always works"
+    );
+    // The same buttons, but another script behind them.
+    let mut other = tool(2, true, true);
+    other.seen = 78;
+    model.take(reply(vec![other]), now + Duration::from_secs(1));
+    assert_eq!(press(&mut model, 1299), None);
+    assert_eq!(press(&mut model, 1300), told(2, Act::Delete));
 }
