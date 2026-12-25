@@ -16,7 +16,6 @@ use on the laptop, and `cargo mutants` and Miri on the parts listed under Sessio
 
 Being built on branches, not in `dev`:
 
-- The AI opening documents in trusted folders without a question
 - MCP servers for the AI (CAD, 3D printers) in separate workshop chats
 
 ## Completed
@@ -58,6 +57,7 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 
 ### Not yet confirmed on hardware
 
+- Opening documents: the first card, an office file, a real old `.doc`, the focus, a stutter with files near 50 MiB
 - Rounded corners, shadows, animations and borders with dmabuf windows
 - Layout transactions with dmabuf windows
 - The wallpaper and accent change at sunrise and sunset
@@ -146,6 +146,7 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| Opening documents: the AI opens text, PDF and pictures in `~/Projects` and `~/TrellisWorkspace` after the user agreed once; office files, formulas and remote pictures get a card each time; programs, scripts and macros are refused. Three rounds of independent security review, all findings fixed | full `verify.sh`; all breaks of the last round (28) caught; not tried on hardware | `c8be900` to `1d75d51` |
 | Live AI settings: an open chat panel follows `[ai.actions]` and `[ai.voice]`, a card is withdrawn when commands are turned off, and the AI can say where commands are allowed | full `verify.sh`; 25 breaks caught | `9984e96` to `3b6f1ce` |
 | Spoken units: `trellis-speak` says quantities as an engineer does (`0.4mm`, `±0.005"`, `N·m`, `1/4-20`), and leaves "5 in stock" alone | full `verify.sh`; 8 breaks caught; checked by ear | `cb1dd16`, `3b28ae6` |
 | Push-to-talk: hold `Super+Ctrl+Space` (or `Ctrl+Space` in the panel), speak, let go. Recognised on this computer by whisper.cpp; nothing spoken approves a card or a memory. Two independent security reviews | full `verify.sh`; 118 of 121 breaks caught, three are second layers; works with a real microphone | `89934cf`, `fb0d06f` |

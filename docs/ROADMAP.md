@@ -8,7 +8,6 @@ what was.
 
 On branches, not in `dev`:
 
-- **Opening documents** in trusted folders at the AI's request.
 - **MCP servers for the AI** in separate workshop chats, which cannot reach the user's files, memory, calendar or the web.
 
 ## What comes next
