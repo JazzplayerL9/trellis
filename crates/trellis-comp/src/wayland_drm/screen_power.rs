@@ -122,7 +122,7 @@ impl DrmRuntime {
         );
         if self.power.suspend_watch.resumed(boot, monotonic) {
             info!("the machine slept; waking the displays");
-            self.server.state_mut().wake_screens();
+            self.server.machine_woke(std::time::Instant::now());
         }
     }
 
