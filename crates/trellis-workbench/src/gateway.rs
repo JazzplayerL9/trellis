@@ -11,6 +11,7 @@ use crate::approval::{Action, Approver, Decision, NOT_APPROVED, NOT_AVAILABLE, P
 use crate::files::{self, ProjectFiles, Step};
 use crate::guard::{Guard, PAUSED};
 use crate::kept::Kept;
+use crate::printers::{Printers, tools};
 use crate::project::Project;
 use crate::solidcraft::{self, SolidCraft};
 
@@ -61,6 +62,7 @@ pub struct Gateway<A> {
     folder: String,
     files: ProjectFiles,
     cad: Option<SolidCraft>,
+    printers: Option<Printers>,
     approver: A,
     guard: Guard,
 }
@@ -82,9 +84,17 @@ impl<A: Approver + Send> Gateway<A> {
             folder: project.path().display().to_string(),
             files: ProjectFiles::open(project, kept)?,
             cad,
+            printers: None,
             approver,
             guard,
         })
+    }
+
+    /// The same with the user's 3D printers.
+    #[must_use]
+    pub fn with_printers(mut self, printers: Option<Printers>) -> Self {
+        self.printers = printers;
+        self
     }
 
     /// The state it asks before every call.
@@ -101,13 +111,19 @@ impl<A: Approver + Send> Gateway<A> {
         {
             all.extend(cad.definitions().await);
         }
+        all.extend(self.printers.iter().flat_map(Printers::definitions));
         all
     }
 
     /// Answers a call of `name`. `None` if there is no such tool.
     pub async fn call(&mut self, name: &str, arguments: Value) -> Option<Reply> {
         let is_file_tool = files::TOOLS.contains(&name);
-        if !is_file_tool && !self.cad.as_ref().is_some_and(|cad| cad.offers(name)) {
+        let printers = self.printers.as_ref();
+        let is_printer_tool = printers.is_some_and(|printers| printers.offers(name));
+        if !is_file_tool
+            && !is_printer_tool
+            && !self.cad.as_ref().is_some_and(|cad| cad.offers(name))
+        {
             return None;
         }
         if !self.guard.is_clear().await {
@@ -115,6 +131,10 @@ impl<A: Approver + Send> Gateway<A> {
         }
         Some(if is_file_tool {
             self.file_call(name, arguments).await
+        } else if is_printer_tool {
+            self.printer_call(name, arguments)
+                .await
+                .unwrap_or_else(Reply::refused)
         } else {
             self.cad_call(name, arguments)
                 .await
@@ -138,6 +158,23 @@ impl<A: Approver + Send> Gateway<A> {
             },
             Err(why) => Reply::refused(why),
         }
+    }
+
+    async fn printer_call(&mut self, name: &str, arguments: Value) -> Result<Reply, String> {
+        const NONE: &str = "There is no printer here.";
+        let printers = self.printers.as_ref().ok_or(NONE)?;
+        if !tools::ACTING.contains(&name) {
+            return printers.look(name, arguments).await;
+        }
+        if !self.approver.available() {
+            return Err(NOT_AVAILABLE.to_owned());
+        }
+        let plan = printers.plan(name, arguments, &self.files).await?;
+        let Action::Printer(plan) = self.approve(Action::Printer(Box::new(plan))).await? else {
+            return Err(NONE.to_owned());
+        };
+        let printers = self.printers.as_ref().ok_or(NONE)?;
+        printers.carry_out(&plan).await.map(Reply::done)
     }
 
     async fn cad_call(&mut self, name: &str, arguments: Value) -> Result<Reply, String> {

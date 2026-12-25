@@ -68,6 +68,13 @@ const BPF_RET_K: u16 = 0x06;
 #[cfg(target_arch = "x86_64")]
 mod nr {
     pub const SOCKET: i64 = 41;
+    pub const CONNECT: i64 = 42;
+    pub const ACCEPT: i64 = 43;
+    pub const SENDTO: i64 = 44;
+    pub const SENDMSG: i64 = 46;
+    pub const LISTEN: i64 = 50;
+    pub const ACCEPT4: i64 = 288;
+    pub const SENDMMSG: i64 = 307;
     pub const PTRACE: i64 = 101;
     pub const PROCESS_VM_READV: i64 = 310;
     pub const PROCESS_VM_WRITEV: i64 = 311;
@@ -104,6 +111,45 @@ pub fn build_filter(network: NetworkAccess) -> Result<BpfProgram, SandboxError> 
 
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     rules.insert(nr::SOCKET, socket_rules);
+    compile(rules)
+}
+
+/// Compiles the filter for a process that keeps the sockets it has and gets no others.
+///
+/// On top of what every filter here denies: no `socket(2)` of any kind, and nothing that gives a socket
+/// another end. That is `connect(2)`, which can dissolve a TCP connection and make another one,
+/// the calls that can carry an address (`MSG_FASTOPEN` connects with one), and listening.
+/// `send(2)` and `write(2)` on a connected socket stay.
+///
+/// # Errors
+/// As [`build_filter`].
+#[cfg(target_arch = "x86_64")]
+pub fn build_sealed_filter() -> Result<BpfProgram, SandboxError> {
+    let err = |e: &dyn std::fmt::Display| SandboxError::Seccomp(format!("sendto rule: {e}"));
+    // `send(2)` is `sendto(2)` without an address, the fifth argument.
+    let with_address = SeccompCondition::new(4, SeccompCmpArgLen::Qword, SeccompCmpOp::Ne, 0)
+        .and_then(|condition| SeccompRule::new(vec![condition]))
+        .map_err(|e| err(&e))?;
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    rules.insert(nr::SENDTO, vec![with_address]);
+    for unconditional in [
+        nr::SOCKET,
+        nr::CONNECT,
+        nr::LISTEN,
+        nr::ACCEPT,
+        nr::ACCEPT4,
+        nr::SENDMSG,
+        nr::SENDMMSG,
+    ] {
+        rules.insert(unconditional, Vec::new());
+    }
+    compile(rules)
+}
+
+/// Compiles `rules` together with what every filter denies.
+#[cfg(target_arch = "x86_64")]
+fn compile(mut rules: BTreeMap<i64, Vec<SeccompRule>>) -> Result<BpfProgram, SandboxError> {
+    let err = |what: &str, e: &dyn std::fmt::Display| SandboxError::Seccomp(format!("{what}: {e}"));
     // An empty rule list matches the syscall unconditionally.
     for unconditional in [
         nr::PTRACE,
@@ -125,6 +171,16 @@ pub fn build_filter(network: NetworkAccess) -> Result<BpfProgram, SandboxError> 
     .map_err(|e| err("filter", &e))?;
     let program: BpfProgram = filter.try_into().map_err(|e| err("compile", &e))?;
     splice_x32_guard(program)
+}
+
+/// Builds the filter on architectures this crate does not support: always an error, so the
+/// launcher refuses to run a helper unsandboxed.
+///
+/// # Errors
+/// Always returns [`SandboxError::Seccomp`].
+#[cfg(not(target_arch = "x86_64"))]
+pub fn build_sealed_filter() -> Result<BpfProgram, SandboxError> {
+    build_filter(NetworkAccess::Denied)
 }
 
 /// Builds the filter on architectures this crate does not support: always an error, so the

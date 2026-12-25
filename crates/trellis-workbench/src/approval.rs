@@ -24,6 +24,7 @@ use trellis_proto::file_change::FileChange;
 use trellis_proto::workshop_call::{FileContent, OldFile, Synced, WorkshopCall, WorkshopStep};
 
 use crate::confined::{FileId, RelPath};
+use crate::printers::act::Plan;
 use crate::project::{Project, hex};
 use crate::runnable::runs_by_itself;
 
@@ -103,6 +104,8 @@ pub enum Action {
         /// The file it replaces, if there is one.
         old: Option<Old>,
     },
+    /// Have a 3D printer do something.
+    Printer(Box<Plan>),
 }
 
 /// A call waiting for the user.
@@ -147,6 +150,14 @@ impl ProposedCall {
     /// # Errors
     /// A sentence for the model if a name cannot be shown exactly as it is.
     pub fn new(folder: &str, action: Action) -> Result<Self, String> {
+        if let Action::Printer(plan) = &action {
+            let path = plan.path.as_ref().map(ToString::to_string);
+            let path = path.unwrap_or_default();
+            let step = WorkshopStep::Printer(plan.call.clone());
+            // With the state it is meant for.
+            let seen = plan.seen_text();
+            return Self::shown_as(folder, path, step, &seen, action);
+        }
         let (path, step, old) = match &action {
             Action::CreateRunnable {
                 path,
@@ -193,16 +204,24 @@ impl ProposedCall {
                 },
                 old.as_ref(),
             ),
+            Action::Printer(_) => return Err("There is no such step.".to_owned()),
         };
+        // Which file it was exactly, not only its size.
+        let old = format!("{:?}", old.map(|old| old.id));
         let path = path.to_string();
+        Self::shown_as(folder, path, step, &old, action)
+    }
+
+    /// `rests_on` is what the decision rests on that the card does not show.
+    fn shown_as(
+        folder: &str,
+        path: String,
+        step: WorkshopStep,
+        rests_on: &str,
+        action: Action,
+    ) -> Result<Self, String> {
         let shown = WorkshopCall {
-            digest: digest(&[
-                folder,
-                &path,
-                &format!("{step:?}"),
-                // Which file it was exactly, not only its size.
-                &format!("{:?}", old.map(|old| old.id)),
-            ]),
+            digest: digest(&[folder, &path, &format!("{step:?}"), rests_on]),
             project: folder.to_owned(),
             path,
             step,

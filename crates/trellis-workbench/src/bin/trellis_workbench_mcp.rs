@@ -12,6 +12,7 @@ use clap::Parser;
 use trellis_proto::confirm::{QUESTION_ENV, is_question_token};
 use trellis_proto::xdg::{BaseDir, trellis_path};
 use trellis_workbench::kept::KEPT_DIR;
+use trellis_workbench::printers::{self, LINK_PROGRAM, Printers};
 use trellis_workbench::solidcraft::SolidCraft;
 use trellis_workbench::{
     Cards, Gateway, Guard, Kept, NoCards, Parent, Project, Surroundings, serve,
@@ -65,6 +66,15 @@ fn kept(project: &Project) -> Option<Kept> {
         .ok()
 }
 
+/// The user's printers, reached through the program next to this one.
+fn printers() -> Option<Printers> {
+    let list = printers::configured()
+        .inspect_err(|error| tracing::warn!(%error, "no printers in this chat"))
+        .ok()?;
+    let link = std::env::current_exe().ok()?.with_file_name(LINK_PROGRAM);
+    Some(Printers::new(list, link))
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     let parent = Parent::now();
     let project = Project::at(
@@ -91,14 +101,14 @@ fn run(cli: Cli) -> Result<(), String> {
             let socket = cli.supervisor_socket;
             let cards = Cards { socket, question };
             serve(
-                Gateway::new(&project, cad, kept, cards, guard)?,
+                Gateway::new(&project, cad, kept, cards, guard)?.with_printers(printers()),
                 input,
                 output,
             )
             .await
         } else {
             serve(
-                Gateway::new(&project, cad, kept, NoCards, guard)?,
+                Gateway::new(&project, cad, kept, NoCards, guard)?.with_printers(printers()),
                 input,
                 output,
             )

@@ -4,6 +4,7 @@
 //! file there, creating one that other programs run by themselves, and giving one to `SolidCraft`
 //! or taking one out of it, each needs the user's yes. So does working in a folder outside the
 //! two trusted ones ([`crate::trusted_folders`]) at all.
+//! And everything a 3D printer does ([`crate::printer_call`]) but stopping.
 //! `trellis-workbench-mcp` asks with [`crate::IpcRequest::AskUser`] and waits; the card is the
 //! one every proposal gets ([`crate::confirm`]).
 //!
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::ai_actions::{ActionError, ActionErrorCode};
 use crate::confirm::{CardText, ExcerptLine};
 use crate::file_change::FileChange;
+use crate::printer_call::PrinterCall;
 use crate::terminal_command::MAX_SPACE_RUN;
 
 /// Longest path or folder name shown, in bytes; as long as the panel can always show in full.
@@ -104,6 +106,8 @@ pub enum WorkshopStep {
         /// Who else gets what is written there.
         synced: Option<Synced>,
     },
+    /// Have a 3D printer do something. Only an upload has a file.
+    Printer(PrinterCall),
 }
 
 /// Who else gets what is written to a folder, as far as its name and mount tell.
@@ -147,7 +151,8 @@ pub struct WorkshopCall {
 
 /// Whether `text` is seen as what it is: one short line of printable ASCII, without spaces at
 /// its ends or a gap in it.
-fn is_exact(text: &str) -> bool {
+#[must_use]
+pub fn is_exact(text: &str) -> bool {
     (1..=MAX_NAME_BYTES).contains(&text.len())
         && text.bytes().all(|b| matches!(b, b' '..=b'~'))
         && !text.starts_with(' ')
@@ -155,7 +160,12 @@ fn is_exact(text: &str) -> bool {
         && !text.contains(&" ".repeat(MAX_SPACE_RUN + 1))
 }
 
-fn is_sha256(text: &str) -> bool {
+/// Whether the relative path `text` stays inside its folder.
+pub(crate) fn is_inside(text: &str) -> bool {
+    text.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+pub(crate) fn is_sha256(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
@@ -163,7 +173,7 @@ fn is_sha256(text: &str) -> bool {
 }
 
 impl FileContent {
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         let hash: String = self.sha256.chars().take(SHOWN_HASH_CHARS).collect();
         format!("{} bytes, SHA-256 {hash}", self.bytes)
     }
@@ -172,7 +182,9 @@ impl FileContent {
 impl WorkshopCall {
     const fn content(&self) -> Option<&FileContent> {
         match &self.step {
-            WorkshopStep::Delete { .. } | WorkshopStep::UseFolder { .. } => None,
+            WorkshopStep::Delete { .. }
+            | WorkshopStep::UseFolder { .. }
+            | WorkshopStep::Printer(_) => None,
             WorkshopStep::CreateRunnable { content, .. }
             | WorkshopStep::Overwrite { content, .. }
             | WorkshopStep::OpenInCad { content }
@@ -203,19 +215,22 @@ impl WorkshopCall {
     /// [`ActionErrorCode::Invalid`] with a sentence for the model.
     pub fn validate(&self) -> Result<(), ActionError> {
         let refuse = |why: &str| Err(ActionError::new(ActionErrorCode::Invalid, why));
-        let on_folder = matches!(self.step, WorkshopStep::UseFolder { .. });
-        if on_folder != self.path.is_empty() {
+        let no_file = match &self.step {
+            WorkshopStep::UseFolder { .. } => true,
+            WorkshopStep::Printer(call) => !call.takes_file(),
+            _ => false,
+        };
+        if no_file != self.path.is_empty() {
             return refuse("Name the file for a step on a file, and only then.");
         }
-        if !(on_folder || is_exact(&self.path)) || !is_exact(&self.project) {
+        if !(no_file || is_exact(&self.path)) || !is_exact(&self.project) {
             return refuse(
                 "This needs the user's approval, and the card can only show names of up to 200 \
                  plain letters, digits and signs (ASCII) without gaps, so it was refused. Use \
                  another name, or ask the user to do it.",
             );
         }
-        let mut parts = self.path.split('/');
-        let inside = on_folder || parts.all(|part| !matches!(part, "" | "." | ".."));
+        let inside = no_file || is_inside(&self.path);
         if !inside || !self.project.starts_with('/') {
             return refuse("The path must be inside the project folder, relative to it.");
         }
@@ -231,6 +246,9 @@ impl WorkshopCall {
         let kept = self.old_file().and_then(|old| old.kept.as_deref());
         if kept.is_some_and(|folder| !is_exact(folder) || !folder.starts_with('/')) {
             return refuse("The folder for the old version cannot be shown.");
+        }
+        if let WorkshopStep::Printer(call) = &self.step {
+            return call.validate().or_else(refuse);
         }
         Ok(())
     }
@@ -265,6 +283,7 @@ impl WorkshopCall {
             }
             WorkshopStep::ExportFromCad { .. } => ("Export the design over this file?", "Export"),
             WorkshopStep::UseFolder { .. } => ("Let the AI work in this folder?", "Allow"),
+            WorkshopStep::Printer(call) => call.question(),
         }
     }
 
@@ -287,6 +306,14 @@ impl WorkshopCall {
                 "What it reads goes to Anthropic.".to_owned(),
             )]);
             card.warnings.extend(synced.map(Synced::describe));
+            return card;
+        }
+        if let WorkshopStep::Printer(call) = &self.step {
+            call.describe(&mut card);
+            if call.takes_file() {
+                card.facts
+                    .push(("In the project folder", self.project.clone()));
+            }
             return card;
         }
         if let Some(content) = self.content() {

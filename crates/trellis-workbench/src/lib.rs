@@ -15,6 +15,7 @@
 //! * [`change`]: what a new version changes, for the card;
 //! * [`kept`]: copies of what was replaced or deleted;
 //! * [`solidcraft`]: the CAD program in a sandbox;
+//! * [`printers`]: the user's 3D printers, through `trellis-printer-link`;
 //! * [`approval`]: asking the user, and what an approval is good for;
 //! * [`gateway`]: the list of tools and the decision about a call;
 //! * [`guard`]: Privacy Blackout and the lock;
@@ -26,7 +27,7 @@
 //! word.
 //!
 //! The threats, the tool lists and what is not covered are in
-//! `docs/research/workshop-chats.md`.
+//! `docs/research/workshop-chats.md` and `docs/research/workshop-printers.md`.
 //!
 //! ## Research notes (AGENTS.md Rule #5)
 //! * **Flatpak document portal** (LGPL-2.1-or-later, behaviour only): a confined program gets
@@ -45,6 +46,7 @@ pub mod guard;
 pub mod kept;
 pub mod names;
 pub mod parent;
+pub mod printers;
 pub mod project;
 pub mod runnable;
 pub mod serve;

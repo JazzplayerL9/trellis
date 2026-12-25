@@ -294,7 +294,9 @@ fn workshop_server(
 ) -> Result<WorkshopServer, String> {
     let program = own_program("trellis-workbench-mcp");
     let cad = trellis_workbench::cad_server(None)?;
-    let mut server = WorkshopServer::new(program, project, cad.as_ref(), supervisor, in_session);
+    let printers = trellis_workbench::printers::configured()?;
+    let mut server = WorkshopServer::new(program, project, cad.as_ref(), supervisor, in_session)
+        .with_printers(!printers.is_empty());
     server.question = panel_question();
     Ok(server)
 }
