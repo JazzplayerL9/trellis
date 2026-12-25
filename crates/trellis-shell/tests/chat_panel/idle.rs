@@ -131,7 +131,7 @@ fn one_key_or_a_click_goes_on_and_back() -> TestResult {
         h.switch()?;
         assert!(h.says_so());
         h.switch()?;
-        assert_eq!(h.bar(), None);
+        assert!(wait_until(|| h.bar().is_none()));
         h.switch()?;
         assert_eq!(h.asks("a", 2)?, format!("{PREVIOUS}a"));
     }
@@ -407,8 +407,8 @@ fn another_conversation_ends_what_was_allowed_for_this_one() -> TestResult {
     desk.h.chord(Some(CTRL), PERIOD)?;
     assert!(wait_until(|| !running(&pid)), "Stop ends the reply");
     desk.h.used(PREVIOUS_DIR, 60)?;
-    desk.h.switch()?;
-    assert!(desk.h.says_so());
+    // Refused as long as the panel has not noticed that the reply ended.
+    assert!(press_until(|| desk.h.switch(), || desk.h.bar().is_some()));
     desk.h.type_text("slow")?;
     desk.h.key(ENTER)?;
     assert!(wait_until(

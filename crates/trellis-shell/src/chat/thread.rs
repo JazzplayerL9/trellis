@@ -1,7 +1,7 @@
 //! Which conversation the next question goes to, said before it is sent.
 //!
 //! After `[ai] idle_minutes` without a question or an answer the next question starts a new
-//! conversation. A bar above the message box says so ([`super::thread_bar`]), and Ctrl+O or its
+//! conversation. A bar above the message box says so (`thread_bar`), and Ctrl+O or its
 //! button goes on with the old one instead. The same key goes back to the conversation before
 //! the current one at any other time. See [`trellis_proto::ai_conversation`] for the rules both
 //! programs share; `trellis-ai` moves the conversations, when the question is sent.
