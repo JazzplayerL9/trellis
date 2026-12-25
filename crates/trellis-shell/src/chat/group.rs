@@ -15,7 +15,10 @@ use std::process::{Child, Command, ExitStatus};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{
+    Pid, Resource, Rlimit, Signal, WaitId, WaitIdOptions, getppid, kill_process_group,
+    set_parent_process_death_signal, setrlimit, waitid,
+};
 
 /// How long processes get to end after SIGTERM.
 pub const GRACE: Duration = Duration::from_secs(2);
@@ -53,6 +56,32 @@ impl Group {
             },
             child,
         ))
+    }
+
+    /// Like [`Self::spawn`], for a program that gets the user's voice: the kernel kills it when
+    /// the calling thread ends, however that happens (so call it on one that lives on), and it
+    /// leaves no core dump.
+    ///
+    /// # Errors
+    /// The I/O error if it cannot be started.
+    pub fn spawn_bound(command: &mut Command) -> io::Result<(Self, Child)> {
+        let parent = rustix::process::getpid();
+        let bind = move || {
+            set_parent_process_death_signal(Some(Signal::KILL))?;
+            // It may have ended before that.
+            if getppid() != Some(parent) {
+                return Err(io::Error::from(rustix::io::Errno::SRCH));
+            }
+            let none = Rlimit {
+                current: Some(0),
+                maximum: Some(0),
+            };
+            setrlimit(Resource::Core, none)?;
+            Ok(())
+        };
+        // SAFETY: between `fork` and `exec` the closure makes three plain system calls and
+        // builds errors from numbers; it takes no lock and allocates nothing.
+        Self::spawn(unsafe { command.pre_exec(bind) })
     }
 
     fn signal(&self, signal: Signal) -> bool {
@@ -201,6 +230,32 @@ pub(super) mod tests {
         )?;
         assert!(took < Duration::from_secs(5));
         assert!(eventually(|| !running(&pid)), "{pid}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_bound_child_ends_with_the_thread_that_started_it() -> io::Result<()> {
+        let file = scratch("bound");
+        let _ = std::fs::remove_file(&file);
+        let path = file.clone();
+        let started = std::thread::spawn(move || {
+            let script = "echo $$ $(ulimit -c) > \"$F\"; exec sleep 60";
+            let child = Group::spawn_bound(sh(script).env("F", &path));
+            let mut said = String::new();
+            eventually(|| {
+                said = std::fs::read_to_string(&path).unwrap_or_default();
+                said.ends_with('\n')
+            });
+            let alive = said.split(' ').next().is_some_and(running);
+            child.map(|child| (child, said, alive))
+        });
+        let ended = started.join().map_err(|_| io::Error::other("panicked"))??;
+        let ((_, mut child), said, alive) = ended;
+        let _ = std::fs::remove_file(&file);
+        assert!(alive && said.ends_with(" 0\n"), "no core dump: {said}");
+        let pid = child.id().to_string();
+        assert!(eventually(|| !running(&pid)));
+        child.wait()?;
         Ok(())
     }
 

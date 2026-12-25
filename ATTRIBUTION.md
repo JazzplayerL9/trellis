@@ -335,10 +335,11 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | :--- | :--- | :--- |
 | **whisper.cpp** 1.9 (`github.com/ggml-org/whisper.cpp`) | MIT *(run as a program)* | `whisper-cli -f -` reads a WAV from stdin; its options, model files and published CPU benchmarks (issue 89); how `ggml-vulkan` picks devices, to keep it off the GPU. |
 | **Whisper** (OpenAI; `ggml` conversions at `huggingface.co/ggerganov/whisper.cpp`) | MIT *(model weights; downloaded by the user)* | The recognition models. |
+| `unix(7)`, `prctl(2)`, `sudoers(5)` `secure_path` | Manual pages | Who sent a datagram (`SCM_CREDENTIALS`), children that end with their parent, no core dump while the panel holds sound, and looking for programs only in system folders. |
 | **PipeWire** `pw-record` | MIT *(run as a program)* | Raw samples on stdout, ended with SIGTERM. |
 | Rabiner & Sambur, "An algorithm for determining the endpoints of isolated utterances" (1975) | Paper | Finding speech by loudness against a noise floor taken from the recording itself. |
 | Koenecke et al., "Careless Whisper" (2024); Barański et al., "Investigation of Whisper ASR Hallucinations Induced by Non-Speech Audio" (2025) | Papers | Which phrases Whisper makes up from silence. |
-| **Mumble**, Discord, TeamSpeak | BSD-3-Clause; proprietary *(behaviour only)* | Recording goes on briefly after the push-to-talk key is released. |
+| **Mumble**, Discord, TeamSpeak | BSD-3-Clause; proprietary *(behaviour only)* | Recording can go on briefly after the push-to-talk key is released; not adopted: here releasing closes the microphone. |
 
 ## Cheap redraws (`trellis-comp`: `perf_stats`, `wayland_headless::{shm_store, buffer_ingest, frame_pacing}`, `gles_composite::shm_upload`, `wayland_drm::wake`, 2026-12-23)
 

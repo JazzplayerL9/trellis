@@ -193,7 +193,7 @@ impl SeatHandler for App {
                 }
             }
             Capability::Pointer => {
-                self.pointer_released();
+                self.pointer_lost();
                 if let Some(pointer) = self.pointer.take() {
                     pointer.release();
                 }
@@ -202,7 +202,10 @@ impl SeatHandler for App {
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {
+        self.pointer_lost();
+        self.set_focused(false);
+    }
 }
 
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
@@ -278,6 +281,7 @@ impl PointerHandler for App {
                     self.pointer_pressed(event.position);
                 }
                 PointerEventKind::Release { button: 0x110, .. } => self.pointer_released(),
+                PointerEventKind::Leave { .. } => self.pointer_lost(),
                 PointerEventKind::Axis { vertical, .. } => self.scrolled(axis_lines(vertical)),
                 _ => {}
             }

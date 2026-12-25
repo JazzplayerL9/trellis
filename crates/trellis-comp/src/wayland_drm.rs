@@ -1009,8 +1009,8 @@ fn register_event_sources(
                 info!("libseat paused session; suspending input and DRM");
                 state.active = false;
                 state.keys.reset();
+                state.server.talk_loses_input();
                 state.server.state_mut().release_all_pressed_keys();
-                state.server.end_talk();
                 state.libinput.suspend();
                 state.drm.pause();
             }

@@ -6,19 +6,21 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 
 use super::app::{App, Incoming};
 use super::listen::engine::Program;
+use super::listen::program::system;
 use super::listen::publish::Listening;
 use super::listen::recorder::default_command;
 use super::listen::{Event, Listener, Outcome};
 
-/// Overrides the program that records (tests, development); it gets no arguments.
+/// Overrides the program that records; it gets no arguments. Debug builds only (tests).
 const RECORD_COMMAND_ENV: &str = "TRELLIS_RECORD_CMD";
 
-/// Overrides the program that unmutes the microphone (tests, development).
+/// Overrides the program that unmutes the microphone. Debug builds only (tests).
 const UNMUTE_COMMAND_ENV: &str = "TRELLIS_UNMUTE_CMD";
 
 /// How often the banner is refreshed while the microphone is open.
@@ -27,10 +29,40 @@ const TICK: Duration = Duration::from_millis(100);
 /// What the user did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Talk {
-    /// Pressed the key, the chord or the button.
+    /// Pressed the panel's key or its button.
     Press,
+    /// Pressed `Super+Ctrl+Space`.
+    Chord,
     /// Let go of it.
     Release,
+}
+
+/// While this lives, a crash of the panel leaves no core dump and other programs of the user
+/// cannot read its memory: it holds what the user said.
+///
+/// `/proc/PID/exe` cannot be read by them either, and the supervisor reads it to check who
+/// connects. So this may only begin after the supervisor has answered, and must end before the
+/// next connection. Programs started meanwhile are not affected (`execve(2)`).
+#[derive(Debug)]
+pub(super) struct Undumpable(());
+
+impl Undumpable {
+    fn new() -> Self {
+        Self::set(DumpableBehavior::NotDumpable);
+        Self(())
+    }
+
+    fn set(to: DumpableBehavior) {
+        if let Err(err) = set_dumpable_behavior(to) {
+            tracing::warn!(error = %err, "core dumps of the panel cannot be switched");
+        }
+    }
+}
+
+impl Drop for Undumpable {
+    fn drop(&mut self) {
+        Self::set(DumpableBehavior::Dumpable);
+    }
 }
 
 /// The panel's listener; its events go to `sender`.
@@ -48,8 +80,12 @@ pub(super) fn listener(sender: &Sender<Incoming>) -> Listener {
     )
 }
 
-/// The program the variable `env` names, if any.
+/// The program the variable `env` names, if any. A release build does not look: whatever can
+/// set a variable for the panel could otherwise take the microphone's place.
 fn own_command(env: &str) -> Option<Vec<String>> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     let program = std::env::var(env).ok().filter(|p| !p.is_empty())?;
     Some(vec![program])
 }
@@ -66,7 +102,7 @@ impl App {
     /// Starts or ends a spoken message.
     pub(super) fn talk(&mut self, talk: Talk) {
         let now = Instant::now();
-        if talk == Talk::Press {
+        if talk != Talk::Release {
             if self.model.blackout() || self.panel.is_none() {
                 return;
             }
@@ -79,7 +115,8 @@ impl App {
             }
         }
         let outcome = match talk {
-            Talk::Press => self.listener.press(now),
+            Talk::Press => self.listener.press(now, false),
+            Talk::Chord => self.listener.press(now, true),
             Talk::Release => self.listener.release(now),
         };
         self.on_outcome(outcome);
@@ -92,36 +129,37 @@ impl App {
         active
     }
 
-    /// Something came from the microphone or the recogniser.
-    pub(super) fn on_spoken(&mut self, number: u64, event: Event) {
-        let outcome = self.listener.on_event(number, event);
-        self.on_outcome(outcome);
+    /// Something else than letting go ended it: the text will wait in the message box.
+    pub(super) fn keep_talk(&mut self) {
+        self.listener.keep();
+        self.show_listening();
     }
 
-    /// The supervisor says that Privacy Blackout is on or the session locked.
-    pub(super) fn on_listening_refused(&mut self) {
-        if self.listener.is_recording() {
-            self.cancel_talk();
-            self.model
-                .set_notice("Not listening: Privacy Blackout is on, or the session is locked");
+    /// Something came from the microphone or the recogniser.
+    pub(super) fn on_spoken(&mut self, number: u64, event: Event) {
+        // The supervisor has looked at this process by now, which it could not afterwards.
+        if matches!(event, Event::Shown(Ok(()))) {
+            self.undumpable = Some(Undumpable::new());
         }
+        let outcome = self.listener.on_event(number, event);
+        self.on_outcome(outcome);
     }
 
     fn on_outcome(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Nothing => {}
             Outcome::Notice(notice) => self.model.set_notice(&notice),
-            Outcome::Started => {
+            Outcome::Asked(number) => {
                 // Nobody talks over the user, and the microphone should not hear a reply.
                 self.speaker.stop();
-                self.publish_listening();
-                self.start_ticking();
+                self.publish_listening(number);
             }
+            Outcome::Started => self.start_ticking(),
             Outcome::Heard { text, cut } => {
                 self.model.editor.append(&text);
                 if cut {
                     self.model
-                        .set_notice("That was a minute, the longest. Enter sends it.");
+                        .set_notice("Listening was cut off, so this was not sent. Enter sends it.");
                 } else if self.voice_config.review {
                     self.model.set_notice("Enter sends it");
                 } else {
@@ -135,18 +173,24 @@ impl App {
     /// Brings the banner and the published state in line with the listener.
     fn show_listening(&mut self) {
         self.model.listen = self.listener.status(Instant::now());
-        if !self.listener.is_recording() {
+        if !self.listener.is_open() {
             self.published = None;
+        }
+        if !self.listener.is_active() {
+            self.undumpable = None;
         }
         self.dirty = true;
     }
 
-    fn publish_listening(&mut self) {
-        if let Ok(socket) = trellis_proto::runtime_paths::default_supervisor_socket_path() {
-            let sender = self.sender.clone();
-            self.published = Some(Listening::publish(socket, move || {
-                let _ = sender.send(Incoming::ListeningRefused);
-            }));
+    /// Asks the supervisor to show that recording `number` listens.
+    fn publish_listening(&mut self, number: u64) {
+        let sender = self.sender.clone();
+        let answer = move |said| {
+            let _ = sender.send(Incoming::Spoken(number, Event::Shown(said)));
+        };
+        match trellis_proto::runtime_paths::default_supervisor_socket_path() {
+            Ok(socket) => self.published = Some(Listening::publish(socket, Box::new(answer))),
+            Err(err) => answer(Err(format!("Not listening: {err}"))),
         }
     }
 
@@ -167,9 +211,14 @@ impl App {
     /// Unmutes the default microphone, because the user clicked to have it done.
     pub(super) fn unmute(&self) {
         let command = own_command(UNMUTE_COMMAND_ENV).unwrap_or_else(|| {
-            ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "0"]
-                .map(str::to_owned)
-                .to_vec()
+            [
+                system("wpctl").as_str(),
+                "set-mute",
+                "@DEFAULT_AUDIO_SOURCE@",
+                "0",
+            ]
+            .map(str::to_owned)
+            .to_vec()
         });
         let sender = self.sender.clone();
         std::thread::spawn(move || {

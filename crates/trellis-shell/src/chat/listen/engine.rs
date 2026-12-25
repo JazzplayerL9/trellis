@@ -24,6 +24,8 @@ use std::time::Duration;
 use trellis_proto::ai_voice_config::AiVoiceConfig;
 
 use super::super::group::Group;
+use super::audio::Sound;
+use super::program::configured;
 
 /// Longest a recognition may take. A minute of speech needs a few seconds.
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -59,6 +61,9 @@ const SHORT_ARGS: [&str; 2] = ["--audio-ctx", "1024"];
 /// 17 seconds as a WAV: well within what [`SHORT_ARGS`] hears.
 const SHORT: usize = 44 + 17 * 2 * super::audio::RATE;
 
+/// The engine nobody chose.
+const USUAL: &str = "whisper-cli";
+
 /// Takes the recognised text, or a sentence on what went wrong. Called from another thread.
 pub type Done = Box<dyn FnOnce(Result<String, String>) + Send>;
 
@@ -74,7 +79,7 @@ pub trait Engine: Send + Sync {
     ///
     /// # Errors
     /// A sentence if it cannot be started.
-    fn recognise(&self, wav: Vec<u8>, done: Done) -> Result<Job, String>;
+    fn recognise(&self, wav: Sound<u8>, done: Done) -> Result<Job, String>;
 }
 
 /// A recognition under way. Dropping it ends it.
@@ -217,8 +222,8 @@ fn is_installed(program: &str) -> bool {
 impl Engine for Program {
     fn ready(&self) -> Result<(), String> {
         let program = self.argv.first().map_or("", String::as_str);
-        if !is_installed(program) {
-            return Err(if program == "whisper-cli" {
+        if !is_installed(&configured(program, USUAL)) {
+            return Err(if program == USUAL {
                 "Listening needs whisper.cpp. In a terminal, run:\nsudo pacman -S whisper-cpp"
                     .to_owned()
             } else {
@@ -238,9 +243,9 @@ impl Engine for Program {
         Ok(())
     }
 
-    fn recognise(&self, wav: Vec<u8>, done: Done) -> Result<Job, String> {
+    fn recognise(&self, wav: Sound<u8>, done: Done) -> Result<Job, String> {
         let (program, args) = self.argv.split_first().ok_or("No engine is set.")?;
-        let mut command = Command::new(program);
+        let mut command = Command::new(configured(program, USUAL));
         command
             .args(args)
             .args(self.short_args(wav.len()))
@@ -248,7 +253,7 @@ impl Engine for Program {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let (group, mut child) = Group::spawn(&mut command)
+        let (group, mut child) = Group::spawn_bound(&mut command)
             .map_err(|e| format!("Cannot recognise speech with {program}: {e}"))?;
         let job = Job::new(group.clone());
         let cancelled = Arc::clone(&job.cancelled);
@@ -313,7 +318,7 @@ mod tests {
 
     fn run(program: &Program) -> Result<(Job, Receiver<Result<String, String>>), String> {
         let (tx, rx) = channel();
-        let wav = vec![b'x'; 300_000];
+        let wav = vec![b'x'; 300_000].into();
         let job = program.recognise(
             wav,
             Box::new(move |text| {

@@ -5,7 +5,10 @@
 //! panel. The microphone is open only while a recording runs. The sound stays in memory, goes
 //! to a program on this computer, and is dropped; only the text can reach an AI provider.
 //!
-//! Pressing starts and releasing ends. There is no way to leave it listening.
+//! Pressing starts and releasing ends. There is no way to leave it listening: a [`switch`] ends
+//! it from the thread that hears the compositor, even if the panel's event loop is stuck, and
+//! the clock ends it when nobody watches the key any more. Only releasing lets the text be sent
+//! by itself; whatever else ends a recording drops it or leaves it in the message box ([`Cut`]).
 //!
 //! | module | owns |
 //! | :-- | :-- |
@@ -14,12 +17,15 @@
 //! | [`engine`] | the recognition program |
 //! | [`transcript`] | what was really said |
 //! | [`banner`] | what the panel shows meanwhile |
-//! | [`publish`] | telling the desktop that the microphone is in use |
+//! | [`publish`] | telling the desktop that the microphone is in use, before it is |
+//! | [`switch`] | ending it from another thread, and how it ended |
+//! | [`program`] | where the programs come from |
 //!
 //! # Research
 //! Discord, Mumble and `TeamSpeak` can keep recording briefly after the key is released, for
-//! people who let go on the last syllable. Not here: the key is the promise. Android's and GNOME's microphone indicators stay for as long as the device is
-//! open, not as long as the app says it listens; so does this banner.
+//! people who let go on the last syllable. Not here: the key is the promise. Android's and
+//! GNOME's microphone indicators stay for as long as the device is open, not as long as the app
+//! says it listens; so does this banner.
 //!
 //! A wake word is left out on purpose: it needs an always-open microphone, a detector such as
 //! `openWakeWord` or `rustpotter`, echo cancellation so replies do not wake it, and an indicator
@@ -28,15 +34,18 @@
 pub mod audio;
 pub mod banner;
 pub mod engine;
+pub mod program;
 pub mod publish;
 pub mod recorder;
+pub mod switch;
 pub mod transcript;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::{Engine, Job};
-use recorder::{Captured, MAX_SECONDS, Recorder};
+use recorder::{Captured, Limits, Recorder};
+use switch::{Cut, Switch};
 use transcript::Said;
 
 /// A press shorter than this is a tap by someone who expects to talk after it.
@@ -54,6 +63,8 @@ pub const METER_BARS: usize = 32;
 /// What the worker threads report.
 #[derive(Debug)]
 pub enum Event {
+    /// The desktop shows that somebody listens (`Ok`), or does not, or no longer.
+    Shown(Result<(), String>),
     /// From the microphone.
     Captured(Captured),
     /// From the recogniser.
@@ -68,13 +79,15 @@ pub type Tell = Arc<dyn Fn(u64, Event) + Send + Sync>;
 pub enum Outcome {
     /// Nothing but redrawing.
     Nothing,
+    /// The user wants to talk. Tell the desktop, and pass its answer on as [`Event::Shown`].
+    Asked(u64),
     /// The microphone was just opened.
     Started,
     /// The user said this.
     Heard {
         /// The words.
         text: String,
-        /// The time limit cut it off, so the user should look before it is sent.
+        /// Something else than letting go ended it, so the user should look before it is sent.
         cut: bool,
     },
     /// A short remark.
@@ -123,6 +136,10 @@ struct Recording {
 enum State {
     #[default]
     Idle,
+    /// The key is down, and the desktop is being told. The microphone is still closed.
+    Opening {
+        since: Instant,
+    },
     Recording(Recording),
     Recognising {
         _job: Job,
@@ -142,6 +159,7 @@ pub struct Listener {
     /// Number of the newest recording; events of older ones are ignored.
     number: u64,
     state: State,
+    switch: Switch,
 }
 
 impl std::fmt::Debug for Listener {
@@ -163,7 +181,14 @@ impl Listener {
             tell,
             number: 0,
             state: State::Idle,
+            switch: Switch::default(),
         }
+    }
+
+    /// What ends a message from another thread.
+    #[must_use]
+    pub fn switch(&self) -> Switch {
+        self.switch.clone()
     }
 
     /// Uses `engine` from the next recording on.
@@ -177,37 +202,26 @@ impl Listener {
         matches!(self.state, State::Recording(_))
     }
 
+    /// Whether the desktop should show that somebody listens.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        matches!(self.state, State::Opening { .. } | State::Recording(_))
+    }
+
     /// Whether a spoken message is under way.
     #[must_use]
     pub const fn is_active(&self) -> bool {
-        matches!(self.state, State::Recording(_) | State::Recognising { .. })
+        self.is_open() || matches!(self.state, State::Recognising { .. })
     }
 
-    /// The key went down. A repeat of a held key changes nothing.
-    pub fn press(&mut self, now: Instant) -> Outcome {
+    /// The key went down: `Super+Ctrl+Space` (`chord`), or something in the panel. A repeat of
+    /// a held key changes nothing.
+    pub fn press(&mut self, now: Instant, chord: bool) -> Outcome {
         match &self.state {
-            State::Recording(r) if !r.finishing => Outcome::Nothing,
-            _ => self.start(now),
+            State::Opening { .. } => return Outcome::Nothing,
+            State::Recording(r) if !r.finishing => return Outcome::Nothing,
+            _ => {}
         }
-    }
-
-    /// The key went up.
-    pub fn release(&mut self, now: Instant) -> Outcome {
-        let State::Recording(r) = &mut self.state else {
-            return Outcome::Nothing;
-        };
-        if std::mem::replace(&mut r.finishing, true) {
-            return Outcome::Nothing;
-        }
-        if now.duration_since(r.since) < TAP {
-            self.state = State::Idle;
-            return Outcome::Notice("Keep it pressed while you speak".to_owned());
-        }
-        r.recorder.finish();
-        Outcome::Nothing
-    }
-
-    fn start(&mut self, now: Instant) -> Outcome {
         if self.is_active() {
             return Outcome::Notice("Still working out what you said. Esc cancels.".to_owned());
         }
@@ -215,15 +229,62 @@ impl Listener {
             return self.trouble(why, false);
         }
         self.number += 1;
+        self.switch.begin(self.number, chord);
+        self.state = State::Opening { since: now };
+        Outcome::Asked(self.number)
+    }
+
+    /// The key went up.
+    pub fn release(&mut self, now: Instant) -> Outcome {
+        let too_short = || Outcome::Notice("Keep it pressed while you speak".to_owned());
+        match &mut self.state {
+            State::Opening { .. } => {
+                self.cancel();
+                too_short()
+            }
+            State::Recording(r) => {
+                if std::mem::replace(&mut r.finishing, true) {
+                    return Outcome::Nothing;
+                }
+                if now.duration_since(r.since) < TAP {
+                    self.cancel();
+                    return too_short();
+                }
+                self.switch.release();
+                Outcome::Nothing
+            }
+            _ => Outcome::Nothing,
+        }
+    }
+
+    /// Something else than letting go ends the recording: the microphone closes, and what was
+    /// said so far waits in the message box.
+    pub fn keep(&mut self) {
+        match &mut self.state {
+            State::Opening { .. } => {
+                self.cancel();
+            }
+            State::Recording(r) if !r.finishing => {
+                r.finishing = true;
+                self.switch.cut(Cut::Keep);
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the microphone, now that the desktop shows it.
+    fn open(&mut self, since: Instant) -> Outcome {
         let (number, tell) = (self.number, Arc::clone(&self.tell));
-        let limit = MAX_SECONDS * audio::RATE;
-        match Recorder::start(&self.record, limit, move |captured| {
-            tell(number, Event::Captured(captured));
-        }) {
-            Ok(recorder) => {
+        let opened = self.switch.open(number, || {
+            Recorder::start(&self.record, Limits::default(), move |captured| {
+                tell(number, Event::Captured(captured));
+            })
+        });
+        match opened {
+            Ok(Some(recorder)) => {
                 self.state = State::Recording(Recording {
                     recorder,
-                    since: now,
+                    since,
                     finishing: false,
                     levels: vec![0.0; METER_BARS],
                     any: false,
@@ -231,11 +292,17 @@ impl Listener {
                 });
                 Outcome::Started
             }
+            // It ended while the desktop was told; the event loop will hear of it.
+            Ok(None) => {
+                self.cancel();
+                Outcome::Nothing
+            }
             Err(why) => self.trouble(why, false),
         }
     }
 
     fn trouble(&mut self, text: String, muted: bool) -> Outcome {
+        self.switch.cut(Cut::Drop);
         self.state = State::Trouble { text, muted };
         Outcome::Nothing
     }
@@ -256,6 +323,7 @@ impl Listener {
     /// Returns whether a spoken message was under way.
     pub fn cancel(&mut self) -> bool {
         let active = self.is_active();
+        self.switch.cut(Cut::Drop);
         self.state = State::Idle;
         active
     }
@@ -265,6 +333,7 @@ impl Listener {
         let State::Recording(r) = &self.state else {
             return Outcome::Nothing;
         };
+        r.recorder.still_held();
         let open = now.duration_since(r.since);
         if !r.any && open >= NO_SOUND {
             return self.missing();
@@ -280,7 +349,24 @@ impl Listener {
         if number != self.number {
             return Outcome::Nothing;
         }
+        // Another thread may have ended it for good before this event was looked at.
+        if self.is_active() && self.switch.cut_of(number) == Some(Cut::Drop) {
+            self.cancel();
+            return Outcome::Nothing;
+        }
+        if let Event::Shown(Err(why)) = event {
+            // Also after the user let go: what may not be recorded may not be sent.
+            return if self.is_active() {
+                self.trouble(why, false)
+            } else {
+                Outcome::Nothing
+            };
+        }
         match (event, &mut self.state) {
+            (Event::Shown(Ok(())), State::Opening { since }) => {
+                let since = *since;
+                self.open(since)
+            }
             (Event::Captured(Captured::Chunk { level, dead }), State::Recording(r)) => {
                 r.any = true;
                 r.live |= !dead;
@@ -290,7 +376,8 @@ impl Listener {
                 Outcome::Nothing
             }
             (Event::Captured(Captured::Done { samples, full }), State::Recording(_)) => {
-                self.recognise(&samples, full)
+                let cut = full || self.switch.cut_of(number).is_some();
+                self.recognise(&samples, cut)
             }
             (Event::Recognised(result), State::Recognising { cut, .. }) => {
                 let cut = *cut;
@@ -336,7 +423,7 @@ impl Listener {
     #[must_use]
     pub fn status(&self, now: Instant) -> Status {
         match &self.state {
-            State::Idle => Status::Idle,
+            State::Idle | State::Opening { .. } => Status::Idle,
             State::Recording(r) => Status::Recording {
                 seconds: now.duration_since(r.since).as_secs(),
                 levels: r.levels.clone(),
@@ -365,6 +452,7 @@ mod tests {
     use std::process::Command;
     use std::sync::Mutex;
     use std::sync::mpsc::{Receiver, channel};
+    use trellis_proto::chat_signal::{ChatAction, ChatSignal};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
     const WAIT: Duration = Duration::from_secs(10);
@@ -380,7 +468,7 @@ mod tests {
         fn ready(&self) -> Result<(), String> {
             self.ready.clone()
         }
-        fn recognise(&self, wav: Vec<u8>, done: Done) -> Result<Job, String> {
+        fn recognise(&self, wav: audio::Sound<u8>, done: Done) -> Result<Job, String> {
             if let Ok(mut wavs) = self.wavs.lock() {
                 wavs.push(wav.len());
             }
@@ -419,7 +507,7 @@ mod tests {
             let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
             std::fs::write(dir.join("sound"), bytes)?;
             let script = format!(
-                "cd '{}'; echo $$ >> pids; cat sound; exec sleep 60",
+                "cd '{}' || exit; echo $$ >> pids; cat sound; exec sleep 60",
                 dir.display()
             );
             let engine = Arc::new(Fake {
@@ -445,6 +533,15 @@ mod tests {
                 dir,
                 start: Instant::now(),
             })
+        }
+
+        /// Presses the key, and the desktop agrees.
+        fn press(&mut self, ms: u64) -> Outcome {
+            let at = self.at(ms);
+            match self.listener.press(at, false) {
+                Outcome::Asked(number) => self.listener.on_event(number, Event::Shown(Ok(()))),
+                other => other,
+            }
         }
 
         fn at(&self, ms: u64) -> Instant {
@@ -498,9 +595,9 @@ mod tests {
     #[test]
     fn hold_speak_release() -> TestResult {
         let mut rig = Rig::new("hold", &sound(1500, 6000.0), Some(" Open Firefox.\n"))?;
-        assert_eq!(rig.listener.press(rig.at(0)), Outcome::Started);
+        assert_eq!(rig.press(0), Outcome::Started);
         for ms in [100, 500, 900] {
-            assert_eq!(rig.listener.press(rig.at(ms)), Outcome::Nothing, "a repeat");
+            assert_eq!(rig.press(ms), Outcome::Nothing, "a repeat");
         }
         rig.step()?;
         let Status::Recording { levels, seconds } = rig.listener.status(rig.at(1000)) else {
@@ -520,7 +617,7 @@ mod tests {
     #[test]
     fn a_tap_closes_the_microphone_and_says_why() -> TestResult {
         let mut rig = Rig::new("tap", &sound(1500, 6000.0), Some("Hello."))?;
-        assert_eq!(rig.listener.press(rig.at(0)), Outcome::Started);
+        assert_eq!(rig.press(0), Outcome::Started);
         rig.step()?;
         assert!(matches!(
             rig.listener.release(rig.at(150)),
@@ -530,7 +627,7 @@ mod tests {
         assert!(rig.microphone_closed());
         assert!(rig.engine.wavs.lock().is_ok_and(|w| w.is_empty()));
 
-        assert_eq!(rig.listener.press(rig.at(1000)), Outcome::Started);
+        assert_eq!(rig.press(1000), Outcome::Started);
         rig.sound()?;
         rig.listener.release(rig.at(2000));
         rig.listener.release(rig.at(2010));
@@ -542,7 +639,7 @@ mod tests {
     #[test]
     fn cancelling_ends_everything_and_late_events_mean_nothing() -> TestResult {
         let mut rig = Rig::new("cancel", &sound(1500, 6000.0), None)?;
-        rig.listener.press(rig.at(0));
+        rig.press(0);
         rig.step()?;
         assert!(rig.listener.cancel());
         assert!(!rig.listener.cancel());
@@ -551,23 +648,20 @@ mod tests {
         assert!(!rig.listener.is_active());
 
         // While recognising, and a new press then.
-        rig.listener.press(rig.at(1000));
+        rig.press(1000);
         rig.sound()?;
         rig.listener.release(rig.at(2000));
         while rig.listener.is_recording() {
             rig.step()?;
         }
         assert_eq!(rig.listener.status(rig.at(2100)), Status::Recognising);
-        assert!(matches!(
-            rig.listener.press(rig.at(2200)),
-            Outcome::Notice(_)
-        ));
+        assert!(matches!(rig.press(2200), Outcome::Notice(_)));
         assert!(rig.listener.cancel());
         let late = Event::Recognised(Ok("Late.".to_owned()));
         assert_eq!(rig.listener.on_event(2, late), Outcome::Nothing);
-        rig.listener.press(rig.at(3000));
+        rig.press(3000);
         let old = Event::Captured(Captured::Done {
-            samples: sound(1000, 6000.0),
+            samples: sound(1000, 6000.0).into(),
             full: false,
         });
         assert_eq!(rig.listener.on_event(2, old), Outcome::Nothing);
@@ -578,7 +672,7 @@ mod tests {
     #[test]
     fn silence_and_inventions_are_not_sent() -> TestResult {
         let mut rig = Rig::new("quiet", &vec![3; audio::RATE], Some("Thank you."))?;
-        rig.listener.press(rig.at(0));
+        rig.press(0);
         rig.step()?;
         rig.listener.release(rig.at(900));
         assert_eq!(rig.outcome()?, nothing_heard());
@@ -588,7 +682,7 @@ mod tests {
         );
 
         let mut rig = Rig::new("invent", &sound(1000, 6000.0), Some("Thank you."))?;
-        rig.listener.press(rig.at(0));
+        rig.press(0);
         rig.step()?;
         rig.listener.release(rig.at(900));
         assert!(matches!(rig.outcome()?, Outcome::Notice(n) if n.contains("Thank you.")));
@@ -598,7 +692,7 @@ mod tests {
     #[test]
     fn a_muted_or_missing_microphone_is_named() -> TestResult {
         let mut rig = Rig::new("muted", &vec![0; audio::RATE], None)?;
-        rig.listener.press(rig.at(0));
+        rig.press(0);
         rig.step()?;
         rig.listener.tick(rig.at(1100));
         assert!(rig.listener.is_recording(), "give it a moment");
@@ -610,7 +704,7 @@ mod tests {
         assert!(rig.microphone_closed());
 
         let mut rig = Rig::new("none", &[], None)?;
-        rig.listener.press(rig.at(0));
+        rig.press(0);
         rig.listener.tick(rig.at(2400));
         assert!(rig.listener.is_recording());
         rig.listener.tick(rig.at(2600));
@@ -631,7 +725,7 @@ mod tests {
             answer: None,
             wavs: Mutex::default(),
         }));
-        assert_eq!(rig.listener.press(rig.at(0)), Outcome::Nothing);
+        assert_eq!(rig.press(0), Outcome::Nothing);
         assert!(matches!(
             rig.listener.status(rig.at(0)),
             Status::Trouble { text, muted: false } if text == "Install it."
@@ -644,8 +738,8 @@ mod tests {
     #[test]
     fn what_the_limit_cut_off_is_marked() -> TestResult {
         let mut rig = Rig::new("cut", &sound(1000, 6000.0), Some("And so on"))?;
-        rig.listener.press(rig.at(0));
-        let samples = sound(2000, 6000.0);
+        rig.press(0);
+        let samples = sound(2000, 6000.0).into();
         rig.listener.on_event(
             1,
             Event::Captured(Captured::Done {
@@ -660,6 +754,151 @@ mod tests {
                 cut: true
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_microphone_waits_until_the_desktop_shows_it() -> TestResult {
+        let mut rig = Rig::new("shown", &sound(1500, 6000.0), None)?;
+        let asked = rig.listener.press(rig.at(0), false);
+        assert_eq!(asked, Outcome::Asked(1));
+        assert!(rig.listener.is_open() && !rig.listener.is_recording());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(rig.pids(), Vec::<String>::new());
+        // Refused.
+        let no = || Event::Shown(Err("No bar.".to_owned()));
+        rig.listener.on_event(1, no());
+        assert!(matches!(
+            rig.listener.status(rig.at(1)),
+            Status::Trouble { text, .. } if text == "No bar."
+        ));
+        // Let go before the answer.
+        rig.listener.press(rig.at(10), false);
+        assert!(matches!(
+            rig.listener.release(rig.at(900)),
+            Outcome::Notice(_)
+        ));
+        rig.listener.on_event(2, Event::Shown(Ok(())));
+        assert!(!rig.listener.is_active());
+        assert_eq!(rig.pids(), Vec::<String>::new());
+        // It can no longer be shown: while recording, and while recognising.
+        rig.press(2000);
+        rig.sound()?;
+        rig.listener.on_event(3, no());
+        assert!(!rig.listener.is_active() && rig.microphone_closed());
+        rig.press(3000);
+        rig.sound()?;
+        rig.listener.release(rig.at(4000));
+        while rig.listener.is_recording() {
+            rig.step()?;
+        }
+        assert!(rig.listener.is_active());
+        rig.listener.on_event(4, no());
+        let late = Event::Recognised(Ok("Late.".to_owned()));
+        assert_eq!(rig.listener.on_event(4, late), Outcome::Nothing);
+        Ok(())
+    }
+
+    fn signal(action: ChatAction, locked: bool) -> ChatSignal {
+        ChatSignal {
+            action,
+            blackout: Some(false),
+            locked: Some(locked),
+        }
+    }
+
+    /// The event loop is stuck: nobody gives the listener an event while the signals arrive.
+    #[test]
+    fn signals_close_the_microphone_of_a_stuck_panel() -> TestResult {
+        for (name, action, locked, kept) in [
+            ("lock", ChatAction::Status, true, false),
+            ("hide", ChatAction::Hide, false, false),
+            ("vt", ChatAction::TalkDrop, false, false),
+            ("menu", ChatAction::TalkKeep, false, true),
+        ] {
+            let mut rig = Rig::new(name, &sound(1500, 6000.0), Some("Half a"))?;
+            let switch = rig.listener.switch();
+            assert_eq!(rig.press(0), Outcome::Started);
+            rig.sound()?;
+            switch.hear(signal(action, locked));
+            assert!(rig.microphone_closed(), "{name}");
+            // It wakes up, and finds the key released, too.
+            rig.listener.release(rig.at(1000));
+            if kept {
+                let Outcome::Heard { text, cut } = rig.outcome()? else {
+                    return Err("the text is kept".into());
+                };
+                assert_eq!((text.as_str(), cut), ("Half a", true));
+            } else {
+                while let Ok((number, event)) = rig.events.recv_timeout(Duration::from_millis(200))
+                {
+                    assert_eq!(rig.listener.on_event(number, event), Outcome::Nothing);
+                }
+                assert!(rig.engine.wavs.lock().is_ok_and(|w| w.is_empty()), "{name}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_lock_during_recognition_drops_the_text() -> TestResult {
+        let mut rig = Rig::new("late-lock", &sound(1500, 6000.0), None)?;
+        rig.press(0);
+        rig.sound()?;
+        rig.listener.release(rig.at(1000));
+        while rig.listener.is_recording() {
+            rig.step()?;
+        }
+        let switch = rig.listener.switch();
+        // The menu changes nothing: the user had let go.
+        switch.hear(signal(ChatAction::TalkKeep, false));
+        assert_eq!(switch.cut_of(1), None);
+        switch.hear(signal(ChatAction::Status, true));
+        let text = Event::Recognised(Ok("Secret.".to_owned()));
+        assert_eq!(rig.listener.on_event(1, text), Outcome::Nothing);
+        assert!(!rig.listener.is_active());
+        // While locked nothing starts, whatever the event loop believes.
+        rig.press(2000);
+        assert!(!rig.listener.is_active());
+        assert_eq!(rig.pids().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_chord_that_is_over_by_then_opens_nothing() -> TestResult {
+        let mut rig = Rig::new("chord", &sound(1500, 6000.0), Some("Yes."))?;
+        let switch = rig.listener.switch();
+        let start = |rig: &mut Rig, ms| {
+            let Outcome::Asked(number) = rig.listener.press(rig.at(ms), true) else {
+                return Outcome::Nothing;
+            };
+            rig.listener.on_event(number, Event::Shown(Ok(())))
+        };
+        switch.hear(signal(ChatAction::Talk, false));
+        switch.hear(signal(ChatAction::TalkEnd, false));
+        assert_eq!(start(&mut rig, 0), Outcome::Nothing);
+        assert_eq!(rig.pids(), Vec::<String>::new());
+
+        switch.hear(signal(ChatAction::Talk, false));
+        assert_eq!(start(&mut rig, 1000), Outcome::Started);
+        rig.sound()?;
+        switch.hear(signal(ChatAction::TalkEnd, false));
+        assert!(rig.microphone_closed(), "without the event loop");
+        rig.listener.release(rig.at(2000));
+        assert_eq!(rig.outcome()?, heard("Yes."), "an end the user meant");
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_kept_waits_for_the_user() -> TestResult {
+        let mut rig = Rig::new("keep", &sound(1500, 6000.0), Some("Half a"))?;
+        rig.press(0);
+        rig.sound()?;
+        rig.listener.keep();
+        // The release that comes with it is no "send it".
+        rig.listener.release(rig.at(1000));
+        assert!(matches!(rig.outcome()?, Outcome::Heard { cut: true, .. }));
+        assert!(rig.microphone_closed());
         Ok(())
     }
 }

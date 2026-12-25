@@ -5,15 +5,25 @@
 //! one finds the lock taken, passes its request on to the first, and exits. The lock decides,
 //! not the socket file: a crash leaves the file behind, and two starts at once could both find
 //! it missing.
+//!
+//! Every program of the user can write to the socket, and some signals open the microphone. The
+//! kernel says which process sent each message (`SO_PASSCRED`, `unix(7)`), and only the one that
+//! started the panel is believed: the compositor. Not the process at the other end of the
+//! Wayland connection: in a session that is the wrapper which opened the socket. A panel started
+//! by hand therefore has no `Super+Ctrl+Space`, but everything in the panel works.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use trellis_proto::chat_signal::{ChatSignal, MAX_CHAT_SIGNAL_BYTES, socket_path};
+use rustix::net::sockopt::set_socket_passcred;
+use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SocketAddrUnix, recvmsg};
+use rustix::process::Pid;
+use trellis_proto::chat_signal::{ChatAction, ChatSignal, MAX_CHAT_SIGNAL_BYTES, socket_path};
 
 /// How long a second start waits for the first one's socket to appear.
 const HANDOVER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -25,6 +35,32 @@ pub struct Instance {
     path: PathBuf,
     /// Held for as long as the panel runs.
     _lock: File,
+}
+
+/// A message, by who sent it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    /// The compositor.
+    Compositor(ChatSignal),
+    /// Another process, which may only ask for the panel. What it says of Privacy Blackout and
+    /// the lock is left out.
+    Toggle(ChatSignal),
+}
+
+impl Heard {
+    fn new(signal: ChatSignal, from_compositor: bool) -> Option<Self> {
+        if from_compositor {
+            Some(Self::Compositor(signal))
+        } else if signal.action == ChatAction::Toggle {
+            Some(Self::Toggle(ChatSignal {
+                blackout: None,
+                locked: None,
+                ..signal
+            }))
+        } else {
+            None
+        }
+    }
 }
 
 /// What came of starting.
@@ -67,7 +103,10 @@ impl Instance {
             Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
             _ => {}
         }
-        let socket = UnixDatagram::bind(&path)?;
+        // Asked for before it has a name: a message sent earlier would come without its sender.
+        let socket = UnixDatagram::unbound()?;
+        set_socket_passcred(&socket, true)?;
+        rustix::net::bind(&socket, &SocketAddrUnix::new(&path)?)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         Ok(Claim::First(Self {
             socket,
@@ -76,24 +115,30 @@ impl Instance {
         }))
     }
 
-    /// Calls `on_signal` for every message from now on, on a thread of its own.
+    /// Calls `on_signal` for every message from now on, on a thread of its own. `compositor` is
+    /// the process to believe.
     ///
     /// # Errors
     /// The I/O error if the socket cannot be shared with the thread.
-    pub fn listen(&self, on_signal: impl Fn(ChatSignal) + Send + 'static) -> io::Result<()> {
+    pub fn listen(
+        &self,
+        compositor: Option<Pid>,
+        on_signal: impl Fn(Heard) + Send + 'static,
+    ) -> io::Result<()> {
         let socket = self.socket.try_clone()?;
         std::thread::spawn(move || {
             // One byte more than allowed, so a longer message is seen to be too long.
             let mut buffer = [0_u8; MAX_CHAT_SIGNAL_BYTES + 1];
             loop {
-                match socket.recv(&mut buffer) {
-                    Ok(len) => {
-                        if let Some(signal) =
-                            ChatSignal::parse(buffer.get(..len).unwrap_or_default())
-                        {
-                            on_signal(signal);
+                match receive(&socket, &mut buffer) {
+                    Ok((len, sender)) => {
+                        let known = sender.is_some() && sender == compositor;
+                        let heard = ChatSignal::parse(buffer.get(..len).unwrap_or_default())
+                            .and_then(|signal| Heard::new(signal, known));
+                        if let Some(heard) = heard {
+                            on_signal(heard);
                         } else {
-                            tracing::warn!("ignoring an unknown chat panel message");
+                            tracing::warn!(?sender, "ignoring a chat panel message");
                         }
                     }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
@@ -112,6 +157,23 @@ impl Drop for Instance {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// Waits for a message. Returns its length and the process that sent it.
+fn receive(socket: &UnixDatagram, buffer: &mut [u8]) -> io::Result<(usize, Option<Pid>)> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmCredentials(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let message = recvmsg(
+        socket,
+        &mut [io::IoSliceMut::new(buffer)],
+        &mut control,
+        RecvFlags::CMSG_CLOEXEC,
+    )?;
+    let sender = control.drain().find_map(|part| match part {
+        RecvAncillaryMessage::ScmCredentials(sender) => Some(sender.pid),
+        _ => None,
+    });
+    Ok((message.bytes, sender))
 }
 
 fn hand_over(path: &Path, request: ChatSignal) -> io::Result<()> {
@@ -134,7 +196,6 @@ fn hand_over(path: &Path, request: ChatSignal) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use trellis_proto::chat_signal::ChatAction;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -169,14 +230,17 @@ mod tests {
             return Err("nobody else runs".into());
         };
         let (tx, rx) = mpsc::channel();
-        first.listen(move |signal| {
+        first.listen(Some(rustix::process::getpid()), move |signal| {
             let _ = tx.send(signal);
         })?;
         assert!(matches!(
             Instance::claim(&dir.0, "wayland-t", TOGGLE)?,
             Claim::HandedOver
         ));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, TOGGLE);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5))?,
+            Heard::Compositor(TOGGLE)
+        );
         assert!(
             matches!(
                 Instance::claim(&dir.0, "wayland-other", TOGGLE)?,
@@ -212,7 +276,7 @@ mod tests {
             return Err("nobody else runs".into());
         };
         let (tx, rx) = mpsc::channel();
-        first.listen(move |signal| {
+        first.listen(Some(rustix::process::getpid()), move |signal| {
             let _ = tx.send(signal);
         })?;
         let sender = UnixDatagram::unbound()?;
@@ -227,7 +291,47 @@ mod tests {
             locked: Some(false),
         };
         sender.send_to(status.encode().as_bytes(), &path)?;
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, status);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5))?,
+            Heard::Compositor(status)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_stranger_may_open_the_panel_and_nothing_else() -> TestResult {
+        let dir = Dir::new("stranger")?;
+        let Claim::First(first) = Instance::claim(&dir.0, "wayland-t", TOGGLE)? else {
+            return Err("nobody else runs".into());
+        };
+        let (tx, rx) = mpsc::channel();
+        // Somebody else than this process, which sends.
+        first.listen(Some(Pid::INIT), move |signal| {
+            let _ = tx.send(signal);
+        })?;
+        let sender = UnixDatagram::unbound()?;
+        let path = socket_path(&dir.0, "wayland-t");
+        for action in [
+            ChatAction::Talk,
+            ChatAction::TalkEnd,
+            ChatAction::TalkDrop,
+            ChatAction::TalkKeep,
+            ChatAction::Hide,
+            ChatAction::Status,
+            ChatAction::Toggle,
+        ] {
+            let signal = ChatSignal {
+                action,
+                blackout: Some(false),
+                locked: Some(false),
+            };
+            sender.send_to(signal.encode().as_bytes(), &path)?;
+        }
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5))?,
+            Heard::Toggle(TOGGLE)
+        );
+        assert!(rx.try_recv().is_err());
         Ok(())
     }
 }

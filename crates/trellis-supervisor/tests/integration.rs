@@ -843,24 +843,36 @@ async fn the_voice_state_follows_the_shell_that_listens() -> Result<(), Box<dyn 
         broker.clone(),
         test_verifier()?,
     ));
-    let (r, mut w) = UnixStream::connect(&sock).await?.into_split();
-    let mut reader = BufReader::new(r);
     let hello = IpcRequest::Hello {
         role: ClientRole::Shell,
         protocol_version: CURRENT_PROTOCOL_VERSION,
     };
-    for request in [hello, listening()] {
-        send_req(&mut w, &request).await?;
-        assert_eq!(
-            read_event(&mut reader).await?,
-            Some(SupervisorEvent::Response(IpcResponse::Ok))
-        );
+    let mut panels = Vec::new();
+    for _ in 0..2 {
+        let (r, mut w) = UnixStream::connect(&sock).await?.into_split();
+        let mut reader = BufReader::new(r);
+        // Said twice, it still counts once.
+        for request in [hello.clone(), listening(), listening()] {
+            send_req(&mut w, &request).await?;
+            assert_eq!(
+                read_event(&mut reader).await?,
+                Some(SupervisorEvent::Response(IpcResponse::Ok))
+            );
+        }
+        panels.push((w, reader));
     }
     assert_eq!(
         broker.snapshot().await.ai.voice_state,
         VoiceState::Listening
     );
-    drop((w, reader));
+    drop(panels.pop());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        broker.snapshot().await.ai.voice_state,
+        VoiceState::Listening,
+        "the other one still listens"
+    );
+    drop(panels);
     for _ in 0..200 {
         if broker.snapshot().await.ai.voice_state == VoiceState::Off {
             break;

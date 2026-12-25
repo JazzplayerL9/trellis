@@ -360,15 +360,22 @@ exactly `{text}` is replaced by the text; without one the text goes to its stand
 
 ### Talking to the AI
 
-Hold `Super+Ctrl+Space`, or `Ctrl+Space` in the chat panel, speak, and let go. The microphone is
-open only while the keys are down; the panel and the bar show "Listening" for that long. It also
-ends when the power menu opens, the session locks or Privacy Blackout begins. The sound is never stored and never leaves the computer: `whisper-cli` turns it into text on the processor.
+Hold `Super+Ctrl+Space`, or `Ctrl+Space` or the "Hold to talk" button in the chat panel, speak, and
+let go. The microphone is open only while you hold; the panel and the bar show "Listening" for that
+long, and without `trellis-supervisor`, which tells the bar, it is not opened. The sound is never
+written to a file and never leaves the computer: `whisper-cli` turns it into text on the processor.
+
+Only letting go sends the text. The lock, Privacy Blackout and switching to another terminal end
+the recording and drop what was said. The power menu, another window taking the keyboard and the
+limit of one minute end it too, and leave the text in the message box until you press Enter.
+
 Only the text goes to the AI. Install the engine and a model once:
 
 ```sh
 sudo pacman -S whisper-cpp
 trellis-voice-setup           # downloads the model (60 MB) and checks it
-trellis-voice-setup --check   # optional: read five sentences aloud and compare
+trellis-voice-setup --check   # optional: read five sentences aloud and compare; each recording is
+                              # in a private file in memory until it was recognised
 ```
 
 ```toml

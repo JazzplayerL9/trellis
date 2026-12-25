@@ -35,14 +35,14 @@ use thiserror::Error;
 use trellis_proto::ai_voice_config::AiVoiceConfig;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
-use super::control::{Claim, Instance};
+use super::control::{Claim, Heard, Instance};
 use super::editor::MAX_INPUT_BYTES;
 use super::keyboard::Keyboard;
 use super::keys::Command;
 use super::layout::Fonts;
 use super::listen::publish::Listening;
 use super::listen::{Event, Listener};
-use super::listening::{Talk, listener};
+use super::listening::{Talk, Undumpable, listener};
 use super::model::{ChatModel, Phase};
 use super::render::{Hit, HitArea, View, render};
 use super::resident::SPEAK_COMMAND_ENV;
@@ -102,8 +102,6 @@ pub(super) enum Incoming {
     Pasted(String),
     /// Something from the microphone or the recogniser, for recording number `.0`.
     Spoken(u64, Event),
-    /// The supervisor refuses listening: Privacy Blackout is on.
-    ListeningRefused,
     /// Whether unmuting the microphone worked.
     Unmuted(bool),
     /// What a memory command (undo) said.
@@ -188,6 +186,8 @@ pub(super) struct App {
     pub(super) listener: Listener,
     /// Held while the microphone is open.
     pub(super) published: Option<Listening>,
+    /// Held while this process has what the user said.
+    pub(super) undumpable: Option<Undumpable>,
     /// The key that is held to talk.
     talk_key: Option<u32>,
     /// The panel's own button is held to talk.
@@ -268,7 +268,7 @@ impl App {
             // compositor and does not need the focus.
             let key = self.talk_key.take().is_some();
             if std::mem::take(&mut self.talk_button) || key {
-                self.cancel_talk();
+                self.keep_talk();
             }
         }
         if self.view.set_focused(focused) {
@@ -296,7 +296,6 @@ impl App {
                 }
             }
             Incoming::Spoken(number, event) => self.on_spoken(number, event),
-            Incoming::ListeningRefused => self.on_listening_refused(),
             Incoming::Unmuted(done) => self.on_unmuted(done),
             Incoming::Memory(said) => {
                 if !self.model.blackout() {
@@ -326,9 +325,13 @@ impl App {
             ChatAction::Hide => self.close(),
             ChatAction::Talk => {
                 self.open();
-                self.talk(Talk::Press);
+                self.talk(Talk::Chord);
             }
             ChatAction::TalkEnd => self.talk(Talk::Release),
+            ChatAction::TalkKeep => self.keep_talk(),
+            ChatAction::TalkDrop => {
+                self.cancel_talk();
+            }
             ChatAction::Status => {}
         }
     }
@@ -529,6 +532,13 @@ impl App {
         }
     }
 
+    /// The pointer left while its button was down, or there is no pointer any more.
+    pub(super) fn pointer_lost(&mut self) {
+        if std::mem::take(&mut self.talk_button) {
+            self.keep_talk();
+        }
+    }
+
     /// The wheel moved by `lines` text lines; positive is towards newer messages.
     pub(super) fn scrolled(&mut self, lines: f64) {
         if lines != 0.0 && !self.model.blackout() {
@@ -675,6 +685,8 @@ pub fn run_chat_panel(
         blackout,
         locked: None,
     };
+    // Before anything else: the compositor starts the panel, and a parent that ended is replaced.
+    let compositor = rustix::process::getppid();
     let display = wayland_socket.map_or_else(
         || std::env::var("WAYLAND_DISPLAY").unwrap_or_default(),
         |path| path.to_string_lossy().into_owned(),
@@ -689,10 +701,19 @@ pub fn run_chat_panel(
         EventLoop::try_new().map_err(|e| ChatError::Loop(e.to_string()))?;
     let (sender, incoming) = channel::channel();
     let signals = sender.clone();
-    instance.listen(move |signal| {
+    let mut app = connect(wayland_socket, &event_loop, sender)?;
+    let switch = app.listener.switch();
+    instance.listen(compositor, move |heard| {
+        let signal = match heard {
+            // First here: the event loop may be busy, and the microphone must not wait for it.
+            Heard::Compositor(signal) => {
+                switch.hear(signal);
+                signal
+            }
+            Heard::Toggle(signal) => signal,
+        };
         let _ = signals.send(Incoming::Signal(signal));
     })?;
-    let mut app = connect(wayland_socket, &event_loop, sender)?;
     event_loop
         .handle()
         .insert_source(incoming, |event, &mut (), app| {
@@ -775,6 +796,7 @@ fn connect(
         speaker,
         listener,
         published: None,
+        undumpable: None,
         talk_key: None,
         talk_button: false,
     };

@@ -2,12 +2,13 @@
 //! and a fake recogniser.
 
 use std::fmt::Write as _;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 
-use trellis_proto::ipc::decode_frame;
-use trellis_proto::{IpcRequest, VoiceState};
+use trellis_proto::ipc::{decode_frame, encode_frame};
+use trellis_proto::{IpcRequest, IpcResponse, SupervisorEvent, VoiceState};
 
 use super::*;
 
@@ -16,6 +17,59 @@ const HOLD: Duration = Duration::from_millis(700);
 
 /// Pixels of the accent colour that the offer to unmute has and the text cursor has not.
 const OFFER: usize = 100;
+
+/// Starts a compositor, and a supervisor that agrees to everything.
+fn start(label: &str, config: &str) -> Result<Harness, Box<dyn std::error::Error>> {
+    let h = Harness::start(label, config, REPLY)?;
+    supervise(&h)?;
+    Ok(h)
+}
+
+/// A stand-in for the supervisor: notes in `told` what it is asked and when a connection ends,
+/// and refuses to publish while the file `refuse` exists. Its threads end with the test.
+fn supervise(h: &Harness) -> TestResult {
+    let private = || std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&h.dir, private())?;
+    let folder = h.dir.join("trellis");
+    std::fs::create_dir(&folder)?;
+    std::fs::set_permissions(&folder, private())?;
+    let listener = UnixListener::bind(folder.join("supervisor.sock"))?;
+    let dir = h.dir.clone();
+    thread::spawn(move || {
+        for peer in listener.incoming().flatten() {
+            let dir = dir.clone();
+            thread::spawn(move || answer(&peer, &dir));
+        }
+    });
+    Ok(())
+}
+
+fn answer(mut peer: &UnixStream, dir: &Path) -> std::io::Result<()> {
+    let note = |line: &str| {
+        let mut told = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("told"))?;
+        writeln!(told, "{line}")
+    };
+    for line in BufReader::new(peer).lines() {
+        let line = line?;
+        let publish = line.contains("publish_voice_state");
+        note(line.trim())?;
+        let response = if publish && dir.join("refuse").exists() {
+            IpcResponse::Error {
+                code: "session_locked".to_owned(),
+                message: String::new(),
+            }
+        } else {
+            IpcResponse::Ok
+        };
+        let frame =
+            encode_frame(&SupervisorEvent::Response(response)).map_err(std::io::Error::other)?;
+        peer.write_all(frame.as_bytes())?;
+    }
+    note("closed")
+}
 
 impl Harness {
     fn evdev(&self, code: u32, down: bool) -> TestResult {
@@ -80,6 +134,15 @@ impl Harness {
         self.evdev(CTRL, false)
     }
 
+    /// Holds `Ctrl+Space` where no recording may begin.
+    fn hold_ctrl_space_in_vain(&self) -> TestResult {
+        self.evdev(CTRL, true)?;
+        self.evdev(SPACE, true)?;
+        thread::sleep(HOLD);
+        self.evdev(SPACE, false)?;
+        self.evdev(CTRL, false)
+    }
+
     /// The panel must have nothing left over from listening: no process, no file with sound.
     fn assert_clean(&self) {
         for pid in self.lines("mic").iter().chain(&self.lines("engine-pid")) {
@@ -98,9 +161,12 @@ impl Harness {
 
 const SPACE: u32 = 57;
 
+/// "Hold to talk": in an empty conversation the only button, at the right end of the header.
+const TALK_BUTTON: (f64, f64) = (1_240.0, 18.0);
+
 #[test]
 fn the_chord_opens_the_panel_listening_and_letting_go_sends() -> TestResult {
-    let h = Harness::start("talk", LISTEN, REPLY)?;
+    let h = start("talk", LISTEN)?;
     // The first press starts the panel's process, too.
     h.talk_chord()?;
     let mic = h.recording(1);
@@ -139,46 +205,98 @@ fn the_chord_opens_the_panel_listening_and_letting_go_sends() -> TestResult {
 /// The bar shows what the supervisor is told, so it must hear of it for exactly as long.
 #[test]
 fn the_desktop_is_told_while_the_microphone_is_open() -> TestResult {
-    let h = Harness::start("told", LISTEN, REPLY)?;
-    let private = std::fs::Permissions::from_mode(0o700);
-    std::fs::set_permissions(&h.dir, private.clone())?;
-    std::fs::create_dir(h.dir.join("trellis"))?;
-    std::fs::set_permissions(h.dir.join("trellis"), private)?;
-    let supervisor = UnixListener::bind(h.dir.join("trellis/supervisor.sock"))?;
-    supervisor.set_nonblocking(true)?;
-
+    let h = start("told", LISTEN)?;
     h.talk_chord()?;
     let mic = h.recording(1);
-    let mut peer = None;
-    assert!(
-        wait_until(|| {
-            peer = supervisor.accept().ok();
-            peer.is_some()
-        }),
-        "nobody was told"
-    );
-    let (peer, _) = peer.ok_or("nobody was told")?;
-    peer.set_nonblocking(false)?;
-    peer.set_read_timeout(Some(WAIT))?;
-    let mut lines = BufReader::new(peer).lines();
-    let hello = lines.next().ok_or("no greeting")??;
+    let told = h.lines("told");
+    let [hello, publish] = told.as_slice() else {
+        return Err(format!("told {told:?}").into());
+    };
     assert!(hello.contains("\"shell\""), "{hello}");
-    let told = lines.next().ok_or("no voice state")??;
     assert_eq!(
-        decode_frame::<IpcRequest>(&told)?,
+        decode_frame::<IpcRequest>(publish)?,
         IpcRequest::PublishVoiceState(VoiceState::Listening)
     );
+    // It holds the user's voice: no core dump, and no reading of its memory.
+    let panel = h.lines("panel.pid").concat();
+    let exe = || std::fs::read_link(format!("/proc/{panel}/exe"));
+    assert!(exe().is_err(), "not while it records");
     thread::sleep(HOLD);
     assert!(running(&mic));
     h.evdev(SPACE, false)?;
-    assert!(lines.next().is_none(), "the connection ends with it");
-    assert!(!running(&mic), "and not before it");
+    assert!(wait_until(|| h.lines("told").len() == 3), "it is over");
+    assert!(!running(&mic), "and was not before the microphone closed");
+    assert!(wait_until(|| h.lines("asked").len() == 1));
+    assert!(
+        wait_until(|| exe().is_ok()),
+        "the supervisor can check it again"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_microphone_nobody_could_see_stays_closed() -> TestResult {
+    let h = start("unseen", LISTEN)?;
+    let trouble = |h: &Harness| h.count(rgb(theme().panel_surface()));
+    h.open()?;
+    let before = trouble(&h);
+    // Refused.
+    std::fs::write(h.dir.join("refuse"), "")?;
+    h.talk_chord()?;
+    assert!(wait_until(|| trouble(&h) > before + 1_000), "it says why");
+    h.evdev(SPACE, false)?;
+    std::fs::remove_file(h.dir.join("refuse"))?;
+    // Nobody there at all.
+    std::fs::remove_file(h.dir.join("trellis/supervisor.sock"))?;
+    h.talk_chord()?;
+    thread::sleep(HOLD);
+    assert!(trouble(&h) > before + 1_000);
+    h.evdev(SPACE, false)?;
+    h.hold_ctrl_space_in_vain()?;
+    assert_eq!(h.lines("mic"), Vec::<String>::new());
+    Ok(())
+}
+
+/// Switching to another terminal, with the chord, the panel's key and its button held.
+#[test]
+fn what_another_terminal_cuts_off_is_forgotten() -> TestResult {
+    let h = start("vt", LISTEN)?;
+    h.open()?;
+    for n in 1..=3 {
+        match n {
+            1 => h.talk_chord()?,
+            2 => {
+                h.evdev(CTRL, true)?;
+                h.evdev(SPACE, true)?;
+            }
+            _ => h.button(TALK_BUTTON, ButtonState::Pressed)?,
+        }
+        let mic = h.recording(n);
+        thread::sleep(HOLD);
+        assert!(running(&mic));
+        {
+            // As the session's pause does it; the releases must not look like the user's.
+            let mut srv = h.srv.lock().map_err(|_| "compositor mutex poisoned")?;
+            srv.talk_loses_input();
+            srv.state_mut().release_all_pressed_keys();
+        }
+        assert!(wait_until(|| !running(&mic)), "way {n}");
+        thread::sleep(Duration::from_millis(500));
+        h.evdev(SPACE, false)?;
+        h.evdev(CTRL, false)?;
+        h.button(TALK_BUTTON, ButtonState::Released)?;
+        assert_eq!(h.lines("wavs"), Vec::<String>::new(), "way {n}");
+    }
+    h.key(ENTER)?;
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(h.lines("asked"), Vec::<String>::new(), "nothing is left");
+    h.assert_clean();
     Ok(())
 }
 
 #[test]
 fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
-    let h = Harness::start("held", LISTEN, REPLY)?;
+    let h = start("held", LISTEN)?;
     h.open()?;
     h.type_text("so ")?;
     h.evdev(CTRL, true)?;
@@ -217,7 +335,7 @@ fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
 
 #[test]
 fn a_tap_never_leaves_the_microphone_open() -> TestResult {
-    let h = Harness::start("tapped", LISTEN, REPLY)?;
+    let h = start("tapped", LISTEN)?;
     // The panel's process is only starting when the chord is let go again.
     h.talk_chord()?;
     h.evdev(SPACE, false)?;
@@ -234,24 +352,13 @@ fn a_tap_never_leaves_the_microphone_open() -> TestResult {
     assert!(h.lines("mic").iter().all(|mic| !running(mic)));
     assert!(h.lines("wavs").is_empty() && h.lines("asked").is_empty());
 
-    // Switching to another terminal ends it without the key going up.
-    h.talk_chord()?;
-    assert!(wait_until(|| h
-        .lines("mic")
-        .last()
-        .is_some_and(|m| running(m))));
-    thread::sleep(HOLD);
-    h.srv
-        .lock()
-        .map_err(|_| "compositor mutex poisoned")?
-        .end_talk();
     h.assert_clean();
     Ok(())
 }
 
 #[test]
 fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
-    let h = Harness::start("focus", LISTEN, REPLY)?;
+    let h = start("focus", LISTEN)?;
     h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
     assert!(wait_until(|| h.note_focused()));
     thread::sleep(Duration::from_millis(250));
@@ -259,7 +366,8 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     assert!(wait_until(|| h.is_lit()));
     let note = h.note_middle()?;
 
-    // The key's release would go to the window, so the recording ends with the focus.
+    // The key's release would go to the window, so the recording ends with the focus. What was
+    // said waits for the user.
     h.evdev(CTRL, true)?;
     h.evdev(SPACE, true)?;
     let mic = h.recording(1);
@@ -269,6 +377,9 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     h.evdev(SPACE, false)?;
     h.evdev(CTRL, false)?;
     assert!(wait_until(|| !h.is_lit()));
+    assert!(wait_until(|| h.lines("wavs").len() == 1));
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(h.lines("asked"), Vec::<String>::new());
 
     // The chord brings the keyboard back, and is heard to its end without it.
     h.talk_chord()?;
@@ -279,7 +390,7 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     assert!(running(&mic));
     h.evdev(SPACE, false)?;
     assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-pasted|A test."]
+        || h.lines("asked") == ["ask --events --origin panel-pasted|A test. A test."]
     ));
     h.assert_clean();
     Ok(())
@@ -287,11 +398,9 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
 
 #[test]
 fn the_button_listens_while_it_is_pressed() -> TestResult {
-    let h = Harness::start("button", LISTEN, REPLY)?;
+    let h = start("button", LISTEN)?;
     h.open()?;
-    // In an empty conversation it is the only button, at the right end of the header.
-    let button = (1_240.0, 18.0);
-    h.button(button, ButtonState::Pressed)?;
+    h.button(TALK_BUTTON, ButtonState::Pressed)?;
     let mic = h.recording(1);
     thread::sleep(HOLD);
     assert!(running(&mic));
@@ -323,71 +432,53 @@ fn menu_shows(h: &Harness) -> bool {
         .is_ok_and(|srv| srv.power_menu_buffer().is_some())
 }
 
+/// The power menu, with the chord, the panel's key and its button held: the microphone closes,
+/// and what was said until then waits for Enter.
 #[test]
-fn the_power_menu_ends_every_recording() -> TestResult {
-    let h = Harness::start("menu", LISTEN, REPLY)?;
-    use_real_menu(&h)?;
-
-    // The chord stays down all the while: what was said until then counts as said.
-    h.talk_chord()?;
-    let mic = h.recording(1);
-    thread::sleep(HOLD);
-    assert!(running(&mic));
-    h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
-    assert!(wait_until(|| !running(&mic)));
-    assert!(wait_until(|| menu_shows(&h)));
-    assert!(wait_until(|| h.lines("asked").len() == 1));
-    h.talk_chord()?;
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(h.lines("mic").len(), 1, "not while the menu is open");
-    h.evdev(SPACE, false)?;
-    h.key(ESCAPE)?;
-    assert!(wait_until(|| !menu_shows(&h)));
-    assert!(
-        wait_until(|| h.is_lit()),
-        "the panel has the keyboard again"
-    );
-
-    // The panel's own key: its release goes to the menu.
-    h.evdev(CTRL, true)?;
-    h.evdev(SPACE, true)?;
-    let mic = h.recording(2);
-    thread::sleep(HOLD);
-    h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
-    assert!(wait_until(|| !running(&mic)));
-    assert!(wait_until(|| menu_shows(&h)));
-    h.evdev(SPACE, false)?;
-    h.evdev(CTRL, false)?;
-    h.key(ESCAPE)?;
-    assert!(wait_until(|| !menu_shows(&h) && h.is_lit()));
-    assert_eq!(h.lines("asked").len(), 1, "taken back, not sent");
-    h.assert_clean();
-    Ok(())
-}
-
-/// The panel's button, still held when the power menu takes the keyboard.
-#[test]
-fn the_power_menu_ends_a_recording_by_the_button() -> TestResult {
-    let h = Harness::start("menubutton", LISTEN, REPLY)?;
+fn the_power_menu_ends_every_recording_and_sends_none() -> TestResult {
+    let h = start("menu", LISTEN)?;
     use_real_menu(&h)?;
     h.open()?;
-    h.button((1_240.0, 18.0), ButtonState::Pressed)?;
-    let mic = h.recording(1);
-    thread::sleep(HOLD);
-    assert!(running(&mic));
-    h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
-    assert!(wait_until(|| !running(&mic)));
-    assert!(wait_until(|| menu_shows(&h)));
-    h.button((1_240.0, 18.0), ButtonState::Released)?;
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(h.lines("asked").len(), 0, "taken back, not sent");
+    // The button first: it is only there, in this place, while nothing was asked yet.
+    for n in 1..=3 {
+        match n {
+            1 => h.button(TALK_BUTTON, ButtonState::Pressed)?,
+            2 => {
+                h.evdev(CTRL, true)?;
+                h.evdev(SPACE, true)?;
+            }
+            _ => h.talk_chord()?,
+        }
+        let mic = h.recording(n);
+        thread::sleep(HOLD);
+        assert!(running(&mic));
+        h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
+        assert!(wait_until(|| !running(&mic)), "way {n}");
+        assert!(wait_until(|| menu_shows(&h)));
+        h.talk_chord()?;
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(h.lines("mic").len(), n, "not while the menu is open");
+        h.button(TALK_BUTTON, ButtonState::Released)?;
+        h.evdev(SPACE, false)?;
+        h.evdev(CTRL, false)?;
+        assert!(wait_until(|| h.lines("wavs").len() == n));
+        h.key(ESCAPE)?;
+        assert!(wait_until(|| !menu_shows(&h) && h.is_lit()), "way {n}");
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(h.lines("asked").len(), n - 1, "way {n} does not send");
+        h.key(ENTER)?;
+        assert!(wait_until(|| h.lines("asked").len() == n), "Enter does");
+        let question = "ask --events --origin panel-pasted|A test.";
+        assert_eq!(h.lines("asked").last().map(String::as_str), Some(question));
+        assert!(wait_until(|| h.shows_reply()));
+    }
     h.assert_clean();
     Ok(())
 }
 
 #[test]
 fn review_shows_the_text_and_enter_sends_it() -> TestResult {
-    let h = Harness::start("review", &format!("{LISTEN}review = true\n"), REPLY)?;
+    let h = start("review", &format!("{LISTEN}review = true\n"))?;
     h.talk_chord()?;
     let _ = h.recording(1);
     thread::sleep(HOLD);
@@ -406,7 +497,7 @@ fn review_shows_the_text_and_enter_sends_it() -> TestResult {
 
 #[test]
 fn silence_and_what_whisper_makes_of_it_are_not_sent() -> TestResult {
-    let h = Harness::start("silence", LISTEN, REPLY)?;
+    let h = start("silence", LISTEN)?;
     std::fs::write(h.dir.join("heard"), " Thank you.\n")?;
     h.talk_chord()?;
     let _ = h.recording(1);
@@ -429,7 +520,7 @@ fn silence_and_what_whisper_makes_of_it_are_not_sent() -> TestResult {
 
 #[test]
 fn blackout_and_lock_cut_a_recording_off() -> TestResult {
-    let h = Harness::start("cut", LISTEN, REPLY)?;
+    let h = start("cut", LISTEN)?;
     h.talk_chord()?;
     let mic = h.recording(1);
     thread::sleep(HOLD);
@@ -468,7 +559,7 @@ fn blackout_and_lock_cut_a_recording_off() -> TestResult {
 
 #[test]
 fn a_muted_microphone_is_named_and_unmuted_only_when_asked() -> TestResult {
-    let h = Harness::start("mute", LISTEN, REPLY)?;
+    let h = start("mute", LISTEN)?;
     std::fs::write(h.dir.join("sound"), vec![0; 48_000])?;
     h.talk_chord()?;
     let mic = h.recording(1);
@@ -494,11 +585,7 @@ fn a_muted_microphone_is_named_and_unmuted_only_when_asked() -> TestResult {
 #[ignore = "a measurement; needs whisper.cpp, a model and recordings"]
 fn time_from_the_key_to_the_question() -> TestResult {
     let model = std::env::var("TRELLIS_BENCH_MODEL")?;
-    let h = Harness::start(
-        "bench",
-        &format!("[ai.voice]\nmodel = \"{model}\"\n"),
-        REPLY,
-    )?;
+    let h = start("bench", &format!("[ai.voice]\nmodel = \"{model}\"\n"))?;
     let mut files: Vec<PathBuf> = std::fs::read_dir(std::env::var("TRELLIS_BENCH_WAVS")?)?
         .flatten()
         .map(|entry| entry.path())

@@ -8,6 +8,57 @@
 //! utterances", 1975). `whisper.cpp`'s own `stream` example uses a simple energy test too. A
 //! neural detector (Silero) would do better in loud rooms, at the price of another model.
 
+use std::ops::Deref;
+
+/// Sound that is overwritten when it is no longer needed, so that it does not linger in memory.
+/// Its `Debug` output does not show it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Sound<T: Copy + Default>(Vec<T>);
+
+impl<T: Copy + Default> Sound<T> {
+    /// Room for `most` values. Within it nothing is ever moved, which would leave a copy behind.
+    #[must_use]
+    pub fn with_capacity(most: usize) -> Self {
+        Self(Vec::with_capacity(most))
+    }
+
+    /// Adds `more` at the end.
+    pub fn extend(&mut self, more: &[T]) {
+        self.0.extend_from_slice(more);
+    }
+}
+
+impl<T: Copy + Default> From<Vec<T>> for Sound<T> {
+    fn from(sound: Vec<T>) -> Self {
+        Self(sound)
+    }
+}
+
+impl<T: Copy + Default> Deref for Sound<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T: Copy + Default> Drop for Sound<T> {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+impl<T: Copy + Default> std::fmt::Debug for Sound<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Sound({} values)", self.0.len())
+    }
+}
+
+/// Overwrites `sound`, also if nobody reads it afterwards.
+pub fn wipe<T: Copy + Default>(sound: &mut [T]) {
+    sound.fill(T::default());
+    std::hint::black_box(sound);
+}
+
 /// Samples per second.
 pub const RATE: usize = 16_000;
 
@@ -83,7 +134,7 @@ pub fn speech(samples: &[i16]) -> Option<&[i16]> {
 
 /// `samples` as a WAV file, at least 1.1 seconds long.
 #[must_use]
-pub fn wav(samples: &[i16]) -> Vec<u8> {
+pub fn wav(samples: &[i16]) -> Sound<u8> {
     let missing = MIN_SAMPLES.saturating_sub(samples.len());
     let data = u32::try_from((samples.len() + missing) * 2).unwrap_or(u32::MAX - 36);
     let rate = u32::try_from(RATE).unwrap_or(16_000);
@@ -102,7 +153,7 @@ pub fn wav(samples: &[i16]) -> Vec<u8> {
     out.extend(data.to_le_bytes());
     out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
     out.resize(out.len() + missing * 2, 0);
-    out
+    out.into()
 }
 
 #[cfg(test)]

@@ -268,15 +268,16 @@ async fn answer(
         session.serving = Some(broker.actions().open_link());
         return IpcResponse::Ok;
     }
-    let listening = match &req {
-        IpcRequest::PublishVoiceState(voice) => Some(*voice == VoiceState::Listening),
-        _ => None,
-    };
-    let resp = broker.handle_request(session.role, req).await;
-    if let (Some(listening), IpcResponse::Ok) = (listening, &resp) {
-        session.listening = listening;
+    if let IpcRequest::PublishVoiceState(voice) = req {
+        let resp = broker
+            .publish_voice_state(session.role, voice, session.listening)
+            .await;
+        if resp == IpcResponse::Ok {
+            session.listening = voice == VoiceState::Listening;
+        }
+        return resp;
     }
-    resp
+    broker.handle_request(session.role, req).await
 }
 
 async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(

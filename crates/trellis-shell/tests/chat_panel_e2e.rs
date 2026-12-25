@@ -29,6 +29,8 @@ use trellis_shell::text::TextRenderer;
 use trellis_shell::{LiveTheme, ResolvedTheme, SessionLockOptions, run_session_locker};
 use trellis_test_support::install_executable;
 
+// The stand-in microphone is a variable that release builds do not read.
+#[cfg(debug_assertions)]
 #[path = "chat_panel_e2e/listening.rs"]
 mod listening;
 
