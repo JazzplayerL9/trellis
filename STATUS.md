@@ -18,6 +18,9 @@ Being built on branches, not in `dev`:
 
 - 3D printers in workshop chats, against stand-ins only
 - Conversations that end after 30 idle minutes, with a key to continue
+- Daily-driver track, in this order: moving and resizing with the mouse, primary selection and pointer constraints; screenshots of an area; screen sharing; configurable keys and keyboard layouts; touch and gestures, then fractional scaling
+- A plan for using Trellis in pieces, including standard protocols for workspaces and windows (`ext-workspace-v1`), so that the shell runs on other compositors
+- Web search for the AI
 
 ## Completed
 

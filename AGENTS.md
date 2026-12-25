@@ -60,6 +60,16 @@ Before modifying any code:
 - After every commit, append one line under the current session's STATUS.md log entry (`<hash> <what changed>`). Never finish two features without a log line: sessions end abruptly (token limits), and unlogged work is effectively lost to the next agent.
 - Never push or merge to `main` without the user's go-ahead.
 
+### Rule #10: Follow the Desktop Standards
+- If most desktops follow a standard for something, so does Trellis: Wayland protocols (`wayland-protocols`, then the `wlr` ones), freedesktop.org specifications (desktop entries, icons, notifications, MIME defaults, autostart, portals, base directories), and the usual D-Bus interfaces. Look for one before designing anything of our own.
+- An interface of our own is for what no standard covers, or covers without a guarantee we need (such as an approval bound to a real click). Say in its module docs which standard was looked at and what it lacks.
+- Where Trellis has both, the standard one works by itself: other bars, lock screens and tools run on our compositor, and our shell runs on other compositors with whatever they offer.
+- A standard never weakens a safety rule. Capture, input and clipboard protocols go through the same lock and Privacy Blackout gates as everything else.
+
+### Rule #11: Usable in Pieces
+- Take it all, take pieces, take one thing: logic that isn't tied to one program goes into a crate that works without the rest of Trellis running, with documentation and an example.
+- Pieces may share a common crate (`trellis-proto`); keep it light. Don't split off what nobody would use alone.
+
 ---
 
 ## 3. Mandatory Handoff Protocol (Before Stopping or Switching Models!)
