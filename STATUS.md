@@ -17,7 +17,6 @@ use on the laptop, and `cargo mutants` and Miri on the parts listed under Sessio
 Being built on branches, not in `dev`:
 
 - The AI opening documents in trusted folders without a question
-- Push-to-talk
 - MCP servers for the AI (CAD, 3D printers) in separate workshop chats
 
 ## Completed
