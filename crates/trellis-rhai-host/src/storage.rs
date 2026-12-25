@@ -17,6 +17,19 @@ pub const MAX_KEYS: usize = 32;
 /// Largest stored state of one widget, as JSON, in bytes.
 pub const MAX_STORAGE_BYTES: usize = 8 * 1024;
 
+/// Where a set [`Alert`] is kept. Scripts cannot store under this key themselves.
+const ALERT_KEY: &str = "\u{1}alert";
+
+/// Something the widget asked to have said at a certain time, because the user pressed one of
+/// its buttons. It needs no script to run until then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alert {
+    /// When, in seconds since 1970.
+    pub at: i64,
+    /// What to say.
+    pub text: String,
+}
+
 /// One widget's stored values.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -73,6 +86,31 @@ impl WidgetStorage {
                 "a storage key must be 1 to {MAX_UI_NAME_LEN} bytes long"
             ));
         }
+        if key == ALERT_KEY {
+            return Err("that storage key is taken".to_owned());
+        }
+        self.put(key, value)
+    }
+
+    /// The alert that is set.
+    #[must_use]
+    pub fn alert(&self) -> Option<Alert> {
+        Alert::deserialize(self.values.get(ALERT_KEY)?).ok()
+    }
+
+    /// Sets the widget's one alert, or takes it back.
+    ///
+    /// # Errors
+    /// As for [`Self::set`]: it takes up one key.
+    pub fn set_alert(&mut self, alert: Option<&Alert>) -> Result<(), String> {
+        let value = alert.map_or(
+            Value::Null,
+            |alert| serde_json::json!({ "at": alert.at, "text": alert.text }),
+        );
+        self.put(ALERT_KEY, value)
+    }
+
+    fn put(&mut self, key: &str, value: Value) -> Result<(), String> {
         if value.is_null() {
             self.values.remove(key);
             return Ok(());
@@ -127,6 +165,22 @@ mod tests {
         assert!(s.set("k0", json!("x".repeat(MAX_STORAGE_BYTES))).is_err());
         assert!(s.set("k1", json!("x".repeat(MAX_STORAGE_BYTES))).is_err());
         assert_eq!(s, before);
+        Ok(())
+    }
+
+    #[test]
+    fn an_alert_is_kept_apart_from_what_scripts_store() -> Result<(), String> {
+        let mut s = WidgetStorage::default();
+        assert_eq!(s.alert(), None);
+        let tea = Alert {
+            at: 5,
+            text: "Tea".to_owned(),
+        };
+        s.set_alert(Some(&tea))?;
+        assert_eq!(WidgetStorage::from_json(&s.to_json()).alert(), Some(tea));
+        assert!(s.set(ALERT_KEY, json!({ "at": 1, "text": "x" })).is_err());
+        s.set_alert(None)?;
+        assert!(s.is_empty());
         Ok(())
     }
 

@@ -206,7 +206,15 @@ impl WidgetStore {
     /// [`RhaiHostError::WidgetLimit`] when there are too many,
     /// [`RhaiHostError::ActiveSlugCollision`] when the name is taken, or a storage error.
     pub fn create(&self, new: NewWidget<'_>, now: DateTime<Utc>) -> Result<Widget> {
-        self.create_for(Origin::Ai, new, now)
+        self.create_for(Origin::Ai, new, now, true)
+    }
+
+    /// Like [`Self::create`], but off the screen: the user finds and uses it in the drawer.
+    ///
+    /// # Errors
+    /// As for [`Self::create`].
+    pub fn create_off_screen(&self, new: NewWidget<'_>, now: DateTime<Utc>) -> Result<Widget> {
+        self.create_for(Origin::Ai, new, now, false)
     }
 
     /// Makes a temporary widget the user picked themselves (a ready-made one).
@@ -214,19 +222,38 @@ impl WidgetStore {
     /// # Errors
     /// As for [`Self::create`], without the limit on the AI's.
     pub fn add(&self, new: NewWidget<'_>, now: DateTime<Utc>) -> Result<Widget> {
-        self.create_for(Origin::User, new, now)
+        self.create_for(Origin::User, new, now, true)
     }
 
-    fn create_for(&self, origin: Origin, new: NewWidget<'_>, now: DateTime<Utc>) -> Result<Widget> {
+    /// Like [`Self::add`], but off the screen.
+    ///
+    /// # Errors
+    /// As for [`Self::add`].
+    pub fn add_off_screen(&self, new: NewWidget<'_>, now: DateTime<Utc>) -> Result<Widget> {
+        self.create_for(Origin::User, new, now, false)
+    }
+
+    fn create_for(
+        &self,
+        origin: Origin,
+        new: NewWidget<'_>,
+        now: DateTime<Utc>,
+        on_screen: bool,
+    ) -> Result<Widget> {
         let tx = self.begin()?;
         if origin == Origin::Ai {
             self.check_temporary()?;
         }
-        self.check_room()?;
+        if on_screen {
+            self.check_room()?;
+        }
         let title = title_of(new.title)?;
         let slug = normalize_package_name(&title).unwrap_or_else(|_| "widget".to_owned());
         let id = self.insert(&slug, &title, new.description, new.script, origin)?;
         self.expire_at(id, Some(now + self.lifetime))?;
+        if !on_screen {
+            self.set_on_screen(id, false)?;
+        }
         tx.commit()?;
         self.find(&slug)
     }
@@ -496,14 +523,17 @@ impl WidgetStore {
         Ok(candidate)
     }
 
-    /// Puts away the temporary widgets whose time is up. Returns when the next one is due.
+    /// Puts away the temporary widgets whose time is up, but lets one with a timer running finish
+    /// first. Returns when the next one is due.
     ///
     /// # Errors
     /// [`RhaiHostError::Sqlite`].
     pub fn put_away_expired(&self, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>> {
         let mut next: Option<DateTime<Utc>> = None;
         for widget in self.active()? {
-            match widget.expires_at {
+            let timer = widget.storage.alert();
+            let timer = timer.and_then(|a| DateTime::from_timestamp(a.at.saturating_add(1), 0));
+            match widget.expires_at.map(|at| timer.map_or(at, |t| t.max(at))) {
                 Some(at) if at <= now => {
                     self.close(&widget.slug)?;
                 }

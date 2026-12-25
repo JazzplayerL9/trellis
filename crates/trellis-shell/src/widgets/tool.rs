@@ -130,6 +130,8 @@ struct CreateArgs {
     script: String,
     description: Option<String>,
     place: Option<String>,
+    #[serde(default)]
+    tools_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -192,6 +194,11 @@ impl Tools {
     pub fn call(&self, tool: &str, args: &Value) -> Reply {
         let result = if self.snapshot.privacy.active {
             Err("Privacy Blackout is on, so no widget runs.".to_owned())
+        } else if self.snapshot.privacy.hides_content() {
+            Err(
+                "The screen is locked. Widgets can be made and changed once the user is back."
+                    .to_owned(),
+            )
         } else {
             match tool {
                 "widget_reference" => no_args(args).map(|()| Reply {
@@ -255,20 +262,32 @@ impl Tools {
             description: args.description.as_deref().unwrap_or_default(),
             script: &args.script,
         };
-        let widget = self
-            .store
-            .create(new, Utc::now())
-            .map_err(|e| sentence(&e))?;
+        let store = &self.store;
+        let made = if args.tools_only {
+            store.create_off_screen(new, Utc::now())
+        } else {
+            store.create(new, Utc::now())
+        };
+        let widget = made.map_err(|e| sentence(&e))?;
         self.put(&widget, place, &card)?;
         let text = format!(
-            "The widget \"{}\" is on the screen (name for the other tools: {}). It is \
+            "The widget \"{}\" is {} (name for the other tools: {}). It is \
              temporary: it closes {} h after its last change unless the user keeps it in \
              their tools, with its menu. Look at the picture and fix what does not look right.{}{}",
             widget.title,
+            if args.tools_only {
+                "in the user's drawer (Super+Shift+D), where they can use it, not on the screen"
+            } else {
+                "on the screen"
+            },
             widget.slug,
             self.snapshot.config.conjure.temporary_hours,
             histories(&args.script),
-            self.visibility(&widget)
+            if args.tools_only {
+                String::new()
+            } else {
+                self.visibility(&widget)
+            }
         );
         self.pictured(text, &card)
     }
@@ -778,6 +797,30 @@ mod tests {
         assert!(make(&f, "Three")?.contains("not running"));
         f.tools.snapshot.privacy.active = true;
         assert!(f.refused("list_widgets", &json!({})).contains("Blackout"));
+        // A lock need not be a blackout.
+        f.tools.snapshot.privacy.active = false;
+        f.tools.snapshot.privacy.session_locked = true;
+        for (tool, args) in [
+            (
+                "create_widget",
+                json!({ "name": "Four", "script": "ui_label(1)" }),
+            ),
+            ("remove_widget", json!({ "name": "One" })),
+        ] {
+            assert!(f.refused(tool, &args).contains("locked"));
+        }
+        assert_eq!(f.tools.store.active()?.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_widget_can_be_made_for_the_drawer_only() -> TestResult {
+        let f = Fixture::new("toolsonly")?;
+        let args = json!({ "name": "Tea", "script": "ui_label(1)", "tools_only": true });
+        let reply = f.ok("create_widget", &args)?;
+        assert!(reply.text.contains("drawer") && reply.png.is_some());
+        let tea = f.tools.store.find("tea")?;
+        assert!(!tea.on_screen && !tea.kept, "keeping is the user's");
         Ok(())
     }
 

@@ -224,6 +224,11 @@ changes in the same conversation.
   it off the screen. Only you can keep, float or delete one; the AI cannot.
 - A widget you keep is in your tools whether it is on the screen or not. Taking it off the screen
   keeps its place and what it stored; one click in the drawer puts it back.
+- "Use here" opens a widget large inside the drawer, buttons and all, so one can be in your tools
+  only and never on the screen. "Tools only" puts it there; `trellis-conjure --tools WHAT` asks
+  for a new one that way. It is the same widget in both places: what you start in the drawer goes
+  on when you put it on the screen.
+- A timer ends with a notification that names the widget, also when the drawer is closed.
 - A widget you do not keep closes 24 hours after its last change. The drawer lists it under
   "Recently closed", where you can bring it back or keep it.
 - Deleting is a button in the drawer, and can be undone for a day: deleted widgets are listed there
@@ -251,8 +256,14 @@ one on a tag you are not looking at. You do not confirm each look; the panel sho
 **What it can do.** Focus, move and arrange windows, switch tags, start installed apps, and set
 volume and brightness, and put widgets on the desktop, change them and take them off the screen. These run without
 asking. Closing windows is off by default. It has no way
-to type, click, run commands, or read files. `[ai.actions] allow = []` makes it read-only.
+to type, click, or read files. `[ai.actions] allow = []` makes it read-only.
 Actions are rate-limited and logged on your computer without window titles.
+
+It cannot run commands. If you add `"terminal"` to `[ai.actions] allow`, it can propose one in the
+chat panel, and you choose Run (click, or Ctrl+Enter) or Cancel each time. A command you run is **not sandboxed**: it has
+all your rights, also over Trellis's settings and what the AI remembers. The warnings on the card
+only look at the text, and no warning does not mean it is safe: reading the command is the
+protection. The AI can look at the terminal it opens like at any other window.
 
 `gemini` is a plain chat: it gets your words only, no window list, no screenshots and no actions.
 
@@ -270,7 +281,7 @@ over plain HTTP. If the first provider is unavailable, the next in
 your list is asked, so remove those you do not want: `providers = ["claude"]`. Spoken replies are
 made on your computer. Trellis itself sends no usage data.
 
-`claude` gets no other tools: no files, no web, no commands, none of your Claude Code settings.
+`claude` gets no other tools: no files, no web, no commands of its own, none of your Claude Code settings.
 If a Claude Code update adds a tool Trellis does not know, Trellis stops that run. The web search
 of `gemini` cannot be turned off, which is why it is not shown the desktop.
 

@@ -135,6 +135,8 @@ pub enum Control {
     Menu,
     /// Keep the widget.
     Keep,
+    /// Keep it, and take it off the screen.
+    ToolsOnly,
     /// Go back to what it was before the AI changed it.
     UndoAi,
     /// Float it above windows, or put it back.

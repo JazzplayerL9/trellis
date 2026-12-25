@@ -12,6 +12,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use trellis_proto::ai_events::{AI_EVENTS_VERSION, AiEvent, EventReader, ParsedLine};
+use trellis_proto::confirm::QUESTION_ENV;
 
 use super::group::{GRACE, Group};
 use super::model::Ask;
@@ -108,6 +109,7 @@ pub struct Run {
 
 impl Run {
     /// Starts `program ask --events` for `ask`; `report` is called from another thread.
+    /// `question` is the token that lets it propose commands ([`super::confirm`]).
     ///
     /// # Errors
     /// A sentence if the program cannot be started.
@@ -115,12 +117,17 @@ impl Run {
         program: &Path,
         id: u64,
         ask: &Ask,
+        question: Option<&str>,
         report: impl Fn(u64, RunMessage) + Send + 'static,
     ) -> Result<Self, String> {
         let mut command = Command::new(program);
         command.args(["ask", "--events"]);
         if ask.new {
             command.arg("--new");
+        }
+        command.env_remove(QUESTION_ENV);
+        if let Some(token) = question {
+            command.env(QUESTION_ENV, token);
         }
         // Memory takes only a message typed here as the user's own words.
         command.args([
@@ -274,7 +281,7 @@ mod tests {
             let text = format!("#!/bin/sh\nD='{}'\n{script}\n", dir.display());
             install_executable(&program, text.as_bytes())?;
             let (tx, rx) = mpsc::channel();
-            let run = Run::start(&program, 7, ask, move |id, message| {
+            let run = Run::start(&program, 7, ask, Some("t0ken"), move |id, message| {
                 let _ = tx.send((id, message));
             })?;
             Ok(Self { dir, rx, run })
@@ -322,7 +329,7 @@ mod tests {
             cost_usd: None,
         };
         let script = format!(
-            "echo \"$@\" > \"$D/args\"; cat > \"$D/in\"; cat <<'E'\n{}stray\n{{\"v\":1,\"event\":\"later\"}}\n{}E",
+            "echo \"$@\" > \"$D/args\"; echo \"$TRELLIS_QUESTION\" > \"$D/token\"; cat > \"$D/in\"; cat <<'E'\n{}stray\n{{\"v\":1,\"event\":\"later\"}}\n{}E",
             encode_line(&event("Hi")),
             encode_line(&done)
         );
@@ -339,6 +346,7 @@ mod tests {
             "ask --events --new --origin panel-typed\n"
         );
         assert_eq!(std::fs::read_to_string(fake.dir.join("in"))?, long);
+        assert_eq!(std::fs::read_to_string(fake.dir.join("token"))?, "t0ken\n");
         Ok(())
     }
 
@@ -412,6 +420,7 @@ mod tests {
             Path::new("/nonexistent/trellis-ai"),
             1,
             &ask("hi", false),
+            None,
             |_, _| {},
         );
         assert!(missing.is_err_and(|e| e.contains("/nonexistent/trellis-ai")));

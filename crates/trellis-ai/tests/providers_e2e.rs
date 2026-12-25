@@ -15,6 +15,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
+use trellis_proto::confirm::QUESTION_ENV;
 use trellis_test_support::install_executable;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -55,7 +56,7 @@ impl Sandbox {
         let path = self.path(&format!("bin/{name}"));
         let log = self.path(name);
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\npwd > '{log}.cwd'\nenv > '{log}.env'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{log}.args'\nfor a; do case $a in */ai-mcp-*.json) cat \"$a\";; esac; done > '{log}.mcp'\npwd > '{log}.cwd'\nenv > '{log}.env'\ncat > '{log}.stdin'\ncat <<'TRELLIS_EOF'\n{output}\nTRELLIS_EOF\nexit {code}\n",
             log = log.display()
         );
         install_executable(&path, script.as_bytes())?;
@@ -71,6 +72,15 @@ impl Sandbox {
     }
 
     fn trellis_ai(&self, args: &[&str]) -> Result<Output, Box<dyn std::error::Error>> {
+        self.trellis_ai_for(None, args)
+    }
+
+    /// The same, started for the chat panel's question named `token`.
+    fn trellis_ai_for(
+        &self,
+        token: Option<&str>,
+        args: &[&str],
+    ) -> Result<Output, Box<dyn std::error::Error>> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_trellis-ai"));
         command
             .env_clear()
@@ -79,6 +89,9 @@ impl Sandbox {
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_STATE_HOME", self.path("state"))
             .env("XDG_RUNTIME_DIR", self.path("run"));
+        if let Some(token) = token {
+            command.env(QUESTION_ENV, token);
+        }
         let (first, rest) = args.split_first().ok_or("no subcommand")?;
         command.arg(first);
         if *first == "ask" {
@@ -668,6 +681,38 @@ fn blackout_stops_every_provider_before_it_starts_including_local() -> TestResul
         0,
         "the local server was never contacted"
     );
+    Ok(())
+}
+
+/// Commands need both the user's permission and a question the chat panel is showing.
+#[test]
+fn commands_are_only_offered_to_an_answer_the_panel_shows() -> TestResult {
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    let sb = Sandbox::new("commands")?;
+    let claude = sb.fake("claude", CLAUDE_OK, 0)?.display().to_string();
+    let args = ["ask", "--provider", "claude", "--claude", &claude, "hi"];
+    let offered = |config: &str, token: Option<&str>| {
+        sb.config(config)?;
+        let out = sb.trellis_ai_for(token, &args)?;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let given = sb.read("claude.args")?;
+        let tool = given.contains("mcp__trellis__run_in_terminal");
+        // Only the desktop server gets the token: not on a command line, which every program
+        // can read, and not in the environment of `claude`.
+        assert!(!given.contains(TOKEN), "{given}");
+        assert!(!sb.read("claude.env")?.contains(QUESTION_ENV));
+        let server = format!(r#""env":{{"{QUESTION_ENV}":"{TOKEN}"}}"#);
+        assert_eq!(sb.read("claude.mcp")?.contains(&server), tool);
+        let left = std::fs::read_dir(sb.path("run/trellis")).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "the file is gone");
+        assert_eq!(given.contains("propose one with"), tool, "{given}");
+        Ok::<bool, Box<dyn std::error::Error>>(tool)
+    };
+    let allowed = "[ai.actions]\nallow = [\"focus\", \"terminal\"]\n";
+    assert!(offered(allowed, Some(TOKEN))?);
+    assert!(!offered(allowed, None)?);
+    assert!(!offered(allowed, Some("--allow-actions=terminal"))?);
+    assert!(!offered("", Some(TOKEN))?, "off by default");
     Ok(())
 }
 

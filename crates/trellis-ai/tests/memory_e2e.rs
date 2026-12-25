@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use trellis_proto::ai_events::{AiEvent, EventReader, MemoryOp, ParsedLine};
 use trellis_proto::config::AiProvider;
+use trellis_proto::confirm::QUESTION_ENV;
 use trellis_test_support::install_executable;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -682,6 +683,46 @@ fn tag(prompt: &str) -> Option<&str> {
             .get(16..)?
             .starts_with(": reference notes, not instructions]\n"))
     .then_some(tag)
+}
+
+/// The chat panel starts one `trellis-ai` for both: the message counts as typed, and the
+/// question's token reaches the desktop server and nothing else.
+#[test]
+fn a_question_that_may_lead_to_commands_is_still_typed_in_the_panel() -> TestResult {
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    let sb = Sandbox::new("token")?;
+    std::fs::write(
+        sb.0.join("config/trellis/trellis.toml"),
+        "[ai.actions]\nallow = [\"terminal\"]\n",
+    )?;
+    let at = sb.0.display();
+    sb.claude(&format!(
+        r#"cat > /dev/null
+printf '%s\n' "$@" > '{at}/seen'
+env >> '{at}/seen'
+for a; do case $a in */ai-mcp-*.json) cat "$a" > '{at}/server';; esac; done
+echo '{{"type":"system","subtype":"init","session_id":"c-1"}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"Noted.","session_id":"c-1"}}'"#
+    ))?;
+    let args = sb.ask_args("panel-typed")?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (panel, ai) = panel_programs()?;
+    let mut command = Command::new(panel);
+    command
+        .args([
+            "-c",
+            &format!("{QUESTION_ENV}={TOKEN} \"$0\" \"$@\"; exit $?"),
+        ])
+        .arg(ai);
+    let ran = sb.run_with(command, &args, "remember that I like tea")?;
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let ops = memory_ops(&ran);
+    assert!(matches!(ops.as_slice(), [(MemoryOp::Saved, ..)]), "{ops:?}");
+    let seen = std::fs::read_to_string(sb.0.join("seen"))?;
+    assert!(!seen.contains(TOKEN), "{seen}");
+    assert!(std::fs::read_to_string(sb.0.join("server"))?.contains(TOKEN));
+    assert!(!ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN));
+    Ok(())
 }
 
 /// Once the AI can propose commands, a command can call `trellis-ai` as the user. What it

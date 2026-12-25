@@ -9,7 +9,8 @@
 //! - **Replies are drained.** The supervisor answers every publish; a dedicated reader thread
 //!   per connection reads those replies so the socket buffer never fills (which would
 //!   otherwise block the supervisor and stall publishing after a few thousand updates). The
-//!   only thing it keeps is [`SupervisorEvent::Action`], the AI's actions, which wait for
+//!   only things it keeps are [`SupervisorEvent::Action`] and [`SupervisorEvent::RunCommand`],
+//!   the AI's actions and the commands the user approved, which wait for
 //!   [`SupervisorBridge::take_actions`] ([`crate::ai_actions`]).
 //! - **State is re-pushed on reconnect.** While disconnected the bridge retries every
 //!   [`RECONNECT_INTERVAL`] and, once connected, sends the latest snapshots even if nothing
@@ -23,10 +24,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError
 use std::time::{Duration, Instant};
 
 use tracing::{debug, info};
+use trellis_proto::ai_actions::MAX_ACTION_AGE;
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
-    ActionRequest, ActionResult, ClientRole, IpcRequest, MAX_IPC_FRAME_BYTES, PrivacyState,
-    SupervisorEvent, WmState,
+    ActionResult, ClientRole, IpcRequest, MAX_IPC_FRAME_BYTES, PrivacyState, SupervisorEvent,
+    WmState,
 };
 
 /// How often a disconnected bridge retries the supervisor socket.
@@ -42,29 +44,25 @@ enum BridgeMsg {
 /// only bounds a misbehaving one; the excess is dropped and times out there.
 const MAX_WAITING_ACTIONS: usize = 16;
 
-/// An action that waited this long is dropped: the supervisor has reported a timeout by then,
-/// and nothing should move long after it was asked for.
-const MAX_ACTION_AGE: Duration = Duration::from_secs(3);
-
 /// Non-blocking handle used by `trellis-comp` to stream live state into `trellis-supervisor`.
 pub struct SupervisorBridge {
     tx: SyncSender<BridgeMsg>,
     last_wm: Option<WmState>,
     last_privacy: Option<PrivacyState>,
-    actions: Receiver<(Instant, ActionRequest)>,
+    actions: Receiver<(Instant, SupervisorEvent)>,
 }
 
 /// Where the reader thread puts the actions it receives.
 #[derive(Clone)]
 struct ActionInbox {
-    queue: SyncSender<(Instant, ActionRequest)>,
+    queue: SyncSender<(Instant, SupervisorEvent)>,
     /// Called after an action was queued, from the reader thread.
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ActionInbox {
     /// Queues `request` (dropped if the queue is full) and wakes whoever takes actions.
-    fn deliver(&self, request: ActionRequest) {
+    fn deliver(&self, request: SupervisorEvent) {
         let _ = self.queue.try_send((Instant::now(), request));
         if let Some(wake) = &self.wake {
             wake();
@@ -102,9 +100,11 @@ impl SupervisorBridge {
         }
     }
 
-    /// The AI actions that arrived since the last call. Never blocks.
+    /// The AI actions and approved commands ([`SupervisorEvent::Action`] and
+    /// [`SupervisorEvent::RunCommand`], nothing else) that arrived since the last call. Never
+    /// blocks.
     #[must_use]
-    pub fn take_actions(&self) -> Vec<ActionRequest> {
+    pub fn take_actions(&self) -> Vec<SupervisorEvent> {
         self.actions
             .try_iter()
             .filter(|(arrived, _)| arrived.elapsed() < MAX_ACTION_AGE)
@@ -164,7 +164,8 @@ fn read_supervisor(stream: UnixStream, actions: &ActionInbox) {
         }
         // An oversized frame is read in pieces, none of which decodes.
         if let Ok(text) = std::str::from_utf8(&line)
-            && let Ok(SupervisorEvent::Action(request)) = decode_frame(text)
+            && let Ok(request @ (SupervisorEvent::Action(_) | SupervisorEvent::RunCommand(_))) =
+                decode_frame(text)
         {
             actions.deliver(request);
         }
@@ -276,7 +277,7 @@ fn run_bridge_loop(socket_path: &PathBuf, rx: &Receiver<BridgeMsg>, actions: &Ac
 
 #[cfg(test)]
 mod tests {
-    use trellis_proto::{ActionReport, DesktopAction};
+    use trellis_proto::{ActionReport, ActionRequest, DesktopAction};
 
     use super::*;
 
@@ -292,9 +293,11 @@ mod tests {
             last_privacy: None,
             actions,
         };
-        let request = |id| ActionRequest {
-            id,
-            action: DesktopAction::FocusWindow { window_id: 1 },
+        let request = |id| {
+            SupervisorEvent::Action(ActionRequest {
+                id,
+                action: DesktopAction::FocusWindow { window_id: 1 },
+            })
         };
         let long_ago = Instant::now()
             .checked_sub(MAX_ACTION_AGE)
@@ -302,6 +305,53 @@ mod tests {
         action_tx.send((long_ago, request(1)))?;
         action_tx.send((Instant::now(), request(2)))?;
         assert_eq!(bridge.take_actions(), [request(2)]);
+        Ok(())
+    }
+
+    /// What the supervisor reports as failed must not happen after that.
+    #[test]
+    fn a_late_action_is_done_before_the_supervisor_gives_up() {
+        let slowest = MAX_ACTION_AGE + crate::ai_actions::LEVEL_TIMEOUT;
+        assert!(slowest < trellis_proto::ai_actions::ACTION_TIMEOUT);
+    }
+
+    /// Whoever asked for a change looks at the desktop next, and must find it changed.
+    #[test]
+    fn the_new_state_goes_out_before_the_answer() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("trellis-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut server = crate::HeadlessWaylandServer::bind_in_dir(
+            &dir,
+            "wayland-order-test",
+            trellis_proto::TrellisConfig::default(),
+            1280,
+            720,
+        )?;
+        let (tx, rx) = mpsc::sync_channel(8);
+        let (action_tx, actions) = mpsc::sync_channel(1);
+        let mut bridge = SupervisorBridge {
+            tx,
+            last_wm: None,
+            last_privacy: None,
+            actions,
+        };
+        action_tx.send((
+            Instant::now(),
+            SupervisorEvent::Action(ActionRequest {
+                id: 7,
+                action: DesktopAction::SwitchTag(trellis_proto::ai_actions::TagView {
+                    output: None,
+                    tag_mask: 0b10,
+                }),
+            }),
+        ))?;
+        crate::ai_actions::ActionServer::isolated().tick(&mut server, &mut bridge);
+        let sent: Vec<BridgeMsg> = rx.try_iter().collect();
+        std::fs::remove_dir_all(&dir)?;
+        let [.., BridgeMsg::Wm(wm), BridgeMsg::Answer(7, Ok(_))] = sent.as_slice() else {
+            return Err("the answer is not last, right after the new state".into());
+        };
+        assert_eq!(wm.outputs.first().map(|o| o.selected_tags), Some(0b10));
         Ok(())
     }
 
@@ -317,17 +367,19 @@ mod tests {
                 let _ = counter.fetch_add(1, Ordering::SeqCst);
             })),
         };
-        let request = |id| ActionRequest {
-            id,
-            action: DesktopAction::FocusWindow { window_id: 1 },
+        let request = |id| {
+            SupervisorEvent::Action(ActionRequest {
+                id,
+                action: DesktopAction::FocusWindow { window_id: 1 },
+            })
         };
         inbox.deliver(request(1));
         assert_eq!(woken.load(Ordering::SeqCst), 1);
         // A full queue drops the action; the wake-up is harmless.
         inbox.deliver(request(2));
         assert_eq!(woken.load(Ordering::SeqCst), 2);
-        let got: Vec<u64> = actions.try_iter().map(|(_, r)| r.id).collect();
-        assert_eq!(got, [1]);
+        let got: Vec<_> = actions.try_iter().map(|(_, r)| r).collect();
+        assert_eq!(got, [request(1)]);
         // Without a waker, delivering still queues.
         let (queue, actions) = mpsc::sync_channel(1);
         ActionInbox { queue, wake: None }.deliver(request(3));

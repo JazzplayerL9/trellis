@@ -76,10 +76,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // Commands the user approves run in their home folder.
+    let home = std::env::var("HOME").ok();
     let mut broker = SupervisorBroker::new(initial_config);
     if let Some(dir) = trellis_proto::xdg::trellis_path(BaseDir::State, ACTION_LOG_DIR) {
         broker = broker.with_actions(
-            ActionDesk::with_log(ActionLog::new(dir)).with_app_dirs(application_dirs()),
+            ActionDesk::with_log(ActionLog::new(dir))
+                .with_app_dirs(application_dirs())
+                .with_confirm(|desk| desk.with_dir(home)),
         );
     } else {
         warn!("no state folder ($HOME is unset): AI actions will not be logged");

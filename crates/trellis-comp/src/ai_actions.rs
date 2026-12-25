@@ -52,8 +52,10 @@ use std::time::{Duration, Instant};
 
 use trellis_proto::ai_actions::{Arrangement, TagView, WindowMove};
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app};
+use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{
-    ActionError, ActionErrorCode, ActionReport, ActionResult, DesktopAction, LayoutKind,
+    ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, DesktopAction,
+    LayoutKind, SupervisorEvent,
 };
 
 use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component, session_env};
@@ -174,6 +176,14 @@ impl ActionServer {
     pub fn tick(&mut self, server: &mut HeadlessWaylandServer, bridge: &mut SupervisorBridge) {
         let mut answers: Vec<(u64, ActionResult)> = Vec::new();
         for request in bridge.take_actions() {
+            let request = match request {
+                SupervisorEvent::Action(request) => request,
+                SupervisorEvent::RunCommand(request) => {
+                    answers.push((request.id, run_command(server, &request.what)));
+                    continue;
+                }
+                _ => continue,
+            };
             match self.perform(server, &request.action) {
                 Step::Done(result) => answers.push((request.id, result)),
                 Step::Run(argv, summary) => match start_tool(&argv) {
@@ -395,7 +405,32 @@ fn app_env(server: &HeadlessWaylandServer) -> BTreeMap<String, String> {
 }
 
 /// The checks only the compositor can make for certain, and the user's `[ai.actions]`.
+/// Opens a terminal for a command the user approved, unless that changed since.
+fn run_command(server: &mut HeadlessWaylandServer, what: &TerminalCommand) -> ActionResult {
+    not_hidden(server)?;
+    let actions = &server.state().core.config().ai.actions;
+    actions.require(ActionGroup::Terminal)?;
+    what.validate()?;
+    let failed = |why: &str| Err(ActionError::new(ActionErrorCode::Failed, why));
+    if server.spawns_frozen() {
+        return failed("Trellis is reloading; ask again in a few seconds.");
+    }
+    if !Path::new(&what.dir).is_dir() {
+        return failed("The folder it should run in is not there.");
+    }
+    if server.spawn_command_terminal(what).is_none() {
+        return failed("No terminal could be opened (foot, kitty or alacritty is needed).");
+    }
+    Ok(done("Running in a new terminal.".to_owned(), None))
+}
+
 fn may_act(server: &HeadlessWaylandServer, action: &DesktopAction) -> Result<(), ActionError> {
+    not_hidden(server)?;
+    server.state().core.config().ai.actions.check(action)
+}
+
+/// Refuses while the session is locked or blacked out.
+fn not_hidden(server: &HeadlessWaylandServer) -> Result<(), ActionError> {
     let state = server.state();
     if state.session_locked() {
         return Err(ActionError::new(
@@ -406,7 +441,7 @@ fn may_act(server: &HeadlessWaylandServer, action: &DesktopAction) -> Result<(),
     if state.core.privacy_gate().is_active() {
         return Err(ActionError::blackout());
     }
-    state.core.config().ai.actions.check(action)
+    Ok(())
 }
 
 fn no_window(id: u64) -> ActionError {

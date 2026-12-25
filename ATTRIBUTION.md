@@ -151,6 +151,19 @@ Surveyed 2026-12-23 per Rule #5 from the upstream sources before writing `crates
 | **Antigravity CLI `agy`** (docs `permissions`; bundled `docs/rules.md`) | Proprietary *(used as an external program)* | Per-tool `mcp(trellis/TOOL)` allow rules from the user's tiers, and the workspace `AGENTS.md` as the way to give it the shared system prompt. |
 | **`logrotate`** | GPL-2.0-or-later *(behavior only)* | One rotated file bounds the audit log. |
 
+## Commands the AI proposes (`trellis_proto::{confirm, terminal_command}`, `trellis-supervisor::confirm`, `trellis-shell::chat::confirm`, 2026-12-23)
+
+From general knowledge of these projects; no code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **"Trojan Source"** (CVE-2021-42574), **Unicode TR36 / TR39** | Published research / specification | Reviewed text can differ from what runs (reordering, invisible and confusable characters); only printable ASCII can be proposed. |
+| **`polkit`** (`pkexec` and its authentication agents) | LGPL-2.0-or-later *(behavior only)* | The dialog names the exact program, and the decision goes from the user's agent to the authority, never through the program that asked. |
+| **Firefox** (`security.dialog_enable_delay`) and **Chromium** permission prompts | MPL-2.0 / BSD-3-Clause *(behavior only)* | Security prompts ignore input for a moment after they appear. |
+| **POSIX Shell Command Language** (`sh -c` operands, *Quoting*, *Redirection*) | Specification | The command is one argument of a fixed script; which redirects overwrite. |
+| **Claude Code CLI reference** (`--mcp-config`) | Proprietary *(used as an external program)* | It takes a file as well as JSON, and a server's `env` is set for that server only, which keeps the question's token off the command line. |
+| **`shpool`** (`attach --cmd`) | Apache-2.0 *(used as an external program)* | A session that starts with a program of its own; its value is split by POSIX quoting. |
+
 ## Shell text rendering (`trellis-shell::text`, 2026-12-23)
 
 | Project | Upstream License | What Trellis took |
@@ -355,6 +368,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | :--- | :--- | :--- |
 | **whisper.cpp** 1.9 (`github.com/ggml-org/whisper.cpp`) | MIT *(run as a program)* | `whisper-cli -f -` reads a WAV from stdin; its options, model files and published CPU benchmarks (issue 89); how `ggml-vulkan` picks devices, to keep it off the GPU. |
 | **Whisper** (OpenAI; `ggml` conversions at `huggingface.co/ggerganov/whisper.cpp`) | MIT *(model weights; downloaded by the user)* | The recognition models. |
+| **xdotool** (`github.com/jordansissel/xdotool`) | BSD-3-Clause *(behaviour only)* | `--clearmodifiers`: keys still held from a shortcut change what follows; hence nothing is approved until the chord to talk is up (`chat::hold`). |
 | `unix(7)`, `prctl(2)`, `sudoers(5)` `secure_path` | Manual pages | Who sent a datagram (`SCM_CREDENTIALS`), children that end with their parent, no core dump while the panel holds sound, and looking for programs only in system folders. |
 | **PipeWire** `pw-record` | MIT *(run as a program)* | Raw samples on stdout, ended with SIGTERM. |
 | Rabiner & Sambur, "An algorithm for determining the endpoints of isolated utterances" (1975) | Paper | Finding speech by loudness against a noise floor taken from the recording itself. |

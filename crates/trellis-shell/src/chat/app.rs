@@ -32,17 +32,22 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::SlotPool;
 use thiserror::Error;
+use trellis_proto::ActionGroup;
 use trellis_proto::ai_voice_config::AiVoiceConfig;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
+use trellis_proto::confirm::Offer;
+
+use super::confirm::{Card, ConfirmMessage, Link, is_late};
 use super::control::{Claim, Heard, Instance};
 use super::editor::MAX_INPUT_BYTES;
+use super::hold::Hold;
 use super::keyboard::Keyboard;
 use super::keys::Command;
 use super::layout::Fonts;
 use super::listen::publish::Listening;
 use super::listen::{Event, Listener};
-use super::listening::{Talk, Undumpable, listener};
+use super::listening::{Held, Talk, Undumpable, listener};
 use super::model::{ChatModel, Phase};
 use super::offer::Clock;
 use super::render::{Hit, HitArea, View, render};
@@ -99,6 +104,8 @@ pub(super) enum Incoming {
     Signal(Heard),
     /// Something from run number `.0`.
     Run(u64, RunMessage),
+    /// Something about the commands proposed in run number `.0`.
+    Confirm(u64, ConfirmMessage),
     /// Clipboard text.
     Pasted(String),
     /// Something from the microphone or the recogniser, for recording number `.0`.
@@ -183,16 +190,31 @@ pub(super) struct App {
     ai: PathBuf,
     run: Option<Run>,
     runs: u64,
+    /// The user's config lets the AI propose commands.
+    commands_allowed: bool,
+    /// The supervisor's line for the current question, number [`Self::runs`].
+    link: Option<Link>,
+    /// What waits for the user's decision, always from question number [`Self::runs`].
+    card: Option<Card>,
+    /// When the last one went away.
+    card_gone: Option<Instant>,
+    /// When a key was last used (Control alone does not count: the chord that approves starts
+    /// with it), or the keyboard came to the panel.
+    pub(super) last_key: Option<Instant>,
+    /// Since when the panel has had the keyboard, if the compositor gave it.
+    focused_since: Option<Instant>,
     pub(super) speaker: Speaker,
     pub(super) listener: Listener,
     /// Held while the microphone is open.
     pub(super) published: Option<Listening>,
     /// Held while this process has what the user said.
     pub(super) undumpable: Option<Undumpable>,
-    /// The key that is held to talk.
-    talk_key: Option<u32>,
-    /// The panel's own button is held to talk.
-    talk_button: bool,
+    /// What in the panel is held to talk.
+    held: Held,
+    /// Nothing is approved while the user talks.
+    pub(super) hold: Hold,
+    /// When the spoken message under way, or the last one, began.
+    pub(super) talk_since: Option<Instant>,
 }
 
 impl App {
@@ -200,6 +222,7 @@ impl App {
     fn load_look(&mut self) {
         let config = load_user_config_or_default();
         self.theme = LiveTheme::new(config.theme.clone());
+        self.commands_allowed = config.ai.actions.require(ActionGroup::Terminal).is_ok();
         self.voice_config = config.ai.voice;
         self.configure_listening();
         self.body = TextRenderer::system(&config.theme.font_family);
@@ -262,13 +285,19 @@ impl App {
 
     /// The panel got or lost the keyboard. Nothing but its look changes.
     pub(super) fn set_focused(&mut self, focused: bool) {
-        if !focused {
+        if focused {
+            // What was typed until now was for another window.
+            self.last_key = Some(Instant::now());
+            self.focused_since = self.last_key;
+        } else {
+            self.focused_since = None;
             self.keyboard.release_all();
+            self.keyboard.forget_modifiers();
             // The release of a key held here goes elsewhere, and with the button held something
             // else took over, such as the power menu. `Super+Ctrl+Space` is watched by the
             // compositor and does not need the focus.
-            let key = self.talk_key.take().is_some();
-            if std::mem::take(&mut self.talk_button) || key {
+            let key = self.held.key.take().is_some();
+            if std::mem::take(&mut self.held.button) || key {
                 self.keep_talk();
             }
             // The user turned to something else: a share does not stay one press away.
@@ -281,12 +310,15 @@ impl App {
         }
     }
 
-    /// Closes the panel. A running reply goes on; speech stops.
+    /// Closes the panel. A running reply goes on, without proposing commands; speech stops.
     pub(super) fn close(&mut self) {
+        self.end_question();
         self.panel = None;
+        self.focused_since = None;
         self.areas.clear();
         self.keyboard.release_all();
         self.speaker.stop();
+        self.hold.lift();
         self.cancel_talk();
         self.model.clear_notice();
         // What Ctrl+Enter was offered for is out of sight: the offer goes with it.
@@ -297,6 +329,7 @@ impl App {
         match incoming {
             Incoming::Signal(heard) => self.on_signal(heard),
             Incoming::Run(id, message) => self.on_run(id, message),
+            Incoming::Confirm(id, message) => self.on_confirm(id, message),
             Incoming::Pasted(text) => {
                 if self.panel.is_some() && self.model.paste(&text) {
                     self.dirty = true;
@@ -337,6 +370,7 @@ impl App {
             ChatAction::TalkEnd => self.talk(Talk::Release),
             ChatAction::TalkKeep => self.keep_talk(),
             ChatAction::TalkDrop => {
+                self.hold.lift();
                 self.cancel_talk();
             }
             ChatAction::Status => {}
@@ -392,8 +426,8 @@ impl App {
                 if let Err(why) = spoken {
                     self.model.set_notice(&why);
                 }
-                if !open {
-                    // Nobody saw the note appear; Ctrl+Enter is not offered for it.
+                if !open || self.card.is_some() {
+                    // Nobody saw the note appear, or Ctrl+Enter belongs to the proposal.
                     self.model.end_offer();
                 }
             }
@@ -401,19 +435,193 @@ impl App {
                 self.dirty = true;
                 self.run = None;
                 self.model.run_ended(&why);
+                self.end_question_if_done();
             }
         }
     }
 
+    /// Nothing more can be proposed for the current question, and what was is withdrawn.
+    fn end_question(&mut self) {
+        self.link = None;
+        self.drop_card();
+    }
+
+    /// Ends the question once its run is over and no card waits: whatever still has its token
+    /// can then propose nothing.
+    fn end_question_if_done(&mut self) {
+        if self.run.is_none() && self.card.is_none() {
+            self.end_question();
+        }
+    }
+
+    /// Takes the card away and shows the reply's text again.
+    fn drop_card(&mut self) -> Option<Card> {
+        let card = self.card.take()?;
+        self.card_gone = Some(Instant::now());
+        self.model.set_reply_hidden(false);
+        self.dirty = true;
+        Some(card)
+    }
+
+    fn show_offer(&mut self, offer: Offer) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        let question = self.model.question().unwrap_or_default();
+        let (id, what) = (offer.id, offer.what.clone());
+        // Ctrl+Enter was asked for something else until now: a press meant for that is no yes.
+        let click_only = self.model.offer_message().is_some();
+        // Not from this reply if that has ended.
+        self.card = self
+            .run
+            .as_ref()
+            .and_then(|_| Card::new(offer, (link.token(), question), Clock::now()))
+            .map(|card| card.with_click_only(click_only));
+        if self.card.is_none() {
+            let _ = link.answer(id, what, false);
+            return;
+        }
+        self.model.set_reply_hidden(true);
+        // From now on Ctrl+Enter is for the proposal alone, also after it went away again.
+        self.model.end_offer();
+        // What it goes on to say could talk the user into it.
+        self.speaker.mute_reply();
+    }
+
+    fn on_confirm(&mut self, id: u64, message: ConfirmMessage) {
+        // What an earlier question's connection still had to say.
+        if id != self.runs || self.link.is_none() {
+            return;
+        }
+        self.dirty = true;
+        match message {
+            ConfirmMessage::Offer(offer) => self.show_offer(offer),
+            ConfirmMessage::Gone(id) => {
+                if self.card.as_ref().is_some_and(|card| card.id() == id) {
+                    self.drop_card();
+                    self.model.set_notice("The proposal has expired");
+                }
+                self.end_question_if_done();
+            }
+            ConfirmMessage::Answered(result) => {
+                match result {
+                    Ok(report) => self.model.set_notice(&report.summary),
+                    Err(error) => self.model.set_notice(&error.message),
+                }
+                self.end_question_if_done();
+            }
+            ConfirmMessage::Closed => self.end_question(),
+        }
+    }
+
+    /// The user decided about the command on screen. Called for real input only.
+    fn decide(&mut self, approve: bool) {
+        let (Some(card), Some(link)) = (self.drop_card(), &self.link) else {
+            return;
+        };
+        self.dirty = true;
+        if link
+            .answer(card.id(), card.what().clone(), approve)
+            .is_err()
+        {
+            self.model
+                .set_notice("The supervisor is gone; nothing was done");
+        }
+    }
+
+    /// Takes the keys that decide while a proposal waits. Returns whether the key was for it.
+    /// Ctrl+Enter always is, whether it approves or not, and also just after the proposal went
+    /// away: one press never answers for anything else as well.
+    fn decide_by_key(&mut self, command: &Command, before: Option<Instant>) -> bool {
+        // The chord to talk is held with Control: an Enter that slips in decides nothing.
+        if *command == Command::Confirm && self.is_talking() {
+            self.model.disarm();
+            self.say("Ctrl+Enter decides nothing while you talk; let go and press it again");
+            return true;
+        }
+        let Some(card) = &self.card else {
+            let late = *command == Command::Confirm && is_late(self.card_gone, Instant::now());
+            if late {
+                self.say("The proposal is gone; press again if you mean something else");
+            }
+            return late;
+        };
+        let box_empty = self.model.editor.text().is_empty();
+        match command {
+            // First it takes back what is being said.
+            Command::Close if self.listener.is_active() => return false,
+            Command::Close => self.decide(false),
+            Command::Confirm => {
+                let on_screen = self.areas.iter().any(|a| a.hit == Hit::Run(card.id()));
+                let used = (before, self.focused_since);
+                if on_screen && card.takes_chord(Clock::now(), used, box_empty) {
+                    self.decide(true);
+                } else if card.is_click_only() {
+                    self.say("Ctrl+Enter was offered for a note, so this takes a click");
+                } else if box_empty {
+                    self.not_yet();
+                } else {
+                    self.say("There is a message in the box: click the button to approve");
+                }
+            }
+            Command::Send if box_empty => {
+                self.say(if card.is_click_only() {
+                    "Enter only sends messages: click the button"
+                } else {
+                    "Enter only sends messages: click the button or press Ctrl+Enter"
+                });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether nothing may be approved because the user talks, or did a moment ago.
+    fn is_talking(&self) -> bool {
+        self.listener.is_active() || self.hold.blocks(Instant::now())
+    }
+
+    /// Looks whether the keys to talk are all up again.
+    pub(super) fn settle_hold(&mut self) {
+        let quiet = self.keyboard.modifiers_up() && !self.listener.is_active();
+        self.hold.settle(quiet, Instant::now());
+    }
+
+    /// Whether a proposal waits, or did at some time since the user began to talk.
+    pub(super) fn card_met_talk(&self) -> bool {
+        self.card.is_some() || (self.card_gone.is_some() && self.card_gone >= self.talk_since)
+    }
+
+    /// Says why a decision did not count.
+    fn not_yet(&mut self) {
+        let expired = self.card.as_ref().is_some_and(|c| c.expired(Clock::now()));
+        self.say(if expired {
+            "The proposal has expired"
+        } else {
+            "Read the proposal first, then decide again"
+        });
+    }
+
+    fn say(&mut self, notice: &str) {
+        self.dirty = true;
+        self.model.set_notice(notice);
+    }
+
     pub(super) fn send(&mut self) {
+        // Before the new question is there: the card belongs to the old one.
+        if self.model.phase() == Phase::Idle && !self.model.editor.text().trim().is_empty() {
+            self.end_question();
+        }
         let Some(ask) = self.model.submit() else {
             return;
         };
         self.speaker.new_reply();
         self.view.scroll_to_end();
         self.runs += 1;
+        self.link = self.open_link();
         let sender = self.sender.clone();
-        let started = Run::start(&self.ai, self.runs, &ask, move |id, message| {
+        let question = self.link.as_ref().map(Link::token);
+        let started = Run::start(&self.ai, self.runs, &ask, question, move |id, message| {
             let _ = sender.send(Incoming::Run(id, message));
         });
         match started {
@@ -422,17 +630,22 @@ impl App {
         }
     }
 
+    /// The line for commands proposed in the run that starts now, if the user allows any.
+    fn open_link(&self) -> Option<Link> {
+        if !self.commands_allowed {
+            return None;
+        }
+        let socket = trellis_proto::runtime_paths::default_supervisor_socket_path().ok()?;
+        let (sender, id) = (self.sender.clone(), self.runs);
+        Link::open(socket, move |message| {
+            let _ = sender.send(Incoming::Confirm(id, message));
+        })
+    }
+
     /// Ctrl+Enter: the one place where a key in the panel accepts or shares a memory
     /// entry. The model decides ([`ChatModel::confirm`]); it is asked only about a note
     /// that is on screen in an open panel.
     fn confirm(&mut self) {
-        // Words that are still to come are a draft, too.
-        if self.listener.is_active() {
-            self.model.disarm();
-            self.model
-                .set_notice("Ctrl+Enter changes no memory while you talk");
-            return;
-        }
         let visible = self.panel.is_some()
             && self
                 .model
@@ -471,6 +684,7 @@ impl App {
     }
 
     fn stop_run(&mut self) {
+        self.end_question();
         if self.model.stop()
             && let Some(run) = &self.run
         {
@@ -480,6 +694,11 @@ impl App {
 
     /// A key went down (`code` is its evdev code).
     pub(super) fn key_pressed(&mut self, code: u32) {
+        self.settle_hold();
+        let before = self.last_key;
+        if !self.keyboard.is_control(code) {
+            self.last_key = Some(Instant::now());
+        }
         let Some(command) = self.keyboard.command(code) else {
             return;
         };
@@ -489,7 +708,9 @@ impl App {
                 let Some(code) = app.keyboard.repeating(press) else {
                     return TimeoutAction::Drop;
                 };
-                if let Some(command) = app.keyboard.command(code) {
+                // The modifiers may have changed since: Shift+Enter repeats, Ctrl+Enter never.
+                if let Some(command) = app.keyboard.command(code).filter(Command::repeats) {
+                    app.last_key = Some(Instant::now());
                     app.perform(command);
                 }
                 TimeoutAction::ToDuration(interval)
@@ -499,16 +720,19 @@ impl App {
             }
         }
         if command == Command::Talk {
-            self.talk_key = Some(code);
+            self.held.key = Some(code);
         }
-        self.perform(command);
+        if !self.decide_by_key(&command, before) {
+            self.perform(command);
+        }
     }
 
     /// The key with evdev code `code` went up.
     pub(super) fn key_released(&mut self, code: u32) {
+        self.settle_hold();
         self.keyboard.released(code);
-        if self.talk_key == Some(code) {
-            self.talk_key = None;
+        if self.held.key == Some(code) {
+            self.held.key = None;
             self.talk(Talk::Release);
         }
     }
@@ -559,6 +783,7 @@ impl App {
             Command::Page(up) => self.view.scroll_page(up),
             Command::Edge(true) => self.view.scroll_to_start(),
             Command::Edge(false) => self.view.scroll_to_end(),
+            // Handled above.
             Command::Close => {}
         }
     }
@@ -576,11 +801,25 @@ impl App {
                 self.model.new_conversation();
             }
             Hit::Talk => {
-                self.talk_button = true;
+                self.held.button = true;
                 self.talk(Talk::Press);
             }
             Hit::Unmute => self.unmute(),
             Hit::Copy(id) => self.copy(Some(id)),
+            // Only for the command that is on screen now.
+            Hit::Run(id) | Hit::Cancel(id) => {
+                let run = hit == Hit::Run(id);
+                match &self.card {
+                    Some(card) if card.id() != id => {}
+                    Some(_) if run && self.is_talking() => {
+                        self.say("Nothing is approved while you talk; let go and click again");
+                    }
+                    Some(card) if run && !card.takes_click(Clock::now(), self.focused_since) => {
+                        self.not_yet();
+                    }
+                    _ => self.decide(run),
+                }
+            }
         }
     }
 
@@ -599,14 +838,14 @@ impl App {
 
     /// The pointer button went up, wherever it is by now.
     pub(super) fn pointer_released(&mut self) {
-        if std::mem::take(&mut self.talk_button) {
+        if std::mem::take(&mut self.held.button) {
             self.talk(Talk::Release);
         }
     }
 
     /// The pointer left while its button was down, or there is no pointer any more.
     pub(super) fn pointer_lost(&mut self) {
-        if std::mem::take(&mut self.talk_button) {
+        if std::mem::take(&mut self.held.button) {
             self.keep_talk();
         }
     }
@@ -726,9 +965,15 @@ impl App {
             (w, h),
             self.theme.colors(),
             &self.fonts,
-            &self.model,
+            (&self.model, self.card.as_ref()),
             &mut self.view,
         );
+        // With the frame that shows the card, so that nothing is above it from the start.
+        panel.layer.set_layer(if self.card.is_some() {
+            Layer::Overlay
+        } else {
+            Layer::Top
+        });
         let surface = panel.layer.wl_surface();
         surface.set_buffer_scale(scale);
         surface.damage_buffer(0, 0, wi, hi);
@@ -737,6 +982,10 @@ impl App {
         panel.layer.commit();
         let now = Instant::now();
         panel.waiting_since = Some(now);
+        if let Some(card) = &mut self.card {
+            let run = Hit::Run(card.id());
+            card.drawn(now, self.areas.iter().any(|a| a.hit == run));
+        }
         // From here the offer's note, as it reads now, is on its way to the screen.
         self.model.offer_painted(now);
         Ok(())
@@ -871,12 +1120,19 @@ fn connect(
         ai: ai_program(),
         run: None,
         runs: 0,
+        commands_allowed: false,
+        link: None,
+        card: None,
+        card_gone: None,
+        last_key: None,
+        focused_since: None,
         speaker,
         listener,
         published: None,
         undumpable: None,
-        talk_key: None,
-        talk_button: false,
+        held: Held::default(),
+        hold: Hold::default(),
+        talk_since: None,
     };
     // Seats, keyboard and output scale first, so the first frame is right and gets the focus.
     for _ in 0..2 {

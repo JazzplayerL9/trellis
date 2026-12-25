@@ -77,7 +77,7 @@ fn answer(mut peer: &UnixStream, dir: &Path) -> std::io::Result<()> {
 }
 
 impl Harness {
-    fn evdev(&self, code: u32, down: bool) -> TestResult {
+    pub(super) fn evdev(&self, code: u32, down: bool) -> TestResult {
         self.srv
             .lock()
             .map_err(|_| "compositor mutex poisoned")?
@@ -86,13 +86,13 @@ impl Harness {
     }
 
     /// `Super+Ctrl+Space` goes down.
-    fn talk_chord(&self) -> TestResult {
+    pub(super) fn talk_chord(&self) -> TestResult {
         self.press(KeyModifiers::SUPER_CTRL, KeySymbol::Space)?;
         Ok(())
     }
 
     /// Waits for recording number `n` and returns the "microphone"'s pid.
-    fn recording(&self, n: usize) -> String {
+    pub(super) fn recording(&self, n: usize) -> String {
         assert!(wait_until(|| self.lines("mic").len() == n), "recording {n}");
         self.lines("mic").last().cloned().unwrap_or_default()
     }
@@ -708,8 +708,8 @@ fn talking_calls_off_a_share_and_spoken_words_are_a_draft() -> TestResult {
         undo: false,
     };
     std::fs::write(h.dir.join("memory-events"), encode_line(&event))?;
-    // Long enough for a note that was just painted to count as read.
-    let read = || thread::sleep(Duration::from_millis(900));
+    // Long enough for a note that was just painted to count as read, and for the end of talking.
+    let read = || thread::sleep(Duration::from_millis(1_150));
     let ctrl_enter = || h.chord(Some(CTRL), ENTER);
     h.open()?;
     h.type_text("tea")?;

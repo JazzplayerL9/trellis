@@ -36,6 +36,7 @@ pub mod events;
 pub mod gemini;
 pub mod image;
 pub mod local;
+pub mod mcp_config;
 pub mod mcp_server;
 pub mod memory;
 pub mod provider;

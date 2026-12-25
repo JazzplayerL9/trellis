@@ -13,6 +13,8 @@ use trellis_proto::{
 
 use crate::actions::ActionDesk;
 
+mod confirm;
+
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
 const BROADCAST_CAPACITY: usize = 256;
 
@@ -79,7 +81,7 @@ fn lock_notice_during_sleep(guard: &BrokerInner, update: PrivacyState) -> Privac
 }
 
 /// The answer to a request the caller's role may not make.
-fn denied(message: &str) -> IpcResponse {
+pub(crate) fn denied(message: &str) -> IpcResponse {
     IpcResponse::Error {
         code: "permission_denied".to_owned(),
         message: message.to_owned(),
@@ -430,17 +432,7 @@ impl SupervisorBroker {
                     },
                 }
             }
-            IpcRequest::PublishWmState(wm) => {
-                if role != ClientRole::Compositor {
-                    return denied("only the compositor may publish authoritative WM state");
-                }
-                {
-                    let mut guard = self.inner.write().await;
-                    guard.wm = wm.clone();
-                }
-                let _ = self.delta_tx.send(StateDelta::WmUpdated(wm));
-                IpcResponse::Ok
-            }
+            IpcRequest::PublishWmState(wm) => self.publish_wm_state(role, wm).await,
             IpcRequest::SetPrivacyState(new_privacy) => {
                 if !role.may_control_privacy() {
                     let _ = self
@@ -472,6 +464,13 @@ impl SupervisorBroker {
             IpcRequest::ServeActions | IpcRequest::AnswerAction { .. } => {
                 denied("only the compositor may carry out actions")
             }
+            IpcRequest::ProposeCommand { question, command } => {
+                IpcResponse::Action(self.propose_command(role, &question, command).await)
+            }
+            // The server itself takes these from the chat panel's connection.
+            IpcRequest::ShowOffers { .. } | IpcRequest::AnswerOffer { .. } => {
+                denied("only the chat panel may confirm proposals")
+            }
             IpcRequest::PerformAction(action) => {
                 IpcResponse::Action(self.perform_action(role, action).await)
             }
@@ -480,6 +479,18 @@ impl SupervisorBroker {
             IpcRequest::PublishPowerState(power) => self.publish_power_state(role, power).await,
             IpcRequest::PublishVoiceState(v) => self.publish_voice_state(role, v, false).await,
         }
+    }
+
+    async fn publish_wm_state(&self, role: ClientRole, wm: WmState) -> IpcResponse {
+        if role != ClientRole::Compositor {
+            return denied("only the compositor may publish authoritative WM state");
+        }
+        {
+            let mut guard = self.inner.write().await;
+            guard.wm = wm.clone();
+        }
+        let _ = self.delta_tx.send(StateDelta::WmUpdated(wm));
+        IpcResponse::Ok
     }
 
     async fn may_act(&self, role: ClientRole) -> Result<(), ActionError> {
@@ -541,6 +552,10 @@ impl SupervisorBroker {
     /// Checks `action` and has the compositor do it. The report includes how to undo it.
     async fn carry_out(&self, action: &DesktopAction) -> ActionResult {
         let restore_volume = self.check_action(action).await?;
+        // The caller has the turn, so nothing can be proposed until the action is done.
+        self.actions
+            .confirm()
+            .admit_action(matches!(action, DesktopAction::Conjure { .. }))?;
         if let DesktopAction::Conjure { step, .. } = action {
             // Widgets are not the compositor's: the asking program goes on by itself.
             return Ok(ActionReport {
@@ -602,6 +617,7 @@ impl SupervisorBroker {
                     | ActionErrorCode::PrivacyBlackout
                     | ActionErrorCode::NotAllowed
                     | ActionErrorCode::Unsupported
+                    | ActionErrorCode::RateLimited
             )
         });
         if !retry {
@@ -790,6 +806,10 @@ impl SupervisorBroker {
             // `send_replace` would self-deadlock) and stores it even with no subscribers.
             self.privacy_active_tx
                 .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        }
+        if new_privacy.active || new_privacy.session_locked {
+            // Under the same guard a proposal is checked under, so none slips in behind this.
+            self.actions.confirm().end(None);
         }
         let _ = self.delta_tx.send(StateDelta::PrivacyUpdated(new_privacy));
         let _ = self

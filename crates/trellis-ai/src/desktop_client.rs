@@ -10,6 +10,7 @@
 
 use serde_json::Value;
 use trellis_mcp::{CallToolResult, ClientOptions, McpClient, Tool};
+use trellis_proto::confirm::QUESTION_ENV;
 
 use crate::provider::{DesktopServer, ProviderError};
 
@@ -36,7 +37,12 @@ impl DesktopSession {
             .map_err(|e| failed("starting a runtime for", &e))?;
         let mut child = {
             let _guard = runtime.enter();
-            tokio::process::Command::new(&server.program)
+            let mut command = tokio::process::Command::new(&server.program);
+            command.env_remove(QUESTION_ENV);
+            if let Some(question) = &server.question {
+                command.env(QUESTION_ENV, question);
+            }
+            command
                 .args(server.command_args())
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())

@@ -132,6 +132,8 @@ pub struct Speaker {
     current: Option<(Group, std::process::Child)>,
     resident: Resident,
     narrator: Narrator,
+    /// The rest of this reply is not spoken.
+    muted: bool,
 }
 
 impl Speaker {
@@ -142,6 +144,7 @@ impl Speaker {
             current: None,
             resident: Resident::new(program, report),
             narrator: Narrator::default(),
+            muted: false,
         }
     }
 
@@ -161,6 +164,13 @@ impl Speaker {
     pub fn new_reply(&mut self) {
         self.stop();
         self.narrator = Narrator::default();
+        self.muted = false;
+    }
+
+    /// Falls silent for the rest of the current reply.
+    pub fn mute_reply(&mut self) {
+        self.stop();
+        self.muted = true;
     }
 
     /// Takes an event of the running reply and speaks the sentences it completed, with the
@@ -175,7 +185,7 @@ impl Speaker {
         audible: bool,
     ) -> Result<(), String> {
         let sentences = self.narrator.hear(event);
-        if audible && config.enabled && config.is_built_in() {
+        if audible && !self.muted && config.enabled && config.is_built_in() {
             for sentence in &sentences {
                 self.resident.say(sentence)?;
             }
@@ -189,7 +199,7 @@ impl Speaker {
     /// # Errors
     /// A sentence if the command cannot be started.
     pub fn say(&mut self, config: &AiVoiceConfig, reply: &str) -> Result<(), String> {
-        if config.is_built_in() {
+        if self.muted || config.is_built_in() {
             return Ok(());
         }
         self.stop();
@@ -435,6 +445,33 @@ mod tests {
             ["{\"do\":\"say\",\"text\":\"Heard.\"}", "{\"do\":\"stop\"}"]
         );
         assert_eq!(helper.lines("said"), Vec::<String>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn a_muted_reply_stays_silent_until_the_next_one() -> Result<(), Box<dyn std::error::Error>> {
+        let helper = Helper::new("mute")?;
+        let mut speaker = helper.speaker()?;
+        let delta = |text: &str| AiEvent::Delta { text: text.into() };
+        let own = helper.config(&["{text}"]);
+        let built_in = AiVoiceConfig {
+            command: Vec::new(),
+            ..own.clone()
+        };
+        speaker.mute_reply();
+        speaker.hear(&built_in, &delta("Press Enter now. N"), true)?;
+        speaker.say(&own, "Press Enter now.")?;
+        speaker.new_reply();
+        speaker.hear(&built_in, &delta("Next. N"), true)?;
+        speaker.say(&own, "Next.")?;
+        assert!(eventually(|| helper.lines("said") == ["Next."]));
+        assert!(eventually(|| !helper.lines("asked").is_empty()));
+        assert!(
+            helper
+                .lines("asked")
+                .iter()
+                .all(|line| !line.contains("Enter"))
+        );
         Ok(())
     }
 }

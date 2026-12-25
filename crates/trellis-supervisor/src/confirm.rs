@@ -1,0 +1,484 @@
+//! The one thing the AI has proposed and the user has not decided about yet.
+//!
+//! What it is does not matter here ([`Proposal`]); a terminal command is the only kind so far.
+//!
+//! # Who can approve
+//! The chat panel opens a connection of its own for each question
+//! ([`trellis_proto::IpcRequest::ShowOffers`]) and names it with a random token. Only a
+//! proposal that carries the same token is shown there, so an AI started anywhere else
+//! (`trellis-ai ask` in a terminal) cannot put one in front of the user, and only that very
+//! connection can answer it. Its role is checked like every privileged one
+//! ([`crate::role_verify`], including what that check cannot promise: another program of the
+//! same user that is not sandboxed can pass for the panel).
+//!
+//! # What an approval is good for
+//! For the exact content that was shown, once, within [`OFFER_LIFETIME`], which goes on while
+//! the computer sleeps ([`Clock`]). The answer repeats
+//! it; if anything differs, the offer is used up and nothing happens. While one is waiting no
+//! other is taken, so it cannot be swapped under the user's finger, and a question gets at
+//! most [`MAX_OFFERS`]. After one that nobody decided about in time it gets no other: a press
+//! meant for the old one must not find a new one.
+//!
+//! # Nothing else moves
+//! While one is waiting, every action of the AI is refused ([`ConfirmDesk::admit_action`]), its
+//! undo too: it could put a widget with its own text, or a window, next to what the user is
+//! deciding about. For the same reason nothing is offered once the AI was let change a widget
+//! in answer to the same question. Any AI counts, not only the one that proposed. What cannot
+//! be prevented here: a widget made or changed for an earlier question (its script may show
+//! something new at any time), an application or web page opened before, and whatever the AI
+//! wrote or said until then.
+//!
+//! # When it goes away
+//! With its connection: the panel closes that for a new question, Stop, when it is closed
+//! itself, and on blackout. Blackout and lock (which need not black out) also end it from this
+//! side.
+//!
+//! # Audit log
+//! [`ConfirmEvent`] for every step, but the content only once a person has approved it.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tracing::warn;
+use trellis_proto::clock::Clock;
+use trellis_proto::confirm::{
+    ConfirmEvent, ConfirmLogEntry, OFFER_LIFETIME, Offer, Origin, Proposal,
+};
+use trellis_proto::terminal_command::TerminalCommand;
+use trellis_proto::{ActionError, ActionErrorCode, SupervisorEvent};
+
+use crate::actions::ActionLog;
+
+/// How often the wall clock is looked at while a proposal waits: timers stand still during
+/// sleep. Longer than a decision after waking may take, which is why [`ConfirmDesk::decide`]
+/// looks for itself.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// Most proposals for one question, so that Cancel cannot be worn down.
+pub const MAX_OFFERS: u32 = 3;
+
+#[derive(Debug)]
+struct Pending {
+    offer: Offer,
+    since: Clock,
+}
+
+/// The question the panel is showing.
+#[derive(Debug)]
+struct Question {
+    generation: u64,
+    token: String,
+    events: mpsc::UnboundedSender<SupervisorEvent>,
+    offers: u32,
+    /// Why nothing more is offered for it, for the model.
+    shut: Option<&'static str>,
+    pending: Option<Pending>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    question: Option<Question>,
+    last_generation: u64,
+}
+
+/// Holds what is pending; see the [module docs](self).
+#[derive(Debug, Clone)]
+pub struct ConfirmDesk {
+    state: Arc<Mutex<State>>,
+    lifetime: Duration,
+    log: Option<ActionLog>,
+    dir: Option<String>,
+}
+
+impl Default for ConfirmDesk {
+    fn default() -> Self {
+        Self {
+            state: Arc::default(),
+            lifetime: OFFER_LIFETIME,
+            log: None,
+            dir: None,
+        }
+    }
+}
+
+/// The panel connection's end of a question. Dropping it ends the question.
+#[derive(Debug)]
+pub struct ConfirmingPanel {
+    desk: ConfirmDesk,
+    generation: u64,
+    events: mpsc::UnboundedReceiver<SupervisorEvent>,
+}
+
+impl ConfirmingPanel {
+    /// The next thing to tell the panel: an offer to show, or that one is gone. `None` once
+    /// the question is over. Safe to drop and call again.
+    pub async fn next(&mut self) -> Option<SupervisorEvent> {
+        loop {
+            let left = self.desk.time_left(self.generation, Clock::now());
+            let expiry = async {
+                match left {
+                    Some(left) => tokio::time::sleep(left.min(LOOK_AGAIN)).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                event = self.events.recv() => return event,
+                () = expiry => {
+                    if let Some(id) = self.desk.expire(self.generation, Clock::now()) {
+                        return Some(SupervisorEvent::OfferGone(id));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes the user's decision about offer `id`, shown as `shown`. Returns what to carry
+    /// out if they approved it.
+    ///
+    /// # Errors
+    /// [`ActionErrorCode::NotFound`] if that offer is not waiting (any more), and
+    /// [`ActionErrorCode::Invalid`] if something else was shown, which uses it up.
+    pub fn decide(
+        &self,
+        id: u64,
+        shown: &Proposal,
+        approve: bool,
+    ) -> Result<Option<Proposal>, ActionError> {
+        self.desk
+            .decide(self.generation, Clock::now(), id, shown, approve)
+    }
+}
+
+impl Drop for ConfirmingPanel {
+    fn drop(&mut self) {
+        self.desk.end(Some(self.generation));
+    }
+}
+
+const TOO_LATE: &str = "The user did not decide about the last proposal in time. Do not propose \
+                        more for this question; they can ask again.";
+
+const WIDGET_CHANGED: &str = "Nothing can be proposed after a widget was changed in answer to \
+                              the same question. Tell the user instead; they can ask again.";
+
+fn gone() -> ActionError {
+    ActionError::new(
+        ActionErrorCode::NotFound,
+        "That is no longer waiting for a decision; ask again.",
+    )
+}
+
+impl ConfirmDesk {
+    /// A desk that keeps its log in `log`'s folder.
+    #[must_use]
+    pub fn with_log(log: ActionLog) -> Self {
+        Self {
+            log: Some(log),
+            ..Self::default()
+        }
+    }
+
+    /// Lets offers wait for `lifetime` instead (tests).
+    #[must_use]
+    pub const fn with_lifetime(mut self, lifetime: Duration) -> Self {
+        self.lifetime = lifetime;
+        self
+    }
+
+    /// Commands run in `dir`; without one none can be proposed.
+    #[must_use]
+    pub fn with_dir(mut self, dir: Option<String>) -> Self {
+        self.dir = dir;
+        self
+    }
+
+    /// `command` in the folder commands run in, checked.
+    ///
+    /// # Errors
+    /// Why it cannot be proposed, as a sentence for the model.
+    pub fn place(&self, command: String) -> Result<TerminalCommand, ActionError> {
+        let what = TerminalCommand {
+            command,
+            dir: self.dir.clone().unwrap_or_default(),
+        };
+        what.validate()?;
+        Ok(what)
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes one log line. `approved` is given for [`ConfirmEvent::Approved`] alone.
+    pub fn record(&self, event: ConfirmEvent, approved: Option<&Proposal>) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        let entry = ConfirmLogEntry {
+            time: std::time::SystemTime::now().into(),
+            confirm_event: event,
+            approved: approved.cloned(),
+        };
+        if let Err(err) = log.append_decision(&entry) {
+            warn!(error = %err, "could not write the log of decisions");
+        }
+    }
+
+    /// The panel shows the question named `token` now; an earlier one is over.
+    #[must_use]
+    pub fn open(&self, token: String) -> ConfirmingPanel {
+        self.end(None);
+        let (tx, events) = mpsc::unbounded_channel();
+        let mut state = self.state();
+        state.last_generation = state.last_generation.wrapping_add(1);
+        let generation = state.last_generation;
+        state.question = Some(Question {
+            generation,
+            token,
+            events: tx,
+            offers: 0,
+            shut: None,
+            pending: None,
+        });
+        drop(state);
+        ConfirmingPanel {
+            desk: self.clone(),
+            generation,
+            events,
+        }
+    }
+
+    /// Ends the question, or only question `generation`. A waiting offer goes with it.
+    pub fn end(&self, generation: Option<u64>) {
+        let ended = {
+            let mut state = self.state();
+            state
+                .question
+                .take_if(|q| generation.is_none_or(|g| g == q.generation))
+        };
+        if let Some(Question {
+            pending: Some(pending),
+            events,
+            ..
+        }) = ended
+        {
+            let _ = events.send(SupervisorEvent::OfferGone(pending.offer.id));
+            self.record(ConfirmEvent::Withdrawn, None);
+        }
+    }
+
+    /// Whether the AI may act now. `on_widgets` says that the action changes a widget, after
+    /// which the open question gets no more proposals.
+    ///
+    /// # Errors
+    /// [`ActionErrorCode::RateLimited`] while a proposal waits for the user's decision.
+    pub fn admit_action(&self, on_widgets: bool) -> Result<(), ActionError> {
+        let mut state = self.state();
+        if let Some(question) = state.question.as_mut() {
+            if question.pending.is_some() {
+                return Err(ActionError::new(
+                    ActionErrorCode::RateLimited,
+                    "A proposal is waiting for the user's decision, and nothing else can be done \
+                     until then. Finish your reply.",
+                ));
+            }
+            if on_widgets {
+                question.shut = Some(WIDGET_CHANGED);
+            }
+        }
+        drop(state);
+        Ok(())
+    }
+
+    /// Shows `what` in the panel, if question `token` is open there and nothing is waiting.
+    ///
+    /// # Errors
+    /// Why not, as a sentence for the model.
+    pub fn offer(&self, token: &str, what: Proposal) -> Result<(), ActionError> {
+        // Not in the log or anywhere else before the user has decided.
+        let id = random_id().map_err(|e| {
+            ActionError::new(ActionErrorCode::Failed, format!("No random numbers: {e}"))
+        })?;
+        let mut state = self.state();
+        let Some(question) = state.question.as_mut().filter(|q| q.token == token) else {
+            return Err(ActionError::new(
+                ActionErrorCode::Unsupported,
+                "This can only be proposed in answer to the question the Trellis chat panel is \
+                 showing, and it is closed or shows another one. Tell the user instead.",
+            ));
+        };
+        if question.pending.is_some() {
+            return Err(ActionError::new(
+                ActionErrorCode::RateLimited,
+                "Another proposal is still waiting for the user's decision. Do not propose more; \
+                 finish your reply.",
+            ));
+        }
+        if let Some(why) = question.shut {
+            return Err(ActionError::new(ActionErrorCode::RateLimited, why));
+        }
+        if question.offers >= MAX_OFFERS {
+            return Err(ActionError::new(
+                ActionErrorCode::RateLimited,
+                "Enough was proposed for this question. Finish your reply; the user \
+                 can ask again.",
+            ));
+        }
+        let offer = Offer {
+            id,
+            what,
+            origin: Origin::Question(token.to_owned()),
+            expires_in_ms: u64::try_from(self.lifetime.as_millis()).unwrap_or(u64::MAX),
+        };
+        if question
+            .events
+            .send(SupervisorEvent::Offer(offer.clone()))
+            .is_err()
+        {
+            return Err(gone());
+        }
+        question.offers += 1;
+        question.pending = Some(Pending {
+            offer,
+            since: Clock::now(),
+        });
+        drop(state);
+        self.record(ConfirmEvent::Proposed, None);
+        Ok(())
+    }
+
+    /// How much longer the offer of question `generation` waits, if one does.
+    fn time_left(&self, generation: u64, now: Clock) -> Option<Duration> {
+        self.state()
+            .question
+            .as_ref()
+            .filter(|q| q.generation == generation)
+            .and_then(|q| q.pending.as_ref())
+            .map(|pending| self.lifetime.saturating_sub(now.passed(pending.since)))
+    }
+
+    fn is_over(&self, pending: &Pending, now: Clock) -> bool {
+        now.passed(pending.since) >= self.lifetime
+    }
+
+    /// Drops the offer of question `generation` if its time is over. Returns its id.
+    fn expire(&self, generation: u64, now: Clock) -> Option<u64> {
+        let expired = {
+            let mut state = self.state();
+            let question = state
+                .question
+                .as_mut()
+                .filter(|q| q.generation == generation)?;
+            let expired = question.pending.take_if(|p| self.is_over(p, now))?;
+            question.shut = Some(TOO_LATE);
+            drop(state);
+            expired
+        };
+        self.record(ConfirmEvent::Expired, None);
+        Some(expired.offer.id)
+    }
+
+    fn decide(
+        &self,
+        generation: u64,
+        now: Clock,
+        id: u64,
+        shown: &Proposal,
+        approve: bool,
+    ) -> Result<Option<Proposal>, ActionError> {
+        // Taken out in the same step as it is checked: it can never count twice.
+        let pending = {
+            let mut state = self.state();
+            state
+                .question
+                .as_mut()
+                .filter(|q| q.generation == generation)
+                .and_then(|q| {
+                    let pending = q.pending.take_if(|p| p.offer.id == id)?;
+                    if self.is_over(&pending, now) {
+                        q.shut = Some(TOO_LATE);
+                    }
+                    Some(pending)
+                })
+        }
+        .ok_or_else(gone)?;
+        if self.is_over(&pending, now) {
+            self.record(ConfirmEvent::Expired, None);
+            return Err(gone());
+        }
+        if pending.offer.what != *shown {
+            self.record(ConfirmEvent::Refused(ActionErrorCode::Invalid), None);
+            return Err(ActionError::new(
+                ActionErrorCode::Invalid,
+                "What was shown is not what was proposed, so nothing was done.",
+            ));
+        }
+        if !approve {
+            self.record(ConfirmEvent::Cancelled, None);
+            return Ok(None);
+        }
+        // Before it is carried out, so that the log has it whatever happens next.
+        self.record(ConfirmEvent::Approved, Some(&pending.offer.what));
+        Ok(Some(pending.offer.what))
+    }
+}
+
+fn random_id() -> std::io::Result<u64> {
+    use std::io::Read as _;
+    let mut bytes = [0_u8; 8];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(u64::from_ne_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The laptop slept: only the wall clock went on.
+    fn asleep(seconds: u64) -> Clock {
+        let now = Clock::now();
+        Clock {
+            wall: now.wall + Duration::from_secs(seconds),
+            ..now
+        }
+    }
+
+    #[test]
+    fn time_asleep_counts_against_a_proposal() -> Result<(), ActionError> {
+        let desk = ConfirmDesk::default().with_dir(Some("/home/me".to_owned()));
+        let what = Proposal::TerminalCommand(desk.place("ls".to_owned())?);
+        let id_of = |desk: &ConfirmDesk| {
+            desk.state()
+                .question
+                .as_ref()
+                .and_then(|q| q.pending.as_ref())
+                .map_or(0, |p| p.offer.id)
+        };
+
+        let panel = desk.open("a".to_owned());
+        desk.offer("a", what.clone())?;
+        let id = id_of(&desk);
+        assert_eq!(desk.expire(panel.generation, asleep(50)), None);
+        let left = desk.time_left(panel.generation, asleep(50));
+        assert!(left.is_some_and(|left| left <= Duration::from_secs(10)));
+        // A decision right after waking finds it too old, before any timer did.
+        let late = desk.decide(panel.generation, asleep(61), id, &what, true);
+        assert_eq!(late.map_err(|e| e.code), Err(ActionErrorCode::NotFound));
+        let more = desk.offer("a", what.clone());
+        assert_eq!(more.map_err(|e| e.code), Err(ActionErrorCode::RateLimited));
+
+        let panel = desk.open("b".to_owned());
+        desk.offer("b", what.clone())?;
+        let id = id_of(&desk);
+        assert_eq!(desk.expire(panel.generation, asleep(61)), Some(id));
+
+        let panel = desk.open("c".to_owned());
+        desk.offer("c", what.clone())?;
+        let id = id_of(&desk);
+        let in_time = desk.decide(panel.generation, asleep(50), id, &what, true)?;
+        assert_eq!(in_time, Some(what));
+        Ok(())
+    }
+}

@@ -73,6 +73,13 @@ impl HeadlessWaylandState {
         self.ai_windows.scope_of = scope_of;
     }
 
+    /// Locks the session without the blackout a real lock also starts, so a test sees what
+    /// the lock alone stops.
+    #[cfg(test)]
+    pub(crate) const fn lock_without_blackout(&mut self) {
+        self.session_locked = true;
+    }
+
     /// Notes that the AI just launched `app_id`.
     pub(crate) fn expect_ai_window(&mut self, app_id: &str) {
         let expected = &mut self.ai_windows.expected;

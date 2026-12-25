@@ -9,14 +9,14 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, info, warn};
 use trellis_proto::line_reader::BoundedLineReader;
 use trellis_proto::{
-    ActionRequest, ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES,
-    SupervisorEvent,
+    ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent,
     ipc::{decode_frame, encode_frame},
 };
 use trellis_proto::{StateDelta, VoiceState};
 
 use crate::actions::ServingLink;
-use crate::broker::SupervisorBroker;
+use crate::broker::{SupervisorBroker, denied};
+use crate::confirm::ConfirmingPanel;
 use crate::error::SupervisorError;
 use crate::role_verify::RoleVerifier;
 
@@ -231,6 +231,8 @@ struct ClientSession {
     binding: ConnectionBinding,
     /// Set once a compositor offered to carry out AI actions on this connection.
     serving: Option<ServingLink>,
+    /// Set while the chat panel shows a question on this connection.
+    confirming: Option<ConfirmingPanel>,
 }
 
 impl ClientSession {
@@ -249,6 +251,7 @@ impl ClientSession {
             peer_pid,
             binding,
             serving: None,
+            confirming: None,
         }
     }
 }
@@ -256,28 +259,6 @@ impl ClientSession {
 enum ClientControl {
     Continue,
     Disconnect,
-}
-
-/// Answers an admitted request, noting what the connection's end must undo.
-async fn answer(
-    req: IpcRequest,
-    session: &mut ClientSession,
-    broker: &SupervisorBroker,
-) -> IpcResponse {
-    if matches!(req, IpcRequest::ServeActions) && session.role == ClientRole::Compositor {
-        session.serving = Some(broker.actions().open_link());
-        return IpcResponse::Ok;
-    }
-    if let IpcRequest::PublishVoiceState(voice) = req {
-        let resp = broker
-            .publish_voice_state(session.role, voice, session.listening)
-            .await;
-        if resp == IpcResponse::Ok {
-            session.listening = voice == VoiceState::Listening;
-        }
-        return resp;
-    }
-    broker.handle_request(session.role, req).await
 }
 
 async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
@@ -370,7 +351,7 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
         session.subscribed = true;
     }
 
-    let resp = answer(req, session, broker).await;
+    let resp = respond(req, session, broker).await;
     if send_event(write_half, &SupervisorEvent::Response(resp))
         .await
         .is_ok()
@@ -381,8 +362,58 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
     }
 }
 
+/// Answers a request: here if it is about this very connection, noting what the connection's
+/// end must undo, else by the broker.
+async fn respond(
+    req: IpcRequest,
+    session: &mut ClientSession,
+    broker: &SupervisorBroker,
+) -> IpcResponse {
+    match (req, session.role) {
+        (IpcRequest::ServeActions, ClientRole::Compositor) => {
+            session.serving = Some(broker.actions().open_link());
+            IpcResponse::Ok
+        }
+        (IpcRequest::PublishVoiceState(voice), role) => {
+            let resp = broker
+                .publish_voice_state(role, voice, session.listening)
+                .await;
+            if resp == IpcResponse::Ok {
+                session.listening = voice == VoiceState::Listening;
+            }
+            resp
+        }
+        (IpcRequest::ShowOffers { question }, ClientRole::Shell) => {
+            match broker.show_offers(question).await {
+                Ok(panel) => {
+                    session.confirming = Some(panel);
+                    IpcResponse::Ok
+                }
+                Err(why) => denied(why),
+            }
+        }
+        (IpcRequest::AnswerOffer { id, shown, approve }, ClientRole::Shell) => {
+            match &session.confirming {
+                Some(panel) => {
+                    IpcResponse::Action(broker.answer_offer(panel, id, &shown, approve).await)
+                }
+                None => denied("nothing was offered on this connection"),
+            }
+        }
+        (req, role) => broker.handle_request(role, req).await,
+    }
+}
+
+/// What to tell the chat panel next; never resolves on any other connection.
+async fn next_offer(confirming: &mut Option<ConfirmingPanel>) -> Option<SupervisorEvent> {
+    match confirming {
+        Some(panel) => panel.next().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The next action for this connection; never resolves on one that does not serve actions.
-async fn next_action(serving: &mut Option<ServingLink>) -> Option<ActionRequest> {
+async fn next_action(serving: &mut Option<ServingLink>) -> Option<SupervisorEvent> {
     match serving {
         Some(link) => link.next().await,
         None => std::future::pending().await,
@@ -465,12 +496,23 @@ async fn serve_client(
             action = next_action(&mut session.serving) => {
                 match action {
                     Some(request) => {
-                        if send_event(&mut write_half, &SupervisorEvent::Action(request)).await.is_err() {
+                        if send_event(&mut write_half, &request).await.is_err() {
                             break;
                         }
                     }
                     // A newer connection took over.
                     None => session.serving = None,
+                }
+            }
+            offer = next_offer(&mut session.confirming) => {
+                match offer {
+                    Some(event) => {
+                        if send_event(&mut write_half, &event).await.is_err() {
+                            break;
+                        }
+                    }
+                    // Blackout or a newer question ended this one.
+                    None => session.confirming = None,
                 }
             }
             read_res = reader.read_line() => {

@@ -53,3 +53,4 @@ trellis-test-support.workspace = true
 smithay.workspace = true
 trellis-comp = { path = "../trellis-comp" }
 trellis-supervisor = { path = "../trellis-supervisor" }
+serde_json.workspace = true

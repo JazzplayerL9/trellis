@@ -26,6 +26,15 @@ const UNMUTE_COMMAND_ENV: &str = "TRELLIS_UNMUTE_CMD";
 /// How often the banner is refreshed while the microphone is open.
 const TICK: Duration = Duration::from_millis(100);
 
+/// What the user holds down in the panel to talk.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Held {
+    /// This key.
+    pub(super) key: Option<u32>,
+    /// The button "Hold to talk".
+    pub(super) button: bool,
+}
+
 /// What the user did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Talk {
@@ -38,11 +47,14 @@ pub(super) enum Talk {
 }
 
 /// What to say instead of sending what was heard. `cut`: something else than letting go ended
+/// it. `card`: a command waited for the user's decision meanwhile, and a question would withdraw
 /// it. `draft`: there was text in the message box already, typed or kept from another time, and
 /// the user has not said that it is to be sent. `None`: send it.
-const fn why_wait(cut: bool, draft: bool, review: bool) -> Option<&'static str> {
+const fn why_wait([cut, card, draft, review]: [bool; 4]) -> Option<&'static str> {
     if cut {
         Some("Listening was cut off, so this was not sent. Enter sends it.")
+    } else if card {
+        Some("Not sent, because a command came up. Enter sends it and drops the command.")
     } else if draft {
         Some("Added to what was in the box. Enter sends it all.")
     } else if review {
@@ -117,7 +129,13 @@ impl App {
     /// Starts or ends a spoken message.
     pub(super) fn talk(&mut self, talk: Talk) {
         let now = Instant::now();
-        if talk != Talk::Release {
+        // For the rule that Ctrl+Enter needs a quiet keyboard; the chord does not come as a key.
+        self.last_key = Some(now);
+        if talk == Talk::Release {
+            self.hold.lift();
+            self.settle_hold();
+        } else {
+            self.hold.press();
             if self.model.blackout() || self.panel.is_none() {
                 return;
             }
@@ -155,6 +173,7 @@ impl App {
 
     /// Something else than letting go ended it: the text will wait in the message box.
     pub(super) fn keep_talk(&mut self) {
+        self.hold.lift();
         self.listener.keep();
         self.show_listening();
     }
@@ -176,13 +195,19 @@ impl App {
             Outcome::Asked(number) => {
                 // Nobody talks over the user, and the microphone should not hear a reply.
                 self.speaker.stop();
+                self.talk_since = Some(Instant::now());
                 self.publish_listening(number);
             }
             Outcome::Started => self.start_ticking(),
             Outcome::Heard { text, cut } => {
                 let draft = !self.model.editor.text().trim().is_empty();
                 self.model.editor.append(&text);
-                match why_wait(cut, draft, self.voice_config.review) {
+                // Like typing it.
+                self.last_key = Some(Instant::now());
+                // Whoever checks this process for the question about to be sent must be able to.
+                self.undumpable = None;
+                let review = self.voice_config.review;
+                match why_wait([cut, self.card_met_talk(), draft, review]) {
                     Some(why) => self.model.set_notice(why),
                     None => self.send(),
                 }
@@ -200,6 +225,7 @@ impl App {
         if !self.listener.is_active() {
             self.undumpable = None;
         }
+        self.settle_hold();
         self.dirty = true;
     }
 
@@ -276,15 +302,17 @@ mod tests {
 
     #[test]
     fn only_a_whole_message_in_an_empty_box_is_sent() {
-        assert_eq!(why_wait(false, false, false), None);
-        for (cut, draft, review, says) in [
-            (true, false, false, "cut off"),
-            (true, true, true, "cut off"),
-            (false, true, false, "Added"),
-            (false, true, true, "Added"),
-            (false, false, true, "Enter"),
+        assert_eq!(why_wait([false; 4]), None);
+        for (why, says) in [
+            ([true, false, false, false], "cut off"),
+            ([true; 4], "cut off"),
+            ([false, true, false, false], "a command"),
+            ([false, true, true, true], "a command"),
+            ([false, false, true, false], "Added"),
+            ([false, false, true, true], "Added"),
+            ([false, false, false, true], "Enter"),
         ] {
-            let why = why_wait(cut, draft, review).unwrap_or_default();
+            let why = why_wait(why).unwrap_or_default();
             assert!(why.contains(says) && why.contains("Enter sends"), "{why}");
         }
     }

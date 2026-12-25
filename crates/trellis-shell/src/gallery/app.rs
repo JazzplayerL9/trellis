@@ -35,7 +35,7 @@ use trellis_proto::chat_signal::{ChatAction, ChatSignal};
 use trellis_proto::conjure::wish_prompt;
 use xkbcommon::xkb::keysyms as k;
 
-use super::model::{Effect, Gate, Model, Target};
+use super::model::{Effect, Gate, Model, Silence, Target, Touch};
 use super::view::{View, render};
 use super::wire::{Reply, Request, ask, socket_path};
 use crate::chat::app::TEXT_MIMES;
@@ -66,6 +66,12 @@ pub const DRAWER_WIDTH: u32 = 440;
 
 /// Time between two looks at the widgets.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// How long after its script is due the open widget is looked at.
+const AFTER_RUN: Duration = Duration::from_millis(15);
+
+/// Shortest time between two looks at the open widget.
+const SHORTEST_LOOK: Duration = Duration::from_millis(100);
 
 /// Longest wait for the compositor's "draw now" before drawing anyway.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(50);
@@ -100,7 +106,7 @@ enum Incoming {
     /// The supervisor's state changed.
     State,
     /// The widget process answered a change (`true`) or a look, or could not be reached.
-    Reply(bool, io::Result<Reply>),
+    Reply(bool, Result<Reply, Silence>),
     /// Something from run number `.0`.
     Run(u64, RunMessage),
     /// Clipboard text.
@@ -139,6 +145,8 @@ pub(super) struct App {
     view: View,
     /// What a button went down on.
     pressed: Option<Target>,
+    /// Or where on the open widget.
+    touched: Option<Touch>,
     look: Look,
     colors: LiveTheme,
     font_family: String,
@@ -167,6 +175,7 @@ impl App {
             self.look.scale = scale;
             // They are for the other scale, and may not fit.
             self.model.pictures.clear();
+            self.model.large = None;
             self.look_soon();
         }
     }
@@ -196,6 +205,7 @@ impl App {
     pub(super) fn close(&mut self) {
         self.panel = None;
         self.pressed = None;
+        self.touched = None;
         self.model.hover = None;
         self.keyboard.release_all();
     }
@@ -225,7 +235,7 @@ impl App {
             Incoming::Reply(change, reply) => self.on_reply(change, reply),
             Incoming::Run(id, message) => self.on_run(id, message),
             Incoming::Pasted(text) => {
-                if self.panel.is_some() && self.model.may_ask() {
+                if self.panel.is_some() && self.model.takes_text() {
                     self.model.focus_on(Target::Ask);
                     self.model.editor.insert(&text);
                     self.dirty = true;
@@ -272,14 +282,14 @@ impl App {
         if self.model.set_gate(gate) {
             self.look_soon();
         }
-        if gate == Gate::Blackout
+        if matches!(gate, Gate::Blackout | Gate::Locked)
             && let Some(run) = &self.run
         {
             run.stop();
         }
     }
 
-    fn on_reply(&mut self, change: bool, reply: io::Result<Reply>) {
+    fn on_reply(&mut self, change: bool, reply: Result<Reply, Silence>) {
         if change {
             self.changing = false;
         } else {
@@ -290,11 +300,22 @@ impl App {
             return;
         }
         match reply {
-            Ok(reply) => self.dirty |= self.model.take(reply, Instant::now()),
-            Err(err) => {
-                tracing::debug!(error = %err, "the widget process does not answer");
-                self.dirty |= self.model.lost();
+            Ok(reply) => {
+                let now = Instant::now();
+                self.dirty |= self.model.take(reply, now);
+                // Right after its script runs, so its seconds are not late.
+                if self.model.open.is_some()
+                    && let Some(ms) = self.model.next_ms
+                {
+                    let wait = Duration::from_millis(u64::from(ms)) + AFTER_RUN;
+                    self.next_look = self.next_look.min(now + wait.max(SHORTEST_LOOK));
+                }
             }
+            Err(why) if change => {
+                self.model.change_failed(why);
+                self.look_soon();
+            }
+            Err(why) => self.dirty |= self.model.lost(why),
         }
     }
 
@@ -303,7 +324,6 @@ impl App {
             return;
         }
         self.dirty = true;
-        let before = self.model.asking.clone();
         match message {
             RunMessage::Event(event) => self.model.hear(event),
             RunMessage::Ended(why) => {
@@ -311,10 +331,6 @@ impl App {
                 self.model.run_ended(&why);
                 self.look_soon();
             }
-        }
-        // What it says may take more or fewer lines, and the lists are below.
-        if self.model.asking != before {
-            self.model.hold(Instant::now());
         }
     }
 
@@ -327,7 +343,7 @@ impl App {
             // The prompt around the wish is not the user's words, so memory takes none of it.
             typed: false,
         };
-        let started = Run::start(&self.ai, self.runs, &ask, move |id, message| {
+        let started = Run::start(&self.ai, self.runs, &ask, None, move |id, message| {
             let _ = sender.send(Incoming::Run(id, message));
         });
         match started {
@@ -341,6 +357,7 @@ impl App {
         match effect {
             None => {}
             Some(Effect::Close) => self.close(),
+            Some(Effect::Look) => self.look_soon(),
             Some(Effect::Ask(wish)) => self.start_run(&wish),
             Some(Effect::Stop) => {
                 if let Some(run) = &self.run {
@@ -350,7 +367,10 @@ impl App {
             }
             // The one before has not been answered, so the lists may be about to change. Undo
             // means whatever came last.
-            Some(Effect::Tell(request)) if self.changing && request != Request::Undo => {}
+            Some(Effect::Tell(request)) if self.changing && request != Request::Undo => {
+                let why = "Not yet: the last change is still under way.";
+                self.model.say_not_yet(why, Instant::now());
+            }
             Some(Effect::Tell(request)) => {
                 let now = Instant::now();
                 self.changing = self.requests.send((request, now)).is_ok();
@@ -414,7 +434,7 @@ impl App {
     fn perform(&mut self, command: Command) {
         self.dirty = true;
         if command == Command::Close {
-            let effect = self.model.escape();
+            let effect = self.model.escape(Instant::now());
             self.carry_out(effect);
             return;
         }
@@ -433,6 +453,7 @@ impl App {
             }
             Command::Stop => self.carry_out(Some(Effect::Stop)),
             Command::Paste => self.paste(),
+            Command::Insert(_) if !self.model.takes_text() => {}
             Command::Insert(text) => {
                 self.model.focus_on(Target::Ask);
                 self.model.editor.insert(&text);
@@ -466,9 +487,13 @@ impl App {
         }
     }
 
-    fn target_at(&self, (x, y): (f64, f64)) -> Option<Target> {
+    fn to_buffer(&self, (x, y): (f64, f64)) -> (f64, f64) {
         let scale = f64::from(self.look.scale);
-        self.view.target_at((x * scale, y * scale))
+        (x * scale, y * scale)
+    }
+
+    fn target_at(&self, at: (f64, f64)) -> Option<Target> {
+        self.view.target_at(self.to_buffer(at))
     }
 
     /// The pointer is at `at` on the surface, or has left it.
@@ -482,12 +507,24 @@ impl App {
 
     pub(super) fn button_down(&mut self, at: (f64, f64)) {
         self.pressed = self.target_at(at);
+        self.touched = None;
+        if let Some(pixel) = self.view.picture_at(self.to_buffer(at)) {
+            self.touched = self.model.touch(pixel, Instant::now());
+            self.dirty = true;
+        }
     }
 
     /// A click counts if the button comes up over what it went down on: the lists may have
     /// moved in between.
     pub(super) fn button_up(&mut self, at: (f64, f64)) {
         let pressed = self.pressed.take();
+        if let Some(touch) = self.touched.take()
+            && let Some(pixel) = self.view.picture_at(self.to_buffer(at))
+        {
+            let scale = self.look.scale;
+            let effect = self.model.click(touch, pixel, scale, Instant::now());
+            self.carry_out(effect);
+        }
         if let Some(target) = pressed
             && self.target_at(at) == pressed
         {
@@ -541,18 +578,21 @@ impl App {
         {
             return;
         }
-        // Those out of view are not kept: they could add up.
+        // Those out of view are not kept: they could add up. An open widget only covers them.
         let wells = self.view.wells();
+        let open = self.model.open;
         self.model
             .pictures
-            .retain(|id, _| wells.iter().any(|(_, seen)| seen == id));
+            .retain(|id, _| open.is_some() || wells.iter().any(|(_, seen)| seen == id));
         let version = |id| self.model.pictures.get(id).map_or(0, |p| p.version);
         let want = self.view.wells().iter();
         let want = want.map(|(_, id)| (*id, version(id))).collect();
         self.looking = true;
         self.next_look = now + LOOK_EVERY;
+        let have = self.model.large.as_ref().map_or(0, |p| p.version);
         let look = Request::Look {
             want,
+            open: open.map(|id| (id, have)),
             scale: self.look.scale,
         };
         let _ = self.requests.send((look, now));
@@ -568,12 +608,14 @@ impl App {
             self.look.theme = *self.colors.colors();
             self.dirty = true;
         }
+        let (over, not_yet) = self.model.forget_not_yet(now);
+        self.dirty |= over;
         let frame = self.draw_if_due(now);
         let until = |at: Instant| at.saturating_duration_since(now);
         let look = (self.model.gate == Gate::Open && !self.looking).then(|| until(self.next_look));
         let alone = until(self.supervisor_seen + SUPERVISOR_GRACE);
         let alone = (!alone.is_zero() && self.model.gate != Gate::Alone).then_some(alone);
-        [frame, look, alone, self.colors.longest_sleep()]
+        [frame, look, alone, not_yet, self.colors.longest_sleep()]
             .into_iter()
             .flatten()
             .min()
@@ -595,6 +637,10 @@ impl App {
         let before: Vec<i64> = self.view.wells().iter().map(|(_, id)| *id).collect();
         if let Err(why) = self.draw() {
             tracing::warn!(why, "drawing the drawer failed");
+        }
+        // What the AI says may take more or fewer lines, and the lists are below.
+        if self.view.has_moved() {
+            self.model.hold(now);
         }
         // Widgets that have just come into view have no picture yet.
         if self
@@ -722,16 +768,24 @@ pub fn run_drawer(
 /// whether it was a change and what came of it. A change that had to wait too long is not sent.
 fn ask_on_a_thread(
     path: PathBuf,
-    answer: impl Fn(bool, io::Result<Reply>) -> bool + Send + 'static,
+    answer: impl Fn(bool, Result<Reply, Silence>) -> bool + Send + 'static,
 ) -> mpsc::Sender<(Request, Instant)> {
     let (requests, todo): (_, Receiver<(Request, Instant)>) = mpsc::channel();
     std::thread::spawn(move || {
         for (request, asked) in todo {
             let change = !matches!(request, Request::Look { .. });
             let reply = if change && asked.elapsed() > FRESH {
-                Err(io::Error::from(io::ErrorKind::TimedOut))
+                Err(Silence::NotSent)
             } else {
-                ask(&path, &request)
+                ask(&path, &request).map_err(|err| {
+                    tracing::debug!(error = %err, "the widget process does not answer");
+                    match err.kind() {
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                            Silence::NotRunning
+                        }
+                        _ => Silence::Late,
+                    }
+                })
             };
             if !answer(change, reply) {
                 return;
@@ -778,6 +832,7 @@ fn connect(
         model: Model::default(),
         view: View::default(),
         pressed: None,
+        touched: None,
         look: Look {
             text: TextRenderer::system(&theme.font_family),
             theme: *colors.colors(),
@@ -848,6 +903,7 @@ mod tests {
         });
         let look = |scale| Request::Look {
             want: Vec::new(),
+            open: None,
             scale,
         };
         let delete = Request::Do {

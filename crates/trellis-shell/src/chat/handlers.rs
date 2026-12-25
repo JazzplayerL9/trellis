@@ -231,9 +231,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 mods_locked,
                 group,
                 ..
-            } => app
-                .keyboard
-                .set_modifiers(mods_depressed, mods_latched, mods_locked, group),
+            } => {
+                app.keyboard
+                    .set_modifiers(mods_depressed, mods_latched, mods_locked, group);
+                app.settle_hold();
+            }
             wl_keyboard::Event::RepeatInfo { rate, delay } => app.keyboard.set_repeat(rate, delay),
             // A key can still arrive between closing the panel and losing the focus.
             wl_keyboard::Event::Key {

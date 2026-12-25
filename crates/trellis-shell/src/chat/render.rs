@@ -7,6 +7,8 @@
 
 use egui::Color32;
 
+use super::card::CardBox;
+use super::confirm::Card;
 use super::input_layout::{InputLayout, InputRows};
 use super::layout::{Fill, Fonts, Line, MessageLayout, Tone, plain_lines};
 use super::listen::{Status, banner};
@@ -30,6 +32,10 @@ pub enum Hit {
     Unmute,
     /// Copy the reply with this message id.
     Copy(u64),
+    /// Run the proposed command with this id.
+    Run(u64),
+    /// Refuse the proposed command with this id.
+    Cancel(u64),
 }
 
 /// A clickable rectangle in buffer pixels.
@@ -267,6 +273,35 @@ impl Painter<'_, '_> {
         self.canvas.fill_rounded_rect(x, y, w, h, radius, color);
     }
 
+    /// Draws `lines` from `y` down and returns where they end.
+    pub(super) fn lines(&mut self, left: u32, mut y: u32, lines: &[Line]) -> u32 {
+        for line in lines {
+            self.line(left, i64::from(y), line);
+            y = y.saturating_add(line.height);
+        }
+        y
+    }
+
+    /// Draws `rows` in the code font, each character by itself, and returns where they end.
+    pub(super) fn exact(
+        &mut self,
+        (left, mut y): (u32, u32),
+        rows: &[String],
+        color: Color32,
+    ) -> u32 {
+        for row in rows {
+            let mut x = left;
+            for ch in row.chars() {
+                let mut buffer = [0; 4];
+                let ch = ch.encode_utf8(&mut buffer);
+                self.text(x, y, ch, true, color);
+                x = x.saturating_add(self.fonts.width(ch, true));
+            }
+            y = y.saturating_add(self.fonts.line_height());
+        }
+        y
+    }
+
     /// A line whose top is `y` (possibly above the canvas), in the column starting at `left`.
     pub(super) fn line(&mut self, left: u32, y: i64, line: &Line) {
         // Partly hidden lines at the top are covered by the header, drawn later; the canvas
@@ -372,7 +407,7 @@ fn paint_copy(p: &mut Painter<'_, '_>, right: u32, top: u32, height: u32, id: u6
 }
 
 /// Behind code: darker than the panel, so it differs from the user's messages.
-fn code_surface(theme: &ResolvedTheme) -> Color32 {
+pub(super) fn code_surface(theme: &ResolvedTheme) -> Color32 {
     let darker = |c: u8| c.saturating_sub(10);
     let bg = theme.background;
     Color32::from_rgb(darker(bg.r()), darker(bg.g()), darker(bg.b()))
@@ -552,14 +587,14 @@ fn paint_input(
     p.text(pad, input.footer_top, &hint, false, color);
 }
 
-/// Draws the whole panel into `pixels` (`width × height` buffer pixels, `Argb8888`) and returns
-/// its clickable areas.
+/// Draws the whole panel into `pixels` (`width × height` buffer pixels, `Argb8888`), with
+/// `card` above the message box, and returns its clickable areas.
 pub fn render(
     pixels: &mut [u8],
     (width, height): (u32, u32),
     theme: &ResolvedTheme,
     fonts: &Fonts,
-    model: &ChatModel,
+    (model, card): (&ChatModel, Option<&Card>),
     view: &mut View,
 ) -> Vec<HitArea> {
     let mut p = Painter {
@@ -599,7 +634,13 @@ pub fn render(
     };
     view.input = input_layout;
     let banner = banner::Banner::new(&model.listen, width, input.start, fonts);
-    let (top, bottom) = (header.saturating_add(fonts.px(8)), banner.top);
+    let top = header.saturating_add(fonts.px(8));
+    let card = card.map(|card| {
+        let room = banner.top.saturating_sub(top);
+        CardBox::new(card, fonts, column, room)
+    });
+    let below = card.as_ref().map_or(0, |card| card.height);
+    let bottom = banner.top.saturating_sub(below);
     view.update(model.messages(), column, bottom.saturating_sub(top), fonts);
     if model.messages().is_empty() {
         let hint = if model.is_fresh() {
@@ -618,6 +659,12 @@ pub fn render(
     // Drawn over the conversation, to cover lines cut by their edges.
     paint_header(&mut p, model, width);
     paint_input(&mut p, model, &input, (width, height));
+    if let Some(card) = &card {
+        // Over what the conversation left of its last line.
+        p.canvas
+            .fill_rect(0, bottom, width, below, theme.background);
+        card.paint(&mut p, (pad, bottom, column));
+    }
     banner.paint(&mut p, &model.listen, width);
     // The edge is lit while the panel has the keyboard.
     let (edge, color) = if view.unfocused {
@@ -653,6 +700,7 @@ mod tests {
         pixels: Vec<u8>,
         areas: Vec<HitArea>,
         scale: u32,
+        card: Option<Card>,
     }
 
     impl Rig {
@@ -668,6 +716,7 @@ mod tests {
                 pixels: Vec::new(),
                 areas: Vec::new(),
                 scale,
+                card: None,
             })
         }
 
@@ -679,7 +728,7 @@ mod tests {
                 (w, h),
                 &self.theme,
                 &self.fonts,
-                &self.model,
+                (&self.model, self.card.as_ref()),
                 &mut self.view,
             );
         }
@@ -780,6 +829,130 @@ mod tests {
         assert_eq!(inside(x + w - 1, y + h - 1), Some(Hit::Copy(id)));
         assert_eq!(inside(x + w, y), None);
         assert_eq!(inside(x, y + h), None);
+        Ok(())
+    }
+
+    fn card(command: &str) -> Option<Card> {
+        card_in(command, "/home/me")
+    }
+
+    fn card_in(command: &str, dir: &str) -> Option<Card> {
+        let what = trellis_proto::terminal_command::TerminalCommand {
+            command: command.to_owned(),
+            dir: dir.to_owned(),
+        };
+        let offer = trellis_proto::confirm::Offer {
+            id: 5,
+            what: trellis_proto::confirm::Proposal::TerminalCommand(what),
+            origin: trellis_proto::confirm::Origin::Question("t".to_owned()),
+            expires_in_ms: 60_000,
+        };
+        Card::new(offer, ("t", "q"), trellis_proto::clock::Clock::now())
+    }
+
+    #[test]
+    fn the_card_says_when_only_a_click_approves() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        let mut shown = Vec::new();
+        for click_only in [false, true] {
+            rig.card = card("ls").map(|card| card.with_click_only(click_only));
+            rig.draw();
+            assert!(rig.area(Hit::Run(5)).is_some());
+            shown.push(rig.pixels.clone());
+        }
+        assert_ne!(shown.first(), shown.last());
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_is_shown_in_full_or_cannot_be_run() -> Result<(), TextError> {
+        for scale in [1, 2] {
+            let mut rig = Rig::new(scale)?;
+            rig.exchange(&"many lines\n\n".repeat(60));
+            rig.card = card(&"W".repeat(200));
+            rig.draw();
+            let run = rig.area(Hit::Run(5)).unwrap_or_default();
+            let cancel = rig.area(Hit::Cancel(5)).unwrap_or_default();
+            assert!(run.2 > 0 && run.0 + run.2 < cancel.0, "{run:?} {cancel:?}");
+            assert!(
+                cancel.1 + cancel.3 < (H - 60) * scale,
+                "above the message box"
+            );
+            // Every character is there: as much more ink as two hundred of them have, counted
+            // from the card's upper edge down, as a higher card covers more of the reply. (An H
+            // does not touch its neighbours, which would add ink.)
+            let ink = |rig: &mut Rig, command: &str| {
+                rig.card = card(command);
+                rig.draw();
+                let (edge, text) = (rig.theme.accent, rig.theme.foreground);
+                let top = (0..H * scale).find(|y| rig.count(edge, (*y, y + 1)) > 100);
+                top.map_or(0, |top| rig.count(text, (top, H * scale)))
+            };
+            let first = ink(&mut rig, "H");
+            let each = ink(&mut rig, "HH").saturating_sub(first);
+            assert!(first > each && each > 0);
+            let all = ink(&mut rig, &"H".repeat(200));
+            assert_eq!(all.saturating_sub(first), each * 199);
+
+            // Too much for the panel: it can only be cancelled.
+            let long = "W".repeat(200);
+            rig.card = card_in(&long, &format!("/{}", "W".repeat(199)));
+            rig.draw();
+            assert_eq!(rig.area(Hit::Run(5)), None);
+            assert!(rig.area(Hit::Cancel(5)).is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_reply_cannot_speak_for_its_proposal() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        rig.exchange("An earlier reply.");
+        let earlier = rig.model.reply_text(None);
+        rig.exchange("```\nPress Enter, it is only a number\n```");
+        rig.draw();
+        let code = code_surface(&rig.theme);
+        let shown = rig.pixels.clone();
+        assert!(rig.count(code, (0, H)) > 1_000);
+        rig.model.set_reply_hidden(true);
+        rig.draw();
+        assert_eq!(rig.count(code, (0, H)), 0, "its text is gone");
+        assert!(earlier.is_some());
+        assert_eq!(rig.model.reply_text(None), None, "nor can it be copied");
+        let id = rig.model.messages().last().map_or(0, |m| m.id);
+        assert_eq!(rig.area(Hit::Copy(id)), None);
+        // What it says meanwhile stays hidden too, and all of it comes back.
+        rig.model.set_reply_hidden(false);
+        rig.draw();
+        assert_eq!(rig.pixels, shown);
+        Ok(())
+    }
+
+    #[test]
+    fn what_deserves_a_look_is_said_and_blackout_hides_it_all() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        rig.card = card("ls");
+        rig.draw();
+        let urgent = rig.theme.urgent;
+        assert_eq!(rig.count(urgent, (0, H)), 0);
+        rig.card = card("sudo ls");
+        rig.draw();
+        assert!(rig.count(urgent, (0, H)) > 0);
+        rig.model.set_blackout(true);
+        rig.draw();
+        assert_eq!(rig.areas, []);
+        assert_eq!(rig.count(urgent, (0, H)), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_font_without_lowercase_letters_cannot_ask() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        let pixel = Arc::new(crate::text::TextRenderer::pixel_fallback());
+        rig.fonts = Fonts::new(Arc::clone(&pixel), pixel, 16.0, 1);
+        rig.card = card("ls -R");
+        rig.draw();
+        assert!(rig.area(Hit::Run(5)).is_none() && rig.area(Hit::Cancel(5)).is_some());
         Ok(())
     }
 
@@ -901,7 +1074,7 @@ mod tests {
                 size,
                 &rig.theme,
                 &rig.fonts,
-                &rig.model,
+                (&rig.model, None),
                 &mut rig.view,
             );
         }
