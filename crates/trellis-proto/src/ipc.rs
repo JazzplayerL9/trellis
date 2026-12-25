@@ -204,6 +204,12 @@ pub enum SupervisorEvent {
     Offer(Offer),
     /// The offer with this id can no longer be answered: stop showing it.
     OfferGone(u64),
+    /// The AI opened the document with this name. Sent like [`Self::Offer`], to the panel that
+    /// shows a question at that moment, whichever AI it was.
+    DocumentOpened {
+        /// The file's name, without its folder.
+        name: String,
+    },
     /// Notice sent immediately before the supervisor disconnects a client due to Privacy Blackout.
     PrivacyBlackoutDisconnect,
 }

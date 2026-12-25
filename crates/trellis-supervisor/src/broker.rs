@@ -546,6 +546,7 @@ impl SupervisorBroker {
             return Ok(ActionReport {
                 summary: step.admitted().to_owned(),
                 undo: None,
+                opened: None,
             });
         }
         let mut report = self.actions.forward(action.clone()).await?;
@@ -574,6 +575,12 @@ impl SupervisorBroker {
             && let Some(undo) = report.undo.take()
         {
             self.actions.push_undo(undo);
+        }
+        if let Ok(ActionReport {
+            opened: Some(name), ..
+        }) = &result
+        {
+            self.actions.confirm().tell_opened(name);
         }
         self.log_action(&action, false, &result).await;
         result

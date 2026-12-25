@@ -7,11 +7,11 @@ use trellis_proto::{ActionError, ActionErrorCode};
 use super::place::Found;
 use super::refused;
 
-/// How much of a file is read to tell what it is.
-const LOOK_AT: usize = 64 * 1024;
+/// How much of a PDF or picture is read to tell what it is.
+const LOOK_AT: usize = 64;
 
-/// The largest Markdown file opened: all of it is searched for active content.
-const MAX_MARKDOWN: usize = 1024 * 1024;
+/// The largest text file of any kind opened: all of it is read and searched.
+const MAX_TEXT: usize = 1024 * 1024;
 
 /// A kind of document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,11 +82,16 @@ impl Kind {
         }
     }
 
-    /// Whether a file of this kind can start with `head`. `whole` says that this is all of it.
-    fn fits(self, head: &[u8], whole: bool) -> bool {
+    /// Whether this is text, to be read as a whole.
+    const fn is_text(self) -> bool {
+        matches!(self, Self::Text | Self::Markdown | Self::Csv | Self::Tsv)
+    }
+
+    /// Whether a file of this kind can start with `head`, or be `head` if it is text.
+    fn fits(self, head: &[u8]) -> bool {
         let starts = |magic: &[u8]| head.starts_with(magic);
         match self {
-            Self::Text | Self::Markdown | Self::Csv | Self::Tsv => is_plain_text(head, whole),
+            Self::Text | Self::Markdown | Self::Csv | Self::Tsv => is_plain_text(head),
             Self::Pdf => starts(b"%PDF-"),
             Self::Png => starts(b"\x89PNG\r\n\x1a\n"),
             Self::Jpeg => starts(b"\xff\xd8\xff"),
@@ -100,15 +105,9 @@ impl Kind {
 
 /// UTF-8 without control characters other than white space, that is not something else in
 /// disguise: a script, a desktop entry or markup.
-fn is_plain_text(head: &[u8], whole: bool) -> bool {
-    let text = match std::str::from_utf8(head) {
-        Ok(text) => text,
-        // The last character may be cut off, but only there.
-        Err(e) if !whole && e.error_len().is_none() => {
-            let good = head.get(..e.valid_up_to()).unwrap_or_default();
-            std::str::from_utf8(good).unwrap_or("\0")
-        }
-        Err(_) => return false,
+fn is_plain_text(text: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(text) else {
+        return false;
     };
     if text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\x0c')) {
         return false;
@@ -137,8 +136,12 @@ const ACTIVE_ELEMENTS: [&str; 16] = [
     "link", "meta", "base", "form", "template", "noscript",
 ];
 
-/// Whether Markdown contains HTML that a preview might run. Errs on the side of yes; it does not
-/// parse HTML, so it is a second line behind the preview's own protection.
+/// Schemes of links that run something.
+const ACTIVE_SCHEMES: [&str; 3] = ["javascript:", "vbscript:", "data:text/html"];
+
+/// Whether text contains HTML or links that a preview might run. Errs on the side of yes; it does
+/// not parse HTML, so it is a second line behind the preview's own protection. Not only for
+/// Markdown: a Markdown editor may be the application for plain text.
 fn has_active_html(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     let mut has_element = false;
@@ -152,7 +155,76 @@ fn has_active_html(text: &str) -> bool {
             return true;
         }
     }
-    text.contains("javascript:") || (has_element && has_event_handler(&text))
+    let links = as_link_target(&text);
+    ACTIVE_SCHEMES.iter().any(|scheme| links.contains(scheme))
+        || (has_element && has_event_handler(&text))
+}
+
+/// `text` (lower case) the way a browser reads the start of a link in it: character references
+/// decoded once, white space, control characters and Markdown's backslashes left out.
+fn as_link_target(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        if let Some((c, after)) = character_reference(after) {
+            out.push(c);
+            rest = after;
+        } else {
+            out.push('&');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out.retain(|c| !c.is_whitespace() && !c.is_control() && c != '\\');
+    out
+}
+
+/// The character a reference stands for, and what follows it; `text` starts after its `&`. Of
+/// the named ones only those that can be part of a scheme or hide in one. The final `;` may be
+/// missing, as browsers allow.
+fn character_reference(text: &str) -> Option<(char, &str)> {
+    for (name, c) in [
+        ("colon;", ':'),
+        ("tab;", '\t'),
+        ("newline;", '\n'),
+        ("sol;", '/'),
+    ] {
+        if let Some(rest) = text.strip_prefix(name) {
+            return Some((c, rest));
+        }
+    }
+    let number = text.strip_prefix('#')?;
+    let (digits, radix) = number
+        .strip_prefix('x')
+        .map_or((number, 10), |hex| (hex, 16));
+    let end = digits
+        .find(|c: char| !c.is_digit(radix))
+        .unwrap_or(digits.len());
+    let (value, rest) = digits.split_at_checked(end)?;
+    let c = char::from_u32(u32::from_str_radix(value, radix).ok()?)?;
+    Some((
+        c.to_ascii_lowercase(),
+        rest.strip_prefix(';').unwrap_or(rest),
+    ))
+}
+
+/// Whether a table has a cell that a spreadsheet may take for a formula. Such a formula can fetch
+/// from the network or start programs. Every separator counts, also inside quotes, since the
+/// application chooses it.
+fn has_formula(text: &str) -> bool {
+    text.split([',', ';', '\t', '\n', '\r'])
+        .any(|piece| is_formula(piece) || piece.split('|').any(is_formula))
+}
+
+/// Whether a cell starts with `=` or `@`, or with a sign that no plain number or word follows.
+fn is_formula(cell: &str) -> bool {
+    let cell = cell
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{feff}'));
+    let after = cell.trim_start_matches(['+', '-', '\u{ff0b}', '\u{ff0d}']);
+    let signed = after.len() < cell.len();
+    after.starts_with(['=', '@', '\u{ff1d}', '\u{ff20}'])
+        || signed && (after.starts_with(char::is_alphabetic) || after.contains(['|', '!', '(']))
 }
 
 /// Whether `text` has something like `onload=`. The shortest real ones have three letters after
@@ -186,24 +258,38 @@ pub fn of(found: &Found) -> Result<Kind, ActionError> {
              source code, office files and web pages cannot. Tell the user where it is instead.",
         );
     };
-    let limit = if kind == Kind::Markdown {
-        MAX_MARKDOWN
-    } else {
-        LOOK_AT
-    };
+    let limit = if kind.is_text() { MAX_TEXT } else { LOOK_AT };
     let (head, whole) = read_start(found, limit)
         .map_err(|_| ActionError::new(ActionErrorCode::Failed, "The document cannot be read."))?;
-    if !kind.fits(&head, whole) {
-        return refused("The document's content is not what its name says, so it is not opened.");
-    }
-    if kind == Kind::Markdown
-        && !(whole && std::str::from_utf8(&head).is_ok_and(|text| !has_active_html(text)))
-    {
+    if kind.is_text() && !whole {
         return refused(
-            "That Markdown file is very large or contains active HTML, so it is not opened.",
+            "That text file is over 1 MiB, too long to be checked, so it is not opened.",
         );
     }
+    if !kind.fits(&head) {
+        return refused("The document's content is not what its name says, so it is not opened.");
+    }
+    if kind.is_text() {
+        check_text(kind, std::str::from_utf8(&head).unwrap_or_default())?;
+    }
     Ok(kind)
+}
+
+/// Refuses text that an application might run part of.
+fn check_text(kind: Kind, text: &str) -> Result<(), ActionError> {
+    if has_active_html(text) {
+        return refused(
+            "That file contains HTML or a link that a previewer might run (a script, a frame, an \
+             event handler), perhaps only as text. It is not opened.",
+        );
+    }
+    if matches!(kind, Kind::Csv | Kind::Tsv) && has_formula(text) {
+        return refused(
+            "That table has a cell that a spreadsheet may take for a formula (it starts with =, \
+             @, + or -). It is not opened.",
+        );
+    }
+    Ok(())
 }
 
 /// At most the first `limit` bytes, and whether that is all.
@@ -241,9 +327,9 @@ mod tests {
             (Kind::Bmp, b"BM...."),
             (Kind::Tiff, b"II*\0"),
         ] {
-            assert!(kind.fits(good, true), "{kind:?}");
+            assert!(kind.fits(good), "{kind:?}");
             if kind != Kind::Text && kind != Kind::Csv {
-                assert!(!kind.fits(b"plain text", true), "{kind:?}");
+                assert!(!kind.fits(b"plain text"), "{kind:?}");
             }
         }
         for bad in [
@@ -259,14 +345,12 @@ mod tests {
             b"\xff\xfea",
             b"cut \xc3",
         ] {
-            assert!(!Kind::Text.fits(bad, true), "{bad:?}");
+            assert!(!Kind::Text.fits(bad), "{bad:?}");
         }
-        assert!(Kind::Text.fits(b"cut \xc3", false), "cut by the limit");
-        assert!(!Kind::Text.fits(b"bad \xc3 inside", false));
     }
 
     #[test]
-    fn active_html_is_found_in_markdown() {
+    fn active_html_is_found_in_text() {
         for bad in [
             "a <script>x</script>",
             "<SCRIPT\nsrc=x>",
@@ -277,6 +361,14 @@ mod tests {
             "<iframe src='file:///etc/passwd'>",
             "<svg/onload=x>",
             "<x/onfocus=y autofocus>",
+            "[x](&#106;avascript:x)",
+            "[x](&#x6A;&#X61;vascript&colon;x)",
+            "[x](java&Tab;script&#58x)",
+            "[x](java&#0000010;script:x)",
+            "[x](javascript\\:x)",
+            "[x]: <java\nscript:x>",
+            "<a href=' &#1; vbscript:x'>",
+            "[x](data:text/html,x)",
         ] {
             assert!(has_active_html(bad), "{bad}");
         }
@@ -286,8 +378,38 @@ mod tests {
             "if a < b and one = 1 then `Vec<String>`",
             "<https://example.org>",
             "options: online = true",
+            "a &amp; b &#128512; &#xffffffff; &# & javascript",
+            "![](https://example.org/a.png?x=1&y=2)",
         ] {
             assert!(!has_active_html(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn formulas_are_found_in_tables() {
+        for bad in [
+            "=1",
+            "a,=HYPERLINK(\"http://x\")",
+            "a;\"=1\"",
+            "a\t @SUM(1)",
+            "a\n+cmd|' /C calc'!A0",
+            "a,-A1",
+            "a,-1+cmd|' /C calc'!A0",
+            "a,--A1",
+            "a,+=1",
+            "a|=1",
+            "a,\u{ff1d}1",
+        ] {
+            assert!(has_formula(bad), "{bad}");
+        }
+        for good in [
+            "",
+            "a,b\n1,-2.5,+3,-1e-5",
+            "-5 kg,- item,-,--",
+            "a=b,me@example.org",
+            "a|b|-3",
+        ] {
+            assert!(!has_formula(good), "{good}");
         }
     }
 }

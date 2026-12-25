@@ -421,6 +421,7 @@ mod tests {
             Ok(ActionReport {
                 summary: summary.to_owned(),
                 undo: None,
+                opened: None,
             })
         };
         bridge.answer(1, report("old"));

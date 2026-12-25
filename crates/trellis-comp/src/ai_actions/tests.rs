@@ -429,6 +429,7 @@ fn a_document_opens_in_the_default_application() -> TestResult {
     assert!(home.join("TrellisWorkspace").is_dir(), "made on first use");
     std::fs::write(&file, "hi")?;
     let report = desk.act(&ask)?;
+    assert_eq!(report.opened.as_deref(), Some("a b;$(id).txt"));
     assert!(
         report.summary.contains("a b;$(id).txt in viewer"),
         "{}",
@@ -538,6 +539,7 @@ fn launched_apps_get_their_own_kind_of_scope() {
         description: String::new(),
         argv: vec!["btop".to_owned()],
         terminal: true,
+        window_class: None,
     };
     let wrapper = ["w".to_owned()];
     assert_eq!(
@@ -558,6 +560,7 @@ fn launched_apps_get_their_own_kind_of_scope() {
     );
     let window_app = InstalledApp {
         terminal: false,
+        window_class: None,
         ..app
     };
     assert_eq!(app_command(&window_app, &wrapper, true), ["w", "btop"]);

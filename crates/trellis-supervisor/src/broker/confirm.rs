@@ -54,6 +54,7 @@ impl SupervisorBroker {
                       what it does, and end your reply: you can do nothing else until then."
                 .to_owned(),
             undo: None,
+            opened: None,
         })
     }
 
@@ -98,6 +99,7 @@ impl SupervisorBroker {
             return Ok(ActionReport {
                 summary: "Cancelled.".to_owned(),
                 undo: None,
+                opened: None,
             });
         };
         let result = match what {

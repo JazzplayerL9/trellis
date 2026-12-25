@@ -590,6 +590,18 @@ impl ChatModel {
         }
     }
 
+    /// Says that the AI opened the document `name`: in the reply, or below it if that was
+    /// stopped meanwhile.
+    pub fn note_opened(&mut self, name: &str) {
+        let note = clean_line(&format!("Opened {name}"), MAX_LABEL_CHARS);
+        if let Some(reply) = self.running_reply() {
+            reply.keep_pending();
+            reply.push(Part::Note(note));
+        } else {
+            self.set_notice(&note);
+        }
+    }
+
     /// Ends the running reply with `reason`.
     pub fn fail(&mut self, reason: &str) {
         if let Some(reply) = self.running_reply() {
@@ -765,6 +777,24 @@ mod tests {
         m.run_ended("unused");
         assert_eq!(m.phase(), Phase::Idle);
         assert_eq!(reply(&m)?.state, ReplyState::Done);
+        Ok(())
+    }
+
+    #[test]
+    fn an_opened_document_is_named_in_the_reply_or_below_it() -> Result<(), &'static str> {
+        let mut m = asked("open my notes");
+        m.apply(delta("One mom"));
+        m.note_opened("notes\n.md");
+        assert_eq!(
+            reply(&m)?.parts,
+            [
+                Part::Text("One mom".into()),
+                Part::Note("Opened notes .md".into())
+            ]
+        );
+        assert!(m.stop());
+        m.note_opened("late.md");
+        assert_eq!(m.notice(), Some("Opened late.md"));
         Ok(())
     }
 

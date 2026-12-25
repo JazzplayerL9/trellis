@@ -586,6 +586,54 @@ fn a_document_opens_and_only_what_was_opened_is_logged() -> TestResult {
     Ok(())
 }
 
+/// An application that is running already opens the document itself, in a process the AI did not
+/// start: a new window of it does not take the focus, by whichever name it goes, and while the
+/// user is in one of its windows nothing is opened.
+#[test]
+fn a_running_application_does_not_take_the_focus_with_a_document() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let desktop = Desktop::start("running", &TrellisConfig::default())?;
+    let launched = install_app(&desktop.dir, "viewer")?;
+    let apps = desktop.dir.join("data/applications");
+    let entry = std::fs::read_to_string(apps.join("viewer.desktop"))?;
+    std::fs::write(
+        apps.join("viewer.desktop"),
+        format!("{entry}StartupWMClass=View-Class\n"),
+    )?;
+    std::fs::write(
+        apps.join("mimeinfo.cache"),
+        "[MIME Cache]\ntext/plain=viewer.desktop;\n",
+    )?;
+    let folder = desktop.dir.join("home/Projects");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::write(folder.join("a.txt"), "hi")?;
+    let _running = Windows::open(&desktop, &["browser", "Viewer"])?;
+    let mut mcp = Mcp::start(&desktop, Some(ALL_BUT_CLOSE))?;
+    connected(&mut mcp)?;
+    let (browser, viewer) = (desktop.window("browser")?.id, desktop.window("Viewer")?.id);
+
+    // The user is in it.
+    assert_eq!(desktop.wm()?.focused_window_id, Some(viewer));
+    let open = json!({ "path": "~/Projects/a.txt" });
+    let reason = mcp.refusal("open_document", &open)?;
+    assert!(reason.contains("working in the application"), "{reason}");
+    assert!(!launched.exists());
+
+    mcp.call("focus_window", &json!({ "window_id": browser }))??;
+    mcp.call("open_document", &open)??;
+    for name in ["viewer", "view-class", "viewer-program"] {
+        let _new = Windows::open(&desktop, &[name])?;
+        assert!(desktop.window(name).is_ok(), "{name}");
+        assert_eq!(desktop.wm()?.focused_window_id, Some(browser), "{name}");
+    }
+    // The user's own new window still does.
+    let _own = Windows::open(&desktop, &["other"])?;
+    let other = desktop.window("other")?.id;
+    assert_eq!(desktop.wm()?.focused_window_id, Some(other));
+    Ok(())
+}
+
 #[test]
 fn hostile_calls_change_nothing() -> TestResult {
     let desktop = Desktop::start("hostile", &TrellisConfig::default())?;

@@ -76,6 +76,7 @@ fn every_message_survives_the_wire() -> Result<(), ProtoError> {
         let report = ActionReport {
             summary: "Done.".to_owned(),
             undo: Some(action.clone()),
+            opened: None,
         };
         for outcome in [Ok(report), Err(ActionError::blackout())] {
             let answer = IpcRequest::AnswerAction {

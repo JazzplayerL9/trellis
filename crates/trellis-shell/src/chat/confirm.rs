@@ -77,6 +77,8 @@ pub enum ConfirmMessage {
     Offer(Offer),
     /// The offer with this id can no longer be answered.
     Gone(u64),
+    /// The AI opened the document with this name.
+    Opened(String),
     /// What came of the user's decision.
     Answered(ActionResult),
     /// The connection is over; nothing can be answered.
@@ -188,6 +190,9 @@ fn listen(
         match decode_frame::<SupervisorEvent>(&line) {
             Ok(SupervisorEvent::Offer(offer)) => report(ConfirmMessage::Offer(offer)),
             Ok(SupervisorEvent::OfferGone(id)) => report(ConfirmMessage::Gone(id)),
+            Ok(SupervisorEvent::DocumentOpened { name }) => {
+                report(ConfirmMessage::Opened(name));
+            }
             Ok(SupervisorEvent::Response(IpcResponse::Action(result))) => {
                 report(ConfirmMessage::Answered(result));
             }
@@ -481,6 +486,7 @@ mod tests {
         let done: ActionResult = Ok(ActionReport {
             summary: "Running.".to_owned(),
             undo: None,
+            opened: None,
         });
         say(&SupervisorEvent::Response(IpcResponse::Action(
             done.clone(),

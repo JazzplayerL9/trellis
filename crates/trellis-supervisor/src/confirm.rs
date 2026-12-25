@@ -292,6 +292,16 @@ impl ConfirmDesk {
         Ok(())
     }
 
+    /// Tells the panel, if it shows a question, that a document was opened. The token does not
+    /// matter: the user should know whichever AI did it.
+    pub fn tell_opened(&self, name: &str) {
+        if let Some(question) = &self.state().question {
+            let _ = question.events.send(SupervisorEvent::DocumentOpened {
+                name: name.to_owned(),
+            });
+        }
+    }
+
     /// Shows `what` in the panel, if question `token` is open there and nothing is waiting.
     ///
     /// # Errors

@@ -20,7 +20,11 @@
 //! * office files: they may hold macros, load templates and pictures from elsewhere, and only
 //!   the application's settings decide what comes of it;
 //! * HTML, SVG and notebooks: scripts by design. Markdown may contain HTML, and some previews
-//!   run it, so Markdown with scripts, frames or event handlers is refused as well;
+//!   run it; and a Markdown editor may be the application for plain text. So text files of any
+//!   kind with scripts, frames, event handlers or `javascript:` links are refused as well.
+//!   Pictures from the internet stay allowed: a preview may load them, which tells their server
+//!   that the document was opened;
+//! * tables with formulas, which may fetch from the network or start programs;
 //! * anything with an executable bit, and `.desktop` files.
 //!
 //! `CMakeLists.txt` and its like are refused by name. A text file may still address its editor:

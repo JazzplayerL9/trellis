@@ -14,7 +14,15 @@
 //! their own, so for [`EXPECTED_FOR`] after a launch a window whose `app_id` is the launched
 //! id counts too. An application that was already running and only opens another window for
 //! the launch is recognized the second way as well, if it names its windows after its
-//! desktop file.
+//! desktop file, that file's `StartupWMClass=` or its program. One that uses another name
+//! does take the focus with such a window.
+//!
+//! # Windows that are there already
+//! No window can raise itself or ask for the focus: Trellis has no `xdg-activation-v1`, and
+//! `_NET_ACTIVE_WINDOW` requests of X11 programs are ignored. (Among X11 windows alone, a
+//! program can still move X's own input focus while one of them has the keyboard.) But an
+//! application may show a new document in the window the user is in. The AI opens none while
+//! the keyboard is in a window of the same application ([`HeadlessWaylandState::user_is_in`]).
 //!
 //! # Research
 //! - **`GNOME` Mutter focus-stealing prevention** (`_NET_WM_USER_TIME`, "demands attention")
@@ -80,7 +88,17 @@ impl HeadlessWaylandState {
         self.session_locked = true;
     }
 
-    /// Notes that the AI just launched `app_id`.
+    /// Whether what the user types goes to a window with one of these application names (in
+    /// lower case).
+    pub(crate) fn user_is_in(&self, names: &[String]) -> bool {
+        let focused = self.core.focused_window_id();
+        self.keyboard_layer().is_none()
+            && focused
+                .and_then(|id| self.core.window_app_id(id))
+                .is_some_and(|app_id| names.contains(&app_id.to_lowercase()))
+    }
+
+    /// Notes that the AI just launched an application whose windows may be named `app_id`.
     pub(crate) fn expect_ai_window(&mut self, app_id: &str) {
         let expected = &mut self.ai_windows.expected;
         expected.retain(|(since, _)| since.elapsed() < EXPECTED_FOR);

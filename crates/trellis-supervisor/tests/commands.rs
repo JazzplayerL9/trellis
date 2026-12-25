@@ -289,6 +289,7 @@ async fn an_approved_command_runs_once_and_is_logged() -> TestResult {
         outcome: Ok(ActionReport {
             summary: "Running.".to_owned(),
             undo: None,
+            opened: None,
         }),
     })
     .await?;
@@ -649,6 +650,7 @@ async fn nothing_else_is_done_while_a_command_waits() -> TestResult {
         outcome: Ok(ActionReport {
             summary: "Set.".to_owned(),
             undo: Some(DesktopAction::SetVolume { percent: 50 }),
+            opened: None,
         }),
     })
     .await?;
@@ -720,5 +722,47 @@ async fn an_expired_command_is_the_last_one_for_its_question() -> TestResult {
     let mut next = session.panel(TWO).await?;
     ai.propose(TWO, "ls").await??;
     let _ = next.offer().await?;
+    Ok(())
+}
+
+/// Whichever AI opened it, and also if the panel may show no commands.
+#[tokio::test]
+async fn the_panel_is_told_what_was_opened() -> TestResult {
+    let session = Session::start("opened", "[ai.actions]\nallow = [\"open\"]\n", LONG)?;
+    let mut comp = session.compositor().await?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let open = IpcRequest::PerformAction(DesktopAction::OpenDocument {
+        path: "~/Projects/link.md".to_owned(),
+    });
+    let opened = Ok(ActionReport {
+        summary: "Opened notes.md in viewer.".to_owned(),
+        undo: None,
+        opened: Some("notes.md".to_owned()),
+    });
+    for outcome in [Err(ActionError::blackout()), opened] {
+        ai.send(&open).await?;
+        let SupervisorEvent::Action(request) = comp.event().await? else {
+            return Err("no action".into());
+        };
+        let told = outcome.is_ok();
+        comp.send(&IpcRequest::AnswerAction {
+            id: request.id,
+            outcome,
+        })
+        .await?;
+        assert_eq!(comp.event().await?, ok());
+        ai.event().await?;
+        if told {
+            let name = "notes.md".to_owned();
+            assert_eq!(
+                panel.event().await?,
+                SupervisorEvent::DocumentOpened { name }
+            );
+        }
+        assert!(panel.quiet().await);
+    }
+    let refused = ai.propose(ONE, "ls").await?;
+    assert_eq!(code(&refused), Some(ActionErrorCode::NotAllowed));
     Ok(())
 }

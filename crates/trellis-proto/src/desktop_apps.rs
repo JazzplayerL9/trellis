@@ -47,6 +47,26 @@ pub struct InstalledApp {
     pub argv: Vec<String>,
     /// `Terminal=true`: it needs a terminal window to run in.
     pub terminal: bool,
+    /// `StartupWMClass=`: what its windows call themselves, if not by its id.
+    pub window_class: Option<String>,
+}
+
+impl InstalledApp {
+    /// The names its windows may go by, in lower case: its id, `StartupWMClass=` and its
+    /// program's file name. Nothing makes an application use any of them.
+    #[must_use]
+    pub fn window_names(&self) -> Vec<String> {
+        let program = self.argv.first().and_then(|p| Path::new(p).file_name());
+        [
+            Some(self.id.as_str()),
+            self.window_class.as_deref(),
+            program.and_then(OsStr::to_str),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::to_lowercase)
+        .collect()
+    }
 }
 
 /// Whether `id` can be a desktop-file id: a plain file name, with no path separator, control
@@ -234,6 +254,7 @@ fn parse(contents: &str, path: &Path, id: &str, file: Option<&Path>) -> Option<I
             .to_owned(),
         argv,
         terminal: is_true("Terminal"),
+        window_class: get("StartupWMClass").map(ToOwned::to_owned),
     })
 }
 

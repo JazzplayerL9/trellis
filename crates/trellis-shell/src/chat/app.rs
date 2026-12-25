@@ -32,7 +32,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::SlotPool;
 use thiserror::Error;
-use trellis_proto::ActionGroup;
+use trellis_proto::ai_actions::{ActionGroup, AiActionsConfig};
 use trellis_proto::ai_voice_config::AiVoiceConfig;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
@@ -182,8 +182,8 @@ pub(super) struct App {
     ai: PathBuf,
     run: Option<Run>,
     runs: u64,
-    /// The user's config lets the AI propose commands.
-    commands_allowed: bool,
+    /// What the user's config lets the AI do.
+    allowed: AiActionsConfig,
     /// The supervisor's line for the current question, number [`Self::runs`].
     link: Option<Link>,
     /// What waits for the user's decision, always from question number [`Self::runs`].
@@ -203,7 +203,7 @@ impl App {
     fn load_look(&mut self) {
         let config = load_user_config_or_default();
         self.theme = LiveTheme::new(config.theme.clone());
-        self.commands_allowed = config.ai.actions.require(ActionGroup::Terminal).is_ok();
+        self.allowed = config.ai.actions;
         self.voice_config = config.ai.voice;
         self.body = TextRenderer::system(&config.theme.font_family);
         self.renew_fonts();
@@ -445,6 +445,7 @@ impl App {
                 }
                 self.end_question_if_done();
             }
+            ConfirmMessage::Opened(name) => self.model.note_opened(&name),
             ConfirmMessage::Answered(result) => {
                 match result {
                     Ok(report) => self.model.set_notice(&report.summary),
@@ -538,7 +539,12 @@ impl App {
         self.runs += 1;
         self.link = self.open_link();
         let sender = self.sender.clone();
-        let question = self.link.as_ref().map(Link::token);
+        // Without the token nothing can be proposed.
+        let question = self
+            .link
+            .as_ref()
+            .filter(|_| self.allowed.allows(ActionGroup::Terminal))
+            .map(Link::token);
         let started = Run::start(&self.ai, self.runs, &ask, question, move |id, message| {
             let _ = sender.send(Incoming::Run(id, message));
         });
@@ -548,9 +554,10 @@ impl App {
         }
     }
 
-    /// The line for commands proposed in the run that starts now, if the user allows any.
+    /// The line for commands proposed and documents opened in the run that starts now, if the
+    /// user allows either.
     fn open_link(&self) -> Option<Link> {
-        if !self.commands_allowed {
+        if !(self.allowed.allows(ActionGroup::Terminal) || self.allowed.allows(ActionGroup::Open)) {
             return None;
         }
         let socket = trellis_proto::runtime_paths::default_supervisor_socket_path().ok()?;
@@ -985,7 +992,7 @@ fn connect(
         ai: ai_program(),
         run: None,
         runs: 0,
-        commands_allowed: false,
+        allowed: AiActionsConfig { allow: Vec::new() },
         link: None,
         card: None,
         card_gone: None,

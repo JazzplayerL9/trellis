@@ -82,19 +82,12 @@ fn only_files_really_inside_a_trusted_folder() -> TestResult {
     std::fs::create_dir(at("Projects/folder.txt"))?;
     std::fs::hard_link(&secret, at("Projects/hard.txt"))?;
     let refused = [
-        "~/Projects/out.txt",
-        "~/Projects/up/secret.txt",
-        "~/Projects/chain.txt",
         "~/Projects/../secret.txt",
         "~/Projects/app/../app/note.txt",
         "~/secret.txt",
         "~/ProjectsOther/x.txt",
         "~/Google Drive/x.txt",
-        "~/Projects/Google Drive/x.txt",
-        "~/Projects/app/.env.txt",
-        "~/Projects/.git/x.txt",
         "~/Projects/folder.txt",
-        "~/Projects/plain.txt",
         "~/Projects/hard.txt",
         "~/Projects",
         "Projects/app/note.txt",
@@ -109,13 +102,33 @@ fn only_files_really_inside_a_trusted_folder() -> TestResult {
             "{asked}"
         );
     }
+    // One answer, whether there is something or not: outside, hidden, or behind a link that
+    // leads out.
+    let told = |asked: &str| place::find(&home.0, asked).err();
+    assert_eq!(told("~/secret.txt"), told("~/absent.txt"));
+    symlink(at("absent.txt"), at("Projects/dangling.txt"))?;
+    symlink("app/.env.txt", at("Projects/env.txt"))?;
+    let missing = told("~/Projects/no.txt");
     assert_eq!(
-        home.find("~/Projects/no.txt").err(),
+        missing.as_ref().map(|e| e.code),
         Some(ActionErrorCode::NotFound)
     );
-    // The same answer for what exists outside and what does not.
-    let told = |asked: &str| place::find(&home.0, asked).err().map(|e| e.message);
-    assert_eq!(told("~/secret.txt"), told("~/absent.txt"));
+    for asked in [
+        "~/Projects/out.txt",
+        "~/Projects/dangling.txt",
+        "~/Projects/chain.txt",
+        "~/Projects/up/secret.txt",
+        "~/Projects/up/absent.txt",
+        "~/Projects/env.txt",
+        "~/Projects/app/.env.txt",
+        "~/Projects/app/.absent.txt",
+        "~/Projects/.git",
+        "~/Projects/.git/x.txt",
+        "~/Projects/Google Drive/x.txt",
+        "~/Projects/plain.txt",
+    ] {
+        assert_eq!(told(asked), missing, "{asked}");
+    }
     Ok(())
 }
 
@@ -207,6 +220,12 @@ fn only_documents_by_name_and_content() -> TestResult {
             b"[Desktop Entry]\nType=Application\nExec=sh",
             false,
         ),
+        ("c.log", b"GET /?q=<script>x</script>", false),
+        ("d.txt", b"[x](&#106;avascript:x)", false),
+        ("a.csv", b"a,b\n1,-2\n", true),
+        ("b.csv", b"a,b\n1,=2\n", false),
+        ("b.tsv", b"a\t@x", false),
+        ("c.csv", b"<iframe src=x>", false),
         // The name is.
         ("a.sh", b"hi", false),
         ("a.py", b"hi", false),
@@ -230,8 +249,24 @@ fn only_documents_by_name_and_content() -> TestResult {
     assert!(!home.opens("~/Projects/run.txt"), "executable");
     home.write("Projects/big.md", &b"a".repeat(1024 * 1024 + 1))?;
     assert!(!home.opens("~/Projects/big.md"), "not searched to its end");
-    home.write("Projects/big.log", "é".repeat(1024 * 1024).as_bytes())?;
-    assert!(home.opens("~/Projects/big.log"));
+    home.write("Projects/big.log", &b"a".repeat(1024 * 1024 + 1))?;
+    assert!(!home.opens("~/Projects/big.log"));
+    let mut long = b"a".repeat(1024 * 1024);
+    home.write("Projects/long.log", &long)?;
+    assert!(home.opens("~/Projects/long.log"));
+    if let Some(last) = long.last_mut() {
+        *last = 0x1b;
+    }
+    home.write("Projects/long.log", &long)?;
+    assert!(!home.opens("~/Projects/long.log"), "all of it is read");
+    // Sparse: no space is used.
+    let pdf = std::fs::File::options()
+        .write(true)
+        .open(home.write("Projects/huge.pdf", b"%PDF-1.4")?)?;
+    pdf.set_len(place::MAX_DOCUMENT_BYTES)?;
+    assert!(home.opens("~/Projects/huge.pdf"));
+    pdf.set_len(place::MAX_DOCUMENT_BYTES + 1)?;
+    assert!(!home.opens("~/Projects/huge.pdf"));
     Ok(())
 }
 

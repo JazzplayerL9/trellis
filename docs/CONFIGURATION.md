@@ -332,10 +332,21 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
   cannot see or control the desktop.
 - **Documents.** `open` lets the AI open a document of yours in its default application, without
   asking: plain text, Markdown, CSV, PDF and pictures, only in `~/Projects` and
-  `~/TrellisWorkspace` (made the first time it is needed). Programs, scripts, source code, office
-  files, web pages, hidden files, links that lead out of those folders and anything elsewhere are
-  refused. **The AI can then look at the window**, so with `open` it can read those documents, and
-  what it reads goes to its provider. A list of `allow` you wrote yourself needs `"open"` added.
+  `~/TrellisWorkspace` (made the first time it is needed). The chat panel says what was opened.
+  Programs, scripts, source code, office files, web pages, hidden files, links that lead out of
+  those folders and anything elsewhere are refused. So are text files with HTML that could run
+  (even if a log only quotes it), text files over 1 MiB, tables with formulas, and anything over
+  50 MiB. Nothing is opened while you are typing in a window of the application it would open in.
+  - **The AI can read what it opens.** It can look at the window, and what it sees goes to its
+    provider (Anthropic, for `claude`).
+  - **Only names starting with a dot are kept from it.** A file called `passwords.txt` in one of
+    the two folders can be opened like any other.
+  - **Synced folders are recognized by name only**: "Google Drive" and "My Drive". A folder that
+    syncs under another name inside the two is treated as local.
+  - Markdown previews may load pictures from the internet, which tells their server that the
+    document was opened.
+  - **To switch it off**, write the `allow` list above without `"open"`. Without any list of your
+    own, it is on.
 - **Commands.** `terminal`, also off by default, lets the AI propose a command in the chat panel.
   Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it;
   if a note about memory was waiting for Ctrl+Enter just then, only the click runs it), in a new

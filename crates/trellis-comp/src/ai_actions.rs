@@ -333,17 +333,27 @@ impl ActionServer {
         };
         create_workspace(home);
         let Opening { found, app } = open_document::prepare(home, handlers, asked)?;
+        // A running application shows it in the window the user is typing into, perhaps, and no
+        // compositor can keep it from doing that.
+        if !app.terminal && server.state().user_is_in(&app.window_names()) {
+            return Err(ActionError::new(
+                ActionErrorCode::Failed,
+                "The user is working in the application that would open it, and what they type \
+                 could end up in the document. It was not opened. Tell them where it is.",
+            ));
+        }
         // Never in a shell session: those are given their command as one line of text.
         self.start(server, &app, false, || found.is_still_there())?;
-        Ok(done(
-            format!(
-                "Opened {} in {}. If it opens a new window, that is on the tag being viewed and \
-                 does not take the focus.",
-                found.name(),
-                app.id
-            ),
-            None,
-        ))
+        let summary = format!(
+            "Opened {} in {}. If it opens a new window, that is on the tag being viewed and does \
+             not take the focus.",
+            found.name(),
+            app.id
+        );
+        Ok(ActionReport {
+            opened: Some(found.name().to_owned()),
+            ..done(summary, None)
+        })
     }
 
     /// Starts `app`, if `still_right` says so at the last moment.
@@ -383,7 +393,9 @@ impl ActionServer {
         match self.runner.start(&unit, &argv, &env) {
             Ok(pid) => {
                 tracing::info!(app_id, pid, %unit, "launched an application for the AI");
-                server.state_mut().expect_ai_window(app_id);
+                for name in app.window_names() {
+                    server.state_mut().expect_ai_window(&name);
+                }
                 Ok(())
             }
             Err(err) => failed(format!("`{app_id}` could not be started: {err}")),
@@ -520,7 +532,11 @@ fn no_tool(what: &str) -> ActionError {
 }
 
 const fn done(summary: String, undo: Option<DesktopAction>) -> ActionReport {
-    ActionReport { summary, undo }
+    ActionReport {
+        summary,
+        undo,
+        opened: None,
+    }
 }
 
 /// Tag numbers in `tags`, for people: `3`, or `1 and 4`.

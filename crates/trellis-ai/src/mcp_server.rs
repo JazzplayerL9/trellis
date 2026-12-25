@@ -473,6 +473,7 @@ mod tests {
                 None => Ok(trellis_proto::ActionReport {
                     summary: "Done.".to_owned(),
                     undo: None,
+                    opened: None,
                 }),
             }
         }
@@ -482,6 +483,7 @@ mod tests {
             Ok(trellis_proto::ActionReport {
                 summary: "Shown.".to_owned(),
                 undo: None,
+                opened: None,
             })
         }
 
@@ -492,6 +494,7 @@ mod tests {
                 description: String::new(),
                 argv: vec!["foot".to_owned()],
                 terminal: false,
+                window_class: None,
             }]
         }
     }

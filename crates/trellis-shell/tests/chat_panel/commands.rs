@@ -8,6 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 
 use trellis_comp::ai_actions::ActionServer;
+use trellis_comp::open_document::handler::Handlers;
 use trellis_comp::supervisor_bridge::SupervisorBridge;
 use trellis_proto::ai_events::{AiEvent, MemoryOp, encode_line};
 use trellis_proto::config::RgbaColor;
@@ -15,7 +16,7 @@ use trellis_proto::confirm::{ConfirmEvent, ConfirmLogEntry, is_question_token};
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
-    IpcRequest, IpcResponse, SupervisorEvent,
+    DesktopAction, IpcRequest, IpcResponse, SupervisorEvent,
 };
 use trellis_rhai_host::{NewWidget, WidgetStore};
 use trellis_supervisor::SupervisorBroker;
@@ -65,9 +66,21 @@ impl Desk {
 
     /// The same, with a window (the note popup) open since before the panel if `window`.
     fn start_beside(label: &str, window: bool) -> Result<Self, Box<dyn std::error::Error>> {
-        let h = Harness::start(label, CONFIG, REPLY)?;
+        let desk = Self::start_allowing(label, window, ActionGroup::Terminal)?;
+        assert!(wait_until(|| is_question_token(&desk.token())));
+        Ok(desk)
+    }
+
+    /// The same, with a config that allows the AI only `group`.
+    fn start_allowing(
+        label: &str,
+        window: bool,
+        group: ActionGroup,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let config = CONFIG.replace("terminal", &group.to_string());
+        let h = Harness::start(label, &config, REPLY)?;
         let mut config = TrellisConfig::default();
-        config.ai.actions.allow = vec![ActionGroup::Terminal];
+        config.ai.actions.allow = vec![group];
         let at = h.dir.display();
         let foot = h.dir.join("foot");
         install_executable(
@@ -110,7 +123,10 @@ impl Desk {
             srv.set_command_programs(foot.display().to_string(), "/bin/sh".to_owned());
         }
         let mut bridge = SupervisorBridge::spawn(socket);
-        let mut actions = ActionServer::isolated();
+        let mut actions = ActionServer::isolated().with_documents(
+            h.dir.clone(),
+            Handlers::new(&[], vec![h.dir.join("applications")]),
+        );
         let stop = Arc::new(AtomicBool::new(false));
         let (srv, stopping) = (Arc::clone(&h.srv), Arc::clone(&stop));
         let ticks = thread::spawn(move || {
@@ -138,7 +154,6 @@ impl Desk {
         desk.h.open()?;
         assert!(wait_until(|| desk.h.is_lit()));
         desk.h.ask_slowly()?;
-        assert!(wait_until(|| is_question_token(&desk.token())));
         Ok(desk)
     }
 
@@ -153,6 +168,14 @@ impl Desk {
         token: &str,
         command: &str,
     ) -> Result<ActionResult, Box<dyn std::error::Error>> {
+        self.ask_as_ai(IpcRequest::ProposeCommand {
+            question: token.to_owned(),
+            command: command.to_owned(),
+        })
+    }
+
+    /// Sends `request` as the desktop server does.
+    fn ask_as_ai(&self, request: IpcRequest) -> Result<ActionResult, Box<dyn std::error::Error>> {
         let mut stream = UnixStream::connect(self.h.dir.join("trellis/supervisor.sock"))?;
         stream.set_read_timeout(Some(WAIT))?;
         for request in [
@@ -160,10 +183,7 @@ impl Desk {
                 role: ClientRole::AiActions,
                 protocol_version: CURRENT_PROTOCOL_VERSION,
             },
-            IpcRequest::ProposeCommand {
-                question: token.to_owned(),
-                command: command.to_owned(),
-            },
+            request,
         ] {
             match stream.write_all(encode_frame(&request)?.as_bytes()) {
                 Err(e) if hung_up(&e) => return Ok(Err(ActionError::blackout())),
@@ -688,5 +708,46 @@ fn without_the_permission_there_is_no_token() -> TestResult {
     h.key(ENTER)?;
     assert!(wait_until(|| h.shows_reply()));
     assert_eq!(h.lines("token").concat(), "");
+    Ok(())
+}
+
+/// The panel says what was opened, without a card and without letting the AI propose commands.
+#[test]
+fn an_opened_document_is_shown_in_the_reply() -> TestResult {
+    let desk = Desk::start_allowing("opened", false, ActionGroup::Open)?;
+    let dir = &desk.h.dir;
+    let (folder, apps) = (dir.join("Projects"), dir.join("applications"));
+    std::fs::create_dir_all(&folder)?;
+    std::fs::create_dir_all(&apps)?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::write(folder.join("notes.md"), "# Notes")?;
+    std::fs::write(
+        apps.join("viewer.desktop"),
+        "[Desktop Entry]\nType=Application\nName=V\nExec=/bin/true %f\n",
+    )?;
+    std::fs::write(
+        apps.join("mimeinfo.cache"),
+        "[MIME Cache]\ntext/markdown=viewer.desktop;\n",
+    )?;
+    assert_eq!(desk.token(), "", "nothing can be proposed");
+    let picture = || -> Option<Vec<u8>> {
+        let srv = desk.h.srv.lock().ok()?;
+        Some(srv.chat_panel_buffer()?.rgba.clone())
+    };
+    // The panel's line to the supervisor may need a moment, and so may its last frame.
+    thread::sleep(Duration::from_millis(700));
+    let before = picture();
+    thread::sleep(Duration::from_millis(700));
+    assert!(picture() == before, "nothing moves by itself");
+    let open = |path: &str| {
+        desk.ask_as_ai(IpcRequest::PerformAction(DesktopAction::OpenDocument {
+            path: path.to_owned(),
+        }))
+    };
+    assert!(open("~/Projects/absent.md")?.is_err());
+    thread::sleep(Duration::from_millis(300));
+    assert!(picture() == before, "nothing was opened");
+    open("~/Projects/notes.md")??;
+    assert!(wait_until(|| picture() != before), "it says so");
     Ok(())
 }

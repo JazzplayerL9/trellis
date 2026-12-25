@@ -251,7 +251,8 @@ fn is_document_path(path: &str) -> bool {
 }
 
 /// Characters that reorder text or cannot be seen.
-const fn is_deceptive(c: char) -> bool {
+#[must_use]
+pub const fn is_deceptive(c: char) -> bool {
     matches!(
         c,
         '\u{200b}'..='\u{200f}'
@@ -457,9 +458,9 @@ impl DesktopAction {
         Ok(())
     }
 
-    /// This action as the audit log records it. The application id, the output name and a document's
-    /// path are the only text in an action, and could be anything the model has read, so each is replaced
-    /// by `(unknown)` unless `is_app` or `is_output` knows it. So is a document's path unless it
+    /// This action as the audit log records it. The application id, the output name and a
+    /// document's path are the only text in an action, and could be anything the model has read,
+    /// so each is replaced by `(unknown)` unless `is_app` or `is_output` knows it. So is a document's path unless it
     /// was opened (`done`).
     #[must_use]
     pub fn for_log(
@@ -628,6 +629,9 @@ pub struct ActionReport {
     /// to the supervisor, which keeps it and never sends it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<DesktopAction>,
+    /// The name of the document that was opened, as it is on disk, for the user to see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<String>,
 }
 
 /// How an action ended.
