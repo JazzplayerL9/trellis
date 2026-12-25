@@ -18,7 +18,7 @@ On branches, not in `dev`:
 
 In this order:
 
-1. **Memory.** The AI remembers what matters between conversations.
+1. **Memory.** The AI remembers what matters between conversations. After the first version (written only by the user's own words): memories the model proposes, each behind a confirmation card.
 2. **Speaking up first.** It may start a conversation when something needs attention.
 3. **Long jobs.** Work that continues in the background and reports back.
 4. **Workshop: CAD and 3D printing.** The AI designs parts and prepares prints. The user approves every print.
@@ -112,6 +112,7 @@ In this order:
 - [ ] Git Auto-Commit + SQLite Action Ledger (`InverseAction`) + 3-tier Grant Pills + 15s dead-man's-switch watchdog + thin Tier-2 Flatpak/distro bridge + Reboot Continuation Checkpoints (`pending_reboot.json`)
 - [x] Conjure (`trellis-conjure`), desktop widgets: `trellis-shell --widgets` shows sandboxed Rhai scripts as layer surfaces on the desktop (drag, float, keep, dismiss, forget; files of kept ones in `~/.config/trellis/sprouts/`), and the AI makes them on request through the `conjure` action group (`create_widget` and six more tools, each answering with a picture)
 - [x] Chat panel: `Super+Space` opens `trellis-shell --chat` on the right edge (streamed replies from `trellis-ai ask --events`, stop, copy/paste, optional spoken replies through `[ai.voice]`; refused during Privacy Blackout)
+- [x] AI memory: one private TOML file the user can read and edit (`trellis-ai memory`), written only from the user's own typed "remember ..." or the command, never by a model; labels and a review list for text of outside origin; local-only entries; refused secrets; panel line with `Ctrl+Z` undo
 - [x] `trellis-speak`: resident `cadenzia` voice for the chat panel; replies are spoken sentence by sentence while they are written, with the user's own voice settings and pronunciations
 - [x] `trellis-ai`: Claude (Claude Code), Gemini (`agy`) and a local OpenAI-compatible server, tried in order; the desktop as an MCP server (`trellis-desktop-mcp`)
 - [x] AI desktop actions within `[ai.actions]`, rate limits, audit log (`trellis-ai log`) and `trellis-ai undo`

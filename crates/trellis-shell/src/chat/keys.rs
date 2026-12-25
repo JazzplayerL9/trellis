@@ -24,6 +24,8 @@ pub enum Command {
     Copy,
     /// Insert the clipboard.
     Paste,
+    /// Put the last memory change back (`trellis-ai memory undo`).
+    MemoryUndo,
     /// Insert this text.
     Insert(String),
     /// Move the cursor.
@@ -115,6 +117,7 @@ const fn control(sym: u32) -> Option<Command> {
         k::KEY_w | k::KEY_W => C::Delete(Motion::WordLeft),
         k::KEY_u | k::KEY_U => C::Delete(Motion::LineStart),
         k::KEY_k | k::KEY_K => C::Delete(Motion::LineEnd),
+        k::KEY_z | k::KEY_Z => C::MemoryUndo,
         _ => return None,
     })
 }
@@ -157,13 +160,15 @@ mod tests {
         for (sym, want) in [
             (k::KEY_period, Some(Command::Stop)),
             (k::KEY_n, Some(Command::New)),
+            (k::KEY_z, Some(Command::MemoryUndo)),
+            (k::KEY_Z, Some(Command::MemoryUndo)),
             (k::KEY_c, Some(Command::Copy)),
             (k::KEY_C, Some(Command::Copy)),
             (k::KEY_v, Some(Command::Paste)),
             (k::KEY_w, Some(Command::Delete(Motion::WordLeft))),
             (k::KEY_Left, Some(Command::Move(Motion::WordLeft))),
             (k::KEY_Home, Some(Command::Edge(true))),
-            (k::KEY_z, None),
+            (k::KEY_y, None),
         ] {
             assert_eq!(command_for(sym, "\u{1}", CTRL), want, "{sym:#x}");
         }
