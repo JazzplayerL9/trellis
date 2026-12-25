@@ -366,12 +366,17 @@ mod tests {
         last.map(|signal| signal.action)
     }
 
-    /// Fills the queue of the panel at `path`.
+    /// Fills the queue of the panel at `path`. One sender may run into its own buffer's limit
+    /// first, so the queue is full when a new one cannot send anything.
     fn fill(path: &Path) -> std::io::Result<()> {
-        let other = UnixDatagram::unbound()?;
-        other.set_nonblocking(true)?;
-        while other.send_to(b"x", path).is_ok() {}
-        Ok(())
+        loop {
+            let other = UnixDatagram::unbound()?;
+            other.set_nonblocking(true)?;
+            if other.send_to(b"x", path).is_err() {
+                return Ok(());
+            }
+            while other.send_to(b"x", path).is_ok() {}
+        }
     }
 
     #[test]
