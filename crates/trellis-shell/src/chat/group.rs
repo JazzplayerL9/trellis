@@ -158,6 +158,19 @@ pub(super) mod tests {
         done()
     }
 
+    /// Whether `pid` ends soon: before a recording that nobody watches would end by itself,
+    /// which must not pass for what the test is about.
+    pub fn ends_soon(pid: &str) -> bool {
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while running(pid) {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
     fn sh(script: &str) -> Command {
         let mut command = Command::new("/bin/sh");
         command

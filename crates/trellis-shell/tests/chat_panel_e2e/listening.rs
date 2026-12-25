@@ -159,6 +159,19 @@ impl Harness {
     }
 }
 
+/// Whether the microphone `pid` closes soon: before a recording that nobody watches would end by
+/// itself (3 s), which must not pass for what the test is about.
+fn ends_soon(pid: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(1_500);
+    while running(pid) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
 const SPACE: u32 = 57;
 
 /// "Hold to talk": in an empty conversation the only button, at the right end of the header.
@@ -280,7 +293,7 @@ fn what_another_terminal_cuts_off_is_forgotten() -> TestResult {
             srv.talk_loses_input();
             srv.state_mut().release_all_pressed_keys();
         }
-        assert!(wait_until(|| !running(&mic)), "way {n}");
+        assert!(ends_soon(&mic), "way {n}");
         thread::sleep(Duration::from_millis(500));
         h.evdev(SPACE, false)?;
         h.evdev(CTRL, false)?;
@@ -304,7 +317,7 @@ fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
     let mic = h.recording(1);
     thread::sleep(HOLD);
     h.key(ESCAPE)?;
-    assert!(wait_until(|| !running(&mic)));
+    assert!(ends_soon(&mic));
     h.evdev(SPACE, false)?;
     h.evdev(CTRL, false)?;
     thread::sleep(Duration::from_millis(300));
@@ -346,7 +359,7 @@ fn a_tap_never_leaves_the_microphone_open() -> TestResult {
     h.talk_chord()?;
     let mic = h.recording(1);
     h.evdev(SPACE, false)?;
-    assert!(wait_until(|| !running(&mic)));
+    assert!(ends_soon(&mic));
     h.chord(Some(CTRL), SPACE)?;
     thread::sleep(HOLD);
     assert!(h.lines("mic").iter().all(|mic| !running(mic)));
@@ -373,7 +386,7 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     let mic = h.recording(1);
     thread::sleep(HOLD);
     h.click(note)?;
-    assert!(wait_until(|| !running(&mic)));
+    assert!(ends_soon(&mic));
     h.evdev(SPACE, false)?;
     h.evdev(CTRL, false)?;
     assert!(wait_until(|| !h.is_lit()));
@@ -392,6 +405,37 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     assert!(wait_until(
         || h.lines("asked") == ["ask --events --origin panel-pasted|A test. A test."]
     ));
+    h.assert_clean();
+    Ok(())
+}
+
+/// The button is still down when a window takes the keyboard, and later when the panel closes.
+#[test]
+fn a_held_button_ends_with_the_focus_and_with_the_panel() -> TestResult {
+    let h = start("buttonfocus", LISTEN)?;
+    h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
+    assert!(wait_until(|| h.note_focused()));
+    thread::sleep(Duration::from_millis(250));
+    h.open()?;
+    assert!(wait_until(|| h.is_lit()));
+    h.button(TALK_BUTTON, ButtonState::Pressed)?;
+    let mic = h.recording(1);
+    thread::sleep(HOLD);
+    h.press(KeyModifiers::SUPER, KeySymbol::Letter('j'))?;
+    assert!(ends_soon(&mic), "the window has the keyboard");
+    h.button(TALK_BUTTON, ButtonState::Released)?;
+    assert!(wait_until(|| h.lines("wavs").len() == 1));
+
+    h.button(TALK_BUTTON, ButtonState::Pressed)?;
+    let mic = h.recording(2);
+    assert!(wait_until(|| h.is_lit()));
+    thread::sleep(HOLD);
+    h.toggle()?;
+    assert!(ends_soon(&mic), "the panel closed");
+    h.button(TALK_BUTTON, ButtonState::Released)?;
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(h.lines("wavs").len(), 1, "what was said is forgotten");
+    assert_eq!(h.lines("asked"), Vec::<String>::new());
     h.assert_clean();
     Ok(())
 }
@@ -454,7 +498,7 @@ fn the_power_menu_ends_every_recording_and_sends_none() -> TestResult {
         thread::sleep(HOLD);
         assert!(running(&mic));
         h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
-        assert!(wait_until(|| !running(&mic)), "way {n}");
+        assert!(ends_soon(&mic), "way {n}");
         assert!(wait_until(|| menu_shows(&h)));
         h.talk_chord()?;
         thread::sleep(Duration::from_millis(300));
@@ -527,7 +571,7 @@ fn talking_calls_off_a_share_and_spoken_words_are_a_draft() -> TestResult {
         .lock()
         .map_err(|_| "compositor mutex poisoned")?
         .talk_loses_input();
-    assert!(wait_until(|| !running(&mic)));
+    assert!(ends_soon(&mic));
     h.evdev(SPACE, false)?;
     read();
     ctrl_enter()?;
@@ -573,7 +617,7 @@ fn silence_and_what_whisper_makes_of_it_are_not_sent() -> TestResult {
     let mic = h.recording(2);
     thread::sleep(HOLD);
     h.evdev(SPACE, false)?;
-    assert!(wait_until(|| !running(&mic)));
+    assert!(ends_soon(&mic));
     thread::sleep(Duration::from_millis(300));
     assert_eq!(h.lines("wavs").len(), 1);
     assert_eq!(h.lines("asked").len(), 0);
@@ -587,10 +631,7 @@ fn blackout_and_lock_cut_a_recording_off() -> TestResult {
     let mic = h.recording(1);
     thread::sleep(HOLD);
     h.press(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
-    assert!(
-        wait_until(|| !running(&mic)),
-        "blackout closes the microphone"
-    );
+    assert!(ends_soon(&mic), "blackout closes the microphone");
     h.evdev(SPACE, false)?;
     h.talk_chord()?;
     h.chord(Some(CTRL), SPACE)?;
@@ -603,10 +644,7 @@ fn blackout_and_lock_cut_a_recording_off() -> TestResult {
     h.talk_chord()?;
     let mic = h.recording(2);
     let locker = lock(&h)?;
-    assert!(
-        wait_until(|| !running(&mic)),
-        "the lock closes the microphone"
-    );
+    assert!(ends_soon(&mic), "the lock closes the microphone");
     h.evdev(SPACE, false)?;
     h.talk_chord()?;
     thread::sleep(Duration::from_millis(300));
@@ -625,7 +663,7 @@ fn a_muted_microphone_is_named_and_unmuted_only_when_asked() -> TestResult {
     std::fs::write(h.dir.join("sound"), vec![0; 48_000])?;
     h.talk_chord()?;
     let mic = h.recording(1);
-    assert!(wait_until(|| !running(&mic)), "given up by itself");
+    assert!(ends_soon(&mic), "given up by itself");
     h.evdev(SPACE, false)?;
     assert!(
         wait_until(|| h.find(rgb(theme().accent), OFFER).is_ok()),

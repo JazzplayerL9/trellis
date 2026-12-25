@@ -269,7 +269,7 @@ fn decode(bytes: &[u8]) -> Vec<i16> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::group::tests::{eventually, running};
+    use super::super::super::group::tests::{ends_soon, eventually, running};
     use super::*;
     type TestResult = Result<(), Box<dyn std::error::Error>>;
     const WAIT: Duration = Duration::from_secs(10);
@@ -376,7 +376,7 @@ mod tests {
         let pid = rig.pid();
         let other = Recorder::start(&["/bin/true".to_owned()], limits(1), |_| {})?;
         drop(std::mem::replace(&mut rig.recorder, other));
-        assert!(eventually(|| !running(&pid)));
+        assert!(ends_soon(&pid));
         assert!(
             rig.captured
                 .recv_timeout(Duration::from_millis(200))
@@ -404,7 +404,7 @@ mod tests {
         assert!(running(&pid));
         let (samples, full, _) = rig.done()?;
         assert!(full && samples.is_empty() && !running(&pid));
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(2));
         Ok(())
     }
 

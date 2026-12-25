@@ -161,11 +161,9 @@ impl HeadlessWaylandServer {
             },
         );
         if sent {
-            // A lost one is sent again as `Status` by `sync_chat_panel`.
-            if !self.chat_panel.full {
-                self.chat_panel.told = Some((blackout, locked));
-                self.chat_panel.announce_until = None;
-            }
+            // One that was lost is sent again by `sync_chat_panel`.
+            self.chat_panel.told = Some((blackout, locked));
+            self.chat_panel.announce_until = None;
             if matches!(action, ChatAction::Toggle | ChatAction::Hide) {
                 self.expect_chat_panel_to_close();
             }
@@ -480,6 +478,19 @@ mod tests {
         rig.read();
         rig.server.sync_chat_panel();
         assert_eq!(rig.actions(), [ChatAction::Status]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_chord_keeps_asking_for_a_panel() -> TestResult {
+        let mut rig = Rig::new("nobody")?;
+        rig.server.set_chat_panel_program("/nonexistent/panel");
+        std::fs::remove_file(&rig.path)?;
+        rig.server.talk_to_chat_panel();
+        rig.server.sync_chat_panel();
+        assert!(rig.server.chat_panel_needs_ticks());
+        rig.server.end_talk();
+        assert!(!rig.server.chat_panel_needs_ticks());
         Ok(())
     }
 

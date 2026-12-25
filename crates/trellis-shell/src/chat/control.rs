@@ -218,7 +218,7 @@ fn hand_over(path: &Path, request: ChatSignal) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::group::tests::{eventually, running};
+    use super::super::group::tests::{ends_soon, eventually, running};
     use super::super::listen::recorder::{Limits, Recorder};
     use super::*;
     use std::sync::mpsc;
@@ -356,7 +356,7 @@ mod tests {
         };
         UnixDatagram::unbound()?
             .send_to(lock.encode().as_bytes(), socket_path(&dir.0, "wayland-t"))?;
-        assert!(eventually(|| !running(pid.trim())));
+        assert!(ends_soon(pid.trim()));
         assert_eq!(never_read.recv_timeout(Duration::from_secs(5))?, lock);
         drop(microphone);
         Ok(())

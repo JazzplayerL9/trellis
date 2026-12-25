@@ -444,7 +444,7 @@ fn nothing_heard() -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::super::group::Group;
-    use super::super::group::tests::{eventually, running};
+    use super::super::group::tests::ends_soon;
     use super::audio::tests::sound;
     use super::engine::Done;
     use super::*;
@@ -581,7 +581,7 @@ mod tests {
         }
 
         fn microphone_closed(&self) -> bool {
-            eventually(|| self.pids().iter().all(|pid| !running(pid)))
+            self.pids().iter().all(|pid| ends_soon(pid))
         }
     }
 
