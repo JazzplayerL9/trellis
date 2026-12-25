@@ -4,12 +4,13 @@
 //! display, no window system. Skipped (with a message) where there is no software device.
 #![cfg(any(feature = "nested", feature = "drm-libseat"))]
 
+mod egl_support;
 mod scene_support;
 
 use std::time::{Duration, Instant};
 
+use egl_support::software_renderer;
 use scene_support::{BLUE, GREEN, OUT_H, OUT_W, RED, Scene, TestResult, check};
-use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::renderer::ImportMem as _;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::utils::Size;
@@ -22,21 +23,6 @@ use trellis_proto::{AiStatusState, PrivacyState, TrellisConfig};
 /// Largest difference allowed per channel: rounding in 8-bit blending, and sampling
 /// precision where a moving window is stretched.
 const TOLERANCE: u8 = 3;
-
-/// A renderer on the software EGL device, or `None` if this machine has none.
-#[allow(unsafe_code)]
-fn software_renderer() -> Result<Option<GlesRenderer>, Box<dyn std::error::Error>> {
-    let Some(device) = EGLDevice::enumerate()?.find(EGLDevice::is_software) else {
-        return Ok(None);
-    };
-    // SAFETY: the device is moved into the display, which keeps it alive; nothing else here
-    // creates a display for it.
-    let display = unsafe { EGLDisplay::new(device) }?;
-    let context = EGLContext::new(&display)?;
-    // SAFETY: the context was just created, is used by this renderer only, and is current on
-    // this thread only.
-    Ok(Some(unsafe { GlesRenderer::new(context) }?))
-}
 
 /// The same frame from both paths: `(cpu, gles)`.
 fn both(
