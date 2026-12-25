@@ -12,7 +12,8 @@
 //! same user that is not sandboxed can pass for the panel).
 //!
 //! # What an approval is good for
-//! For the exact content that was shown, once, within [`OFFER_LIFETIME`]. The answer repeats
+//! For the exact content that was shown, once, within [`OFFER_LIFETIME`], which goes on while
+//! the computer sleeps ([`Clock`]). The answer repeats
 //! it; if anything differs, the offer is used up and nothing happens. While one is waiting no
 //! other is taken, so it cannot be swapped under the user's finger, and a question gets at
 //! most [`MAX_OFFERS`]. After one that nobody decided about in time it gets no other: a press
@@ -36,10 +37,11 @@
 //! [`ConfirmEvent`] for every step, but the content only once a person has approved it.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tracing::warn;
+use trellis_proto::clock::Clock;
 use trellis_proto::confirm::{
     ConfirmEvent, ConfirmLogEntry, OFFER_LIFETIME, Offer, Origin, Proposal,
 };
@@ -48,13 +50,18 @@ use trellis_proto::{ActionError, ActionErrorCode, SupervisorEvent};
 
 use crate::actions::ActionLog;
 
+/// How often the wall clock is looked at while a proposal waits: timers stand still during
+/// sleep. Longer than a decision after waking may take, which is why [`ConfirmDesk::decide`]
+/// looks for itself.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
 /// Most proposals for one question, so that Cancel cannot be worn down.
 pub const MAX_OFFERS: u32 = 3;
 
 #[derive(Debug)]
 struct Pending {
     offer: Offer,
-    until: Instant,
+    since: Clock,
 }
 
 /// The question the panel is showing.
@@ -108,10 +115,10 @@ impl ConfirmingPanel {
     /// the question is over. Safe to drop and call again.
     pub async fn next(&mut self) -> Option<SupervisorEvent> {
         loop {
-            let until = self.desk.waiting_until(self.generation);
+            let left = self.desk.time_left(self.generation, Clock::now());
             let expiry = async {
-                match until {
-                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                match left {
+                    Some(left) => tokio::time::sleep(left.min(LOOK_AGAIN)).await,
                     None => std::future::pending().await,
                 }
             };
@@ -119,7 +126,7 @@ impl ConfirmingPanel {
                 biased;
                 event = self.events.recv() => return event,
                 () = expiry => {
-                    if let Some(id) = self.desk.expire(self.generation) {
+                    if let Some(id) = self.desk.expire(self.generation, Clock::now()) {
                         return Some(SupervisorEvent::OfferGone(id));
                     }
                 }
@@ -139,7 +146,8 @@ impl ConfirmingPanel {
         shown: &Proposal,
         approve: bool,
     ) -> Result<Option<Proposal>, ActionError> {
-        self.desk.decide(self.generation, id, shown, approve)
+        self.desk
+            .decide(self.generation, Clock::now(), id, shown, approve)
     }
 }
 
@@ -334,31 +342,36 @@ impl ConfirmDesk {
         question.offers += 1;
         question.pending = Some(Pending {
             offer,
-            until: Instant::now() + self.lifetime,
+            since: Clock::now(),
         });
         drop(state);
         self.record(ConfirmEvent::Proposed, None);
         Ok(())
     }
 
-    fn waiting_until(&self, generation: u64) -> Option<Instant> {
+    /// How much longer the offer of question `generation` waits, if one does.
+    fn time_left(&self, generation: u64, now: Clock) -> Option<Duration> {
         self.state()
             .question
             .as_ref()
             .filter(|q| q.generation == generation)
             .and_then(|q| q.pending.as_ref())
-            .map(|pending| pending.until)
+            .map(|pending| self.lifetime.saturating_sub(now.passed(pending.since)))
+    }
+
+    fn is_over(&self, pending: &Pending, now: Clock) -> bool {
+        now.passed(pending.since) >= self.lifetime
     }
 
     /// Drops the offer of question `generation` if its time is over. Returns its id.
-    fn expire(&self, generation: u64) -> Option<u64> {
+    fn expire(&self, generation: u64, now: Clock) -> Option<u64> {
         let expired = {
             let mut state = self.state();
             let question = state
                 .question
                 .as_mut()
                 .filter(|q| q.generation == generation)?;
-            let expired = question.pending.take_if(|p| p.until <= Instant::now())?;
+            let expired = question.pending.take_if(|p| self.is_over(p, now))?;
             question.shut = Some(TOO_LATE);
             drop(state);
             expired
@@ -370,6 +383,7 @@ impl ConfirmDesk {
     fn decide(
         &self,
         generation: u64,
+        now: Clock,
         id: u64,
         shown: &Proposal,
         approve: bool,
@@ -383,14 +397,14 @@ impl ConfirmDesk {
                 .filter(|q| q.generation == generation)
                 .and_then(|q| {
                     let pending = q.pending.take_if(|p| p.offer.id == id)?;
-                    if pending.until <= Instant::now() {
+                    if self.is_over(&pending, now) {
                         q.shut = Some(TOO_LATE);
                     }
                     Some(pending)
                 })
         }
         .ok_or_else(gone)?;
-        if pending.until <= Instant::now() {
+        if self.is_over(&pending, now) {
             self.record(ConfirmEvent::Expired, None);
             return Err(gone());
         }
@@ -416,4 +430,55 @@ fn random_id() -> std::io::Result<u64> {
     let mut bytes = [0_u8; 8];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(u64::from_ne_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The laptop slept: only the wall clock went on.
+    fn asleep(seconds: u64) -> Clock {
+        let now = Clock::now();
+        Clock {
+            wall: now.wall + Duration::from_secs(seconds),
+            ..now
+        }
+    }
+
+    #[test]
+    fn time_asleep_counts_against_a_proposal() -> Result<(), ActionError> {
+        let desk = ConfirmDesk::default().with_dir(Some("/home/me".to_owned()));
+        let what = Proposal::TerminalCommand(desk.place("ls".to_owned())?);
+        let id_of = |desk: &ConfirmDesk| {
+            desk.state()
+                .question
+                .as_ref()
+                .and_then(|q| q.pending.as_ref())
+                .map_or(0, |p| p.offer.id)
+        };
+
+        let panel = desk.open("a".to_owned());
+        desk.offer("a", what.clone())?;
+        let id = id_of(&desk);
+        assert_eq!(desk.expire(panel.generation, asleep(50)), None);
+        let left = desk.time_left(panel.generation, asleep(50));
+        assert!(left.is_some_and(|left| left <= Duration::from_secs(10)));
+        // A decision right after waking finds it too old, before any timer did.
+        let late = desk.decide(panel.generation, asleep(61), id, &what, true);
+        assert_eq!(late.map_err(|e| e.code), Err(ActionErrorCode::NotFound));
+        let more = desk.offer("a", what.clone());
+        assert_eq!(more.map_err(|e| e.code), Err(ActionErrorCode::RateLimited));
+
+        let panel = desk.open("b".to_owned());
+        desk.offer("b", what.clone())?;
+        let id = id_of(&desk);
+        assert_eq!(desk.expire(panel.generation, asleep(61)), Some(id));
+
+        let panel = desk.open("c".to_owned());
+        desk.offer("c", what.clone())?;
+        let id = id_of(&desk);
+        let in_time = desk.decide(panel.generation, asleep(50), id, &what, true)?;
+        assert_eq!(in_time, Some(what));
+        Ok(())
+    }
 }

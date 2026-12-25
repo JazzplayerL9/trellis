@@ -27,7 +27,10 @@
 //! which sends messages, never does. Ctrl+Enter counts only if no other key was used and the
 //! keyboard did not come to the panel for as long before it, and if the message box is empty:
 //! elsewhere that chord sends a message. It never means two things: while a card waits, and
-//! for [`SETTLE`] after it went away ([`is_late`]), Ctrl+Enter is for the card alone.
+//! for [`SETTLE`] after it went away ([`is_late`]), Ctrl+Enter is for the card alone. A memory
+//! offer ([`super::offer`]) ends when a card appears, and none is made while one waits; it does
+//! not come back, its entry stays on the review list. A held key does not repeat the chord,
+//! and time asleep counts against the card ([`Clock`]).
 //! There is no way to approve anything in advance.
 //!
 //! # After the reply
@@ -48,6 +51,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::clean::clean_line;
+use trellis_proto::clock::Clock;
 use trellis_proto::confirm::{CardText, Offer, Origin, Proposal, random_question_token};
 use trellis_proto::ipc::{MAX_IPC_FRAME_BYTES, decode_frame, encode_frame};
 use trellis_proto::{
@@ -206,7 +210,9 @@ pub struct Card {
     offer: Offer,
     question: String,
     text: CardText,
-    until: Instant,
+    /// When it arrived, and how long it is good for from then, asleep or awake.
+    since: Clock,
+    lifetime: Duration,
     /// Since when it has been on screen with the button that approves.
     visible_since: Option<Instant>,
 }
@@ -217,7 +223,7 @@ impl Card {
     /// something that must not be shown. (The supervisor has checked too; what is on screen is
     /// this program's responsibility.)
     #[must_use]
-    pub fn new(offer: Offer, (token, question): (&str, &str), now: Instant) -> Option<Self> {
+    pub fn new(offer: Offer, (token, question): (&str, &str), now: Clock) -> Option<Self> {
         let Origin::Question(origin) = &offer.origin;
         if origin != token {
             return None;
@@ -230,7 +236,8 @@ impl Card {
         Some(Self {
             text,
             question: clean_line(question, MAX_QUESTION_CHARS),
-            until: now.checked_add(Duration::from_millis(offer.expires_in_ms))?,
+            since: now,
+            lifetime: Duration::from_millis(offer.expires_in_ms),
             offer,
             visible_since: None,
         })
@@ -265,22 +272,28 @@ impl Card {
         self.visible_since = with_button.then(|| self.visible_since.unwrap_or(now));
     }
 
+    /// Whether its time is over. The supervisor says so too, but may need a moment after sleep.
+    #[must_use]
+    pub fn expired(&self, now: Clock) -> bool {
+        now.passed(self.since) >= self.lifetime
+    }
+
     /// Whether a click on that button at `now` counts.
     #[must_use]
-    pub fn takes_click(&self, now: Instant) -> bool {
-        now < self.until
+    pub fn takes_click(&self, now: Clock) -> bool {
+        !self.expired(now)
             && self
                 .visible_since
-                .is_some_and(|since| now.saturating_duration_since(since) >= SETTLE)
+                .is_some_and(|since| now.steady.saturating_duration_since(since) >= SETTLE)
     }
 
     /// Whether Ctrl+Enter at `now` counts. `last_key` is when another key was last used, or
     /// the keyboard came to the panel.
     #[must_use]
-    pub fn takes_chord(&self, now: Instant, last_key: Option<Instant>, box_empty: bool) -> bool {
+    pub fn takes_chord(&self, now: Clock, last_key: Option<Instant>, box_empty: bool) -> bool {
         box_empty
             && self.takes_click(now)
-            && last_key.is_none_or(|last| now.saturating_duration_since(last) >= SETTLE)
+            && last_key.is_none_or(|last| now.steady.saturating_duration_since(last) >= SETTLE)
     }
 }
 
@@ -311,26 +324,38 @@ mod tests {
 
     #[test]
     fn a_slip_of_the_hand_approves_nothing() -> TestResult {
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
+        let start = Clock::now();
+        let key = |ms: u64| start.steady + Duration::from_millis(ms);
+        let at = |ms: u64| Clock {
+            steady: key(ms),
+            wall: start.wall + Duration::from_millis(ms),
+        };
         let mut card = Card::new(offer("ls"), ("t", "q"), start).ok_or("card")?;
         assert!(!card.takes_click(at(5_000)), "never drawn");
-        card.drawn(at(0), true);
-        card.drawn(at(900), true);
+        card.drawn(key(0), true);
+        card.drawn(key(900), true);
         assert!(!card.takes_click(at(999)));
         assert!(card.takes_click(at(1_000)));
         assert!(card.takes_chord(at(1_000), None, true));
         assert!(!card.takes_chord(at(999), None, true));
         assert!(!card.takes_chord(at(5_000), None, false), "a message");
-        assert!(!card.takes_chord(at(5_000), Some(at(4_001)), true));
-        assert!(card.takes_chord(at(5_000), Some(at(4_000)), true));
+        assert!(!card.takes_chord(at(5_000), Some(key(4_001)), true));
+        assert!(card.takes_chord(at(5_000), Some(key(4_000)), true));
         // Its button went out of view and came back.
-        card.drawn(at(6_000), false);
+        card.drawn(key(6_000), false);
         assert!(!card.takes_click(at(7_000)));
-        card.drawn(at(7_000), true);
+        card.drawn(key(7_000), true);
         assert!(!card.takes_click(at(7_500)));
         assert!(card.takes_click(at(59_999)));
         assert!(!card.takes_click(at(60_000)), "expired");
+        // The laptop slept: only the wall clock went on.
+        let woke = |seconds: u64| Clock {
+            steady: key(9_000),
+            wall: start.wall + Duration::from_secs(seconds),
+        };
+        assert!(card.takes_click(woke(59)) && card.takes_chord(woke(59), None, true));
+        assert!(!card.takes_click(woke(60)) && !card.takes_chord(woke(60), None, true));
+        assert!(card.expired(woke(60)));
         Ok(())
     }
 
@@ -345,7 +370,7 @@ mod tests {
 
     #[test]
     fn what_could_deceive_gets_no_card() {
-        let now = Instant::now();
+        let now = Clock::now();
         for bad in ["", " ls", "a\nb", "ls \u{202e}x", "ls\u{1b}[8m"] {
             assert!(Card::new(offer(bad), ("t", "q"), now).is_none(), "{bad:?}");
         }

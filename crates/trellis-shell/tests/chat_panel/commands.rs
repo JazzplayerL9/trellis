@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 
 use trellis_comp::ai_actions::ActionServer;
 use trellis_comp::supervisor_bridge::SupervisorBridge;
+use trellis_proto::ai_events::{AiEvent, MemoryOp, encode_line};
 use trellis_proto::config::RgbaColor;
 use trellis_proto::confirm::{ConfirmEvent, ConfirmLogEntry, is_question_token};
 use trellis_proto::ipc::{decode_frame, encode_frame};
@@ -320,6 +321,24 @@ impl Desk {
         self.h.chord(Some(CTRL), ENTER)
     }
 
+    /// The reply that is still under way puts an entry on the memory review list, which
+    /// Ctrl+Enter may accept if nothing else is asked. Returns when that could be done.
+    fn offer_memory(&self) -> TestResult {
+        let event = encode_line(&AiEvent::Memory {
+            op: MemoryOp::Pending,
+            id: Some(4),
+            text: "pasted words".into(),
+            local_only: false,
+            undo: false,
+        });
+        let (part, file) = (self.h.dir.join("early.t"), self.h.dir.join("early-events"));
+        std::fs::write(&part, event)?;
+        std::fs::rename(&part, &file)?;
+        assert!(wait_until(|| !file.exists()), "the reply said it");
+        thread::sleep(SETTLED);
+        Ok(())
+    }
+
     fn ran(&self) -> bool {
         thread::sleep(Duration::from_millis(300));
         self.h.dir.join("ran").exists()
@@ -363,6 +382,42 @@ fn ctrl_enter_runs_exactly_what_was_shown_but_not_at_once() -> TestResult {
     thread::sleep(SETTLED);
     desk.approve()?;
     assert!(!desk.ran(), "once");
+    Ok(())
+}
+
+/// While a command waits Ctrl+Enter is for it alone, and what memory offered before or
+/// meanwhile is not one press away afterwards.
+#[test]
+fn one_press_never_answers_for_memory_too() -> TestResult {
+    let desk = Desk::start("cmd-memory")?;
+    let asked = || desk.h.lines("asked");
+    desk.offer_memory()?;
+    desk.propose();
+    thread::sleep(SETTLED);
+    desk.approve()?;
+    assert!(wait_until(|| desk.h.dir.join("ran").exists()));
+    std::fs::remove_file(desk.h.dir.join("ran"))?;
+    thread::sleep(SETTLED);
+    desk.approve()?;
+    assert!(!desk.ran());
+    assert_eq!(asked().len(), 1, "offered before: {:?}", asked());
+
+    desk.propose();
+    desk.offer_memory()?;
+    desk.h.key(ESCAPE)?;
+    assert!(wait_until(|| !desk.shows_card()));
+    thread::sleep(SETTLED);
+    desk.approve()?;
+    assert!(!desk.ran());
+    assert_eq!(asked().len(), 1, "offered meanwhile: {:?}", asked());
+
+    // One that comes later is offered as usual.
+    desk.offer_memory()?;
+    desk.approve()?;
+    assert!(wait_until(|| asked().len() == 2), "{:?}", asked());
+    let last = asked().pop();
+    assert_eq!(last.as_deref(), Some("memory accept 4|pasted words"));
+    assert!(!desk.ran());
     Ok(())
 }
 

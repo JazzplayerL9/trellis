@@ -11,11 +11,16 @@
 //! spoken from here is clean. The unfinished tail of a block is cleaned when read
 //! ([`Reply::pending_text`]), since an escape sequence may still be arriving in pieces.
 
+use std::time::Instant;
+
 use trellis_proto::ai_events::{AiErrorKind, AiEvent, MemoryOp};
 use trellis_proto::config::AiProvider;
 
 use super::clean::{clean_line, clean_text};
 use super::editor::Editor;
+use super::offer::{
+    Clock, MemoryNotes, OFFER_LASTS, Review, SEEN_FOR, SHARE_WAITS, Stage, memory_notes,
+};
 
 /// Most messages kept; the oldest go first.
 pub const MAX_MESSAGES: usize = 200;
@@ -71,6 +76,9 @@ pub struct Reply {
     pub hidden: bool,
     bytes: usize,
     truncated: bool,
+    /// How often a part that was already there was changed (an offer's note); drawing
+    /// keeps finished parts and has to know.
+    pub(super) rewritten: u64,
 }
 
 impl Reply {
@@ -83,6 +91,7 @@ impl Reply {
             hidden: false,
             bytes: 0,
             truncated: false,
+            rewritten: 0,
         }
     }
 
@@ -193,31 +202,18 @@ pub struct Ask {
     pub typed: bool,
 }
 
-/// The line the panel shows for a `memory` event.
-fn memory_line(op: MemoryOp, text: &str, local_only: bool, undo: bool) -> String {
-    let text = clean_line(text, MAX_LABEL_CHARS);
-    let place = if local_only {
-        " (this machine only)"
-    } else {
-        ""
-    };
-    let line = match op {
-        MemoryOp::Saved => format!("Remembered{place}: {text}"),
-        MemoryOp::Merged => format!("Remembered{place}, replacing an older note: {text}"),
-        MemoryOp::Removed => format!("Forgot: {text}"),
-        // Nothing to undo with: a message that was not typed leaves the undo record alone.
-        MemoryOp::Pending => {
-            return format!(
-                "Kept for review, not used (not typed here): \u{201c}{text}\u{201d} \u{b7} trellis-ai memory lists it"
-            );
-        }
-        MemoryOp::Refused | MemoryOp::Note => return text,
-    };
-    if undo {
-        format!("{line} \u{b7} Ctrl+Z undoes")
-    } else {
-        line
-    }
+/// An offer that stands: what Ctrl+Enter would do, and where its note is.
+#[derive(Debug, Clone)]
+struct Offer {
+    review: Review,
+    /// The reply that carries the note, and the note's place among its parts.
+    message: u64,
+    part: usize,
+    since: Clock,
+    /// When Ctrl+Enter was pressed the first time, for a share.
+    armed: Option<Clock>,
+    /// When the note as it reads now was first painted; `None` until a frame showed it.
+    painted: Option<Instant>,
 }
 
 /// The panel's conversation and message box.
@@ -232,6 +228,8 @@ pub struct ChatModel {
     /// The next question starts a new conversation.
     fresh: bool,
     next_id: u64,
+    /// What Ctrl+Enter acts on ([`super::offer`]).
+    offer: Option<Offer>,
 }
 
 impl ChatModel {
@@ -269,6 +267,136 @@ impl ChatModel {
         self.notice.take().is_some()
     }
 
+    /// The message whose note offers Ctrl+Enter, while an offer stands.
+    #[must_use]
+    pub fn offer_message(&self) -> Option<u64> {
+        self.offer.as_ref().map(|offer| offer.message)
+    }
+
+    /// When [`Self::tick`] next has something to do.
+    #[must_use]
+    pub fn offer_deadline(&self) -> Option<Instant> {
+        let offer = self.offer.as_ref()?;
+        let ends = offer.since.steady + OFFER_LASTS;
+        Some(
+            offer
+                .armed
+                .map_or(ends, |at| ends.min(at.steady + SHARE_WAITS)),
+        )
+    }
+
+    /// A frame was drawn at `now`: the offer's note, as it reads now, has been shown.
+    pub fn offer_painted(&mut self, now: Instant) {
+        if let Some(offer) = &mut self.offer {
+            offer.painted.get_or_insert(now);
+        }
+    }
+
+    /// Ctrl+Enter at `now`; `visible` is whether the offer's note is on screen. Returns
+    /// what to do to memory, if anything: nothing while a message is being written, while
+    /// the note is out of sight, and on the first of the two presses a share takes.
+    pub fn confirm(&mut self, now: Clock, visible: bool) -> Option<Review> {
+        if self.blackout {
+            return None;
+        }
+        self.tick(now);
+        let Some(offer) = &self.offer else {
+            self.set_notice(
+                "Nothing here waits for Ctrl+Enter; trellis-ai memory lists what waits",
+            );
+            return None;
+        };
+        let armed = offer.armed.is_some();
+        let share = offer.review.share;
+        // A draft means the user is writing, and Ctrl+Enter once meant "send".
+        if !self.editor.text().is_empty() {
+            self.disarm();
+            self.set_notice(
+                "Ctrl+Enter sends nothing and changes no memory while a message is being \
+                 written; Enter sends",
+            );
+            return None;
+        }
+        if !visible {
+            self.disarm();
+            self.set_notice("Ctrl+Enter acts only on a note you can see: scroll to it first");
+            return None;
+        }
+        // The note this press answers (the offer, or the warning before a share) must
+        // have been on screen long enough to be read: not a press from the same moment.
+        let seen = offer
+            .painted
+            .is_some_and(|at| now.steady.saturating_duration_since(at) >= SEEN_FOR);
+        if !seen {
+            self.set_notice("Read the note first: Ctrl+Enter works a moment after it appears");
+            return None;
+        }
+        if share && !armed {
+            if let Some(offer) = &mut self.offer {
+                offer.armed = Some(now);
+            }
+            self.show_offer(Stage::Armed);
+            return None;
+        }
+        self.show_offer(Stage::Used);
+        self.offer.take().map(|offer| offer.review)
+    }
+
+    /// Any key but Ctrl+Enter, a click, or the keyboard going elsewhere: a share that
+    /// waits for its second press is called off.
+    /// Returns whether one was.
+    pub fn disarm(&mut self) -> bool {
+        let armed = self
+            .offer
+            .as_mut()
+            .is_some_and(|offer| offer.armed.take().is_some());
+        if armed {
+            self.show_offer(Stage::Standing);
+        }
+        armed
+    }
+
+    /// Lets time pass: the second press of a share was not made in time, or the offer is
+    /// too old. Returns whether anything changed.
+    pub fn tick(&mut self, now: Clock) -> bool {
+        let Some(offer) = &self.offer else {
+            return false;
+        };
+        if now.passed(offer.since) >= OFFER_LASTS {
+            self.end_offer();
+            return true;
+        }
+        let late = offer.armed.is_some_and(|at| now.passed(at) >= SHARE_WAITS);
+        late && self.disarm()
+    }
+
+    /// Withdraws the offer unused: the panel closed, the screen locked, another message.
+    pub fn end_offer(&mut self) {
+        self.show_offer(Stage::Over);
+        self.offer = None;
+    }
+
+    /// Rewrites the offer's note for `stage`.
+    fn show_offer(&mut self, stage: Stage) {
+        let Some(offer) = &self.offer else {
+            return;
+        };
+        let note = offer.review.note(stage);
+        let (id, part) = (offer.message, offer.part);
+        // What the note says now has not been painted yet.
+        if let Some(offer) = &mut self.offer {
+            offer.painted = None;
+        }
+        if let Some(message) = self.messages.iter_mut().find(|m| m.id == id)
+            && let Body::Reply(reply) = &mut message.body
+            && let Some(Part::Note(old)) = reply.parts.get_mut(part)
+        {
+            *old = note;
+            reply.rewritten += 1;
+            message.revision += 1;
+        }
+    }
+
     fn add(&mut self, body: Body) {
         self.next_id += 1;
         self.messages.push(Message {
@@ -303,6 +431,8 @@ impl ChatModel {
         let typed = self.editor.is_typed();
         let prompt = self.editor.take()?;
         self.notice = None;
+        // The offer belongs to the answer above; it does not follow the user around.
+        self.end_offer();
         self.add(Body::User(prompt.clone()));
         self.add(Body::Reply(Reply::new()));
         self.phase = Phase::Running;
@@ -311,6 +441,46 @@ impl ChatModel {
             new: std::mem::take(&mut self.fresh),
             typed,
         })
+    }
+
+    /// Shows a `memory` event as notes, which are never spoken and which no model is
+    /// given, and makes the offer that goes with it.
+    fn memory_event(
+        &mut self,
+        op: MemoryOp,
+        id: Option<u32>,
+        text: &str,
+        local_only: bool,
+        undo: bool,
+    ) {
+        let Some(reply) = self.running_reply() else {
+            return;
+        };
+        let MemoryNotes { lines, offer } = memory_notes(op, id, text, local_only, undo);
+        reply.keep_pending();
+        let first = reply.parts.len();
+        let whole = first + lines.len();
+        for line in lines {
+            reply.push(Part::Note(line));
+        }
+        // No offer from a reply that was too long to show all of them.
+        let shown = reply.parts.len() == whole && !reply.truncated;
+        let message = self.messages.last().map_or(0, |m| m.id);
+        // One offer at a time: an earlier one is withdrawn.
+        self.end_offer();
+        if let Some((at, review)) = offer {
+            self.offer = Some(Offer {
+                review,
+                message,
+                part: first + at,
+                since: Clock::now(),
+                armed: None,
+                painted: None,
+            });
+            if !shown {
+                self.end_offer();
+            }
+        }
     }
 
     /// The reply being written, with its revision bumped.
@@ -329,6 +499,17 @@ impl ChatModel {
     /// Takes an event of the running reply. Returns the final reply (Markdown) when it is
     /// complete, for speaking.
     pub fn apply(&mut self, event: AiEvent) -> Option<String> {
+        if let AiEvent::Memory {
+            op,
+            id,
+            text,
+            local_only,
+            undo,
+        } = event
+        {
+            self.memory_event(op, id, &text, local_only, undo);
+            return None;
+        }
         let reply = self.running_reply()?;
         match event {
             AiEvent::Started { provider, .. } => {
@@ -370,17 +551,8 @@ impl ChatModel {
                 reply.push(Part::Note(format!("skipped {provider}: {note}")));
                 None
             }
-            AiEvent::Memory {
-                op,
-                text,
-                local_only,
-                undo,
-                ..
-            } => {
-                reply.keep_pending();
-                reply.push(Part::Note(memory_line(op, &text, local_only, undo)));
-                None
-            }
+            // Handled above.
+            AiEvent::Memory { .. } => None,
             AiEvent::Done {
                 provider, result, ..
             } => {
@@ -460,6 +632,7 @@ impl ChatModel {
         self.messages.clear();
         self.fresh = true;
         self.notice = None;
+        self.offer = None;
     }
 
     /// Whether the panel is waiting to start a new conversation.
@@ -471,6 +644,9 @@ impl ChatModel {
     /// Takes the Privacy Blackout state. Returns whether it changed.
     pub fn set_blackout(&mut self, on: bool) -> bool {
         self.notice = None;
+        if on {
+            self.end_offer();
+        }
         std::mem::replace(&mut self.blackout, on) != on
     }
 
@@ -513,6 +689,8 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     fn asked(text: &str) -> ChatModel {
@@ -853,8 +1031,10 @@ mod tests {
             [
                 "Remembered: I prefer dark wallpapers x \u{b7} Ctrl+Z undoes",
                 "Remembered (this machine only), replacing an older note: tea \u{b7} Ctrl+Z undoes",
+                "The entry above stays on this machine; trellis-ai memory edit 3 --shared shares it",
                 "Forgot: old note \u{b7} Ctrl+Z undoes",
-                "Kept for review, not used (not typed here): \u{201c}pasted words\u{201d} \u{b7} trellis-ai memory lists it",
+                "Untrusted text (not typed here), kept for review and not used; trellis-ai memory lists it. The text:",
+                "\u{201c}pasted words\u{201d}",
                 "Not remembered: it looks like a key.",
                 "Memory is not being used.",
             ]
@@ -870,6 +1050,303 @@ mod tests {
         assert_eq!((r.provider, &r.state), (None, &ReplyState::Done));
         assert_eq!(r.text(), "Forgot entry 3.");
         Ok(())
+    }
+
+    fn memory(op: MemoryOp, id: Option<u32>, text: &str, local_only: bool) -> AiEvent {
+        AiEvent::Memory {
+            op,
+            id,
+            text: text.into(),
+            local_only,
+            undo: false,
+        }
+    }
+
+    /// The notes of the newest reply.
+    fn notes(m: &ChatModel) -> Vec<String> {
+        reply(m).map_or_else(
+            |_| Vec::new(),
+            |r| {
+                r.parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        Part::Note(note) => Some(note.clone()),
+                        Part::Text(_) => None,
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    /// Note `n` of the newest reply, or nothing.
+    fn note(m: &ChatModel, n: usize) -> String {
+        notes(m).get(n).cloned().unwrap_or_default()
+    }
+
+    /// Whether any note still tells the user to press Ctrl+Enter.
+    fn offers(m: &ChatModel) -> bool {
+        notes(m).iter().any(|note| {
+            note.contains("Ctrl+Enter accepts")
+                || note.contains("Ctrl+Enter, pressed twice")
+                || note.contains("Press Ctrl+Enter")
+        })
+    }
+
+    /// A model whose last answer put "pasted words" on the review list as entry 4.
+    fn pending() -> ChatModel {
+        let mut m = asked("remember that ...");
+        let spoken = m.apply(memory(MemoryOp::Pending, Some(4), "pasted words", false));
+        assert_eq!(spoken, None, "a waiting entry is never spoken");
+        m.run_ended("");
+        m.offer_painted(Instant::now());
+        m
+    }
+
+    /// A model whose last answer saved "tea" as local-only entry 5.
+    fn local() -> ChatModel {
+        let mut m = asked("remember privately that ...");
+        m.apply(memory(MemoryOp::Saved, Some(5), "tea", true));
+        m.run_ended("");
+        m.offer_painted(Instant::now());
+        m
+    }
+
+    /// This many milliseconds from now, on both clocks.
+    fn at(ms: u64) -> Clock {
+        let later = Duration::from_millis(ms);
+        Clock {
+            steady: Instant::now() + later,
+            wall: std::time::SystemTime::now() + later,
+        }
+    }
+
+    fn after(seconds: u64) -> Clock {
+        at(seconds * 1000)
+    }
+
+    /// A frame is drawn `seconds` from now.
+    fn paint(m: &mut ChatModel, seconds: u64) {
+        m.offer_painted(after(seconds).steady);
+    }
+
+    #[test]
+    fn ctrl_enter_accepts_the_waiting_entry_on_show_once() {
+        let mut m = pending();
+        assert!(note(&m, 0).starts_with("Untrusted text") && offers(&m));
+        assert_eq!(note(&m, 1), "\u{201c}pasted words\u{201d}");
+        let review = Review {
+            id: 4,
+            text: "pasted words".into(),
+            share: false,
+        };
+        let before = m.messages().last().map(|m| m.revision);
+        assert_eq!(m.confirm(after(1), true), Some(review));
+        // The note is rewritten (and drawn again): it says what was pressed, not what to press.
+        assert!(!offers(&m), "{:?}", notes(&m));
+        assert!(note(&m, 0).contains("You pressed Ctrl+Enter"));
+        assert_ne!(m.messages().last().map(|m| m.revision), before);
+        assert_eq!(m.confirm(after(2), true), None);
+        assert!(m.notice().is_some_and(|n| n.starts_with("Nothing here")));
+    }
+
+    #[test]
+    fn what_is_not_shown_whole_is_not_offered() {
+        let long = "x".repeat(301);
+        for (id, text) in [
+            (Some(4), "pasted\u{202e} words"),
+            (Some(4), "two\nlines"),
+            (Some(4), long.as_str()),
+            (None, "pasted words"),
+        ] {
+            let mut m = asked("remember that ...");
+            m.apply(memory(MemoryOp::Pending, id, text, false));
+            assert!(!offers(&m), "{text}");
+            assert!(note(&m, 0).contains("trellis-ai memory lists it"), "{text}");
+            assert_eq!(m.confirm(after(1), true), None, "{text}");
+        }
+        // An entry that is shared, removed or refused has nothing to offer either.
+        let mut m = asked("remember that ...");
+        m.apply(memory(MemoryOp::Saved, Some(5), "tea", false));
+        m.apply(memory(MemoryOp::Removed, Some(5), "tea", true));
+        m.apply(memory(MemoryOp::Refused, Some(5), "no", true));
+        assert!(!offers(&m));
+        assert_eq!(m.confirm(after(1), true), None);
+    }
+
+    #[test]
+    fn ctrl_enter_does_nothing_to_memory_while_a_message_is_being_written() {
+        for mut m in [pending(), local()] {
+            for draft in ["and another thing", " "] {
+                m.editor.insert(draft);
+                assert_eq!(m.confirm(after(1), true), None);
+                assert_eq!(m.confirm(after(2), true), None, "nor on a second press");
+                assert!(m.notice().is_some_and(|n| n.contains("being written")));
+                // The draft stays, nothing was sent, and the offer still stands.
+                assert_eq!(m.editor.text(), draft);
+                assert_eq!(m.phase(), Phase::Idle);
+                assert!(offers(&m));
+                let _ = m.editor.take();
+            }
+        }
+    }
+
+    #[test]
+    fn sharing_takes_two_separate_presses() {
+        let share = Review {
+            id: 5,
+            text: "tea".into(),
+            share: true,
+        };
+        let mut m = local();
+        assert!(note(&m, 1).starts_with("Ctrl+Enter, pressed twice"));
+        // The first press only changes the note, which then says where the text will go.
+        assert_eq!(m.confirm(after(1), true), None);
+        assert!(note(&m, 1).contains("is sent to cloud providers"));
+        assert!(note(&m, 1).contains("cannot be called back"));
+        paint(&mut m, 1);
+        assert_eq!(m.confirm(after(2), true), Some(share.clone()));
+        assert!(!offers(&m), "{:?}", notes(&m));
+
+        // Any other key between the two calls it off.
+        let mut m = local();
+        assert_eq!(m.confirm(after(1), true), None);
+        assert!(m.disarm());
+        assert!(note(&m, 1).starts_with("Ctrl+Enter, pressed twice"));
+        paint(&mut m, 1);
+        assert_eq!(m.confirm(after(2), true), None, "a first press again");
+        assert!(note(&m, 1).starts_with("Press Ctrl+Enter again"));
+        // So do ten seconds.
+        let due = m.offer_deadline();
+        assert_eq!(due.map(|at| at <= after(13).steady), Some(true));
+        assert!(m.tick(after(12)));
+        assert!(note(&m, 1).starts_with("Ctrl+Enter, pressed twice"));
+        let mut m = local();
+        assert_eq!(m.confirm(after(1), true), None);
+        paint(&mut m, 1);
+        assert_eq!(m.confirm(after(11), true), None, "too late: called off");
+        assert!(note(&m, 1).starts_with("Ctrl+Enter, pressed twice"));
+        paint(&mut m, 11);
+        assert_eq!(m.confirm(after(12), true), None, "a first press again");
+        paint(&mut m, 12);
+        assert_eq!(m.confirm(after(13), true), Some(share));
+    }
+
+    #[test]
+    fn a_press_counts_only_for_a_note_that_was_painted_and_could_be_read() {
+        // Not painted at all: the event and the key came in the same pass of the loop.
+        let mut m = asked("remember that ...");
+        m.apply(memory(MemoryOp::Pending, Some(4), "pasted words", false));
+        assert_eq!(m.confirm(after(5), true), None);
+        assert!(
+            m.notice()
+                .is_some_and(|n| n.starts_with("Read the note first"))
+        );
+        assert!(offers(&m), "it still stands");
+        // Painted, but only just.
+        paint(&mut m, 5);
+        assert_eq!(m.confirm(at(5_600), true), None);
+        assert!(m.confirm(at(5_800), true).is_some());
+
+        // The same for the second press of a share, counted from its warning.
+        let mut m = local();
+        assert_eq!(m.confirm(after(1), true), None);
+        assert_eq!(
+            m.confirm(after(3), true),
+            None,
+            "the warning was never painted"
+        );
+        paint(&mut m, 3);
+        assert_eq!(m.confirm(at(3_600), true), None, "nor read");
+        assert!(
+            note(&m, 1).starts_with("Press Ctrl+Enter again"),
+            "still asked"
+        );
+        assert!(m.confirm(at(3_800), true).is_some());
+        // And a first press right after the offer appeared primes nothing.
+        let mut m = asked("remember privately that ...");
+        m.apply(memory(MemoryOp::Saved, Some(5), "tea", true));
+        paint(&mut m, 0);
+        assert_eq!(m.confirm(at(300), true), None);
+        assert!(note(&m, 1).starts_with("Ctrl+Enter, pressed twice"));
+    }
+
+    #[test]
+    fn time_asleep_counts_against_an_offer() {
+        // The steady clock stood still while the laptop slept; the wall clock did not.
+        let woke = |wall_seconds: i64| {
+            let now = Clock::now();
+            let jump = Duration::from_secs(wall_seconds.unsigned_abs());
+            Clock {
+                steady: now.steady + Duration::from_secs(1),
+                wall: if wall_seconds < 0 {
+                    now.wall - jump
+                } else {
+                    now.wall + jump
+                },
+            }
+        };
+        let mut m = pending();
+        assert!(!m.tick(woke(100)) && offers(&m));
+        assert!(m.tick(woke(121)));
+        assert!(!offers(&m), "{:?}", notes(&m));
+        // A clock set back by more than the limit is no better known: the offer ends too.
+        let mut m = pending();
+        assert_eq!(m.confirm(woke(-300), true), None);
+        assert_eq!(m.offer_message(), None);
+        // A share that waited for its second press through a nap is called off.
+        let mut m = local();
+        assert_eq!(m.confirm(after(1), true), None);
+        paint(&mut m, 1);
+        assert_eq!(m.confirm(woke(15), true), None);
+        assert!(note(&m, 1).starts_with("Ctrl+Enter, pressed twice"));
+    }
+
+    #[test]
+    fn an_offer_ends_and_its_note_stops_naming_the_chord() {
+        // After two minutes.
+        let mut m = pending();
+        assert!(!m.tick(after(119)) && offers(&m));
+        assert!(m.tick(after(121)));
+        assert!(!offers(&m), "{:?}", notes(&m));
+        assert_eq!(m.confirm(after(122), true), None);
+        let mut m = local();
+        assert_eq!(m.confirm(after(121), true), None, "without a tick, too");
+        assert!(note(&m, 1).starts_with("The entry above stays on this machine"));
+        // When its note is out of sight nothing happens, and it still stands.
+        let mut m = pending();
+        assert_eq!(m.confirm(after(1), false), None);
+        assert!(m.notice().is_some_and(|n| n.contains("a note you can see")));
+        assert!(offers(&m) && m.offer_message().is_some());
+        // When the panel closes or the screen locks (the app calls this for both).
+        m.end_offer();
+        assert!(!offers(&m) && m.offer_message().is_none());
+        assert_eq!(m.confirm(after(1), true), None);
+        // With Privacy Blackout.
+        let mut m = pending();
+        m.set_blackout(true);
+        assert_eq!(m.confirm(after(1), true), None);
+        m.set_blackout(false);
+        assert!(!offers(&m));
+        assert_eq!(m.confirm(after(1), true), None);
+        // With the next message: the old note is rewritten before the new ones follow.
+        let mut m = pending();
+        m.editor.insert("thanks");
+        assert!(m.submit().is_some());
+        assert_eq!(m.offer_message(), None);
+        let old = m.messages().iter().rev().nth(2).map(|m| &m.body);
+        assert!(
+            matches!(old, Some(Body::Reply(r)) if matches!(r.parts.first(),
+                Some(Part::Note(n)) if n.contains("trellis-ai memory lists it"))),
+            "{old:?}"
+        );
+        // A newer offer in the same answer supersedes an older one.
+        m.apply(memory(MemoryOp::Pending, Some(4), "pasted words", false));
+        m.apply(memory(MemoryOp::Saved, Some(5), "tea", true));
+        assert!(note(&m, 0).contains("trellis-ai memory lists it"));
+        assert!(note(&m, 3).starts_with("Ctrl+Enter, pressed twice"));
+        // With a new conversation.
+        m.new_conversation();
+        assert_eq!(m.confirm(after(1), true), None);
     }
 
     #[test]

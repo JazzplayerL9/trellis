@@ -16,7 +16,6 @@ use of `trellis-conjure` on the laptop. `cargo mutants` and Miri were not run fo
 
 Being built on branches, not in `dev`:
 
-- Accepting and sharing remembered entries from the chat panel
 - Widgets kept in the tools menu, on the screen, or both
 - Terminal commands the user approves one by one
 - Push-to-talk
@@ -135,6 +134,7 @@ checked. The full text of Session 19 and earlier is in the
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
 | Power menu: a short press of the power button or `Super+Escape` opens Lock, Sleep, Restart, Shut down, Log out | full `verify.sh`; 37 deliberate breaks caught; not tried on hardware | `2b8bd98`, merge `a6671f2` |
+| Memory in the chat panel: `Ctrl+Enter` accepts a waiting entry, or shares a local one after a second press; independent security review, its findings fixed | full `verify.sh`; 91 of 92 breaks caught, one does not compile | `5c92a1a`, `3d2ff1d`, `f1cd33a` |
 | AI memory: written only from the user's own typed words or the command, with labels and a review list | full `verify.sh`; 59 of 60 breaks caught, one does not compile | `948476d`, merge `1b05a46` |
 | Smoother voice in `trellis-speak`: no gaps inside sentences, but speech starts later | full `verify.sh`; 11 breaks caught; approved by ear on the laptop | `e157658` |
 

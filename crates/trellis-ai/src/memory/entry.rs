@@ -60,7 +60,9 @@ pub struct Entry {
     pub provider: Option<AiProvider>,
     /// The labels of the text itself ([`Labels`]), set by code. `untrusted` means the words
     /// may not be the user's own (pasted, recalled, from outside the panel, unknown), and
-    /// such an entry is never given to a model, approved or not. Missing means every label.
+    /// such an entry is given to a model only once the user accepted its exact text in the
+    /// chat panel ([`Self::accepted`]); approval alone is not enough. Missing means every
+    /// label.
     #[serde(default)]
     pub labels: Labels,
     /// The labels of the conversation it was saved from, as the ledger knew them: the
@@ -77,6 +79,14 @@ pub struct Entry {
     /// Accepting never removes a label. Missing means no.
     #[serde(default)]
     pub approved: bool,
+    /// The record of the user accepting this text in the chat panel, where it was shown
+    /// whole and marked as untrusted: the fingerprint ([`Self::check`]) of the text they
+    /// accepted. It lets an `untrusted` entry be used while the label, and so where the
+    /// words came from, stays on record. It counts only while the text is still that text
+    /// ([`Self::is_accepted`]), so any change to the text drops it. Missing in files
+    /// written before it existed, and in every entry that was typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<String>,
 }
 
 /// The careful default for a missing `local_only`.
@@ -99,6 +109,12 @@ impl Entry {
     #[must_use]
     pub fn check(&self) -> String {
         fingerprint(&self.text)
+    }
+
+    /// Whether the user accepted exactly the text this entry has now in the chat panel.
+    #[must_use]
+    pub fn is_accepted(&self) -> bool {
+        self.accepted.as_deref() == Some(self.check().as_str())
     }
 }
 
@@ -242,7 +258,20 @@ mod tests {
             conversation: Labels::NONE,
             local_only: false,
             approved: true,
+            accepted: None,
         }
+    }
+
+    #[test]
+    fn an_acceptance_counts_only_for_the_text_it_was_given_for() {
+        let mut e = entry("");
+        assert!(!e.is_accepted());
+        e.accepted = Some(e.check());
+        assert!(e.is_accepted());
+        e.text.push('y');
+        assert!(!e.is_accepted(), "the text changed");
+        e.accepted = Some("yes".into());
+        assert!(!e.is_accepted(), "not a fingerprint of this text");
     }
 
     #[test]

@@ -16,9 +16,6 @@ pub enum Command {
     Close,
     /// Send the message.
     Send,
-    /// Say yes to what Trellis is asking about. Its own chord, never plain Enter: that sends a
-    /// message, and a habit must not approve anything. It never sends one.
-    Confirm,
     /// Stop the running reply.
     Stop,
     /// Start a new conversation.
@@ -29,6 +26,10 @@ pub enum Command {
     Paste,
     /// Put the last memory change back (`trellis-ai memory undo`).
     MemoryUndo,
+    /// Approve what the AI proposed, or, when nothing is proposed, accept the waiting memory
+    /// entry on show or share the local-only one. Never plain Enter: that sends a message,
+    /// and a habit must not approve anything. It never sends one.
+    Confirm,
     /// Insert this text.
     Insert(String),
     /// Move the cursor.
@@ -43,6 +44,22 @@ pub enum Command {
     Page(bool),
     /// Scroll to the oldest message (`true`) or the newest.
     Edge(bool),
+}
+
+impl Command {
+    /// Whether it happens again while its key is held.
+    #[must_use]
+    pub const fn repeats(&self) -> bool {
+        matches!(
+            self,
+            Self::Insert(_)
+                | Self::Move(_)
+                | Self::Delete(_)
+                | Self::Up
+                | Self::Down
+                | Self::Page(_)
+        )
+    }
 }
 
 /// The modifiers held with a key.
@@ -159,6 +176,25 @@ mod tests {
             command_for(k::KEY_Escape, "\u{1b}", NONE),
             Some(Command::Close)
         );
+    }
+
+    #[test]
+    fn only_ctrl_enter_confirms() {
+        let both = Mods {
+            shift: true,
+            ctrl: true,
+            ..NONE
+        };
+        for sym in [k::KEY_Return, k::KEY_KP_Enter] {
+            assert_eq!(command_for(sym, "\r", CTRL), Some(Command::Confirm));
+            assert_eq!(command_for(sym, "\r", NONE), Some(Command::Send));
+            let with_alt = Mods { alt: true, ..CTRL };
+            assert_eq!(command_for(sym, "\r", with_alt), None);
+            for mods in [SHIFT, both] {
+                let got = command_for(sym, "\r", mods);
+                assert_eq!(got, Some(Command::Insert("\n".into())), "{mods:?}");
+            }
+        }
     }
 
     #[test]

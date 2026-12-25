@@ -50,6 +50,7 @@ pub mod ai_voice_config;
 pub mod capture;
 pub mod chat_signal;
 pub mod claude_cli;
+pub mod clock;
 pub mod config;
 pub mod confirm;
 pub mod conjure;

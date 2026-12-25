@@ -19,7 +19,7 @@
 //! | the message | the entry |
 //! | :-- | :-- |
 //! | typed in the panel, key by key | the user's words: saved by code from the typed text alone and in use at once, whatever the conversation has read, since no model words it |
-//! | pasted or recalled in the panel, or not from the panel at all (`trellis-ai ask` in a terminal, a script; also `--origin panel-typed` from anything but the panel's own program, [`MessageOrigin::believed`]) | labelled `untrusted`, on the **review list**: never given to a model, and accepting it does not change that. Only the user typing it again does |
+//! | pasted or recalled in the panel, or not from the panel at all (`trellis-ai ask` in a terminal, a script; also `--origin panel-typed` from anything but the panel's own program, [`MessageOrigin::believed`]) | labelled `untrusted`, on the **review list**: never given to a model until the user accepts it with Ctrl+Enter in the panel, which shows its whole text ([`crate::memory::store::Store::confirm_shown`]), or types it again |
 //! | a remember message with a privacy word anywhere ("privately", "local only", "this machine", ...; [`crate::memory::intent::asks_to_stay_here`]) | also stored as local only |
 //!
 //! Every entry also records the labels the conversation had when it was saved, as part of
@@ -328,7 +328,8 @@ impl<'a> MemorySession<'a> {
             let answer = format!(
                 "Kept for review as entry {id}, but not used: pasted text, and text that \
                  did not come from the chat panel's keyboard, is not taken as your own \
-                 words. To use it, type it here, or in a terminal type it and accept it \
+                 words. To use it, accept it in the chat panel while the note offers \
+                 Ctrl+Enter, or type it here, or in a terminal type it and accept it \
                  (`trellis-ai memory edit {id} --text \"...\"`, then `trellis-ai memory \
                  approve {id}`). `trellis-ai memory forget {id}` drops it."
             );
