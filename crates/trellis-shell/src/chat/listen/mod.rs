@@ -49,7 +49,7 @@ use switch::{Cut, Switch};
 use transcript::Said;
 
 /// A press shorter than this is a tap by someone who expects to talk after it.
-const TAP: Duration = Duration::from_millis(300);
+pub const TAP: Duration = Duration::from_millis(300);
 
 /// How long the microphone may send nothing at all before it counts as missing.
 const NO_SOUND: Duration = Duration::from_millis(2500);

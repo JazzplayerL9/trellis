@@ -34,6 +34,10 @@ mod idle;
 mod live_settings;
 // The stand-in microphone is a variable that release builds do not read.
 #[cfg(debug_assertions)]
+#[path = "quiet.rs"]
+mod quiet;
+// The stand-in microphone is a variable that release builds do not read.
+#[cfg(debug_assertions)]
 #[path = "spoken.rs"]
 mod spoken;
 

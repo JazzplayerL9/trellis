@@ -137,7 +137,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Enter` | Terminal |
 | `Super+R` | Launcher |
 | `Super+Space` | AI chat panel, open or close |
-| `Super+Ctrl+Space`, held | Talk to the AI; let go to send |
+| `Super+Ctrl+Space`, held | Talk to the AI without a window; let go to send, tap to stop it |
 | `Super+N` | Note about this window, for the Workshop |
 | `Super+Shift+D` | The drawer with your widgets, open or close |
 | `Super+Shift+W` | Hide all widgets, or bring them back |

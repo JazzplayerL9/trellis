@@ -271,6 +271,7 @@ fn render_nested_frame(
             VoiceState::Off
         },
         quota_remaining_pct: None,
+        chat: trellis_proto::chat_presence::ChatPresence::default(),
     };
     let wanted = server.state().base_frame(privacy.clone(), ai);
 

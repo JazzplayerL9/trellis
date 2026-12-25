@@ -663,6 +663,40 @@ impl ChatModel {
         }
     }
 
+    /// Says in the chat that a proposal was not decided in time.
+    pub fn note_expired(&mut self) {
+        let Some(message) = self.messages.last_mut() else {
+            return;
+        };
+        message.revision += 1;
+        if let Body::Reply(reply) = &mut message.body {
+            reply.keep_pending();
+            reply.push(Part::Note(
+                "A proposal waited for you and has expired; nothing was done".to_owned(),
+            ));
+        }
+    }
+
+    /// How the newest reply stands.
+    fn newest(&self) -> Option<&ReplyState> {
+        match &self.messages.last()?.body {
+            Body::Reply(reply) => Some(&reply.state),
+            Body::User(_) | Body::Mark(_) => None,
+        }
+    }
+
+    /// Whether the newest reply failed.
+    #[must_use]
+    pub fn has_failed(&self) -> bool {
+        matches!(self.newest(), Some(ReplyState::Failed(_)))
+    }
+
+    /// Whether the user stopped the newest reply.
+    #[must_use]
+    pub fn was_stopped(&self) -> bool {
+        self.newest() == Some(&ReplyState::Stopped)
+    }
+
     /// Ends the running reply with `reason`.
     pub fn fail(&mut self, reason: &str) {
         if let Some(reply) = self.running_reply() {

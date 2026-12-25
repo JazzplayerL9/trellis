@@ -17,6 +17,8 @@ use crate::actions::ActionDesk;
 mod confirm;
 mod documents;
 
+pub mod presence;
+
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
 const BROADCAST_CAPACITY: usize = 256;
 
@@ -32,6 +34,8 @@ struct BrokerInner {
     health: HealthRingBuffer,
     /// Connections that say they listen to the user.
     listeners: usize,
+    /// The connection that said last what the chat does.
+    chat_owner: Option<presence::Owner>,
 }
 
 impl BrokerInner {
@@ -130,6 +134,7 @@ impl SupervisorBroker {
             sleep_lock: SleepLockMachine::new(),
             health,
             listeners: 0,
+            chat_owner: None,
         };
 
         Self {
@@ -414,7 +419,7 @@ impl SupervisorBroker {
                         message: "request blocked: Privacy Blackout Mode is active".to_owned(),
                     };
                 }
-                let snapshot = Self::snapshot_from(&guard);
+                let snapshot = Self::snapshot_from(&guard).for_role(role);
                 drop(guard);
                 IpcResponse::Snapshot(Box::new(snapshot))
             }
@@ -487,6 +492,8 @@ impl SupervisorBroker {
             IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
             IpcRequest::PublishPowerState(power) => self.publish_power_state(role, power).await,
             IpcRequest::PublishVoiceState(v) => self.publish_voice_state(role, v, false).await,
+            // The server itself takes this one: it ends with the connection.
+            IpcRequest::PublishChatPresence(_) => denied("only the chat may say what it does"),
         }
     }
 
@@ -813,6 +820,9 @@ impl SupervisorBroker {
         } else if guard.ai.voice_state == VoiceState::BlackoutSevered {
             // Whoever still says so then is believed: better a warning too many.
             guard.ai.voice_state = guard.voice_state();
+        }
+        if new_privacy.active || new_privacy.session_locked {
+            guard.forget_chat();
         }
         // Notify connection loops FIRST so AI/MCP sockets sever immediately.
         if new_privacy.active {

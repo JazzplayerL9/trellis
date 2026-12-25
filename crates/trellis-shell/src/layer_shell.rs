@@ -146,6 +146,8 @@ pub enum BarWidgetHit {
     Power,
     /// Tools pill: click opens the Rhai `UiNode` slide-out drawer (`trellis-shell --drawer`).
     Tools,
+    /// AI status: click opens the chat panel (`trellis-shell --chat`).
+    Ai,
 }
 
 /// Hit-tests logical pointer `x` against the interactive right-side bar widget spans.
@@ -163,6 +165,8 @@ pub fn hit_test_bar_widgets(x: f64, regions: &BarHitRegions) -> Option<BarWidget
         Some(BarWidgetHit::Power)
     } else if check(regions.tools) {
         Some(BarWidgetHit::Tools)
+    } else if check(regions.ai) {
+        Some(BarWidgetHit::Ai)
     } else {
         None
     }
@@ -636,9 +640,10 @@ fn paint_right_segments(
         } else {
             theme.muted
         };
-        right = p
-            .right_label(right, &format_ai_pill(snapshot), col)
-            .saturating_sub(gap);
+        let col = segments::ai_color(snapshot, &theme).unwrap_or(col);
+        let x0 = p.right_label(right, &format_ai_pill(snapshot), col);
+        regions.ai = Some((x0.saturating_sub(slop), right.saturating_add(slop)));
+        right = x0.saturating_sub(gap);
     }
 
     // Stay awake (`trellis-awake`, `Super+Shift+A`, or an app's idle inhibitor).
@@ -653,7 +658,7 @@ fn paint_right_segments(
 }
 
 /// Paints what must be unmistakable, in words in every style, ending at `right`: Privacy
-/// Blackout, and the microphone being open for the AI. Returns where the next widget would end.
+/// Blackout, and the microphone being open for the AI; then the chat's caption. Returns where the next widget would end.
 fn paint_alerts(p: &mut BarPainter<'_, '_>, snapshot: &StateSnapshot, mut right: u32) -> u32 {
     let (theme, gap) = (*p.theme, p.px(SEGMENT_GAP));
     let blackout = snapshot.privacy.active;
@@ -667,6 +672,10 @@ fn paint_alerts(p: &mut BarPainter<'_, '_>, snapshot: &StateSnapshot, mut right:
                 .right_pill(right, label, color, theme.background)
                 .saturating_sub(gap);
         }
+    }
+    // Last, so that nothing moves when it comes and goes.
+    if let Some(words) = snapshot.ai.chat.caption.as_ref().filter(|_| !blackout) {
+        right = p.right_label(right, words, theme.muted).saturating_sub(gap);
     }
     right
 }
@@ -812,6 +821,9 @@ fn format_audio_pill(
 fn format_ai_pill(snapshot: &StateSnapshot) -> String {
     if snapshot.privacy.active || snapshot.ai.voice_state == VoiceState::BlackoutSevered {
         return "AI off".to_owned();
+    }
+    if let Some(word) = snapshot.ai.chat.word() {
+        return word.to_owned();
     }
     match snapshot.ai.provider_mode {
         AiProviderMode::Local => "AI local".to_owned(),
@@ -1072,6 +1084,9 @@ impl LayerBarState {
             }
             Some(BarWidgetHit::Tools) => {
                 spawn_detached("trellis-shell", &["--drawer"]);
+            }
+            Some(BarWidgetHit::Ai) => {
+                spawn_detached("trellis-shell", &["--chat"]);
             }
             None => {}
         }

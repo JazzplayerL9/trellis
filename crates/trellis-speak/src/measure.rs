@@ -43,6 +43,7 @@ pub fn measure(
         let piece = match event {
             Event::Failed(why) => return Err(why),
             Event::Piece(piece) => piece,
+            Event::Silent => continue,
         };
         if report.is_empty() {
             let _ = writeln!(

@@ -68,6 +68,8 @@ mod listening;
 pub mod markdown;
 pub mod model;
 pub mod offer;
+pub mod presence;
+mod quiet;
 pub mod render;
 pub mod resident;
 pub mod runner;

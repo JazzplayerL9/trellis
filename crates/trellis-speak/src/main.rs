@@ -117,10 +117,10 @@ fn main() -> ExitCode {
     );
     let output = Output::start(player, voice.sample_rate(), failed);
     tell(&SpeechEvent::Ready);
-    requests.run(&voice, &output, IDLE_EXIT, &|event| {
-        if let Event::Failed(why) = event {
-            failed(why);
-        }
+    requests.run(&voice, &output, IDLE_EXIT, &|event| match event {
+        Event::Failed(why) => failed(why),
+        Event::Silent => tell(&SpeechEvent::Silent),
+        Event::Piece(_) => {}
     });
     ExitCode::SUCCESS
 }
