@@ -315,6 +315,8 @@ mod tests {
         for (text, why) in [
             ("https://127.0.0.1/", Refused::Host),
             ("https://127.1/", Refused::Host),
+            ("https://10.0.0.12/", Refused::Host),
+            ("https://a.example.0x7f/", Refused::Host),
             ("https://0x7f.1/", Refused::Host),
             ("https://2130706433/", Refused::Host),
             ("https://[::1]/", Refused::Port),

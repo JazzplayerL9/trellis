@@ -49,7 +49,7 @@ found() { echo '{"type":"user","message":{"content":[]},"tool_use_result":{"quer
 done_() { echo '{"type":"result","subtype":"success","is_error":false,"result":"8 newton metres","session_id":"s","usage":{"server_tool_use":{"web_search_requests":0}}}'; }
 case $(cat "$D/mode") in
 found) init '"WebSearch"'; call WebSearch '{"query":"M6 bolt torque"}'; found; done_ ;;
-unreadable) init '"WebSearch"'; call WebSearch '{"q":5}'; found; done_ ;;
+unreadable) init '"WebSearch"'; call WebSearch '{"query":"M6"}'; found; call WebSearch '{"q":5}'; found; done_ ;;
 many) init '"WebSearch"'; for n in 1 2 3 4 5; do call WebSearch '{"query":"again"}'; done; exec sleep 60 ;;
 hang) init '"WebSearch"'; exec sleep 60 ;;
 fail) echo 'no network' >&2; exit 1 ;;
@@ -317,6 +317,10 @@ async fn only_what_was_typed_goes_in() -> TestResult {
             let text = rig.sent()?;
             assert!(!text.contains("SECRET"), "{kind:?}: {text}");
             assert!(text.contains(TYPED), "{kind:?}: {text}");
+            if kind == Kind::Claude {
+                let limit = "CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION=3";
+                assert!(text.contains(limit), "{text}");
+            }
             sent.push(text.replace(&rig.dir.display().to_string(), "DIR"));
         }
         assert!(sent.first() == sent.last(), "{kind:?}: {sent:?}");
@@ -416,7 +420,11 @@ async fn claude_with_another_tool_or_unreadable_words() -> TestResult {
     let rig = Rig::new(Kind::Claude, "unreadable")?;
     let mut panel = rig.panel(&[TYPED]).await?;
     rig.look_up().await??;
-    assert_eq!(words(&panel.web().await?), [None], "said, not left out");
+    assert_eq!(
+        words(&panel.web().await?),
+        [Some("M6"), None],
+        "said, not left out"
+    );
     Ok(())
 }
 

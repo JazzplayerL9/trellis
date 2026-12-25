@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use trellis_sandbox::NetworkAccess;
 use trellis_supervisor::web::fetch::{MAX_PAGE_BYTES, MAX_REDIRECTS, PageFetcher};
 use trellis_test_support::install_executable;
 use trellis_test_support::scratch::ScratchDir;
@@ -15,8 +16,8 @@ use trellis_web::address::Address;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// Runs what comes after `--`, without a sandbox.
-const NO_SANDBOX: &str = "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n";
+/// Runs what comes after `--`, without a sandbox, and notes what it was asked for.
+const NO_SANDBOX: &str = "#!/bin/sh\necho \"$*\" >> \"${0%/*}/launched\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n";
 
 /// Says what it was given.
 const TEXT: &str = "#!/bin/sh\nprintf 'TEXT:'\ncat\n";
@@ -153,6 +154,18 @@ async fn the_request_says_nothing_and_goes_to_the_checked_address() -> TestResul
     );
     let html = bench.fetch("https://a.example.com/rel", None).await?;
     assert_eq!(html, "TEXT:<p>hi");
+    // curl gets one port, what reads the page gets no network.
+    let launched = std::fs::read_to_string(bench.dir.join("launched"))?;
+    let (port, none) = (NetworkAccess::ConnectTo(443), NetworkAccess::Denied);
+    for line in launched.lines() {
+        let network = if line.contains("--resolve") {
+            port
+        } else {
+            none
+        };
+        let words: Vec<&str> = line.split(' ').collect();
+        assert!(words.contains(&network.to_wire().as_str()), "{line}");
+    }
     let asked = bench.asked.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(
         *asked,
