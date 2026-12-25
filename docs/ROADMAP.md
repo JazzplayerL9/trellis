@@ -8,7 +8,6 @@ what was.
 
 On branches, not in `dev`:
 
-- **Accepting remembered entries in the chat panel.** The memory itself is in `dev`.
 - **Widgets** kept in the tools menu, on the screen, or both.
 - **Terminal commands**, each approved by the user.
 - **MCP servers for the AI** in separate workshop chats, which cannot reach the user's files, memory, calendar or the web.

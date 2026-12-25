@@ -298,6 +298,8 @@ pub struct MessageLayout {
     finished: Vec<Section>,
     /// How many parts those are.
     parts: usize,
+    /// The reply's count of changed parts ([`Reply::rewritten`]) those were laid out at.
+    rewritten: u64,
     /// The blocks of the text still being written.
     blocks: Vec<LaidBlock>,
     header: Vec<Section>,
@@ -331,6 +333,12 @@ impl MessageLayout {
     }
 
     fn reply(&mut self, reply: &Reply, width: u32, fonts: &Fonts) {
+        if self.rewritten != reply.rewritten {
+            // A part that was already laid out says something else now: start over.
+            self.finished.clear();
+            self.blocks.clear();
+            (self.parts, self.rewritten) = (0, reply.rewritten);
+        }
         let pending = reply.pending_text();
         let writing = !pending.trim().is_empty();
         let who = reply
@@ -487,6 +495,25 @@ mod tests {
             let want = format!("trellis{}", text.replace(' ', ""));
             assert_eq!(seen, want, "width {width}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_note_that_was_rewritten_is_laid_out_again() -> Result<(), TextError> {
+        let fonts = fonts()?;
+        let parts = vec![Part::Note("press it".into()), Part::Text("ok".into())];
+        let mut message = reply(parts, ReplyState::Done);
+        let mut layout = MessageLayout::default();
+        layout.update(&message, 400, &fonts);
+        if let Body::Reply(reply) = &mut message.body
+            && let Some(part) = reply.parts.first_mut()
+        {
+            *part = Part::Note("it is over".into());
+            reply.rewritten += 1;
+        }
+        layout.update(&message, 400, &fonts);
+        let lines: Vec<Line> = layout.sections().flat_map(|s| s.iter().cloned()).collect();
+        assert_eq!(shown(&lines), ["trellis", "\u{b7} it is over", "ok"]);
         Ok(())
     }
 

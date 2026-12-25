@@ -3,7 +3,9 @@
 //! # Which entries
 //! An entry is given to a provider only if all of this holds, checked here in code:
 //! * the user accepted its exact text, and its words are the user's own: an entry labelled
-//!   `untrusted` (pasted, of outside or unknown origin) is never given, accepted or not
+//!   `untrusted` (pasted, of outside or unknown origin) is given only if the user accepted
+//!   that exact text in the chat panel, where it was shown whole
+//!   ([`crate::memory::entry::Entry::is_accepted`]); `memory approve` is not enough
 //!   ([`crate::memory::store::held`], which also keeps back anything that looks like a
 //!   secret or is over-long, however it got into the file);
 //! * it is not `local_only`, or the provider is the local model **and that model runs on
@@ -319,6 +321,7 @@ mod tests {
             conversation: Labels::NONE,
             local_only: false,
             approved: true,
+            accepted: None,
         }
     }
 

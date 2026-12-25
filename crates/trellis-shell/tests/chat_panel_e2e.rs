@@ -3,7 +3,8 @@
 //! Each boots an in-process headless `trellis-comp` in a throwaway directory and presses keys
 //! through the compositor's real keybind path, which starts the freshly built `trellis-shell
 //! --chat` with a cleared environment. `trellis-ai` is a shell script that records what it was
-//! asked and answers with `ask --events` lines. The window that had the keyboard before is the
+//! asked and answers with `ask --events` lines (first those in the file `memory-events`, if a
+//! test wrote one). The window that had the keyboard before is the
 //! real `Super+N` note popup, so "focus goes back" is proved by typing into it. Nothing touches
 //! the host session, the network or a real model (Rule #7).
 //!
@@ -22,7 +23,7 @@ use trellis_comp::{
     ActionOutcome, HeadlessWaylandServer, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID,
 };
 use trellis_proto::TrellisConfig;
-use trellis_proto::ai_events::{AiEvent, encode_line};
+use trellis_proto::ai_events::{AiEvent, MemoryOp, encode_line};
 use trellis_proto::config::AiProvider;
 use trellis_shell::pam::Authenticator;
 use trellis_shell::text::TextRenderer;
@@ -39,6 +40,7 @@ type Shared = Arc<Mutex<HeadlessWaylandServer>>;
 
 const ESCAPE: u32 = 1;
 const ENTER: u32 = 28;
+const BACKSPACE: u32 = 14;
 const CTRL: u32 = 29;
 const KEY_C: u32 = 46;
 const KEY_V: u32 = 47;
@@ -116,7 +118,7 @@ impl Harness {
                  case \"$q\" in *slow*) sleep 60 & echo $! > provider\n\
                  while [ ! -e go ]; do sleep 0.02; done; kill $!;; \
                  stream*) printf '%s' '{delta}'; while [ ! -e go ]; do sleep 0.02; done;; esac\n\
-                 cat <<'E'\n{text}{done}E"
+                 cat memory-events 2>/dev/null\ncat <<'E'\n{text}{done}E"
             ),
         )?;
         // The built-in voice: notes what it is asked, in order.
@@ -754,6 +756,146 @@ impl Authenticator for OneLetter {
             Err("no".into())
         }
     }
+}
+
+/// Ctrl+Enter on the real keyboard path, from the compositor to `trellis-ai memory`: it
+/// reaches memory only with an empty message box, only for an offer that still stands,
+/// and for a share only on a second, separate press.
+#[test]
+fn ctrl_enter_changes_memory_only_when_it_is_meant() -> TestResult {
+    let h = Harness::start("confirm", "", REPLY)?;
+    let offer = |op, id, text: &str, local_only| {
+        let event = AiEvent::Memory {
+            op,
+            id: Some(id),
+            text: text.into(),
+            local_only,
+            undo: false,
+        };
+        std::fs::write(h.dir.join("memory-events"), encode_line(&event))
+    };
+    let asked = || h.lines("asked");
+    // Long enough for the panel to act on a key, had it meant to.
+    let settle = || thread::sleep(Duration::from_millis(400));
+    let ctrl_enter = || h.chord(Some(CTRL), ENTER);
+    let ask = |calls: usize| -> TestResult {
+        h.type_text("more tea")?;
+        h.key(ENTER)?;
+        assert!(wait_until(|| asked().len() == calls), "{:?}", asked());
+        assert!(wait_until(|| h.shows_reply()));
+        settle();
+        Ok(())
+    };
+
+    // Long enough for a note that was just painted to count as read.
+    let read = || thread::sleep(Duration::from_millis(900));
+
+    // A window to turn to, and a local-only entry that was just saved: Ctrl+Enter is
+    // offered for sharing it.
+    h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
+    assert!(wait_until(|| h.note_focused()));
+    thread::sleep(Duration::from_millis(250));
+    offer(MemoryOp::Saved, 5, "tea", true)?;
+    h.open()?;
+    ask(1)?;
+    read();
+    // With a draft in the box it does nothing, however often: no share, and no send.
+    h.type_text("a")?;
+    ctrl_enter()?;
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 1, "{:?}", asked());
+    h.key(BACKSPACE)?;
+    // One press only asks, and a second one before the warning could be read is not one.
+    ctrl_enter()?;
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 1, "too quick to have been read");
+    // Another key in between starts over.
+    h.type_text("a")?;
+    h.key(BACKSPACE)?;
+    read();
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 1, "two first presses share nothing");
+    // So does a click in the panel.
+    read();
+    h.click((1_100.0, 300.0))?;
+    read();
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 1, "the click called it off");
+    // And so does the keyboard going to a window and coming back.
+    read();
+    h.press(KeyModifiers::SUPER, KeySymbol::Letter('j'))?;
+    assert!(wait_until(|| !h.is_lit()));
+    h.toggle()?;
+    assert!(wait_until(|| h.is_lit()));
+    read();
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 1, "losing the keyboard called it off");
+    // The second press, after the warning stood a moment, shares; the text that was
+    // shown goes along.
+    read();
+    ctrl_enter()?;
+    assert!(wait_until(|| asked().len() == 2), "{:?}", asked());
+    assert_eq!(
+        asked().last().map(String::as_str),
+        Some("memory share 5|tea")
+    );
+    ctrl_enter()?;
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 2, "a used offer is gone");
+
+    // A waiting entry: closing the panel ends the offer.
+    offer(MemoryOp::Pending, 4, "pasted words", false)?;
+    ask(3)?;
+    h.close()?;
+    h.open()?;
+    read();
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 3, "{:?}", asked());
+    // While it stands and the box is empty, one press accepts it.
+    ask(4)?;
+    read();
+    ctrl_enter()?;
+    assert!(wait_until(|| asked().len() == 5), "{:?}", asked());
+    assert_eq!(
+        asked().last().map(String::as_str),
+        Some("memory accept 4|pasted words")
+    );
+    Ok(())
+}
+
+/// An entry that was put on the review list while the panel was closed is shown when it
+/// opens again, but nobody saw the note appear: Ctrl+Enter is not offered for it.
+#[test]
+fn ctrl_enter_is_not_offered_for_what_arrived_while_the_panel_was_closed() -> TestResult {
+    let h = Harness::start("confirm-closed", "", REPLY)?;
+    let event = AiEvent::Memory {
+        op: MemoryOp::Pending,
+        id: Some(4),
+        text: "pasted words".into(),
+        local_only: false,
+        undo: false,
+    };
+    std::fs::write(h.dir.join("memory-events"), encode_line(&event))?;
+    h.open()?;
+    let provider = h.ask_slowly()?;
+    h.close()?;
+    std::fs::write(h.dir.join("go"), "")?;
+    assert!(wait_until(|| !running(&provider)));
+    thread::sleep(Duration::from_millis(300));
+    h.open()?;
+    assert!(wait_until(|| h.shows_reply()));
+    thread::sleep(Duration::from_millis(900));
+    h.chord(Some(CTRL), ENTER)?;
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(h.lines("asked").len(), 1, "{:?}", h.lines("asked"));
+    Ok(())
 }
 
 fn test_font() -> Result<Arc<TextRenderer>, Box<dyn std::error::Error>> {

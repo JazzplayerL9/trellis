@@ -107,6 +107,8 @@ impl App {
                 return;
             }
             self.model.clear_notice();
+            // Like any key: a share that waits for its second press is called off.
+            self.model.disarm();
             if !self.voice_config.listen {
                 self.model
                     .set_notice("Listening is turned off ([ai.voice] listen)");

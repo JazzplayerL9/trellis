@@ -26,6 +26,9 @@ pub enum Command {
     Paste,
     /// Put the last memory change back (`trellis-ai memory undo`).
     MemoryUndo,
+    /// Accept the waiting memory entry on show, or share the local-only one. Never plain
+    /// Enter: that sends a message, and a habit must not accept text.
+    Confirm,
     /// Insert this text.
     Insert(String),
     /// Move the cursor.
@@ -82,6 +85,7 @@ pub fn command_for(sym: u32, text: &str, mods: Mods) -> Option<Command> {
     let by = |word: Motion, single: Motion| if mods.ctrl { word } else { single };
     let command = match sym {
         k::KEY_Escape => C::Close,
+        k::KEY_Return | k::KEY_KP_Enter if mods.ctrl && !mods.shift && !mods.alt => C::Confirm,
         k::KEY_Return | k::KEY_KP_Enter if mods.shift => C::Insert("\n".to_owned()),
         k::KEY_Return | k::KEY_KP_Enter => C::Send,
         k::KEY_Up | k::KEY_KP_Up => C::Up,
@@ -156,6 +160,23 @@ mod tests {
             command_for(k::KEY_Escape, "\u{1b}", NONE),
             Some(Command::Close)
         );
+    }
+
+    #[test]
+    fn only_ctrl_enter_confirms() {
+        let both = Mods {
+            shift: true,
+            ctrl: true,
+            ..NONE
+        };
+        for sym in [k::KEY_Return, k::KEY_KP_Enter] {
+            assert_eq!(command_for(sym, "\r", CTRL), Some(Command::Confirm));
+            assert_eq!(command_for(sym, "\r", NONE), Some(Command::Send));
+            for mods in [SHIFT, both] {
+                let got = command_for(sym, "\r", mods);
+                assert_eq!(got, Some(Command::Insert("\n".into())), "{mods:?}");
+            }
+        }
     }
 
     #[test]

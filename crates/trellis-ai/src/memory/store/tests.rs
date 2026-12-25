@@ -75,6 +75,7 @@ fn an_entry_is_saved_as_a_private_readable_file() -> TestResult {
             conversation: Labels::NONE,
             local_only: false,
             approved: true,
+            accepted: None,
         }
     );
     assert!(!saved.merged);

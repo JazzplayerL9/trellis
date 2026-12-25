@@ -495,6 +495,61 @@ fn review_shows_the_text_and_enter_sends_it() -> TestResult {
     Ok(())
 }
 
+/// Sharing a remembered entry takes two presses of Ctrl+Enter and an empty message box.
+/// Talking in between calls it off, and words that are said or on their way are a draft.
+#[test]
+fn talking_calls_off_a_share_and_spoken_words_are_a_draft() -> TestResult {
+    let h = start("spokendraft", &format!("{LISTEN}review = true\n"))?;
+    let event = AiEvent::Memory {
+        op: MemoryOp::Saved,
+        id: Some(5),
+        text: "tea".into(),
+        local_only: true,
+        undo: false,
+    };
+    std::fs::write(h.dir.join("memory-events"), encode_line(&event))?;
+    // Long enough for a note that was just painted to count as read.
+    let read = || thread::sleep(Duration::from_millis(900));
+    let ctrl_enter = || h.chord(Some(CTRL), ENTER);
+    h.open()?;
+    h.type_text("tea")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.shows_reply()));
+    read();
+    ctrl_enter()?;
+    read();
+    // Armed. The chord is no key of the panel, and still calls it off.
+    h.talk_chord()?;
+    let _ = h.recording(1);
+    h.evdev(SPACE, false)?;
+    read();
+    ctrl_enter()?;
+    read();
+    assert_eq!(h.lines("asked").len(), 1, "that was a first press again");
+
+    // The box is empty while the words are on their way.
+    h.talk_chord()?;
+    let _ = h.recording(2);
+    for _ in 0..2 {
+        read();
+        ctrl_enter()?;
+    }
+    h.evdev(SPACE, false)?;
+    assert!(wait_until(|| h.lines("wavs").len() == 1));
+    // And then it is not.
+    for _ in 0..2 {
+        read();
+        ctrl_enter()?;
+    }
+    read();
+    assert_eq!(h.lines("asked").len(), 1, "{:?}", h.lines("asked"));
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.lines("asked").len() == 2));
+    let question = "ask --events --origin panel-pasted|A test.";
+    assert_eq!(h.lines("asked").last().map(String::as_str), Some(question));
+    Ok(())
+}
+
 #[test]
 fn silence_and_what_whisper_makes_of_it_are_not_sent() -> TestResult {
     let h = start("silence", LISTEN)?;
