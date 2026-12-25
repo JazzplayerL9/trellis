@@ -379,8 +379,8 @@ pub struct HeadlessWaylandState {
     overdue_layer: Option<ObjectId>,
     /// The `on_demand` layer surface the user gave the keyboard to; see [`layer_shell`].
     on_demand_layer: Option<WlSurface>,
-    /// The last chat panel that was focused for appearing.
-    seen_chat_panel: Option<ObjectId>,
+    /// By namespace, the last chat panel and drawer that were focused for appearing.
+    seen_panels: HashMap<&'static str, ObjectId>,
     /// Tracks `xdg_popup` trees (menus, dropdowns, tooltips) and their positions.
     popups: PopupManager,
     /// Active `ext-session-lock-v1` lock surfaces while the session is locked.
@@ -520,7 +520,7 @@ impl HeadlessWaylandState {
             layer_surfaces: Vec::new(),
             overdue_layer: None,
             on_demand_layer: None,
-            seen_chat_panel: None,
+            seen_panels: HashMap::new(),
             popups: PopupManager::default(),
             lock_surfaces: Vec::new(),
             session_locked: false,
@@ -2153,7 +2153,7 @@ impl CompositorHandler for HeadlessWaylandState {
         {
             self.configure_free_layer(&ls);
             self.recompute_layer_insets();
-            self.focus_new_chat_panel(&ls);
+            self.focus_new_panel(&ls);
             self.refresh_exclusive_layer_focus();
             self.surface_dirty = true;
         } else if let Some(ls) = self
@@ -3890,7 +3890,8 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Spawns the Rhai `UiNode` slide-out drawer ([`DRAWER_SHORTCUT`]) via `trellis-shell --drawer`.
+    /// Opens the drawer of the user's widgets ([`DRAWER_SHORTCUT`]) with `trellis-shell --drawer`; a
+    /// drawer that is open already closes.
     pub fn spawn_drawer(&mut self) {
         if self.spawns_frozen {
             return;
@@ -3899,7 +3900,7 @@ impl HeadlessWaylandServer {
             .socket_path
             .parent()
             .unwrap_or_else(|| Path::new("/tmp"));
-        let mut cmd = Command::new("trellis-shell");
+        let mut cmd = Command::new(&self.chat_panel_program);
         cmd.arg("--drawer")
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_RUNTIME_DIR", runtime_dir)
@@ -3915,7 +3916,7 @@ impl HeadlessWaylandServer {
                 info!(
                     pid = child.id(),
                     shortcut = DRAWER_SHORTCUT,
-                    "spawned the tools drawer"
+                    "started the drawer"
                 );
                 self.spawned_children.push(child);
             }
@@ -3923,7 +3924,7 @@ impl HeadlessWaylandServer {
                 warn!(
                     error = %err,
                     shortcut = DRAWER_SHORTCUT,
-                    "failed to launch the tools drawer"
+                    "failed to start the drawer"
                 );
             }
         }

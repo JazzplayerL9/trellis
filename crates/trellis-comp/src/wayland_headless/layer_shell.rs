@@ -56,7 +56,8 @@ use smithay::wayland::shell::wlr_layer::{
 };
 use smithay::wayland::viewporter::ViewportCachedState;
 use trellis_proto::Rect;
-use trellis_proto::chat_signal::CHAT_PANEL_NAMESPACE;
+use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, DRAWER_NAMESPACE};
+use trellis_proto::conjure::WIDGET_NAMESPACE;
 
 use super::{CapturedShmBuffer, FloatingShmPlacement, HeadlessWaylandState};
 use crate::layer_geometry::{
@@ -289,8 +290,9 @@ impl HeadlessWaylandState {
             Layer::Top => 2,
             Layer::Overlay => 3,
         };
-        // Stable: surfaces on the same layer keep creation order.
-        found.sort_by_key(|(_, _, layer)| rank(*layer));
+        // Stable: surfaces on the same layer keep creation order, but a widget, whose looks an AI
+        // wrote, never covers anything else there.
+        found.sort_by_key(|(ls, _, layer)| (rank(*layer), !has_namespace(ls, WIDGET_NAMESPACE)));
         found
     }
 
@@ -413,14 +415,18 @@ impl HeadlessWaylandState {
         self.on_demand_layer.take().is_some()
     }
 
-    /// Focuses the chat panel when it appears (its first commit with content).
-    pub(super) fn focus_new_chat_panel(&mut self, layer: &LayerSurface) {
+    /// Focuses the chat panel or the drawer when it appears (its first commit with content).
+    pub(super) fn focus_new_panel(&mut self, layer: &LayerSurface) {
         let surface = layer.wl_surface();
-        if has_namespace(layer, CHAT_PANEL_NAMESPACE)
-            && self.seen_chat_panel.as_ref() != Some(&surface.id())
+        let name = [CHAT_PANEL_NAMESPACE, DRAWER_NAMESPACE]
+            .into_iter()
+            .find(|name| has_namespace(layer, name));
+        // One entry each: with both open, neither may take the keyboard back at every frame.
+        if let Some(name) = name
+            && self.seen_panels.get(name) != Some(&surface.id())
             && self.is_on_demand(surface)
         {
-            self.seen_chat_panel = Some(surface.id());
+            self.seen_panels.insert(name, surface.id());
             self.on_demand_layer = Some(surface.clone());
         }
     }

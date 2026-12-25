@@ -317,6 +317,15 @@ Surveyed per Rule #5; notes are in the `//!` docs of `trellis-shell/src/widgets/
 | **Rhai book** (*Safety and protection*, `on_progress`) | MIT / Apache-2.0 | Operation, size and depth limits, disabled symbols, and ending a script from the progress callback, used for the time limit. |
 | **Linux** `proc(5)` and hwmon documentation | Documentation | Processor, memory, load, uptime and temperature readings. |
 
+## Drawer (`trellis-shell::gallery`, 2026-12-24)
+
+Notes are in the `//!` docs of `trellis-shell/src/gallery/mod.rs`. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **KDE Plasma** (widget explorer) | LGPL-2.0-or-later / GPL-2.0-or-later *(behavior reference only)* | A panel at the screen's left edge with a picture of every widget, which also takes a widget in use off the desktop (KDE bug 397235). |
+| **Aza Raskin**, *Never Use a Warning When You Mean Undo* (alistapart.com/article/neveruseawarning, 2007) | Article | Deleting takes one click and can be undone for a day, instead of asking first. |
+
 ## Resident voice (`trellis-speak`, `chat::sentences`, `chat::resident`, 2026-12-23)
 
 | Project / Specification | Upstream License | What Inspired Trellis |

@@ -51,7 +51,7 @@ pub mod control;
 pub mod editor;
 pub mod fonts;
 pub mod group;
-mod handlers;
+pub(crate) mod handlers;
 pub mod input_layout;
 pub mod keyboard;
 pub mod keys;

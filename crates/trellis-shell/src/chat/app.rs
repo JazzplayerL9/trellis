@@ -68,7 +68,7 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(50);
 const STREAM_FRAME: Duration = Duration::from_millis(66);
 
 /// Text formats offered and accepted on the clipboard, best first.
-pub(super) const TEXT_MIMES: [&str; 4] = [
+pub(crate) const TEXT_MIMES: [&str; 4] = [
     "text/plain;charset=utf-8",
     "text/plain",
     "UTF8_STRING",

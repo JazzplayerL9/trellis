@@ -1,18 +1,18 @@
 //! [`WidgetStore`]: every change to a widget, in the archive and the folder together.
 
+mod life;
+
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::{OptionalExtension as _, Row, Transaction, TransactionBehavior, params};
-use trellis_proto::tool_lifecycle::{ConceptCard, ToolStage, ToolSurfaceMode};
+use trellis_proto::tool_lifecycle::{ToolStage, ToolSurfaceMode};
 
 use super::folder::{self, ScriptFile};
 use super::{
     MAX_AI_TEMPORARY, MAX_DESCRIPTION_CHARS, MAX_STORED_TEMPORARY, MAX_TITLE_CHARS, MAX_VERSIONS,
-    MAX_WIDGETS, NewWidget, Origin, Place, StoredWidget, TEMPORARY_LIFETIME, Widget, brief,
-    clean_line,
+    NewWidget, Origin, Place, StoredWidget, TEMPORARY_LIFETIME, Widget, brief, clean_line,
 };
-use crate::api::state::STATE_FIELDS;
 use crate::archive::{ToolArchiveStore, normalize_package_name};
 use crate::error::{Result, RhaiHostError};
 use crate::storage::WidgetStorage;
@@ -45,7 +45,7 @@ const SCHEMA: &str = "
 const SELECT_ACTIVE: &str = "
     SELECT t.id, t.slug, t.display_name, t.description, t.rhai_source, t.stage_kind = 'pinned',
            w.origin, w.on_top, w.storage, w.error, w.expires_at, w.file_name,
-           w.before_ai IS NOT NULL
+           w.before_ai IS NOT NULL, w.on_screen
     FROM tools t JOIN widgets w ON w.tool_id = t.id
     WHERE t.stage_kind IN ('ephemeral', 'pinned')";
 
@@ -67,18 +67,25 @@ impl WidgetStore {
     pub fn open(db_path: &Path, folder: &Path) -> Result<Self> {
         let archive = ToolArchiveStore::open(db_path)?;
         archive.connection().execute_batch(SCHEMA)?;
-        Ok(Self {
+        let store = Self {
             archive,
             folder: folder.to_path_buf(),
             lifetime: TEMPORARY_LIFETIME,
-        })
+        };
+        store.add_new_columns()?;
+        Ok(store)
     }
 
     /// The same store with another lifetime for the widgets it makes temporary from now on.
     #[must_use]
     pub const fn with_lifetime(mut self, lifetime: TimeDelta) -> Self {
-        self.lifetime = lifetime;
+        self.set_lifetime(lifetime);
         self
+    }
+
+    /// Changes how long temporary widgets stay, for changes from now on.
+    pub const fn set_lifetime(&mut self, lifetime: TimeDelta) {
+        self.lifetime = lifetime;
     }
 
     /// The archive's usual place, `~/.local/share/trellis/tools.db`.
@@ -156,11 +163,18 @@ impl WidgetStore {
     /// # Errors
     /// [`RhaiHostError::Sqlite`].
     pub fn stored(&self, limit: u32) -> Result<Vec<StoredWidget>> {
-        let mut query = self.archive.connection().prepare(
-            "SELECT t.id, t.display_name, t.description, t.updated_at, t.slug
+        self.stored_where(&format!("NOT {}", life::IS_DELETED), limit)
+    }
+
+    fn stored_where(&self, which: &str, limit: u32) -> Result<Vec<StoredWidget>> {
+        let mut query = self.archive.connection().prepare(&format!(
+            "SELECT t.id, t.display_name, t.description, CASE WHEN {} THEN w.deleted_at ELSE t.updated_at END,
+                    t.slug, w.once_kept OR w.file_name IS NOT NULL
              FROM tools t JOIN widgets w ON w.tool_id = t.id
-             WHERE t.stage_kind = 'cold_storage' ORDER BY t.updated_at DESC, t.id DESC LIMIT ?1",
-        )?;
+             WHERE t.stage_kind = 'cold_storage' AND {which}
+             ORDER BY t.updated_at DESC, t.id DESC LIMIT ?1",
+            life::IS_DELETED
+        ))?;
         let rows = query.query_map(params![limit], |row| {
             Ok(StoredWidget {
                 id: row.get(0)?,
@@ -168,6 +182,7 @@ impl WidgetStore {
                 description: row.get(2)?,
                 stored_at: row.get(3)?,
                 slug: row.get(4)?,
+                was_kept: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -191,11 +206,26 @@ impl WidgetStore {
     /// [`RhaiHostError::WidgetLimit`] when there are too many,
     /// [`RhaiHostError::ActiveSlugCollision`] when the name is taken, or a storage error.
     pub fn create(&self, new: NewWidget<'_>, now: DateTime<Utc>) -> Result<Widget> {
+        self.create_for(Origin::Ai, new, now)
+    }
+
+    /// Makes a temporary widget the user picked themselves (a ready-made one).
+    ///
+    /// # Errors
+    /// As for [`Self::create`], without the limit on the AI's.
+    pub fn add(&self, new: NewWidget<'_>, now: DateTime<Utc>) -> Result<Widget> {
+        self.create_for(Origin::User, new, now)
+    }
+
+    fn create_for(&self, origin: Origin, new: NewWidget<'_>, now: DateTime<Utc>) -> Result<Widget> {
         let tx = self.begin()?;
-        self.check_temporary()?;
+        if origin == Origin::Ai {
+            self.check_temporary()?;
+        }
+        self.check_room()?;
         let title = title_of(new.title)?;
         let slug = normalize_package_name(&title).unwrap_or_else(|_| "widget".to_owned());
-        let id = self.insert(&slug, &title, new.description, new.script, Origin::Ai)?;
+        let id = self.insert(&slug, &title, new.description, new.script, origin)?;
         self.expire_at(id, Some(now + self.lifetime))?;
         tx.commit()?;
         self.find(&slug)
@@ -210,7 +240,6 @@ impl WidgetStore {
         script: &str,
         origin: Origin,
     ) -> Result<i64> {
-        self.check_room()?;
         let description = clean_line(description, MAX_DESCRIPTION_CHARS);
         let description = if description.is_empty() {
             title
@@ -242,17 +271,8 @@ impl WidgetStore {
             return Ok(());
         }
         Err(RhaiHostError::WidgetLimit(format!(
-            "there are already {MAX_AI_TEMPORARY} temporary widgets; remove or change one, or \
+            "there are already {MAX_AI_TEMPORARY} temporary widgets; close or change one, or \
              ask the user which to keep"
-        )))
-    }
-
-    fn check_room(&self) -> Result<()> {
-        if self.active()?.len() < MAX_WIDGETS {
-            return Ok(());
-        }
-        Err(RhaiHostError::WidgetLimit(format!(
-            "there are already {MAX_WIDGETS} widgets on the desktop"
         )))
     }
 
@@ -398,8 +418,25 @@ impl WidgetStore {
     /// # Errors
     /// As for [`Self::find`]; [`RhaiHostError::WidgetLimit`] if a different file has its name.
     pub fn keep(&self, slug: &str) -> Result<()> {
+        self.keep_if(slug, None)
+    }
+
+    /// Like [`Self::keep`], but only if the widget still runs `script`, the one the user saw.
+    ///
+    /// # Errors
+    /// As for [`Self::keep`], and [`RhaiHostError::InvalidTransition`] if it changed.
+    pub fn keep_seen(&self, slug: &str, script: &str) -> Result<()> {
+        self.keep_if(slug, Some(script))
+    }
+
+    fn keep_if(&self, slug: &str, seen: Option<&str>) -> Result<()> {
         let tx = self.begin()?;
         let (widget, _) = self.row(slug)?;
+        if seen.is_some_and(|script| script != widget.script) {
+            return Err(RhaiHostError::InvalidTransition(format!(
+                "{slug} has just changed; look at it again, then keep it"
+            )));
+        }
         if !widget.kept {
             let name = format!("{}.rhai", widget.slug);
             self.mark_kept(widget.id, &name)?;
@@ -421,77 +458,30 @@ impl WidgetStore {
             params![stage, Utc::now().to_rfc3339(), id],
         )?;
         connection.execute(
-            "UPDATE widgets SET file_name = ?1, expires_at = NULL WHERE tool_id = ?2",
+            "UPDATE widgets SET file_name = ?1, expires_at = NULL, once_kept = 1
+             WHERE tool_id = ?2",
             params![file_name, id],
         )?;
         Ok(())
     }
 
-    /// Puts a widget away: off the desktop and out of the folder, but restorable.
-    ///
-    /// # Errors
-    /// As for [`Self::find`], or [`RhaiHostError::Io`].
-    pub fn put_away(&self, slug: &str) -> Result<StoredWidget> {
-        let tx = self.begin()?;
-        let (widget, file) = self.row(slug)?;
-        self.store_row(&widget)?;
-        if let Some(name) = file {
-            folder::remove(&self.folder, &name)?;
-        }
-        tx.commit()?;
-        Ok(StoredWidget {
-            id: widget.id,
-            slug: widget.slug,
-            title: widget.title,
-            description: widget.description,
-            stored_at: Utc::now().to_rfc3339(),
-        })
-    }
-
+    /// Puts `widget`, which is not (or no longer) in the user's tools, with the recently closed
+    /// ones, and drops the oldest of those beyond the limit.
     fn store_row(&self, widget: &Widget) -> Result<()> {
         self.archive.move_to_cold_storage(&widget.slug)?;
         self.archive.connection().execute(
-            "DELETE FROM tools WHERE id IN
-             (SELECT t.id FROM tools t JOIN widgets w ON w.tool_id = t.id
-              WHERE t.stage_kind = 'cold_storage' AND w.file_name IS NULL
-              ORDER BY t.updated_at DESC, t.id DESC LIMIT -1 OFFSET ?1)",
+            &format!(
+                "DELETE FROM tools WHERE id IN
+                 (SELECT t.id FROM tools t JOIN widgets w ON w.tool_id = t.id
+                  WHERE t.stage_kind = 'cold_storage' AND w.file_name IS NULL
+                    AND NOT w.once_kept
+                    AND NOT {}
+                  ORDER BY t.updated_at DESC, t.id DESC LIMIT -1 OFFSET ?1)",
+                life::IS_DELETED
+            ),
             params![i64::try_from(MAX_STORED_TEMPORARY).unwrap_or(i64::MAX)],
         )?;
         Ok(())
-    }
-
-    /// Brings a stored widget back as a temporary one behind the windows, with what it had
-    /// stored. If its name is in use by now it gets a number.
-    ///
-    /// # Errors
-    /// [`RhaiHostError::ToolNotFound`] for an unknown id, [`RhaiHostError::InvalidTransition`]
-    /// if it is not stored, [`RhaiHostError::WidgetLimit`] if the desktop is full.
-    pub fn restore(&self, id: i64, now: DateTime<Utc>) -> Result<Widget> {
-        let tx = self.begin()?;
-        self.check_room()?;
-        let tool = self
-            .archive
-            .get_by_id(id)?
-            .filter(|tool| tool.surface_mode == ToolSurfaceMode::Desktop)
-            .ok_or_else(|| RhaiHostError::ToolNotFound(format!("stored widget {id}")))?;
-        let by_ai: bool = self.archive.connection().query_row(
-            "SELECT origin = ?1 FROM widgets WHERE tool_id = ?2",
-            params![Origin::Ai.as_str(), id],
-            |row| row.get(0),
-        )?;
-        if by_ai {
-            self.check_temporary()?;
-        }
-        let slug = self.free_slug(&tool.slug)?;
-        self.archive.restore_from_cold_storage(id, Some(&slug))?;
-        self.archive.connection().execute(
-            "UPDATE widgets SET file_name = NULL, error = NULL, before_ai = NULL, on_top = 0
-             WHERE tool_id = ?1",
-            params![id],
-        )?;
-        self.expire_at(id, Some(now + self.lifetime))?;
-        tx.commit()?;
-        self.find(&slug)
     }
 
     /// `slug`, or with the first number that makes it unused.
@@ -506,30 +496,6 @@ impl WidgetStore {
         Ok(candidate)
     }
 
-    /// Deletes a widget's script for good, leaving a concept card of what it was for.
-    ///
-    /// # Errors
-    /// As for [`Self::put_away`].
-    pub fn forget(&self, slug: &str) -> Result<()> {
-        let tx = self.begin()?;
-        let (widget, file) = self.row(slug)?;
-        let card = ConceptCard {
-            summary: format!("{}: {}", widget.title, widget.description),
-            useful_feeds: STATE_FIELDS
-                .iter()
-                .filter(|(path, _)| widget.script.contains(path))
-                .map(|(path, _)| (*path).to_owned())
-                .collect(),
-            lessons: Vec::new(),
-        };
-        self.archive.forget_and_compost(&widget.slug, card)?;
-        if let Some(name) = file {
-            folder::remove(&self.folder, &name)?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Puts away the temporary widgets whose time is up. Returns when the next one is due.
     ///
     /// # Errors
@@ -539,7 +505,7 @@ impl WidgetStore {
         for widget in self.active()? {
             match widget.expires_at {
                 Some(at) if at <= now => {
-                    self.put_away(&widget.slug)?;
+                    self.close(&widget.slug)?;
                 }
                 Some(at) => next = Some(next.map_or(at, |n| n.min(at))),
                 None => {}
@@ -667,7 +633,7 @@ impl WidgetStore {
         }
         for (widget, file) in &rows {
             if let Some(name) = file
-                && !files.iter().any(|f| f.name == *name)
+                && folder::is_gone(&self.folder, name)
             {
                 self.store_row(widget)?;
             }
@@ -689,14 +655,11 @@ impl WidgetStore {
         }
         let title = title_of(stem).unwrap_or_else(|_| "Widget".to_owned());
         let slug = self.free_slug(&slug)?;
-        match self.insert(&slug, &title, "", script, Origin::User) {
-            Ok(id) => self.mark_kept(id, &file.name),
-            Err(RhaiHostError::WidgetLimit(why)) => {
-                tracing::warn!(name = %file.name, why, "not showing a widget file");
-                Ok(())
-            }
-            Err(err) => Err(err),
-        }
+        let room = self.has_room()?;
+        let id = self.insert(&slug, &title, "", script, Origin::User)?;
+        self.mark_kept(id, &file.name)?;
+        // With a full screen it is still one of the user's tools.
+        self.set_on_screen(id, room)
     }
 }
 
@@ -733,6 +696,7 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<Row_> {
             .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
             .map(|at| at.with_timezone(&Utc)),
         changed_by_ai: row.get(12)?,
+        on_screen: row.get(13)?,
     };
     let file: Option<String> = row.get(11)?;
     Ok((widget, file))

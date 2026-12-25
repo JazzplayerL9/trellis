@@ -10,14 +10,22 @@
 //! and after a click. Intervals end on whole multiples of wall-clock time, so ten widgets that
 //! show seconds cost one wake-up a second, not ten.
 //!
+//! A widget that is off the screen runs only while the drawer shows its picture
+//! ([`Desk::watch`]).
+//!
 //! A script that keeps hitting a limit is paused after [`MAX_LIMIT_HITS`] runs: it costs
 //! nothing until someone changes it or clicks it. Any other failure is tried again, ever more
 //! slowly.
 
+mod acts;
+
+pub use acts::Move;
+
+use std::hash::{BuildHasher as _, RandomState};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
-use trellis_proto::StateSnapshot;
+use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
 use trellis_rhai_host::api::state::state_map;
 use trellis_rhai_host::sandbox::toggled;
 use trellis_rhai_host::widgets::brief;
@@ -27,6 +35,7 @@ use trellis_rhai_host::{
 
 use super::card::Contents;
 use super::scene::Control;
+use super::steady::SteadyClock;
 use super::system::Sampler;
 
 /// Runs that may hit the operation or time limit before the widget is paused.
@@ -52,6 +61,8 @@ pub struct Item {
     pub width: Option<u32>,
     reads_state: bool,
     due: Option<Instant>,
+    /// When this script came.
+    changed: Instant,
     failures: u8,
     limit_hits: u8,
 }
@@ -64,6 +75,7 @@ impl Item {
             width: None,
             reads_state: widget.script.contains("state"),
             due: Some(now),
+            changed: now,
             failures: 0,
             limit_hits: 0,
             widget,
@@ -79,7 +91,7 @@ impl Item {
     }
 }
 
-/// The widgets on the desktop.
+/// The widgets on the screen and in the user's tools.
 pub struct Desk {
     store: WidgetStore,
     host: RhaiHost,
@@ -89,6 +101,14 @@ pub struct Desk {
     /// The widgets, oldest first.
     items: Vec<Item>,
     version: Option<i64>,
+    /// What the user did last, newest at the end.
+    steps: Vec<acts::Step>,
+    /// Widgets off the screen whose picture is on view, and until when to believe that.
+    watched: Option<(Vec<i64>, Instant)>,
+    /// For [`Self::fingerprint`].
+    hasher: RandomState,
+    /// For what is lost for good when its time is up.
+    clock: SteadyClock,
 }
 
 impl Desk {
@@ -103,6 +123,10 @@ impl Desk {
             snapshot: StateSnapshot::default(),
             items: Vec::new(),
             version: None,
+            steps: Vec::new(),
+            watched: None,
+            hasher: RandomState::new(),
+            clock: SteadyClock::start(),
         }
     }
 
@@ -184,6 +208,8 @@ impl Desk {
         now: Instant,
     ) -> trellis_rhai_host::Result<Option<Duration>> {
         let wall = Utc::now();
+        self.store.drop_deleted(self.clock.now())?;
+        self.forget_dropped();
         let next = self.store.put_away_expired(wall)?;
         self.reload(now)?;
         Ok(next.map(|at| (at - wall).to_std().unwrap_or(Duration::ZERO)))
@@ -191,44 +217,82 @@ impl Desk {
 
     /// Takes the newest desktop state. Widgets that read it run shortly after a change.
     pub fn set_snapshot(&mut self, snapshot: StateSnapshot, now: Instant) {
+        let same_clock = snapshot.config.bar.clock_format == self.snapshot.config.bar.clock_format;
         let same = snapshot.audio == self.snapshot.audio
             && snapshot.power == self.snapshot.power
             && snapshot.wm == self.snapshot.wm
-            && snapshot.privacy.active == self.snapshot.privacy.active;
+            && same_clock
+            && snapshot.privacy.hides_content() == self.snapshot.privacy.hides_content();
         self.snapshot = snapshot;
         if same {
             return;
         }
         for item in &mut self.items {
-            if item.reads_state && !item.paused() {
+            if (item.reads_state || !same_clock) && !item.paused() {
                 let soon = now + STATE_DELAY;
                 item.due = Some(item.due.map_or(soon, |due| due.min(soon)));
             }
         }
     }
 
-    /// When the next script is due.
+    /// Sets how long temporary widgets stay.
+    pub const fn set_lifetime(&mut self, lifetime: chrono::TimeDelta) {
+        self.store.set_lifetime(lifetime);
+    }
+
+    /// Stands for `script` in this process, for telling whether it changed.
     #[must_use]
-    pub fn next_due(&self) -> Option<Instant> {
-        self.items.iter().filter_map(|i| i.due).min()
+    pub fn fingerprint(&self, script: &str) -> u64 {
+        self.hasher.hash_one(script)
+    }
+
+    /// Runs the widgets `ids` until `until` even if they are off the screen.
+    pub fn watch(&mut self, ids: Vec<i64>, until: Instant) {
+        self.watched = Some((ids, until));
+    }
+
+    /// Whether `item`'s script may run at `now`: nobody sees one that is off the screen, unless
+    /// the drawer shows its picture.
+    fn runs(&self, item: &Item, now: Instant) -> bool {
+        item.widget.on_screen
+            || self
+                .watched
+                .as_ref()
+                .is_some_and(|(ids, until)| now < *until && ids.contains(&item.widget.id))
+    }
+
+    /// When the next script is due, as seen at `now`.
+    #[must_use]
+    pub fn next_due(&self, now: Instant) -> Option<Instant> {
+        self.items
+            .iter()
+            .filter(|i| self.runs(i, now))
+            .filter_map(|i| i.due)
+            .min()
     }
 
     fn input(&self, item: &Item, wall: DateTime<Local>) -> WidgetInput {
         WidgetInput {
-            blackout: self.snapshot.privacy.active,
+            blackout: self.snapshot.privacy.hides_content(),
             state: state_map(&self.snapshot, self.sampler.readings()),
             now: wall,
+            twelve_hour: is_twelve_hour_clock(&self.snapshot.config.bar.clock_format),
             storage: item.widget.storage.clone(),
         }
     }
 
     /// Runs every script that is due at `now` (`wall` on the clock).
     pub fn run_due(&mut self, now: Instant, wall: DateTime<Local>) {
-        if self.snapshot.privacy.active {
+        if self.snapshot.privacy.hides_content() {
             return;
         }
-        let is_due = |item: &Item| item.due.is_some_and(|due| due <= now);
-        if self.items.iter().any(|i| is_due(i) && i.reads_system())
+        let is_due = |desk: &Self, item: &Item| {
+            item.due.is_some_and(|due| due <= now) && desk.runs(item, now)
+        };
+        if self
+            .items
+            .iter()
+            .any(|i| is_due(self, i) && i.reads_system())
             && self
                 .sampled
                 .is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_GAP)
@@ -237,7 +301,7 @@ impl Desk {
             self.sampled = Some(now);
         }
         for index in 0..self.items.len() {
-            if self.items.get(index).is_some_and(is_due) {
+            if self.items.get(index).is_some_and(|i| is_due(self, i)) {
                 self.run_one(index, now, wall);
             }
         }
@@ -302,7 +366,7 @@ impl Desk {
     /// Carries out a click on one of the script's own controls and runs the script again.
     pub fn press(&mut self, id: i64, control: &Control, now: Instant, wall: DateTime<Local>) {
         let index = self.items.iter().position(|i| i.widget.id == id);
-        let Some(index) = index.filter(|_| !self.snapshot.privacy.active) else {
+        let Some(index) = index.filter(|_| !self.snapshot.privacy.hides_content()) else {
             return;
         };
         let Some(item) = self.items.get(index) else {

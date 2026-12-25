@@ -4,6 +4,7 @@
 //! What is on the screen is checked by colour in the composited frame, and the pointer goes
 //! through the compositor's real input path.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,6 +70,7 @@ impl Harness {
         let dir = std::env::temp_dir().join(format!("trellis-w-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         let config = TrellisConfig::default();
         let server =
             HeadlessWaylandServer::bind_in_dir(&dir, "wayland-w", config.clone(), 1280, 720)?;
@@ -305,7 +307,10 @@ fn widgets_appear_can_be_dragged_and_stay_where_they_were_put() -> TestResult {
     h.run()?;
     assert!(wait_until(|| h.at(FIRST)), "it appears at the top right");
     // A second start for the same display ends by itself.
-    assert!(h.command().status()?.success());
+    let mut second = h.command().spawn()?;
+    let ended = wait_until(|| second.try_wait().is_ok_and(|status| status.is_some()));
+    let _ = second.kill();
+    assert!(second.wait()?.success() && ended, "only one host runs");
 
     // A new one appears without a restart, below the first.
     h.add("Second", "ui_label(\"hello\")")?;
@@ -313,7 +318,7 @@ fn widgets_appear_can_be_dragged_and_stay_where_they_were_put() -> TestResult {
         wait_until(|| (60..200).any(|y| h.at((FIRST.0, y)))),
         "the second"
     );
-    h.store()?.put_away("second")?;
+    h.store()?.close("second")?;
     assert!(
         wait_until(|| !(60..200).any(|y| h.at((FIRST.0, y)))),
         "gone"
@@ -393,6 +398,8 @@ fn buttons_checkboxes_and_the_menu_work_with_the_mouse() -> TestResult {
 
     // The menu: keep it, then float it.
     let keep = position_of(&Control::Keep, tree(true), Menu::Open).ok_or("not in the menu")?;
+    // Long enough to have seen it.
+    thread::sleep(Duration::from_millis(1600));
     h.open_menu(keep.1)?;
     press(&Control::Keep, true, Menu::Open)?;
     let widget = || store.find("test").ok();

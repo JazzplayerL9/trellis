@@ -169,6 +169,15 @@ pub struct PrivacyState {
     pub session_locked: bool,
 }
 
+impl PrivacyState {
+    /// Whether what is the user's own must not be shown or changed: Privacy Blackout, or a
+    /// locked session, which need not be one.
+    #[must_use]
+    pub const fn hides_content(&self) -> bool {
+        self.active || self.session_locked
+    }
+}
+
 /// Active AI backend mode surfaced in the status bar pill (`ai.*`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

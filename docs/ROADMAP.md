@@ -8,7 +8,7 @@ what was.
 
 On branches, not in `dev`:
 
-- **Widgets** kept in the tools menu, on the screen, or both.
+- **Widgets** used inside the tools drawer, one key that hides them all, and stepping aside for a fullscreen window.
 - **Terminal commands**, each approved by the user.
 - **MCP servers for the AI** in separate workshop chats, which cannot reach the user's files, memory, calendar or the web.
 
@@ -108,7 +108,7 @@ In this order:
 - [ ] `trellis-workshop` (part 2): voice capture, worker as a user service, merge/review flow in the shell
 - [ ] `trellis-mcp` (part 2): keyring secrets, Streamable HTTP transport, inbound policy-gated Desktop MCP Server, `mcp.<server>.*` State Graph feeds
 - [ ] Git Auto-Commit + SQLite Action Ledger (`InverseAction`) + 3-tier Grant Pills + 15s dead-man's-switch watchdog + thin Tier-2 Flatpak/distro bridge + Reboot Continuation Checkpoints (`pending_reboot.json`)
-- [x] Conjure (`trellis-conjure`), desktop widgets: `trellis-shell --widgets` shows sandboxed Rhai scripts as layer surfaces on the desktop (drag, float, keep, dismiss, forget; files of kept ones in `~/.config/trellis/sprouts/`), and the AI makes them on request through the `conjure` action group (`create_widget` and six more tools, each answering with a picture)
+- [x] Conjure (`trellis-conjure`), desktop widgets: `trellis-shell --widgets` shows sandboxed Rhai scripts as layer surfaces on the desktop (drag, float, keep, take off the screen; the `Super+Shift+D` drawer shows all of them with live previews; files of kept ones in `~/.config/trellis/sprouts/`), and the AI makes them on request through the `conjure` action group (`create_widget` and six more tools, each answering with a picture)
 - [x] Chat panel: `Super+Space` opens `trellis-shell --chat` on the right edge (streamed replies from `trellis-ai ask --events`, stop, copy/paste, optional spoken replies through `[ai.voice]`; refused during Privacy Blackout)
 - [x] AI memory: one private TOML file the user can read and edit (`trellis-ai memory`), written only from the user's own typed "remember ..." or the command, never by a model; labels and a review list for text of outside origin; local-only entries; refused secrets; panel line with `Ctrl+Z` undo
 - [x] `trellis-speak`: resident `cadenzia` voice for the chat panel; replies are spoken sentence by sentence while they are written, with the user's own voice settings and pronunciations

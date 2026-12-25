@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local};
 use rhai::serde::to_dynamic;
 use rhai::{AST, CallFnOptions, Dynamic, Engine, EvalAltResult, Scope};
-use trellis_proto::StateSnapshot;
+use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
 
 use crate::api::state::{SystemReadings, state_map};
 use crate::api::ui::node_of;
@@ -88,6 +88,8 @@ pub struct WidgetInput {
     pub state: Dynamic,
     /// The time the script sees.
     pub now: DateTime<Local>,
+    /// Whether the user's clock counts to twelve ([`is_twelve_hour_clock`]).
+    pub twelve_hour: bool,
     /// The widget's stored values.
     pub storage: WidgetStorage,
 }
@@ -100,6 +102,7 @@ impl WidgetInput {
             blackout: snapshot.privacy.active,
             state: state_map(snapshot, system),
             now: Local::now(),
+            twelve_hour: is_twelve_hour_clock(&snapshot.config.bar.clock_format),
             storage: WidgetStorage::default(),
         }
     }
@@ -386,6 +389,7 @@ impl RhaiHost {
         }
         *self.frame.lock() = Frame {
             now: input.now,
+            twelve_hour: input.twelve_hour,
             state: input.state.clone(),
             storage: input.storage.clone(),
             phase,

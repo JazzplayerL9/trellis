@@ -16,7 +16,7 @@ use of `trellis-conjure` on the laptop. `cargo mutants` and Miri were not run fo
 
 Being built on branches, not in `dev`:
 
-- Widgets kept in the tools menu, on the screen, or both
+- Widgets used inside the tools drawer, one key that hides them all, and stepping aside for a fullscreen window
 - Terminal commands the user approves one by one
 - Push-to-talk
 - MCP servers for the AI (CAD, 3D printers) in separate workshop chats
@@ -63,6 +63,7 @@ On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
 - Plugging in a second screen
 - The power button and its menu: a real press through libinput and logind, and each entry of the menu. During the first reload into this version a press may still switch the computer off
 - AI memory with a real model
+- The new tools drawer, and its battery cost
 - The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; a dark tray icon (KeePassXC); `LockedHint` with the real logind
 
 ## Open problems
@@ -88,7 +89,7 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - Tray: no SVG icons, tooltips, menu icons or shortcuts; no `org.freedesktop` watcher name; a hung app can stall updates for up to 2 s per call; apps started before the watcher exists may be missed.
 - Notifications: no sounds, SVG icons or inline reply; the history is lost when the shell restarts.
 - Note popup: no key repeat or paste.
-- The tools drawer shows little of use and needs a redesign.
+- Tools drawer: an AI run already under way when the screen locks can still change widgets if `blackout_on_screen_lock` is off; a click made while another change is unanswered is dropped without a word.
 
 **Session**
 - Tray apps started by hand that die in a reload (Qt 5) are not started again. Each launched app first needs a scope named after its desktop entry.
@@ -135,7 +136,9 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| Rare failures of `shm_upload_gles` were flaws in the tests, not stale pixels: two draws straddled a minute of the bar clock, and parallel tests closed the EGL display they share. `look_gles` had the second one too | full `verify.sh`; 760 clean runs; a broken partial upload is still caught | branch `fix-partial-upload` |
 | Power menu: a short press of the power button or `Super+Escape` opens Lock, Sleep, Restart, Shut down, Log out | full `verify.sh`; 37 deliberate breaks caught; not tried on hardware | `2b8bd98`, merge `a6671f2` |
+| Tools drawer rebuilt: a widget is in the user's tools or not, and on the screen or not; live previews, Recently closed, Deleted with a day to undo; the AI cannot keep, float or delete. The old volume and power buttons are gone (the bar and keys have them). Independent security review, its findings fixed | full `verify.sh`; 57 breaks caught; upgrade and downgrade tried on a copy of a real archive | `f21ab1c`, `ae372a3`, merge `684e8f0` |
 | Small fixes: the bar sleeps until something changes (headless: 154 wake-ups in 4 s before, 0 after), dark tray icons are lightened, started commands are reaped, logind learns about the lock | full `verify.sh`; 10 breaks caught | `4dbbd62` to `ed749df`, merge `d214bf4` |
 | Memory in the chat panel: `Ctrl+Enter` accepts a waiting entry, or shares a local one after a second press; independent security review, its findings fixed | full `verify.sh`; 91 of 92 breaks caught, one does not compile | `5c92a1a`, `3d2ff1d`, `f1cd33a` |
 | AI memory: written only from the user's own typed words or the command, with labels and a review list | full `verify.sh`; 59 of 60 breaks caught, one does not compile | `948476d`, merge `1b05a46` |

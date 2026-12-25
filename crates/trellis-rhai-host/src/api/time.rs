@@ -1,4 +1,4 @@
-//! The clock: `now`, `format_time`, `time_at`, `seconds_until`, `format_duration` and
+//! The clock: `now`, `clock_time`, `format_time`, `time_at`, `seconds_until`, `format_duration` and
 //! `describe_duration`.
 //!
 //! All of them use the frame's one fixed time in the user's time zone, so a widget never shows
@@ -29,10 +29,16 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
         format_time(&now(), pattern)
     });
     add!(r, "format_time", |unix: i64, pattern: &str| {
-        let time = DateTime::from_timestamp(unix, 0)
-            .ok_or("format_time: that time is out of range")?
-            .with_timezone(&Local);
-        format_time(&time, pattern)
+        format_time(&moment(unix)?, pattern)
+    });
+    let shared = frame.clone();
+    add!(r, "clock_time", move || {
+        let mut frame = shared.lock();
+        format_time(&read_clock(&mut frame), clock_pattern(frame.twelve_hour))
+    });
+    let shared = frame.clone();
+    add!(r, "clock_time", move |unix: i64| {
+        format_time(&moment(unix)?, clock_pattern(shared.lock().twelve_hour))
     });
     let now = clock(frame);
     add!(r, "time_at", move |text: &str| -> ApiResult<i64> {
@@ -64,6 +70,15 @@ pub(super) fn register(r: &mut Registrar<'_>, frame: &SharedFrame) {
             )?))
         },
     );
+}
+
+fn moment(unix: i64) -> ApiResult<DateTime<Local>> {
+    let time = DateTime::from_timestamp(unix, 0).ok_or("that time is out of range")?;
+    Ok(time.with_timezone(&Local))
+}
+
+const fn clock_pattern(twelve_hour: bool) -> &'static str {
+    if twelve_hour { "%-I:%M %p" } else { "%H:%M" }
 }
 
 const fn read_clock(frame: &mut Frame) -> DateTime<Local> {
@@ -251,6 +266,15 @@ mod tests {
         );
         assert!(format_time(&now, "%Q").is_err());
         assert!(format_time(&now, &"%A".repeat(40)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_clock_reads_like_the_users() -> TestResult {
+        let now = afternoon()?;
+        assert_eq!(format_time(&now, clock_pattern(true))?, "2:30 PM");
+        assert_eq!(format_time(&now, clock_pattern(false))?, "14:30");
+        assert!(moment(i64::MAX).is_err());
         Ok(())
     }
 
