@@ -41,7 +41,7 @@ const PIXELS_PER_LINE: f64 = 15.0;
 const LINES_PER_CLICK: f64 = 3.0;
 
 /// The scroll in `axis` as text lines.
-fn axis_lines(axis: &AxisScroll) -> f64 {
+pub fn axis_lines(axis: &AxisScroll) -> f64 {
     if axis.discrete == 0 {
         axis.absolute / PIXELS_PER_LINE
     } else {

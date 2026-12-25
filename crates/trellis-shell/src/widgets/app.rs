@@ -17,13 +17,15 @@
 //! blackout on) and when the supervisor has been gone for [`SUPERVISOR_GRACE`], no script runs
 //! and no surface exists.
 
+mod gallery;
+
 use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, Utc};
+use chrono::Local;
 use notify::Watcher as _;
 use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::output::{OutputInfo, OutputState};
@@ -47,19 +49,22 @@ use trellis_proto::StateSnapshot;
 use trellis_rhai_host::WidgetStore;
 use trellis_rhai_host::widgets::Place;
 
+use self::gallery::Asked;
 use super::WidgetsError;
 use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
 use super::place::{Size, find_room, keep_inside};
+use super::previews::Previews;
 use super::scene::{Control, Look, Scene};
 use super::system::Sampler;
+use crate::gallery::wire::{Act, socket_path};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::text::TextRenderer;
 use crate::theme::LiveTheme;
 
 /// Namespace of the widgets' layer surfaces.
-pub const WIDGET_NAMESPACE: &str = "trellis-widget";
+pub const WIDGET_NAMESPACE: &str = trellis_proto::conjure::WIDGET_NAMESPACE;
 
 /// How long the supervisor may be gone before the widgets hide: without it nobody would say
 /// that a blackout began.
@@ -74,6 +79,9 @@ const SETTLE: Duration = Duration::from_millis(60);
 /// Longest time between two looks at the folder, in case a change was missed.
 const MAX_SYNC_GAP: Duration = Duration::from_secs(600);
 
+/// How long a widget says why its menu did nothing.
+const REFUSAL: Duration = Duration::from_secs(4);
+
 /// Travel before a press becomes a drag, in logical pixels.
 const DRAG_THRESHOLD: f64 = 4.0;
 
@@ -83,6 +91,8 @@ enum Incoming {
     State,
     /// Something in the watched folders changed.
     Files,
+    /// The drawer asks for something.
+    Asked(Box<Asked>),
 }
 
 /// One widget's surface.
@@ -123,6 +133,8 @@ struct PointerState {
     over: Option<(i64, (f64, f64))>,
     press: Option<Press>,
     menu: Option<(i64, Menu)>,
+    /// Why a menu's row did nothing, shown on that widget until then.
+    refusal: Option<(i64, String, Instant)>,
 }
 
 /// The process's state.
@@ -148,6 +160,8 @@ pub(super) struct App {
     /// When the supervisor was last known to be there.
     supervisor_seen: Option<Instant>,
     sync_at: Option<Instant>,
+    /// The pictures the drawer shows.
+    previews: Previews,
 }
 
 /// The output the widgets are on.
@@ -168,6 +182,7 @@ impl App {
                 let soon = Instant::now() + SETTLE;
                 self.sync_at = Some(self.sync_at.map_or(soon, |at| at.min(soon)));
             }
+            Incoming::Asked(asked) => self.answer(asked),
         }
     }
 
@@ -183,6 +198,8 @@ impl App {
             self.supervisor_seen = Some(now);
         }
         self.restyle(&snapshot, now);
+        let hours = i64::from(snapshot.config.conjure.temporary_hours);
+        self.desk.set_lifetime(chrono::TimeDelta::hours(hours));
         self.desk.set_snapshot(snapshot, now);
         self.choose_output();
     }
@@ -210,7 +227,7 @@ impl App {
     fn allowed(&self, now: Instant) -> bool {
         let connected = self.shared.lock().is_ok_and(|s| s.connected);
         let snapshot = self.desk.snapshot();
-        !snapshot.privacy.active
+        !snapshot.privacy.hides_content()
             && snapshot.config.conjure.enabled
             && self.supervisor_seen.is_some_and(|seen| {
                 connected || now.saturating_duration_since(seen) < SUPERVISOR_GRACE
@@ -303,16 +320,28 @@ impl App {
     fn step(&mut self) {
         let now = Instant::now();
         self.sync(now);
+        self.previews.tidy(now);
         if !self.allowed(now) {
             self.surfaces.clear();
             self.pointer = PointerState::default();
             return;
         }
+        if self
+            .pointer
+            .refusal
+            .as_ref()
+            .is_some_and(|(_, _, until)| *until <= now)
+        {
+            self.pointer.refusal = None;
+        }
         self.recolor(now);
         self.desk.run_due(now, Local::now());
         let desk = &self.desk;
-        self.surfaces
-            .retain(|s| desk.items().iter().any(|i| i.widget.id == s.id));
+        self.surfaces.retain(|s| {
+            desk.items()
+                .iter()
+                .any(|i| i.widget.id == s.id && i.widget.on_screen)
+        });
         for index in 0..self.desk.items().len() {
             if let Err(why) = self.show(index, now) {
                 tracing::warn!(why, "could not draw a widget");
@@ -325,9 +354,11 @@ impl App {
         let now = Instant::now();
         let until = |at: Instant| at.saturating_duration_since(now);
         let sync = self.sync_at.map(until);
+        let pictures = self.previews.due().map(until);
         if !self.allowed(now) {
-            return sync;
+            return sync.into_iter().chain(pictures).min();
         }
+        let refusal = self.pointer.refusal.as_ref().map(|(_, _, at)| until(*at));
         let frame = self
             .surfaces
             .iter()
@@ -340,10 +371,18 @@ impl App {
             .flatten();
         // So does the evening.
         let colors = self.colors.longest_sleep();
-        [sync, self.desk.next_due().map(until), frame, gone, colors]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            sync,
+            pictures,
+            refusal,
+            self.desk.next_due(now).map(until),
+            frame,
+            gone,
+            colors,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn card(&self, item: &Item) -> Option<Card> {
@@ -360,6 +399,12 @@ impl App {
             .menu
             .filter(|(menu_of, _)| *menu_of == id)
             .map_or(Menu::Closed, |(_, menu)| menu);
+        card.refusal = self
+            .pointer
+            .refusal
+            .as_ref()
+            .filter(|(of, _, _)| *of == id)
+            .map(|(_, why, _)| why.clone());
         if let Some((over, at)) = self.pointer.over
             && over == id
         {
@@ -384,6 +429,9 @@ impl App {
         let (Some(item), Some(output)) = (self.desk.items().get(index), self.output.clone()) else {
             return Ok(());
         };
+        if !item.widget.on_screen {
+            return Ok(());
+        }
         let Some(card) = self.card(item) else {
             return Ok(());
         };
@@ -575,18 +623,8 @@ impl App {
 
     fn click(&mut self, id: i64, control: &Control) {
         let menu = self.pointer.menu.take().filter(|(of, _)| *of == id);
-        let Some(slug) = self
-            .desk
-            .items()
-            .iter()
-            .find(|i| i.widget.id == id)
-            .map(|i| i.widget.slug.clone())
-        else {
-            return;
-        };
         let now = Instant::now();
-        let store = self.desk.store();
-        let done = match control {
+        let act = match control {
             Control::Button { .. } | Control::Checkbox { .. } => {
                 self.desk.press(id, control, now, Local::now());
                 return;
@@ -595,18 +633,20 @@ impl App {
                 self.pointer.menu = menu.is_none().then_some((id, Menu::Open));
                 return;
             }
-            Control::Forget if menu != Some((id, Menu::Confirming)) => {
-                self.pointer.menu = Some((id, Menu::Confirming));
-                return;
+            Control::Keep => {
+                let item = self.desk.items().iter().find(|i| i.widget.id == id);
+                let Some(item) = item else { return };
+                Act::Keep {
+                    seen: self.desk.fingerprint(&item.widget.script),
+                }
             }
-            Control::Forget => store.forget(&slug),
-            Control::Keep => store.keep(&slug),
-            Control::UndoAi => store.undo_ai(&slug, Utc::now()),
-            Control::Float(on_top) => store.set_on_top(id, *on_top),
-            Control::Dismiss => store.put_away(&slug).map(drop),
+            Control::UndoAi => Act::UndoAi,
+            Control::Float(on_top) => Act::Float(*on_top),
+            Control::Close => Act::Close,
         };
-        if let Err(err) = done.and_then(|()| self.desk.reload(now)) {
-            tracing::warn!(error = %err, slug, "a widget's menu did not work");
+        if let Err(why) = self.act(id, &act, now) {
+            tracing::warn!(why, id, "a widget's menu did not work");
+            self.pointer.refusal = Some((id, why, now + REFUSAL));
         }
     }
 }
@@ -701,6 +741,7 @@ pub fn run_widgets(
         |path| path.to_string_lossy().into_owned(),
     );
     let runtime_dir = trellis_proto::runtime_paths::runtime_base_dir()?;
+    trellis_proto::runtime_paths::verify_private_dir(&runtime_dir)?;
     let lock = open_lock(&lock_path(&runtime_dir, &display))?;
     match lock.try_lock() {
         Ok(()) => {}
@@ -716,12 +757,16 @@ pub fn run_widgets(
     ) else {
         return Err(WidgetsError::NoHome);
     };
-    let desk = Desk::new(WidgetStore::open(&db, &folder)?, Sampler::default());
+    let mut desk = Desk::new(WidgetStore::open(&db, &folder)?, Sampler::default());
+    desk.remember_deleted();
 
     let mut event_loop: EventLoop<'static, App> =
         EventLoop::try_new().map_err(|e| WidgetsError::Loop(e.to_string()))?;
     let (sender, incoming) = channel::channel();
     let _watcher = watch(&db, &folder, sender.clone());
+    if let Err(err) = gallery::listen(&socket_path(&runtime_dir, &display), sender.clone()) {
+        tracing::warn!(error = %err, "the drawer will not find the widgets");
+    }
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
     let mut app = connect(wayland_socket, &event_loop, desk, Arc::clone(&shared))?;
     event_loop
@@ -814,6 +859,7 @@ fn connect(
         output: None,
         supervisor_seen: None,
         sync_at: None,
+        previews: Previews::default(),
     };
     // Outputs and the seat first, so the first frame has the right size and scale.
     for _ in 0..2 {

@@ -96,7 +96,7 @@ font_family = "sans-serif"
 font_size_pt = 11.0             # 6 to 36
 style = "icons"                 # "text" or "icons_and_text"
 modules = ["tags", "window_title", "ai_status", "tray", "clock"]
-clock_format = "%a %b %d  %H:%M"   # chrono/strftime syntax
+clock_format = "%a %b %d  %H:%M"   # chrono/strftime syntax; widgets show 12 or 24 hours as this does
 ```
 
 `modules` turns modules on and off; it does not change their order. The battery, volume, tools
@@ -398,9 +398,15 @@ temporary_hours = 24            # 1 to 720: how long one you did not keep stays 
 ```
 
 The AI may make widgets while `"conjure"` is in `[ai.actions] allow`, at most 8 temporary ones at a
-time. It cannot keep one or float it above windows; you do that from the widget's right-click menu
-or with `trellis-conjure keep NAME`. Kept widgets are `.rhai` files in `~/.config/trellis/sprouts/`:
-edit one and it changes when you save, add one and it appears, delete one and it is dismissed.
+time. It cannot keep one or float it above windows; you do that from the widget's right-click menu,
+in the drawer (`Super+Shift+D`) or with `trellis-conjure keep NAME`. Kept widgets are `.rhai` files in `~/.config/trellis/sprouts/`:
+edit one and it changes when you save, add one and it appears, delete one and it is listed under
+"Recently closed" in the drawer. At most 32 widgets are on the screen at once; the folder can hold 256.
+
+Going back to a version of Trellis from before the drawer listed widgets (up to commit `ac46b20`)
+needs no step: it reads the same archive. It does not know "in my tools but off the screen", so
+kept widgets all appear on the screen, those past the 32nd are listed as closed, and deleted ones
+are listed as closed too. Nothing is lost.
 
 ## Spoken replies
 

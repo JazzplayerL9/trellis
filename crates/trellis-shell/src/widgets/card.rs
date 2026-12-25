@@ -40,8 +40,6 @@ pub enum Menu {
     Closed,
     /// Shown.
     Open,
-    /// Shown, and "Forget" has been clicked once.
-    Confirming,
 }
 
 /// How a widget stands with the user.
@@ -75,6 +73,8 @@ pub struct Card {
     pub menu: Menu,
     /// The control under the pointer.
     pub hot: Option<Control>,
+    /// Why the menu's last row did nothing.
+    pub refusal: Option<String>,
 }
 
 impl Card {
@@ -90,6 +90,7 @@ impl Card {
             hovered: false,
             menu: Menu::Closed,
             hot: None,
+            refusal: None,
         }
     }
 
@@ -129,7 +130,7 @@ impl Card {
         let body_h = pad * 2 + content_h.max(look.px(8));
         let mut chrome = Scene::default();
         let mut height = body_h;
-        if self.hovered {
+        if self.hovered || self.refusal.is_some() {
             self.footer(
                 look,
                 &mut chrome,
@@ -143,6 +144,13 @@ impl Card {
             height += look.px(FOOTER_HEIGHT);
             if self.menu != Menu::Closed {
                 height = self.menu_rows(look, &mut chrome, width, height) + look.px(6);
+            }
+            if let Some(why) = &self.refusal {
+                let layout = Layout::new(look, None);
+                let text = layout.text(why, look.size(0.82), look.theme.urgent, width - pad * 2);
+                let tall = text.size.1;
+                chrome.place(text, pad, height);
+                height += tall + look.px(8);
             }
         }
         let mut scene = Scene {
@@ -240,7 +248,9 @@ impl Card {
         let foreground = look.theme.foreground;
         let mut rows: Vec<(&str, Control, Color32)> = Vec::new();
         match self.standing {
-            Standing::Temporary => rows.push(("Keep", Control::Keep, look.theme.accent)),
+            Standing::Temporary => {
+                rows.push(("Keep in my tools", Control::Keep, look.theme.accent));
+            }
             Standing::Kept => {}
             Standing::ChangedByAi => {
                 rows.push(("Keep the AI's change", Control::Keep, look.theme.accent));
@@ -253,13 +263,12 @@ impl Card {
             "Float above windows"
         };
         rows.push((float, Control::Float(!self.on_top), foreground));
-        rows.push(("Dismiss", Control::Dismiss, foreground));
-        if self.menu == Menu::Confirming {
-            let sure = "Delete for good? Click again";
-            rows.push((sure, Control::Forget, look.theme.privacy_indicator));
-        } else {
-            rows.push(("Forget\u{2026}", Control::Forget, foreground));
-        }
+        let close = match self.standing {
+            // It stays in the tools. Deleting it is a matter for the drawer.
+            Standing::Kept | Standing::ChangedByAi => "Take off screen",
+            Standing::Temporary => "Close",
+        };
+        rows.push((close, Control::Close, foreground));
         let layout = Layout::new(look, None);
         let mut y = top;
         for (label, control, color) in rows {
@@ -436,8 +445,7 @@ mod tests {
                 Control::Menu,
                 Control::Keep,
                 Control::Float(true),
-                Control::Dismiss,
-                Control::Forget
+                Control::Close
             ]
         );
         let kept = Card {
@@ -447,12 +455,7 @@ mod tests {
         };
         assert_eq!(
             controls(&kept),
-            [
-                Control::Menu,
-                Control::Float(false),
-                Control::Dismiss,
-                Control::Forget
-            ]
+            [Control::Menu, Control::Float(false), Control::Close]
         );
         let changed = Card {
             standing: Standing::ChangedByAi,
@@ -602,5 +605,17 @@ mod tests {
             assert!((10..150).contains(&shown), "{shown} lines laid out");
             assert!(card(tree).too_tall(&look).is_some());
         }
+    }
+
+    #[test]
+    fn a_refusal_is_shown_below_the_contents() {
+        let look = look(1);
+        let mut card = card(label("hello"));
+        card.hovered = true;
+        let (plain, _) = pixels(&card, &look);
+        card.refusal = Some("It changed a moment ago; look at it, then keep it".to_owned());
+        let (told, _) = pixels(&card, &look);
+        assert!(told.size.1 > plain.size.1);
+        assert_eq!(told.size.0, plain.size.0);
     }
 }

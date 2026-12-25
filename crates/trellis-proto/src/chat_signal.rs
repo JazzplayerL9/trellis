@@ -21,6 +21,9 @@ pub const MAX_CHAT_SIGNAL_BYTES: usize = 256;
 /// Layer-shell namespace of the panel.
 pub const CHAT_PANEL_NAMESPACE: &str = "trellis-chat";
 
+/// Namespace of the drawer's layer surface. It gets the keyboard like the panel does.
+pub const DRAWER_NAMESPACE: &str = "trellis-drawer";
+
 /// What the panel should do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatAction {

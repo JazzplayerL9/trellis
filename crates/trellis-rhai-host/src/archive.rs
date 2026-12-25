@@ -361,20 +361,23 @@ impl ToolArchiveStore {
         let existing = self
             .find_active_by_slug(&clean_slug)?
             .ok_or_else(|| RhaiHostError::ToolNotFound(clean_slug.clone()))?;
+        self.compost(existing.id, &clean_slug, &card)?;
+        Ok(card)
+    }
 
+    /// Deletes the tool `id` in whatever stage, leaving `card` under `slug`.
+    pub(crate) fn compost(&self, id: i64, slug: &str, card: &ConceptCard) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let feeds_json = serde_json::to_string(&card.useful_feeds)?;
         let lessons_json = serde_json::to_string(&card.lessons)?;
-
         self.conn.execute(
             "INSERT INTO concept_cards (slug, summary, useful_feeds_json, lessons_json, composted_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![clean_slug, card.summary, feeds_json, lessons_json, now],
+            params![slug, card.summary, feeds_json, lessons_json, now],
         )?;
         self.conn
-            .execute("DELETE FROM tools WHERE id = ?1", params![existing.id])?;
-
-        Ok(card)
+            .execute("DELETE FROM tools WHERE id = ?1", params![id])?;
+        Ok(())
     }
 
     /// Graduates an active tool into a standalone Rust + `egui` project scaffold (for example

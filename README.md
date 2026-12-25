@@ -133,7 +133,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+R` | Launcher |
 | `Super+Space` | AI chat panel, open or close |
 | `Super+N` | Note about this window, for the Workshop |
-| `Super+Shift+D` | Tools drawer |
+| `Super+Shift+D` | The drawer with your widgets, open or close |
 | `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |
 | **Session** | |
 | `Super+Shift+P` | Privacy Blackout on or off |
@@ -148,7 +148,12 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
 | Volume, mute, microphone mute, brightness, play, next, previous, stop | What the key says, also while locked |
 | **On a widget** | |
-| Drag / right-click | Move it / its menu: keep, float, dismiss, forget |
+| Drag / right-click | Move it / its menu: keep in your tools, float, take off the screen |
+| **In the drawer** | |
+| Type, `Enter` | Ask for something new |
+| `Tab`, arrows, `Enter` or `Space` | Move between the buttons, press one |
+| `Ctrl+Z` | Undo the last change, also deleting |
+| `Esc` | Close it |
 | **In the chat panel** | |
 | `Enter` / `Shift+Enter` | Send / new line |
 | `Ctrl+.` | Stop the reply |
@@ -185,7 +190,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Rounded corners, shadows, animations | Run on hardware; windows drawn by the GPU not checked separately |
 | Partial redraws (only changed parts are copied to the GPU) | Runs on hardware, just merged |
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
-| Tools drawer (`Super+Shift+D`) | Works, but shows little yet |
+| Drawer with your widgets (`Super+Shift+D`) | Tested, not yet used on hardware; new |
 | `trellis-mcp` with sandboxed MCP servers | Command line only; the AI does not use it yet |
 | `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
@@ -205,14 +210,20 @@ run `trellis-conjure a battery widget with a countdown to 5 PM`. The AI writes a
 it out, looks at a picture of the result and puts it on your desktop, under your windows. Ask for
 changes in the same conversation.
 
-- Drag a widget to move it. Right-click it to keep it, float it above windows, dismiss it or
-  forget it. Only you can keep or float one; the AI cannot.
-- A widget you do not keep goes away 24 hours after its last change. `trellis-conjure list` shows
-  dismissed ones and `trellis-conjure restore NAME` brings one back.
+- `Super+Shift+D` opens the drawer: a box to ask for something new, all your widgets with small live
+  pictures, the recently closed ones, and four ready-made ones to start with.
+- Drag a widget to move it. Right-click it to keep it in your tools, float it above windows, or take
+  it off the screen. Only you can keep, float or delete one; the AI cannot.
+- A widget you keep is in your tools whether it is on the screen or not. Taking it off the screen
+  keeps its place and what it stored; one click in the drawer puts it back.
+- A widget you do not keep closes 24 hours after its last change. The drawer lists it under
+  "Recently closed", where you can bring it back or keep it.
+- Deleting is a button in the drawer, and can be undone for a day: deleted widgets are listed there
+  with the time until when you can bring them back.
 - Kept widgets are files in `~/.config/trellis/sprouts/` that you can edit. If the AI changes one
   later, its menu says so and can undo it.
-- `trellis-conjure list`, `show`, `keep`, `remove` and `restore` work without the AI. Three
-  examples are in
+- `trellis-conjure list`, `show`, `keep`, `close` and `restore` work without the AI. The
+  ready-made ones are in
   [`examples/widgets`](./crates/trellis-rhai-host/examples/widgets).
 
 Widgets can show the time, battery, volume, window counts, processor, memory and temperature, and
@@ -230,7 +241,7 @@ Workshop note while its worker is running. It does not watch the screen or liste
 one on a tag you are not looking at. You do not confirm each look; the panel shows it.
 
 **What it can do.** Focus, move and arrange windows, switch tags, start installed apps, and set
-volume and brightness, and put widgets on the desktop, change and dismiss them. These run without
+volume and brightness, and put widgets on the desktop, change them and take them off the screen. These run without
 asking. Closing windows is off by default. It has no way
 to type, click, run commands, or read files. `[ai.actions] allow = []` makes it read-only.
 Actions are rate-limited and logged on your computer without window titles.
@@ -298,7 +309,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-workshop` | Notes and the background worker. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
-| `trellis-rhai-host` | The sandbox for widget scripts and the tools drawer, and where widgets are stored. |
+| `trellis-rhai-host` | The sandbox for widget scripts, and where widgets are stored. |
 | `trellis-boot-guard` | Boot fallback and the rescue console `trellis-rescue-tui`. |
 | `trellis-proto`, `trellis-client`, `trellis-test-support` | Shared types and settings, a small client, test helpers. |
 

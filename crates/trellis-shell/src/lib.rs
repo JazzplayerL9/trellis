@@ -31,6 +31,8 @@
 //!   the previously focused window to `trellis-workshop`.
 //! - [`chat`]: `Super+Space` chat panel (`--chat`), a resident process that asks `trellis-ai`
 //!   and shows, and optionally speaks, its replies.
+//! - [`gallery`]: the `Super+Shift+D` drawer (`--drawer`), the home of the user's widgets.
+//! - [`controls`]: programs the bar's pills start.
 //! - [`power_menu`]: the power button's menu (`--power-menu`), started by `trellis-comp`.
 //! - [`widgets`]: desktop widgets (`--widgets`), a resident process that runs sandboxed scripts
 //!   and draws them on the desktop.
@@ -39,7 +41,8 @@ pub mod bar;
 pub mod bar_loop;
 pub mod canvas;
 pub mod chat;
-pub mod drawer;
+pub mod controls;
+pub mod gallery;
 pub mod ipc_client;
 pub mod launcher;
 pub mod layer_shell;

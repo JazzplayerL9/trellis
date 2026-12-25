@@ -43,6 +43,7 @@ fn input() -> Result<WidgetInput, Box<dyn std::error::Error>> {
             .with_ymd_and_hms(2026, 12, 23, 14, 5, 0)
             .earliest()
             .ok_or("no such time")?,
+        twelve_hour: true,
         storage: WidgetStorage::default(),
     })
 }
