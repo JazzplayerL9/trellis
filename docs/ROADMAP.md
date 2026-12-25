@@ -8,7 +8,9 @@ what was.
 
 On branches, not in `dev`:
 
-- **MCP servers for the AI** in separate workshop chats, which cannot reach the user's files, memory, calendar or the web.
+- **3D printers** in workshop chats. Looking is free; printing, heating, moving and settings each ask.
+- **Idle conversations** end after 30 minutes, with a key to continue.
+- **Opening documents and folders elsewhere**, with a card.
 
 ## What comes next
 
