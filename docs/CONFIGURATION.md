@@ -339,6 +339,8 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
   - **In a terminal** `trellis-ai ask` does the same and says so. `--continue` goes on with the
     last conversation, `--previous` goes back to the one before, `--fresh` starts a new one, and
     `--new` (like `trellis-ai new` and `Ctrl+N`) also forgets the others.
+  - **A workshop chat** belongs to its project folder and does not end by itself; `Ctrl+N` starts
+    it afresh.
   - **What is kept.** One conversation besides the current one, on this computer, for 24 hours
     after it ended. Then Trellis deletes it, the next time the panel or `trellis-ai` looks
     (the panel does every hour, once it has been opened). Nothing of it goes to a provider unless
@@ -600,7 +602,10 @@ accept_tools = []               # tools added by a Claude Code update that you a
 ## MCP servers
 
 `~/.config/trellis/mcp.toml` lists MCP servers for the `trellis-mcp` command. Each runs in the
-`trellis-sandbox` with only what you grant it. The desktop's AI does not use these servers yet.
+`trellis-sandbox` with only what you grant it. The AI uses only one of them, and only
+in a workshop chat (`/workshop FOLDER` in the chat panel): SolidCraft, if its entry says
+`workshop = "solidcraft"`. Copy it from [`mcp.example.toml`](./mcp.example.toml). Trellis sets its
+arguments, sandbox and limits itself; a workshop chat works without it too, with files only.
 The format is described in
 [`crates/trellis-mcp/src/config.rs`](../crates/trellis-mcp/src/config.rs).
 

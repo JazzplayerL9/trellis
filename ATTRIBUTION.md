@@ -362,6 +362,16 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | **Apple macOS** menu bar | Proprietary *(visual convention only)* | Marks set off from the shape under them by a clear outline; dimming part of a symbol to show a value. |
 | **GTK** tooltips | LGPL-2.1-or-later *(behavior reference only)* | A 500 ms delay, then moving between neighbouring items without a new delay. |
 
+## Workshop chats (`trellis-workbench`, 2026-12-24)
+
+| Project / Source | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Flatpak document portal** (`github.com/flatpak/xdg-desktop-portal`) | LGPL-2.1-or-later *(behaviour only)* | A confined program is handed single files by a trusted part instead of a folder. |
+| **`openat2(2)`** (Linux man-pages) | Documentation | `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_XDEV` keep every file access inside the project folder without comparing paths. |
+| **`cap-std`** (`github.com/bytecodealliance/cap-std`) | Apache-2.0 WITH LLVM-exception / Apache-2.0 / MIT *(model only; not used)* | Reaching files only through a directory handle. |
+| **systemd** `systemd-run(1)`, `systemd.resource-control(5)` | LGPL-2.1-or-later *(run as a program)* | A transient scope with `CPUQuota`, `MemoryMax` and `TasksMax` around the CAD program. |
+| **`diff`** (textbook longest common subsequence) | Algorithm | Which lines a new version of a file adds and removes, for the card. |
+
 ## Push to talk (`chat::listen`, 2026-12-23)
 
 | Project / Specification | Upstream License | What Inspired Trellis |

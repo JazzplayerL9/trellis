@@ -16,6 +16,7 @@ use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
 use crate::state::{PrivacyState, StateDelta, StateSnapshot, VoiceState, WmState};
 use crate::terminal_command::CommandRequest;
+use crate::workshop_call::WorkshopCall;
 
 /// Hard maximum byte length of any single IPC JSON frame (1 MiB, excluding trailing `\n`).
 pub const MAX_IPC_FRAME_BYTES: usize = 1_048_576;
@@ -149,6 +150,16 @@ pub enum IpcRequest {
         /// Its path, as for [`DesktopAction::OpenDocument`].
         path: String,
     },
+    /// Ask the user about one step of a workshop chat ([`ClientRole::AiActions`] only). Answered
+    /// with [`IpcResponse::Decision`] once the user decided or can no longer, or at once with
+    /// [`IpcResponse::Action`] and the reason if it cannot be shown. Closing the connection
+    /// withdraws it. Added in protocol 0.1.5.
+    AskUser {
+        /// The token of the question this belongs to.
+        question: String,
+        /// The step.
+        call: WorkshopCall,
+    },
     /// Show what is proposed for this question on this connection, until it closes
     /// ([`ClientRole::Shell`] only: the chat panel).
     ShowOffers {
@@ -191,6 +202,9 @@ pub enum IpcResponse {
     /// How a [`IpcRequest::PerformAction`], [`IpcRequest::UndoAction`],
     /// [`IpcRequest::ProposeCommand`] or [`IpcRequest::AnswerOffer`] ended.
     Action(ActionResult),
+    /// What the user approved in answer to [`IpcRequest::AskUser`]. `None` if they said no, did
+    /// not decide in time or were not there any more, without saying which.
+    Decision(Option<Box<WorkshopCall>>),
     /// Request was rejected due to validation failure, wrong role, or Privacy Blackout.
     Error {
         /// Machine-readable error category (e.g., `"permission_denied"`, `"privacy_blackout"`).

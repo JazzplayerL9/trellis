@@ -100,11 +100,12 @@ impl Settings {
         }
     }
 
-    /// What to say of a proposal from `group` that went away; `expired` if its time was over.
-    pub(super) fn why_gone(&self, group: ActionGroup, expired: bool) -> &'static str {
+    /// What to say of a proposal that went away; `expired` if its time was over. `group` is the one that
+    /// has to be allowed for it, if any.
+    pub(super) fn why_gone(&self, group: Option<ActionGroup>, expired: bool) -> &'static str {
         if expired {
             "The proposal has expired"
-        } else if self.actions.allows(group) {
+        } else if group.is_none_or(|group| self.actions.allows(group)) {
             "The proposal was withdrawn"
         } else {
             "The proposal was withdrawn: the settings no longer allow it ([ai.actions])"
@@ -181,9 +182,11 @@ mod tests {
             ..Settings::default()
         };
         let (terminal, open) = (ActionGroup::Terminal, ActionGroup::Open);
-        assert!(off.why_gone(terminal, true).contains("expired"));
-        assert!(off.why_gone(terminal, false).contains("[ai.actions]"));
-        assert!(!on.why_gone(terminal, false).contains("[ai.actions]"));
-        assert!(on.why_gone(open, false).contains("[ai.actions]"));
+        assert!(off.why_gone(Some(terminal), true).contains("expired"));
+        assert!(off.why_gone(Some(terminal), false).contains("[ai.actions]"));
+        assert!(!on.why_gone(Some(terminal), false).contains("[ai.actions]"));
+        assert!(on.why_gone(Some(open), false).contains("[ai.actions]"));
+        // A workshop step needs none of them.
+        assert!(!off.why_gone(None, false).contains("[ai.actions]"));
     }
 }

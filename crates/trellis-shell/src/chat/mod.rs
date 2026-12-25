@@ -25,6 +25,7 @@
 //! | [`listen`], `listening` | push to talk: recording, local recognition; its place in the panel |
 //! | `hold` | talking approves nothing |
 //! | [`voice`] | speaking replies (`[ai.voice]`), with the built-in voice or a command |
+//! | [`workshop`] | `/workshop FOLDER` and `/chat`: which kind of conversation this is |
 //! | [`sentences`], [`resident`] | sentences of a reply as they complete; the `trellis-speak` process |
 //!
 //! # Privacy
@@ -75,5 +76,6 @@ mod settings;
 pub mod thread;
 mod thread_bar;
 pub mod voice;
+pub mod workshop;
 
 pub use app::{ChatError, run_chat_panel};

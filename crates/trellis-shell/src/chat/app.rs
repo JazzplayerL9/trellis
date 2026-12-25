@@ -629,6 +629,13 @@ impl App {
     }
 
     pub(super) fn send(&mut self) {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Some(switch) = super::workshop::parse(self.model.editor.text(), home.as_deref()) {
+            if self.model.switch(switch) {
+                self.end_question();
+            }
+            return;
+        }
         // Before the new question is there: the card belongs to the old one.
         if self.model.phase() == Phase::Idle && !self.model.editor.text().trim().is_empty() {
             if !self.thread_is_told() {
@@ -646,7 +653,7 @@ impl App {
         }
         self.view.scroll_to_end();
         self.runs += 1;
-        self.link = self.open_link();
+        self.link = self.open_link(ask.workshop.is_some());
         let sender = self.sender.clone();
         let question = self.link.as_ref().map(Link::token);
         let started = Run::start(&self.ai, self.runs, &ask, question, move |id, message| {
@@ -659,9 +666,10 @@ impl App {
     }
 
     /// The line for what the AI asks the user, and the documents it opens, in the run that starts
-    /// now, if the user allows commands or documents.
-    fn open_link(&self) -> Option<Link> {
-        if !self.settings.asks() {
+    /// now: if the user allows commands or documents, and always in a workshop chat, whose steps
+    /// need approval.
+    fn open_link(&self, in_workshop: bool) -> Option<Link> {
+        if !self.settings.asks() && !in_workshop {
             return None;
         }
         let socket = trellis_proto::runtime_paths::default_supervisor_socket_path().ok()?;

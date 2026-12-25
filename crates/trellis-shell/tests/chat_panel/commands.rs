@@ -41,10 +41,10 @@ const CONFIG: &str = "[ai.actions]\nallow = [\"terminal\"]\n\
                       engine_command = [\"DIR/engine\"]\nmodel = \"DIR/heard\"\n";
 const COMMAND: &str = "sudo echo \"a b\" > 'c d'";
 /// A little more than what the panel waits before a decision counts.
-const SETTLED: Duration = Duration::from_millis(1_300);
+pub const SETTLED: Duration = Duration::from_millis(1_300);
 
-struct Desk {
-    h: Harness,
+pub struct Desk {
+    pub(super) h: Harness,
     stop: Arc<AtomicBool>,
     ticks: Option<JoinHandle<()>>,
     widgets: Option<Child>,
@@ -90,9 +90,27 @@ impl Desk {
         group: ActionGroup,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let config = CONFIG.replace("terminal", &group.to_string());
-        let h = Harness::start(label, &config, REPLY)?;
+        let desk = Self::running(label, &config, vec![group])?;
+        if window {
+            desk.h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
+            assert!(wait_until(|| desk.h.note_focused()));
+            thread::sleep(Duration::from_millis(250));
+        }
+        desk.h.open()?;
+        assert!(wait_until(|| desk.h.is_lit()));
+        desk.h.ask_slowly()?;
+        Ok(desk)
+    }
+
+    /// Everything running, with nothing asked yet. `config` is the panel's.
+    pub(super) fn running(
+        label: &str,
+        config: &str,
+        allow: Vec<ActionGroup>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let h = Harness::start(label, config, REPLY)?;
         let mut config = TrellisConfig::default();
-        config.ai.actions.allow = vec![group];
+        config.ai.actions.allow = allow;
         let at = h.dir.display();
         let foot = h.dir.join("foot");
         install_executable(
@@ -157,26 +175,17 @@ impl Desk {
                 thread::sleep(Duration::from_millis(3));
             }
         });
-        let desk = Self {
+        Ok(Self {
             h,
             stop,
             ticks: Some(ticks),
             widgets: None,
             broker,
             runtime,
-        };
-        if window {
-            desk.h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
-            assert!(wait_until(|| desk.h.note_focused()));
-            thread::sleep(Duration::from_millis(250));
-        }
-        desk.h.open()?;
-        assert!(wait_until(|| desk.h.is_lit()));
-        desk.h.ask_slowly()?;
-        Ok(desk)
+        })
     }
 
-    fn token(&self) -> String {
+    pub(super) fn token(&self) -> String {
         self.h.lines("token").concat()
     }
 
@@ -246,7 +255,7 @@ impl Desk {
     }
 
     /// The command's box has the colour of a code block; the reply is still being waited for.
-    fn shows_card(&self) -> bool {
+    pub(super) fn shows_card(&self) -> bool {
         self.h.count(code_background()) > 1_000
     }
 
@@ -359,7 +368,7 @@ impl Desk {
     }
 
     /// Presses the chord that approves.
-    fn approve(&self) -> TestResult {
+    pub(super) fn approve(&self) -> TestResult {
         self.h.chord(Some(CTRL), ENTER)
     }
 

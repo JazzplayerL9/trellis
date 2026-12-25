@@ -8,6 +8,7 @@
 use egui::Color32;
 
 use super::card::CardBox;
+use super::clean::clean_line;
 use super::confirm::Card;
 use super::input_layout::{InputLayout, InputRows};
 use super::layout::{Fill, Fonts, Line, MessageLayout, Tone, plain_lines};
@@ -429,6 +430,9 @@ fn is_answering(model: &ChatModel) -> bool {
         )
 }
 
+/// Longest title in the header, so that it stays clear of the buttons.
+const MAX_TITLE_CHARS: usize = 28;
+
 fn header_height(fonts: &Fonts) -> u32 {
     fonts.line_height().saturating_add(fonts.px(22))
 }
@@ -441,7 +445,17 @@ fn paint_header(p: &mut Painter<'_, '_>, model: &ChatModel, width: u32) {
     p.canvas.fill_rect(0, 0, width, height, theme.background);
     let text_top = p.fonts.px(11);
     let button_top = p.fonts.px(8);
-    p.text(pad, text_top, "Trellis", false, theme.foreground);
+    match model.workshop() {
+        // Its name is hidden with the conversation.
+        Some(folder) if !model.blackout() => {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            let title = clean_line(&format!("Workshop: {name}"), MAX_TITLE_CHARS);
+            p.text(pad, text_top, &title, false, theme.accent);
+        }
+        _ => {
+            p.text(pad, text_top, "Trellis", false, theme.foreground);
+        }
+    }
     if !model.blackout() {
         let mut right = width.saturating_sub(pad);
         if !model.messages().is_empty() {
@@ -552,7 +566,11 @@ fn paint_input(
         p.text(
             after_cursor,
             line_top(0),
-            "Ask anything\u{2026}",
+            if model.workshop().is_some() {
+                "Ask about this project\u{2026}"
+            } else {
+                "Ask anything\u{2026}"
+            },
             false,
             theme.muted,
         );
@@ -650,12 +668,17 @@ pub fn render(
     let bottom = bar.top.saturating_sub(below);
     view.update(model.messages(), column, bottom.saturating_sub(top), fonts);
     if model.messages().is_empty() {
-        let hint = if model.is_fresh() {
-            "New conversation."
-        } else if model.thread.next() != Next::Same {
-            "Ask about what you are doing."
-        } else {
-            "Ask about what you are doing. The conversation continues from last time."
+        let hint = match (model.workshop().is_some(), model.is_fresh()) {
+            (true, true) => "New conversation about this project. /chat goes back.",
+            (true, false) => {
+                "The AI can work on the files in this folder and has nothing else: no web, no \
+                 screen. The conversation continues from last time. /chat goes back."
+            }
+            (false, true) => "New conversation.",
+            (false, false) if model.thread.next() != Next::Same => "Ask about what you are doing.",
+            (false, false) => {
+                "Ask about what you are doing. The conversation continues from last time."
+            }
         };
         let mut y = i64::from(top);
         for line in &plain_lines(hint, Tone::Muted, column, fonts) {
@@ -710,6 +733,7 @@ mod tests {
         pixels: Vec<u8>,
         areas: Vec<HitArea>,
         scale: u32,
+        height: u32,
         card: Option<Card>,
     }
 
@@ -726,12 +750,13 @@ mod tests {
                 pixels: Vec::new(),
                 areas: Vec::new(),
                 scale,
+                height: H,
                 card: None,
             })
         }
 
         fn draw(&mut self) {
-            let (w, h) = (W * self.scale, H * self.scale);
+            let (w, h) = (W * self.scale, self.height * self.scale);
             self.pixels = vec![0; usize::try_from(w * h * 4).unwrap_or(0)];
             self.areas = render(
                 &mut self.pixels,
@@ -758,7 +783,7 @@ mod tests {
         /// Pixels of `color` in rows `from..to`.
         fn count(&mut self, color: Color32, (from, to): (u32, u32)) -> usize {
             let w = W * self.scale;
-            let canvas = Canvas::new(&mut self.pixels, w, H * self.scale);
+            let canvas = Canvas::new(&mut self.pixels, w, self.height * self.scale);
             (from..to)
                 .flat_map(|y| (0..w).map(move |x| (x, y)))
                 .filter(|(x, y)| {
@@ -891,9 +916,13 @@ mod tests {
             command: command.to_owned(),
             dir: dir.to_owned(),
         };
+        card_of(trellis_proto::confirm::Proposal::TerminalCommand(what))
+    }
+
+    fn card_of(what: trellis_proto::confirm::Proposal) -> Option<Card> {
         let offer = trellis_proto::confirm::Offer {
             id: 5,
-            what: trellis_proto::confirm::Proposal::TerminalCommand(what),
+            what,
             origin: trellis_proto::confirm::Origin::Question("t".to_owned()),
             expires_in_ms: 60_000,
         };
@@ -911,6 +940,67 @@ mod tests {
             shown.push(rig.pixels.clone());
         }
         assert_ne!(shown.first(), shown.last());
+        Ok(())
+    }
+
+    /// Overwriting `path`, which adds the line `line`.
+    fn overwrite(path: &str, line: &str) -> Option<Card> {
+        use trellis_proto::file_change::{ChangedLine, FileChange, LineChange};
+        use trellis_proto::workshop_call::{FileContent, OldFile, WorkshopCall, WorkshopStep};
+        let first = ChangedLine {
+            added: true,
+            text: line.to_owned(),
+        };
+        card_of(trellis_proto::confirm::Proposal::WorkshopCall(
+            WorkshopCall {
+                project: "/home/me/lamp".to_owned(),
+                path: path.to_owned(),
+                step: WorkshopStep::Overwrite {
+                    content: FileContent {
+                        bytes: 5,
+                        sha256: "ab".repeat(32),
+                    },
+                    replaces: OldFile {
+                        size: 7,
+                        kept: Some("/home/me/kept".to_owned()),
+                    },
+                    change: FileChange::Lines(LineChange {
+                        added: 4,
+                        removed: 0,
+                        first: vec![first; 4],
+                    }),
+                    runnable: false,
+                },
+                digest: "0".repeat(64),
+            },
+        ))
+    }
+
+    /// The changed lines are in a box of their own, and the first thing to go if there is no
+    /// room; the rest of the card can still be read and approved.
+    #[test]
+    fn changed_lines_are_shown_apart_or_said_to_be_left_out() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        let code = code_surface(&rig.theme);
+        // The widest letters there are: a real line needs far less room.
+        let mut drawn = |height, line: &str| {
+            rig.height = height;
+            rig.card = overwrite("a.md", line);
+            rig.draw();
+            let approve = rig.area(Hit::Run(5)).is_some();
+            (rig.count(code, (0, height)), approve)
+        };
+        let long = "W".repeat(100);
+        let ((empty, a), (short, b)) = (drawn(900, ""), drawn(900, "WWW"));
+        let ((all, c), (left_out, d)) = (drawn(1200, &long), drawn(900, &long));
+        assert!(a && b && c && d, "every one can be approved");
+        assert!(
+            empty > short,
+            "{empty} {short}: the lines are drawn in the box"
+        );
+        assert!(all > short, "{all} {short}: with all their rows");
+        // Then there is only the box for the name, a row high.
+        assert!(left_out * 3 < short, "{left_out} {short}");
         Ok(())
     }
 

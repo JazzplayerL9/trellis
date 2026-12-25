@@ -4007,6 +4007,7 @@ dependencies = [
  "trellis-shot",
  "trellis-supervisor",
  "trellis-test-support",
+ "trellis-workbench",
  "ureq",
  "wayland-client",
  "wayland-protocols",
@@ -4145,6 +4146,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trellis-ai",
+ "trellis-client",
  "trellis-comp",
  "trellis-proto",
  "trellis-rhai-host",
@@ -4207,6 +4209,28 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "zbus",
+]
+
+[[package]]
+name = "trellis-workbench"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "trellis-client",
+ "trellis-mcp",
+ "trellis-proto",
+ "trellis-sandbox",
+ "trellis-supervisor",
+ "trellis-test-support",
 ]
 
 [[package]]

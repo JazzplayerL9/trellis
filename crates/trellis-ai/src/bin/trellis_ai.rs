@@ -13,6 +13,9 @@
 //! ([`trellis_proto::ai_events`]), for programs such as the shell's chat panel. It then also
 //! stops itself and the provider if whoever was reading goes away.
 //!
+//! `ask --workshop FOLDER` is a separate kind of conversation ([`trellis_ai::workshop`]): Claude
+//! gets the tools for that one project folder and nothing of the desktop.
+//!
 //! What the AI may do on the desktop is the user's `[ai.actions]`. `trellis-ai log` shows what
 //! it did, and `trellis-ai undo` puts the last reversible action back.
 //!
@@ -35,6 +38,7 @@ use trellis_ai::chain::{ChainError, ChainObserver, ask_chain};
 use trellis_ai::claude::ClaudeProvider;
 use trellis_ai::conversations::{self, InUse, Noting, Which};
 use trellis_ai::events::{EventStream, outcome_event, stop_when_reader_leaves};
+use trellis_ai::folder_consent;
 use trellis_ai::gemini::GeminiProvider;
 use trellis_ai::local::LocalProvider;
 use trellis_ai::memory::cli::{CliError, MemoryCommand};
@@ -43,6 +47,7 @@ use trellis_ai::memory::turn::{MemorySession, MessageOrigin, Route, Turn, answer
 use trellis_ai::provider::{AiProvider, BrainEvent, DesktopServer, Provider, describe_tool};
 use trellis_ai::run::SessionStore;
 use trellis_ai::watch::{POLL, Paused, Watch, supervisor_check};
+use trellis_ai::workshop::{self, WorkshopServer};
 use trellis_proto::ai_actions::ACTION_LOG_DIR;
 use trellis_proto::ai_events::{AiErrorKind, AiEvent};
 use trellis_proto::config::AiConfig;
@@ -69,6 +74,9 @@ enum Command {
     Ask {
         #[command(flatten)]
         conversation: ConversationArgs,
+        /// A workshop chat about this project folder, apart from the normal conversation.
+        #[arg(long, value_name = "FOLDER")]
+        workshop: Option<PathBuf>,
         /// Write the exchange as JSON lines (see `trellis_proto::ai_events`) instead of text.
         #[arg(long)]
         events: bool,
@@ -98,7 +106,11 @@ enum Command {
         words: Vec<String>,
     },
     /// Forget the conversations, the one before included; the next ask starts fresh.
-    New,
+    New {
+        /// Forget only the workshop chat about this project folder.
+        #[arg(long, value_name = "FOLDER")]
+        workshop: Option<PathBuf>,
+    },
     /// Show what the AI did on the desktop, newest last.
     Log {
         /// How many actions to show.
@@ -238,34 +250,46 @@ fn undo(supervisor: &Path) -> Result<ExitCode, String> {
     }
 }
 
-/// `trellis-desktop-mcp` next to this executable, else from `$PATH`.
-fn desktop_mcp_path() -> PathBuf {
+/// The Trellis program `name` next to this executable, else from `$PATH`.
+fn own_program(name: &str) -> PathBuf {
     std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name("trellis-desktop-mcp"))
+        .map(|exe| exe.with_file_name(name))
         .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("trellis-desktop-mcp"))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// The token of the question the chat panel is showing, if it asked this one.
+fn panel_question() -> Option<String> {
+    std::env::var(QUESTION_ENV)
+        .ok()
+        .filter(|q| is_question_token(q))
 }
 
 /// The desktop server to attach. The user can only be asked (about a command, or a document) for
 /// a question the chat panel is showing, which it names in [`QUESTION_ENV`]. Without that the
 /// model is not offered commands.
-fn desktop_server(supervisor: &Path, mut actions: Vec<ActionGroup>) -> DesktopServer {
-    let question = std::env::var(QUESTION_ENV)
-        .ok()
-        .filter(|q| is_question_token(q))
-        .filter(|_| {
-            actions.contains(&ActionGroup::Terminal) || actions.contains(&ActionGroup::Open)
-        });
+fn desktop_server(
+    supervisor: &Path,
+    capture_socket: Option<PathBuf>,
+    mut actions: Vec<ActionGroup>,
+) -> DesktopServer {
+    let question = panel_question().filter(|_| {
+        actions.contains(&ActionGroup::Terminal) || actions.contains(&ActionGroup::Open)
+    });
     if question.is_none() {
         actions.retain(|group| *group != ActionGroup::Terminal);
     }
+    let mut args = vec![
+        "--supervisor-socket".to_owned(),
+        supervisor.display().to_string(),
+    ];
+    if let Some(socket) = capture_socket.or_else(|| trellis_shot::default_capture_socket().ok()) {
+        args.extend(["--capture-socket".to_owned(), socket.display().to_string()]);
+    }
     DesktopServer {
-        program: desktop_mcp_path(),
-        args: vec![
-            "--supervisor-socket".to_owned(),
-            supervisor.display().to_string(),
-        ],
+        program: own_program("trellis-desktop-mcp"),
+        args,
         question,
         actions,
     }
@@ -290,10 +314,100 @@ fn ai_config() -> AiConfig {
     })
 }
 
+/// The question: `words`, or stdin if there are none or only `-`.
+fn question(words: &[String]) -> Result<String, String> {
+    let prompt = if words.is_empty() || words == ["-"] {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|e| e.to_string())?;
+        text
+    } else {
+        words.join(" ")
+    };
+    if prompt.trim().is_empty() {
+        return Err("nothing to ask".to_owned());
+    }
+    Ok(prompt)
+}
+
+/// The server for a workshop chat about `project`.
+fn workshop_server(
+    project: &trellis_workbench::Project,
+    supervisor: &Path,
+    in_session: bool,
+) -> Result<WorkshopServer, String> {
+    let program = own_program("trellis-workbench-mcp");
+    let cad = trellis_workbench::cad_server(None)?;
+    let mut server = WorkshopServer::new(program, project, cad.as_ref(), supervisor, in_session);
+    server.question = panel_question();
+    Ok(server)
+}
+
+/// Where the workshop chat about `project` is kept. There is one for each folder, and it goes on
+/// until the user ends it.
+fn workshop_store(
+    normal: &SessionStore,
+    project: &trellis_workbench::Project,
+    which: Which,
+) -> Result<SessionStore, String> {
+    let store = workshop::store(normal, project);
+    match which {
+        Which::Auto | Which::Continue => {}
+        Which::New => {
+            trellis_workbench::start_afresh(project)?;
+            forget(&store)?;
+        }
+        Which::Fresh | Which::Previous => {
+            let why = "a project folder has one workshop chat; --new starts it afresh";
+            return Err(why.to_owned());
+        }
+    }
+    Ok(store)
+}
+
+/// Where `config` has the model of `provider`.
+const fn model_of(config: &mut AiConfig, provider: AiProvider) -> &mut Option<String> {
+    match provider {
+        AiProvider::Claude => &mut config.claude.model,
+        AiProvider::Gemini => &mut config.gemini.model,
+        AiProvider::Local => &mut config.local.model,
+    }
+}
+
+/// Ends the conversation kept in `store`.
+fn forget(store: &SessionStore) -> Result<(), String> {
+    store.forget_all().map_err(|e| e.to_string())?;
+    folder_consent::forget(store).map_err(|e| e.to_string())?;
+    AskLedger::forget(store.dir()).map_err(|e| e.to_string())
+}
+
+/// Asks the user about the folder of a workshop chat, if they have to agree. Nothing is asked
+/// while the AI is paused; the providers then say so.
+fn agree_to(
+    project: &trellis_workbench::Project,
+    store: &SessionStore,
+    supervisor: &Path,
+    watch: &Watch,
+) -> Result<(), String> {
+    if watch.check().is_err() {
+        return Ok(());
+    }
+    let around = workshop::surroundings()?;
+    let asked = folder_consent::ensure(project, &around, store, supervisor, panel_question());
+    runtime()?.block_on(asked)
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
-        Command::New => {
-            store()?.forget_all().map_err(|e| e.to_string())?;
+        Command::New { workshop } => {
+            let mut store = store()?;
+            if let Some(folder) = workshop {
+                let project = workshop::project(&folder)?;
+                trellis_workbench::start_afresh(&project)?;
+                store = workshop::store(&store, &project);
+            }
+            forget(&store)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Memory {
@@ -307,6 +421,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Undo { supervisor_socket } => undo(&supervisor_path(supervisor_socket)?),
         Command::Ask {
             conversation,
+            workshop,
             events,
             provider,
             model,
@@ -319,54 +434,49 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => {
             // `--origin` is believed only from the chat panel itself.
             let origin = believed(origin);
-            let prompt = if words.is_empty() || words == ["-"] {
-                let mut text = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut text)
-                    .map_err(|e| e.to_string())?;
-                text
-            } else {
-                words.join(" ")
-            };
-            if prompt.trim().is_empty() {
-                return Err("nothing to ask".to_owned());
-            }
+            let prompt = question(&words)?;
             if let Some(model) = &model {
                 trellis_proto::config::validate_ai_model(model)
                     .map_err(|e| format!("--model: {e}"))?;
             }
             let supervisor = supervisor_path(supervisor_socket)?;
             let mut config = ai_config();
-            let mut desktop = desktop_server(&supervisor, config.actions.allow.clone());
-            if let Some(socket) =
-                capture_socket.or_else(|| trellis_shot::default_capture_socket().ok())
-            {
-                desktop
-                    .args
-                    .extend(["--capture-socket".to_owned(), socket.display().to_string()]);
-            }
-            let chain = provider.map_or_else(|| config.providers.clone(), |p| vec![p]);
+            let actions = config.actions.allow.clone();
+            let desktop = desktop_server(&supervisor, capture_socket, actions);
+            let mut chain = provider.map_or_else(|| config.providers.clone(), |p| vec![p]);
             if let (Some(p), Some(m)) = (provider, model) {
-                match p {
-                    AiProvider::Claude => config.claude.model = Some(m),
-                    AiProvider::Gemini => config.gemini.model = Some(m),
-                    AiProvider::Local => config.local.model = Some(m),
-                }
+                *model_of(&mut config, p) = Some(m);
             }
-            let providers = Providers::new(&config, &desktop, claude, agy);
-            let chain: Vec<&dyn Provider> = chain.iter().map(|p| providers.get(*p)).collect();
-
-            let store = store()?;
             // The chat panel runs in a session, where there is always a supervisor.
             let in_session = events && std::env::var_os("WAYLAND_DISPLAY").is_some();
-            let check = supervisor_check(supervisor, in_session).map_err(|e| e.to_string())?;
+            let mut providers = Providers::new(&config, &desktop, claude, agy);
+            let mut store = store()?;
+            let which = conversation.which();
+            let mut in_workshop = None;
+            if let Some(folder) = workshop {
+                if provider.is_some_and(|p| p != AiProvider::Claude) {
+                    return Err("only claude can be asked in a workshop chat".to_owned());
+                }
+                let project = workshop::project(&folder)?;
+                store = workshop_store(&store, &project, which)?;
+                let server = workshop_server(&project, &supervisor, in_session)?;
+                providers.claude.workshop = Some(server);
+                in_workshop = Some(project);
+                chain = vec![AiProvider::Claude];
+            }
+            let chain: Vec<&dyn Provider> = chain.iter().map(|p| providers.get(*p)).collect();
+
+            let check =
+                supervisor_check(supervisor.clone(), in_session).map_err(|e| e.to_string())?;
             let watch = Watch::new(POLL, check);
             watch.end_on_signals().map_err(|e| e.to_string())?;
             if events {
                 stop_when_reader_leaves(std::io::stdout());
             }
-            let which = conversation.which();
-            let conversation = conversation_for(&store, which, config.idle_minutes, &watch)?;
+            let conversation = match in_workshop {
+                Some(_) => None,
+                None => conversation_for(&store, which, config.idle_minutes, &watch)?,
+            };
             let ledger = ledger(&store);
             let asked = Asked {
                 chain: &chain,
@@ -376,6 +486,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 ledger: &ledger,
                 conversation: conversation.as_ref(),
             };
+            if let Some(project) = in_workshop {
+                agree_to(&project, &store, &supervisor, &watch)?;
+                // Without memory: nothing about the user goes in, nothing from here is kept.
+                return Ok(have_answered(&asked, events));
+            }
             let answered = ask_with_memory(&config, &asked, origin, events);
             if let Some(conversation) = &conversation {
                 conversation.note();
@@ -472,10 +587,15 @@ fn ask_with_memory(
         chain: &chain,
         ..*asked
     };
+    Ok(have_answered(&asked, events))
+}
+
+/// Has the providers answer.
+fn have_answered(asked: &Asked<'_>, events: bool) -> ExitCode {
     if events {
-        Ok(converse_events(&asked))
+        converse_events(asked)
     } else {
-        Ok(converse(&asked))
+        converse(asked)
     }
 }
 

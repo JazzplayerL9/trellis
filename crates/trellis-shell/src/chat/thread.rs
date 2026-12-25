@@ -17,6 +17,10 @@
 //! not change at all: they belong to the conversation under way. That also keeps the buttons of
 //! a proposal in their place.
 //!
+//! # Workshop chats
+//! A workshop chat ([`super::workshop`]) belongs to its project folder and goes on until the user
+//! ends it with Ctrl+N; none of this applies there. After `/chat` it applies again.
+//!
 //! # The key
 //! Ctrl+O was free. It decides nothing about a proposal or a memory entry, does not repeat, and
 //! calls off a share that waits for its second press, as any key does. With Control held for
@@ -259,6 +263,7 @@ impl App {
             && !self.has_card()
             && !self.model.blackout()
             && !self.model.is_fresh()
+            && self.model.workshop().is_none()
             && !self.listener.is_active()
     }
 
@@ -279,7 +284,7 @@ impl App {
 
     /// The answer to a question from here ended: the conversation it went to is on show.
     pub(super) fn show_thread(&mut self) {
-        if !self.model.is_fresh() {
+        if !self.model.is_fresh() && self.model.workshop().is_none() {
             let kept = folder().map_or_else(Kept::default, |dir| Kept::read(&dir));
             self.model.thread.show(kept.current_id);
         }
@@ -317,6 +322,8 @@ impl App {
             Some("Decide about the proposal first")
         } else if self.model.phase() != Phase::Idle {
             Some("Still answering. Ctrl+. stops it.")
+        } else if self.model.workshop().is_some() {
+            Some("This project has one conversation. /chat goes back to the normal one.")
         } else if self.model.is_fresh() {
             Some("Your next question starts a new conversation, as you asked")
         } else {

@@ -95,6 +95,13 @@ fn render_decision(entry: &ConfirmLogEntry) -> String {
             "run_in_terminal  approved by the user, in {}: {}",
             ran.dir, ran.command
         ),
+        (_, Some(Proposal::WorkshopCall(call))) => {
+            let card = call.card_text();
+            format!(
+                "workshop chat  approved by the user, in {}: {} {}",
+                call.project, card.title, call.path
+            )
+        }
         (_, Some(Proposal::OpenDocument(offer))) => format!(
             "open_document  approved by the user{}, with {}: {}",
             if offer.standing {
@@ -132,6 +139,8 @@ pub fn render(entry: &ActionLogEntry) -> String {
 
 #[cfg(test)]
 mod tests {
+    use trellis_proto::workshop_call::{OldFile, WorkshopCall, WorkshopStep};
+
     use super::*;
     use trellis_proto::{ActionErrorCode, DesktopAction};
 
@@ -209,6 +218,24 @@ mod tests {
                 .last()
                 .is_some_and(|l| l.ends_with("by the user, in /home/me: ls > \"x\"")),
             "{lines:?}"
+        );
+        let deleted = ConfirmLogEntry {
+            approved: Some(Proposal::WorkshopCall(WorkshopCall {
+                project: "/home/me/lamp".to_owned(),
+                path: "old.stl".to_owned(),
+                step: WorkshopStep::Delete {
+                    old: OldFile {
+                        size: 3,
+                        kept: None,
+                    },
+                },
+                digest: "0".repeat(64),
+            })),
+            ..ran
+        };
+        assert!(
+            render_decision(&deleted)
+                .ends_with("by the user, in /home/me/lamp: Delete this file? old.stl")
         );
         std::fs::remove_dir_all(&dir)?;
         Ok(())

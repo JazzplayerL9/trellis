@@ -161,6 +161,32 @@ fn a_conversation_started_elsewhere_is_announced() -> TestResult {
     Ok(())
 }
 
+/// A workshop chat is one conversation per folder, however long ago it was used.
+#[test]
+fn a_workshop_chat_does_not_end_by_itself() -> TestResult {
+    let h = Harness::start("idle-shop", "", REPLY)?;
+    std::fs::create_dir(h.dir.join("lamp"))?;
+    h.used("", 45)?;
+    h.used(PREVIOUS_DIR, 60)?;
+    h.open()?;
+    assert!(h.says_so());
+    h.type_text("/workshop ")?;
+    h.chord(Some(LEFT_SHIFT), GRAVE)?;
+    h.type_text("/lamp")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.bar().is_none()));
+    h.switch()?;
+    assert_eq!(h.bar(), None, "it has no other");
+    let asked = h.asks("a", 1)?;
+    assert!(asked.starts_with("ask --events --workshop "), "{asked}");
+    // Its answer was not one in the normal conversation.
+    h.type_text("/chat")?;
+    h.key(ENTER)?;
+    assert!(h.says_so());
+    assert_eq!(h.asks("no", 2)?, format!("{FRESH}no"));
+    Ok(())
+}
+
 /// Nothing is sent to another conversation than the panel said, not even just after waking up.
 #[test]
 fn what_was_not_said_does_not_happen() -> TestResult {
