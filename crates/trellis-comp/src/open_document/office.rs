@@ -6,14 +6,20 @@
 //! says. This is no proof that others have none: a part may have any name. So the user is asked
 //! about every office file and warned.
 //!
-//! The old binary formats (`.doc`, `.xls`, `.ppt`) are not looked into; their card says so.
+//! The old binary formats (`.doc`, `.xls`, `.ppt`) are small file systems. An entry with a name
+//! under which macros are kept is found ([`old_has_macros`]), but `PowerPoint` packs them into its
+//! one stream and Excel 4 macros are ordinary sheets. So their card says that they cannot be
+//! ruled out.
 //!
 //! # Research
 //! - **ECMA-376 Part 2** (Open Packaging Conventions), **OASIS ODF 1.3 Part 2** (`mimetype` as
 //!   the first, uncompressed entry), **APPNOTE.TXT** (ZIP): the layout read here.
+//! - **\[MS-CFB\]** 2.6 (directory entries: 128 bytes, aligned, the name first) and
+//!   **\[MS-OVBA\]** 2.2 (`Macros` in Word, `_VBA_PROJECT_CUR` in Excel).
 //! - **oletools / `olevba`** (BSD, behaviour only): `vbaProject.bin`, Excel 4 macro sheets and
 //!   `ActiveX` parts as signs of active content.
 
+use std::io;
 use std::os::unix::fs::FileExt as _;
 
 use super::place::Found;
@@ -63,6 +69,50 @@ pub fn parts(found: &Found, main: &str) -> Parts {
     } else {
         Parts::Fine
     }
+}
+
+/// A directory entry of the old formats: its name takes the first 64 bytes.
+const ENTRY_BYTES: usize = 128;
+
+/// Whether a file in one of the old formats has a directory entry named as macros are. Looks at
+/// every place where an entry can be instead of following the chain of sectors, which a damaged
+/// file may hide from us and not from an office program.
+pub fn old_has_macros(found: &Found) -> io::Result<bool> {
+    let mut piece = vec![0_u8; 8192 * ENTRY_BYTES];
+    let mut at = 0_u64;
+    loop {
+        let mut filled = 0;
+        while let Some(rest) = piece.get_mut(filled..).filter(|rest| !rest.is_empty()) {
+            let from = at.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+            match found.file().read_at(rest, from) {
+                Ok(0) => break,
+                Ok(read) => filled += read,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let read = piece.get(..filled).unwrap_or_default();
+        if read.chunks(ENTRY_BYTES).any(is_macro_entry) {
+            return Ok(true);
+        }
+        if filled < piece.len() {
+            return Ok(false);
+        }
+        at = at.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+    }
+}
+
+/// Names are UTF-16 and compared without case. `Macros` must be the whole name.
+fn is_macro_entry(entry: &[u8]) -> bool {
+    let starts = |name: &str| {
+        let mut units = entry.as_chunks::<2>().0.iter();
+        name.bytes().all(|want| {
+            units
+                .next()
+                .is_some_and(|unit| matches!(unit, [low, 0] if low.eq_ignore_ascii_case(&want)))
+        })
+    };
+    starts("_VBA_PROJECT") || starts("Macros\0")
 }
 
 fn number(bytes: &[u8], at: usize, size: usize) -> Option<usize> {

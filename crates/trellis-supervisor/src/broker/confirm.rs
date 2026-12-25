@@ -163,4 +163,35 @@ mod tests {
         assert_eq!(refused, Some(ActionErrorCode::NotAllowed));
         Ok(())
     }
+
+    /// The same for a document; nothing is remembered either.
+    #[tokio::test]
+    async fn an_approved_document_is_checked_again_when_its_turn_comes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk};
+        let broker = SupervisorBroker::new(TrellisConfig::default());
+        let offer = DocumentOffer {
+            document: Document {
+                path: "/home/me/Projects/a.md".to_owned(),
+                app: "viewer".to_owned(),
+                app_name: "Viewer".to_owned(),
+                risk: DocumentRisk::None,
+                stamp: String::new(),
+            },
+            standing: true,
+        };
+        let turn = broker.actions.take_turn().await;
+        let waiting = {
+            let broker = broker.clone();
+            tokio::spawn(async move { broker.open_approved(offer).await })
+        };
+        tokio::task::yield_now().await;
+        broker
+            .apply_config_toml("[ai.actions]\nallow = []\n")
+            .await?;
+        drop(turn);
+        let refused = waiting.await?.err().map(|e| e.code);
+        assert_eq!(refused, Some(ActionErrorCode::NotAllowed));
+        Ok(())
+    }
 }

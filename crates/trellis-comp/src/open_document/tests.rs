@@ -368,7 +368,7 @@ const ODT: (&str, &str) = ("mimetype", "application/vnd.oasis.opendocument.text"
 
 #[test]
 fn what_an_application_may_run_part_of_is_told() -> TestResult {
-    use DocumentRisk::{Formulas, None as Plain, Office, OldOffice};
+    use DocumentRisk::{Formulas, None as Plain, Office, OldOffice, RemotePictures};
     let home = Home::new("risk")?;
     let old = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1....";
     let word = archive(&[TYPES, ("word/document.xml", "<w/>")]);
@@ -377,6 +377,11 @@ fn what_an_application_may_run_part_of_is_told() -> TestResult {
         ("a.csv", b"1,2", Plain),
         ("b.csv", b"1,=2", Formulas),
         ("b.tsv", b"1\t=2", Formulas),
+        ("c.csv", b"![](https://e.org),=2", Formulas),
+        ("c.md", b"![](a.png) [x](https://e.org)", Plain),
+        ("d.md", b"![x][R]\n\n[R]: HTTPS://e.org", RemotePictures),
+        ("d.csv", b"1,<IMG SRC='//e.org/a'>", RemotePictures),
+        ("d.log", b"![](//e.org)", RemotePictures),
         ("a.docx", &word, Office),
         (
             "a.xlsx",
@@ -450,10 +455,35 @@ fn office_files_with_macros_or_in_disguise_are_refused() -> TestResult {
         home.write(&format!("Projects/{name}"), &content)?;
         assert!(!home.opens(&format!("~/Projects/{name}")), "{name}");
     }
+    // The old formats: a directory entry with a name macros are kept under, wherever it is.
+    let old = |at: usize, name: &str| {
+        let mut file = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1".to_vec();
+        file.resize(at, b'x');
+        file.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+        file.resize(at + 200, 0);
+        file
+    };
+    for (name, content) in [
+        ("q.doc", old(512, "Macros")),
+        ("q.xls", old(1024 * 1024 + 128, "_VBA_PROJECT_CUR")),
+        ("q.ppt", old(640, "_vba_project")),
+    ] {
+        home.write(&format!("Projects/{name}"), &content)?;
+    }
     // The reason is the right one: there is no asking for these.
-    let found = place::find(&home.0, "~/Projects/a.docm")?;
-    let why = kind::of(&found).err().map(|e| e.message);
-    assert!(why.is_some_and(|why| why.contains("not even with permission")));
+    for name in ["a.docm", "q.doc", "q.xls", "q.ppt"] {
+        let found = place::find(&home.0, &format!("~/Projects/{name}"))?;
+        let why = kind::of(&found).err().map(|e| e.message);
+        assert!(
+            why.is_some_and(|why| why.contains("not even with permission")),
+            "{name}"
+        );
+    }
+    // Not such an entry: the word in the text, or a longer name.
+    for (at, name) in [(514, "Macros"), (512, "Macros and more")] {
+        home.write("Projects/r.doc", &old(at, name))?;
+        assert!(home.opens("~/Projects/r.doc"), "{name} at {at}");
+    }
     home.write("Projects/z.docx", &good)?;
     assert!(home.opens("~/Projects/z.docx"));
     Ok(())

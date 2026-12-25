@@ -9,7 +9,8 @@
 //!
 //! # When the user is asked
 //! * Before the first document of all: a yes is remembered, for plain documents in the trusted
-//!   folders ([`DocumentOffer::standing`]).
+//!   folders ([`DocumentOffer::standing`]). After a no, or none in time, each card is for one
+//!   document only, until the supervisor starts anew.
 //! * Before every document an application may run part of ([`DocumentRisk`]), each time.
 
 use schemars::JsonSchema;
@@ -31,6 +32,8 @@ pub enum DocumentRisk {
     None,
     /// A table with cells that a spreadsheet may calculate.
     Formulas,
+    /// A text that may load pictures from the internet when shown.
+    RemotePictures,
     /// An office file. None that is known to have macros gets this far.
     Office,
     /// An office file in an old binary format, in which macros cannot be ruled out.
@@ -133,12 +136,16 @@ impl DocumentOffer {
                 "This table has formulas, which can load things from the internet or start \
                  programs",
             ),
+            DocumentRisk::RemotePictures => Some(
+                "This document may load pictures from the internet when shown, and their \
+                 addresses can carry information out",
+            ),
             DocumentRisk::Office => Some(
                 "Office files can contain macros (small programs) and can load things from the \
                  internet",
             ),
             DocumentRisk::OldOffice => Some(
-                "This old Office format can hide macros (small programs), and Trellis cannot \
+                "This old Office format can hide macros (small programs) where Trellis cannot \
                  check for them. Open it only if you know who made it",
             ),
         });
@@ -201,8 +208,9 @@ mod tests {
         assert!(first.warnings.iter().any(|w| w.contains("without asking")));
         for (risk, word) in [
             (DocumentRisk::Formulas, "formulas"),
+            (DocumentRisk::RemotePictures, "pictures from the internet"),
             (DocumentRisk::Office, "macros"),
-            (DocumentRisk::OldOffice, "cannot check"),
+            (DocumentRisk::OldOffice, "old Office format"),
         ] {
             let card = offer("/a.xls", risk, false).card_text();
             assert!(card.warnings.contains(&READS));

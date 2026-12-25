@@ -804,6 +804,11 @@ mod tests {
         let mut opening = McpServer::with_actions(vec![ActionGroup::Open]);
         call(&mut opening, &mut desk, &request(4, "tools/call", &params))?;
         assert_eq!(desk.proposed, ["ls", "open ~/Projects/a.md"]);
+        // And documents alone do not bring commands along.
+        let params = json!({ "name": "run_in_terminal", "arguments": { "command": "ls" } });
+        let reply = call(&mut opening, &mut desk, &request(5, "tools/call", &params))?;
+        assert_eq!(reply.pointer("/result/isError"), Some(&json!(true)));
+        assert_eq!(desk.proposed.len(), 2);
 
         desk.refuse = Some("dark");
         let (failed, text) = tool(&mut desk, "switch_tag", json!({ "tag": 3 }))?;

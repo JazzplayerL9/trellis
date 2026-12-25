@@ -87,7 +87,8 @@ impl SupervisorBroker {
 
     async fn ask_about(&self, question: &str, document: Document) -> Result<(), ActionError> {
         let offer = DocumentOffer {
-            standing: document.risk == DocumentRisk::None,
+            standing: document.risk == DocumentRisk::None
+                && !self.actions.confirm().standing_declined(),
             document,
         };
         offer.validate()?;
@@ -111,12 +112,13 @@ impl SupervisorBroker {
             user_can_decide(&guard.privacy)?;
             guard.config.ai.actions.require(ActionGroup::Open)?;
         }
+        let result = self.open_now(&offer.document).await;
         if offer.standing
+            && result.is_ok()
             && let Err(err) = self.actions.confirm().consent().give()
         {
             warn!(error = %err, "could not remember that the AI may open documents");
         }
-        let result = self.open_now(&offer.document).await;
         let action = DesktopAction::OpenDocument {
             path: offer.document.path,
         };

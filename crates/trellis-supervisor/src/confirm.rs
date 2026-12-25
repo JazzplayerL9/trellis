@@ -82,6 +82,8 @@ struct Question {
 struct State {
     question: Option<Question>,
     last_generation: u64,
+    /// The user did not agree to have documents opened without asking.
+    standing_declined: bool,
 }
 
 /// Holds what is pending; see the [module docs](self).
@@ -203,6 +205,19 @@ impl ConfirmDesk {
     pub fn with_consent(mut self, consent: Consent) -> Self {
         self.consent = consent;
         self
+    }
+
+    /// Whether the user said no, or nothing in time, when asked to agree to something for good.
+    /// Kept until the supervisor ends, so that they are not worn down.
+    #[must_use]
+    pub fn standing_declined(&self) -> bool {
+        self.state().standing_declined
+    }
+
+    fn note_declined(&self, what: &Proposal) {
+        if matches!(what, Proposal::OpenDocument(offer) if offer.standing) {
+            self.state().standing_declined = true;
+        }
     }
 
     /// What the user agreed to for good.
@@ -410,6 +425,7 @@ impl ConfirmDesk {
             drop(state);
             expired
         };
+        self.note_declined(&expired.offer.what);
         self.record(ConfirmEvent::Expired, None);
         Some(expired.offer.id)
     }
@@ -439,6 +455,7 @@ impl ConfirmDesk {
         }
         .ok_or_else(gone)?;
         if self.is_over(&pending, now) {
+            self.note_declined(&pending.offer.what);
             self.record(ConfirmEvent::Expired, None);
             return Err(gone());
         }
@@ -450,6 +467,7 @@ impl ConfirmDesk {
             ));
         }
         if !approve {
+            self.note_declined(&pending.offer.what);
             self.record(ConfirmEvent::Cancelled, None);
             return Ok(None);
         }
@@ -513,6 +531,36 @@ mod tests {
         let id = id_of(&desk);
         let in_time = desk.decide(panel.generation, asleep(50), id, &what, true)?;
         assert_eq!(in_time, Some(what));
+        Ok(())
+    }
+
+    /// The laptop slept through a card that asked for good, and the answer came before any timer.
+    #[test]
+    fn a_standing_yes_that_came_too_late_counts_as_declined() -> Result<(), ActionError> {
+        use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk};
+        let desk = ConfirmDesk::default();
+        let what = Proposal::OpenDocument(DocumentOffer {
+            document: Document {
+                path: "/home/me/Projects/a.md".to_owned(),
+                app: "viewer".to_owned(),
+                app_name: "Viewer".to_owned(),
+                risk: DocumentRisk::None,
+                stamp: String::new(),
+            },
+            standing: true,
+        });
+        let panel = desk.open("a".to_owned());
+        desk.offer("a", what.clone())?;
+        let id = desk
+            .state()
+            .question
+            .as_ref()
+            .and_then(|q| q.pending.as_ref())
+            .map_or(0, |p| p.offer.id);
+        assert!(!desk.standing_declined());
+        let late = desk.decide(panel.generation, asleep(61), id, &what, true);
+        assert_eq!(late.map_err(|e| e.code), Err(ActionErrorCode::NotFound));
+        assert!(desk.standing_declined());
         Ok(())
     }
 }

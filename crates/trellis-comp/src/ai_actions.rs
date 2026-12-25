@@ -318,7 +318,14 @@ impl ActionServer {
             )
         })?;
         // As for the launcher: a terminal program survives a reload in a session of its own.
-        self.start(server, &app, server.terminal_sessions_enabled(), || true)?;
+        let sessions = server.terminal_sessions_enabled();
+        self.start(
+            server,
+            &Launch::App {
+                app: &app,
+                sessions,
+            },
+        )?;
         Ok(done(
             format!(
                 "Started {app_id}. Its window opens on the tag being viewed, without taking the \
@@ -376,8 +383,7 @@ impl ActionServer {
                  could end up in the document. It was not opened. Tell them where it is.",
             ));
         }
-        // Never in a shell session: those are given their command as one line of text.
-        self.start(server, app, false, || found.is_still_there())?;
+        self.start(server, &Launch::Document(&opening))?;
         Ok(report(format!(
             "Opened {} in {}. If it opens a new window, that is on the tag being viewed and does \
              not take the focus.",
@@ -386,14 +392,16 @@ impl ActionServer {
         )))
     }
 
-    /// Starts `app`, if `still_right` says so at the last moment.
+    /// Starts an application. A document is looked at once more at the last moment.
     fn start(
         &mut self,
         server: &mut HeadlessWaylandServer,
-        app: &InstalledApp,
-        sessions: bool,
-        still_right: impl FnOnce() -> bool,
+        what: &Launch<'_>,
     ) -> Result<(), ActionError> {
+        let (app, sessions) = match *what {
+            Launch::App { app, sessions } => (app, sessions),
+            Launch::Document(opening) => (&opening.app, false),
+        };
         let failed = |why: String| Err(ActionError::new(ActionErrorCode::Failed, why));
         if server.spawns_frozen() {
             return failed("Trellis is reloading; try again in a few seconds.".to_owned());
@@ -416,7 +424,9 @@ impl ActionServer {
                 ));
             }
         }
-        if !still_right() {
+        if let Launch::Document(opening) = what
+            && !opening.found.is_still_there()
+        {
             return failed("The document changed just now; try again.".to_owned());
         }
         let unit = scope_name(app_id, self.runner.random());
@@ -431,6 +441,18 @@ impl ActionServer {
             Err(err) => failed(format!("`{app_id}` could not be started: {err}")),
         }
     }
+}
+
+/// What [`ActionServer::start`] starts.
+enum Launch<'a> {
+    /// An application, if it is a terminal program and `sessions` is set, in a session.
+    App {
+        app: &'a InstalledApp,
+        sessions: bool,
+    },
+    /// The application of a document. Never in a shell session: those are given their command as
+    /// one line of text.
+    Document(&'a Opening),
 }
 
 /// The terminal `Terminal=true` applications run in, as for `Super+R`'s fallback launcher.

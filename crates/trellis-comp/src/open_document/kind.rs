@@ -7,7 +7,7 @@ use trellis_proto::{ActionError, ActionErrorCode};
 
 use super::office::{self, Parts};
 use super::place::Found;
-use super::refused;
+use super::{pictures, refused};
 
 /// How much of anything but text is read to tell what it is.
 const LOOK_AT: usize = 256;
@@ -206,33 +206,39 @@ const ACTIVE_SCHEMES: [&str; 3] = ["javascript:", "vbscript:", "data:text/html"]
 /// Whether text contains HTML or links that a preview might run. Errs on the side of yes; it does
 /// not parse HTML, so it is a second line behind the preview's own protection. Not only for
 /// Markdown: a Markdown editor may be the application for plain text.
+///
+/// `text` is in lower case.
 fn has_active_html(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    let mut has_element = false;
-    for after in text.split('<').skip(1) {
-        let name: &str = after
+    let links = as_link_target(text);
+    elements(text).any(|name| ACTIVE_ELEMENTS.contains(&name))
+        || ACTIVE_SCHEMES.iter().any(|scheme| links.contains(scheme))
+        || (has_element(text) && has_event_handler(text))
+}
+
+/// The names after each `<`.
+fn elements(text: &str) -> impl Iterator<Item = &str> {
+    text.split('<').skip(1).map(|after| {
+        after
             .split(|c: char| !c.is_ascii_alphanumeric())
             .next()
-            .unwrap_or_default();
-        has_element |= !name.is_empty();
-        if ACTIVE_ELEMENTS.contains(&name) {
-            return true;
-        }
-    }
-    let links = as_link_target(&text);
-    ACTIVE_SCHEMES.iter().any(|scheme| links.contains(scheme))
-        || (has_element && has_event_handler(&text))
+            .unwrap_or_default()
+    })
+}
+
+fn has_element(text: &str) -> bool {
+    elements(text).any(|name| !name.is_empty())
 }
 
 /// `text` (lower case) the way a browser reads the start of a link in it: character references
 /// decoded once, white space, control characters and Markdown's backslashes left out.
-fn as_link_target(text: &str) -> String {
+pub(super) fn as_link_target(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((before, after)) = rest.split_once('&') {
         out.push_str(before);
         if let Some((c, after)) = character_reference(after) {
-            out.push(c);
+            // An encoded backslash is none of Markdown's; in an address it is read as a slash.
+            out.push(if c == '\\' { '/' } else { c });
             rest = after;
         } else {
             out.push('&');
@@ -253,6 +259,7 @@ fn character_reference(text: &str) -> Option<(char, &str)> {
         ("tab;", '\t'),
         ("newline;", '\n'),
         ("sol;", '/'),
+        ("bsol;", '\\'),
     ] {
         if let Some(rest) = text.strip_prefix(name) {
             return Some((c, rest));
@@ -345,7 +352,16 @@ pub fn of(found: &Found) -> Result<(Kind, DocumentRisk), ActionError> {
         Kind::Xlsx => office_risk(found, "xl/")?,
         Kind::Pptx => office_risk(found, "ppt/")?,
         Kind::Odt | Kind::Ods | Kind::Odp => office_risk(found, "")?,
-        Kind::Doc | Kind::Xls | Kind::Ppt => DocumentRisk::OldOffice,
+        Kind::Doc | Kind::Xls | Kind::Ppt => match office::old_has_macros(found) {
+            Ok(false) => DocumentRisk::OldOffice,
+            Ok(true) => return refused(HAS_MACROS),
+            Err(_) => {
+                return Err(ActionError::new(
+                    ActionErrorCode::Failed,
+                    "The document cannot be read.",
+                ));
+            }
+        },
         Kind::Pdf | Kind::Png | Kind::Jpeg | Kind::Gif | Kind::Webp | Kind::Bmp | Kind::Tiff => {
             DocumentRisk::None
         }
@@ -370,7 +386,8 @@ fn office_risk(found: &Found, main: &str) -> Result<DocumentRisk, ActionError> {
 
 /// Refuses text that a previewer might run part of.
 fn text_risk(kind: Kind, text: &str) -> Result<DocumentRisk, ActionError> {
-    if has_active_html(text) {
+    let lower = text.to_ascii_lowercase();
+    if has_active_html(&lower) {
         return refused(
             "That file contains HTML or a link that a previewer might run (a script, a frame, an \
              event handler), perhaps only as text. It is not opened.",
@@ -378,7 +395,10 @@ fn text_risk(kind: Kind, text: &str) -> Result<DocumentRisk, ActionError> {
     }
     let table = matches!(kind, Kind::Csv | Kind::Tsv);
     Ok(if table && has_formula(text) {
+        // Its card also warns of the internet.
         DocumentRisk::Formulas
+    } else if pictures::may_load(&lower, has_element(&lower)) {
+        DocumentRisk::RemotePictures
     } else {
         DocumentRisk::None
     })
@@ -462,7 +482,7 @@ mod tests {
             "<a href=' &#1; vbscript:x'>",
             "[x](data:text/html,x)",
         ] {
-            assert!(has_active_html(bad), "{bad}");
+            assert!(has_active_html(&bad.to_ascii_lowercase()), "{bad}");
         }
         for good in [
             "# Title\n\nsome <b>bold</b> text",
@@ -473,7 +493,7 @@ mod tests {
             "a &amp; b &#128512; &#xffffffff; &# & javascript",
             "![](https://example.org/a.png?x=1&y=2)",
         ] {
-            assert!(!has_active_html(good), "{good}");
+            assert!(!has_active_html(&good.to_ascii_lowercase()), "{good}");
         }
     }
 

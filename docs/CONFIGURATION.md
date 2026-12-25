@@ -334,10 +334,12 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
   `~/Projects` and `~/TrellisWorkspace` (made the first time it is needed). It asks with a card in
   the chat panel:
   - **once, before the first document of all.** If you agree, plain text, Markdown, CSV, PDF and
-    pictures open without asking from then on, also after a restart. Cancelling, or letting the
-    card expire, changes nothing;
+    pictures open without asking from then on, also after a restart. If you cancel, or let
+    the card expire, nothing opens, and until you log in again (or Trellis's supervisor restarts)
+    each card is for its one document only;
   - **every time, before an office file** (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`,
-    `.doc`, `.xls`, `.ppt`) and before a table with formulas.
+    `.doc`, `.xls`, `.ppt`), before a table with formulas, and before a text that may load
+    pictures from the internet when shown: a picture's address can carry information out.
 
   Office files made for macros (`.docm`, `.xlsm`, `.pptm`, `.xlsb` and so on), and others in which
   Trellis finds macros, are never opened by the AI. Nor are programs, scripts, source code, web
@@ -355,8 +357,6 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
     the two folders can be opened like any other.
   - **Synced folders are recognized by name only**: "Google Drive" and "My Drive". A folder that
     syncs under another name inside the two is treated as local.
-  - Markdown previews may load pictures from the internet, which tells their server that the
-    document was opened.
 - **Commands.** `terminal`, also off by default, lets the AI propose a command in the chat panel.
   Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it;
   if a note about memory was waiting for Ctrl+Enter just then, only the click runs it), in a new

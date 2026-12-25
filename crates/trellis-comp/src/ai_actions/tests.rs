@@ -409,37 +409,43 @@ impl Desk {
         let step = DocumentStep::Open(document.clone());
         self.actions.document(&mut self.server, &step)
     }
+
+    /// An application for plain text that writes its arguments to a file, and a home folder:
+    /// `(file, home, handlers)`.
+    fn viewer(&self) -> Result<(PathBuf, PathBuf, Handlers), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let out = self.dir.join("out");
+        let script = format!("{{ printf '%s|' \"$@\"; echo end; }} > '{}'", out.display());
+        let program = self.script("viewer", &script)?;
+        let (apps, home) = (self.dir.join("applications"), self.dir.join("home"));
+        std::fs::create_dir_all(&apps)?;
+        std::fs::create_dir_all(home.join("Projects"))?;
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(home.join("Projects"), private)?;
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=V\nExec={} --view %f\n",
+            program.display()
+        );
+        std::fs::write(apps.join("viewer.desktop"), entry)?;
+        std::fs::write(
+            apps.join("mimeinfo.cache"),
+            "[MIME Cache]\ntext/plain=viewer.desktop;\n",
+        )?;
+        Ok((out, home, Handlers::new(&[], vec![apps])))
+    }
 }
 
 /// A document inside a trusted folder opens in the user's default application, as one argument,
 /// and only if it is still the one that was looked at.
 #[test]
 fn a_document_opens_in_the_default_application() -> TestResult {
-    use std::os::unix::fs::PermissionsExt as _;
     let mut desk = Desk::new("open", TrellisConfig::default())?;
-    let out = desk.dir.join("out");
-    let script = format!("{{ printf '%s|' \"$@\"; echo end; }} > '{}'", out.display());
-    let program = desk.script("viewer", &script)?;
-    let (apps, home) = (desk.dir.join("applications"), desk.dir.join("home"));
-    std::fs::create_dir_all(&apps)?;
-    std::fs::create_dir_all(home.join("Projects"))?;
-    let private = std::fs::Permissions::from_mode(0o700);
-    std::fs::set_permissions(home.join("Projects"), private)?;
-    let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=V\nExec={} --view %f\n",
-        program.display()
-    );
-    std::fs::write(apps.join("viewer.desktop"), entry)?;
-    std::fs::write(
-        apps.join("mimeinfo.cache"),
-        "[MIME Cache]\ntext/plain=viewer.desktop;\n",
-    )?;
+    let (out, home, handlers) = desk.viewer()?;
     let ask = "~/Projects/a b;$(id).txt";
     let code = |found: Result<Document, ActionError>| found.err().map(|e| e.code);
     assert_eq!(code(desk.inspect(ask)), Some(ActionErrorCode::Unsupported));
 
-    let handlers = Handlers::new(&[], vec![apps]);
-    desk.actions = ActionServer::isolated().with_documents(home.clone(), handlers.clone());
+    desk.actions = ActionServer::isolated().with_documents(home.clone(), handlers);
     let file = home.join("Projects/a b;$(id).txt");
     assert_eq!(code(desk.inspect(ask)), Some(ActionErrorCode::NotFound));
     assert!(home.join("TrellisWorkspace").is_dir(), "made on first use");
@@ -451,6 +457,9 @@ fn a_document_opens_in_the_default_application() -> TestResult {
     std::fs::write(home.join("Projects/t.csv"), "1,=2")?;
     let table = desk.inspect("~/Projects/t.csv")?;
     assert_eq!(table.risk, DocumentRisk::Formulas, "to warn the user of");
+    std::fs::write(home.join("Projects/p.txt"), "![](HTTPS://e.org/?q=x)")?;
+    let pictures = desk.inspect("~/Projects/p.txt")?;
+    assert_eq!(pictures.risk, DocumentRisk::RemotePictures);
     // As an action it is refused: nobody would have asked the user.
     let action = DesktopAction::OpenDocument {
         path: ask.to_owned(),
@@ -499,15 +508,6 @@ fn a_document_opens_in_the_default_application() -> TestResult {
         desk.open(&document).err().map(|e| e.code),
         Some(ActionErrorCode::Failed)
     );
-    // Swapped between the last look and the start.
-    let Opening { found, app, .. } = open_document::prepare(&home, &handlers, ask)?;
-    let document = desk.inspect(ask)?;
-    std::fs::remove_file(&file)?;
-    std::os::unix::fs::symlink(home.join("secret.txt"), &file)?;
-    let started = desk
-        .actions
-        .start(&mut desk.server, &app, false, || found.is_still_there());
-    assert_eq!(started.map_err(|e| e.code), Err(ActionErrorCode::Failed));
     let mut config = TrellisConfig::default();
     config
         .ai
@@ -520,6 +520,41 @@ fn a_document_opens_in_the_default_application() -> TestResult {
     assert_eq!(opened, Some(ActionErrorCode::NotAllowed));
     std::thread::sleep(Duration::from_millis(200));
     assert!(!out.exists(), "nothing else was started");
+    Ok(())
+}
+
+/// The last look, just before the application starts.
+#[test]
+fn a_document_that_changed_at_the_last_moment_does_not_open() -> TestResult {
+    let mut desk = Desk::new("open-late", TrellisConfig::default())?;
+    let (out, home, handlers) = desk.viewer()?;
+    let ask = "~/Projects/a.txt";
+    let file = home.join("Projects/a.txt");
+    std::fs::write(home.join("secret.txt"), "secret")?;
+    std::fs::write(&file, "ho")?;
+    // Changed, then swapped, between the last look and the start.
+    let opening = open_document::prepare(&home, &handlers, ask)?;
+    std::fs::write(&file, "hi")?;
+    let started = desk
+        .actions
+        .start(&mut desk.server, &Launch::Document(&opening));
+    assert_eq!(started.map_err(|e| e.code), Err(ActionErrorCode::Failed));
+    let opening = open_document::prepare(&home, &handlers, ask)?;
+    std::fs::remove_file(&file)?;
+    std::os::unix::fs::symlink(home.join("secret.txt"), &file)?;
+    let started = desk
+        .actions
+        .start(&mut desk.server, &Launch::Document(&opening));
+    assert_eq!(started.map_err(|e| e.code), Err(ActionErrorCode::Failed));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!out.exists(), "nothing was started");
+    // Unchanged it does start.
+    std::fs::remove_file(&file)?;
+    std::fs::write(&file, "hi")?;
+    let opening = open_document::prepare(&home, &handlers, ask)?;
+    desk.actions
+        .start(&mut desk.server, &Launch::Document(&opening))?;
+    assert!(read_when_done(&out)?.ends_with("a.txt|end\n"));
     Ok(())
 }
 

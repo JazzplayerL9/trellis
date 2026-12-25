@@ -819,8 +819,8 @@ async fn the_first_document_asks_and_a_yes_is_remembered() -> TestResult {
     let notes = document("notes.md", DocumentRisk::None);
     let consent = Consent::new(session.dir.join("consent"));
 
-    // Cancel, and a decision about something else, open and store nothing.
-    for approve in [false, true] {
+    // A decision about something else, and a yes to what then does not open, store nothing.
+    for real in [false, true] {
         ai.send(&open(ONE)).await?;
         let step = comp.answer_step(Ok(notes.clone())).await?;
         assert_eq!(step, DocumentStep::Inspect(INSPECT.to_owned()));
@@ -833,14 +833,20 @@ async fn the_first_document_asks_and_a_yes_is_remembered() -> TestResult {
             standing: true,
         };
         assert_eq!(offer.what, Proposal::OpenDocument(expected.clone()));
-        if approve {
+        if real {
+            panel.send(&answer(&offer, true)).await?;
+            let changed = ActionError::new(ActionErrorCode::Failed, "changed");
+            let step = comp.answer_step(Err(changed)).await?;
+            assert_eq!(step, DocumentStep::Open(notes.clone()));
+            panel.event().await?;
+        } else {
             offer.what = Proposal::OpenDocument(DocumentOffer {
                 standing: false,
                 ..expected
             });
+            let _ = panel.result(&answer(&offer, true)).await?;
+            assert!(comp.quiet().await, "nothing is opened");
         }
-        let _ = panel.result(&answer(&offer, approve)).await?;
-        assert!(comp.quiet().await, "nothing is opened");
         assert!(!consent.is_given());
     }
 
@@ -897,10 +903,15 @@ async fn a_risky_document_asks_every_time() -> TestResult {
         DocumentRisk::Office,
         DocumentRisk::OldOffice,
         DocumentRisk::Formulas,
+        DocumentRisk::RemotePictures,
     ];
     for (n, risk) in risks.into_iter().enumerate() {
+        if n == 3 {
+            panel = session.panel(TWO).await?;
+        }
+        let question = if n < 3 { ONE } else { TWO };
         let letter = document("letter.docx", risk);
-        ai.send(&open(ONE)).await?;
+        ai.send(&open(question)).await?;
         comp.answer_step(Ok(letter.clone())).await?;
         ai.told().await??;
         let offer = panel.offer().await?;
@@ -915,7 +926,7 @@ async fn a_risky_document_asks_every_time() -> TestResult {
         panel.send(&answer(&offer, true)).await?;
         // The compositor finds it changed the last time.
         let changed = ActionError::new(ActionErrorCode::Failed, "changed");
-        let outcome = if n == 2 {
+        let outcome = if n == 3 {
             Err(changed)
         } else {
             Ok(letter.clone())
@@ -923,7 +934,7 @@ async fn a_risky_document_asks_every_time() -> TestResult {
         let step = comp.answer_step(outcome).await?;
         assert_eq!(step, DocumentStep::Open(letter));
         panel.event().await?;
-        if n < 2 {
+        if n < 3 {
             panel.event().await?;
         }
         assert_eq!(
@@ -937,7 +948,7 @@ async fn a_risky_document_asks_every_time() -> TestResult {
     Ok(())
 }
 
-/// No decision, a refused path, and a lock or a changed config after the question.
+/// No decision, a refused path, and one that cannot be shown.
 #[tokio::test]
 async fn without_a_timely_yes_nothing_is_opened_or_stored() -> TestResult {
     let session = Session::documents("late", Duration::from_millis(300))?;
@@ -967,18 +978,101 @@ async fn without_a_timely_yes_nothing_is_opened_or_stored() -> TestResult {
     assert_eq!(code(&late), Some(ActionErrorCode::NotFound));
     assert!(comp.quiet().await && !consent.is_given());
 
-    // The group was taken off the list while the card waited.
-    drop(panel);
-    let mut panel = session.panel(TWO).await?;
-    ai.send(&open(TWO)).await?;
+    Ok(())
+}
+
+/// Turning documents off takes a waiting card away; another change of the settings does not,
+/// although they do not allow commands.
+#[tokio::test]
+async fn a_document_card_goes_when_documents_are_turned_off() -> TestResult {
+    let session = Session::documents("off", LONG)?;
+    let mut comp = session.compositor().await?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    ai.send(&open(ONE)).await?;
     comp.answer_step(Ok(document("a.md", DocumentRisk::None)))
         .await?;
     ai.told().await??;
     let offer = panel.offer().await?;
-    let off = "[ai.actions]\nallow = []\n";
+    let other = "[ai.actions]\nallow = [\"open\", \"volume\"]\n";
+    session.broker.apply_config_toml(other).await?;
+    assert!(panel.quiet().await, "it stays");
+    let off = "[ai.actions]\nallow = [\"terminal\"]\n";
     session.broker.apply_config_toml(off).await?;
-    let refused = panel.result(&answer(&offer, true)).await?;
-    assert_eq!(code(&refused), Some(ActionErrorCode::NotAllowed));
+    assert_eq!(panel.event().await?, SupervisorEvent::OfferGone(offer.id));
+    let _ = panel.ask(&answer(&offer, true)).await?;
+    let consent = Consent::new(session.dir.join("consent"));
     assert!(comp.quiet().await && !consent.is_given());
+    Ok(())
+}
+
+/// After a no, or none in time, to opening documents without asking, each card is for its one
+/// document. A no to such a card, or to a risky one, says nothing about the rest.
+#[tokio::test]
+async fn a_declined_standing_yes_is_not_asked_for_again() -> TestResult {
+    let notes = document("notes.md", DocumentRisk::None);
+    let letter = document("letter.docx", DocumentRisk::Office);
+    for expires in [false, true] {
+        let lifetime = if expires {
+            Duration::from_millis(500)
+        } else {
+            LONG
+        };
+        let session = Session::documents(if expires { "worn-e" } else { "worn" }, lifetime)?;
+        let mut comp = session.compositor().await?;
+        let mut ai = session.connect(ClientRole::AiActions).await?;
+        let consent = Consent::new(session.dir.join("consent"));
+        for (what, standing, approve) in [
+            (&letter, false, false),
+            (&notes, true, false),
+            (&notes, false, false),
+            (&notes, false, true),
+            (&notes, false, true),
+        ] {
+            let mut panel = session.panel(ONE).await?;
+            ai.send(&open(ONE)).await?;
+            comp.answer_step(Ok(what.clone())).await?;
+            ai.told().await??;
+            let offer = panel.offer().await?;
+            assert!(
+                matches!(&offer.what, Proposal::OpenDocument(o) if o.standing == standing),
+                "{offer:?}"
+            );
+            if approve {
+                panel.send(&answer(&offer, true)).await?;
+                comp.answer_step(Ok(what.clone())).await?;
+                panel.event().await?;
+            } else if expires {
+                assert_eq!(panel.event().await?, SupervisorEvent::OfferGone(offer.id));
+            } else {
+                panel.result(&answer(&offer, false)).await??;
+            }
+            assert!(!consent.is_given());
+        }
+    }
+    Ok(())
+}
+
+/// The panel names its question to the supervisor for documents too. That alone lets nobody
+/// propose a command: it takes the `terminal` group, and the other way round.
+#[tokio::test]
+async fn a_question_is_no_permission() -> TestResult {
+    for (config, commands) in [("", false), (OPEN, false), (ALLOWED, true)] {
+        let session = Session::start("group", config, LONG)?;
+        let mut comp = session.compositor().await?;
+        let mut panel = session.panel(ONE).await?;
+        let mut ai = session.connect(ClientRole::AiActions).await?;
+        if commands {
+            ai.send(&open(ONE)).await?;
+            assert_eq!(code(&ai.told().await?), Some(ActionErrorCode::NotAllowed));
+            assert!(panel.quiet().await && comp.quiet().await);
+            ai.propose(ONE, "ls").await??;
+            let _ = panel.offer().await?;
+        } else {
+            let refused = ai.propose(ONE, "ls").await?;
+            assert_eq!(code(&refused), Some(ActionErrorCode::NotAllowed));
+            assert!(panel.quiet().await && comp.quiet().await);
+        }
+    }
     Ok(())
 }

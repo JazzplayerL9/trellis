@@ -17,7 +17,8 @@
 //!
 //! * office files, which may hold macros and load templates and pictures from elsewhere; only the
 //!   application's settings decide what comes of it;
-//! * tables with formulas, which may fetch from the network or start programs.
+//! * tables with formulas, which may fetch from the network or start programs;
+//! * texts that may load pictures from the internet when shown.
 //!
 //! And these are no documents here, whatever folder they are in:
 //!
@@ -29,9 +30,7 @@
 //!   half of that. The user can still open it;
 //! * HTML, SVG and notebooks: scripts by design. Markdown may contain HTML, and some previews
 //!   run it; and a Markdown editor may be the application for plain text. So text files of any
-//!   kind with scripts, frames, event handlers or `javascript:` links are refused as well.
-//!   Pictures from the internet stay allowed: a preview may load them, which tells their server
-//!   that the document was opened;
+//!   kind with scripts, frames, event handlers or `javascript:` links are refused as well;
 //! * anything with an executable bit, and `.desktop` files.
 //!
 //! `CMakeLists.txt` and its like are refused by name. A text file may still address its editor:
@@ -64,6 +63,7 @@
 pub mod handler;
 pub mod kind;
 mod office;
+mod pictures;
 pub mod place;
 
 use std::path::PathBuf;
