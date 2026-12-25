@@ -233,6 +233,12 @@ fn the_keyboard_that_came_with_the_chord_is_new() -> TestResult {
 #[test]
 fn a_spoken_question_may_be_answered_with_a_command() -> TestResult {
     let desk = Desk::start("say-ask")?;
+    // A command that was refused before the user talked holds nothing back.
+    desk.propose();
+    desk.h.key(ESCAPE)?;
+    assert!(wait_until(
+        || desk.proposals().last() == Some(&ConfirmEvent::Cancelled)
+    ));
     let first = desk.token();
     std::fs::write(desk.h.dir.join("go"), "")?;
     assert!(wait_until(|| desk.h.shows_reply()));

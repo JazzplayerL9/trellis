@@ -264,6 +264,13 @@ fn the_desktop_is_told_while_the_microphone_is_open() -> TestResult {
         wait_until(|| exe().is_ok()),
         "the supervisor can check it again"
     );
+    // Also after one that came to nothing.
+    h.talk_chord()?;
+    let _ = h.recording(2);
+    assert!(exe().is_err());
+    h.key(ESCAPE)?;
+    assert!(wait_until(|| exe().is_ok()), "after Escape");
+    h.evdev(SPACE, false)?;
     Ok(())
 }
 
