@@ -17,13 +17,16 @@
 //! blackout on) and when the supervisor has been gone for [`SUPERVISOR_GRACE`], no script runs
 //! and no surface exists.
 
+mod gallery;
+
 use std::fs::{File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, Utc};
+use chrono::Local;
 use notify::Watcher as _;
 use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::output::{OutputInfo, OutputState};
@@ -51,8 +54,10 @@ use super::WidgetsError;
 use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
 use super::place::{Size, find_room, keep_inside};
+use super::previews::Previews;
 use super::scene::{Control, Look, Scene};
 use super::system::Sampler;
+use crate::gallery::wire::{Act, Reply, Request, socket_path};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::text::TextRenderer;
@@ -83,6 +88,8 @@ enum Incoming {
     State,
     /// Something in the watched folders changed.
     Files,
+    /// The drawer asks for something and waits for the reply.
+    Asked(Request, SyncSender<Reply>),
 }
 
 /// One widget's surface.
@@ -148,6 +155,8 @@ pub(super) struct App {
     /// When the supervisor was last known to be there.
     supervisor_seen: Option<Instant>,
     sync_at: Option<Instant>,
+    /// The pictures the drawer shows.
+    previews: Previews,
 }
 
 /// The output the widgets are on.
@@ -168,6 +177,7 @@ impl App {
                 let soon = Instant::now() + SETTLE;
                 self.sync_at = Some(self.sync_at.map_or(soon, |at| at.min(soon)));
             }
+            Incoming::Asked(request, reply) => self.answer(request, reply),
         }
     }
 
@@ -183,6 +193,8 @@ impl App {
             self.supervisor_seen = Some(now);
         }
         self.restyle(&snapshot, now);
+        let hours = i64::from(snapshot.config.conjure.temporary_hours);
+        self.desk.set_lifetime(chrono::TimeDelta::hours(hours));
         self.desk.set_snapshot(snapshot, now);
         self.choose_output();
     }
@@ -303,6 +315,7 @@ impl App {
     fn step(&mut self) {
         let now = Instant::now();
         self.sync(now);
+        self.previews.tidy(now);
         if !self.allowed(now) {
             self.surfaces.clear();
             self.pointer = PointerState::default();
@@ -311,8 +324,11 @@ impl App {
         self.recolor(now);
         self.desk.run_due(now, Local::now());
         let desk = &self.desk;
-        self.surfaces
-            .retain(|s| desk.items().iter().any(|i| i.widget.id == s.id));
+        self.surfaces.retain(|s| {
+            desk.items()
+                .iter()
+                .any(|i| i.widget.id == s.id && i.widget.on_screen)
+        });
         for index in 0..self.desk.items().len() {
             if let Err(why) = self.show(index, now) {
                 tracing::warn!(why, "could not draw a widget");
@@ -340,10 +356,16 @@ impl App {
             .flatten();
         // So does the evening.
         let colors = self.colors.longest_sleep();
-        [sync, self.desk.next_due().map(until), frame, gone, colors]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            sync,
+            self.desk.next_due(now).map(until),
+            frame,
+            gone,
+            colors,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn card(&self, item: &Item) -> Option<Card> {
@@ -384,6 +406,9 @@ impl App {
         let (Some(item), Some(output)) = (self.desk.items().get(index), self.output.clone()) else {
             return Ok(());
         };
+        if !item.widget.on_screen {
+            return Ok(());
+        }
         let Some(card) = self.card(item) else {
             return Ok(());
         };
@@ -575,18 +600,8 @@ impl App {
 
     fn click(&mut self, id: i64, control: &Control) {
         let menu = self.pointer.menu.take().filter(|(of, _)| *of == id);
-        let Some(slug) = self
-            .desk
-            .items()
-            .iter()
-            .find(|i| i.widget.id == id)
-            .map(|i| i.widget.slug.clone())
-        else {
-            return;
-        };
         let now = Instant::now();
-        let store = self.desk.store();
-        let done = match control {
+        let act = match control {
             Control::Button { .. } | Control::Checkbox { .. } => {
                 self.desk.press(id, control, now, Local::now());
                 return;
@@ -595,18 +610,19 @@ impl App {
                 self.pointer.menu = menu.is_none().then_some((id, Menu::Open));
                 return;
             }
-            Control::Forget if menu != Some((id, Menu::Confirming)) => {
-                self.pointer.menu = Some((id, Menu::Confirming));
-                return;
+            Control::Keep => {
+                let item = self.desk.items().iter().find(|i| i.widget.id == id);
+                let Some(item) = item else { return };
+                Act::Keep {
+                    seen: self.desk.fingerprint(&item.widget.script),
+                }
             }
-            Control::Forget => store.forget(&slug),
-            Control::Keep => store.keep(&slug),
-            Control::UndoAi => store.undo_ai(&slug, Utc::now()),
-            Control::Float(on_top) => store.set_on_top(id, *on_top),
-            Control::Dismiss => store.put_away(&slug).map(drop),
+            Control::UndoAi => Act::UndoAi,
+            Control::Float(on_top) => Act::Float(*on_top),
+            Control::Close => Act::Close,
         };
-        if let Err(err) = done.and_then(|()| self.desk.reload(now)) {
-            tracing::warn!(error = %err, slug, "a widget's menu did not work");
+        if let Err(why) = self.act(id, &act, now) {
+            tracing::warn!(why, id, "a widget's menu did not work");
         }
     }
 }
@@ -716,12 +732,16 @@ pub fn run_widgets(
     ) else {
         return Err(WidgetsError::NoHome);
     };
-    let desk = Desk::new(WidgetStore::open(&db, &folder)?, Sampler::default());
+    let mut desk = Desk::new(WidgetStore::open(&db, &folder)?, Sampler::default());
+    desk.remember_deleted();
 
     let mut event_loop: EventLoop<'static, App> =
         EventLoop::try_new().map_err(|e| WidgetsError::Loop(e.to_string()))?;
     let (sender, incoming) = channel::channel();
     let _watcher = watch(&db, &folder, sender.clone());
+    if let Err(err) = gallery::listen(&socket_path(&runtime_dir, &display), sender.clone()) {
+        tracing::warn!(error = %err, "the drawer will not find the widgets");
+    }
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
     let mut app = connect(wayland_socket, &event_loop, desk, Arc::clone(&shared))?;
     event_loop
@@ -814,6 +834,7 @@ fn connect(
         output: None,
         supervisor_seen: None,
         sync_at: None,
+        previews: Previews::default(),
     };
     // Outputs and the seat first, so the first frame has the right size and scale.
     for _ in 0..2 {

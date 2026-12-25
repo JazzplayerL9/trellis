@@ -31,18 +31,23 @@ fn run(words: &[String]) -> Result<ExitCode, String> {
             // Replaces this process, so Ctrl-C and the exit status are trellis-ai's own.
             let error = Command::new(sibling("trellis-ai"))
                 .args(["ask", "--"])
-                .arg(format!("Conjure a desktop widget for me: {wish}"))
+                .arg(trellis_proto::conjure::wish_prompt(&wish))
                 .exec();
             return Err(format!("could not start trellis-ai: {error}"));
         }
         Request::Tool { tool, name } => {
-            let args = name.map_or_else(|| json!({}), |name| json!({ "name": name }));
+            let args = match name {
+                // It is the user who asks, so one they float may float again.
+                Some(name) if tool == "restore_widget" => json!({ "name": name, "on_top": true }),
+                Some(name) => json!({ "name": name }),
+                None => json!({}),
+            };
             say(&call(tool, &args)?);
         }
         Request::Keep(name) => {
             call("update_widget", &json!({ "name": name, "keep": true }))?;
             say(&format!(
-                "\"{name}\" is yours, as a file in ~/.config/trellis/sprouts."
+                "\"{name}\" is in your tools, as a file in ~/.config/trellis/sprouts."
             ));
         }
     }

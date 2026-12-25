@@ -107,6 +107,14 @@ impl Keyboard {
             });
     }
 
+    /// The keysym of evdev key `code` and the modifiers held, for keys that type nothing.
+    #[must_use]
+    pub fn sym(&self, code: u32) -> Option<(u32, Mods)> {
+        let state = self.state.as_ref()?;
+        let key = xkb::Keycode::new(code.saturating_add(8));
+        Some((state.key_get_one_sym(key).raw(), Mods::of(state)))
+    }
+
     /// The command of evdev key `code`, pressed (or repeating) now.
     pub fn command(&mut self, code: u32) -> Option<Command> {
         let state = self.state.as_ref()?;

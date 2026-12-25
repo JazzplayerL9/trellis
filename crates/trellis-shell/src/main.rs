@@ -9,7 +9,7 @@ use clap::Parser;
 use egui::{Context, ViewportBuilder};
 use trellis_shell::bar::render_status_bar;
 use trellis_shell::chat::run_chat_panel;
-use trellis_shell::drawer::{DrawerState, render_drawer_ui};
+use trellis_shell::gallery::run_drawer;
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
 use trellis_shell::launcher::{exec_app, run_terminal_launcher};
 use trellis_shell::layer_shell::LayerShellClient;
@@ -39,7 +39,8 @@ struct Cli {
     #[arg(long)]
     launcher: bool,
 
-    /// Run the Rhai `UiNode` slide-out drawer (triggered by `Super+Shift+D` or clicking `TOOLS`).
+    /// Open the drawer of the user's widgets, or toggle the one that is open (`Super+Shift+D` or
+    /// the bar's `TOOLS`; see `trellis_shell::gallery`).
     #[arg(long)]
     drawer: bool,
 
@@ -81,7 +82,7 @@ struct Cli {
     #[arg(long)]
     widget_tool: bool,
 
-    /// Explicit Wayland socket path for `--layer-shell`, `--widgets` and `--chat` (defaults to `WAYLAND_DISPLAY`).
+    /// Explicit Wayland socket path for `--layer-shell`, `--widgets`, `--drawer` and `--chat` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
     wayland_socket: Option<PathBuf>,
 
@@ -115,44 +116,6 @@ impl eframe::App for ShellApp {
         render_status_bar(ui, &snapshot, &theme, &clock_text, connected);
 
         // Event-driven repainting: wake at most once per second for the clock if no IPC delta arrives.
-        ctx.request_repaint_after(Duration::from_secs(1));
-    }
-}
-
-struct DrawerApp {
-    shared: Arc<Mutex<LiveShellState>>,
-    drawer: DrawerState,
-    last_theme: Option<ResolvedTheme>,
-}
-
-impl eframe::App for DrawerApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx: Context = ui.ctx().clone();
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        }
-        let (snapshot, connected) = self.shared.lock().map_or_else(
-            |_| (trellis_proto::StateSnapshot::default(), false),
-            |g| (g.snapshot.clone(), g.connected),
-        );
-
-        let theme = ResolvedTheme::current(&snapshot.config.theme);
-        if self.last_theme != Some(theme) {
-            theme.apply_to_ctx(&ctx);
-            self.last_theme = Some(theme);
-        }
-
-        let frame = egui::Frame::NONE
-            .fill(theme.background)
-            .inner_margin(egui::Margin::same(12));
-        let mut close_requested = false;
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            close_requested = render_drawer_ui(ui, &mut self.drawer, &snapshot, &theme, connected);
-        });
-        if close_requested {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
         ctx.request_repaint_after(Duration::from_secs(1));
     }
 }
@@ -395,39 +358,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => path,
         None => trellis_proto::runtime_paths::default_supervisor_socket_path()?,
     };
+    if cli.drawer {
+        run_drawer(socket_path, cli.wayland_socket.as_deref())?;
+        return Ok(());
+    }
     if cli.widgets {
         run_widgets(socket_path, cli.wayland_socket.as_deref())?;
         return Ok(());
     }
     let shared = Arc::new(Mutex::new(LiveShellState::default()));
-
-    if cli.drawer {
-        let native_options = eframe::NativeOptions {
-            viewport: ViewportBuilder::default()
-                .with_inner_size([380.0, 620.0])
-                .with_decorations(false)
-                .with_app_id("trellis-drawer")
-                .with_title("Trellis Drawer"),
-            ..eframe::NativeOptions::default()
-        };
-        let shared_for_app = Arc::clone(&shared);
-        eframe::run_native(
-            "Trellis Drawer",
-            native_options,
-            Box::new(move |cc| {
-                let ctx_clone = cc.egui_ctx.clone();
-                spawn_ipc_thread(socket_path, Arc::clone(&shared_for_app), move || {
-                    ctx_clone.request_repaint();
-                });
-                Ok(Box::new(DrawerApp {
-                    shared: shared_for_app,
-                    drawer: DrawerState::default(),
-                    last_theme: None,
-                }))
-            }),
-        )?;
-        return Ok(());
-    }
 
     if cli.layer_shell {
         return run_layer_shell_bar(socket_path, cli.wayland_socket.as_deref(), &shared);

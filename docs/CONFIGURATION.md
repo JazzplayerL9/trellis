@@ -314,9 +314,10 @@ temporary_hours = 24            # 1 to 720: how long one you did not keep stays 
 ```
 
 The AI may make widgets while `"conjure"` is in `[ai.actions] allow`, at most 8 temporary ones at a
-time. It cannot keep one or float it above windows; you do that from the widget's right-click menu
-or with `trellis-conjure keep NAME`. Kept widgets are `.rhai` files in `~/.config/trellis/sprouts/`:
-edit one and it changes when you save, add one and it appears, delete one and it is dismissed.
+time. It cannot keep one or float it above windows; you do that from the widget's right-click menu,
+in the drawer (`Super+Shift+D`) or with `trellis-conjure keep NAME`. Kept widgets are `.rhai` files in `~/.config/trellis/sprouts/`:
+edit one and it changes when you save, add one and it appears, delete one and it is listed under
+"Recently closed" in the drawer. At most 32 widgets are on the screen at once; the folder can hold 256.
 
 ## Spoken replies
 

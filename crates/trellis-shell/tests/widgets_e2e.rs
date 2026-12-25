@@ -316,7 +316,7 @@ fn widgets_appear_can_be_dragged_and_stay_where_they_were_put() -> TestResult {
         wait_until(|| (60..200).any(|y| h.at((FIRST.0, y)))),
         "the second"
     );
-    h.store()?.put_away("second")?;
+    h.store()?.close("second")?;
     assert!(
         wait_until(|| !(60..200).any(|y| h.at((FIRST.0, y)))),
         "gone"

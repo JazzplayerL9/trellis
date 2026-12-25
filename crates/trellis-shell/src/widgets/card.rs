@@ -40,8 +40,6 @@ pub enum Menu {
     Closed,
     /// Shown.
     Open,
-    /// Shown, and "Forget" has been clicked once.
-    Confirming,
 }
 
 /// How a widget stands with the user.
@@ -240,7 +238,9 @@ impl Card {
         let foreground = look.theme.foreground;
         let mut rows: Vec<(&str, Control, Color32)> = Vec::new();
         match self.standing {
-            Standing::Temporary => rows.push(("Keep", Control::Keep, look.theme.accent)),
+            Standing::Temporary => {
+                rows.push(("Keep in my tools", Control::Keep, look.theme.accent));
+            }
             Standing::Kept => {}
             Standing::ChangedByAi => {
                 rows.push(("Keep the AI's change", Control::Keep, look.theme.accent));
@@ -253,13 +253,12 @@ impl Card {
             "Float above windows"
         };
         rows.push((float, Control::Float(!self.on_top), foreground));
-        rows.push(("Dismiss", Control::Dismiss, foreground));
-        if self.menu == Menu::Confirming {
-            let sure = "Delete for good? Click again";
-            rows.push((sure, Control::Forget, look.theme.privacy_indicator));
-        } else {
-            rows.push(("Forget\u{2026}", Control::Forget, foreground));
-        }
+        let close = match self.standing {
+            // It stays in the tools. Deleting it is a matter for the drawer.
+            Standing::Kept | Standing::ChangedByAi => "Take off screen",
+            Standing::Temporary => "Close",
+        };
+        rows.push((close, Control::Close, foreground));
         let layout = Layout::new(look, None);
         let mut y = top;
         for (label, control, color) in rows {
@@ -436,8 +435,7 @@ mod tests {
                 Control::Menu,
                 Control::Keep,
                 Control::Float(true),
-                Control::Dismiss,
-                Control::Forget
+                Control::Close
             ]
         );
         let kept = Card {
@@ -447,12 +445,7 @@ mod tests {
         };
         assert_eq!(
             controls(&kept),
-            [
-                Control::Menu,
-                Control::Float(false),
-                Control::Dismiss,
-                Control::Forget
-            ]
+            [Control::Menu, Control::Float(false), Control::Close]
         );
         let changed = Card {
             standing: Standing::ChangedByAi,

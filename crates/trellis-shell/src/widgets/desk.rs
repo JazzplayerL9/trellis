@@ -10,10 +10,18 @@
 //! and after a click. Intervals end on whole multiples of wall-clock time, so ten widgets that
 //! show seconds cost one wake-up a second, not ten.
 //!
+//! A widget that is off the screen runs only while the drawer shows its picture
+//! ([`Desk::watch`]).
+//!
 //! A script that keeps hitting a limit is paused after [`MAX_LIMIT_HITS`] runs: it costs
 //! nothing until someone changes it or clicks it. Any other failure is tried again, ever more
 //! slowly.
 
+mod acts;
+
+pub use acts::Move;
+
+use std::hash::{BuildHasher as _, RandomState};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
@@ -79,7 +87,7 @@ impl Item {
     }
 }
 
-/// The widgets on the desktop.
+/// The widgets on the screen and in the user's tools.
 pub struct Desk {
     store: WidgetStore,
     host: RhaiHost,
@@ -89,6 +97,12 @@ pub struct Desk {
     /// The widgets, oldest first.
     items: Vec<Item>,
     version: Option<i64>,
+    /// What the user did last, newest at the end.
+    steps: Vec<acts::Step>,
+    /// Widgets off the screen whose picture is on view, and until when to believe that.
+    watched: Option<(Vec<i64>, Instant)>,
+    /// For [`Self::fingerprint`].
+    hasher: RandomState,
 }
 
 impl Desk {
@@ -103,6 +117,9 @@ impl Desk {
             snapshot: StateSnapshot::default(),
             items: Vec::new(),
             version: None,
+            steps: Vec::new(),
+            watched: None,
+            hasher: RandomState::new(),
         }
     }
 
@@ -184,6 +201,7 @@ impl Desk {
         now: Instant,
     ) -> trellis_rhai_host::Result<Option<Duration>> {
         let wall = Utc::now();
+        self.store.drop_deleted(wall)?;
         let next = self.store.put_away_expired(wall)?;
         self.reload(now)?;
         Ok(next.map(|at| (at - wall).to_std().unwrap_or(Duration::ZERO)))
@@ -207,10 +225,40 @@ impl Desk {
         }
     }
 
-    /// When the next script is due.
+    /// Sets how long temporary widgets stay.
+    pub const fn set_lifetime(&mut self, lifetime: chrono::TimeDelta) {
+        self.store.set_lifetime(lifetime);
+    }
+
+    /// Stands for `script` in this process, for telling whether it changed.
     #[must_use]
-    pub fn next_due(&self) -> Option<Instant> {
-        self.items.iter().filter_map(|i| i.due).min()
+    pub fn fingerprint(&self, script: &str) -> u64 {
+        self.hasher.hash_one(script)
+    }
+
+    /// Runs the widgets `ids` until `until` even if they are off the screen.
+    pub fn watch(&mut self, ids: Vec<i64>, until: Instant) {
+        self.watched = Some((ids, until));
+    }
+
+    /// Whether `item`'s script may run at `now`: nobody sees one that is off the screen, unless
+    /// the drawer shows its picture.
+    fn runs(&self, item: &Item, now: Instant) -> bool {
+        item.widget.on_screen
+            || self
+                .watched
+                .as_ref()
+                .is_some_and(|(ids, until)| now < *until && ids.contains(&item.widget.id))
+    }
+
+    /// When the next script is due, as seen at `now`.
+    #[must_use]
+    pub fn next_due(&self, now: Instant) -> Option<Instant> {
+        self.items
+            .iter()
+            .filter(|i| self.runs(i, now))
+            .filter_map(|i| i.due)
+            .min()
     }
 
     fn input(&self, item: &Item, wall: DateTime<Local>) -> WidgetInput {
@@ -227,8 +275,13 @@ impl Desk {
         if self.snapshot.privacy.active {
             return;
         }
-        let is_due = |item: &Item| item.due.is_some_and(|due| due <= now);
-        if self.items.iter().any(|i| is_due(i) && i.reads_system())
+        let is_due = |desk: &Self, item: &Item| {
+            item.due.is_some_and(|due| due <= now) && desk.runs(item, now)
+        };
+        if self
+            .items
+            .iter()
+            .any(|i| is_due(self, i) && i.reads_system())
             && self
                 .sampled
                 .is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_GAP)
@@ -237,7 +290,7 @@ impl Desk {
             self.sampled = Some(now);
         }
         for index in 0..self.items.len() {
-            if self.items.get(index).is_some_and(is_due) {
+            if self.items.get(index).is_some_and(|i| is_due(self, i)) {
                 self.run_one(index, now, wall);
             }
         }

@@ -57,7 +57,7 @@ use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 
 use crate::bar::{TagVisual, tag_visual_state};
 use crate::canvas::Canvas;
-use crate::drawer::{next_power_profile_name, set_power_profile_detached, spawn_detached};
+use crate::controls::{next_power_profile_name, set_power_profile_detached, spawn_detached};
 use crate::ipc_client::LiveShellState;
 use crate::notify::{Badge, Clock, NotifyHandle};
 use crate::text::{TextRenderer, font_px};

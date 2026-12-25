@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
 use trellis_rhai_host::widgets::{
-    MAX_AI_TEMPORARY, MAX_ERROR_CHARS, MAX_STORED_TEMPORARY, MAX_TITLE_CHARS, MAX_VERSIONS, Place,
-    TEMPORARY_LIFETIME,
+    MAX_AI_TEMPORARY, MAX_ERROR_CHARS, MAX_STORED_TEMPORARY, MAX_TITLE_CHARS, MAX_TOOLS,
+    MAX_VERSIONS, MAX_WIDGETS, Place, TEMPORARY_LIFETIME,
 };
 use trellis_rhai_host::{NewWidget, Origin, RhaiHostError, WidgetStorage, WidgetStore};
 
@@ -147,7 +147,7 @@ fn temporary_widgets_are_put_away_after_a_day_without_a_change() -> TestResult {
 }
 
 #[test]
-fn a_stored_widget_comes_back_with_its_memory_and_place() -> TestResult {
+fn a_closed_widget_comes_back_with_its_memory_and_place() -> TestResult {
     let home = Home::new()?;
     let store = home.open()?;
     let now = Utc::now();
@@ -158,47 +158,240 @@ fn a_stored_widget_comes_back_with_its_memory_and_place() -> TestResult {
     let place = Place { x: 40, y: -3 };
     store.set_place(made.id, "eDP-1", Place { x: 1, y: 1 })?;
     store.set_place(made.id, "eDP-1", place)?;
-    store.keep("list")?;
 
-    let stored = store.put_away("list")?;
-    assert_eq!(home.files(), Vec::<String>::new());
+    assert!(!store.close("list")?.kept);
     assert!(matches!(
         store.find("list"),
         Err(RhaiHostError::ToolNotFound(_))
     ));
-    assert_eq!(store.stored(10)?.first().map(|s| s.id), Some(stored.id));
+    let closed = store.stored(10)?;
+    assert_eq!(
+        closed
+            .iter()
+            .map(|s| (s.id, s.was_kept))
+            .collect::<Vec<_>>(),
+        [(made.id, false)]
+    );
 
     // Its name is free, and taken by the time it returns.
     store.create(new("List", "ui_label(2)"), now)?;
-    let back = store.restore(stored.id, now)?;
+    let back = store.show(made.id, now)?;
     assert_eq!(back.slug, "list-2");
     assert_eq!((back.script.as_str(), back.kept), ("ui_label(1)", false));
     assert_eq!(back.storage, storage);
     assert_eq!(store.place(back.id, "eDP-1")?, Some(place));
     assert_eq!(store.place(back.id, "DP-2")?, None);
     assert!(
-        store.restore(stored.id, now).is_err(),
-        "it is not stored any more"
+        store.restore(made.id, now).is_err(),
+        "it is not closed any more"
     );
-    assert!(store.restore(9999, now).is_err());
+    assert!(store.restore(9999, now).is_err() && store.show(9999, now).is_err());
+    Ok(())
+}
+
+/// The heart of the matter: off the screen is not out of the tools.
+#[test]
+fn taking_a_kept_widget_off_the_screen_never_deletes_it() -> TestResult {
+    let home = Home::new()?;
+    let store = home.open()?;
+    let now = Utc::now();
+    let id = store.create(new("Clock", "ui_label(1)"), now)?.id;
+    store.keep("clock")?;
+    store.set_on_top(id, true)?;
+    let mut storage = WidgetStorage::default();
+    storage.set("n", json!(3))?;
+    store.set_storage(id, &storage)?;
+    store.set_place(id, "eDP-1", Place { x: 7, y: 8 })?;
+    let before = store.find("clock")?;
+
+    for _ in 0..2 {
+        store.close("clock")?;
+        // Nothing that runs by itself takes it away either.
+        store.sync_folder()?;
+        store.put_away_expired(now + TimeDelta::days(4000))?;
+        store.drop_deleted(now + TimeDelta::days(4000))?;
+        let store = home.open()?;
+        let off = store.find("clock")?;
+        assert!(off.kept && !off.on_screen);
+        assert_eq!(home.files(), ["clock.rhai"]);
+        assert!(store.stored(10)?.is_empty() && store.deleted()?.is_empty());
+    }
+    // An edit while it is off the screen counts, and does not put it back.
+    fs::write(home.sprouts().join("clock.rhai"), "ui_label(2)")?;
+    store.sync_folder()?;
+    let off = store.find("clock")?;
+    assert_eq!((off.script.as_str(), off.on_screen), ("ui_label(2)", false));
+    fs::write(home.sprouts().join("clock.rhai"), "ui_label(1)")?;
+    store.sync_folder()?;
+
+    assert_eq!(store.show(id, now)?, before, "exactly as it was");
+    assert_eq!(store.place(id, "eDP-1")?, Some(Place { x: 7, y: 8 }));
     Ok(())
 }
 
 #[test]
-fn forgetting_deletes_the_script_for_good() -> TestResult {
+fn a_closed_widget_can_be_kept_without_putting_it_on_the_screen() -> TestResult {
     let home = Home::new()?;
     let store = home.open()?;
-    store.create(new("Gone", "ui_label(state.power.battery_pct)"), Utc::now())?;
+    let id = store.create(new("Clock", "ui_label(1)"), Utc::now())?.id;
+    store.close("clock")?;
+    // The user has a file of that name by now.
+    fs::create_dir_all(home.sprouts())?;
+    fs::write(home.sprouts().join("clock.rhai"), "mine")?;
+    let kept = store.keep_closed(id)?;
+    assert!(kept.kept && !kept.on_screen && kept.expires_at.is_none());
+    assert_eq!(home.files(), ["clock-2.rhai", "clock.rhai"]);
+    assert_eq!(
+        fs::read_to_string(home.sprouts().join("clock.rhai"))?,
+        "mine"
+    );
+    assert!(store.keep_closed(id).is_err());
+    store.sync_folder()?;
+    assert_eq!(slugs(&store)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn deleting_can_be_undone_for_a_day_and_is_final_after() -> TestResult {
+    let home = Home::new()?;
+    let store = home.open()?;
+    let now = Utc::now();
+    let id = store
+        .create(new("Gone", "ui_label(state.power.battery_pct)"), now)?
+        .id;
     store.keep("gone")?;
-    store.forget("gone")?;
+    store.set_on_top(id, true)?;
+    let before = store.find("gone")?;
+    assert_eq!(store.delete(id, now)?, "Gone");
     assert!(store.active()?.is_empty() && store.stored(10)?.is_empty());
+    assert!(store.find_stored("gone").is_err() && store.restore(id, now).is_err());
+    assert!(store.show(id, now).is_err() && store.keep_closed(id).is_err());
+    assert!(store.delete(id, now).is_err());
     assert_eq!(home.files(), Vec::<String>::new());
+
+    store.drop_deleted(now + TimeDelta::hours(23))?;
+    store.undelete(id)?;
+    assert_eq!(store.find("gone")?, before);
+    assert_eq!(home.files(), ["gone.rhai"]);
+    assert!(store.undelete(id).is_err(), "it is not deleted");
+
+    // One that was off the screen returns there, with an edit nobody had read yet.
+    store.close("gone")?;
+    let edited = "ui_label(state.power.battery_pct + 1)";
+    fs::write(home.sprouts().join("gone.rhai"), edited)?;
+    store.delete(id, now)?;
+    store.undelete(id)?;
+    let back = store.find("gone")?;
+    assert_eq!((back.script.as_str(), back.on_screen), (edited, false));
+
+    // A recently closed one returns to the recently closed ones.
+    let other = store.create(new("Other", "1"), now)?.id;
+    store.close("other")?;
+    store.delete(other, now)?;
+    assert_eq!(store.deleted()?.len(), 1);
+    store.undelete(other)?;
+    assert_eq!(store.stored(10)?.len(), 1);
+
+    store.delete(id, now)?;
+    store.drop_deleted(now + TimeDelta::hours(24))?;
+    assert!(store.undelete(id).is_err() && store.deleted()?.is_empty());
     let archive = trellis_rhai_host::ToolArchiveStore::open(&home.0.join("data/tools.db"))?;
+    assert!(archive.get_by_id(id)?.is_none(), "the script is gone");
     let cards = archive.search_reference_db("gone", false)?.concept_cards;
     assert_eq!(
         cards.first().map(|c| c.useful_feeds.clone()),
         Some(vec!["state.power.battery_pct".to_owned()])
     );
+    Ok(())
+}
+
+/// The tables as the first version made them, with what it could leave in them.
+#[test]
+fn widgets_of_the_first_version_carry_over() -> TestResult {
+    let home = Home::new()?;
+    let now = Utc::now();
+    {
+        let store = home.open()?;
+        for title in ["Shown", "Dismissed", "Temporary", "Expired"] {
+            store.create(new(title, title), now)?;
+        }
+        store.keep("shown")?;
+        store.close("expired")?;
+        store.close("dismissed")?;
+        let db = rusqlite::Connection::open(home.0.join("data/tools.db"))?;
+        // What dismissing a kept widget did: stored, its file gone, its file name still noted.
+        db.execute_batch(
+            "UPDATE widgets SET file_name = 'dismissed.rhai', expires_at = NULL WHERE tool_id =
+                 (SELECT id FROM tools WHERE slug = 'dismissed');
+             ALTER TABLE widgets DROP COLUMN on_screen;
+             ALTER TABLE widgets DROP COLUMN deleted_at;
+             ALTER TABLE widgets DROP COLUMN deleted_kept;",
+        )?;
+    }
+    let store = home.open()?;
+    store.sync_folder()?;
+    let now_shown: Vec<_> = store
+        .active()?
+        .into_iter()
+        .map(|w| (w.title, w.kept, w.on_screen))
+        .collect();
+    assert_eq!(
+        now_shown,
+        [
+            ("Shown".to_owned(), true, true),
+            ("Temporary".to_owned(), false, true)
+        ]
+    );
+    let dismissed = store.find_stored("dismissed")?;
+    assert!(dismissed.was_kept && !store.find_stored("expired")?.was_kept);
+    let kept = store.keep_closed(dismissed.id)?;
+    assert_eq!((kept.script.as_str(), kept.kept), ("Dismissed", true));
+    assert_eq!(home.files(), ["dismissed.rhai", "shown.rhai"]);
+    Ok(())
+}
+
+#[test]
+fn a_full_screen_hides_no_tool_and_loses_none() -> TestResult {
+    let home = Home::new()?;
+    let store = home.open()?;
+    fs::create_dir_all(home.sprouts())?;
+    for n in 0..MAX_WIDGETS + 3 {
+        fs::write(home.sprouts().join(format!("w{n:02}.rhai")), "1")?;
+    }
+    store.sync_folder()?;
+    store.sync_folder()?;
+    let all = store.active()?;
+    assert_eq!(all.len(), MAX_WIDGETS + 3);
+    let off: Vec<_> = all.iter().filter(|w| !w.on_screen).collect();
+    assert_eq!(off.len(), 3);
+    let id = off.first().ok_or("none")?.id;
+    let now = Utc::now();
+    assert!(matches!(
+        store.show(id, now),
+        Err(RhaiHostError::WidgetLimit(_))
+    ));
+    assert!(store.create(new("More", "1"), now).is_err());
+    // Undoing a deletion never fails for lack of room.
+    let first = all.first().ok_or("none")?.id;
+    store.delete(first, now)?;
+    store.show(id, now)?;
+    store.undelete(first)?;
+    assert!(!store.get(first)?.on_screen);
+    Ok(())
+}
+
+/// Only so many files are read. One beyond that is still there, so its widget is too.
+#[test]
+fn a_crowded_folder_deletes_no_tool() -> TestResult {
+    let home = Home::new()?;
+    let store = home.open()?;
+    store.create(new("Zebra", "1"), Utc::now())?;
+    store.keep("zebra")?;
+    for n in 0..=MAX_TOOLS {
+        fs::write(home.sprouts().join(format!("a{n:03}.rhai")), "1")?;
+    }
+    store.sync_folder()?;
+    assert!(store.find("zebra")?.kept);
     Ok(())
 }
 
@@ -279,14 +472,18 @@ fn a_widget_comes_back_behind_the_windows_and_within_the_limit() -> TestResult {
     let now = Utc::now();
     let id = store.create(new("Old", "1"), now)?.id;
     store.set_on_top(id, true)?;
-    store.put_away("old")?;
+    store.close("old")?;
     for n in 0..MAX_AI_TEMPORARY {
         store.create(new(&format!("W {n}"), "1"), now)?;
     }
     let refused = store.restore(id, now);
     assert!(matches!(refused, Err(RhaiHostError::WidgetLimit(_))));
-    store.put_away("w-0")?;
+    store.close("w-0")?;
     assert!(!store.restore(id, now)?.on_top);
+    // The user taking back their own click is another matter.
+    store.set_on_top(id, true)?;
+    store.close("old")?;
+    assert!(store.unclose(id, now)?.on_top);
     Ok(())
 }
 
@@ -305,9 +502,11 @@ fn the_ai_cannot_flood_the_desktop_or_the_archive() -> TestResult {
     let again = store.create(new("one MORE", "1"), now);
     assert!(again.is_err());
 
-    store.put_away("w-0")?;
+    // The user deletes the file of the one they kept.
+    fs::remove_file(home.sprouts().join("w-0.rhai"))?;
+    store.sync_folder()?;
     for _ in 0..MAX_STORED_TEMPORARY + 5 {
-        store.put_away("one-more")?;
+        store.close("one-more")?;
         store.create(new("One more", "1"), now)?;
     }
     let stored = store.stored(1000)?;

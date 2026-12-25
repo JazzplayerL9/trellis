@@ -5,21 +5,30 @@
 //! what it stored, its last error, and when it goes away.
 //!
 //! # Life of a widget
+//! A widget is one thing with two independent answers: is it in the user's tools (kept), and is
+//! it on the screen?
 //! ```text
-//!            create                keep                       put away
-//! (AI) ─────────────▶ temporary ─────────▶ kept, a file ─────────────▶ stored ──▶ (restore)
-//!                         │  a day without a change                      ▲
-//!                         └──────────────────────────────────────────────┘
-//!            forget (the user only): the code goes, a concept card stays
+//!           on the screen              off the screen
+//! kept      ┌───────────┐ ── close ──▶ ┌───────────────┐
+//!           │   shown   │ ◀── show ─── │ in the tools  │
+//!           └───────────┘              └───────────────┘
+//!                 ▲ keep                       ▲ keep
+//! not kept  ┌───────────┐ ── close ──▶ ┌───────────────┐
+//! (AI) ───▶ │ temporary │ ◀── show ─── │ recently      │
+//!           └───────────┘  or a day    │ closed        │
+//!                          passes      └───────────────┘
+//! delete (the user only), from anywhere: gone a day later, and until then it can be undone
 //! ```
-//! A temporary widget survives reloads and logins, and is put away [`TEMPORARY_LIFETIME`] after
-//! its last change. Nothing the AI can do loses a script: replacing one keeps the version
-//! before it ([`WidgetStore::undo`]), and removing a widget stores it.
+//! Closing a kept widget changes nothing but whether it is on the screen: its file, place,
+//! memory and whether it floats stay ([`WidgetStore::close`]). A temporary widget survives
+//! reloads and logins, and closes [`TEMPORARY_LIFETIME`] after its last change. Nothing the AI
+//! can do loses a script: replacing one keeps the version before it ([`WidgetStore::undo`]), and
+//! what the AI calls removing a widget is closing it.
 //!
 //! # The folder
 //! Every kept widget is a file in `~/.config/trellis/sprouts/`, exactly as written, and the
 //! file wins: editing it changes the widget, adding one makes a widget, deleting one puts the
-//! widget away ([`WidgetStore::sync_folder`]). Temporary widgets exist only in the archive.
+//! widget with the recently closed ones ([`WidgetStore::sync_folder`]). Temporary widgets exist only in the archive.
 //!
 //! # Several processes
 //! The widget host and the AI's tool process use the archive at the same time. Everything that
@@ -52,8 +61,14 @@ pub const TEMPORARY_LIFETIME: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 /// Most temporary widgets the AI may have on the desktop at once.
 pub const MAX_AI_TEMPORARY: usize = 8;
 
-/// Most widgets on the desktop at once, whoever made them.
+/// Most widgets on the screen at once, whoever made them.
 pub const MAX_WIDGETS: usize = 32;
+
+/// Most files read from the folder of the user's tools.
+pub const MAX_TOOLS: usize = 256;
+
+/// How long a deleted widget can be had back.
+pub const DELETED_FOR: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 
 /// Most stored widgets that were never kept. Older ones are dropped, so an AI making widgets
 /// all day cannot fill the disk.
@@ -100,8 +115,9 @@ pub struct NewWidget<'a> {
     pub script: &'a str,
 }
 
-/// A widget on the desktop.
+/// A widget on the screen or in the user's tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent answers, not a state
 pub struct Widget {
     /// Id of its tool record.
     pub id: i64,
@@ -113,8 +129,10 @@ pub struct Widget {
     pub description: String,
     /// The script.
     pub script: String,
-    /// Kept by the user, as opposed to temporary.
+    /// In the user's tools, as opposed to temporary.
     pub kept: bool,
+    /// On the screen. Only a kept widget can be off it.
+    pub on_screen: bool,
     /// Who made it.
     pub origin: Origin,
     /// Whether it floats above windows.
@@ -129,7 +147,7 @@ pub struct Widget {
     pub changed_by_ai: bool,
 }
 
-/// A widget that has been put away.
+/// A recently closed widget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredWidget {
     /// Id of its tool record.
@@ -140,8 +158,10 @@ pub struct StoredWidget {
     pub title: String,
     /// What it was for.
     pub description: String,
-    /// When it was put away (RFC 3339).
+    /// When it was closed, or deleted (RFC 3339).
     pub stored_at: String,
+    /// It was in the user's tools before.
+    pub was_kept: bool,
 }
 
 /// A position on an output: the top-left corner in logical pixels from the corner of the area

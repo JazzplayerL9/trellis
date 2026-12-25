@@ -1,11 +1,13 @@
 //! When scripts run, what clicks do, and that broken widgets cost nothing.
 
 use super::*;
+use crate::gallery::wire::Act;
 use chrono::TimeZone as _;
 use std::path::PathBuf;
 use trellis_proto::PrivacyState;
 use trellis_rhai_host::NewWidget;
 use trellis_rhai_host::ui_tree::UiNode;
+use trellis_rhai_host::widgets::Place;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -79,7 +81,7 @@ impl Fixture {
     /// Milliseconds from the start to the next run.
     fn next(&self) -> Option<u128> {
         self.desk
-            .next_due()
+            .next_due(self.start)
             .map(|at| at.saturating_duration_since(self.start).as_millis())
     }
 }
@@ -273,9 +275,141 @@ fn reloading_keeps_what_did_not_change() -> TestResult {
     assert_eq!(f.text(a), "a", "still drawn");
     f.run(0);
     assert_eq!(f.text(b), "b");
-    f.desk.store().put_away("a")?;
+    f.desk.store().close("a")?;
     f.desk.reload(f.start)?;
     assert_eq!(f.desk.items().len(), 1);
     assert!(!f.desk.reload_if_changed(f.start)?, "own changes are known");
+    Ok(())
+}
+
+/// Acts as the drawer and the menus do.
+fn act(f: &mut Fixture, id: i64, act: &Act) -> Result<String, String> {
+    let to = Move {
+        output: "eDP-1".to_owned(),
+        from: Place { x: 1, y: 1 },
+        to: Place { x: 9, y: 9 },
+    };
+    f.desk.act(id, act, Some(&to), f.start)
+}
+
+#[test]
+fn a_kept_widget_off_the_screen_runs_only_while_its_picture_is_on_view() -> TestResult {
+    let mut f = Fixture::new("offscreen")?;
+    let id = f.add("Clock", "refresh_every(1);\nui_label(format_time(\"%S\"))")?;
+    f.run(0);
+    assert_eq!(f.text(id), "05");
+    let seen = f
+        .desk
+        .fingerprint("refresh_every(1);\nui_label(format_time(\"%S\"))");
+    act(&mut f, id, &Act::Keep { seen })?;
+    act(&mut f, id, &Act::Close)?;
+    f.run(60_000);
+    assert_eq!(f.text(id), "05", "it did not run");
+    assert_eq!(f.next(), None, "and nothing wakes for it");
+
+    f.desk.watch(vec![id], f.at(63_000));
+    f.run(60_000);
+    assert_eq!(f.text(id), "05");
+    f.run(61_000);
+    assert_eq!(f.text(id), "06");
+    f.run(64_000);
+    assert_eq!(f.text(id), "06", "the drawer is closed");
+
+    act(&mut f, id, &Act::Show)?;
+    f.run(65_000);
+    assert_eq!(f.text(id), "10");
+    Ok(())
+}
+
+#[test]
+fn every_act_can_be_undone() -> TestResult {
+    let mut f = Fixture::new("undo")?;
+    let id = f.add("Tea", "ui_label(1)")?;
+    let seen = f.desk.fingerprint("ui_label(1)");
+    f.desk
+        .store()
+        .set_place(id, "eDP-1", Place { x: 1, y: 1 })?;
+    act(&mut f, id, &Act::Float(true))?;
+
+    // Closing a temporary one, which floats again.
+    act(&mut f, id, &Act::Close)?;
+    assert!(f.desk.items().is_empty());
+    assert_eq!(f.desk.undo_label(), Some("Closed \u{201c}Tea\u{201d}"));
+    f.desk.undo(f.start)?;
+    assert!(f.desk.store().find("tea")?.on_top);
+
+    act(&mut f, id, &Act::Keep { seen })?;
+    let before = f.desk.store().find("tea")?;
+    for one in [
+        Act::Close,
+        Act::Float(false),
+        Act::Place("top-left".to_owned()),
+        Act::Delete,
+    ] {
+        act(&mut f, id, &one)?;
+        let said = f.desk.undo(f.start)?;
+        assert!(said.starts_with("Undone: "), "{said}");
+        assert_eq!(f.desk.store().find("tea")?, before, "{one:?}");
+        let place = f.desk.store().place(id, "eDP-1")?;
+        assert_eq!(place, Some(Place { x: 1, y: 1 }), "{one:?}");
+    }
+
+    // The AI's change, undone and then wanted after all.
+    f.desk
+        .store()
+        .set_script("tea", "ui_label(2)", Utc::now())?;
+    act(&mut f, id, &Act::UndoAi)?;
+    assert_eq!(f.desk.store().find("tea")?.script, "ui_label(1)");
+    f.desk.undo(f.start)?;
+    let theirs = f.desk.store().find("tea")?;
+    assert_eq!(
+        (theirs.script.as_str(), theirs.changed_by_ai),
+        ("ui_label(2)", true)
+    );
+
+    let ready = f.desk.add_ready("System", f.start)?;
+    assert_eq!(ready, "Added \u{201c}System\u{201d}");
+    assert!(f.desk.add_ready("Nope", f.start).is_err());
+    f.desk.undo(f.start)?;
+    assert_eq!(f.desk.items().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_step_back_that_cannot_be_taken_gives_way_to_the_one_before() -> TestResult {
+    let mut f = Fixture::new("undo-gone")?;
+    let (a, b) = (f.add("A", "1")?, f.add("B", "1")?);
+    act(&mut f, a, &Act::Close)?;
+    act(&mut f, b, &Act::Float(true))?;
+    f.desk.store().delete(b, Utc::now())?;
+    let why = f.desk.undo(f.start).err();
+    assert_eq!(why.as_deref(), Some("That widget is not there any more."));
+    f.desk.undo(f.start)?;
+    assert!(f.desk.store().find("a").is_ok());
+    assert!(f.desk.undo(f.start).is_err(), "nothing left");
+    // What was deleted can be had back after a restart too; one that was never kept comes back
+    // to the recently closed ones.
+    f.desk.steps.clear();
+    f.desk.remember_deleted();
+    f.desk.undo(f.start)?;
+    assert!(f.desk.store().find_stored("b").is_ok());
+    Ok(())
+}
+
+#[test]
+fn only_what_the_user_saw_is_kept() -> TestResult {
+    let mut f = Fixture::new("seen")?;
+    let id = f.add("A", "ui_label(1)")?;
+    let seen = f.desk.fingerprint("ui_label(1)");
+    // The AI changes it, and this process has not noticed yet.
+    f.desk.store().set_script("a", "ui_label(2)", Utc::now())?;
+    let why = act(&mut f, id, &Act::Keep { seen }).err();
+    assert!(why.is_some_and(|w| w.contains("look at it again")));
+    // Noticed by now, but the user still looks at the old picture.
+    assert!(act(&mut f, id, &Act::Keep { seen }).is_err());
+    assert!(!f.desk.store().find("a")?.kept);
+    let seen = f.desk.fingerprint("ui_label(2)");
+    act(&mut f, id, &Act::Keep { seen })?;
+    assert!(f.desk.store().find("a")?.kept);
     Ok(())
 }

@@ -152,6 +152,15 @@ struct NameArgs {
     name: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreArgs {
+    name: String,
+    /// It may float above windows again if the user had floated it.
+    #[serde(default)]
+    on_top: bool,
+}
+
 fn no_args(args: &Value) -> Result<(), Refusal> {
     if args.as_object().is_some_and(serde_json::Map::is_empty) {
         Ok(())
@@ -252,9 +261,9 @@ impl Tools {
             .map_err(|e| sentence(&e))?;
         self.put(&widget, place, &card)?;
         let text = format!(
-            "The widget \"{}\" is on the desktop (name for the other tools: {}). It is \
-             temporary: it goes away {} h after its last change unless the user keeps it, \
-             with its menu. Look at the picture and fix what does not look right.{}{}",
+            "The widget \"{}\" is on the screen (name for the other tools: {}). It is \
+             temporary: it closes {} h after its last change unless the user keeps it in \
+             their tools, with its menu. Look at the picture and fix what does not look right.{}{}",
             widget.title,
             widget.slug,
             self.snapshot.config.conjure.temporary_hours,
@@ -297,7 +306,7 @@ impl Tools {
         };
         let widget = change().map_err(|e| sentence(&e))?;
         let state = if widget.kept {
-            "The user has kept it, as a file in ~/.config/trellis/sprouts; its menu shows that you \
+            "It is in the user's tools, as a file in ~/.config/trellis/sprouts; its menu shows that you \
              changed it and lets them undo that."
         } else {
             "It is temporary."
@@ -322,17 +331,23 @@ impl Tools {
 
     fn list(&self) -> Result<Reply, Refusal> {
         let list = || -> trellis_rhai_host::Result<Value> {
-            let active: Vec<Value> = self.store.active()?.iter().map(described).collect();
+            let (shown, saved): (Vec<Widget>, _) =
+                self.store.active()?.into_iter().partition(|w| w.on_screen);
+            let listed =
+                |widgets: &[Widget]| -> Vec<Value> { widgets.iter().map(described).collect() };
             let stored: Vec<Value> = self
                 .store
                 .stored(LISTED_STORED)?
                 .into_iter()
                 .map(|w: StoredWidget| {
                     json!({ "name": w.slug, "title": w.title, "description": w.description,
-                            "dismissed_at": w.stored_at })
+                            "closed_at": w.stored_at })
                 })
                 .collect();
-            Ok(json!({ "on_the_desktop": active, "dismissed": stored }))
+            Ok(
+                json!({ "on_the_screen": listed(&shown), "in_the_users_tools_off_screen": listed(&saved),
+                       "recently_closed": stored }),
+            )
         };
         let list = list().map_err(|e| sentence(&e))?;
         Ok(Reply {
@@ -359,25 +374,54 @@ impl Tools {
     }
 
     fn remove(&self, args: &NameArgs) -> Result<Reply, Refusal> {
-        let stored = self.store.put_away(&args.name).map_err(|e| sentence(&e))?;
+        let was = self.store.close(&args.name).map_err(|e| sentence(&e))?;
+        let what = if !was.on_screen {
+            "was not on the screen. It is in the user's tools."
+        } else if was.kept {
+            "is off the screen. It stays in the user's tools."
+        } else {
+            "is closed."
+        };
         Ok(Reply {
             text: format!(
-                "\"{}\" is dismissed. restore_widget with the name {} brings it back.",
-                stored.title, stored.slug
+                "\"{}\" {what} restore_widget with the name {} brings it back.",
+                was.title, was.slug
             ),
             ..Reply::default()
         })
     }
 
-    fn restore(&self, args: &NameArgs) -> Result<Reply, Refusal> {
-        let widget = self
-            .store
-            .find_stored(&args.name)
-            .and_then(|stored| self.store.restore(stored.id, Utc::now()))
-            .map_err(|e| sentence(&e))?;
+    fn restore(&self, args: &RestoreArgs) -> Result<Reply, Refusal> {
+        let name = args.name.trim();
+        let active = self.store.active().map_err(|e| sentence(&e))?;
+        let known = active
+            .iter()
+            .find(|w| w.slug == name)
+            .or_else(|| active.iter().find(|w| w.title.eq_ignore_ascii_case(name)));
+        let id = match known {
+            Some(widget) if widget.on_screen => {
+                return Err(format!("\"{}\" is on the screen already.", widget.title));
+            }
+            Some(widget) if widget.on_top && !args.on_top => {
+                return Err(format!(
+                    "The user floats \"{}\" above their windows, so only they can put it back: \
+                     in the drawer (Super+Shift+D), or with trellis-conjure restore {}. Tell \
+                     them that.",
+                    widget.title, widget.slug
+                ));
+            }
+            Some(widget) => widget.id,
+            None => self.store.find_stored(name).map_err(|e| sentence(&e))?.id,
+        };
+        let widget = self.store.show(id, Utc::now()).map_err(|e| sentence(&e))?;
+        let state = if widget.kept {
+            "from the user's tools"
+        } else {
+            "temporary until the user keeps it"
+        };
         Ok(Reply {
             text: format!(
-                "\"{}\" is back on the desktop as {}, temporary until the user keeps it.{}",
+                "\"{}\" is back on the screen as {}, {state}.{}",
                 widget.title,
                 widget.slug,
                 self.visibility(&widget)
@@ -425,6 +469,10 @@ impl Tools {
         if !self.showing {
             return " The desktop's widget process is not running, so it is not visible yet; \
                     trellis-reload starts it."
+                .to_owned();
+        }
+        if !widget.on_screen {
+            return " It is in the user's tools but not on the screen; restore_widget puts it there."
                 .to_owned();
         }
         let covered = self.output().is_some_and(|(output, _)| {
@@ -577,19 +625,61 @@ mod tests {
 
         let read = f.ok("read_widget", &json!({ "name": "tea-timer" }))?;
         assert!(read.text.contains("ui_big(\"3:00\")") && read.png.is_some());
-        let removed = f.ok("remove_widget", &json!({ "name": "tea-timer" }))?;
-        assert!(removed.text.contains("tea-timer"), "{}", removed.text);
+        Ok(())
+    }
+
+    /// What the AI calls removing never takes one of the user's tools away.
+    #[test]
+    fn removing_a_kept_widget_only_takes_it_off_the_screen() -> TestResult {
+        let f = Fixture::new("remove")?;
+        let store = &f.tools.store;
+        for name in ["Tea", "Memo"] {
+            let args = json!({ "name": name, "script": "ui_label(1)" });
+            f.ok("create_widget", &args)?;
+        }
+        store.keep("tea")?;
+        let named = |name: &str| json!({ "name": name });
+        for _ in 0..3 {
+            let removed = f.ok("remove_widget", &named("tea"))?;
+            assert!(
+                removed.text.contains("the user's tools"),
+                "{}",
+                removed.text
+            );
+        }
+        let tea = store.find("tea")?;
+        assert!(tea.kept && !tea.on_screen);
+        assert!(f.dir.join("sprouts/tea.rhai").exists());
         assert!(
-            f.refused("read_widget", &json!({ "name": "tea-timer" }))
-                .contains("list_widgets")
-        );
-        assert!(
-            f.ok("list_widgets", &json!({}))?
+            f.ok("remove_widget", &named("memo"))?
                 .text
-                .contains("\"dismissed\"")
+                .contains("closed")
         );
-        f.ok("restore_widget", &json!({ "name": "Tea" }))?;
-        assert_eq!(f.tools.store.active()?.len(), 1);
+        let list: Value = serde_json::from_str(&f.ok("list_widgets", &json!({}))?.text)?;
+        let title = |group: &str| list.pointer(&format!("/{group}/0/title")).cloned();
+        assert_eq!(title("on_the_screen"), None);
+        assert_eq!(title("in_the_users_tools_off_screen"), Some(json!("Tea")));
+        assert_eq!(title("recently_closed"), Some(json!("Memo")));
+
+        f.ok("restore_widget", &named("Memo"))?;
+        f.ok("restore_widget", &named("Tea"))?;
+        assert!(
+            f.refused("restore_widget", &named("tea"))
+                .contains("already")
+        );
+        assert!(store.active()?.iter().all(|w| w.on_screen));
+
+        // One the user floats covers windows, so the AI cannot put it there.
+        store.set_on_top(tea.id, true)?;
+        f.ok("remove_widget", &named("tea"))?;
+        assert!(
+            f.refused("restore_widget", &named("tea"))
+                .contains("only they")
+        );
+        assert!(!store.find("tea")?.on_screen);
+        f.ok("restore_widget", &json!({ "name": "tea", "on_top": true }))?;
+        let back = store.find("tea")?;
+        assert!(back.on_screen && back.on_top);
         Ok(())
     }
 
