@@ -32,8 +32,6 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::SlotPool;
 use thiserror::Error;
-use trellis_proto::ActionGroup;
-use trellis_proto::ai_voice_config::AiVoiceConfig;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
 use trellis_proto::confirm::Offer;
@@ -53,6 +51,7 @@ use super::offer::Clock;
 use super::render::{Hit, HitArea, View, render};
 use super::resident::SPEAK_COMMAND_ENV;
 use super::runner::{Run, RunMessage, ai_program, own_program};
+use super::settings::Settings;
 use super::voice::Speaker;
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::lock_screen::load_user_config_or_default;
@@ -182,7 +181,7 @@ pub(super) struct App {
     pub(super) model: ChatModel,
     view: View,
     theme: LiveTheme,
-    pub(super) voice_config: AiVoiceConfig,
+    pub(super) settings: Settings,
     body: Arc<TextRenderer>,
     /// Loaded after the first frame, so looking the font up never delays opening.
     mono: Option<Arc<TextRenderer>>,
@@ -190,8 +189,6 @@ pub(super) struct App {
     ai: PathBuf,
     run: Option<Run>,
     runs: u64,
-    /// The user's config lets the AI propose commands.
-    commands_allowed: bool,
     /// The supervisor's line for the current question, number [`Self::runs`].
     link: Option<Link>,
     /// What waits for the user's decision, always from question number [`Self::runs`].
@@ -218,13 +215,11 @@ pub(super) struct App {
 }
 
 impl App {
-    /// Reads the user's config again: theme, font and voice may have changed since last time.
+    /// Reads the user's config again: it may have changed since last time.
     fn load_look(&mut self) {
         let config = load_user_config_or_default();
         self.theme = LiveTheme::new(config.theme.clone());
-        self.commands_allowed = config.ai.actions.require(ActionGroup::Terminal).is_ok();
-        self.voice_config = config.ai.voice;
-        self.configure_listening();
+        self.read_settings();
         self.body = TextRenderer::system(&config.theme.font_family);
         self.renew_fonts();
     }
@@ -257,7 +252,7 @@ impl App {
             return;
         }
         self.load_look();
-        if let Err(why) = self.speaker.prepare(&self.voice_config) {
+        if let Err(why) = self.speaker.prepare(&self.settings.voice) {
             self.model.set_notice(&why);
         }
         let surface = self.compositor.create_surface(&self.qh);
@@ -412,7 +407,7 @@ impl App {
                 let open = self.panel.is_some() && !self.listener.is_active();
                 // A stopped reply may still have events under way.
                 let mut spoken = if self.model.phase() == Phase::Running {
-                    self.speaker.hear(&self.voice_config, &event, open)
+                    self.speaker.hear(&self.settings.voice, &event, open)
                 } else {
                     Ok(())
                 };
@@ -421,7 +416,7 @@ impl App {
                     && open
                     && spoken.is_ok()
                 {
-                    spoken = self.speaker.say(&self.voice_config, &reply);
+                    spoken = self.speaker.say(&self.settings.voice, &reply);
                 }
                 if let Err(why) = spoken {
                     self.model.set_notice(&why);
@@ -497,9 +492,13 @@ impl App {
         match message {
             ConfirmMessage::Offer(offer) => self.show_offer(offer),
             ConfirmMessage::Gone(id) => {
-                if self.card.as_ref().is_some_and(|card| card.id() == id) {
-                    self.drop_card();
-                    self.model.set_notice("The proposal has expired");
+                if self.card.as_ref().is_some_and(|card| card.id() == id)
+                    && let Some(card) = self.drop_card()
+                {
+                    // It may be the settings that took it away.
+                    self.read_settings();
+                    let why = self.settings.why_gone(card.expired(Clock::now()));
+                    self.model.set_notice(why);
                 }
                 self.end_question_if_done();
             }
@@ -615,7 +614,11 @@ impl App {
         let Some(ask) = self.model.submit() else {
             return;
         };
+        self.read_settings();
         self.speaker.new_reply();
+        if let Err(why) = self.speaker.prepare(&self.settings.voice) {
+            self.model.set_notice(&why);
+        }
         self.view.scroll_to_end();
         self.runs += 1;
         self.link = self.open_link();
@@ -632,7 +635,7 @@ impl App {
 
     /// The line for commands proposed in the run that starts now, if the user allows any.
     fn open_link(&self) -> Option<Link> {
-        if !self.commands_allowed {
+        if !self.settings.commands {
             return None;
         }
         let socket = trellis_proto::runtime_paths::default_supervisor_socket_path().ok()?;
@@ -1113,14 +1116,13 @@ fn connect(
         model: ChatModel::default(),
         view: View::default(),
         theme: LiveTheme::new(trellis_proto::config::ThemeConfig::default()),
-        voice_config: AiVoiceConfig::default(),
+        settings: Settings::default(),
         fonts: Fonts::new(Arc::clone(&body), Arc::clone(&body), 16.0, 1),
         body,
         mono: None,
         ai: ai_program(),
         run: None,
         runs: 0,
-        commands_allowed: false,
         link: None,
         card: None,
         card_gone: None,

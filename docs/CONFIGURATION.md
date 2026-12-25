@@ -338,7 +338,9 @@ allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "
   protect against nothing deliberate, and a card without a warning is not a safe one. An approved
   command can change your settings and what the AI remembers (what it adds with `trellis-ai memory`
   waits for your review, but it could edit the file itself). The AI is not told what the command
-  printed, but it can look at the new window like at any other.
+  printed, but it can look at the new window like at any other. A change of this setting counts
+  from your next question on, also in an open panel. Turning it off, or a mistake in the file,
+  takes a command that is waiting away at once.
 
 What the AI can see and do is described under
 [Security and privacy](../README.md#security-and-privacy) in the README.
@@ -502,6 +504,9 @@ language = "en"                 # or "auto", with a model that is not ".en"
 words = ["Trellis", "btop", "conjure"]   # names to expect, spelled as they should appear
 review = false                  # true: look at the text, then press Enter
 ```
+
+A change here counts from the next time you talk or ask something, also in an open panel. While
+the file cannot be read or has a mistake, the panel neither listens nor speaks.
 
 Another engine works if it reads a WAV file on its standard input and prints the text. If one of
 its arguments contains `{model}`, `{threads}`, `{language}` or `{words}`, the command is run as

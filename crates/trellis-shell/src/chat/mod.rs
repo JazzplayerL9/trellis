@@ -71,6 +71,7 @@ pub mod render;
 pub mod resident;
 pub mod runner;
 pub mod sentences;
+mod settings;
 pub mod voice;
 
 pub use app::{ChatError, run_chat_panel};

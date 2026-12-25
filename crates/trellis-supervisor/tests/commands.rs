@@ -511,24 +511,31 @@ async fn blackout_and_a_config_change_come_first() -> TestResult {
     let mut comp = session.compositor().await?;
     let mut panel = session.panel(ONE).await?;
     let mut ai = session.connect(ClientRole::AiActions).await?;
-    // Turned off between the proposal and Run.
-    ai.propose(ONE, "ls").await??;
-    let offer = panel.offer().await?;
-    session
-        .broker
-        .apply_config_toml("[ai.actions]\nallow = []\n")
-        .await?;
-    let off = panel.result(&answer(&offer, true)).await?;
-    assert_eq!(code(&off), Some(ActionErrorCode::NotAllowed));
-    assert_eq!(
-        session.events(APPROVAL_LOG_FILE)?,
-        [
-            ConfirmEvent::Approved,
-            ConfirmEvent::Failed(ActionErrorCode::NotAllowed)
-        ]
-    );
-    session.broker.apply_config_toml(ALLOWED).await?;
+    // Turned off, or made unreadable, between the proposal and Run.
+    for config in ["[ai.actions]\nallow = []\n", "[ai.actions\n"] {
+        ai.propose(ONE, "ls").await??;
+        let offer = panel.offer().await?;
+        // Another change leaves it alone.
+        session.broker.apply_config_toml(MORE).await?;
+        assert!(panel.quiet().await);
+        let _ = session.broker.apply_config_toml(config).await;
+        assert_eq!(panel.event().await?, SupervisorEvent::OfferGone(offer.id));
+        assert!(session.logged(ConfirmEvent::Withdrawn).await);
+        let late = panel.ask(&answer(&offer, true)).await?;
+        assert!(!matches!(
+            late,
+            SupervisorEvent::Response(IpcResponse::Action(Ok(_)))
+        ));
+        let off = ai.propose(ONE, "ls").await?;
+        assert_eq!(code(&off), Some(ActionErrorCode::NotAllowed));
+        session.broker.apply_config_toml(ALLOWED).await?;
+        panel = session.panel(ONE).await?;
+    }
+    assert_eq!(session.text(APPROVAL_LOG_FILE), "", "nothing was approved");
 
+    // With nothing waiting the question goes on as soon as it is allowed again.
+    session.broker.apply_config_toml("").await?;
+    session.broker.apply_config_toml(ALLOWED).await?;
     ai.propose(ONE, "ls").await??;
     let offer = panel.offer().await?;
     comp.send(&IpcRequest::SetPrivacyState(dark())).await?;

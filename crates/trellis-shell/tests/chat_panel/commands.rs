@@ -26,6 +26,8 @@ use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 use super::*;
 
 // The stand-in microphone is a variable that release builds do not read.
+#[path = "live_settings.rs"]
+mod live_settings;
 #[cfg(debug_assertions)]
 #[path = "spoken.rs"]
 mod spoken;
@@ -42,7 +44,8 @@ struct Desk {
     stop: Arc<AtomicBool>,
     ticks: Option<JoinHandle<()>>,
     widgets: Option<Child>,
-    _runtime: tokio::runtime::Runtime,
+    broker: SupervisorBroker,
+    runtime: tokio::runtime::Runtime,
 }
 
 impl Drop for Desk {
@@ -104,7 +107,12 @@ impl Desk {
             .enable_all()
             .build()?;
         let guard = runtime.enter();
-        let serving = serve_with_verifier(bind_socket(&socket)?, socket.clone(), broker, verifier);
+        let serving = serve_with_verifier(
+            bind_socket(&socket)?,
+            socket.clone(),
+            broker.clone(),
+            verifier,
+        );
         runtime.spawn(async move {
             let _ = serving.await;
         });
@@ -134,7 +142,8 @@ impl Desk {
             stop,
             ticks: Some(ticks),
             widgets: None,
-            _runtime: runtime,
+            broker,
+            runtime,
         };
         if window {
             desk.h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
