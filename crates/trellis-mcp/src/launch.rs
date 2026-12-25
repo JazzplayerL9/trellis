@@ -28,9 +28,51 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// Longest stderr line logged from a server; longer lines are cut.
 pub const MAX_STDERR_LINE: usize = 2048;
 
+/// How much of the computer a server may use. It runs in a transient scope of the user's
+/// systemd, so the kernel holds it, and everything it starts, to that.
+///
+/// The sandbox decides what a server can reach, not how hard it works: a program that a model
+/// wrote can loop on every core until the machine shuts down for heat. If the scope cannot be
+/// made, the server does not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    /// The `systemd-run` program.
+    pub systemd_run: PathBuf,
+    /// Processor time in percent of one core.
+    pub cpu_percent: u32,
+    /// Memory in MiB. A server that needs more is ended.
+    pub memory_mib: u32,
+    /// Swap in MiB, on top of that.
+    pub swap_mib: u32,
+    /// Processes and threads.
+    pub tasks: u32,
+}
+
+impl Limits {
+    /// Arguments for [`Self::systemd_run`], up to where the command starts. With `--scope` it
+    /// turns into the command, so the process id and the pipes stay the same.
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        let property = |name: &str, value: String| format!("--property={name}={value}");
+        vec![
+            "--user".to_owned(),
+            "--scope".to_owned(),
+            "--quiet".to_owned(),
+            "--collect".to_owned(),
+            "--slice=app.slice".to_owned(),
+            property("CPUQuota", format!("{}%", self.cpu_percent)),
+            property("MemoryMax", format!("{}M", self.memory_mib)),
+            property("MemorySwapMax", format!("{}M", self.swap_mib)),
+            property("TasksMax", self.tasks.to_string()),
+            "--".to_owned(),
+        ]
+    }
+}
+
 /// Starts MCP servers through `trellis-sandbox-exec`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpLauncher {
+    limits: Option<Limits>,
     launcher: PathBuf,
     sandbox_root: PathBuf,
     launcher_env: Vec<(OsString, OsString)>,
@@ -67,7 +109,37 @@ impl McpLauncher {
             launcher: launcher.into(),
             sandbox_root: sandbox_root.into(),
             launcher_env: Vec::new(),
+            limits: None,
         }
+    }
+
+    /// Holds every server started from here to `limits`.
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+
+    /// What servers started from here are held to.
+    #[must_use]
+    pub const fn limits(&self) -> Option<&Limits> {
+        self.limits.as_ref()
+    }
+
+    /// The command that ends up as the launcher.
+    fn command(&self) -> Command {
+        let Some(limits) = &self.limits else {
+            return Command::new(&self.launcher);
+        };
+        let mut command = Command::new(&limits.systemd_run);
+        command.args(limits.args()).arg(&self.launcher);
+        // Where systemd listens. The one who started this may have left it out.
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none()
+            && let Ok(uid) = trellis_proto::runtime_paths::current_euid()
+        {
+            command.env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"));
+        }
+        command
     }
 
     /// Extra environment for the *launcher* process (not the server, whose environment the
@@ -138,7 +210,8 @@ impl McpLauncher {
         let scratch = self.scratch_dir(name);
         trellis_proto::runtime_paths::ensure_private_dir(&scratch)
             .map_err(|e| McpError::Launch(format!("scratch {}: {e}", scratch.display())))?;
-        let mut child = Command::new(&self.launcher)
+        let mut child = self
+            .command()
             .args(spec.to_args())
             .envs(self.launcher_env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
@@ -207,6 +280,14 @@ impl ServerProcess {
         self.child.id()
     }
 
+    /// Kills the server and waits until it is gone, so that it changes nothing any more.
+    ///
+    /// # Errors
+    /// Returns [`McpError::Io`] if the process cannot be killed or waited for.
+    pub async fn kill(mut self) -> Result<(), McpError> {
+        Ok(self.child.kill().await?)
+    }
+
     /// Stops the server: closes its stdin, waits [`SHUTDOWN_GRACE`], sends `SIGTERM`, waits
     /// again, then kills it.
     ///
@@ -239,6 +320,34 @@ mod tests {
     use trellis_sandbox::NetworkAccess;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn limits_come_before_the_launcher_and_its_arguments() {
+        let limits = Limits {
+            systemd_run: "/x/systemd-run".into(),
+            cpu_percent: 200,
+            memory_mib: 4096,
+            swap_mib: 0,
+            tasks: 256,
+        };
+        let launcher = McpLauncher::new("/x/exec", "/state").with_limits(limits);
+        let command = launcher.command();
+        let command = command.as_std();
+        assert_eq!(command.get_program(), "/x/systemd-run");
+        let args: Vec<_> = command.get_args().filter_map(|arg| arg.to_str()).collect();
+        for wanted in [
+            "--scope",
+            "--property=CPUQuota=200%",
+            "--property=MemoryMax=4096M",
+            "--property=MemorySwapMax=0M",
+            "--property=TasksMax=256",
+        ] {
+            assert!(args.contains(&wanted), "{args:?}");
+        }
+        assert!(args.ends_with(&["--", "/x/exec"]), "{args:?}");
+        let free = McpLauncher::new("/x/exec", "/state").command();
+        assert_eq!(free.as_std().get_program(), "/x/exec");
+    }
 
     #[test]
     fn launch_spec_confines_the_server_to_its_grants() -> TestResult {
