@@ -125,7 +125,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Hello.","
                 text: "Hello.".into()
             },
             AiEvent::Done {
-                provider: AiProvider::Claude,
+                provider: Some(AiProvider::Claude),
                 result: "Hello.".into(),
                 cost_usd: None
             },

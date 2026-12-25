@@ -363,6 +363,9 @@ Another engine works if it reads a WAV file on its standard input and prints the
 its arguments contains `{model}`, `{threads}`, `{language}` or `{words}`, the command is run as
 written; otherwise `whisper-cli`'s arguments are added.
 
+A spoken "remember ..." is kept for review and not used, like a pasted one: it may be misheard, or
+somebody else in the room. Type it to have it remembered.
+
 ## Workshop
 
 `Super+N` hands a remark to the program named here:

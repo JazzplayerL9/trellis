@@ -14,7 +14,8 @@
 //! | `tool` | `name`, `label` | it used a tool; `label` is a short human phrase |
 //! | `new_conversation` | `provider` | it no longer has the last conversation; what follows is a new one |
 //! | `skipped` | `provider`, `reason` | this provider was unavailable, the next one is tried |
-//! | `done` | `provider`, `result`, `cost_usd`? | answered; `result` is the final reply |
+//! | `memory` | `op`, `id`?, `text`, `local_only`, `undo` | Trellis changed (or refused to change) what it remembers; see [`MemoryOp`] |
+//! | `done` | `provider`?, `result`, `cost_usd`? | answered; `result` is the final reply. No `provider` means Trellis answered itself (a memory command), and no model was asked |
 //! | `error` | `kind`, `provider`?, `message` | no answer; `kind` is `blackout`, `unavailable` or `failed` |
 //!
 //! `done` or `error` comes exactly once, last. The exit status still says the same thing (0,
@@ -59,6 +60,26 @@ pub enum AiErrorKind {
     Failed,
 }
 
+/// What happened to the memory (`memory` events).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryOp {
+    /// An entry was saved; `text` is the entry.
+    Saved,
+    /// An entry that said nearly the same was replaced; `text` is the new wording.
+    Merged,
+    /// An entry was removed; `text` is what it said.
+    Removed,
+    /// An entry was kept on the review list and is not used: its `text` may not be the
+    /// user's own words (it was pasted, or did not come from the chat panel's keyboard).
+    Pending,
+    /// Nothing was saved; `text` is the reason.
+    Refused,
+    /// Something to tell the user about memory; `text` is the sentence.
+    #[serde(other)]
+    Note,
+}
+
 /// One event (see the module docs for the meaning of each).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -99,10 +120,27 @@ pub enum AiEvent {
         /// Why.
         reason: String,
     },
+    /// Trellis changed, or refused to change, what it remembers. It comes before the reply.
+    Memory {
+        /// What happened.
+        op: MemoryOp,
+        /// The entry's number, when one entry is meant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+        /// The entry's text, or the sentence to show (see [`MemoryOp`]).
+        text: String,
+        /// Whether the entry is kept from providers that run off this machine.
+        #[serde(default)]
+        local_only: bool,
+        /// Whether `trellis-ai memory undo` would put this change back.
+        #[serde(default)]
+        undo: bool,
+    },
     /// The question was answered.
     Done {
-        /// Who answered.
-        provider: AiProvider,
+        /// Who answered; `None` when Trellis answered itself without asking a model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<AiProvider>,
         /// The final reply.
         result: String,
         /// What it cost, when reported.
@@ -122,13 +160,14 @@ pub enum AiEvent {
 }
 
 /// The event names of version 1.
-const KNOWN_EVENTS: [&str; 8] = [
+const KNOWN_EVENTS: [&str; 9] = [
     "started",
     "delta",
     "text",
     "tool",
     "new_conversation",
     "skipped",
+    "memory",
     "done",
     "error",
 ];
@@ -159,6 +198,7 @@ pub fn encode_line(event: &AiEvent) -> String {
         | AiEvent::Delta { text }
         | AiEvent::Text { text }
         | AiEvent::Skipped { reason: text, .. }
+        | AiEvent::Memory { text, .. }
         | AiEvent::Done { result: text, .. }
         | AiEvent::Error { message: text, .. } => cut(text, MAX_AI_EVENT_TEXT_BYTES),
         AiEvent::NewConversation { .. } => {}
@@ -293,10 +333,22 @@ mod tests {
                 provider: AiProvider::Gemini,
                 reason: "not installed".into(),
             },
+            AiEvent::Memory {
+                op: MemoryOp::Saved,
+                id: Some(3),
+                text: "I prefer dark wallpapers".into(),
+                local_only: true,
+                undo: true,
+            },
             AiEvent::Done {
-                provider: AiProvider::Local,
+                provider: Some(AiProvider::Local),
                 result: "ok".into(),
                 cost_usd: Some(0.25),
+            },
+            AiEvent::Done {
+                provider: None,
+                result: "Saved.".into(),
+                cost_usd: None,
             },
             AiEvent::Error {
                 kind: AiErrorKind::Blackout,
@@ -319,6 +371,40 @@ mod tests {
                 message: "no".into(),
             }),
             "{\"v\":1,\"event\":\"error\",\"kind\":\"unavailable\",\"provider\":\"claude\",\"message\":\"no\"}\n"
+        );
+    }
+
+    #[test]
+    fn memory_events_and_answers_without_a_provider_are_pinned() {
+        assert_eq!(
+            encode_line(&AiEvent::Memory {
+                op: MemoryOp::Removed,
+                id: Some(7),
+                text: "x".into(),
+                local_only: false,
+                undo: true,
+            }),
+            "{\"v\":1,\"event\":\"memory\",\"op\":\"removed\",\"id\":7,\"text\":\"x\",\"local_only\":false,\"undo\":true}\n"
+        );
+        assert_eq!(
+            encode_line(&AiEvent::Done {
+                provider: None,
+                result: "Saved.".into(),
+                cost_usd: None,
+            }),
+            "{\"v\":1,\"event\":\"done\",\"result\":\"Saved.\"}\n"
+        );
+        // An operation this build does not know is shown as a plain note, and the flags
+        // default to the careful side.
+        assert_eq!(
+            parse_line("{\"v\":1,\"event\":\"memory\",\"op\":\"pinned\",\"text\":\"t\"}"),
+            Some(ParsedLine::Event(AiEvent::Memory {
+                op: MemoryOp::Note,
+                id: None,
+                text: "t".into(),
+                local_only: false,
+                undo: false,
+            }))
         );
     }
 

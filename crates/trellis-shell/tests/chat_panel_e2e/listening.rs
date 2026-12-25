@@ -110,7 +110,9 @@ fn the_chord_opens_the_panel_listening_and_letting_go_sends() -> TestResult {
     thread::sleep(HOLD);
     assert!(running(&mic) && h.lines("asked").is_empty(), "still held");
     h.evdev(SPACE, false)?;
-    assert!(wait_until(|| h.lines("asked") == ["ask --events|A test."]));
+    assert!(wait_until(
+        || h.lines("asked") == ["ask --events --origin panel-pasted|A test."]
+    ));
     assert!(!running(&mic), "the microphone is closed");
     assert!(wait_until(|| h.shows_reply()));
 
@@ -198,7 +200,7 @@ fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
     // Enter does not send the draft without the words that are still to come.
     h.key(ENTER)?;
     thread::sleep(Duration::from_millis(200));
-    assert!(h.lines("asked").is_empty());
+    assert_eq!(h.lines("asked"), Vec::<String>::new());
     h.key(ESCAPE)?;
     h.assert_clean();
     std::fs::remove_file(h.dir.join("busy"))?;
@@ -206,7 +208,7 @@ fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
 
     h.hold_ctrl_space(3)?;
     assert!(wait_until(
-        || h.lines("asked") == ["ask --events|so A test."]
+        || h.lines("asked") == ["ask --events --origin panel-pasted|so A test."]
     ));
     h.close()?;
     h.assert_clean();
@@ -276,7 +278,9 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     thread::sleep(HOLD);
     assert!(running(&mic));
     h.evdev(SPACE, false)?;
-    assert!(wait_until(|| h.lines("asked") == ["ask --events|A test."]));
+    assert!(wait_until(
+        || h.lines("asked") == ["ask --events --origin panel-pasted|A test."]
+    ));
     h.assert_clean();
     Ok(())
 }
@@ -292,7 +296,9 @@ fn the_button_listens_while_it_is_pressed() -> TestResult {
     thread::sleep(HOLD);
     assert!(running(&mic));
     h.button((600.0, 500.0), ButtonState::Released)?;
-    assert!(wait_until(|| h.lines("asked") == ["ask --events|A test."]));
+    assert!(wait_until(
+        || h.lines("asked") == ["ask --events --origin panel-pasted|A test."]
+    ));
     h.assert_clean();
     Ok(())
 }
@@ -311,7 +317,7 @@ fn review_shows_the_text_and_enter_sends_it() -> TestResult {
     h.type_text("no")?;
     h.key(ENTER)?;
     assert!(wait_until(
-        || h.lines("asked") == ["ask --events|A test. no"]
+        || h.lines("asked") == ["ask --events --origin panel-pasted|A test. no"]
     ));
     Ok(())
 }

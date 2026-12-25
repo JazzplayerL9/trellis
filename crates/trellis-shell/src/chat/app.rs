@@ -106,6 +106,8 @@ pub(super) enum Incoming {
     ListeningRefused,
     /// Whether unmuting the microphone worked.
     Unmuted(bool),
+    /// What a memory command (undo) said.
+    Memory(String),
     /// Why the built-in voice cannot speak.
     VoiceProblem(String),
 }
@@ -294,6 +296,12 @@ impl App {
             Incoming::Spoken(number, event) => self.on_spoken(number, event),
             Incoming::ListeningRefused => self.on_listening_refused(),
             Incoming::Unmuted(done) => self.on_unmuted(done),
+            Incoming::Memory(said) => {
+                if !self.model.blackout() {
+                    self.model.set_notice(&said);
+                    self.dirty = true;
+                }
+            }
             Incoming::VoiceProblem(why) => {
                 self.model.set_notice(&why);
                 self.dirty = true;
@@ -384,6 +392,16 @@ impl App {
         }
     }
 
+    /// Runs `trellis-ai memory ARGS` on a thread; what it says becomes the notice.
+    fn memory(&self, args: Vec<String>) {
+        let sender = self.sender.clone();
+        let program = self.ai.clone();
+        std::thread::spawn(move || {
+            let said = super::runner::memory_command(&program, &args);
+            let _ = sender.send(Incoming::Memory(said));
+        });
+    }
+
     fn stop_run(&mut self) {
         if self.model.stop()
             && let Some(run) = &self.run
@@ -449,6 +467,7 @@ impl App {
             Command::New => self.click(Hit::New),
             Command::Copy => self.copy(None),
             Command::Paste => self.paste(),
+            Command::MemoryUndo => self.memory(vec!["undo".to_owned()]),
             Command::Insert(text) => {
                 self.model.editor.insert(&text);
             }

@@ -13,7 +13,9 @@
 //! * [`events`]: the chain as versioned JSON lines (`ask --events`), for the chat panel;
 //! * [`watch`]: stops a running provider when the user locks or turns on Privacy Blackout;
 //! * [`run`]: remembered conversations, one per provider, and running CLI providers;
-//! * [`image`]: screenshots scaled and encoded for the model.
+//! * [`image`]: screenshots scaled and encoded for the model;
+//! * [`memory`]: what it knows about the user across conversations, whichever provider
+//!   answers, and the rules that keep a fooled model from writing it.
 //!
 //! It owns talking to models, showing them the desktop and offering them its actions. It does
 //! not own carrying those out (the supervisor decides and logs, the compositor acts; see
@@ -35,6 +37,7 @@ pub mod gemini;
 pub mod image;
 pub mod local;
 pub mod mcp_server;
+pub mod memory;
 pub mod provider;
 pub mod run;
 pub mod settings;
