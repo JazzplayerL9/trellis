@@ -39,7 +39,7 @@ use trellis_proto::confirm::Offer;
 use super::confirm::{Card, ConfirmMessage, Link, is_late};
 use super::control::{Claim, Heard, Instance};
 use super::editor::MAX_INPUT_BYTES;
-use super::hold::Hold;
+use super::hold::{Hold, why_no_click};
 use super::keyboard::Keyboard;
 use super::keys::Command;
 use super::layout::Fonts;
@@ -580,6 +580,14 @@ impl App {
         self.listener.is_active() || self.hold.blocks(Instant::now())
     }
 
+    /// What to say to a click on Run that came while [`Self::is_talking`].
+    fn why_no_click(&self) -> &'static str {
+        let talking = self.listener.is_active() || self.hold.is_down();
+        // A click brings the keyboard, just before it is heard itself.
+        let focused = self.focused_since.is_some() && !is_late(self.focused_since, Instant::now());
+        why_no_click(talking, focused)
+    }
+
     /// Looks whether the keys to talk are all up again.
     pub(super) fn settle_hold(&mut self) {
         let quiet = self.keyboard.modifiers_up() && !self.listener.is_active();
@@ -815,7 +823,7 @@ impl App {
                 match &self.card {
                     Some(card) if card.id() != id => {}
                     Some(_) if run && self.is_talking() => {
-                        self.say("Nothing is approved while you talk; let go and click again");
+                        self.say(self.why_no_click());
                     }
                     Some(card) if run && !card.takes_click(Clock::now(), self.focused_since) => {
                         self.not_yet();
