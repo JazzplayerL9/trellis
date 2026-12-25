@@ -2,12 +2,15 @@
 //!
 //! One call runs at a time; more wait in line. While one runs, three things end it at once by
 //! dropping it, which also withdraws a card that is waiting:
-//! * the client hangs up (Stop, a closed panel, `trellis-ai` ended): the server ends;
+//! * the client hangs up (Stop, a closed panel, `trellis-ai` ended): the server ends, even if
+//!   nobody reads the answer it is writing;
 //! * Privacy Blackout or the lock begins: the server ends;
 //! * the client cancels this request (`notifications/cancelled`): no answer is owed, and the
 //!   next request is served.
 //!
 //! Both protocol eras are answered, as in `trellis-ai`'s desktop server.
+
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
@@ -33,6 +36,9 @@ const QUEUE: usize = 16;
 
 /// Most cancelled requests remembered; older ones have long been answered.
 const MAX_CANCELLED: usize = 64;
+
+/// How long a client that hung up may take to read an answer that is on its way.
+const LAST_WORDS: Duration = Duration::from_secs(2);
 
 /// Serves `gateway` until the client hangs up or the AI is paused.
 ///
@@ -70,8 +76,16 @@ where
             output.flush().await?;
             Ok::<_, McpError>(())
         };
-        if let Err(error) = sent.await {
-            break Err(error);
+        let unread = async {
+            // Only ends when the reader is gone, because the client hung up.
+            let _ = cancelling.wait_for(|_| false).await;
+            tokio::time::sleep(LAST_WORDS).await;
+        };
+        tokio::select! {
+            sent = sent => if let Err(error) = sent {
+                break Err(error);
+            },
+            () = unread => break Ok(()),
         }
     };
     reader.abort();

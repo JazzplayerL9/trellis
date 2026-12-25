@@ -10,6 +10,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
+use trellis_proto::trusted_folders::TRUSTED_FOLDERS;
 use trellis_proto::xdg::{BaseDir, base_dir_from};
 
 use crate::confined::has_hidden_part;
@@ -86,6 +87,12 @@ impl Project {
                 "{shown} is too much: a workshop chat needs one project folder, not the home folder."
             ));
         }
+        let all_projects = |name: &&&str| resolved(&around.home.join(name)) == real;
+        if let Some(name) = TRUSTED_FOLDERS.iter().find(all_projects) {
+            return Err(format!(
+                "~/{name} holds all your projects. Name the folder of one of them, like ~/{name}/lamp."
+            ));
+        }
         if has_hidden_part(&real) {
             return Err(format!(
                 "{shown} is in a hidden folder; those hold settings and secrets, not projects."
@@ -143,6 +150,8 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use trellis_test_support::scratch::ScratchDir;
+
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -156,14 +165,24 @@ mod tests {
 
     #[test]
     fn only_a_real_project_folder_is_taken() -> TestResult {
-        let base = std::env::temp_dir().join(format!("trellis-project-{}", std::process::id()));
+        let base = ScratchDir::new("project")?;
         let home = base.join("home");
-        for dir in ["keyring", "state/x", "shared/cfg", ".hidden/p", "file-dir"] {
+        for dir in [
+            "keyring",
+            "state/x",
+            "shared/cfg",
+            ".hidden/p",
+            "file-dir",
+            "Projects/lamp",
+            "TrellisWorkspace",
+        ] {
             std::fs::create_dir_all(home.join(dir))?;
         }
         std::fs::write(home.join("file"), "x")?;
         std::os::unix::fs::symlink(home.join("keyring"), home.join("link"))?;
         std::os::unix::fs::symlink("/etc", home.join("etc"))?;
+        std::os::unix::fs::symlink(home.join("Projects"), home.join("all"))?;
+        assert!(Project::at(&home.join("Projects/lamp"), &around(&home)).is_ok());
         std::os::unix::fs::symlink(home.join(".hidden/p"), home.join("open"))?;
         let around = around(&home);
 
@@ -182,7 +201,7 @@ mod tests {
         );
         for (bad, why) in [
             (home.clone(), "too much"),
-            (base.clone(), "too much"),
+            (base.to_path_buf(), "too much"),
             (PathBuf::from("/"), "user"),
             (PathBuf::from("/usr"), "user"),
             (home.join("etc"), "user"),
@@ -192,6 +211,9 @@ mod tests {
             (home.join("state"), "settings"),
             (home.join("state/x"), "settings"),
             (home.join("shared"), "settings"),
+            (home.join("Projects"), "one of them"),
+            (home.join("all"), "one of them"),
+            (home.join("TrellisWorkspace"), "one of them"),
         ] {
             let refused = Project::at(&bad, &around);
             assert!(
@@ -200,7 +222,6 @@ mod tests {
                 bad.display()
             );
         }
-        std::fs::remove_dir_all(base)?;
         Ok(())
     }
 

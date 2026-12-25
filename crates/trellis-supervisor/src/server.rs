@@ -431,7 +431,7 @@ async fn next_decision(asking: &mut Option<Asking>) -> IpcResponse {
         None => std::future::pending().await,
     };
     IpcResponse::Decision(match approved {
-        Some(Proposal::WorkshopCall(call)) => Some(call),
+        Some(Proposal::WorkshopCall(call)) => Some(Box::new(call)),
         Some(Proposal::TerminalCommand(_)) | None => None,
     })
 }

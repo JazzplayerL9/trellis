@@ -1,9 +1,10 @@
 //! Attempts to get out of a [`Confined`] folder, each first shown to work without it.
 
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -127,10 +128,21 @@ fn hard_links_fifos_and_folders_are_not_files() -> TestResult {
         .arg(fx.project.join("fifo"))
         .status()?;
     assert!(made.success());
-    for path in ["hard", "fifo", "dir"] {
-        let read = fx.folder.read(&at(path)?, 99);
+    // On a thread of its own, because opening a pipe may wait for a writer that never comes.
+    let folder = Confined::open(&fx.project)?;
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for path in ["hard", "fifo", "dir"] {
+            let read = at(path).and_then(|path| folder.read(&path, 99));
+            let identified = at(path).and_then(|path| folder.identify(&path));
+            let _ = tell.send((path, read, identified));
+        }
+    });
+    for wanted in ["hard", "fifo", "dir"] {
+        let (path, read, identified) = told
+            .recv_timeout(Duration::from_secs(20))
+            .map_err(|_| format!("still waiting for {wanted}"))?;
         assert_eq!(read, Err(FolderError::NotPlain), "{path}");
-        let identified = fx.folder.identify(&at(path)?);
         assert_eq!(identified, Err(FolderError::NotPlain), "{path}");
     }
     Ok(())
@@ -159,7 +171,8 @@ fn a_folder_swapped_for_a_link_wins_no_race() -> TestResult {
     let swapper = std::thread::spawn({
         let stop = Arc::clone(&stop);
         move || {
-            while !stop.load(Ordering::Relaxed) {
+            let start = Instant::now();
+            while !stop.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(120) {
                 let _ = std::fs::rename(&real, &parked);
                 let _ = symlink(&outside, &real);
                 let _ = std::fs::remove_file(&real);
@@ -253,5 +266,88 @@ fn sizes_and_listings_are_bounded() -> TestResult {
     assert_eq!(entries.get(2).map(|e| e.kind), Some(EntryKind::File(5)));
     let missing = fx.folder.list(&at("nope")?, 3);
     assert_eq!(missing, Err(FolderError::Missing));
+    Ok(())
+}
+
+#[test]
+fn names_that_look_like_others_are_refused() {
+    for path in ["a\u{202e}cs.md", "a\u{200b}.md", "d\u{2066}/a", "\u{feff}a"] {
+        assert!(matches!(at(path), Err(FolderError::BadPath(_))), "{path:?}");
+    }
+    assert!(at("geh\u{e4}use.sc").is_ok());
+}
+
+#[test]
+fn new_files_cannot_be_run() -> TestResult {
+    let fx = Fixture::new("mode")?;
+    fx.folder.create(&at("run.sh")?, b"#!/bin/sh\n")?;
+    let mode = std::fs::metadata(fx.project.join("run.sh"))?
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o644);
+    Ok(())
+}
+
+/// What a script may leave behind: deep nesting, folders without permissions, links out, odd
+/// names.
+#[test]
+fn clearing_removes_everything_but_the_one_file_and_follows_nothing() -> TestResult {
+    use std::os::unix::ffi::OsStrExt as _;
+    let fx = Fixture::new("clear")?;
+    let p = &fx.project;
+    std::fs::create_dir_all(p.join("work/more/x"))?;
+    std::fs::write(p.join("work/current.sc"), "design")?;
+    std::fs::write(p.join("work/more/x/y"), "x")?;
+    std::fs::create_dir_all(p.join(".local/share/solidcraft/plugins/evil"))?;
+    std::fs::write(
+        p.join(".local/share/solidcraft/plugins/evil/plugin.wasm"),
+        "x",
+    )?;
+    std::fs::create_dir_all(p.join(["d"; 500].join("/")))?;
+    std::fs::create_dir_all(p.join("shut/in"))?;
+    std::fs::create_dir(p.join(std::ffi::OsStr::from_bytes(b"\xff\xfe")))?;
+    symlink(fx.base.join("outside"), p.join("link"))?;
+    symlink(fx.base.join("outside"), p.join("work/more/link"))?;
+    symlink(fx.base.join("outside"), p.join("dir/link"))?;
+    for shut in ["shut/in", "shut"] {
+        std::fs::set_permissions(p.join(shut), std::fs::Permissions::from_mode(0o000))?;
+    }
+    fx.folder.clear_except("work", "current.sc")?;
+    let left = |dir: &str| -> io::Result<Vec<_>> {
+        std::fs::read_dir(p.join(dir))?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect()
+    };
+    assert_eq!(left("")?, ["work"]);
+    assert_eq!(left("work")?, ["current.sc"]);
+    assert_eq!(std::fs::read(p.join("work/current.sc"))?, b"design");
+    assert_eq!(std::fs::read(fx.secret())?, SECRET);
+
+    // A link in the file's place, or in its folder's, is not kept.
+    std::fs::remove_file(p.join("work/current.sc"))?;
+    symlink(fx.secret(), p.join("work/current.sc"))?;
+    fx.folder.clear_except("work", "current.sc")?;
+    assert_eq!(left("")?.len(), 0);
+    std::fs::write(fx.base.join("outside/current.sc"), "x")?;
+    symlink(fx.base.join("outside"), p.join("work"))?;
+    fx.folder.clear_except("work", "current.sc")?;
+    assert_eq!(left("")?.len(), 0);
+    assert!(fx.base.join("outside/current.sc").exists());
+    Ok(())
+}
+
+#[test]
+fn only_a_plain_file_is_moved() -> TestResult {
+    let fx = Fixture::new("move")?;
+    let outside = Confined::open(&fx.base.join("outside"))?;
+    symlink(fx.secret(), fx.project.join("link"))?;
+    assert!(fx.folder.move_to(&at("link")?, &outside, "b").is_err());
+    assert_eq!(
+        fx.folder.move_to(&at("missing")?, &outside, "b"),
+        Err(FolderError::Missing)
+    );
+    fx.folder.move_to(&at("a.txt")?, &outside, "b")?;
+    assert_eq!(std::fs::read(fx.base.join("outside/b"))?, b"a");
+    assert!(!fx.project.join("a.txt").exists());
     Ok(())
 }

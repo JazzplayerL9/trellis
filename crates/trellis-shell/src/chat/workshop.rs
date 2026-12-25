@@ -5,10 +5,13 @@
 //! has that folder's files and nothing else. `/chat` goes back to the normal one. Both are
 //! handled here and never sent to a model, and nothing a model says can switch.
 //!
-//! This only turns what was typed into a path; `trellis-ai` decides whether the folder can be a
-//! project and refuses with a sentence if not.
+//! This only turns what was typed into a path, and creates `~/TrellisWorkspace` the first time a
+//! folder in it is named; `trellis-ai` decides whether the folder can be a project, refuses with
+//! a sentence if not, and asks the user first about one outside the two trusted folders.
 
 use std::path::{Path, PathBuf};
+
+use trellis_proto::trusted_folders::create_workspace_for;
 
 /// Something typed that is for the panel, not the AI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +47,8 @@ fn at(folder: &str, home: Option<&Path>) -> Switch {
         }
         _ => PathBuf::from(folder),
     };
+    // If it cannot be created there is no such folder, which is said below.
+    let _ = home.map(|home| create_workspace_for(home, &path));
     if !path.is_absolute() {
         Switch::Refused("Give the whole folder path, like ~/Projects/lamp.")
     } else if path.is_dir() {
@@ -56,6 +61,19 @@ fn at(folder: &str, home: Option<&Path>) -> Switch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_workspace_is_there_once_it_is_named() -> std::io::Result<()> {
+        let home = std::env::temp_dir().join(format!("trellis-ws-parse-{}", std::process::id()));
+        std::fs::create_dir_all(&home)?;
+        let made = home.join("TrellisWorkspace");
+        assert!(parse("/workshop ~/Projects/a", Some(&home)).is_some());
+        assert!(!made.exists());
+        let missing = parse("/workshop ~/TrellisWorkspace/a", Some(&home));
+        assert!(matches!(missing, Some(Switch::Refused(_))));
+        assert!(made.is_dir());
+        std::fs::remove_dir_all(home)
+    }
 
     #[test]
     fn only_the_two_commands_are_taken() {

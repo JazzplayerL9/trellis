@@ -34,6 +34,7 @@ pub mod conjure_tools;
 pub mod desktop;
 pub mod desktop_client;
 pub mod events;
+pub mod folder_consent;
 pub mod gemini;
 pub mod image;
 pub mod local;

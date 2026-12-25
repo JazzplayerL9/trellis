@@ -16,7 +16,10 @@ use tokio::task::JoinHandle;
 use trellis_proto::workshop_call::WorkshopCall;
 use trellis_proto::{IpcResponse, StateSnapshot, SupervisorEvent};
 use trellis_workbench::approval::{Approver, Decision};
-use trellis_workbench::{Gateway, Guard, Project, Surroundings};
+use trellis_workbench::{Gateway, Guard, Kept, Project, Surroundings};
+
+/// Copies of old versions: the name of the file and what was in it.
+pub type Copies = Vec<(String, Vec<u8>)>;
 
 /// Result type for tests.
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -180,9 +183,24 @@ impl Fixture {
         Ok(Client::of(Gateway::new(
             &self.project()?,
             None,
+            Some(Kept::open(&self.root.join("kept"), &self.project()?)?),
             cards,
             self.guard(),
         )?))
+    }
+
+    /// The contents of the copies of old versions, by the end of their name.
+    pub fn copies(&self) -> Result<Copies, Box<dyn std::error::Error>> {
+        let kept = Kept::open(&self.root.join("kept"), &self.project()?)?;
+        let mut copies = Vec::new();
+        for entry in std::fs::read_dir(kept.path())? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = name.splitn(4, '_').last().unwrap_or_default().to_owned();
+            copies.push((name, std::fs::read(entry.path())?));
+        }
+        copies.sort();
+        Ok(copies)
     }
 
     pub fn file(&self, name: &str) -> Option<String> {

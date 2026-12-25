@@ -8,6 +8,13 @@
 //! character in the code font: no ligature can merge characters, and every character of it is
 //! on screen or there is no button to approve it. The same goes for a font that cannot tell all
 //! characters apart ([`crate::text::TextRenderer::shows_ascii`]).
+//!
+//! Lines of a file that would change have a box of their own under a label that says whose text
+//! it is. Each starts with its mark, `+` or `-`, in a column nothing else is drawn in, so a line
+//! cannot pass for another one or for Trellis's words. They only help to decide: if the card is
+//! too high with them, it is shown without them and says so.
+
+use trellis_proto::confirm::ExcerptLine;
 
 use super::confirm::Card;
 use super::layout::{Fonts, Line, Tone, plain_lines};
@@ -20,6 +27,8 @@ pub(super) struct CardBox {
     title: Vec<Line>,
     question: String,
     facts: Vec<(Vec<Line>, Vec<String>)>,
+    /// The label and the rows of the lines that change.
+    excerpt: Option<(Vec<Line>, Vec<ExcerptRow>)>,
     remarks: Vec<Line>,
     /// Everything can be read, so it may be approved.
     readable: bool,
@@ -29,6 +38,16 @@ pub(super) struct CardBox {
     /// Its height, with the space below it.
     pub(super) height: u32,
 }
+
+/// The mark a changed line starts with, or `None` where the line before goes on, and the text.
+type ExcerptRow = (Option<&'static str>, String);
+
+/// Said about the lines that change.
+const EXCERPT: &str = "First changed lines (+ new, - goes away). This is the file's text, not \
+Trellis speaking:";
+
+/// Said instead of them if there is no room.
+const NO_ROOM: &str = "! There is no room here to show the changed lines.";
 
 /// Cuts `text` into rows of at most `max` pixels between any two characters. A row never ends
 /// in a space, where it could not be seen: the space starts the next row.
@@ -56,6 +75,25 @@ fn code_rows(text: &str, max: u32, fonts: &Fonts) -> Vec<String> {
     rows(text, max, |ch| {
         fonts.width(ch.encode_utf8(&mut [0; 4]), true)
     })
+}
+
+/// The lines that change, cut into rows at most `max` pixels wide, marks not counted.
+fn excerpt_rows(lines: &[ExcerptLine], max: u32, fonts: &Fonts) -> Vec<ExcerptRow> {
+    lines
+        .iter()
+        .flat_map(|line| {
+            let mark = if line.added { "+" } else { "-" };
+            code_rows(&line.text, max, fonts)
+                .into_iter()
+                .enumerate()
+                .map(move |(at, row)| ((at == 0).then_some(mark), row))
+        })
+        .collect()
+}
+
+/// The width of the column for the marks.
+fn mark_width(fonts: &Fonts) -> u32 {
+    fonts.width("+", true).saturating_mul(2)
 }
 
 fn sum(lines: &[Line]) -> u32 {
@@ -101,6 +139,11 @@ impl CardBox {
                 .iter()
                 .map(|(what, exact)| (label(what, Tone::Muted), code_rows(exact, inner, fonts)))
                 .collect(),
+            excerpt: (!text.excerpt.is_empty()).then(|| {
+                let room = code.saturating_sub(mark_width(fonts));
+                let rows = excerpt_rows(&text.excerpt, room, fonts);
+                (label(EXCERPT, Tone::Muted), rows)
+            }),
             remarks: text
                 .warnings
                 .iter()
@@ -112,6 +155,10 @@ impl CardBox {
             height: 0,
         };
         laid.height = laid.full_height(fonts);
+        if laid.height > room && laid.excerpt.take().is_some() {
+            laid.remarks.extend(label(NO_ROOM, Tone::Urgent));
+            laid.height = laid.full_height(fonts);
+        }
         if laid.height > room || !laid.readable {
             let why = if laid.readable {
                 "The AI proposed something, but it cannot be shown in full here."
@@ -121,6 +168,7 @@ impl CardBox {
             laid.readable = false;
             laid.title = label(why, Tone::Normal);
             laid.details = Vec::new();
+            laid.excerpt = None;
             (laid.facts, laid.remarks) = (Vec::new(), Vec::new());
             laid.height = laid.full_height(fonts);
         }
@@ -134,7 +182,12 @@ impl CardBox {
             rows = rows.saturating_add(count(exact));
             labels = labels.saturating_add(sum(label));
         }
-        let gaps = PAD * 2 + 6 + 12 + 6 + 4 + 8;
+        let mut gaps = PAD * 2 + 6 + 12 + 6 + 4 + 8;
+        if let Some((label, lines)) = &self.excerpt {
+            rows = rows.saturating_add(u32::try_from(lines.len()).unwrap_or(u32::MAX));
+            labels = labels.saturating_add(sum(label));
+            gaps = gaps.saturating_add(4 + 12 + 6);
+        }
         fonts
             .line_height()
             .saturating_mul(rows)
@@ -179,6 +232,14 @@ impl CardBox {
             y = p.lines(x, y, label);
             y = p.exact((x, y), exact, theme.foreground);
         }
+        if let Some((label, lines)) = &self.excerpt {
+            y = p.lines(x, y, label).saturating_add(fonts.px(4));
+            y = paint_excerpt(
+                p,
+                (x, y, width.saturating_sub(pad.saturating_mul(2))),
+                lines,
+            );
+        }
         y = p.lines(x, y, &self.remarks).saturating_add(fonts.px(4));
         let right = left.saturating_add(width).saturating_sub(pad);
         let gap = fonts.px(8);
@@ -193,9 +254,59 @@ impl CardBox {
     }
 }
 
+/// Draws the lines that change in a box at `(x, y)` that is `width` wide, and returns where the
+/// next thing goes.
+fn paint_excerpt(
+    p: &mut Painter<'_, '_>,
+    (x, y, width): (u32, u32, u32),
+    lines: &[ExcerptRow],
+) -> u32 {
+    let (theme, fonts) = (p.theme, p.fonts);
+    let row = fonts.line_height();
+    let count = u32::try_from(lines.len()).unwrap_or(0);
+    let height = row.saturating_mul(count).saturating_add(fonts.px(12));
+    p.rounded((x, y, width, height), 6, code_surface(theme));
+    let left = x.saturating_add(fonts.px(PAD));
+    let text = left.saturating_add(mark_width(fonts));
+    let mut at = y.saturating_add(fonts.px(6));
+    for (mark, line) in lines {
+        if let Some(mark) = mark {
+            p.text(left, at, mark, true, theme.accent);
+        }
+        at = p.exact((text, at), std::slice::from_ref(line), theme.foreground);
+    }
+    y.saturating_add(height).saturating_add(fonts.px(6))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::test_renderer;
+
+    #[test]
+    fn only_the_start_of_a_changed_line_has_a_mark() -> Result<(), crate::text::TextError> {
+        let face = std::sync::Arc::new(test_renderer()?);
+        let fonts = Fonts::new(std::sync::Arc::clone(&face), face, 16.0, 1);
+        let line = |added, text: &str| ExcerptLine {
+            added,
+            text: text.to_owned(),
+        };
+        let lines = [line(false, ""), line(true, "- not removed")];
+        let rows = excerpt_rows(&lines, 10_000, &fonts);
+        assert_eq!(
+            rows,
+            [
+                (Some("-"), String::new()),
+                (Some("+"), "- not removed".to_owned())
+            ]
+        );
+        let narrow = excerpt_rows(&lines, fonts.width("aaaa", true), &fonts);
+        assert!(narrow.len() > 3);
+        assert_eq!(narrow.iter().filter(|(mark, _)| mark.is_some()).count(), 2);
+        let text: String = narrow.iter().map(|(_, row)| row.as_str()).collect();
+        assert_eq!(text, "- not removed");
+        Ok(())
+    }
 
     #[test]
     fn the_hint_names_only_what_approves() {

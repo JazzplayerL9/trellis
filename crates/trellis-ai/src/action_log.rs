@@ -129,7 +129,7 @@ pub fn render(entry: &ActionLogEntry) -> String {
 
 #[cfg(test)]
 mod tests {
-    use trellis_proto::workshop_call::{WorkshopCall, WorkshopStep};
+    use trellis_proto::workshop_call::{OldFile, WorkshopCall, WorkshopStep};
 
     use super::*;
     use trellis_proto::{ActionErrorCode, DesktopAction};
@@ -193,7 +193,12 @@ mod tests {
             approved: Some(Proposal::WorkshopCall(WorkshopCall {
                 project: "/home/me/lamp".to_owned(),
                 path: "old.stl".to_owned(),
-                step: WorkshopStep::Delete { size: 3 },
+                step: WorkshopStep::Delete {
+                    old: OldFile {
+                        size: 3,
+                        kept: None,
+                    },
+                },
                 digest: "0".repeat(64),
             })),
             ..ran

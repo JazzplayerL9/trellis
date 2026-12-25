@@ -273,7 +273,7 @@ impl ConfirmDesk {
         let entry = ConfirmLogEntry {
             time: std::time::SystemTime::now().into(),
             confirm_event: event,
-            approved: approved.cloned(),
+            approved: approved.map(Proposal::for_log),
         };
         if let Err(err) = log.append_decision(&entry) {
             warn!(error = %err, "could not write the log of decisions");

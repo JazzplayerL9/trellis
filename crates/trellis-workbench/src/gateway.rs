@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::approval::{Action, Approver, Decision, NOT_APPROVED, NOT_AVAILABLE, ProposedCall};
 use crate::files::{self, ProjectFiles, Step};
 use crate::guard::{Guard, PAUSED};
+use crate::kept::Kept;
 use crate::project::Project;
 use crate::solidcraft::{self, SolidCraft};
 
@@ -65,19 +66,21 @@ pub struct Gateway<A> {
 }
 
 impl<A: Approver + Send> Gateway<A> {
-    /// The tools for `project`, with `SolidCraft` if `cad` is there.
+    /// The tools for `project`, with `SolidCraft` if `cad` is there. Old versions of files go to
+    /// `kept`.
     ///
     /// # Errors
     /// A sentence if the project folder cannot be opened.
     pub fn new(
         project: &Project,
         cad: Option<SolidCraft>,
+        kept: Option<Kept>,
         approver: A,
         guard: Guard,
     ) -> Result<Self, String> {
         Ok(Self {
             folder: project.path().display().to_string(),
-            files: ProjectFiles::open(project)?,
+            files: ProjectFiles::open(project, kept)?,
             cad,
             approver,
             guard,

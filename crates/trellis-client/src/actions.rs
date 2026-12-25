@@ -67,7 +67,9 @@ pub async fn ask_user(
     let requests = [hello(), IpcRequest::AskUser { question, call }];
     let heard = converse(socket, &requests, DECISION_TIMEOUT, |event| {
         Ok(match event {
-            SupervisorEvent::Response(IpcResponse::Decision(approved)) => Some(Ok(approved)),
+            SupervisorEvent::Response(IpcResponse::Decision(approved)) => {
+                Some(Ok(approved.map(|call| *call)))
+            }
             other => outcome(other).and_then(Result::err).map(Err),
         })
     });

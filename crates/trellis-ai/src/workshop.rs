@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use trellis_mcp::config::ServerConfig;
+use trellis_proto::trusted_folders::create_workspace_for;
 use trellis_workbench::{Project, SERVER_NAME, Surroundings};
 
 use crate::mcp_config::ServerEntry;
@@ -25,7 +26,9 @@ const PROMPT: &str = "You are the workshop assistant of the user's Trellis deskt
 them through a small panel. In this chat you work on one project folder with the workshop tools, \
 and you have nothing else: no web, no screen, no other files. If something outside the folder is \
 needed, say so. Creating files is fine when the user asks for something that needs them; \
-overwriting and deleting ask the user first. If there are solidcraft tools, use them to design \
+overwriting, deleting and files that \
+build tools run by themselves ask the user first, and an old version is kept where the answer \
+says: tell the user where. If there are solidcraft tools, use them to design \
 parts: units are millimetres and Z is up; start with solidcraft_skill_reference for the skill \
 solidcraft-modeling, check sizes with measure and look at the result with screenshot. The user \
 does not see the design or your pictures: describe them, and offer an export. If a tool says that something was not approved or \
@@ -104,12 +107,23 @@ impl WorkshopServer {
     }
 }
 
-/// The project at `folder`, checked against this user's own folders.
+/// This user's own folders.
+///
+/// # Errors
+/// A sentence if there is no home folder.
+pub fn surroundings() -> Result<Surroundings, String> {
+    Surroundings::from(|name| std::env::var_os(name))
+}
+
+/// The project at `folder`, checked against this user's own folders. `~/TrellisWorkspace` is
+/// created when a folder in it is named.
 ///
 /// # Errors
 /// A sentence saying why it cannot be one.
 pub fn project(folder: &Path) -> Result<Project, String> {
-    Project::at(folder, &Surroundings::from(|name| std::env::var_os(name))?)
+    let around = surroundings()?;
+    create_workspace_for(&around.home, folder).map_err(|e| e.to_string())?;
+    Project::at(folder, &around)
 }
 
 /// Where the conversation about `project` is remembered, below the folder of the normal one.

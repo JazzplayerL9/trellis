@@ -20,19 +20,22 @@
 //! `openat2(2)`, and `cap-std` (Apache-2.0 / MIT), which offers the same model as a library; a
 //! direct call is used because the rules here are stricter (no links at all) and few.
 
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::{File, Metadata};
 use std::io::{self, Read as _, Write as _};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
+use std::time::Duration;
 
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, fchmod, mkdirat, openat2, renameat,
     statat, unlinkat,
 };
 use rustix::io::Errno;
+use rustix::path::Arg;
+use trellis_proto::ai_actions::is_deceptive;
 
 /// Longest path accepted, in bytes.
 const MAX_PATH_BYTES: usize = 1024;
@@ -42,6 +45,9 @@ const MAX_DEPTH: usize = 32;
 
 /// How often a lookup is repeated when the kernel says the folder changed under it.
 const RETRIES: usize = 16;
+
+/// How many folders in folders [`Confined::clear_except`] takes apart. It only has to end.
+const MAX_PASSES: usize = 100_000;
 
 /// Why something in the folder was not done, as a sentence for the model. Never names a path
 /// outside the folder.
@@ -110,7 +116,7 @@ impl RelPath {
     ///
     /// # Errors
     /// [`FolderError::BadPath`] for an absolute path, `..`, control characters or too long a
-    /// path.
+    /// path, or characters that cannot be seen or reorder text.
     pub fn parse(text: &str) -> Result<Self, FolderError> {
         if text.starts_with('/') {
             return Err(FolderError::BadPath(
@@ -120,6 +126,11 @@ impl RelPath {
         if text.len() > MAX_PATH_BYTES || text.chars().any(char::is_control) {
             return Err(FolderError::BadPath(
                 "That path is too long or has control characters in it.",
+            ));
+        }
+        if text.chars().any(is_deceptive) {
+            return Err(FolderError::BadPath(
+                "That path has characters in it that cannot be seen or that reorder text.",
             ));
         }
         let parts: Vec<String> = text
@@ -198,6 +209,12 @@ impl FileId {
         }
     }
 
+    /// When it was last written, since 1970.
+    #[must_use]
+    pub fn modified(&self) -> Duration {
+        Duration::from_secs(u64::try_from(self.modified.0).unwrap_or(0))
+    }
+
     fn of(meta: &Metadata) -> Self {
         Self {
             device: meta.dev(),
@@ -243,7 +260,12 @@ const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_MAGICLINKS)
     .union(ResolveFlags::NO_XDEV);
 
-fn resolve(dir: impl AsFd, path: &str, flags: OFlags, mode: Mode) -> Result<OwnedFd, FolderError> {
+fn resolve(
+    dir: impl AsFd,
+    path: impl Arg + Copy,
+    flags: OFlags,
+    mode: Mode,
+) -> Result<OwnedFd, FolderError> {
     for _ in 0..RETRIES {
         match openat2(&dir, path, flags | OFlags::CLOEXEC, mode, RESOLVE) {
             Err(Errno::AGAIN | Errno::INTR) => {}
@@ -362,13 +384,13 @@ impl Confined {
     fn make_folders(&self, path: &RelPath) -> Result<OwnedFd, FolderError> {
         let mut at = resolve(&self.root, ".", FOLDER, Mode::empty())?;
         for part in path.parts() {
-            at = match resolve(&at, part, FOLDER, Mode::empty()) {
+            at = match resolve(&at, part.as_str(), FOLDER, Mode::empty()) {
                 Err(FolderError::Missing) => {
                     match mkdirat(&at, part.as_str(), Mode::from_raw_mode(0o755)) {
                         Ok(()) | Err(Errno::EXIST) => {}
                         Err(errno) => return Err(errno.into()),
                     }
-                    resolve(&at, part, FOLDER, Mode::empty())?
+                    resolve(&at, part.as_str(), FOLDER, Mode::empty())?
                 }
                 other => other?,
             };
@@ -382,9 +404,104 @@ impl Confined {
     /// # Errors
     /// [`FolderError::Exists`] if anything has that name, a link included.
     pub fn create(&self, path: &RelPath, bytes: &[u8]) -> Result<(), FolderError> {
+        self.create_as(path, bytes, 0o644)
+    }
+
+    /// Like [`Self::create`], for the user alone.
+    ///
+    /// # Errors
+    /// Those of [`Self::create`].
+    pub fn create_private(&self, path: &RelPath, bytes: &[u8]) -> Result<(), FolderError> {
+        self.create_as(path, bytes, 0o600)
+    }
+
+    fn create_as(&self, path: &RelPath, bytes: &[u8], mode: u32) -> Result<(), FolderError> {
         let (parent, name) = path.split()?;
         let folder = self.make_folders(&parent)?;
-        create_in(&folder, name, bytes, 0o644)
+        create_in(&folder, name, bytes, mode)
+    }
+
+    /// Moves the plain file `path` to the name `to` in `other`, over what is there. For Trellis's
+    /// own scratch folders.
+    ///
+    /// # Errors
+    /// [`FolderError`] if it is not a plain file, or the two are on different file systems.
+    pub fn move_to(&self, path: &RelPath, other: &Self, to: &str) -> Result<(), FolderError> {
+        let (parent, name) = path.split()?;
+        if self.identify(path)?.is_none() {
+            return Err(FolderError::Missing);
+        }
+        Ok(renameat(self.folder(&parent)?, name, &other.root, to)?)
+    }
+
+    /// Deletes everything in this folder but the plain file `file` in its folder `dir`, which
+    /// stay. For Trellis's own scratch folders.
+    ///
+    /// Never follows a link. Goes no deeper than two folders at a time: what is further down is
+    /// moved up first, so no nesting a program left can use up the stack or open files.
+    ///
+    /// # Errors
+    /// [`FolderError`] if something cannot be deleted.
+    pub fn clear_except(&self, dir: &str, file: &str) -> Result<(), FolderError> {
+        let kept = self
+            .identify(&RelPath(vec![dir.to_owned(), file.to_owned()]))
+            .is_ok_and(|found| found.is_some());
+        if kept {
+            self.empty(&Self::enter(&self.root, dir)?, Some(file))?;
+        }
+        self.empty(&self.root, kept.then_some(dir))
+    }
+
+    /// Opens the folder `name` in `parent`, made accessible if it is not.
+    fn enter(parent: &OwnedFd, name: impl Arg + Copy) -> Result<OwnedFd, FolderError> {
+        let found = resolve(
+            parent,
+            name,
+            OFlags::PATH | OFlags::DIRECTORY,
+            Mode::empty(),
+        )?;
+        // The handle's own name: there is no way to change the mode without following links.
+        let handle = format!("/proc/self/fd/{}", found.as_raw_fd());
+        std::fs::set_permissions(handle, std::fs::Permissions::from_mode(0o700))?;
+        resolve(parent, name, FOLDER, Mode::empty())
+    }
+
+    /// Deletes everything in `folder` but `keep`.
+    fn empty(&self, folder: &OwnedFd, keep: Option<&str>) -> Result<(), FolderError> {
+        for _ in 0..MAX_PASSES {
+            let mut done = true;
+            for name in names_in(folder)? {
+                if keep.is_some_and(|keep| keep.as_bytes() == name.as_bytes()) {
+                    continue;
+                }
+                match unlinkat(folder, &name, AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => continue,
+                    Err(Errno::ISDIR | Errno::PERM) => {}
+                    Err(other) => return Err(other.into()),
+                }
+                let inside = Self::enter(folder, name.as_c_str())?;
+                for deeper in names_in(&inside)? {
+                    match unlinkat(&inside, &deeper, AtFlags::empty()) {
+                        Ok(()) | Err(Errno::NOENT) => {}
+                        Err(Errno::ISDIR | Errno::PERM) => {
+                            // Moving a folder writes to it.
+                            Self::enter(&inside, deeper.as_c_str())?;
+                            let up = format!(".trellis-{:016x}.old", random()?);
+                            renameat(&inside, &deeper, &self.root, up.as_str())?;
+                            done = false;
+                        }
+                        Err(other) => return Err(other.into()),
+                    }
+                }
+                unlinkat(folder, &name, AtFlags::REMOVEDIR)?;
+            }
+            if done {
+                return Ok(());
+            }
+        }
+        Err(FolderError::System(
+            "too many folders in folders".to_owned(),
+        ))
     }
 
     /// Replaces the file `path`, which must still be `expected`, in one step.
@@ -452,6 +569,18 @@ fn create_in(folder: &OwnedFd, name: &str, bytes: &[u8], mode: u32) -> Result<()
         let _ = unlinkat(folder, name, AtFlags::empty());
     }
     written
+}
+
+/// The names in `folder`.
+fn names_in(folder: &OwnedFd) -> Result<Vec<CString>, FolderError> {
+    let mut names = Vec::new();
+    for entry in Dir::read_from(folder)? {
+        let entry = entry?;
+        if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+            names.push(entry.file_name().to_owned());
+        }
+    }
+    Ok(names)
 }
 
 fn random() -> io::Result<u64> {

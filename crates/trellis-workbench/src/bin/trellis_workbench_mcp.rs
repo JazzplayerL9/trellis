@@ -9,10 +9,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use trellis_mcp::McpLauncher;
 use trellis_proto::confirm::{QUESTION_ENV, is_question_token};
+use trellis_proto::xdg::{BaseDir, trellis_path};
+use trellis_workbench::kept::KEPT_DIR;
 use trellis_workbench::solidcraft::SolidCraft;
-use trellis_workbench::{Cards, Gateway, Guard, NoCards, Project, Surroundings, serve};
+use trellis_workbench::{
+    Cards, Gateway, Guard, Kept, NoCards, Parent, Project, Surroundings, serve,
+};
 
 /// Serve one project folder to an AI model over MCP (stdio).
 #[derive(Debug, Parser)]
@@ -51,11 +54,19 @@ fn cad(project: &Project) -> Result<Option<SolidCraft>, String> {
     let Some(config) = trellis_workbench::cad_server(None)? else {
         return Ok(None);
     };
-    let launcher = McpLauncher::installed().map_err(|e| e.to_string())?;
-    SolidCraft::new(launcher, config, project).map(Some)
+    SolidCraft::new(trellis_workbench::cad_launcher()?, config, project).map(Some)
+}
+
+/// Where old versions go. Without it the cards say that none are kept.
+fn kept(project: &Project) -> Option<Kept> {
+    let root = trellis_path(BaseDir::State, KEPT_DIR)?;
+    Kept::open(&root, project)
+        .inspect_err(|error| tracing::warn!(%error, "no copies of old versions in this chat"))
+        .ok()
 }
 
 fn run(cli: Cli) -> Result<(), String> {
+    let parent = Parent::now();
     let project = Project::at(
         &cli.project,
         &Surroundings::from(|name| std::env::var_os(name))?,
@@ -68,21 +79,39 @@ fn run(cli: Cli) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let served = runtime.block_on(async {
+    let served = async {
         // Without SolidCraft the files are still useful, so this is not the end.
         let cad = cad(&project).unwrap_or_else(|error| {
             tracing::warn!(%error, "no SolidCraft in this chat");
             None
         });
+        let kept = kept(&project);
         let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
         let ended = if let Some(question) = question {
             let socket = cli.supervisor_socket;
             let cards = Cards { socket, question };
-            serve(Gateway::new(&project, cad, cards, guard)?, input, output).await
+            serve(
+                Gateway::new(&project, cad, kept, cards, guard)?,
+                input,
+                output,
+            )
+            .await
         } else {
-            serve(Gateway::new(&project, cad, NoCards, guard)?, input, output).await
+            serve(
+                Gateway::new(&project, cad, kept, NoCards, guard)?,
+                input,
+                output,
+            )
+            .await
         };
         ended.map_err(|e| e.to_string())
+    };
+    // Dropping the server is an orderly end: it withdraws a waiting card and ends SolidCraft.
+    let served = runtime.block_on(async {
+        tokio::select! {
+            served = served => served,
+            () = parent.ended() => Ok(()),
+        }
     });
     // A read of stdin may still be blocked on its thread; it must not keep the process alive.
     runtime.shutdown_background();

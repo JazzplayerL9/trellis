@@ -694,7 +694,7 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
     let programs = ["--claude", &claude, "--agy", &agy];
     let cad = "[servers.solidcraft]\ncommand = \"/nonexistent\"\nworkshop = \"solidcraft\"\n";
     std::fs::write(sb.path("config/trellis/mcp.toml"), cad)?;
-    let project = sb.path("home/lamp");
+    let project = sb.path("home/Projects/lamp");
     std::fs::create_dir_all(&project)?;
     let folder = project.canonicalize()?.display().to_string();
     let ask = |rest: &[&str]| sb.trellis_ai(&[&["ask"], &programs[..], rest].concat());
@@ -746,10 +746,12 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
     assert!(!text(&memory.stdout).contains("tea"));
 
     std::fs::remove_file(sb.path("claude.args"))?;
+    let all = sb.path("home/Projects").display().to_string();
     for refused in [
         vec!["--provider", "gemini", "--workshop", &folder, "x"],
         vec!["--workshop", "/usr", "x"],
         vec!["--workshop", "/", "x"],
+        vec!["--workshop", &all, "x"],
     ] {
         assert!(!ask(&refused)?.status.success(), "{refused:?}");
     }
@@ -765,7 +767,7 @@ fn a_workshop_chat_can_ask_the_user_if_the_panel_shows_it() -> TestResult {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
     let sb = Sandbox::new("workshop-token")?;
     let claude = sb.fake("claude", CLAUDE_OK, 0)?.display().to_string();
-    let project = sb.path("home/lamp");
+    let project = sb.path("home/Projects/lamp");
     std::fs::create_dir_all(&project)?;
     let folder = project.canonicalize()?.display().to_string();
     let args = ["ask", "--claude", &claude, "--workshop", &folder, "hi"];

@@ -37,6 +37,7 @@ use trellis_ai::action_log;
 use trellis_ai::chain::{ChainError, ChainObserver, ask_chain};
 use trellis_ai::claude::ClaudeProvider;
 use trellis_ai::events::{EventStream, outcome_event, stop_when_reader_leaves};
+use trellis_ai::folder_consent;
 use trellis_ai::gemini::GeminiProvider;
 use trellis_ai::local::LocalProvider;
 use trellis_ai::memory::cli::{CliError, MemoryCommand};
@@ -295,10 +296,36 @@ fn workshop_server(
     Ok(server)
 }
 
+/// Where `config` has the model of `provider`.
+const fn model_of(config: &mut AiConfig, provider: AiProvider) -> &mut Option<String> {
+    match provider {
+        AiProvider::Claude => &mut config.claude.model,
+        AiProvider::Gemini => &mut config.gemini.model,
+        AiProvider::Local => &mut config.local.model,
+    }
+}
+
 /// Ends the conversation kept in `store`.
 fn forget(store: &SessionStore) -> Result<(), String> {
     store.forget_all().map_err(|e| e.to_string())?;
+    folder_consent::forget(store).map_err(|e| e.to_string())?;
     AskLedger::forget(store.dir()).map_err(|e| e.to_string())
+}
+
+/// Asks the user about the folder of a workshop chat, if they have to agree. Nothing is asked
+/// while the AI is paused; the providers then say so.
+fn agree_to(
+    project: &trellis_workbench::Project,
+    store: &SessionStore,
+    supervisor: &Path,
+    watch: &Watch,
+) -> Result<(), String> {
+    if watch.check().is_err() {
+        return Ok(());
+    }
+    let around = workshop::surroundings()?;
+    let asked = folder_consent::ensure(project, &around, store, supervisor, panel_question());
+    runtime()?.block_on(asked)
 }
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
@@ -354,17 +381,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             let mut chain = provider.map_or_else(|| config.providers.clone(), |p| vec![p]);
             if let (Some(p), Some(m)) = (provider, model) {
-                match p {
-                    AiProvider::Claude => config.claude.model = Some(m),
-                    AiProvider::Gemini => config.gemini.model = Some(m),
-                    AiProvider::Local => config.local.model = Some(m),
-                }
+                *model_of(&mut config, p) = Some(m);
             }
             // The chat panel runs in a session, where there is always a supervisor.
             let in_session = events && std::env::var_os("WAYLAND_DISPLAY").is_some();
             let mut providers = Providers::new(&config, &desktop, claude, agy);
             let mut store = store()?;
-            let in_workshop = workshop.is_some();
+            let mut in_workshop = None;
             if let Some(folder) = workshop {
                 if provider.is_some_and(|p| p != AiProvider::Claude) {
                     return Err("only claude can be asked in a workshop chat".to_owned());
@@ -376,6 +399,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
                 let server = workshop_server(&project, &supervisor, in_session)?;
                 providers.claude.workshop = Some(server);
+                in_workshop = Some(project);
                 chain = vec![AiProvider::Claude];
             }
             let chain: Vec<&dyn Provider> = chain.iter().map(|p| providers.get(*p)).collect();
@@ -384,7 +408,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 forget(&store)?;
             }
             let ledger = ledger(&store);
-            let check = supervisor_check(supervisor, in_session).map_err(|e| e.to_string())?;
+            let check =
+                supervisor_check(supervisor.clone(), in_session).map_err(|e| e.to_string())?;
             let watch = Watch::new(POLL, check);
             watch.end_on_signals().map_err(|e| e.to_string())?;
             if events {
@@ -397,7 +422,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 watch: &watch,
                 ledger: &ledger,
             };
-            if in_workshop {
+            if let Some(project) = in_workshop {
+                agree_to(&project, &store, &supervisor, &watch)?;
                 // Without memory: nothing about the user goes in, nothing from here is kept.
                 return Ok(have_answered(&asked, events));
             }

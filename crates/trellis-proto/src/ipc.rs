@@ -193,7 +193,7 @@ pub enum IpcResponse {
     Action(ActionResult),
     /// What the user approved in answer to [`IpcRequest::AskUser`]. `None` if they said no, did
     /// not decide in time or were not there any more, without saying which.
-    Decision(Option<WorkshopCall>),
+    Decision(Option<Box<WorkshopCall>>),
     /// Request was rejected due to validation failure, wrong role, or Privacy Blackout.
     Error {
         /// Machine-readable error category (e.g., `"permission_denied"`, `"privacy_blackout"`).

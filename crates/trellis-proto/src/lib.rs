@@ -59,6 +59,7 @@ pub mod daylight;
 pub mod desktop_apps;
 pub mod desktop_exec;
 pub mod error;
+pub mod file_change;
 pub mod ipc;
 pub mod launcher_config;
 #[cfg(feature = "tokio")]
@@ -74,6 +75,7 @@ pub mod state;
 pub mod stay_awake;
 pub mod terminal_command;
 pub mod tool_lifecycle;
+pub mod trusted_folders;
 pub mod widget_tool;
 pub mod workshop_call;
 pub mod xdg;

@@ -12,20 +12,29 @@
 //! that was cut off (cancelled, timed out) ends the server, and the design is the last saved
 //! one.
 //!
+//! # What a script may leave behind
+//! The scratch folder is the server's home, and `SolidCraft` loads what it finds there: at every
+//! start it looks for plugins in `.local/share/solidcraft/plugins`. A script can write there. So
+//! before each start everything in the folder is deleted but the design itself, and only if that
+//! is a plain file. Old designs are put away next to the folder, where the server cannot reach.
+//!
+//! # How much it may use
+//! [`limits`]: a script can loop or fill the memory, by mistake or not.
+//!
 //! # What the server may not decide
 //! Tools come from [`TOOLS`], not from what the server lists. Their definitions are taken at
 //! the first start; before each call they are listed again, and a tool that is gone or differs
 //! is refused. Its hints and instructions are not used, and its answers are passed on as data:
 //! text up to a limit, PNG and JPEG pictures, nothing else.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
 use trellis_mcp::client::ClientOptions;
 use trellis_mcp::config::{McpConfig, ServerConfig, ToolDecision, WorkshopRole};
-use trellis_mcp::launch::ServerProcess;
+use trellis_mcp::launch::{Limits, ServerProcess};
 use trellis_mcp::protocol::Tool;
 use trellis_mcp::{McpError, McpLauncher};
 use trellis_proto::runtime_paths::ensure_private_dir;
@@ -79,6 +88,9 @@ const EXPORTS: &[&str] = &["sc", "step", "stp", "stl", "3mf", "obj", "glb"];
 /// The design, in the scratch folder.
 const DESIGN: &str = "current.sc";
 
+/// The folder in the scratch folder that files are exchanged through.
+const WORK: &str = "work";
+
 /// Most text passed on from one answer, in bytes.
 const MAX_TEXT: usize = 96 * 1024;
 
@@ -87,6 +99,19 @@ const MAX_PICTURE: usize = 6 * 1024 * 1024;
 
 /// How long one call may take. Rebuilding a large design is slow.
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What `SolidCraft` is held to: two of the cores, and memory for a large design. A render on
+/// the processor needs both for a moment; a loop must not heat up a laptop.
+#[must_use]
+pub fn limits() -> Limits {
+    Limits {
+        systemd_run: PathBuf::from("/usr/bin/systemd-run"),
+        cpu_percent: 200,
+        memory_mib: 4096,
+        swap_mib: 0,
+        tasks: 256,
+    }
+}
 
 /// How often the lock on a design is tried, and the pause between.
 const LOCK_TRIES: u32 = 20;
@@ -159,25 +184,37 @@ fn scratch_name(project: &Project) -> String {
     format!("solidcraft-{}", project.id())
 }
 
+/// The folder designs of `project` are put away in, next to the scratch folder.
+fn previous_dir(launcher: &McpLauncher, name: &str) -> PathBuf {
+    launcher
+        .scratch_dir(name)
+        .with_file_name(format!("{name}.previous"))
+}
+
+/// Moves the design in `work` to `previous` as `to`.
+fn put_away(work: &Confined, previous: &Path, to: &str) -> Result<(), String> {
+    ensure_private_dir(previous).map_err(|e| format!("{}: {e}", previous.display()))?;
+    let previous = Confined::open(previous).map_err(|e| e.to_string())?;
+    let design = RelPath::parse(DESIGN).map_err(|e| e.to_string())?;
+    work.move_to(&design, &previous, to)
+        .map_err(|e| format!("cannot put the design away: {e}"))
+}
+
 /// Puts the design of `project` away, for a new conversation. The last one put away stays in
-/// `previous`, next to the scratch folder's `work`.
+/// a folder next to the scratch folder.
 ///
 /// # Errors
 /// A sentence if it cannot be moved.
 pub fn put_design_away(launcher: &McpLauncher, project: &Project) -> Result<(), String> {
-    let scratch = launcher.scratch_dir(&scratch_name(project));
-    let (work, previous) = (scratch.join("work"), scratch.join("previous"));
+    let name = scratch_name(project);
+    let work = launcher.scratch_dir(&name).join(WORK);
     if std::fs::symlink_metadata(work.join(DESIGN)).is_err() {
         return Ok(());
     }
     let _lock = lock(launcher, project)?;
-    match std::fs::remove_dir_all(&previous) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("cannot put the old design away: {e}"));
-        }
-        _ => {}
-    }
-    std::fs::rename(&work, &previous).map_err(|e| format!("cannot put the design away: {e}"))
+    let real = std::fs::canonicalize(launcher.scratch_dir(&name)).map_err(|e| e.to_string())?;
+    let work = Confined::open(&real.join(WORK)).map_err(|e| e.to_string())?;
+    put_away(&work, &previous_dir(launcher, &name), DESIGN)
 }
 
 /// Keeps a second gateway from using the same design.
@@ -236,7 +273,7 @@ impl SolidCraft {
         let name = scratch_name(project);
         let lock = lock(&launcher, project)?;
         let scratch = launcher.scratch_dir(&name);
-        let work_path = scratch.join("work");
+        let work_path = scratch.join(WORK);
         for dir in [&scratch, &work_path] {
             ensure_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -293,6 +330,20 @@ impl SolidCraft {
         theirs.chain(own).collect()
     }
 
+    /// Leaves nothing of the last server but the design. No server may be running.
+    fn clean(&mut self) -> Result<(), String> {
+        let say = |e: String| format!("SolidCraft's folder cannot be cleared: {e}");
+        let scratch = self.work_path.parent().ok_or("no scratch folder")?;
+        Confined::open(scratch)
+            .map_err(|e| say(e.to_string()))?
+            .clear_except(WORK, DESIGN)
+            .map_err(|e| say(e.to_string()))?;
+        ensure_private_dir(&self.work_path).map_err(|e| say(e.to_string()))?;
+        // It may be another folder now.
+        self.work = Confined::open(&self.work_path).map_err(|e| say(e.to_string()))?;
+        Ok(())
+    }
+
     fn inside(&self, file: &str) -> String {
         self.work_path.join(file).display().to_string()
     }
@@ -301,10 +352,13 @@ impl SolidCraft {
     async fn running(&mut self) -> Result<&mut ServerProcess, String> {
         if self.busy {
             // It may still be working on a call nobody waits for, or have half a request.
-            self.running = None;
+            if let Some(server) = self.running.take() {
+                server.kill().await.map_err(|e| e.to_string())?;
+            }
             self.busy = false;
         }
         if self.running.is_none() {
+            self.clean()?;
             let options = ClientOptions {
                 request_timeout: CALL_TIMEOUT,
                 ..ClientOptions::default()
@@ -340,8 +394,8 @@ impl SolidCraft {
             .await?;
         if opened.is_error {
             // Not to be saved over.
-            let aside = self.work_path.join("unreadable.sc");
-            std::fs::rename(self.work_path.join(DESIGN), aside).map_err(|e| e.to_string())?;
+            let previous = previous_dir(&self.launcher, &self.name);
+            put_away(&self.work, &previous, "unreadable.sc")?;
             self.note = Some(
                 "[The design from the last question could not be opened, so this is an empty one. \
                  Tell the user.]",

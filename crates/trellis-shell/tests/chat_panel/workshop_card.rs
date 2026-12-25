@@ -4,7 +4,7 @@
 
 use trellis_client::actions::ask_user;
 use trellis_proto::confirm::is_question_token;
-use trellis_proto::workshop_call::{WorkshopCall, WorkshopStep};
+use trellis_proto::workshop_call::{OldFile, WorkshopCall, WorkshopStep};
 use trellis_proto::{ActionError, ActionErrorCode};
 
 use super::commands::{Desk, SETTLED};
@@ -16,7 +16,12 @@ fn delete(path: &str) -> WorkshopCall {
     WorkshopCall {
         project: "/home/me/lamp".to_owned(),
         path: path.to_owned(),
-        step: WorkshopStep::Delete { size: 7 },
+        step: WorkshopStep::Delete {
+            old: OldFile {
+                size: 7,
+                kept: None,
+            },
+        },
         digest: "0".repeat(64),
     }
 }

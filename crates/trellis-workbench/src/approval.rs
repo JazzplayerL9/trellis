@@ -20,10 +20,12 @@ use std::path::PathBuf;
 
 use sha2::{Digest as _, Sha256};
 use trellis_proto::ActionErrorCode;
-use trellis_proto::workshop_call::{FileContent, WorkshopCall, WorkshopStep};
+use trellis_proto::file_change::FileChange;
+use trellis_proto::workshop_call::{FileContent, OldFile, Synced, WorkshopCall, WorkshopStep};
 
 use crate::confined::{FileId, RelPath};
-use crate::project::hex;
+use crate::project::{Project, hex};
+use crate::runnable::runs_by_itself;
 
 /// What the model is told when the user did not approve, whatever the reason.
 pub const NOT_APPROVED: &str = "The user did not approve this, so nothing was done. Do not try \
@@ -37,24 +39,53 @@ chat panel can show while it is open on this question, so nothing was done. Tell
 pub const NO_MORE: &str = "Nothing more can be approved in answer to this question, so nothing \
 was done. Finish your reply and say what is left; the user can ask again.";
 
+/// A file that will be replaced or deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Old {
+    /// What it was when the user was asked.
+    pub id: FileId,
+    /// The folder a copy of it goes to first, if one is kept.
+    pub kept: Option<String>,
+}
+
+impl Old {
+    fn shown(&self) -> OldFile {
+        OldFile {
+            size: self.id.size,
+            kept: self.kept.clone(),
+        }
+    }
+}
+
 /// What will be done when the user agrees. Holds everything it needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    /// Create the project file `path`, which other programs run by themselves, with `bytes`.
+    CreateRunnable {
+        /// Which file.
+        path: RelPath,
+        /// Its content.
+        bytes: Vec<u8>,
+        /// Its first lines.
+        change: FileChange,
+    },
     /// Replace the project file `path`, which is `old`, with `bytes`.
     Overwrite {
         /// Which file.
         path: RelPath,
         /// Its new content.
         bytes: Vec<u8>,
-        /// What it was when the user was asked.
-        old: FileId,
+        /// What it replaces.
+        old: Old,
+        /// What that changes.
+        change: FileChange,
     },
     /// Delete the project file `path`, which is `old`.
     Delete {
         /// Which file.
         path: RelPath,
-        /// What it was when the user was asked.
-        old: FileId,
+        /// What it is.
+        old: Old,
     },
     /// Give `SolidCraft` a copy of the project file `path`, whose content is `bytes`.
     OpenInCad {
@@ -70,7 +101,7 @@ pub enum Action {
         /// Its content.
         bytes: Vec<u8>,
         /// The file it replaces, if there is one.
-        old: Option<FileId>,
+        old: Option<Old>,
     },
 }
 
@@ -92,6 +123,24 @@ fn content(bytes: &[u8]) -> FileContent {
     }
 }
 
+/// What the user is asked before a chat may work in a folder that is not trusted
+/// ([`crate::trust`]).
+///
+/// # Errors
+/// A sentence if the folder's name cannot be shown exactly as it is.
+pub fn use_folder(project: &Project, synced: Option<Synced>) -> Result<WorkshopCall, String> {
+    let folder = project.path().display().to_string();
+    let step = WorkshopStep::UseFolder { synced };
+    let call = WorkshopCall {
+        digest: digest(&[&folder, "", &format!("{step:?}")]),
+        project: folder,
+        path: String::new(),
+        step,
+    };
+    call.validate().map_err(|e| e.message)?;
+    Ok(call)
+}
+
 impl ProposedCall {
     /// Describes `action` in the project folder `folder` for the user.
     ///
@@ -99,16 +148,35 @@ impl ProposedCall {
     /// A sentence for the model if a name cannot be shown exactly as it is.
     pub fn new(folder: &str, action: Action) -> Result<Self, String> {
         let (path, step, old) = match &action {
-            Action::Overwrite { path, bytes, old } => (
+            Action::CreateRunnable {
+                path,
+                bytes,
+                change,
+            } => (
+                path,
+                WorkshopStep::CreateRunnable {
+                    content: content(bytes),
+                    change: change.clone(),
+                },
+                None,
+            ),
+            Action::Overwrite {
+                path,
+                bytes,
+                old,
+                change,
+            } => (
                 path,
                 WorkshopStep::Overwrite {
                     content: content(bytes),
-                    replaces: old.size,
+                    replaces: old.shown(),
+                    change: change.clone(),
+                    runnable: path.name().is_some_and(runs_by_itself),
                 },
                 Some(old),
             ),
             Action::Delete { path, old } => {
-                (path, WorkshopStep::Delete { size: old.size }, Some(old))
+                (path, WorkshopStep::Delete { old: old.shown() }, Some(old))
             }
             Action::OpenInCad { path, bytes } => (
                 path,
@@ -121,7 +189,7 @@ impl ProposedCall {
                 path,
                 WorkshopStep::ExportFromCad {
                     content: content(bytes),
-                    replaces: old.as_ref().map(|old| old.size),
+                    replaces: old.as_ref().map(Old::shown),
                 },
                 old.as_ref(),
             ),
@@ -133,7 +201,7 @@ impl ProposedCall {
                 &path,
                 &format!("{step:?}"),
                 // Which file it was exactly, not only its size.
-                &format!("{old:?}"),
+                &format!("{:?}", old.map(|old| old.id)),
             ]),
             project: folder.to_owned(),
             path,
@@ -270,7 +338,10 @@ mod tests {
     fn a_file_that_changed_meanwhile_is_another_call() -> TestResult {
         let delete = |inode| -> Result<_, Box<dyn std::error::Error>> {
             let path = RelPath::parse("a")?;
-            let old = FileId::numbered(inode);
+            let old = Old {
+                id: FileId::numbered(inode),
+                kept: None,
+            };
             Ok(ProposedCall::new("/p", Action::Delete { path, old })?)
         };
         let (one, two) = (delete(1)?, delete(2)?);
@@ -281,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_name_that_cannot_be_shown_exactly_gets_no_card() -> TestResult {
-        for name in ["geh\u{e4}use.sc", "a\u{202e}cs.sc", &"a".repeat(201)] {
+        for name in ["geh\u{e4}use.sc", "a     b.sc", &"a".repeat(201)] {
             assert!(ProposedCall::new("/p", open(name, b"")?).is_err(), "{name}");
         }
         assert!(ProposedCall::new("/pr\u{f6}jekt", open("a", b"")?).is_err());

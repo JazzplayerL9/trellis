@@ -4,22 +4,25 @@
 //! project: credentials (`.git/config`, `.env`), and files other programs act on by themselves
 //! (git hooks, editor tasks). The rule is by name, for every part of a path, so it is easy to
 //! explain and easy to predict; it cannot know a password in `notes.txt`. Capitals make no
-//! difference.
+//! difference. A word like `token` counts wherever it stands alone between `_`, `-`, `.` and
+//! spaces, so `api-token.txt` is a secret and `tokenizer.py` is not; `token.rs` is taken for one
+//! too, which costs a refusal and no secret.
 //!
 //! A second, smaller rule covers files that instruct other AI tools ([`instructs_ai`]): they
-//! may be read, but a chat must not leave instructions there for the next one.
+//! may be read, but a chat must not leave instructions there for the next one. A third is about
+//! files that are run although nobody starts them, [`crate::runnable`].
 
-/// Endings of key stores, private keys and environment files.
+/// Endings of key stores, private keys, environment files and Terraform's state and variables.
 const SECRET_ENDINGS: &[&str] = &[
-    "env", "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ppk", "gpg",
+    "env", "pem", "key", "p12", "pfx", "p8", "jks", "keystore", "kdbx", "kdb", "ppk", "gpg", "asc",
+    "tfstate", "tfvars", "ovpn",
 ];
 
-/// Names that hold credentials, whatever their ending.
-const SECRET_STEMS: &[&str] = &[
-    "id_rsa",
-    "id_dsa",
-    "id_ecdsa",
-    "id_ed25519",
+/// Endings that say "another copy of the file before the dot".
+const COPY_ENDINGS: &[&str] = &["bak", "backup", "old", "orig", "save", "copy", "tmp", "swp"];
+
+/// Words that name credentials.
+const SECRET_WORDS: &[&str] = &[
     "secret",
     "secrets",
     "credential",
@@ -27,11 +30,32 @@ const SECRET_STEMS: &[&str] = &[
     "password",
     "passwords",
     "passwd",
+    "htpasswd",
+    "passphrase",
     "token",
     "tokens",
     "netrc",
-    "_netrc",
+    "apikey",
+    "apikeys",
+    "kubeconfig",
+    "tfstate",
+    "tfvars",
 ];
+
+/// Pairs of words that do.
+const SECRET_PAIRS: &[[&str; 2]] = &[
+    ["id", "rsa"],
+    ["id", "dsa"],
+    ["id", "ecdsa"],
+    ["id", "ed25519"],
+    ["api", "key"],
+    ["api", "keys"],
+    ["private", "key"],
+    ["service", "account"],
+];
+
+/// Whole names that do.
+const SECRET_NAMES: &[&str] = &["auth.json", "serviceaccount.json"];
 
 /// Files AI tools read as instructions.
 const AI_INSTRUCTIONS: &[&str] = &[
@@ -49,9 +73,23 @@ pub fn off_limits(name: &str) -> bool {
         return true;
     }
     let lower = name.to_lowercase();
-    let stem = lower.split('.').next().unwrap_or_default();
-    let ending = lower.rsplit_once('.').map(|(_, ending)| ending);
-    SECRET_STEMS.contains(&stem) || ending.is_some_and(|e| SECRET_ENDINGS.contains(&e))
+    let words: Vec<&str> = lower.split(['_', '-', '.', ' ']).collect();
+    let pair = |found: &[&str]| SECRET_PAIRS.iter().any(|pair| pair == found);
+    SECRET_NAMES.contains(&lower.as_str())
+        || words.iter().any(|word| SECRET_WORDS.contains(word))
+        || words.windows(2).any(pair)
+        || has_secret_ending(&lower)
+}
+
+fn has_secret_ending(lower: &str) -> bool {
+    let mut name = lower.trim_end_matches('~');
+    while let Some((before, ending)) = name.rsplit_once('.') {
+        if !COPY_ENDINGS.contains(&ending) {
+            return SECRET_ENDINGS.contains(&ending);
+        }
+        name = before;
+    }
+    false
 }
 
 /// Whether other AI tools take `name` as instructions, so that it may be read but not written.
@@ -81,14 +119,33 @@ mod tests {
             "..x",
             "prod.env",
             "server.PEM",
+            "server.key.bak",
+            "server.pem~",
             "tls.key",
+            "app.p12",
+            "app.pfx",
             "id_rsa",
             "ID_ED25519.pub",
+            "work-id_rsa",
             "secrets.toml",
             "Secret",
             "credentials.json",
+            "aws credentials.csv",
             "passwords.txt",
+            "db_password.txt",
             "token",
+            "api-token.txt",
+            "github.token.txt",
+            "client_secret_123.json",
+            "api_key.txt",
+            "service-account.json",
+            "my-service_account-prod.json",
+            "Auth.json",
+            "terraform.tfstate",
+            "terraform.tfstate.backup",
+            "prod.auto.tfvars",
+            "prod.tfvars.json",
+            "_netrc",
             "vault.kdbx",
         ] {
             assert!(off_limits(name), "{name}");
@@ -98,11 +155,17 @@ mod tests {
             "README.md",
             "env",
             "key.sc",
+            "key-holder.stl",
             "tokenizer.py",
             "secretary.txt",
             "pem.txt",
             "keyboard",
             "a.env.md",
+            "auth.rs",
+            "account.rs",
+            "service.rs",
+            "id.rs",
+            "old.bak",
         ] {
             assert!(!off_limits(name), "{name}");
         }

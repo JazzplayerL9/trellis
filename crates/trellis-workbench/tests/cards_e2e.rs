@@ -192,3 +192,38 @@ async fn the_file_changes_only_when_the_panel_says_yes() -> TestResult {
     supervisor.abort();
     Ok(())
 }
+
+/// The client is killed, but this test still holds the other end of the server's input, as a
+/// process that inherited it would.
+#[tokio::test]
+async fn the_server_ends_with_the_program_that_started_it() -> TestResult {
+    let fx = Fixture::new("orphan")?;
+    let mut client = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("exec 3<&0; \"$@\" <&3 & wait")
+        .arg("client")
+        .arg(env!("CARGO_BIN_EXE_trellis-workbench-mcp"))
+        .arg("--project")
+        .arg(&fx.project)
+        .arg("--supervisor-socket")
+        .arg(&fx.socket)
+        .env_clear()
+        .env("HOME", fx.root.join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut to = client.stdin.take().ok_or("no stdin")?;
+    let mut from = BufReader::new(client.stdout.take().ok_or("no stdout")?).lines();
+    let ping = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
+    to.write_all(ping).await?;
+    let answer = tokio::time::timeout(PATIENCE, from.next_line()).await??;
+    assert!(answer.is_some_and(|line| line.contains("result")));
+
+    client.kill().await?;
+    // The server was the last to hold this pipe.
+    let end = tokio::time::timeout(PATIENCE, from.next_line()).await;
+    assert_eq!(end.map_err(|_| "the server is still there")??, None);
+    drop(to);
+    Ok(())
+}

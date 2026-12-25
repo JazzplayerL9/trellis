@@ -93,6 +93,15 @@ impl Proposal {
         }
     }
 
+    /// The same, as it is written to the log: without lines of the user's files.
+    #[must_use]
+    pub fn for_log(&self) -> Self {
+        match self {
+            Self::TerminalCommand(_) => self.clone(),
+            Self::WorkshopCall(what) => Self::WorkshopCall(what.for_log()),
+        }
+    }
+
     /// What its card says.
     #[must_use]
     pub fn card_text(&self) -> CardText {
@@ -105,6 +114,7 @@ impl Proposal {
                     .into_iter()
                     .map(CommandWarning::describe)
                     .collect(),
+                excerpt: Vec::new(),
                 approve: "Run",
             },
             Self::WorkshopCall(what) => what.card_text(),
@@ -128,19 +138,36 @@ pub struct CardText {
     pub facts: Vec<(&'static str, String)>,
     /// What to point out. These inform; they are not a security boundary.
     pub warnings: Vec<&'static str>,
+    /// Lines from a file, for the decision. The card draws them in a box of their own, each
+    /// behind its mark, and says that the text is not Trellis's.
+    pub excerpt: Vec<ExcerptLine>,
     /// The word on the button that approves.
     pub approve: &'static str,
 }
 
+/// A line of somebody else's text on a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcerptLine {
+    /// Whether it would be added (`+`) or removed (`-`).
+    pub added: bool,
+    /// The line. May be empty.
+    pub text: String,
+}
+
 impl CardText {
-    /// Whether the details and facts are one line of printable ASCII each, so that what is
+    /// Whether the details, facts and excerpt are lines of printable ASCII, so that what is
     /// seen is what is there. Others get no card, whatever [`Proposal::validate`] says.
     #[must_use]
     pub fn is_plain(&self) -> bool {
         std::iter::once(&self.details)
             .chain(self.facts.iter().map(|(_, text)| text))
-            .all(|text| !text.is_empty() && text.bytes().all(|b| matches!(b, b' '..=b'~')))
+            .all(|text| !text.is_empty() && is_printable(text))
+            && self.excerpt.iter().all(|line| is_printable(&line.text))
     }
+}
+
+fn is_printable(text: &str) -> bool {
+    text.bytes().all(|b| matches!(b, b' '..=b'~'))
 }
 
 /// Where a proposal comes from.
@@ -290,6 +317,14 @@ mod tests {
                 ..text.clone()
             };
             assert!(!details.is_plain() && !fact.is_plain(), "{bad:?}");
+            let excerpt = CardText {
+                excerpt: vec![ExcerptLine {
+                    added: true,
+                    text: bad.to_owned(),
+                }],
+                ..text.clone()
+            };
+            assert_eq!(excerpt.is_plain(), bad.is_empty(), "{bad:?}");
         }
     }
 

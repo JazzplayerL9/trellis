@@ -1,12 +1,16 @@
 //! Steps of a workshop chat: the one who asks waits, hears yes for exactly what the user saw,
 //! and otherwise only no.
 
-use trellis_proto::workshop_call::{FileContent, WorkshopCall, WorkshopStep};
+use trellis_proto::file_change::{ChangedLine, FileChange, LineChange};
+use trellis_proto::workshop_call::{FileContent, OldFile, WorkshopCall, WorkshopStep};
 
 use super::*;
 
 /// Nothing about terminal commands or the desktop is allowed.
 const NOTHING: &str = "";
+
+/// A line of the user's file.
+const PRIVATE_LINE: &str = "my own words";
 
 fn call(path: &str) -> WorkshopCall {
     WorkshopCall {
@@ -17,7 +21,19 @@ fn call(path: &str) -> WorkshopCall {
                 bytes: 3,
                 sha256: "ab".repeat(32),
             },
-            replaces: 9,
+            replaces: OldFile {
+                size: 9,
+                kept: Some("/home/me/kept".to_owned()),
+            },
+            change: FileChange::Lines(LineChange {
+                added: 1,
+                removed: 0,
+                first: vec![ChangedLine {
+                    added: true,
+                    text: PRIVATE_LINE.to_owned(),
+                }],
+            }),
+            runnable: false,
         },
         digest: "0".repeat(64),
     }
@@ -30,8 +46,8 @@ fn ask(question: &str, call: WorkshopCall) -> IpcRequest {
     }
 }
 
-const fn decided(approved: Option<WorkshopCall>) -> SupervisorEvent {
-    SupervisorEvent::Response(IpcResponse::Decision(approved))
+fn decided(approved: Option<WorkshopCall>) -> SupervisorEvent {
+    SupervisorEvent::Response(IpcResponse::Decision(approved.map(Box::new)))
 }
 
 #[tokio::test]
@@ -59,7 +75,8 @@ async fn the_asker_hears_yes_once_for_exactly_what_was_shown() -> TestResult {
     assert_eq!(code(&again), Some(ActionErrorCode::NotFound));
     assert!(ai.quiet().await && comp.quiet().await);
     let log: ConfirmLogEntry = serde_json::from_str(session.text(APPROVAL_LOG_FILE).trim_end())?;
-    assert_eq!(log.approved, Some(offer.what));
+    assert_eq!(log.approved, Some(offer.what.for_log()));
+    assert!(!session.text(APPROVAL_LOG_FILE).contains(PRIVATE_LINE));
     Ok(())
 }
 

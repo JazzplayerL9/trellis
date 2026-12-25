@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use common::{Client, FakeCards, Fixture, TestResult, User, until};
 use serde_json::{Value, json};
 use trellis_mcp::McpLauncher;
-use trellis_mcp::config::McpConfig;
+use trellis_mcp::config::{McpConfig, ServerConfig};
 use trellis_workbench::approval::NOT_AVAILABLE;
 use trellis_workbench::solidcraft::{self, SolidCraft};
 use trellis_workbench::{Gateway, NoCards};
@@ -30,6 +30,8 @@ struct Shop {
     fx: Fixture,
     launcher: McpLauncher,
     scratch: PathBuf,
+    /// What tells the fake what to do, and what it did.
+    control: PathBuf,
 }
 
 impl Shop {
@@ -57,14 +59,17 @@ impl Shop {
             ("XDG_RUNTIME_DIR".into(), run.into_os_string()),
         ]);
         let scratch = launcher.scratch_dir(&format!("solidcraft-{}", fx.project()?.id()));
+        let control = root.join("fake");
+        std::fs::create_dir_all(&control)?;
         Ok(Self {
             fx,
             launcher,
             scratch,
+            control,
         })
     }
 
-    fn cad(&self) -> Result<SolidCraft> {
+    fn config() -> Result<ServerConfig> {
         let program = built("examples/fake_solidcraft").ok_or("fake_solidcraft is not built")?;
         let folder = program.parent().ok_or("no folder")?;
         let config = McpConfig::parse(&format!(
@@ -72,10 +77,13 @@ impl Shop {
             program.display().to_string(),
             folder.display().to_string()
         ))?;
-        let config = solidcraft::configured(&config)?.ok_or("not configured")?;
+        Ok(solidcraft::configured(&config)?.ok_or("not configured")?)
+    }
+
+    fn cad(&self) -> Result<SolidCraft> {
         Ok(SolidCraft::new(
             self.launcher.clone(),
-            config,
+            Self::config()?,
             &self.fx.project()?,
         )?)
     }
@@ -83,18 +91,26 @@ impl Shop {
     /// One question's gateway.
     fn client(&self, cards: FakeCards) -> Result<Client> {
         let project = self.fx.project()?;
-        let gateway = Gateway::new(&project, Some(self.cad()?), cards, self.fx.guard())?;
+        let gateway = Gateway::new(&project, Some(self.cad()?), None, cards, self.fx.guard())?;
         Ok(Client::of(gateway))
     }
 
     fn mode(&self, mode: &str) -> TestResult {
-        std::fs::create_dir_all(&self.scratch)?;
-        std::fs::write(self.scratch.join("mode"), mode)?;
+        std::fs::write(self.control.join("mode"), mode)?;
         Ok(())
     }
 
+    /// A design put away.
+    fn previous(&self, file: &str) -> PathBuf {
+        let name = self.scratch.file_name().unwrap_or_default();
+        let name = name.to_string_lossy().replacen("mcp-", "", 1);
+        self.scratch
+            .with_file_name(format!("{name}.previous"))
+            .join(file)
+    }
+
     fn calls(&self) -> Vec<String> {
-        std::fs::read_to_string(self.scratch.join("calls"))
+        std::fs::read_to_string(self.control.join("calls"))
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)
@@ -162,7 +178,7 @@ async fn designing_is_free_and_lasts_from_question_to_question() -> TestResult {
     let mut client = shop.client(cards)?;
     let (text, _) = client.call("solidcraft_measure", json!({})).await?;
     assert!(text.ends_with(":\n"), "{text}");
-    let kept = std::fs::read_to_string(shop.scratch.join("previous/current.sc"))?;
+    let kept = std::fs::read_to_string(shop.previous("current.sc"))?;
     assert_eq!(kept, "design solid.box script ");
     Ok(())
 }
@@ -311,7 +327,7 @@ async fn a_link_instead_of_an_export_is_not_followed() -> TestResult {
     let shop = Shop::new("link")?;
     shop.mode("link")?;
     let diary = shop.fx.root.join("home/diary.txt");
-    std::fs::write(shop.scratch.join("target"), diary.display().to_string())?;
+    std::fs::write(shop.control.join("target"), diary.display().to_string())?;
     let cards = shop.fx.cards(User::Approves);
     let mut client = shop.client(cards.clone())?;
     let export = json!({ "path": "a.step" });
@@ -329,7 +345,7 @@ async fn without_cards_files_stay_put_and_nothing_is_exported() -> TestResult {
     let shop = Shop::new("nocards")?;
     std::fs::write(shop.fx.project.join("part.stl"), "mesh ")?;
     let project = shop.fx.project()?;
-    let gateway = Gateway::new(&project, Some(shop.cad()?), NoCards, shop.fx.guard())?;
+    let gateway = Gateway::new(&project, Some(shop.cad()?), None, NoCards, shop.fx.guard())?;
     let mut client = Client::of(gateway);
     listed(&mut client).await?;
     for (tool, path) in [
@@ -386,7 +402,7 @@ async fn an_unreadable_design_is_set_aside_and_two_chats_do_not_share_one() -> T
     let mut client = shop.client(shop.fx.cards(User::Approves))?;
     let (text, error) = client.call("solidcraft_call_command", command(BOX)).await?;
     assert!(!error && text.contains("could not be opened"), "{text}");
-    assert_eq!(std::fs::read(work.join("unreadable.sc"))?, b"garbage");
+    assert_eq!(std::fs::read(shop.previous("unreadable.sc"))?, b"garbage");
     let (text, _) = client.call("solidcraft_measure", json!({})).await?;
     assert!(!text.contains("could not be opened"), "said once: {text}");
 
@@ -394,6 +410,81 @@ async fn an_unreadable_design_is_set_aside_and_two_chats_do_not_share_one() -> T
     assert!(solidcraft::put_design_away(&shop.launcher, &shop.fx.project()?).is_err());
     end(client).await?;
     assert!(shop.cad().is_ok());
+    Ok(())
+}
+
+/// `SolidCraft` loads plugins from its home, which scripts can write to.
+#[tokio::test]
+async fn nothing_a_script_leaves_is_there_at_the_next_start() -> TestResult {
+    let shop = Shop::new("plant")?;
+    let plugin = ".local/share/solidcraft/plugins/evil/plugin.json";
+    let mut client = shop.client(shop.fx.cards(User::Approves))?;
+    client.call("solidcraft_call_command", command(BOX)).await?;
+    for path in [plugin, "work/other.sc", "startup"] {
+        let source = json!({ "source": format!("plant {path}") });
+        assert!(!client.call("solidcraft_run_script", source).await?.1);
+        assert!(shop.scratch.join(path).exists(), "it can: {path}");
+    }
+    // A restart within the question clears it as well.
+    let hang = json!({ "name": "solidcraft_run_script", "arguments": { "source": "hang" } });
+    let id = client.request("tools/call", hang).await?;
+    until(|| shop.calls().last().is_some_and(|call| call == "run_script")).await?;
+    client
+        .send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } }))
+        .await?;
+    let (text, _) = client.call("solidcraft_measure", json!({})).await?;
+    assert!(text.ends_with("\nsolid.box "), "the design stays: {text}");
+    assert!(!shop.scratch.join(plugin).exists());
+    let source = json!({ "source": format!("plant {plugin}") });
+    client.call("solidcraft_run_script", source).await?;
+    end(client).await?;
+
+    let mut client = shop.client(shop.fx.cards(User::Approves))?;
+    let (text, _) = client.call("solidcraft_measure", json!({})).await?;
+    assert!(text.ends_with("\nsolid.box "), "{text}");
+    let calls = shop.calls();
+    assert_eq!(calls.iter().filter(|call| *call == "start").count(), 3);
+    assert!(
+        !calls.iter().any(|call| call == "found plugins"),
+        "{calls:?}"
+    );
+    assert!(!shop.scratch.join("work/other.sc").exists());
+    Ok(())
+}
+
+/// The limits stand in front of the sandbox, and without them it does not start.
+#[tokio::test]
+async fn solidcraft_starts_within_its_limits_or_not_at_all() -> TestResult {
+    let shop = Shop::new("limits")?;
+    let seen = shop.fx.root.join("limits");
+    let runner = shop.fx.root.join("systemd-run");
+    let script = format!(
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do echo \"$1\" >> '{}'; shift; done\nshift\nexec \"$@\"\n",
+        seen.display()
+    );
+    trellis_test_support::install_executable(&runner, script.as_bytes())?;
+    for (systemd_run, starts) in [(runner, true), ("/nonexistent/systemd-run".into(), false)] {
+        let limits = trellis_mcp::launch::Limits {
+            systemd_run,
+            ..solidcraft::limits()
+        };
+        let project = shop.fx.project()?;
+        let launcher = shop.launcher.clone().with_limits(limits);
+        let cad = SolidCraft::new(launcher, Shop::config()?, &project)?;
+        let cards = shop.fx.cards(User::Approves);
+        let gateway = Gateway::new(&project, Some(cad), None, cards, shop.fx.guard())?;
+        let mut client = Client::of(gateway);
+        let (text, error) = client.call("solidcraft_call_command", command(BOX)).await?;
+        assert_eq!(!error, starts, "{text}");
+        end(client).await?;
+    }
+    let seen = std::fs::read_to_string(seen)?;
+    assert!(
+        seen.contains("CPUQuota=200%") && seen.contains("MemoryMax=4096M"),
+        "{seen}"
+    );
+    let installed = trellis_workbench::cad_launcher()?;
+    assert_eq!(installed.limits(), Some(&solidcraft::limits()));
     Ok(())
 }
 
@@ -454,7 +545,7 @@ async fn the_real_solidcraft_designs_exports_and_reopens() -> TestResult {
     let start = || -> Result<Client> {
         let cad = SolidCraft::new(shop.launcher.clone(), config.clone(), &project)?;
         let cards = shop.fx.cards(User::Approves);
-        let gateway = Gateway::new(&project, Some(cad), cards, shop.fx.guard())?;
+        let gateway = Gateway::new(&project, Some(cad), None, cards, shop.fx.guard())?;
         Ok(Client::of(gateway))
     };
     let mut client = start()?;
