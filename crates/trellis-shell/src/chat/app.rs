@@ -299,7 +299,7 @@ impl App {
             // else took over, such as the power menu. `Super+Ctrl+Space` is watched by the
             // compositor and does not need the focus.
             let key = self.held.key.take().is_some();
-            if std::mem::take(&mut self.held.button) || key {
+            if self.held.button.take().is_some() || key {
                 self.keep_talk();
             }
             // The user turned to something else: a share does not stay one press away.
@@ -369,7 +369,10 @@ impl App {
                 self.open();
                 self.talk(Talk::Chord);
             }
-            ChatAction::TalkEnd => self.talk(Talk::Release),
+            ChatAction::TalkEnd => {
+                let held = signal.held_ms.map(u64::from);
+                self.talk(Talk::Release(held.map(Duration::from_millis)));
+            }
             ChatAction::TalkKeep => self.keep_talk(),
             ChatAction::TalkDrop => {
                 self.hold.lift();
@@ -440,7 +443,7 @@ impl App {
                 self.run = None;
                 self.model.run_ended(&why);
                 self.end_question_if_done();
-                self.show_thread();
+                self.recheck_thread();
             }
         }
     }
@@ -746,8 +749,8 @@ impl App {
         }
     }
 
-    /// A key went down (`code` is its evdev code).
-    pub(super) fn key_pressed(&mut self, code: u32) {
+    /// A key went down (`code` is its evdev code) at `time`, in event time.
+    pub(super) fn key_pressed(&mut self, code: u32, time: u32) {
         self.settle_hold();
         let before = self.last_key;
         if !self.keyboard.is_control(code) {
@@ -774,20 +777,19 @@ impl App {
             }
         }
         if command == Command::Talk {
-            self.held.key = Some(code);
+            self.held.key = Some((code, time));
         }
         if !self.decide_by_key(&command, before) {
             self.perform(command);
         }
     }
 
-    /// The key with evdev code `code` went up.
-    pub(super) fn key_released(&mut self, code: u32) {
+    /// The key with evdev code `code` went up at `time`.
+    pub(super) fn key_released(&mut self, code: u32, time: u32) {
         self.settle_hold();
         self.keyboard.released(code);
-        if self.held.key == Some(code) {
-            self.held.key = None;
-            self.talk(Talk::Release);
+        if let Some((_, down)) = self.held.key.take_if(|(key, _)| *key == code) {
+            self.talk(Talk::release(down, time));
         }
     }
 
@@ -856,7 +858,7 @@ impl App {
                 self.model.new_conversation();
             }
             Hit::Talk => {
-                self.held.button = true;
+                self.held.button = Some(self.held.clicked);
                 self.talk(Talk::Press);
             }
             Hit::Unmute => self.unmute(),
@@ -884,8 +886,9 @@ impl App {
         }
     }
 
-    /// A pointer button went down at surface position `(x, y)`.
-    pub(super) fn pointer_pressed(&mut self, (x, y): (f64, f64)) {
+    /// A pointer button went down at surface position `(x, y)`, at `time` in event time.
+    pub(super) fn pointer_pressed(&mut self, (x, y): (f64, f64), time: u32) {
+        self.held.clicked = time;
         let scale = f64::from(self.scale);
         // Any click in the panel calls off a share that waits for its second press.
         if self.model.disarm() {
@@ -898,15 +901,15 @@ impl App {
     }
 
     /// The pointer button went up, wherever it is by now.
-    pub(super) fn pointer_released(&mut self) {
-        if std::mem::take(&mut self.held.button) {
-            self.talk(Talk::Release);
+    pub(super) fn pointer_released(&mut self, time: u32) {
+        if let Some(down) = self.held.button.take() {
+            self.talk(Talk::release(down, time));
         }
     }
 
     /// The pointer left while its button was down, or there is no pointer any more.
     pub(super) fn pointer_lost(&mut self) {
-        if std::mem::take(&mut self.held.button) {
+        if self.held.button.take().is_some() {
             self.keep_talk();
         }
     }
@@ -1072,6 +1075,7 @@ pub fn run_chat_panel(
         action: ChatAction::Toggle,
         blackout,
         locked: None,
+        held_ms: None,
     };
     // Before anything else: the compositor starts the panel, and a parent that ended is replaced.
     let compositor = rustix::process::getppid();

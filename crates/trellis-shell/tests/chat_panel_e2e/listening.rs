@@ -463,6 +463,52 @@ fn a_tap_never_leaves_the_microphone_open() -> TestResult {
     Ok(())
 }
 
+/// The panel hangs from before the release until long after it. How long the key was down is told
+/// by the events, so a tap is not sent. By the chord, the panel's key and its button.
+#[test]
+fn a_tap_is_a_tap_for_a_panel_that_hears_of_it_late() -> TestResult {
+    for way in 0..3 {
+        // A busy machine may take longer than a tap to open the microphone.
+        let tapped = (0..20).any(|_| late_tap(way).is_ok_and(|tapped| tapped));
+        assert!(tapped, "way {way}");
+    }
+    Ok(())
+}
+
+/// Taps while the panel hangs, and checks that nothing comes of it. `false` if it took too long
+/// for a tap, so that nothing was checked.
+fn late_tap(way: usize) -> Result<bool, Box<dyn std::error::Error>> {
+    let h = start("latetap", LISTEN)?;
+    h.open()?;
+    thread::sleep(HOLD);
+    let hang = Hang(h.lines("panel.pid").concat());
+    let pressed = Instant::now();
+    match way {
+        0 => h.talk_chord()?,
+        1 => {
+            h.evdev(CTRL, true)?;
+            h.evdev(SPACE, true)?;
+        }
+        _ => h.button(TALK_BUTTON, ButtonState::Pressed)?,
+    }
+    let _ = h.recording(1);
+    assert!(hang.signal("-STOP"));
+    if way == 2 {
+        h.button(TALK_BUTTON, ButtonState::Released)?;
+    } else {
+        h.evdev(SPACE, false)?;
+        h.evdev(CTRL, false)?;
+    }
+    let tapped = pressed.elapsed() < Duration::from_millis(280);
+    thread::sleep(HOLD);
+    drop(hang);
+    thread::sleep(Duration::from_secs(1));
+    h.assert_clean();
+    let nothing = h.lines("wavs").is_empty() && h.lines("asked").is_empty();
+    assert!(nothing || !tapped, "way {way}");
+    Ok(tapped)
+}
+
 /// However slow the start is, letting go ends it: before the panel runs, while the desktop is
 /// being told, and before the recorder has sent anything. Whether the panel has the keyboard
 /// does not matter; the compositor watches the key.

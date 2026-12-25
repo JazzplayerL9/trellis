@@ -71,6 +71,7 @@ impl Heard {
             action,
             blackout,
             locked,
+            held_ms: None,
         };
         (!empty).then_some(Self { signal, sure })
     }
@@ -248,6 +249,7 @@ mod tests {
         action: ChatAction::Toggle,
         blackout: None,
         locked: None,
+        held_ms: None,
     };
 
     struct Dir(PathBuf);
@@ -335,6 +337,7 @@ mod tests {
             action: ChatAction::Status,
             blackout: Some(true),
             locked: Some(false),
+            held_ms: None,
         };
         sender.send_to(status.encode().as_bytes(), &path)?;
         assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, sure(status));
@@ -370,6 +373,7 @@ mod tests {
             action: ChatAction::Status,
             blackout: Some(false),
             locked: Some(true),
+            held_ms: None,
         };
         UnixDatagram::unbound()?
             .send_to(lock.encode().as_bytes(), socket_path(&dir.0, "wayland-t"))?;
@@ -439,6 +443,7 @@ mod tests {
             action,
             blackout: Some(false),
             locked: Some(false),
+            held_ms: None,
         };
         let refused = [ChatAction::Talk, ChatAction::TalkEnd, ChatAction::Status].map(all_clear);
         assert_eq!(from_a_stranger("refused", &refused)?, []);
@@ -468,6 +473,7 @@ mod tests {
             action: ChatAction::Talk,
             blackout: Some(false),
             locked: Some(true),
+            held_ms: None,
         };
         assert_eq!(from_a_stranger("mixed", &[mixed])?, [lock]);
         Ok(())

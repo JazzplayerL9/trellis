@@ -15,8 +15,9 @@
 //!
 //! # Time
 //! The wall clock counts, because it goes on during sleep and across logins. If it was set back,
-//! the conversation ends as if that much time had passed ([`since`]); a wrong clock never deletes
-//! one, though ([`can_go_back`]).
+//! the conversation ends as if that much time had passed ([`since`]), but is not deleted for it
+//! ([`can_go_back`]). A clock that was set *forward* by more than [`KEPT_FOR`] does delete it:
+//! that looks the same as the time having passed.
 //!
 //! # How long an old one is kept
 //! One conversation is kept besides the current one, for [`KEPT_FOR`] after it ended. After
