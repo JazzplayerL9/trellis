@@ -607,6 +607,8 @@ accept_tools = []               # tools added by a Claude Code update that you a
 in a workshop chat (`/workshop FOLDER` in the chat panel): SolidCraft, if its entry says
 `workshop = "solidcraft"`. Copy it from [`mcp.example.toml`](./mcp.example.toml). Trellis sets its
 arguments, sandbox and limits itself; a workshop chat works without it too, with files only.
+SolidCraft does not start without a systemd user session and a process namespace. Ubuntu 24.04 blocks
+such namespaces (`kernel.apparmor_restrict_unprivileged_userns`); Arch Linux allows them.
 The format is described in
 [`crates/trellis-mcp/src/config.rs`](../crates/trellis-mcp/src/config.rs).
 
