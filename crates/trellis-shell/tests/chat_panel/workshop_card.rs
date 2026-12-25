@@ -48,10 +48,10 @@ fn ask(desk: &Desk, call: WorkshopCall) -> JoinHandle<Result<Heard, std::io::Err
     })
 }
 
-/// Terminal commands are not allowed here: a workshop chat does not need that.
+/// Nothing on the desktop is allowed here: a workshop chat does not need that.
 #[test]
 fn a_workshop_step_waits_for_ctrl_enter_and_escape_says_no() -> TestResult {
-    let desk = Desk::running("ws-card", "", Vec::new())?;
+    let desk = Desk::running("ws-card", "[ai.actions]\nallow = []\n", Vec::new())?;
     std::fs::create_dir(desk.h.dir.join("lamp"))?;
     desk.h.open()?;
     desk.h.type_text("/workshop ")?;
