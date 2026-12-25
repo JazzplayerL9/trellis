@@ -52,7 +52,8 @@ font_family = "sans-serif"      # any fontconfig name
 font_size_pt = 13.0             # 8 to 36
 ```
 
-Colours are `#RRGGBB` or `#RRGGBBAA`. Fullscreen windows have no rounded corners or border.
+Colours are `#RRGGBB` or `#RRGGBBAA`. Fullscreen windows have no rounded corners, border or
+shadow.
 
 ## Day and night
 
@@ -113,6 +114,11 @@ inner_gap_px = 8                # 0 to 128
 outer_gap_px = 10
 enable_window_swallowing = true # an app started in a terminal takes the terminal's place
 ```
+
+A window is fullscreen when its program asks for it (a video, `F11`, a game) or with
+`Super+Shift+F`; there is nothing to configure. It covers the bar. Notifications, the volume
+display, the launcher and the power menu still appear above it. A new tiled window, or moving the
+focus to one, ends fullscreen; a floating window that opens stays above it.
 
 ## Input
 
