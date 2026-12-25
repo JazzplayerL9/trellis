@@ -4,7 +4,10 @@ Trellis is a small Wayland desktop for Linux, written in Rust. It tiles your win
 an AI built in that you can ask about what is on your screen and that can arrange windows, open
 apps and change the volume for you. One key turns the AI off and keeps it off.
 
-![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
+![A desktop with one terminal. The chat panel opens, "Make me a 25 minute focus timer" is typed, and a running timer appears on the desktop. "Make it orange" turns it orange. Then trellis-conjure, typed in the terminal, adds a widget with processor and memory use.](./docs/screenshots/trellis-ai-demo.gif)
+
+*Asking for small desktop widgets, in the chat panel and in a terminal. The answers are Claude's own; waiting time is shortened.*
+
 
 > **State: an experiment that is used every day, on one laptop** (Arch Linux).
 > The tiling desktop, bar, launcher, lock screen and in-place upgrades work there. The AI
@@ -37,6 +40,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 - **The everyday parts:** launcher, notifications, volume and brightness display, system tray,
   lock screen with fingerprint, idle lock, stay-awake, startup programs, X11 apps, and a
   wallpaper that changes at sunset.
+
+![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
 
 ![The chat panel answering a question](./docs/screenshots/trellis-chat-panel.png)
 
