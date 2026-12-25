@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use common::{Fixture, TestResult, User, until};
 use serde_json::{Value, json};
 use trellis_workbench::NoCards;
+use trellis_workbench::approval::NOT_AVAILABLE;
 
 #[tokio::test]
 async fn reading_and_creating_are_free_and_marked_as_data() -> TestResult {
@@ -211,7 +212,8 @@ async fn without_cards_nothing_that_needs_one_happens() -> TestResult {
         ("delete_file", json!({ "path": "notes.md" })),
     ] {
         let (text, error) = client.call(tool, args).await?;
-        assert!(error && text.contains("cannot show one"), "{text}");
+        assert!(error);
+        assert_eq!(text, NOT_AVAILABLE);
     }
     assert_eq!(fx.file("notes.md").as_deref(), Some("a lamp\n"));
     Ok(())

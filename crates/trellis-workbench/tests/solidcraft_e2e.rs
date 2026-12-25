@@ -11,6 +11,7 @@ use common::{Client, FakeCards, Fixture, TestResult, User, until};
 use serde_json::{Value, json};
 use trellis_mcp::McpLauncher;
 use trellis_mcp::config::McpConfig;
+use trellis_workbench::approval::NOT_AVAILABLE;
 use trellis_workbench::solidcraft::{self, SolidCraft};
 use trellis_workbench::{Gateway, NoCards};
 
@@ -336,7 +337,8 @@ async fn without_cards_files_stay_put_and_nothing_is_exported() -> TestResult {
         ("solidcraft_export_file", "a.step"),
     ] {
         let (text, error) = client.call(tool, json!({ "path": path })).await?;
-        assert!(error && text.contains("cannot show one"), "{text}");
+        assert!(error);
+        assert_eq!(text, NOT_AVAILABLE);
     }
     assert_eq!(shop.calls(), ["start"]);
     Ok(())

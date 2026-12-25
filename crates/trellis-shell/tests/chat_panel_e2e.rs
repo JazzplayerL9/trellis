@@ -395,10 +395,10 @@ fn typing_workshop_binds_the_panel_to_a_folder() -> TestResult {
         "ask --events --workshop {} --origin panel-typed|a",
         folder.display()
     );
-    assert_eq!(h.lines("asked"), [
-            in_workshop.as_str(),
-            "ask --events --origin panel-typed|b"
-        ]);
+    assert_eq!(
+        h.lines("asked"),
+        [in_workshop.as_str(), "ask --events --origin panel-typed|b"]
+    );
     Ok(())
 }
 

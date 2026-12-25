@@ -477,8 +477,8 @@ async fn one_at_a_time_and_only_a_few() -> TestResult {
         ai.propose(ONE, "ls").await??;
         let swap = ai.propose(ONE, "rm x").await?;
         assert_eq!(code(&swap), Some(ActionErrorCode::RateLimited));
-        let mut offer = panel.offer().await?;
-        assert_eq!(text(&mut offer).command, "ls");
+        let offer = panel.offer().await?;
+        assert_eq!(offer.what.card_text().details, "ls");
         panel.result(&answer(&offer, false)).await??;
     }
     let more = ai.propose(ONE, "ls").await?;

@@ -135,9 +135,7 @@ impl Server {
         let text = answer
             .pointer("/result/content/0/text")
             .and_then(Value::as_str);
-        Ok(text
-            .ok_or_else(|| format!("no text: {answer}"))?
-            .to_owned())
+        Ok(text.ok_or_else(|| format!("no text: {answer}"))?.to_owned())
     }
 }
 

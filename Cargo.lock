@@ -4145,6 +4145,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trellis-ai",
+ "trellis-client",
  "trellis-comp",
  "trellis-proto",
  "trellis-rhai-host",
@@ -4226,6 +4227,7 @@ dependencies = [
  "trellis-mcp",
  "trellis-proto",
  "trellis-sandbox",
+ "trellis-supervisor",
  "trellis-test-support",
 ]
 

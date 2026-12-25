@@ -52,9 +52,10 @@ pub async fn propose(socket: &Path, question: String, command: String) -> Action
 }
 
 /// Asks the user, through the supervisor at `socket`, about `call`, a step of the workshop chat
-/// that answers `question`, and waits. Returns what they approved, which the caller has to
-/// compare with what it asked, or `None` if they did not approve. Dropping the future withdraws
-/// the question.
+/// that answers `question`, and waits.
+///
+/// Returns what they approved, which the caller has to compare with what it asked, or `None` if
+/// they did not approve. Dropping the future withdraws the question.
 ///
 /// # Errors
 /// As for [`act`], if the user could not be asked.

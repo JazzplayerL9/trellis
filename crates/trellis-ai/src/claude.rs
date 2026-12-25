@@ -366,7 +366,7 @@ mod tests {
     use trellis_proto::ActionGroup;
 
     fn args_of(provider: &ClaudeProvider, resume: Option<&str>) -> Vec<String> {
-        let config = McpConfig::new(&provider.desktop);
+        let config = McpConfig::new(&provider.server());
         let mcp = config.as_ref().map(McpConfig::value).unwrap_or_default();
         provider
             .args(resume, &[], mcp)

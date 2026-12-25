@@ -282,6 +282,25 @@ fn question(words: &[String]) -> Result<String, String> {
     Ok(prompt)
 }
 
+/// The server for a workshop chat about `project`.
+fn workshop_server(
+    project: &trellis_workbench::Project,
+    supervisor: &Path,
+    in_session: bool,
+) -> Result<WorkshopServer, String> {
+    let program = own_program("trellis-workbench-mcp");
+    let cad = trellis_workbench::cad_server(None)?;
+    let mut server = WorkshopServer::new(program, project, cad.as_ref(), supervisor, in_session);
+    server.question = panel_question();
+    Ok(server)
+}
+
+/// Ends the conversation kept in `store`.
+fn forget(store: &SessionStore) -> Result<(), String> {
+    store.forget_all().map_err(|e| e.to_string())?;
+    AskLedger::forget(store.dir()).map_err(|e| e.to_string())
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
         Command::New { workshop } => {
@@ -291,8 +310,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 trellis_workbench::start_afresh(&project)?;
                 store = workshop::store(&store, &project);
             }
-            store.forget_all().map_err(|e| e.to_string())?;
-            AskLedger::forget(store.dir()).map_err(|e| e.to_string())?;
+            forget(&store)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Memory {
@@ -353,23 +371,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 }
                 let project = workshop::project(&folder)?;
                 store = workshop::store(&store, &project);
-                let server = own_program("trellis-workbench-mcp");
-                let cad = trellis_workbench::cad_server(None)?;
-                let cad = cad.as_ref();
-                let mut server =
-                    WorkshopServer::new(server, &project, cad, &supervisor, in_session);
-                server.question = panel_question();
                 if new {
                     trellis_workbench::start_afresh(&project)?;
                 }
+                let server = workshop_server(&project, &supervisor, in_session)?;
                 providers.claude.workshop = Some(server);
                 chain = vec![AiProvider::Claude];
             }
             let chain: Vec<&dyn Provider> = chain.iter().map(|p| providers.get(*p)).collect();
 
             if new {
-                store.forget_all().map_err(|e| e.to_string())?;
-                AskLedger::forget(store.dir()).map_err(|e| e.to_string())?;
+                forget(&store)?;
             }
             let ledger = ledger(&store);
             let check = supervisor_check(supervisor, in_session).map_err(|e| e.to_string())?;
@@ -387,7 +399,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             };
             if in_workshop {
                 // Without memory: nothing about the user goes in, nothing from here is kept.
-                return Ok(answer(&asked, events));
+                return Ok(have_answered(&asked, events));
             }
             ask_with_memory(&config, &asked, origin, events)
         }
@@ -454,11 +466,11 @@ fn ask_with_memory(
         chain: &chain,
         ..*asked
     };
-    Ok(answer(&asked, events))
+    Ok(have_answered(&asked, events))
 }
 
 /// Has the providers answer.
-fn answer(asked: &Asked<'_>, events: bool) -> ExitCode {
+fn have_answered(asked: &Asked<'_>, events: bool) -> ExitCode {
     if events {
         converse_events(asked)
     } else {

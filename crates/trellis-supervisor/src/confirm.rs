@@ -565,7 +565,7 @@ mod tests {
         assert!(left.is_some_and(|left| left <= Duration::from_secs(10)));
         // A decision right after waking finds it too old, before any timer did.
         let late = desk.decide(panel.generation, asleep(61), id, &what, true);
-        assert_eq!(late.map_err(|e| e.code), Err(ActionErrorCode::NotFound));
+        assert_eq!(late.err().map(|e| e.code), Some(ActionErrorCode::NotFound));
         let more = desk.offer("a", what.clone());
         assert_eq!(more.map_err(|e| e.code), Err(ActionErrorCode::RateLimited));
 

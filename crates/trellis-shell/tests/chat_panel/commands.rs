@@ -29,9 +29,9 @@ const CONFIG: &str = "[ai.actions]\nallow = [\"terminal\"]\n\
                       [ai.voice]\nenabled = true\ncommand = [\"DIR/say\", \"{text}\"]\n";
 const COMMAND: &str = "sudo echo \"a b\" > 'c d'";
 /// A little more than what the panel waits before a decision counts.
-pub(super) const SETTLED: Duration = Duration::from_millis(1_300);
+pub const SETTLED: Duration = Duration::from_millis(1_300);
 
-pub(super) struct Desk {
+pub struct Desk {
     pub(super) h: Harness,
     stop: Arc<AtomicBool>,
     ticks: Option<JoinHandle<()>>,
