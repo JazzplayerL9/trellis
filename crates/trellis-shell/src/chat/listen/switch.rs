@@ -5,17 +5,20 @@
 //! this. The event loop learns of the same signal later, asks here before every step whether
 //! the message may still go on, and so cannot send what was cut off meanwhile.
 //!
-//! Only letting go of the key ends a message as one to send. Every other end is a [`Cut`].
+//! Only letting go of the key ends a message as one to send. Every other end is a [`Cut`], and
+//! so is a tap: how long the chord was down comes with the signal.
 //!
 //! # Research
 //! `PipeWire`'s and `systemd-logind`'s rule for shared devices is the same: whoever revokes
 //! access does it, and only then tells the user of the device (`Session.PauseDevice`).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use trellis_proto::chat_signal::ChatAction;
 
 use super::super::control::Heard;
+use super::TAP;
 use super::recorder::{Recorder, Stopper};
 
 /// An end the user did not mean as "send it".
@@ -67,7 +70,12 @@ impl Inner {
         }
     }
 
-    fn release(&mut self) {
+    fn release(&mut self, held: Option<Duration>) {
+        if held.is_some_and(|held| held < TAP) {
+            // Now, because a busy event loop could get the sound before it hears of this.
+            self.cut(Cut::Drop);
+            return;
+        }
         if let Some(message) = &mut self.message
             && message.cut.is_none()
         {
@@ -112,7 +120,8 @@ impl Switch {
         };
         match signal.action {
             ChatAction::TalkEnd if inner.message.as_ref().is_some_and(|m| m.chord) => {
-                inner.release();
+                let held = signal.held_ms.map(u64::from);
+                inner.release(held.map(Duration::from_millis));
             }
             ChatAction::TalkKeep => inner.cut(Cut::Keep),
             ChatAction::TalkDrop | ChatAction::Hide => inner.cut(Cut::Drop),
@@ -171,9 +180,9 @@ impl Switch {
         Ok(Some(recorder))
     }
 
-    /// The user let go.
+    /// The user let go, and it was no tap.
     pub fn release(&self) {
-        self.inner().release();
+        self.inner().release(None);
     }
 
     /// Ends the message under way without the user having let go.

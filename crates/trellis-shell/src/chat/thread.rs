@@ -95,6 +95,16 @@ impl Next {
     }
 }
 
+/// What the user chose with Ctrl+O.
+#[derive(Debug, Clone, Copy)]
+struct Choice {
+    what: Next,
+    at: Clock,
+    /// The number of the conversation it was about. Another one may take its place, and then
+    /// the choice says nothing about that one.
+    id: Option<u64>,
+}
+
 /// The answer, and what it is made from.
 #[derive(Debug, Clone, Default)]
 pub struct Thread {
@@ -104,8 +114,10 @@ pub struct Thread {
     answered: Option<Clock>,
     /// The number of the conversation on show.
     on_show: Option<u64>,
-    /// What the user chose, and when. It lasts as long as a conversation does.
-    chosen: Option<(Next, Clock)>,
+    /// What the user chose. It lasts as long as a conversation does.
+    chosen: Option<Choice>,
+    /// The conversation the question that was just sent is meant for, if it is known.
+    meant: Option<u64>,
     next: Next,
     /// It changed, and no frame has shown it since.
     untold: bool,
@@ -159,10 +171,10 @@ impl Thread {
 
     fn work_out(&mut self, now: Clock) -> Next {
         let there = |last: Option<_>| last.is_some_and(|l| can_go_back(l, self.limit, now.wall));
-        if let Some((what, at)) = self.chosen {
+        if let Some(Choice { what, at, id }) = self.chosen {
             let possible = match what {
-                Next::Previous => there(self.kept.previous),
-                _ => self.kept.current.is_some(),
+                Next::Previous => there(self.kept.previous) && self.kept.previous_id == id,
+                _ => self.kept.current.is_some() && self.kept.current_id == id,
             };
             if possible && !has_ended(now.passed(at), self.limit) {
                 return what;
@@ -179,20 +191,22 @@ impl Thread {
             (None, Some(here)) => here,
             (None, None) => return Next::Same,
         };
-        if has_ended(idle, self.limit) {
-            Next::Fresh {
+        // The one on show was put away, and can be fetched back.
+        let away = self.kept.previous_id == self.on_show && there(self.kept.previous);
+        match (has_ended(idle, self.limit), self.is_elsewhere()) {
+            (true, true) => Next::Fresh { back: away },
+            (true, false) => Next::Fresh {
                 back: there(self.kept.current),
-            }
-        } else if self
-            .on_show
-            .is_some_and(|id| self.kept.current_id.is_some_and(|c| c != id))
-        {
-            Next::Newer {
-                back: self.kept.previous_id == self.on_show && there(self.kept.previous),
-            }
-        } else {
-            Next::Same
+            },
+            (false, true) => Next::Newer { back: away },
+            (false, false) => Next::Same,
         }
+    }
+
+    /// Whether the current conversation is another one than the one on show.
+    fn is_elsewhere(&self) -> bool {
+        self.on_show
+            .is_some_and(|id| self.kept.current_id.is_some_and(|c| c != id))
     }
 
     /// The user wants the other conversation.
@@ -201,17 +215,28 @@ impl Thread {
     /// Why there is no other, for the user.
     pub fn switch(&mut self, now: Clock) -> Result<(), &'static str> {
         let previous = self.kept.previous;
-        self.chosen = match self.next {
-            Next::Fresh { back: true } => Some((Next::Continue, now)),
+        let what = match self.next {
+            // "The old one" is what the user sees.
+            Next::Fresh { back: true } if self.is_elsewhere() => Some(Next::Previous),
+            Next::Fresh { back: true } => Some(Next::Continue),
             Next::Fresh { back: false } => return Err("The last conversation is gone"),
             Next::Continue | Next::Previous => None,
             Next::Newer { back: false } => return Err("The conversation above is gone"),
-            Next::Newer { back: true } => Some((Next::Previous, now)),
+            Next::Newer { back: true } => Some(Next::Previous),
             Next::Same if previous.is_some_and(|l| can_go_back(l, self.limit, now.wall)) => {
-                Some((Next::Previous, now))
+                Some(Next::Previous)
             }
             Next::Same => return Err("There is no earlier conversation to go back to"),
         };
+        self.chosen = what.map(|what| Choice {
+            what,
+            at: now,
+            id: if what == Next::Previous {
+                self.kept.previous_id
+            } else {
+                self.kept.current_id
+            },
+        });
         self.settle(now);
         self.untold = false;
         Ok(())
@@ -230,12 +255,19 @@ impl Thread {
 
     /// A question was sent: its conversation is the current one now.
     pub const fn sent(&mut self) {
+        self.meant = match self.next {
+            Next::Same | Next::Continue => self.on_show,
+            // They change the conversation anyway.
+            Next::Fresh { .. } | Next::Newer { .. } | Next::Previous => None,
+        };
         (self.chosen, self.next, self.untold) = (None, Next::Same, false);
     }
 
-    /// The conversation on show is the one numbered `id`.
-    pub const fn show(&mut self, id: Option<u64>) {
-        self.on_show = id;
+    /// The question went to conversation `id`, which is on show now. Returns whether that is
+    /// where the user was told it would go: somebody else may have moved it at the last moment.
+    pub fn arrived(&mut self, id: u64) -> bool {
+        self.on_show = Some(id);
+        self.meant.take().is_none_or(|meant| meant == id)
     }
 
     /// The answer to it ended.
@@ -282,12 +314,8 @@ impl App {
         }
     }
 
-    /// The answer to a question from here ended: the conversation it went to is on show.
-    pub(super) fn show_thread(&mut self) {
-        if !self.model.is_fresh() && self.model.workshop().is_none() {
-            let kept = folder().map_or_else(Kept::default, |dir| Kept::read(&dir));
-            self.model.thread.show(kept.current_id);
-        }
+    /// The answer to a question from here ended, so another one may go elsewhere.
+    pub(super) const fn recheck_thread(&mut self) {
         self.thread_seen = None;
     }
 
@@ -471,7 +499,7 @@ mod tests {
         };
         let mut t = Thread::default();
         assert!(!t.look(with(1, None), HALF, now), "nothing is on show");
-        t.show(Some(1));
+        assert!(t.arrived(1), "nobody said another one");
         assert!(!t.look(with(1, None), HALF, now));
         // A terminal asked, after a while.
         assert!(t.look(with(2, Some(1)), HALF, now));
@@ -485,6 +513,74 @@ mod tests {
         assert!(t.switch(now).is_err(), "that would be yet another one");
         t.look(with(3, Some(2)), HALF, at(start, 30));
         assert_eq!(t.next(), OLD);
+    }
+
+    /// The user looks at 1 and chose about 1; a terminal puts it away and starts 2.
+    #[test]
+    fn a_choice_is_about_one_conversation_only() {
+        let start = Clock::now();
+        let with = |current: (u64, u32), previous: Option<u64>| Kept {
+            current_id: Some(current.0),
+            previous_id: previous,
+            ..kept(Some(at(start, current.1)), previous.map(|_| start))
+        };
+        let now = at(start, 31);
+        for on_show in [None, Some(1)] {
+            let mut t = Thread::default();
+            on_show.map(|id| t.arrived(id));
+            t.look(with((1, 0), Some(7)), HALF, now);
+            assert_eq!(t.next(), OLD);
+            assert_eq!(t.switch(now), Ok(()));
+            assert_eq!(t.next(), Next::Continue);
+            t.look(with((2, 31), Some(1)), HALF, now);
+            let newer = Next::Newer { back: true };
+            assert_eq!(t.next(), on_show.map_or(Next::Same, |_| newer));
+            assert!(!t.is_told(), "before anything is sent");
+        }
+        // The same for going back: another one is the one before now.
+        let mut t = Thread::default();
+        t.arrived(1);
+        t.look(with((1, 31), Some(7)), HALF, now);
+        assert_eq!(t.switch(now), Ok(()));
+        assert_eq!(t.next(), Next::Previous);
+        t.look(with((1, 31), Some(8)), HALF, now);
+        assert_eq!(t.next(), Next::Same);
+        assert!(!t.is_told());
+    }
+
+    /// The one started elsewhere ended, too. "The old one" is still the one the user sees.
+    #[test]
+    fn going_on_never_means_one_the_user_has_not_seen() {
+        let start = Clock::now();
+        let now = at(start, 40);
+        for (previous, back) in [(1, true), (7, false)] {
+            let mut t = Thread::default();
+            t.arrived(1);
+            let kept = Kept {
+                current_id: Some(2),
+                previous_id: Some(previous),
+                ..kept(Some(start), Some(start))
+            };
+            t.look(kept, HALF, now);
+            assert_eq!(t.next(), Next::Fresh { back });
+            assert_eq!(t.switch(now).is_ok(), back);
+            assert_eq!(t.next() == Next::Previous, back);
+        }
+    }
+
+    #[test]
+    fn a_question_that_went_elsewhere_is_noticed() {
+        let mut t = Thread::default();
+        t.sent();
+        assert!(t.arrived(1), "the first one");
+        t.sent();
+        assert!(t.arrived(1));
+        t.sent();
+        assert!(!t.arrived(2), "moved at the last moment");
+        t.sent();
+        assert!(t.arrived(2), "that one is on show now");
+        t.reset();
+        assert!(t.arrived(3), "Ctrl+N");
     }
 
     #[test]

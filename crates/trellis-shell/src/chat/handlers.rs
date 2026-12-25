@@ -242,16 +242,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 key,
                 state: WEnum::Value(wl_keyboard::KeyState::Pressed),
                 serial,
-                ..
+                time,
             } if app.panel.is_some() => {
                 app.serial = serial;
-                app.key_pressed(key);
+                app.key_pressed(key, time);
             }
             wl_keyboard::Event::Key {
                 key,
                 state: WEnum::Value(wl_keyboard::KeyState::Released),
+                time,
                 ..
-            } => app.key_released(key),
+            } => app.key_released(key, time),
             _ => {}
         }
     }
@@ -277,12 +278,16 @@ impl PointerHandler for App {
                 PointerEventKind::Press {
                     button: 0x110,
                     serial,
-                    ..
+                    time,
                 } => {
                     self.serial = *serial;
-                    self.pointer_pressed(event.position);
+                    self.pointer_pressed(event.position, *time);
                 }
-                PointerEventKind::Release { button: 0x110, .. } => self.pointer_released(),
+                PointerEventKind::Release {
+                    button: 0x110,
+                    time,
+                    ..
+                } => self.pointer_released(*time),
                 PointerEventKind::Leave { .. } => self.pointer_lost(),
                 PointerEventKind::Axis { vertical, .. } => self.scrolled(axis_lines(vertical)),
                 _ => {}
