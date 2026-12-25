@@ -14,9 +14,6 @@ use trellis_proto::{LayoutKind, PrivacyState};
 /// close it when Privacy Blackout engages, and skip it in reload checkpoints.
 pub const NOTE_POPUP_APP_ID: &str = "trellis-note";
 
-/// Wayland `app_id` of the tools drawer (`trellis-shell --drawer`).
-pub const DRAWER_APP_ID: &str = "trellis-drawer";
-
 /// Longest window title (in characters) passed to the note popup as its hint.
 pub const MAX_NOTE_TITLE_CHARS: usize = 256;
 
@@ -207,7 +204,7 @@ pub enum CompositorAction {
     /// Open the quick-note popup about the focused window (`Super+N`); refused during
     /// Privacy Blackout because notes go to the AI workshop.
     OpenNotePopup,
-    /// Launch the Rhai ephemeral-tool slide-out drawer (`Super+Shift+D`).
+    /// Open or close the drawer of the user's widgets (`Super+Shift+D`).
     SpawnDrawer,
     /// Lock the active Wayland session via `trellis-shell --lock` (`Super+Shift+L`).
     LockSession,
@@ -257,7 +254,7 @@ pub enum ActionOutcome {
     /// Request the Wayland frontend to spawn the `Super+N` quick-note popup about the given
     /// window (`None`: no window was focused). Never produced during Privacy Blackout.
     NotePopupRequested(Option<NoteTarget>),
-    /// Request the Wayland frontend to spawn the Rhai slide-out drawer (`Super+Shift+D`).
+    /// Request the Wayland frontend to open or close the drawer (`Super+Shift+D`).
     SpawnDrawerRequested,
     /// Request the Wayland frontend to lock the session via `trellis-shell --lock`.
     LockSessionRequested,
@@ -275,6 +272,9 @@ pub enum ActionOutcome {
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
+
+/// The chord for [`CompositorAction::SpawnDrawer`], as log messages name it.
+pub const DRAWER_SHORTCUT: &str = "Super+Shift+D";
 
 /// Resolves a physical or simulated `(KeyModifiers, KeySymbol)` chord into a
 /// [`CompositorAction`].
@@ -538,6 +538,23 @@ mod tests {
             resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('l')),
             Some(CompositorAction::LockSession)
         );
+    }
+
+    #[test]
+    fn the_logged_drawer_shortcut_is_the_one_that_opens_it() -> Result<(), &'static str> {
+        let (mods, key) = DRAWER_SHORTCUT.rsplit_once('+').ok_or("no modifiers")?;
+        let mods = match mods {
+            "Super" => KeyModifiers::SUPER,
+            "Super+Shift" => KeyModifiers::SUPER_SHIFT,
+            "Super+Ctrl" => KeyModifiers::SUPER_CTRL,
+            _ => return Err("unknown modifiers"),
+        };
+        let key = key.chars().next().ok_or("no key")?.to_ascii_lowercase();
+        assert_eq!(
+            resolve_keybind(mods, KeySymbol::Letter(key)),
+            Some(CompositorAction::SpawnDrawer)
+        );
+        Ok(())
     }
 
     #[test]

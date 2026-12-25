@@ -3,6 +3,7 @@
 //! `trellis-ai`, exactly as `trellis-desktop-mcp` would.
 
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 
@@ -253,6 +254,8 @@ impl Desk {
     /// Starts the real widget process with one floating widget, and waits until it has drawn.
     fn float_a_widget(&mut self) -> TestResult {
         let dir = &self.h.dir;
+        // The widget process takes no other runtime directory.
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         let store = WidgetStore::open(
             &dir.join("data/trellis/tools.db"),
             &dir.join("config/trellis/sprouts"),
@@ -501,11 +504,18 @@ fn keys_for_the_power_menu_are_not_for_the_card() -> TestResult {
 }
 
 /// A real widget process, started while the card is up, with a floating widget in the corner
-/// where the panel is.
+/// where the panel is. (That nothing else gets in front either, once the panel is on the layer
+/// it goes to, is tested in `trellis-comp`'s `layer_shell_e2e`.)
 #[test]
 fn a_widget_made_later_is_below_the_card() -> TestResult {
     let mut desk = Desk::start("cmd-widget")?;
+    let in_front = |desk: &Desk| {
+        let srv = desk.h.srv.lock();
+        srv.is_ok_and(|srv| srv.chat_panel_is_in_front())
+    };
+    assert!(!in_front(&desk));
     desk.propose();
+    assert!(in_front(&desk));
     thread::sleep(SETTLED);
     assert!(desk.covered()? < 1_000);
     desk.float_a_widget()?;
@@ -513,9 +523,9 @@ fn a_widget_made_later_is_below_the_card() -> TestResult {
     let [run, _] = desk.buttons()?;
     desk.h.click(run)?;
     assert!(wait_until(|| desk.h.dir.join("ran").exists()));
-    // Without the card the panel is where it was, and the widget in front of it.
+    // Without the card the panel is where it was.
     assert!(wait_until(|| !desk.shows_card()));
-    assert!(wait_until(|| desk.covered().is_ok_and(|n| n > 5_000)));
+    assert!(wait_until(|| !in_front(&desk)));
     Ok(())
 }
 

@@ -11,9 +11,7 @@ use trellis_proto::{
     LayoutKind, OutputState, ProtoError, Rect, TrellisConfig, WindowSummary, WmState,
 };
 
-use crate::actions::{
-    ActionOutcome, CompositorAction, DRAWER_APP_ID, NOTE_POPUP_APP_ID, NoteTarget,
-};
+use crate::actions::{ActionOutcome, CompositorAction, NOTE_POPUP_APP_ID, NoteTarget};
 use crate::headless_render::Framebuffer;
 use crate::layout::{LayoutParams, center_rect, solve_layout};
 use crate::privacy::PrivacyGate;
@@ -159,20 +157,12 @@ impl ManagedWindow {
 /// floats them at map time. This late path covers clients that set (or change) their
 /// `app_id` after mapping, and callers that map with an empty `app_id` first. The `Super+N`
 /// quick-note popup is a single text line, so it gets a short strip instead of the
-/// launcher-sized default. The tools drawer is a tall, narrow panel; its toolkit
-/// goes back to the 380x620 it asked for whatever it is told, so the frame is that size plus
-/// the borders around it.
-fn late_float_size(app_id: &str, border_px: u16) -> (u32, u32) {
-    match app_id {
-        NOTE_POPUP_APP_ID => (640, 140),
-        DRAWER_APP_ID => {
-            let borders = u32::from(border_px).saturating_mul(2);
-            (
-                380_u32.saturating_add(borders),
-                620_u32.saturating_add(borders),
-            )
-        }
-        _ => (680, 440),
+/// launcher-sized default.
+fn late_float_size(app_id: &str) -> (u32, u32) {
+    if app_id == NOTE_POPUP_APP_ID {
+        (640, 140)
+    } else {
+        (680, 440)
     }
 }
 
@@ -435,7 +425,6 @@ impl CompositorCore {
     ///
     /// Returns `true` if the geometry changed.
     pub fn center_rule_floated_window(&mut self, id: u64) -> bool {
-        let border_px = self.config.theme.border_px;
         let work = self.windows.get(&id).and_then(|win| {
             self.outputs
                 .get(&win.output)
@@ -447,7 +436,7 @@ impl CompositorCore {
         if !win.floating || win.fullscreen {
             return false;
         }
-        let (float_w, float_h) = late_float_size(&win.app_id, border_px);
+        let (float_w, float_h) = late_float_size(&win.app_id);
         let centered = center_rect(area, float_w, float_h);
         let changed = win.geometry != centered;
         win.geometry = centered;
@@ -524,7 +513,6 @@ impl CompositorCore {
             return (false, false);
         };
 
-        let border_px = self.config.theme.border_px;
         let mut needs_relayout = false;
         if app_id_changed && !was_floating {
             let outcome = self
@@ -538,7 +526,7 @@ impl CompositorCore {
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.floating = true;
                     if let Some(area) = work {
-                        let (float_w, float_h) = late_float_size(&cur_app_id, border_px);
+                        let (float_w, float_h) = late_float_size(&cur_app_id);
                         win.geometry = center_rect(area, float_w, float_h);
                     }
                     needs_relayout = true;
@@ -2340,13 +2328,6 @@ mod tests {
         assert!(
             !core.center_rule_floated_window(note),
             "already centered: nothing changes"
-        );
-        let drawer = core.map_window(spec(DRAWER_APP_ID));
-        assert!(core.center_rule_floated_window(drawer));
-        assert_eq!(
-            geometry_of(&core, drawer),
-            Some(center_rect(work, 384, 624)),
-            "the tools drawer fills its frame: no wallpaper beside it"
         );
         let shell = core.map_window(spec("trellis-safe-shell"));
         assert!(core.center_rule_floated_window(shell));

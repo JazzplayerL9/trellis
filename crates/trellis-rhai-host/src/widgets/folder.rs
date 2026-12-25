@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{Result, RhaiHostError};
 use crate::sandbox::MAX_SCRIPT_BYTES;
 
-use super::MAX_WIDGETS;
+use super::MAX_TOOLS;
 
 /// A script file in the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +40,7 @@ pub(super) fn read(dir: &Path) -> Result<Option<Vec<ScriptFile>>> {
         }
     }
     names.sort();
-    names.truncate(MAX_WIDGETS);
+    names.truncate(MAX_TOOLS);
     Ok(Some(
         names
             .into_iter()
@@ -65,6 +65,16 @@ fn read_script(path: &Path) -> Option<String> {
         .read_to_string(&mut script)
         .ok()?;
     (script.len() <= MAX_SCRIPT_BYTES).then_some(script)
+}
+
+/// The script in the file `name`, if there is a usable one.
+pub(super) fn script(dir: &Path, name: &str) -> Option<String> {
+    read_script(&dir.join(name))
+}
+
+/// Whether there is certainly no file `name`: any other trouble must not look like a deletion.
+pub(super) fn is_gone(dir: &Path, name: &str) -> bool {
+    matches!(dir.join(name).symlink_metadata(), Err(err) if err.kind() == ErrorKind::NotFound)
 }
 
 /// Writes `script` to `name` in `dir`, all or nothing. With `replace`, over what is there;
@@ -116,5 +126,19 @@ fn io(path: &Path, source: std::io::Error) -> RhaiHostError {
     RhaiHostError::Io {
         path: path.to_path_buf(),
         source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_file_that_is_certainly_missing_is_gone() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(is_gone(here, "no-such-file.rhai"));
+        assert!(!is_gone(here, "Cargo.toml"));
+        // The folder cannot be looked into: here because it is a file.
+        assert!(!is_gone(&here.join("Cargo.toml"), "x.rhai"));
     }
 }

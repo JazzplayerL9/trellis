@@ -56,7 +56,8 @@ use smithay::wayland::shell::wlr_layer::{
 };
 use smithay::wayland::viewporter::ViewportCachedState;
 use trellis_proto::Rect;
-use trellis_proto::chat_signal::CHAT_PANEL_NAMESPACE;
+use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, DRAWER_NAMESPACE};
+use trellis_proto::conjure::WIDGET_NAMESPACE;
 
 use super::{CapturedShmBuffer, FloatingShmPlacement, HeadlessWaylandState};
 use crate::layer_geometry::{
@@ -98,7 +99,7 @@ pub(super) fn has_namespace(surface: &LayerSurface, namespace: &str) -> bool {
 }
 
 /// The committed (current) layer state of `surface`.
-fn cached_state(surface: &LayerSurface) -> LayerSurfaceCachedState {
+pub(super) fn cached_state(surface: &LayerSurface) -> LayerSurfaceCachedState {
     with_states(surface.wl_surface(), |states| {
         *states
             .cached_state
@@ -276,6 +277,8 @@ impl HeadlessWaylandState {
     /// keyboard exclusively (a menu), because then the panel gets no keys. Both painting and
     /// the pointer use this order. A client is known by its namespace alone, so another program
     /// that calls itself the chat panel gets the same place.
+    ///
+    /// A widget, whose looks an AI wrote, comes before everything else on its layer.
     fn free_layers_in_paint_order(
         &self,
         above: bool,
@@ -298,9 +301,10 @@ impl HeadlessWaylandState {
         };
         let menu = self.exclusive_keyboard_layer();
         let raised = |ls: &LayerSurface, layer: Layer| match layer {
-            Layer::Overlay if menu.as_ref() == Some(ls.wl_surface()) => 2_u8,
-            Layer::Overlay if has_namespace(ls, CHAT_PANEL_NAMESPACE) => 1,
-            _ => 0,
+            _ if has_namespace(ls, WIDGET_NAMESPACE) => 0_u8,
+            Layer::Overlay if menu.as_ref() == Some(ls.wl_surface()) => 3,
+            Layer::Overlay if has_namespace(ls, CHAT_PANEL_NAMESPACE) => 2,
+            _ => 1,
         };
         // Stable: other surfaces on the same layer keep creation order.
         found.sort_by_key(|(ls, _, layer)| (rank(*layer), raised(ls, *layer)));
@@ -426,14 +430,18 @@ impl HeadlessWaylandState {
         self.on_demand_layer.take().is_some()
     }
 
-    /// Focuses the chat panel when it appears (its first commit with content).
-    pub(super) fn focus_new_chat_panel(&mut self, layer: &LayerSurface) {
+    /// Focuses the chat panel or the drawer when it appears (its first commit with content).
+    pub(super) fn focus_new_panel(&mut self, layer: &LayerSurface) {
         let surface = layer.wl_surface();
-        if has_namespace(layer, CHAT_PANEL_NAMESPACE)
-            && self.seen_chat_panel.as_ref() != Some(&surface.id())
+        let name = [CHAT_PANEL_NAMESPACE, DRAWER_NAMESPACE]
+            .into_iter()
+            .find(|name| has_namespace(layer, name));
+        // One entry each: with both open, neither may take the keyboard back at every frame.
+        if let Some(name) = name
+            && self.seen_panels.get(name) != Some(&surface.id())
             && self.is_on_demand(surface)
         {
-            self.seen_chat_panel = Some(surface.id());
+            self.seen_panels.insert(name, surface.id());
             self.on_demand_layer = Some(surface.clone());
         }
     }

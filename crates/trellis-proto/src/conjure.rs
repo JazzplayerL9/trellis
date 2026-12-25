@@ -49,6 +49,16 @@ impl ConjureConfig {
     }
 }
 
+/// Namespace of the widgets' layer surfaces. The compositor keeps them under every other surface
+/// of their layer, so none can cover the drawer, the chat panel or anything else of the desktop's.
+pub const WIDGET_NAMESPACE: &str = "trellis-widget";
+
+/// What the AI is asked when the user wants the widget `wish`, from the drawer or the command line.
+#[must_use]
+pub fn wish_prompt(wish: &str) -> String {
+    format!("Conjure a desktop widget for me: {wish}")
+}
+
 /// Longest widget name the audit log takes, in bytes.
 pub const MAX_LOGGED_NAME: usize = 48;
 
@@ -86,9 +96,9 @@ pub enum ConjureStep {
     Create,
     /// Change a widget.
     Update,
-    /// Dismiss a widget.
+    /// Take a widget off the screen.
     Remove,
-    /// Bring a dismissed widget back.
+    /// Put a widget back on the screen.
     Restore,
 }
 
@@ -99,7 +109,7 @@ impl ConjureStep {
         match self {
             Self::Create => "May conjure a widget.",
             Self::Update => "May change a widget.",
-            Self::Remove => "May dismiss a widget.",
+            Self::Remove => "May take a widget off the screen.",
             Self::Restore => "May bring a widget back.",
         }
     }

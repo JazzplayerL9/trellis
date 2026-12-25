@@ -1391,6 +1391,7 @@ fn initialize_wayland_for_drm(
         crate::logind::LogindBus::system(),
         power_button::user_lingers(),
     );
+    server.enable_locked_hint(crate::logind::LogindBus::system());
     server.enable_screen_power();
     let _ = consume_reload_trigger(runtime_dir);
     if let Some(ckpt) = take_reload_checkpoint(runtime_dir) {

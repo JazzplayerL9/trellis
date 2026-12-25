@@ -73,7 +73,7 @@ pub enum ActionGroup {
     Volume,
     /// Set the screen brightness.
     Brightness,
-    /// Conjure desktop widgets, change them and dismiss them (`trellis-conjure`).
+    /// Conjure desktop widgets, change them and take them off the screen (`trellis-conjure`).
     Conjure,
     /// Ask a window to close (off by default: an app may discard unsaved work).
     #[serde(alias = "close_window")]

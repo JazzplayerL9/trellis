@@ -9,13 +9,15 @@ pub const USAGE: &str = "\
 Conjure small live widgets onto the desktop.
 
   trellis-conjure WHAT YOU WANT   ask the desktop's AI for a widget, or to change one
-  trellis-conjure list            the widgets on the desktop, and the dismissed ones
+  trellis-conjure list            the widgets on the screen, your other tools, and the
+                                  recently closed ones
   trellis-conjure show NAME       one widget's details and script
-  trellis-conjure keep NAME       keep it; widgets are temporary until you do
-  trellis-conjure remove NAME     dismiss it (it can be brought back)
-  trellis-conjure restore NAME    bring a dismissed one back
+  trellis-conjure keep NAME       keep it in your tools; widgets are temporary until you do
+  trellis-conjure close NAME      take it off the screen; one you kept stays in your tools
+  trellis-conjure restore NAME    put it back on the screen
 
-Quote a NAME of several words. On the desktop, right-click a widget for its menu.
+Quote a NAME of several words. Right-click a widget for its menu, or press Super+Shift+D for
+all of them, with pictures. Deleting one for good is done there.
 Example: trellis-conjure a battery widget with a countdown to 5 PM";
 
 /// What to do.
@@ -55,10 +57,10 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
             name: None,
         }),
         ["show", name] => tool("read_widget", name),
-        ["remove" | "dismiss", name] => tool("remove_widget", name),
+        ["close" | "remove" | "dismiss", name] => tool("remove_widget", name),
         ["restore", name] => tool("restore_widget", name),
         ["keep", name] => Ok(Request::Keep((*name).to_owned())),
-        [command @ ("show" | "keep" | "remove" | "dismiss" | "restore")] => {
+        [command @ ("show" | "keep" | "close" | "remove" | "dismiss" | "restore")] => {
             Err(format!("{command} which widget? Try: trellis-conjure list"))
         }
         [first, ..] if first.starts_with('-') => Err(format!(
@@ -87,13 +89,20 @@ mod tests {
         assert_eq!(of(&[]), Ok(Request::Help));
         assert_eq!(of(&["list"]), tool("list_widgets", None));
         assert_eq!(of(&["show", "Tea"]), tool("read_widget", Some("Tea")));
-        assert_eq!(of(&["remove", "tea"]), tool("remove_widget", Some("tea")));
+        for word in ["close", "remove", "dismiss"] {
+            assert_eq!(of(&[word, "tea"]), tool("remove_widget", Some("tea")));
+        }
         assert_eq!(of(&["restore", "tea"]), tool("restore_widget", Some("tea")));
         assert_eq!(of(&["keep", "tea"]), Ok(Request::Keep("tea".to_owned())));
         let wish = |text: &str| Ok(Request::Ask(text.to_owned()));
         assert_eq!(of(&["show", "me", "a", "clock"]), wish("show me a clock"));
         assert_eq!(of(&["list my windows"]), wish("list my windows"));
-        assert!(of(&["keep"]).is_err());
+        assert!(of(&["keep"]).is_err() && of(&["close"]).is_err());
+        assert_eq!(
+            of(&["delete", "tea"]),
+            wish("delete tea"),
+            "no such command"
+        );
         assert!(of(&["--lsit"]).is_err());
     }
 }

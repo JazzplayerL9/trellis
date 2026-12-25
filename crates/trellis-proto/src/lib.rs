@@ -84,7 +84,7 @@ pub use ai_actions::{
 };
 pub use config::{
     DEFAULT_CLOCK_FORMAT, DEFAULT_WORKSHOP_NOTE_COMMAND, DisplayConfig, TrellisConfig,
-    WorkshopConfig, format_clock, is_valid_clock_format,
+    WorkshopConfig, format_clock, is_twelve_hour_clock, is_valid_clock_format,
 };
 pub use contracts::{CURRENT_PROTOCOL_VERSION, CompositorBackend, ConfigStore, ProtocolVersion};
 pub use error::ProtoError;

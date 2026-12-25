@@ -856,7 +856,8 @@ impl Host {
         (self.wake)();
     }
 
-    /// Rebuilds the bar's view of every item (resolving icons) and wakes the bar.
+    /// Rebuilds the bar's view of every item (resolving icons), and wakes the bar if it changed:
+    /// some apps announce the same icon again and again.
     fn publish(&mut self) {
         let icon_px = self.icon_px;
         let mut views = Vec::with_capacity(self.items.len());
@@ -876,6 +877,9 @@ impl Host {
             });
         }
         if let Ok(mut m) = self.model.lock() {
+            if m.items == views && m.icon_px == icon_px {
+                return;
+            }
             m.items = views;
             m.icon_px = icon_px;
             if m.menu

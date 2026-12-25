@@ -139,15 +139,13 @@ pub enum Control {
     UndoAi,
     /// Float it above windows, or put it back.
     Float(bool),
-    /// Put it away.
-    Dismiss,
-    /// Forget it: the first click asks, the second does it.
-    Forget,
+    /// Take it off the screen.
+    Close,
 }
 
 /// One thing to draw.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Mark {
+pub(crate) enum Mark {
     Text {
         x: u32,
         baseline: u32,
@@ -230,14 +228,14 @@ fn shift_points(points: &mut [Point], dx: f64, dy: f64) {
 pub struct Scene {
     /// Size in buffer pixels.
     pub size: (u32, u32),
-    pub(super) marks: Vec<Mark>,
+    pub(crate) marks: Vec<Mark>,
     /// Clickable areas.
     pub hits: Vec<(Area, Control)>,
 }
 
 impl Scene {
     /// Adds `other` with its corner at `(dx, dy)`. The size is left alone.
-    pub(super) fn place(&mut self, other: Self, dx: u32, dy: u32) {
+    pub(crate) fn place(&mut self, other: Self, dx: u32, dy: u32) {
         self.marks.extend(other.marks.into_iter().map(|mut mark| {
             mark.shift(dx, dy);
             mark

@@ -13,7 +13,9 @@
 //! | [`scene`], [`paint`] | from a script's elements to pixels |
 //! | [`place`] | free places, keeping widgets on the screen |
 //! | [`tool`], [`preview`] | what the desktop's AI asks for, and pictures of the result |
+//! | [`previews`] | small pictures for the drawer ([`crate::gallery`]) |
 //! | [`system`] | CPU, memory and temperature readings |
+//! | `steady` | a clock that cannot jump forward |
 //!
 //! Scripts, their limits, the archive and the folder belong to [`trellis_rhai_host`].
 //!
@@ -41,7 +43,9 @@ mod handlers;
 pub mod paint;
 pub mod place;
 pub mod preview;
+pub mod previews;
 pub mod scene;
+mod steady;
 pub mod system;
 pub mod tool;
 

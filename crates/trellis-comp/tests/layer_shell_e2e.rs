@@ -1205,7 +1205,8 @@ fn nothing_covers_the_chat_panel_on_overlay_while_it_has_the_keyboard() -> TestR
             let above = create_layer(
                 client,
                 queue,
-                "trellis-widget",
+                // Not a widget: those are below everything on their layer anyway.
+                "someone-else",
                 layer,
                 Anchor::Bottom | Anchor::Right,
                 (260, 300),

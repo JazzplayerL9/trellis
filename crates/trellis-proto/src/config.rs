@@ -1506,6 +1506,21 @@ pub fn is_valid_clock_format(fmt: &str) -> bool {
     StrftimeItems::new(fmt).all(|item| !matches!(item, Item::Error))
 }
 
+/// Whether the clock `fmt` counts to twelve (`%I`, `%l`, `%p`). Other times on the desktop follow
+/// it. An unusable `fmt` stands for [`DEFAULT_CLOCK_FORMAT`], as in [`format_clock`].
+#[must_use]
+pub fn is_twelve_hour_clock(fmt: &str) -> bool {
+    use chrono::format::{Fixed, Item, Numeric, StrftimeItems};
+    is_valid_clock_format(fmt)
+        && StrftimeItems::new(fmt).any(|item| {
+            matches!(
+                item,
+                Item::Numeric(Numeric::Hour12, _)
+                    | Item::Fixed(Fixed::LowerAmPm | Fixed::UpperAmPm)
+            )
+        })
+}
+
 /// Formats `time` with `fmt`, never panicking.
 ///
 /// Falls back to [`DEFAULT_CLOCK_FORMAT`] when `fmt` is empty or invalid, so a bad config can
@@ -1531,6 +1546,23 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_clock_format_says_whether_the_user_counts_to_twelve() {
+        for twelve in ["%-I:%M %p", "%a %b %d  %l:%M%P", "%r", "%I:%M"] {
+            assert!(super::is_twelve_hour_clock(twelve), "{twelve}");
+        }
+        for not in [
+            super::DEFAULT_CLOCK_FORMAT,
+            "%T",
+            "",
+            "%A",
+            "%I %Q",
+            "at 5 pm",
+        ] {
+            assert!(!super::is_twelve_hour_clock(not), "{not}");
+        }
+    }
+
     #[test]
     fn bar_style_defaults_to_icons_and_rejects_unknown_words() -> Result<(), toml::de::Error> {
         // A config written before the key existed gets the icons.
