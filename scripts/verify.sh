@@ -10,6 +10,9 @@ if [ "${1:-}" = "--online" ]; then
     OFFLINE=""
 fi
 
+echo "==> crate boundaries"
+./scripts/check-deps.sh
+
 echo "==> cargo fmt --check"
 cargo fmt --all --check
 
