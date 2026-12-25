@@ -24,6 +24,9 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
   "Put the browser on tag 2 and turn it down a bit." `trellis-ai log` shows what the AI did and
   `trellis-ai undo` reverses the last step. Replies can be spoken by a voice that runs on your
   computer.
+- **Let it remember.** Type "remember that I prefer dark mode" and later conversations know it. It
+  keeps only what you tell it, in one file you can read and edit, and you decide what a cloud
+  provider gets to see.
 - **Say what bothers you and keep going.** `Super+N` takes a short note about the window you are
   in. The Workshop finds the project behind that window, and a coding agent (`trellis-workshop run`)
   works on the note in a separate git branch. You decide what to merge.
@@ -182,7 +185,9 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
 | Widgets made by the AI (`trellis-conjure`) | Tested, with a stand-in for the AI; new |
 | Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
-| Spoken replies (`trellis-speak`) | Tested with a stand-in voice |
+| AI memory | Tested, not yet used with a real model; new |
+| Power menu | Tested, not yet used on hardware; new |
+| Spoken replies (`trellis-speak`) | Used on hardware |
 | Notifications | Cards and bell seen on hardware; buttons and history only tested; no sounds, no SVG icons |
 | Volume and brightness overlay | Tested; not confirmed on hardware |
 | Startup programs, polkit agent | Tested; not confirmed on hardware |

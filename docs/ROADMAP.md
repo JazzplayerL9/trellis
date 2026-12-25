@@ -8,7 +8,7 @@ what was.
 
 On branches, not in `dev`:
 
-- **Widgets** kept in the tools menu, on the screen, or both.
+- **Widgets** used inside the tools drawer, one key that hides them all, and stepping aside for a fullscreen window.
 - **Terminal commands**, each approved by the user.
 - **Push-to-talk.**
 - **MCP servers for the AI** in separate workshop chats, which cannot reach the user's files, memory, calendar or the web.
