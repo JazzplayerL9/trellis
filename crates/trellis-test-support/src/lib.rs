@@ -16,9 +16,13 @@
 //! ## A private D-Bus
 //! [`PrivateBus`] runs a throwaway `dbus-daemon`, so bus tests never see the host session bus.
 //! [`FakeLogind`] is a stand-in `systemd-logind` on one: it only writes down what it is asked.
+//!
+//! ## Folders
+//! [`scratch::ScratchDir`] is a folder for one test that is gone after it, failed or not.
 
 mod dbus;
 mod logind;
+pub mod scratch;
 
 use std::io;
 use std::path::Path;

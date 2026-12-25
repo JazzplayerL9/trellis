@@ -39,6 +39,7 @@ trellis-client.workspace = true
 trellis-mcp.workspace = true
 trellis-proto.workspace = true
 trellis-shot.workspace = true
+trellis-workbench.workspace = true
 # Blocking HTTP/1.1 for the local (llama.cpp) provider; plain http only, so no TLS stack.
 ureq = { version = "3.6.0", default-features = false }
 

@@ -471,6 +471,8 @@ impl SupervisorBroker {
             IpcRequest::ProposeCommand { question, command } => {
                 IpcResponse::Action(self.propose_command(role, &question, command).await)
             }
+            // The server itself takes this one: the answer comes later.
+            IpcRequest::AskUser { .. } => denied("only a workshop chat may ask the user"),
             // The server itself takes these from the chat panel's connection.
             IpcRequest::ShowOffers { .. }
             | IpcRequest::EndChat

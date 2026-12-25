@@ -19,6 +19,9 @@
 //! query alone can carry what a screenshot showed. So neither is offered, by default or by
 //! configuration.
 //!
+//! In a workshop chat ([`crate::workshop`]) the workshop's server takes the place of the
+//! desktop's; everything else here is the same.
+//!
 //! `--allowedTools` only decides what runs without asking: it does not take tools away, and
 //! the user's own settings can allow more. What closes the set is ([`ISOLATION_ARGS`]):
 //! * `--tools ""`: no built-in tools (MCP tools are unaffected);
@@ -62,7 +65,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 use trellis_proto::claude_cli::{ISOLATION_ENV, ToolCheck, UnexpectedTools, config_dir};
 
-use crate::mcp_config::McpConfig;
+use crate::mcp_config::{McpConfig, ServerEntry};
 use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
@@ -70,6 +73,7 @@ use crate::provider::{
 };
 use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
 use crate::watch::Watch;
+use crate::workshop::WorkshopServer;
 
 /// Flags that keep everything but the desktop server out (see the module docs).
 pub const ISOLATION_ARGS: &[&str] = &[
@@ -110,6 +114,8 @@ pub struct ClaudeProvider {
     pub claude: PathBuf,
     /// The desktop server it attaches.
     pub desktop: DesktopServer,
+    /// The server it attaches instead, in a workshop chat.
+    pub workshop: Option<WorkshopServer>,
     /// Model alias or id, or `None` for Claude Code's default.
     pub model: Option<String>,
     /// Tools the user puts up with although Trellis did not ask for them (`accept_tools`).
@@ -123,18 +129,37 @@ impl ClaudeProvider {
         Self {
             claude,
             desktop,
+            workshop: None,
             model: None,
             accept_tools: Vec::new(),
         }
     }
 
-    /// `--allowedTools`: the desktop's tools by name, never a wildcard.
+    /// `--allowedTools`: the one server's tools by name, never a wildcard.
     fn allow_list(&self) -> Vec<String> {
+        if let Some(workshop) = &self.workshop {
+            return workshop.allow_list();
+        }
         self.desktop
             .tool_names()
             .iter()
             .map(|tool| format!("mcp__{SERVER_NAME}__{tool}"))
             .collect()
+    }
+
+    /// The one server of this chat.
+    fn server(&self) -> ServerEntry {
+        self.workshop
+            .as_ref()
+            .map_or_else(|| self.desktop.entry(), WorkshopServer::entry)
+    }
+
+    /// What the model is told.
+    fn prompt(&self) -> String {
+        self.workshop.as_ref().map_or_else(
+            || system_prompt(&self.desktop.actions),
+            |workshop| workshop.prompt().to_owned(),
+        )
     }
 
     /// Arguments for `claude`. The prompt goes on stdin, so no user text is ever parsed as a
@@ -160,7 +185,7 @@ impl ClaudeProvider {
             "--disallowedTools".into(),
             denied.join(",").into(),
             "--append-system-prompt".into(),
-            system_prompt(&self.desktop.actions).into(),
+            self.prompt().into(),
             "--max-turns".into(),
             MAX_TURNS.into(),
         ];
@@ -220,8 +245,8 @@ impl Provider for ClaudeProvider {
         watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
-        let mcp = McpConfig::new(&self.desktop).map_err(|e| {
-            ProviderError::Failed(format!("writing the desktop server's configuration: {e}"))
+        let mcp = McpConfig::new(&self.server()).map_err(|e| {
+            ProviderError::Failed(format!("writing the MCP server's configuration: {e}"))
         })?;
         ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
             let ask = |denied: &[String], on_event: &mut dyn FnMut(&BrainEvent)| {
@@ -341,7 +366,7 @@ mod tests {
     use trellis_proto::ActionGroup;
 
     fn args_of(provider: &ClaudeProvider, resume: Option<&str>) -> Vec<String> {
-        let config = McpConfig::new(&provider.desktop);
+        let config = McpConfig::new(&provider.server());
         let mcp = config.as_ref().map(McpConfig::value).unwrap_or_default();
         provider
             .args(resume, &[], mcp)

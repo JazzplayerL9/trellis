@@ -347,6 +347,7 @@ impl DocumentOffer {
             details: document.path.clone(),
             facts,
             warnings: self.warnings(),
+            excerpt: Vec::new(),
             approve: if self.standing { "Allow" } else { "Open" },
             chat: chat.map(|_| "For this chat"),
         }

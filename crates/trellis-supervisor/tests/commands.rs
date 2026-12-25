@@ -34,6 +34,9 @@ use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::RoleVerifier;
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 
+#[path = "commands/workshop_calls.rs"]
+mod workshop_calls;
+
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), AnyError>;
 
@@ -251,7 +254,9 @@ fn answer(offer: &Offer, approve: bool) -> IpcRequest {
 fn text(offer: &mut Offer) -> std::io::Result<&mut TerminalCommand> {
     match &mut offer.what {
         Proposal::TerminalCommand(what) => Ok(what),
-        Proposal::OpenDocument(_) => Err(std::io::Error::other("not a command")),
+        Proposal::OpenDocument(_) | Proposal::WorkshopCall(_) => {
+            Err(std::io::Error::other("not a command"))
+        }
     }
 }
 

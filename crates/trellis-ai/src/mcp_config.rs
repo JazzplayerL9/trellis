@@ -1,8 +1,8 @@
-//! The `--mcp-config` that has Claude Code load only the desktop server.
+//! The `--mcp-config` that has Claude Code load only one server.
 //!
 //! It is JSON on the command line, which every program can read. While a question can lead to
-//! proposed commands it holds the chat panel's token as well
-//! ([`DesktopServer::question`]), so then it is a file only the user can read, in
+//! something the user decides about it holds the chat panel's token as well
+//! ([`ServerEntry::question`]), so then it is a file only the user can read, in
 //! `$XDG_RUNTIME_DIR/trellis`, for as long as the run lasts. One left behind by a run that was
 //! killed goes with the next; its token is worth nothing by then, since the panel ends the
 //! question first.
@@ -20,11 +20,22 @@ use serde_json::json;
 use trellis_proto::confirm::QUESTION_ENV;
 use trellis_proto::runtime_paths::{ensure_private_dir, runtime_base_dir};
 
-use crate::mcp_server::SERVER_NAME;
-use crate::provider::DesktopServer;
-
 const PREFIX: &str = "ai-mcp-";
 const SUFFIX: &str = ".json";
+
+/// The one server Claude Code loads: the desktop's, or a workshop chat's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerEntry {
+    /// What Claude Code calls it, and puts in the names of its tools.
+    pub name: &'static str,
+    /// The executable.
+    pub program: PathBuf,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// The chat panel's token for the question being answered; the server gets it in
+    /// [`QUESTION_ENV`].
+    pub question: Option<String>,
+}
 
 /// The value for `--mcp-config`. Dropping it removes its file.
 #[derive(Debug)]
@@ -34,21 +45,21 @@ pub struct McpConfig {
 }
 
 impl McpConfig {
-    /// The configuration for `desktop`.
+    /// The configuration for `server`.
     ///
     /// # Errors
     /// Any I/O error writing the file.
-    pub fn new(desktop: &DesktopServer) -> io::Result<Self> {
-        if desktop.question.is_some() {
-            return Self::in_dir(desktop, &runtime_base_dir()?.join("trellis"));
+    pub fn new(server: &ServerEntry) -> io::Result<Self> {
+        if server.question.is_some() {
+            return Self::in_dir(server, &runtime_base_dir()?.join("trellis"));
         }
         Ok(Self {
-            value: json_for(desktop).into(),
+            value: json_for(server).into(),
             file: None,
         })
     }
 
-    fn in_dir(desktop: &DesktopServer, dir: &Path) -> io::Result<Self> {
+    fn in_dir(server: &ServerEntry, dir: &Path) -> io::Result<Self> {
         ensure_private_dir(dir)?;
         remove_stale(dir);
         let path = dir.join(format!("{PREFIX}{}{SUFFIX}", std::process::id()));
@@ -63,7 +74,7 @@ impl McpConfig {
             value: path.clone().into(),
             file: Some(path),
         };
-        file.write_all(json_for(desktop).as_bytes())?;
+        file.write_all(json_for(server).as_bytes())?;
         Ok(config)
     }
 
@@ -82,16 +93,16 @@ impl Drop for McpConfig {
     }
 }
 
-fn json_for(desktop: &DesktopServer) -> String {
-    let mut server = json!({
+fn json_for(server: &ServerEntry) -> String {
+    let mut entry = json!({
         "type": "stdio",
-        "command": desktop.program,
-        "args": desktop.command_args(),
+        "command": server.program,
+        "args": server.args,
     });
-    if let (Some(question), Some(server)) = (&desktop.question, server.as_object_mut()) {
-        server.insert("env".to_owned(), json!({ QUESTION_ENV: question }));
+    if let (Some(question), Some(entry)) = (&server.question, entry.as_object_mut()) {
+        entry.insert("env".to_owned(), json!({ QUESTION_ENV: question }));
     }
-    json!({ "mcpServers": { SERVER_NAME: server } }).to_string()
+    json!({ "mcpServers": { server.name: entry } }).to_string()
 }
 
 /// Removes the files of processes that no longer run.
@@ -118,17 +129,17 @@ mod tests {
     fn a_token_is_only_in_a_private_file_that_goes_away() -> io::Result<()> {
         let dir = std::env::temp_dir().join(format!("trellis-mcp-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut desktop = DesktopServer {
+        let mut server = ServerEntry {
+            name: "trellis",
             program: "server".into(),
             args: Vec::new(),
             question: None,
-            actions: Vec::new(),
         };
-        let open = McpConfig::new(&desktop)?;
+        let open = McpConfig::new(&server)?;
         assert!(open.file.is_none());
         assert!(!open.value().to_string_lossy().contains(QUESTION_ENV));
 
-        desktop.question = Some("secret".to_owned());
+        server.question = Some("secret".to_owned());
         ensure_private_dir(&dir)?;
         // Larger than any process number.
         let stale = dir.join("ai-mcp-4294967295.json");
@@ -136,7 +147,7 @@ mod tests {
         for path in [&stale, &alive, &other] {
             std::fs::write(path, "")?;
         }
-        let config = McpConfig::in_dir(&desktop, &dir)?;
+        let config = McpConfig::in_dir(&server, &dir)?;
         assert!(!stale.exists() && alive.exists() && other.exists());
         assert!(!config.value().to_string_lossy().contains("secret"));
         let path = PathBuf::from(config.value());

@@ -15,6 +15,7 @@ members = [
     "crates/trellis-shot",
     "crates/trellis-ai",
     "crates/trellis-speak",
+    "crates/trellis-workbench",
 ]
 
 [workspace.package]
@@ -54,6 +55,7 @@ trellis-client = { path = "crates/trellis-client" }
 trellis-test-support = { path = "crates/trellis-test-support" }
 trellis-shot = { path = "crates/trellis-shot" }
 trellis-mcp = { path = "crates/trellis-mcp" }
+trellis-workbench = { path = "crates/trellis-workbench" }
 trellis-comp = { path = "crates/trellis-comp" }
 
 # Serialization, configuration, and JSON Schema
@@ -99,8 +101,9 @@ rusqlite = "0.34.0"
 # Process sandboxing for AI/MCP helpers (Landlock LSM + seccomp-bpf, both safe APIs)
 landlock = "0.4.8"
 seccompiler = "0.5.0"
+sha2 = "0.10.9"
 libc = "0.2.191"
 
 # The built-in voice for spoken replies (trellis-speak only): pure-Rust front end + ONNX Runtime
 cadenzia = { version = "0.2.2", default-features = false, features = ["backend-ort", "ort-download-binaries"] }
-rustix = { version = "1.1.6", features = ["fs", "net", "process", "stdio"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "net", "process", "stdio"] }

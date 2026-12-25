@@ -16,7 +16,9 @@ use trellis_proto::ActionGroup;
 pub use trellis_proto::config::AiProvider;
 
 use crate::action_tools;
+use crate::mcp_config::ServerEntry;
 use crate::mcp_server::READ_ONLY_TOOLS;
+use crate::mcp_server::SERVER_NAME;
 pub use crate::run::SessionStore;
 use crate::watch::Watch;
 
@@ -198,6 +200,17 @@ impl DesktopServer {
         args
     }
 
+    /// How Claude Code starts it.
+    #[must_use]
+    pub fn entry(&self) -> ServerEntry {
+        ServerEntry {
+            name: SERVER_NAME,
+            program: self.program.clone(),
+            args: self.command_args(),
+            question: self.question.clone(),
+        }
+    }
+
     /// The names of the tools the server offers.
     #[must_use]
     pub fn tool_names(&self) -> Vec<&'static str> {
@@ -274,6 +287,9 @@ pub fn reads_as_unavailable(message: &str) -> bool {
 /// and Antigravity routes them through `call_mcp_tool`.
 #[must_use]
 pub fn describe_tool(name: &str, input: &Value) -> String {
+    if let Some(label) = crate::workshop::describe_tool(name, input) {
+        return label;
+    }
     let short = name
         .strip_prefix(&format!("mcp__{}__", crate::mcp_server::SERVER_NAME))
         .unwrap_or(name);

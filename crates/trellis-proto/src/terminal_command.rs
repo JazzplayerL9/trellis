@@ -126,6 +126,7 @@ const OWN_AI: &[&str] = &[
     "trellis-conjure",
     "trellis-desktop-mcp",
     "trellis-mcp",
+    "trellis-workbench-mcp",
     "trellis-workshop",
 ];
 

@@ -10,6 +10,7 @@
 //! read_only = ["/srv/notes"]          # extra read-only grants
 //! env = ["NOTES_API_KEY"]             # environment variables passed through by name
 //! privacy = "ai_only"                 # or "local_ui": may also feed status-bar widgets
+//! # workshop = "solidcraft"           # the part it plays in workshop chats, if any
 //!
 //! [servers.notes.tools]
 //! delete_note = "deny"                # "allow" | "confirm" | "deny"
@@ -66,6 +67,15 @@ pub enum PrivacyScope {
     LocalUi,
 }
 
+/// The part a server plays in a workshop chat (`trellis-workbench`). A server without one is
+/// not used there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkshopRole {
+    /// The CAD program `SolidCraft`.
+    Solidcraft,
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -98,6 +108,9 @@ pub struct ServerConfig {
     /// Data-flow scope.
     #[serde(default)]
     pub privacy: PrivacyScope,
+    /// Its part in workshop chats.
+    #[serde(default)]
+    pub workshop: Option<WorkshopRole>,
     /// Set `false` to keep the entry without running it.
     #[serde(default = "default_true")]
     pub enabled: bool,

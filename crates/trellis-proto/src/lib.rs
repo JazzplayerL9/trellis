@@ -60,6 +60,7 @@ pub mod desktop_apps;
 pub mod desktop_exec;
 pub mod documents;
 pub mod error;
+pub mod file_change;
 pub mod ipc;
 pub mod known_apps;
 pub mod launcher_config;
@@ -76,7 +77,9 @@ pub mod state;
 pub mod stay_awake;
 pub mod terminal_command;
 pub mod tool_lifecycle;
+pub mod trusted_folders;
 pub mod widget_tool;
+pub mod workshop_call;
 pub mod xdg;
 pub mod zone_place;
 

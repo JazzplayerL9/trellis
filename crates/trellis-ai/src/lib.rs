@@ -13,6 +13,7 @@
 //! * [`events`]: the chain as versioned JSON lines (`ask --events`), for the chat panel;
 //! * [`watch`]: stops a running provider when the user locks or turns on Privacy Blackout;
 //! * [`run`]: remembered conversations, one per provider, and running CLI providers;
+//! * [`workshop`]: the separate chat about one project folder, without the desktop or memory;
 //! * [`image`]: screenshots scaled and encoded for the model;
 //! * [`memory`]: what it knows about the user across conversations, whichever provider
 //!   answers, and the rules that keep a fooled model from writing it.
@@ -33,6 +34,7 @@ pub mod conjure_tools;
 pub mod desktop;
 pub mod desktop_client;
 pub mod events;
+pub mod folder_consent;
 pub mod gemini;
 pub mod image;
 pub mod local;
@@ -43,3 +45,4 @@ pub mod provider;
 pub mod run;
 pub mod settings;
 pub mod watch;
+pub mod workshop;

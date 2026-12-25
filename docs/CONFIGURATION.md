@@ -348,8 +348,8 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
 
   **For this chat** lets the AI open the same again without asking: other plain documents directly
   in that one folder (not in folders inside it), with the same application, or that same folder in
-  that same application. It ends when you press New or a new conversation starts, when the screen
-  locks, with Privacy Blackout, when you take `"open"` off the list, and when Trellis reloads or
+  that same application. It ends when you press New or a new conversation starts, when you go
+  to a workshop chat, when the screen locks, with Privacy Blackout, when you take `"open"` off the list, and when Trellis reloads or
   you log in again. It takes a click; Ctrl+Enter only ever means this one time.
 
   For folders the AI can use `foot`, `kitty`, Dolphin and Gwenview, and choose only full screen, a
@@ -602,7 +602,10 @@ accept_tools = []               # tools added by a Claude Code update that you a
 ## MCP servers
 
 `~/.config/trellis/mcp.toml` lists MCP servers for the `trellis-mcp` command. Each runs in the
-`trellis-sandbox` with only what you grant it. The desktop's AI does not use these servers yet.
+`trellis-sandbox` with only what you grant it. The AI uses only one of them, and only
+in a workshop chat (`/workshop FOLDER` in the chat panel): SolidCraft, if its entry says
+`workshop = "solidcraft"`. Copy it from [`mcp.example.toml`](./mcp.example.toml). Trellis sets its
+arguments, sandbox and limits itself; a workshop chat works without it too, with files only.
 The format is described in
 [`crates/trellis-mcp/src/config.rs`](../crates/trellis-mcp/src/config.rs).
 

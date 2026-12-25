@@ -36,6 +36,8 @@ mod commands;
 #[cfg(debug_assertions)]
 #[path = "chat_panel_e2e/listening.rs"]
 mod listening;
+#[path = "chat_panel/workshop_card.rs"]
+mod workshop_card;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Shared = Arc<Mutex<HeadlessWaylandServer>>;
@@ -47,6 +49,8 @@ const CTRL: u32 = 29;
 const PERIOD: u32 = 52;
 const KEY_C: u32 = 46;
 const KEY_V: u32 = 47;
+const LEFT_SHIFT: u32 = 42;
+const GRAVE: u32 = 41;
 const WAIT: Duration = Duration::from_secs(10);
 
 /// The reply of the fake `trellis-ai`, and what is spoken of it.
@@ -394,10 +398,50 @@ const fn evdev(ch: char) -> Option<u32> {
         's' => 31,
         't' => 20,
         'w' => 17,
+        'k' => 37,
+        'p' => 25,
+        '/' => 53,
         'x' => 45,
         ' ' => 57,
         _ => return None,
     })
+}
+
+/// `/workshop FOLDER` and `/chat` switch the conversation, and neither reaches the AI.
+#[test]
+fn typing_workshop_binds_the_panel_to_a_folder() -> TestResult {
+    let h = Harness::start("workshop", "", REPLY)?;
+    let folder = h.dir.join("lamp");
+    std::fs::create_dir(&folder)?;
+    h.open()?;
+    // Without a folder it is refused, not sent, and can be completed.
+    h.type_text("/workshop")?;
+    h.key(ENTER)?;
+    h.type_text(" ")?;
+    h.chord(Some(LEFT_SHIFT), GRAVE)?;
+    h.type_text("/lamp")?;
+    h.key(ENTER)?;
+    h.type_text("a")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.shows_reply()));
+    h.type_text("/chat")?;
+    h.key(ENTER)?;
+    assert!(
+        wait_until(|| !h.shows_reply()),
+        "the workshop's conversation is put away"
+    );
+    h.type_text("b")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.lines("asked").len() == 2));
+    let in_workshop = format!(
+        "ask --events --workshop {} --origin panel-typed|a",
+        folder.display()
+    );
+    assert_eq!(
+        h.lines("asked"),
+        [in_workshop.as_str(), "ask --events --origin panel-typed|b"]
+    );
+    Ok(())
 }
 
 #[test]
@@ -732,9 +776,10 @@ fn a_copied_reply_can_be_pasted() -> TestResult {
     h.chord(Some(CTRL), KEY_C)?;
     thread::sleep(Duration::from_millis(200));
     h.chord(Some(CTRL), KEY_V)?;
-    thread::sleep(Duration::from_millis(400));
-    h.key(ENTER)?;
-    assert!(wait_until(|| h.lines("asked").len() == 2));
+    // Enter does nothing until the text has arrived, and nothing more once it is sent.
+    assert!(wait_until(
+        || h.key(ENTER).is_ok() && h.lines("asked").len() == 2
+    ));
     let pasted = format!(
         "ask --events --origin panel-pasted|{}",
         REPLY.replace('\n', "/")
