@@ -208,3 +208,25 @@ async fn new_settings_for_the_desktop_leave_a_card_alone() -> TestResult {
     assert_eq!(ai.event().await?, decided(Some(call("a"))));
     Ok(())
 }
+
+/// One approval, one call: "for this chat" is no answer to a workshop card, even from a panel
+/// that names a chat and would send it.
+#[tokio::test]
+async fn a_step_cannot_be_allowed_for_the_chat() -> TestResult {
+    let session = Session::start("askchat", NOTHING, LONG)?;
+    let mut panel = in_chat(&session, ONE, TWO).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    ai.send(&ask(ONE, call("a"))).await?;
+    let offer = panel.offer().await?;
+    let refused = panel.result(&for_chat(&offer)).await?;
+    assert_eq!(code(&refused), Some(ActionErrorCode::Invalid));
+    assert_eq!(ai.event().await?, decided(None));
+    // And a yes is for one call: the same is asked about again.
+    ai.send(&ask(ONE, call("a"))).await?;
+    let offer = panel.offer().await?;
+    panel.result(&answer(&offer, true)).await??;
+    assert_eq!(ai.event().await?, decided(Some(call("a"))));
+    ai.send(&ask(ONE, call("a"))).await?;
+    assert_eq!(panel.offer().await?.what, offer.what);
+    Ok(())
+}

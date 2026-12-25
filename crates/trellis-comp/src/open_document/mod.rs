@@ -1,15 +1,17 @@
-//! `open_document`: the AI opens a document of the user's in its default application.
+//! `open_document` and `open_with`: the AI opens a document or folder of the user's.
 //!
-//! The user is asked before the first one, and before every one an application may run part of
-//! ([`trellis_proto::documents`]). Everything outside these rules is refused without asking:
+//! The user is asked before the first one, and before every one that is not a plain document in
+//! a trusted folder ([`trellis_proto::documents`]). Everything outside these rules is refused
+//! without asking:
 //!
-//! * **Where** ([`place`]): really inside `~/Projects` or `~/TrellisWorkspace`, after every
-//!   symbolic link is resolved. The two are fixed, not a setting.
+//! * **Where** ([`place`]): really below the home folder, after every symbolic link is resolved,
+//!   and not hidden. `~/Projects` and `~/TrellisWorkspace` are the trusted folders, fixed, not a
+//!   setting.
 //! * **What** ([`kind`]): plain text, Markdown, CSV/TSV, PDF, a picture or an office file, by its
 //!   name *and* its content. Nothing that is a program.
-//! * **With what** ([`handler`]): the user's default application for that type, started as an
-//!   argument vector. No shell reads the path, and the AI chooses neither application nor
-//!   options.
+//! * **With what** ([`handler`]): the user's default application for that type, or one from a
+//!   short list with options from that list ([`trellis_proto::known_apps`]), started as an
+//!   argument vector. No shell reads the path. Folders are opened with one from the list only.
 //!
 //! # Content that applications run
 //! Opening is only harmless while the application merely shows the file. So the user is asked
@@ -40,7 +42,7 @@
 //! whether there is any cannot be seen without a full parser.
 //!
 //! # The same file
-//! The decision is made on an open file, reached from the trusted folder by its resolved path
+//! The decision is made on an open file, reached from the trusted or home folder by its resolved path
 //! with `openat2` and no symbolic link on the way. Right before the application starts the same
 //! path is opened again and must give the same, unchanged file ([`Found::is_still_there`]), and
 //! the application is given that resolved path. What remains: the application opens the path
@@ -69,34 +71,89 @@ pub mod place;
 use std::path::PathBuf;
 
 use trellis_proto::desktop_apps::InstalledApp;
-use trellis_proto::documents::{Document, DocumentRisk};
+use trellis_proto::documents::{
+    Document, DocumentPlace, DocumentRisk, OpenAs, OpenRequest, unavailable,
+};
+use trellis_proto::known_apps::{KnownApp, TakesDocuments};
 use trellis_proto::{ActionError, ActionErrorCode};
 
 use self::handler::Handlers;
 use self::place::Found;
 
-/// A document that may be opened, and how.
+/// A document or folder that may be opened, and how.
 #[derive(Debug)]
 pub struct Opening {
-    /// The document.
+    /// The document or folder.
     pub found: Found,
     /// What the user has to be warned about.
     pub risk: DocumentRisk,
-    /// The user's default application for it, with the document in its command line.
+    /// The application, with the document or folder in its command line.
     pub app: InstalledApp,
+    /// What it is, and how its application was chosen.
+    pub how: OpenAs,
+    /// The application's options that were chosen or are always given.
+    pub options: Vec<String>,
+    /// It opens a window of its own whatever is running.
+    pub own_window: bool,
 }
 
-/// Finds out whether and how the document `asked` names may be opened. `home` is the user's
-/// home folder.
+/// An application of [`trellis_proto::known_apps`] as it is installed here.
+struct Chosen {
+    known: &'static KnownApp,
+    app: InstalledApp,
+    options: Vec<String>,
+}
+
+/// The application the AI asks for, which must be on the list and installed the way the list
+/// says.
+fn chosen(handlers: &Handlers, id: &str, options: &[String]) -> Result<Chosen, ActionError> {
+    let known = KnownApp::find(id)?;
+    let options = known.options(options)?;
+    let app = handlers
+        .installed(id)
+        .filter(|app| !app.terminal && app.argv == [known.command])
+        .ok_or_else(|| {
+            ActionError::new(
+                ActionErrorCode::NotFound,
+                format!("{id} is not installed, or not in the way Trellis knows it."),
+            )
+        })?;
+    Ok(Chosen {
+        known,
+        app,
+        options,
+    })
+}
+
+/// Finds out whether and how what is `asked` may be opened. `home` is the user's home folder.
 ///
 /// # Errors
-/// Why not, as a sentence for the model.
+/// Why not, as a sentence for the model; outside the trusted folders always the same one, unless
+/// it is about the application alone.
 pub fn prepare(
     home: &std::path::Path,
     handlers: &Handlers,
-    asked: &str,
+    asked: &OpenRequest,
 ) -> Result<Opening, ActionError> {
-    let found = place::find(home, asked)?;
+    // First what has nothing to do with what is at the path.
+    let with = match &asked.app {
+        Some(id) => Some(chosen(handlers, id, &asked.options)?),
+        None if asked.options.is_empty() => None,
+        None => return refused("Options need an application."),
+    };
+    let found = place::find(home, &asked.path)?;
+    let trusted = found.place() == DocumentPlace::Trusted;
+    let opening = match with {
+        Some(with) => with_chosen(found, with),
+        None => with_default(found, handlers),
+    };
+    opening.map_err(|why| if trusted { why } else { unavailable() })
+}
+
+fn with_default(found: Found, handlers: &Handlers) -> Result<Opening, ActionError> {
+    if found.is_folder() {
+        return refused("That is a folder. Use open_with and a file manager or terminal.");
+    }
     let (kind, risk) = kind::of(&found)?;
     let app = handlers
         .for_file(kind.mimes(), found.path())
@@ -106,7 +163,58 @@ pub fn prepare(
                 "The user has no application for that kind of document.",
             )
         })?;
-    Ok(Opening { found, risk, app })
+    Ok(Opening {
+        found,
+        risk,
+        app,
+        how: OpenAs::Default,
+        options: Vec::new(),
+        own_window: false,
+    })
+}
+
+fn with_chosen(found: Found, with: Chosen) -> Result<Opening, ActionError> {
+    let Chosen {
+        known,
+        mut app,
+        options,
+    } = with;
+    let (how, risk) = if found.is_folder() {
+        let how = if known.shell {
+            OpenAs::Shell
+        } else {
+            OpenAs::Folder
+        };
+        (how, DocumentRisk::None)
+    } else {
+        let (kind, risk) = kind::of(&found)?;
+        let takes = match known.documents {
+            TakesDocuments::No => false,
+            TakesDocuments::Pictures => kind.is_picture(),
+        };
+        if !takes {
+            return refused("That application is not given such documents. Use open_document.");
+        }
+        (OpenAs::Chosen, risk)
+    };
+    let Some(path) = found.path().to_str() else {
+        return refused("The name cannot be written as text.");
+    };
+    let prefix = if found.is_folder() {
+        known.folder_prefix
+    } else {
+        ""
+    };
+    app.argv.extend(options.iter().cloned());
+    app.argv.push(format!("{prefix}{path}"));
+    Ok(Opening {
+        found,
+        risk,
+        app,
+        how,
+        options,
+        own_window: known.own_window,
+    })
 }
 
 impl Opening {
@@ -118,7 +226,11 @@ impl Opening {
             app: self.app.id.clone(),
             app_name: self.app.name.clone(),
             risk: self.risk,
+            place: self.found.place(),
+            how: self.how,
+            options: self.options.clone(),
             stamp: self.found.stamp(),
+            folder_stamp: self.found.folder_stamp(),
         }
     }
 }

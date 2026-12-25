@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use trellis_proto::confirm::{Offer, Proposal, QUESTION_ENV};
+use trellis_proto::confirm::{Decision, Offer, Proposal, QUESTION_ENV};
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
     CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse, SupervisorEvent, TrellisConfig,
@@ -43,7 +43,11 @@ impl Panel {
             protocol_version: CURRENT_PROTOCOL_VERSION,
         };
         let question = TOKEN.to_owned();
-        for request in [hello, IpcRequest::ShowOffers { question }] {
+        let show = IpcRequest::ShowOffers {
+            question,
+            chat: None,
+        };
+        for request in [hello, show] {
             panel.send(&request).await?;
             let ok = SupervisorEvent::Response(IpcResponse::Ok);
             assert_eq!(panel.event().await?, ok);
@@ -72,7 +76,7 @@ impl Panel {
         self.send(&IpcRequest::AnswerOffer {
             id: offer.id,
             shown: offer.what,
-            approve,
+            decision: if approve { Decision::Yes } else { Decision::No },
         })
         .await?;
         let answered = self.event().await?;

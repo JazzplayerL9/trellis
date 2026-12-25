@@ -40,6 +40,7 @@ use trellis_mcp::jsonrpc::{
 use trellis_mcp::protocol::{LEGACY_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSION};
 
 use trellis_proto::desktop_apps::InstalledApp;
+use trellis_proto::documents::OpenRequest;
 use trellis_proto::widget_tool::WidgetReply;
 use trellis_proto::{ActionGroup, ActionResult, DesktopAction};
 
@@ -94,7 +95,7 @@ pub trait Desktop {
     ///
     /// # Errors
     /// Why neither happened; the message goes to the model.
-    fn open(&mut self, path: String) -> ActionResult;
+    fn open(&mut self, what: OpenRequest) -> ActionResult;
 
     /// Carries out one of the widget tools ([`crate::conjure_tools`]).
     ///
@@ -319,9 +320,9 @@ fn act(tool: &str, args: &Value, desktop: &mut dyn Desktop) -> Value {
     let result = if tool == "run_in_terminal" {
         action_tools::proposed_command(args).map(|command| desktop.propose(command))
     } else {
-        action_tools::action(tool, args).map(|action| match action {
-            DesktopAction::OpenDocument { path } => desktop.open(path),
-            action => desktop.act(action),
+        action_tools::action(tool, args).map(|action| match OpenRequest::from_action(&action) {
+            Some(what) => desktop.open(what),
+            None => desktop.act(action),
         })
     };
     match result {
@@ -487,9 +488,12 @@ mod tests {
             }
         }
 
-        fn open(&mut self, path: String) -> ActionResult {
-            self.proposed.push(format!("open {path}"));
-            self.act(DesktopAction::OpenDocument { path })
+        fn open(&mut self, what: OpenRequest) -> ActionResult {
+            let mut words = vec!["open".to_owned(), what.path.clone()];
+            words.extend(what.app.clone());
+            words.extend(what.options.clone());
+            self.proposed.push(words.join(" "));
+            self.act(what.into_action())
         }
 
         fn propose(&mut self, command: String) -> ActionResult {
@@ -804,6 +808,13 @@ mod tests {
         let mut opening = McpServer::with_actions(vec![ActionGroup::Open]);
         call(&mut opening, &mut desk, &request(4, "tools/call", &params))?;
         assert_eq!(desk.proposed, ["ls", "open ~/Projects/a.md"]);
+        let with = json!({ "app_id": "foot", "path": "~/a", "options": ["--maximized"] });
+        let params = json!({ "name": "open_with", "arguments": with });
+        call(&mut opening, &mut desk, &request(4, "tools/call", &params))?;
+        assert_eq!(
+            desk.proposed.pop().as_deref(),
+            Some("open ~/a foot --maximized")
+        );
         // And documents alone do not bring commands along.
         let params = json!({ "name": "run_in_terminal", "arguments": { "command": "ls" } });
         let reply = call(&mut opening, &mut desk, &request(5, "tools/call", &params))?;

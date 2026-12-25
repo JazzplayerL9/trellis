@@ -484,6 +484,7 @@ mod tests {
             let card = call.card_text();
             assert_eq!(card.title, title);
             assert!(card.is_plain(), "{card:?}");
+            assert_eq!(card.chat, None, "there is no standing yes for a printer");
             let has = |text: &str| card.facts.iter().any(|(_, fact)| fact == text);
             assert!(has("voron-a") && has(said), "{title}: {card:?}");
         }

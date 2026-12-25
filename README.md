@@ -261,8 +261,9 @@ Workshop note while its worker is running. It does not watch the screen or liste
 one on a tag you are not looking at. You do not confirm each look; the panel shows it.
 
 **What it can do.** Focus, move and arrange windows, switch tags, start installed apps, open documents from
-`~/Projects` and `~/TrellisWorkspace` (it asks before the first one, and before every office file), set
-volume and brightness, and put widgets on the desktop, change them and take them off the screen. These run without
+`~/Projects` and `~/TrellisWorkspace` (it asks before the first one, and before every office file), open
+documents and folders elsewhere in your home folder (it asks first), set
+volume and brightness, and put widgets on the desktop, change them and take them off the screen. The rest runs without
 asking. Closing windows is off by default. It has no way
 to type or click, and no tool to read files, but it can open one of those documents and look at the
 window. Leave `open` out of the list if it should not. `[ai.actions] allow = []` makes it read-only.

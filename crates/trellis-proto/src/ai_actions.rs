@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::conjure::ConjureStep;
 use crate::documents::Document;
 use crate::error::ProtoError;
+use crate::known_apps::KnownApp;
 use crate::state::Rect;
 
 /// How long the supervisor waits for the compositor's answer.
@@ -363,6 +364,18 @@ pub enum DesktopAction {
         /// Its path, absolute or starting with `~/`.
         path: String,
     },
+    /// Start an application from a short list in a folder, or give it a document, perhaps with
+    /// options ([`crate::known_apps`]). Handed on like [`Self::OpenDocument`], and the user is
+    /// asked.
+    OpenWith {
+        /// Its desktop-file id.
+        app_id: String,
+        /// The folder or document, absolute or starting with `~/`.
+        path: String,
+        /// Options from the list.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
+    },
     /// Politely ask a window to close; the app may ask the user first.
     CloseWindow {
         /// The window, by its `desktop_state` id.
@@ -400,7 +413,7 @@ impl DesktopAction {
             Self::SwitchTag(_) => ActionGroup::Tags,
             Self::Arrange(_) => ActionGroup::Arrange,
             Self::LaunchApp { .. } => ActionGroup::Launch,
-            Self::OpenDocument { .. } => ActionGroup::Open,
+            Self::OpenDocument { .. } | Self::OpenWith { .. } => ActionGroup::Open,
             Self::CloseWindow { .. } => ActionGroup::Close,
             Self::SetVolume { .. } => ActionGroup::Volume,
             Self::SetBrightness { .. } => ActionGroup::Brightness,
@@ -422,9 +435,14 @@ impl DesktopAction {
                 "That is not an application id. Call list_apps and use one of its ids; commands \
                  and paths cannot be launched.",
             ),
-            Self::OpenDocument { path } if !is_document_path(path) => invalid(
-                "Give the document's full path, starting with ~/ and without unusual characters.",
-            ),
+            Self::OpenDocument { path } | Self::OpenWith { path, .. }
+                if !is_document_path(path) =>
+            {
+                invalid("Give the full path, starting with ~/ and without unusual characters.")
+            }
+            Self::OpenWith {
+                app_id, options, ..
+            } => KnownApp::find(app_id)?.options(options).map(|_| ()),
             Self::SetVolume { percent } if *percent > MAX_ACTION_VOLUME_PCT => {
                 invalid("Volume is 0 to 100 percent.")
             }
@@ -462,8 +480,9 @@ impl DesktopAction {
 
     /// This action as the audit log records it. The application id, the output name and a
     /// document's path are the only text in an action, and could be anything the model has read,
-    /// so each is replaced by `(unknown)` unless `is_app` or `is_output` knows it. So is a document's path unless it
-    /// was opened (`done`).
+    /// so each is replaced by `(unknown)` unless `is_app` or `is_output` knows it, or, for a
+    /// path, unless it was opened (`done`). ([`Self::validate`] lets only known names and options
+    /// into [`Self::OpenWith`].)
     #[must_use]
     pub fn for_log(
         &self,
@@ -474,7 +493,9 @@ impl DesktopAction {
         let mut action = self.clone();
         match &mut action {
             Self::LaunchApp { app_id } if !is_app(app_id) => UNKNOWN_NAME.clone_into(app_id),
-            Self::OpenDocument { path } if !done => UNKNOWN_NAME.clone_into(path),
+            Self::OpenDocument { path } | Self::OpenWith { path, .. } if !done => {
+                UNKNOWN_NAME.clone_into(path);
+            }
             Self::SwitchTag(TagView {
                 output: Some(output),
                 ..

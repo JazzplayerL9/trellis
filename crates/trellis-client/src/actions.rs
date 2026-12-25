@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use trellis_proto::confirm::OFFER_LIFETIME;
+use trellis_proto::documents::OpenRequest;
 use trellis_proto::workshop_call::WorkshopCall;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
@@ -51,13 +52,13 @@ pub async fn propose(socket: &Path, question: String, command: String) -> Action
     request(socket, IpcRequest::ProposeCommand { question, command }).await
 }
 
-/// Asks the supervisor at `socket` to open the document at `path` while answering `question`
+/// Asks the supervisor at `socket` to open `what` while answering `question`
 /// (empty: none). Success means open, or that the user is asked; the summary says which.
 ///
 /// # Errors
 /// As for [`act`].
-pub async fn open_document(socket: &Path, question: String, path: String) -> ActionResult {
-    request(socket, IpcRequest::OpenDocument { question, path }).await
+pub async fn open_document(socket: &Path, question: String, what: OpenRequest) -> ActionResult {
+    request(socket, IpcRequest::OpenDocument { question, what }).await
 }
 
 /// Asks the user, through the supervisor at `socket`, about `call`, a step of the workshop chat

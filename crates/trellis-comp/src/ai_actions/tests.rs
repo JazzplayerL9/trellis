@@ -3,7 +3,7 @@
 //! temporary directory; nothing reaches the real session. The whole path is tested in
 //! `trellis-ai`'s `desktop_actions_e2e`.
 
-use trellis_proto::documents::{Document, DocumentRisk};
+use trellis_proto::documents::{Document, DocumentRisk, OpenRequest};
 use trellis_proto::{ActionGroup, Rect, TrellisConfig, WmState};
 
 use super::*;
@@ -395,9 +395,21 @@ fn only_known_applications_start_and_without_a_shell() -> TestResult {
     Ok(())
 }
 
+/// A request for the default application.
+fn plain(path: &str) -> OpenRequest {
+    OpenRequest {
+        path: path.to_owned(),
+        ..OpenRequest::default()
+    }
+}
+
 impl Desk {
     fn inspect(&mut self, path: &str) -> Result<Document, ActionError> {
-        let step = DocumentStep::Inspect(path.to_owned());
+        self.inspect_with(plain(path))
+    }
+
+    fn inspect_with(&mut self, asked: OpenRequest) -> Result<Document, ActionError> {
+        let step = DocumentStep::Inspect(asked);
         let report = self.actions.document(&mut self.server, &step)?;
         report
             .document
@@ -483,7 +495,7 @@ fn a_document_opens_in_the_default_application() -> TestResult {
     std::fs::remove_file(&out)?;
     std::fs::write(home.join("secret.txt"), "secret")?;
     let outside = desk.inspect("~/secret.txt");
-    assert_eq!(code(outside), Some(ActionErrorCode::Invalid));
+    assert_eq!(code(outside), Some(ActionErrorCode::NotFound));
     // Anything about it is not what the user was asked about.
     for other in [
         Document {
@@ -523,6 +535,59 @@ fn a_document_opens_in_the_default_application() -> TestResult {
     Ok(())
 }
 
+/// A folder opens in the application asked for, with its options, and only as it was looked at.
+#[test]
+fn a_folder_opens_in_a_listed_application() -> TestResult {
+    let mut desk = Desk::new("open-folder", TrellisConfig::default())?;
+    let (_, home, handlers) = desk.viewer()?;
+    std::fs::create_dir_all(home.join("Documents"))?;
+    std::fs::write(
+        desk.dir.join("applications/foot.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot\n",
+    )?;
+    desk.actions = ActionServer::isolated().with_documents(home, handlers);
+    let asked = OpenRequest {
+        app: Some("foot".to_owned()),
+        options: vec!["--maximized".to_owned()],
+        ..plain("~/Documents")
+    };
+    let folder = desk.inspect_with(asked.clone())?;
+    assert_eq!(folder.how, trellis_proto::documents::OpenAs::Shell);
+    // Anything about it that differs is not what the user was asked about.
+    for other in [
+        Document {
+            app_name: "Other".to_owned(),
+            ..folder.clone()
+        },
+        Document {
+            how: trellis_proto::documents::OpenAs::Folder,
+            ..folder.clone()
+        },
+        Document {
+            place: trellis_proto::documents::DocumentPlace::Trusted,
+            ..folder.clone()
+        },
+    ] {
+        let opened = desk.open(&other).map_err(|e| e.code);
+        assert_eq!(opened.err(), Some(ActionErrorCode::Failed), "{other:?}");
+    }
+    // The user types in such a window. That is no reason against another one of its own.
+    desk.map("foot");
+    desk.server.freeze_spawns();
+    let why = desk.open(&folder).err().map(|e| e.message);
+    assert!(why.is_some_and(|why| why.contains("reloading")));
+    let mut config = TrellisConfig::default();
+    config
+        .ai
+        .actions
+        .allow
+        .retain(|group| *group != ActionGroup::Open);
+    desk.server.state_mut().apply_config(config)?;
+    let refused = desk.inspect_with(asked).err().map(|e| e.code);
+    assert_eq!(refused, Some(ActionErrorCode::NotAllowed));
+    Ok(())
+}
+
 /// The last look, just before the application starts.
 #[test]
 fn a_document_that_changed_at_the_last_moment_does_not_open() -> TestResult {
@@ -533,13 +598,13 @@ fn a_document_that_changed_at_the_last_moment_does_not_open() -> TestResult {
     std::fs::write(home.join("secret.txt"), "secret")?;
     std::fs::write(&file, "ho")?;
     // Changed, then swapped, between the last look and the start.
-    let opening = open_document::prepare(&home, &handlers, ask)?;
+    let opening = open_document::prepare(&home, &handlers, &plain(ask))?;
     std::fs::write(&file, "hi")?;
     let started = desk
         .actions
         .start(&mut desk.server, &Launch::Document(&opening));
     assert_eq!(started.map_err(|e| e.code), Err(ActionErrorCode::Failed));
-    let opening = open_document::prepare(&home, &handlers, ask)?;
+    let opening = open_document::prepare(&home, &handlers, &plain(ask))?;
     std::fs::remove_file(&file)?;
     std::os::unix::fs::symlink(home.join("secret.txt"), &file)?;
     let started = desk
@@ -551,7 +616,7 @@ fn a_document_that_changed_at_the_last_moment_does_not_open() -> TestResult {
     // Unchanged it does start.
     std::fs::remove_file(&file)?;
     std::fs::write(&file, "hi")?;
-    let opening = open_document::prepare(&home, &handlers, ask)?;
+    let opening = open_document::prepare(&home, &handlers, &plain(ask))?;
     desk.actions
         .start(&mut desk.server, &Launch::Document(&opening))?;
     assert!(read_when_done(&out)?.ends_with("a.txt|end\n"));

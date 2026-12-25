@@ -246,6 +246,8 @@ pub struct ChatModel {
     notice: Option<String>,
     /// The next question starts a new conversation.
     fresh: bool,
+    /// Counts the conversations.
+    conversation: u64,
     /// The project folder of a workshop chat.
     workshop: Option<PathBuf>,
     next_id: u64,
@@ -532,6 +534,10 @@ impl ChatModel {
             self.memory_event(op, id, &text, local_only, undo);
             return None;
         }
+        if matches!(event, AiEvent::NewConversation { .. }) {
+            // Whether or not its reply is still shown.
+            self.conversation = self.conversation.wrapping_add(1);
+        }
         let reply = self.running_reply()?;
         match event {
             AiEvent::Started { provider, .. } => {
@@ -665,8 +671,18 @@ impl ChatModel {
     pub fn new_conversation(&mut self) {
         self.messages.clear();
         self.fresh = true;
+        self.conversation = self.conversation.wrapping_add(1);
         self.notice = None;
         self.offer = None;
+    }
+
+    /// Which conversation this is, by a number that changes with every new one, whoever starts
+    /// it: the user, the panel, or a provider that no longer has the old one. Going to a
+    /// workshop chat or back counts as well. What the user allowed "for this chat" ends with
+    /// it.
+    #[must_use]
+    pub const fn conversation(&self) -> u64 {
+        self.conversation
     }
 
     /// The project folder, in a workshop chat.
@@ -701,6 +717,8 @@ impl ChatModel {
             self.messages.clear();
             self.fresh = false;
             self.workshop = to;
+            // What was allowed "for this chat" stays in the chat it was allowed in.
+            self.conversation = self.conversation.wrapping_add(1);
         }
         true
     }
@@ -1006,7 +1024,12 @@ mod tests {
         assert!(m.notice().is_some() && !m.editor.text().is_empty());
         m.run_ended("x");
         m.new_conversation();
+        let normal = m.conversation();
         m.switch(Switch::Workshop("/p".into()));
+        let workshop = m.conversation();
+        assert_ne!(workshop, normal, "nothing allowed there holds here");
+        m.switch(Switch::Workshop("/p".into()));
+        assert_eq!(m.conversation(), workshop, "it is the same one");
         assert!(m.messages().is_empty() && m.editor.text().is_empty());
         assert!(!m.is_fresh(), "that was meant for the normal conversation");
         m.editor.insert("a");
@@ -1021,8 +1044,10 @@ mod tests {
         m.switch(Switch::Chat);
         assert!(m.workshop().is_some(), "nothing is taken during blackout");
         m.set_blackout(false);
+        let workshop = m.conversation();
         m.switch(Switch::Chat);
         assert_eq!(m.workshop(), None);
+        assert_ne!(m.conversation(), workshop);
     }
 
     #[test]
@@ -1043,13 +1068,22 @@ mod tests {
     fn a_new_conversation_is_asked_for_exactly_once() {
         let mut m = asked("old");
         m.run_ended("x");
+        let before = m.conversation();
         m.new_conversation();
         assert!(m.messages().is_empty() && m.is_fresh());
+        let new = m.conversation();
+        assert_ne!(new, before);
         m.editor.insert("a");
         assert_eq!(m.submit().map(|a| a.new), Some(true));
         m.run_ended("x");
         m.editor.insert("b");
         assert_eq!(m.submit().map(|a| a.new), Some(false));
+        assert_eq!(m.conversation(), new, "questions do not change it");
+        // The provider lost the old one.
+        m.apply(AiEvent::NewConversation {
+            provider: AiProvider::Claude,
+        });
+        assert_ne!(m.conversation(), new);
     }
 
     #[test]

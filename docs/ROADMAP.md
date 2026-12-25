@@ -10,7 +10,6 @@ On branches, not in `dev`:
 
 - **3D printers** in workshop chats. Looking is free; printing, heating, moving and settings each ask.
 - **Idle conversations** end after 30 minutes, with a key to continue.
-- **Opening documents and folders elsewhere**, with a card.
 
 ## What comes next
 

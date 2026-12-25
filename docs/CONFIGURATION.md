@@ -330,22 +330,38 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
 - **Actions** in the list run without asking you. `allow = []` makes the AI read-only. `close`
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
-- **Documents.** `open` lets the AI open a document of yours in its default application, only from
-  `~/Projects` and `~/TrellisWorkspace` (made the first time it is needed). It asks with a card in
+- **Documents and folders.** `open` lets the AI open a document of yours in its default
+  application, and a folder in a terminal, file manager or picture viewer. It asks with a card in
   the chat panel:
-  - **once, before the first document of all.** If you agree, plain text, Markdown, CSV, PDF and
-    pictures open without asking from then on, also after a restart. If you cancel, or let
+  - **once, before the first document of all** in `~/Projects` or `~/TrellisWorkspace` (made the
+    first time it is needed). If you agree, plain text, Markdown, CSV, PDF and pictures in those
+    two folders open without asking from then on, also after a restart. If you cancel, or let
     the card expire, nothing opens, and until you log in again (or Trellis's supervisor restarts)
     each card is for its one document only;
   - **every time, before an office file** (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`,
     `.doc`, `.xls`, `.ppt`), before a table with formulas, and before a text that may load
-    pictures from the internet when shown: a picture's address can carry information out.
+    pictures from the internet when shown: a picture's address can carry information out;
+  - **every time, before anything in a synced folder**, such as Google Drive or Dropbox;
+  - **before everything else in your home folder**, and before a folder or an application the AI
+    picked. The card shows the exact application, its options and the path. Here you can also click
+    **For this chat**.
+
+  **For this chat** lets the AI open the same again without asking: other plain documents directly
+  in that one folder (not in folders inside it), with the same application, or that same folder in
+  that same application. A new folder under the old name is asked about again. It ends when you press New or a new conversation starts, when you go
+  to a workshop chat, when the screen locks, with Privacy Blackout, when you take `"open"` off the list, and when Trellis reloads or
+  you log in again. It takes a click; Ctrl+Enter only ever means this one time.
+
+  For folders the AI can use `foot`, `kitty`, Dolphin and Gwenview, and choose only full screen, a
+  maximized window or a slideshow. It cannot start anything else with options, and it cannot have a
+  terminal run something: that is what `terminal` below is for. A terminal opened in a folder does
+  run your shell's own set-up there.
 
   Office files made for macros (`.docm`, `.xlsm`, `.pptm`, `.xlsb` and so on), and others in which
   Trellis finds macros, are never opened by the AI. Nor are programs, scripts, source code, web
-  pages, hidden files, links that lead out of those folders, text files with HTML that could run
-  (even if a log only quotes it), text files over 1 MiB, anything over 50 MiB, and anything
-  elsewhere. Nothing is opened while you are typing in a window of the application it would open
+  pages, hidden files and folders, text files with HTML that could run
+  (even if a log only quotes it), text files over 1 MiB, anything over 50 MiB, and anything outside
+  your home folder. Nothing is opened while you are typing in a window of the application it would open
   in. The chat panel says what was opened.
   - **To take your yes back**, delete `~/.local/state/trellis/consent/open-documents.json`. It
     counts at once: the next document asks again.
@@ -353,10 +369,14 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
     own, the AI may ask.
   - **The AI can read what it opens.** It can look at the window, and what it sees goes to its
     provider (Anthropic, for `claude`).
-  - **Only names starting with a dot are kept from it.** A file called `passwords.txt` in one of
-    the two folders can be opened like any other.
-  - **Synced folders are recognized by name only**: "Google Drive" and "My Drive". A folder that
-    syncs under another name inside the two is treated as local.
+  - **Secrets are recognized by name only.** Outside the two folders nothing is opened whose path
+    has a word like "password", "secret", "token" or "recovery code" in it. Inside them only names
+    starting with a dot are kept from it, so a file called `passwords.txt` there can be opened like
+    any other. A secret under a harmless name still gets a card, so read the path.
+  - **Synced folders are recognized** by the names of common services (Google Drive, My Drive,
+    Dropbox, OneDrive, Nextcloud, Syncthing and others), by the files Insync and others leave in a
+    folder, and by the kind of file system (rclone, NFS and the like). One that shows none of these
+    is treated as an ordinary folder.
 - **Commands.** `terminal`, also off by default, lets the AI propose a command in the chat panel.
   Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it;
   if a note about memory was waiting for Ctrl+Enter just then, only the click runs it), in a new
