@@ -1,6 +1,7 @@
 [package]
 name = "trellis-sandbox"
-description = "Landlock + seccomp sandbox policy and launcher for Trellis AI/MCP helper processes"
+description = "Runs a program so that it cannot reach your files, desktop sockets or network beyond what you grant (Landlock + seccomp)"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,4 +22,7 @@ libc.workspace = true
 rustix.workspace = true
 seccompiler.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+# Only to check that both find the same directories.
 trellis-proto.workspace = true

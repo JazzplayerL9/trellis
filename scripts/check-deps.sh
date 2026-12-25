@@ -17,7 +17,7 @@ import json, sys
 # programs. Nothing depends on a program.
 ALLOW = {
     # Tools: nothing of ours.
-    "trellis-sandbox": {"trellis-proto"},
+    "trellis-sandbox": set(),  # a security boundary, meant to be read as a whole
     "trellis-test-support": set(),
     # The common crate.
     "trellis-proto": set(),
