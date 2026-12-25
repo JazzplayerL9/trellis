@@ -15,6 +15,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 [Security and privacy](#security-and-privacy) · [Configuration](./docs/CONFIGURATION.md) ·
 [Status](./STATUS.md) · [Roadmap](./docs/ROADMAP.md)
 
+**Continuing the work?** Status, priorities and unfinished pieces are in the [tracker](https://github.com/JazzplayerL9/trellis/tree/handoff).
+
 ## What you can do with it
 
 - **Tile windows without a mouse.** Nine tags (workspaces) per screen, master-stack, one-window

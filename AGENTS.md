@@ -77,6 +77,11 @@ Before modifying any code:
 - When something is missing or fails, say what happened in plain words and offer to fix it, instead of naming a file to edit.
 - Easy never means unasked: approvals, privacy and anything that costs money or leaves the computer stay visible and are the user's choice. Make those one clear question.
 
+### Rule #13: Nothing Lives on One Computer
+- The tracker is the [`handoff` branch](https://github.com/JazzplayerL9/trellis/tree/handoff): status, to-do in order of priority, decisions, builders' notes, plans. Anyone, with any AI model or none, must be able to continue from it alone.
+- A new wish, decision, merge or finished piece changes the tracker in the same sitting. Unfinished work is saved to `wip/*` branches at least hourly.
+- All of it is public: no names, private addresses, keys, home paths, places or anything personal. Check before uploading.
+
 ---
 
 ## 3. Mandatory Handoff Protocol (Before Stopping or Switching Models!)
