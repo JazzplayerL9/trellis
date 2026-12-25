@@ -16,7 +16,6 @@ use of `trellis-conjure` on the laptop. `cargo mutants` and Miri were not run fo
 
 Being built on branches, not in `dev`:
 
-- One key that hides all widgets, and floating ones stepping aside for a fullscreen window
 - The AI opening documents in trusted folders without a question
 - Push-to-talk
 - MCP servers for the AI (CAD, 3D printers) in separate workshop chats
@@ -63,7 +62,7 @@ On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
 - Plugging in a second screen
 - The power button and its menu: a real press through libinput and logind, and each entry of the menu. During the first reload into this version a press may still switch the computer off
 - AI memory with a real model
-- The new tools drawer, its battery cost, and timers of widgets kept only there
+- The new tools drawer, its battery cost, timers of widgets kept only there, and `Super+Shift+W`
 - A terminal command proposed by a real model and approved on the card
 - Fullscreen: browser video, `F11`, `Super+Shift+F`, an X11 game, and what shows above it
 - The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; a dark tray icon (KeePassXC); `LockedHint` with the real logind
@@ -92,7 +91,6 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - Tray: no SVG icons, tooltips, menu icons or shortcuts; no `org.freedesktop` watcher name; a hung app can stall updates for up to 2 s per call; apps started before the watcher exists may be missed.
 - Notifications: no sounds, SVG icons or inline reply; the history is lost when the shell restarts.
 - Note popup: no key repeat or paste.
-- A widget's timer is lost if it runs out while the screen is locked and the widget was temporary.
 - Approved commands run without a sandbox, and a program of the same user can pose as the chat panel.
 
 **Session**
@@ -142,6 +140,7 @@ checked. The full text of Session 19 and earlier is in the
 | :-- | :-- | :-- |
 | Rare failures of `shm_upload_gles` were flaws in the tests, not stale pixels: two draws straddled a minute of the bar clock, and parallel tests closed the EGL display they share. `look_gles` had the second one too | full `verify.sh`; 760 clean runs; a broken partial upload is still caught | branch `fix-partial-upload` |
 | Power menu: a short press of the power button or `Super+Escape` opens Lock, Sleep, Restart, Shut down, Log out | full `verify.sh`; 37 deliberate breaks caught; not tried on hardware | `2b8bd98`, merge `a6671f2` |
+| Widgets out of the way: `Super+Shift+W` hides and restores them all, floating ones leave for a window that covers the screen; timers survive the lock and a failed notification | full `verify.sh`; 31 breaks caught | `6c5e559`, `eb72571` |
 | Fullscreen windows: `Super+Shift+F` and requests of Wayland and X11 apps. The focused window decides what covers the screen; bar and floated widgets go below, cards, overlays and menus stay above | full `verify.sh`; 24 of 25 breaks caught, one has no visible effect | `0d45bee`, `77f5f19` |
 | Terminal commands: the AI proposes one, a card shows the exact command and folder, and only a click on Run or `Ctrl+Enter` runs it. Two independent security reviews, their findings fixed | full `verify.sh`; deliberate breaks caught, but for one whose rule a second check now enforces as well | `06bcd62`, `7fbf7bd`, merge `73c598b` |
 | Widgets used inside the drawer; timers that notify after it closed (`alert_at`); locked sessions refuse the AI's widget tools; reviewed | full `verify.sh`; 32 breaks caught | `45809b1`, `6fb7bbf`, merge `fab29ec` |

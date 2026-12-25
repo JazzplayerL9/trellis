@@ -428,9 +428,8 @@ one cannot be changed yet.
 
 With `step_aside`, floating widgets leave the screen once a window has covered all of it for a fifth
 of a second, and return 0.7 seconds after it no longer does. A window counts if it is fullscreen, or
-floating and as large as the screen. Only the screen that the widgets are on matters. Trellis does
-not grant programs that ask for full screen that state yet, so for now these are windows that make
-themselves that large, as many games do. Notifications, the volume overlay and the power menu stay.
+floating and as large as the screen. Only the screen that the widgets are on matters.
+Notifications, the volume overlay, approval cards and the power menu stay.
 
 A widget that is off the screen runs only while you look at it in the drawer. A timer still ends: its
 script leaves the time and the text with `alert_at`, and the widget process shows the notification
