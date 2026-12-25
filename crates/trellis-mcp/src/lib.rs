@@ -31,6 +31,7 @@
 
 pub mod client;
 pub mod config;
+pub mod inside;
 pub mod jsonrpc;
 pub mod launch;
 pub mod protocol;

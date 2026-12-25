@@ -434,6 +434,32 @@ impl Confined {
         Ok(renameat(self.folder(&parent)?, name, &other.root, to)?)
     }
 
+    /// Moves the file `path`, if it is one of the user's with more than one name, to the name
+    /// `to` in `other`; the other names stay. Says whether it did. For Trellis's own scratch
+    /// folders.
+    ///
+    /// # Errors
+    /// [`FolderError`] if it cannot be moved.
+    pub fn move_linked_to(
+        &self,
+        path: &RelPath,
+        other: &Self,
+        to: &str,
+    ) -> Result<bool, FolderError> {
+        let found = match resolve(&self.root, &path.as_text(), OFlags::PATH, Mode::empty()) {
+            Ok(found) => File::from(found).metadata()?,
+            // Nothing, or a link: nothing of the user's to keep.
+            Err(_) => return Ok(false),
+        };
+        let own = found.uid() == rustix::process::geteuid().as_raw();
+        if !found.is_file() || !own || found.nlink() < 2 {
+            return Ok(false);
+        }
+        let (parent, name) = path.split()?;
+        renameat(self.folder(&parent)?, name, &other.root, to)?;
+        Ok(true)
+    }
+
     /// Deletes everything in this folder but the plain file `file` in its folder `dir`, which
     /// stay. For Trellis's own scratch folders.
     ///

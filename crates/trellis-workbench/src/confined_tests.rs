@@ -337,6 +337,23 @@ fn clearing_removes_everything_but_the_one_file_and_follows_nothing() -> TestRes
 }
 
 #[test]
+fn a_file_with_two_names_is_moved_and_nothing_else_is() -> TestResult {
+    let fx = Fixture::new("linked")?;
+    let outside = Confined::open(&fx.base.join("outside"))?;
+    symlink(fx.secret(), fx.project.join("link"))?;
+    for path in ["a.txt", "dir", "link", "missing"] {
+        let moved = fx.folder.move_linked_to(&at(path)?, &outside, "b");
+        assert_eq!(moved, Ok(false), "{path}");
+    }
+    std::fs::hard_link(fx.project.join("a.txt"), fx.project.join("dir/c"))?;
+    let moved = fx.folder.move_linked_to(&at("a.txt")?, &outside, "b");
+    assert_eq!(moved, Ok(true));
+    assert_eq!(std::fs::read(fx.base.join("outside/b"))?, b"a");
+    assert!(!fx.project.join("a.txt").exists() && fx.project.join("dir/c").exists());
+    Ok(())
+}
+
+#[test]
 fn only_a_plain_file_is_moved() -> TestResult {
     let fx = Fixture::new("move")?;
     let outside = Confined::open(&fx.base.join("outside"))?;

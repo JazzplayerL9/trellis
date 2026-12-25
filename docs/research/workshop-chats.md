@@ -71,8 +71,9 @@ can only take tools away. `docs/mcp.example.toml` is a complete example.
 | 5 | Secrets in the folder go to the cloud | See the rule below. |
 | 6 | A new file makes another program act (git hook, editor task, `CLAUDE.md`, `build.rs`) | Names starting with a dot, and the instruction files of AI tools, cannot be written. Files that build tools and others run by themselves need a card: see below. No file is created executable. |
 | 7 | A script in SolidCraft reads or writes the user's files | Kernel sandbox; the project folder is not granted either. |
-| 7a | A script leaves something in its home that the next start runs | Everything there but the design is deleted before each start, without following links. |
+| 7a | A script leaves something in its home that the next start runs | Everything there but the design is deleted before each start, without following links. A design with a second name (hard link) is put away, not deleted. |
 | 7b | A script loops or fills the memory | A systemd scope: two cores' worth of time, 4 GiB, no swap, 256 tasks. Without the scope SolidCraft does not start. |
+| 7d | Something a script started outlives SolidCraft and writes to its folder after it was cleared | A process namespace of its own: the kernel ends everything in it with its first process, whatever signals it ignores, and the gateway waits for that. (A scope alone does not: checked.) |
 | 7c | The model fills the disk or buries the project in files | At most 100 files and 16 MiB for each question without asking. |
 | 8 | SolidCraft leaves a link in its scratch folder where an export should be | The gateway reads that folder through the same confined handle. |
 | 9 | What was approved is not what happens | An approval is for one step on one path with one content (SHA-256), and for the exact file it replaces. The gateway carries out the call it stored, with the bytes it holds. An existing file that changed meanwhile is left alone. |
@@ -85,7 +86,9 @@ can only take tools away. `docs/mcp.example.toml` is a complete example.
 Not covered: a hostile program already running as the user (it has the files anyway); wrong or
 manipulative answers; a created file that is harmful once the user runs or renders it; a Python
 file named like a standard module (`json.py`), which the next script started in that folder
-loads; secrets under ordinary names; a script that fills the disk while it runs (the next start
+loads; secrets under ordinary names; a PDF or other document the AI wrote here and the normal
+chat then opens: the user's standing yes for documents in the two trusted folders covers it, and
+Trellis does not look inside a PDF, so what it shows or does is up to the viewer; a script that fills the disk while it runs (the next start
 clears it).
 
 ### Files that run by themselves
@@ -93,7 +96,8 @@ clears it).
 A new file does nothing until somebody uses it, so creating is free. `build.rs`, `Cargo.toml`,
 `Makefile`, `conftest.py`, `package.json`, `vite.config.js`, `Dockerfile` or `x.desktop` are used
 by the next build, test or install without anybody deciding to. Creating one asks, with the
-first lines on the card. The list is in `trellis_workbench::runnable`; it goes by name, in any
+first lines on the card. The AI chooses which lines come first, so the card tells the user to read
+the whole file before building. The list is in `trellis_workbench::runnable`; it goes by name, in any
 folder and any capitals, and is generous, but cannot be complete.
 
 ### SolidCraft's home
@@ -256,4 +260,5 @@ unknown tool could not say what it does.
 * Flatpak's document portal: a sandboxed program gets single files, carried by a trusted part.
 * MCP specification, *Tools*: annotations are untrusted unless the server is.
 * Claude Code CLI reference: `--strict-mcp-config`, `--allowedTools`.
+* `pid_namespaces(7)`, `unshare(1)`: ending everything a program started.
 * `systemd-run(1)`, `systemd.resource-control(5)`: transient scopes and their limits.

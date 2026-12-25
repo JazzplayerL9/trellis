@@ -35,6 +35,20 @@ struct Shop {
 }
 
 impl Shop {
+    /// Limits as they are for real, but without a systemd to ask for a scope: the process
+    /// namespace is there, the quotas are not.
+    fn limit(&mut self) -> TestResult {
+        let runner = self.fx.root.join("systemd-run");
+        let script = b"#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n";
+        trellis_test_support::install_executable(&runner, script)?;
+        let limits = trellis_mcp::launch::Limits {
+            systemd_run: runner,
+            ..solidcraft::limits()
+        };
+        self.launcher = self.launcher.clone().with_limits(limits);
+        Ok(())
+    }
+
     /// Runs the fake without a sandbox, so that these tests need no other build.
     fn new(tag: &str) -> Result<Self> {
         let fx = Fixture::new(tag)?;
@@ -452,6 +466,45 @@ async fn nothing_a_script_leaves_is_there_at_the_next_start() -> TestResult {
     Ok(())
 }
 
+/// A second name must not cost the user the design.
+#[tokio::test]
+async fn a_design_with_a_second_name_is_put_away_not_deleted() -> TestResult {
+    let shop = Shop::new("linked")?;
+    let mut client = shop.client(shop.fx.cards(User::Approves))?;
+    client.call("solidcraft_call_command", command(BOX)).await?;
+    end(client).await?;
+    std::fs::hard_link(shop.scratch.join("work/current.sc"), shop.scratch.join("x"))?;
+    let mut client = shop.client(shop.fx.cards(User::Approves))?;
+    let (text, error) = client.call("solidcraft_measure", json!({})).await?;
+    assert!(!error && text.contains("second name"), "{text}");
+    let kept = std::fs::read_to_string(shop.previous("linked.sc"))?;
+    assert_eq!(kept, "design solid.box ");
+    assert!(!shop.scratch.join("x").exists());
+    end(client).await
+}
+
+/// What a script starts may leave the session and ignore every signal it can.
+#[tokio::test]
+async fn nothing_a_script_starts_outlives_the_server() -> TestResult {
+    for (tag, limited) in [("lingers", false), ("ended", true)] {
+        let mut shop = Shop::new(tag)?;
+        if limited {
+            shop.limit()?;
+        }
+        let alive = shop.scratch.join("alive");
+        let mut client = shop.client(shop.fx.cards(User::Approves))?;
+        let source = json!({ "source": "linger" });
+        let (text, error) = client.call("solidcraft_run_script", source).await?;
+        assert!(!error, "{text}");
+        until(|| alive.exists()).await?;
+        end(client).await?;
+        let _ = std::fs::remove_file(&alive);
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert_eq!(alive.exists(), !limited, "limited: {limited}");
+    }
+    Ok(())
+}
+
 /// The limits stand in front of the sandbox, and without them it does not start.
 #[tokio::test]
 async fn solidcraft_starts_within_its_limits_or_not_at_all() -> TestResult {
@@ -537,7 +590,8 @@ async fn the_sandbox_holds_whatever_a_script_does() -> TestResult {
 async fn the_real_solidcraft_designs_exports_and_reopens() -> TestResult {
     let program = Path::new("/usr/bin/solidcraft-cli");
     let launcher = built(trellis_sandbox::LAUNCHER_BINARY).ok_or("no launcher built")?;
-    let shop = Shop::with(Fixture::new("real")?, &launcher)?;
+    let mut shop = Shop::with(Fixture::new("real")?, &launcher)?;
+    shop.limit()?;
     let config = McpConfig::parse(include_str!("../../../docs/mcp.example.toml"))?;
     let config = solidcraft::configured(&config)?.ok_or("not configured")?;
     assert_eq!(config.command, program);
