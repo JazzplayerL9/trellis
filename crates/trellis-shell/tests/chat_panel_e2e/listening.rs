@@ -872,3 +872,31 @@ fn time_from_the_key_to_the_question() -> TestResult {
     std::fs::write(std::env::var("TRELLIS_BENCH_OUT")?, report)?;
     Ok(())
 }
+
+/// `[ai.voice]` changes while the panel stays open: each talk follows the file.
+#[test]
+fn listening_follows_the_file_in_an_open_panel() -> TestResult {
+    let off = format!("{LISTEN}listen = false\n");
+    let h = start("listen-live", &off)?;
+    h.open()?;
+    h.hold_ctrl_space_in_vain()?;
+    assert_eq!(h.lines("mic"), Vec::<String>::new(), "it is off");
+    configure(&h.dir, &format!("{LISTEN}review = true\n"))?;
+    h.hold_ctrl_space(1)?;
+    h.added_but_not_sent(1);
+    configure(&h.dir, &format!("{LISTEN}listen = \n"))?;
+    h.hold_ctrl_space_in_vain()?;
+    configure(&h.dir, &off)?;
+    h.hold_ctrl_space_in_vain()?;
+    assert_eq!(h.lines("mic").len(), 1, "a mistake or `false` in the file");
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.lines("asked").len() == 1));
+    configure(&h.dir, LISTEN)?;
+    thread::sleep(Duration::from_millis(500));
+    h.hold_ctrl_space(2)?;
+    assert!(
+        wait_until(|| h.lines("asked").len() == 2),
+        "sent by letting go"
+    );
+    Ok(())
+}

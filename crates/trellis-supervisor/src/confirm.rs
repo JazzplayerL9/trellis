@@ -31,7 +31,7 @@
 //! # When it goes away
 //! With its connection: the panel closes that for a new question, Stop, when it is closed
 //! itself, and on blackout. Blackout and lock (which need not black out) also end it from this
-//! side.
+//! side, and so does a configuration that no longer lets the AI propose it, or cannot be read.
 //!
 //! # Audit log
 //! [`ConfirmEvent`] for every step, but the content only once a person has approved it.
@@ -252,11 +252,18 @@ impl ConfirmDesk {
 
     /// Ends the question, or only question `generation`. A waiting offer goes with it.
     pub fn end(&self, generation: Option<u64>) {
+        self.end_if(|q| generation.is_none_or(|g| g == q.generation));
+    }
+
+    /// Ends the question if an offer waits.
+    pub fn end_waiting(&self) {
+        self.end_if(|q| q.pending.is_some());
+    }
+
+    fn end_if(&self, which: impl FnOnce(&Question) -> bool) {
         let ended = {
             let mut state = self.state();
-            state
-                .question
-                .take_if(|q| generation.is_none_or(|g| g == q.generation))
+            state.question.take_if(|q| which(q))
         };
         if let Some(Question {
             pending: Some(pending),

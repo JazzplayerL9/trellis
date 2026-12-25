@@ -52,10 +52,31 @@ impl Hold {
         }
     }
 
+    /// Whether the key or the button to talk is down.
+    #[must_use]
+    pub const fn is_down(&self) -> bool {
+        matches!(self.stage, Stage::Down)
+    }
+
     /// Whether nothing may be approved at `now`.
     #[must_use]
     pub fn blocks(&self, now: Instant) -> bool {
         self.stage != Stage::Free || is_late(self.ended, now)
+    }
+}
+
+/// What helps when a click on Run did not count because of the talking.
+///
+/// `talking`: that still goes on. `focused`: the panel has had the keyboard for a while; without it nobody hears that
+/// the keys are up, and the click that brings it is too early itself.
+#[must_use]
+pub const fn why_no_click(talking: bool, focused: bool) -> &'static str {
+    if talking {
+        "Nothing is approved while you talk; let go and click again"
+    } else if focused {
+        "Not yet: let go of all keys, and a moment later click again"
+    } else {
+        "The panel did not have the keyboard: click into it first, and a moment later on Run"
     }
 }
 
@@ -84,5 +105,19 @@ mod tests {
         assert!(!hold.blocks(at(90_000) + SETTLE));
         hold.settle(true, at(99_000));
         assert!(!hold.blocks(at(99_000)), "it ended before");
+    }
+
+    #[test]
+    fn a_click_that_did_not_count_says_what_helps() {
+        let mut hold = Hold::default();
+        assert!(!hold.is_down());
+        hold.press();
+        assert!(hold.is_down());
+        hold.lift();
+        assert!(!hold.is_down(), "the talking is over, the block is not");
+        assert!(why_no_click(true, true).contains("while you talk"));
+        assert!(why_no_click(true, false).contains("while you talk"));
+        assert!(why_no_click(false, true).contains("let go of all keys"));
+        assert!(why_no_click(false, false).contains("click into it first"));
     }
 }

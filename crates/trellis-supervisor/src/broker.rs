@@ -325,6 +325,7 @@ impl SupervisorBroker {
                 let event = {
                     let mut guard = self.inner.write().await;
                     guard.config = valid.clone();
+                    self.withdraw_what_is_off(&guard.config);
                     guard.health.push(
                         "config",
                         HealthSeverity::Info,
@@ -360,6 +361,7 @@ impl SupervisorBroker {
                 return;
             }
             guard.config.ai.actions.allow.clear();
+            self.withdraw_what_is_off(&guard.config);
             guard.config.clone()
         };
         let _ = self

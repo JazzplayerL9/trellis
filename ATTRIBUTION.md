@@ -369,6 +369,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | **whisper.cpp** 1.9 (`github.com/ggml-org/whisper.cpp`) | MIT *(run as a program)* | `whisper-cli -f -` reads a WAV from stdin; its options, model files and published CPU benchmarks (issue 89); how `ggml-vulkan` picks devices, to keep it off the GPU. |
 | **Whisper** (OpenAI; `ggml` conversions at `huggingface.co/ggerganov/whisper.cpp`) | MIT *(model weights; downloaded by the user)* | The recognition models. |
 | **xdotool** (`github.com/jordansissel/xdotool`) | BSD-3-Clause *(behaviour only)* | `--clearmodifiers`: keys still held from a shortcut change what follows; hence nothing is approved until the chord to talk is up (`chat::hold`). |
+| **OpenSSH** (`ssh(1)`) | BSD-style *(behaviour only)* | Reads its settings for each connection and stops at a mistake instead of leaving lines out; hence `chat::settings` reads for each question and allows nothing from a bad file. |
 | `unix(7)`, `prctl(2)`, `sudoers(5)` `secure_path` | Manual pages | Who sent a datagram (`SCM_CREDENTIALS`), children that end with their parent, no core dump while the panel holds sound, and looking for programs only in system folders. |
 | **PipeWire** `pw-record` | MIT *(run as a program)* | Raw samples on stdout, ended with SIGTERM. |
 | Rabiner & Sambur, "An algorithm for determining the endpoints of isolated utterances" (1975) | Paper | Finding speech by loudness against a noise floor taken from the recording itself. |

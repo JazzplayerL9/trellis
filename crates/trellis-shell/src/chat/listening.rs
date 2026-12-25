@@ -121,9 +121,9 @@ impl App {
     /// Takes `[ai.voice]` as it is now.
     pub(super) fn configure_listening(&mut self) {
         let home = std::env::var_os("HOME");
-        let engine = Program::from_config(&self.voice_config, home.as_deref().map(Path::new));
+        let engine = Program::from_config(&self.settings.voice, home.as_deref().map(Path::new));
         self.listener.set_engine(Arc::new(engine));
-        self.model.can_listen = self.voice_config.listen;
+        self.model.can_listen = self.settings.voice.listen;
     }
 
     /// Starts or ends a spoken message.
@@ -142,9 +142,9 @@ impl App {
             self.model.clear_notice();
             // Like any key: a share that waits for its second press is called off.
             self.model.disarm();
-            if !self.voice_config.listen {
-                self.model
-                    .set_notice("Listening is turned off ([ai.voice] listen)");
+            self.read_settings();
+            if let Some(why) = self.settings.why_deaf() {
+                self.model.set_notice(why);
                 self.dirty = true;
                 return;
             }
@@ -206,7 +206,7 @@ impl App {
                 self.last_key = Some(Instant::now());
                 // Whoever checks this process for the question about to be sent must be able to.
                 self.undumpable = None;
-                let review = self.voice_config.review;
+                let review = self.settings.voice.review;
                 match why_wait([cut, self.card_met_talk(), draft, review]) {
                     Some(why) => self.model.set_notice(why),
                     None => self.send(),
