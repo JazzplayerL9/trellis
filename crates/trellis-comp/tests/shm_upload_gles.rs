@@ -7,12 +7,14 @@
 //! where there is no software device.
 #![cfg(any(feature = "nested", feature = "drm-libseat"))]
 
+mod egl_support;
 mod perf_support;
 
+use egl_support::software_renderer;
 use perf_support::{Damage, Fallible, Pool, Rig, Rng, TestResult, Win, check};
-use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::utils::Size;
+use trellis_comp::HeadlessWaylandState;
 use trellis_comp::gles_composite::{
     ShmTextureCache, render_output_capture_gles, upload_base_texture,
 };
@@ -22,25 +24,14 @@ use wayland_client::protocol::wl_shm;
 const OUT: (u32, u32) = (320, 240);
 
 /// Corners, borders and shadows as shipped, but nothing that moves between two draws.
+///
+/// The built-in bar's clock does move. It shows nanoseconds here, so a comparison that reads
+/// it twice fails every time, not only in a run that crosses a full minute.
 fn still() -> TrellisConfig {
     let mut config = TrellisConfig::default();
     config.theme.animations = false;
+    "%H:%M:%S%.9f".clone_into(&mut config.bar.clock_format);
     config
-}
-
-/// A renderer on the software EGL device, or `None` if this machine has none.
-#[allow(unsafe_code)]
-fn software_renderer() -> Fallible<Option<GlesRenderer>> {
-    let Some(device) = EGLDevice::enumerate()?.find(EGLDevice::is_software) else {
-        return Ok(None);
-    };
-    // SAFETY: the device is moved into the display, which keeps it alive; nothing else here
-    // creates a display for it.
-    let display = unsafe { EGLDisplay::new(device) }?;
-    let context = EGLContext::new(&display)?;
-    // SAFETY: the context was just created, is used by this renderer only, and is current on
-    // this thread only.
-    Ok(Some(unsafe { GlesRenderer::new(context) }?))
 }
 
 #[allow(clippy::print_stderr, reason = "a skipped test must say so")]
@@ -48,32 +39,48 @@ fn eprintln_skip() {
     eprintln!("skipped: no software EGL device on this machine");
 }
 
-/// The frame as drawn with `cache`.
-fn draw(rig: &Rig, renderer: &mut GlesRenderer, cache: &mut ShmTextureCache) -> Fallible<Vec<u8>> {
-    let server = rig.server()?;
-    let state = server.state();
+/// The picture under the windows, with the bar and its clock as they are now.
+fn base_texture(
+    renderer: &mut GlesRenderer,
+    state: &HeadlessWaylandState,
+) -> Fallible<GlesTexture> {
     let base = state
         .base_frame(PrivacyState::default(), AiStatusState::default())
         .render();
-    let texture = upload_base_texture(renderer, &base)?;
+    Ok(upload_base_texture(renderer, &base)?)
+}
+
+/// The frame of `state` over `base`, as drawn with `cache`.
+fn draw(
+    state: &HeadlessWaylandState,
+    base: &GlesTexture,
+    renderer: &mut GlesRenderer,
+    cache: &mut ShmTextureCache,
+) -> Fallible<Vec<u8>> {
     let size = Size::from((i32::try_from(OUT.0)?, i32::try_from(OUT.1)?));
-    let image = render_output_capture_gles(renderer, size, Some(&texture), cache, state, false)?;
-    drop(server);
+    let image = render_output_capture_gles(renderer, size, Some(base), cache, state, false)?;
     Ok(image.rgba().to_vec())
 }
 
 /// Draws with the long-lived `cache` and with a new one; both must agree exactly. Returns
 /// the bytes the long-lived cache uploaded for this frame.
+///
+/// Both draws show one moment: they share one base frame, whose clock could otherwise reach
+/// the next minute in between, and the server is locked, so its pump cannot change the state.
 fn same_as_fresh(
     rig: &Rig,
     renderer: &mut GlesRenderer,
     cache: &mut ShmTextureCache,
     when: &str,
 ) -> Fallible<u64> {
+    let server = rig.server()?;
+    let state = server.state();
+    let base = base_texture(renderer, state)?;
     let _ = cache.take_uploaded_bytes();
-    let incremental = draw(rig, renderer, cache)?;
+    let incremental = draw(state, &base, renderer, cache)?;
     let uploaded = cache.take_uploaded_bytes();
-    let full = draw(rig, renderer, &mut ShmTextureCache::new())?;
+    let full = draw(state, &base, renderer, &mut ShmTextureCache::new())?;
+    drop(server);
     if incremental != full {
         let at = incremental
             .iter()
@@ -214,7 +221,10 @@ fn a_repainted_cell_lands_at_the_content_offset() -> TestResult {
     rig.commit(&win, Some((&pool, 0)), &[Damage::Buffer(x, y, w, h)])?;
     let uploaded = same_as_fresh(&rig, &mut renderer, &mut cache, "one cell")?;
     check(uploaded == 10 * 20 * 4, "the cell was not a partial upload")?;
-    let image = draw(&rig, &mut renderer, &mut cache)?;
+    let server = rig.server()?;
+    let base = base_texture(&mut renderer, server.state())?;
+    let image = draw(server.state(), &base, &mut renderer, &mut cache)?;
+    drop(server);
     let (left, top) = (content.x + x, content.y + y);
     for (px, py, want, what) in [
         (left, top, CELL, "first pixel of the cell"),
