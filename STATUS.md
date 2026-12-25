@@ -79,8 +79,7 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 Collected from all entries. Remove a line only when it is fixed or decided.
 
 **Security and AI**
-- An open chat panel reads `[ai.actions]` only when it opens, so no card appears after `"terminal"` was just added; close and open the panel. Being fixed.
-- If `trellis-ai` is ended just as it starts a provider, that program can be left running (`watch.rs`). Being fixed.
+- If `trellis-ai` is ended while a provider takes more than a second to start, that program can be left running (`watch.rs`).
 - Programs of the same user outside a sandbox can use the capture socket and can defeat the supervisor's check of who is connecting (`role_verify.rs`).
 - Window ids start again after a compositor restart.
 - Of the deliberate breaks prepared for the AI actions (62 left) and the chat panel (33 of 34 left), the rest had not been reported as run.
@@ -147,7 +146,8 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
-| Spoken units: `trellis-speak` says quantities as an engineer does (`0.4mm`, `±0.005"`, `N·m`, `1/4-20`), and leaves "5 in stock" alone | full `verify.sh`; 8 breaks caught | see `units.rs` |
+| Live AI settings: an open chat panel follows `[ai.actions]` and `[ai.voice]`, a card is withdrawn when commands are turned off, and the AI can say where commands are allowed | full `verify.sh`; 25 breaks caught | `9984e96` to `3b6f1ce` |
+| Spoken units: `trellis-speak` says quantities as an engineer does (`0.4mm`, `±0.005"`, `N·m`, `1/4-20`), and leaves "5 in stock" alone | full `verify.sh`; 8 breaks caught; checked by ear | `cb1dd16`, `3b28ae6` |
 | Push-to-talk: hold `Super+Ctrl+Space` (or `Ctrl+Space` in the panel), speak, let go. Recognised on this computer by whisper.cpp; nothing spoken approves a card or a memory. Two independent security reviews | full `verify.sh`; 118 of 121 breaks caught, three are second layers; works with a real microphone | `89934cf`, `fb0d06f` |
 | Rare failures of `shm_upload_gles` were flaws in the tests, not stale pixels: two draws straddled a minute of the bar clock, and parallel tests closed the EGL display they share. `look_gles` had the second one too | full `verify.sh`; 760 clean runs; a broken partial upload is still caught | branch `fix-partial-upload` |
 | Power menu: a short press of the power button or `Super+Escape` opens Lock, Sleep, Restart, Shut down, Log out | full `verify.sh`; 37 deliberate breaks caught; not tried on hardware | `2b8bd98`, merge `a6671f2` |
