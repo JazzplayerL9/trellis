@@ -63,6 +63,7 @@ use super::clean::clean_line;
 use trellis_proto::clock::Clock;
 use trellis_proto::confirm::{CardText, Decision, Offer, Origin, Proposal, random_question_token};
 use trellis_proto::ipc::{MAX_IPC_FRAME_BYTES, decode_frame, encode_frame};
+use trellis_proto::web::WebEvent;
 use trellis_proto::{
     ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse, SupervisorEvent,
 };
@@ -85,6 +86,8 @@ pub enum ConfirmMessage {
     Gone(u64),
     /// The AI opened the document with this name.
     Opened(String),
+    /// What a web lookup is doing.
+    Web(WebEvent),
     /// What came of the user's decision.
     Answered(ActionResult),
     /// The connection is over; nothing can be answered.
@@ -97,6 +100,17 @@ struct Shared {
     closed: bool,
 }
 
+/// What the supervisor is told about a question besides its token.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// Names the conversation.
+    pub chat: Option<String>,
+    /// What a web lookup may use ([`super::typed`]); empty if there is to be none.
+    pub typed: Vec<String>,
+    /// The AI's conversation begins with it.
+    pub begins: bool,
+}
+
 /// The connection for one question. Dropping it withdraws whatever was waiting.
 #[derive(Debug)]
 pub struct Link {
@@ -105,21 +119,31 @@ pub struct Link {
 }
 
 impl Link {
-    /// Opens a connection to the supervisor at `socket` for a new question of the conversation
-    /// `chat`; `report` is called from another thread. `None` if there are no random numbers for its token.
+    /// Opens a connection to the supervisor at `socket` for a new question; `report` is called
+    /// from another thread. `None` if there are no random numbers for its token.
     #[must_use]
     pub fn open(
         socket: PathBuf,
-        chat: Option<String>,
+        asked: Asked,
         report: impl Fn(ConfirmMessage) + Send + 'static,
     ) -> Option<Self> {
         let token = random_question_token().ok()?;
         let shared = Arc::<Mutex<Shared>>::default();
         let (question, thread_shared) = (token.clone(), Arc::clone(&shared));
         std::thread::spawn(move || {
+            let Asked {
+                chat,
+                typed,
+                begins,
+            } = asked;
             if let Err(why) = listen(
                 &socket,
-                &IpcRequest::ShowOffers { question, chat },
+                &IpcRequest::ShowOffers {
+                    question,
+                    chat,
+                    typed,
+                    begins,
+                },
                 &thread_shared,
                 &report,
             ) {
@@ -225,6 +249,7 @@ fn listen(
             Ok(SupervisorEvent::DocumentOpened { name }) => {
                 report(ConfirmMessage::Opened(name));
             }
+            Ok(SupervisorEvent::Web(event)) => report(ConfirmMessage::Web(event)),
             Ok(SupervisorEvent::Response(IpcResponse::Action(result))) => {
                 report(ConfirmMessage::Answered(result));
             }
@@ -476,7 +501,12 @@ mod tests {
         let socket = dir.join("s.sock");
         let listener = UnixListener::bind(&socket)?;
         let (tx, rx) = mpsc::channel();
-        let link = Link::open(socket, Some("c".to_owned()), move |message| {
+        let asked = Asked {
+            chat: Some("c".to_owned()),
+            typed: vec!["what I typed".to_owned()],
+            begins: true,
+        };
+        let link = Link::open(socket, asked, move |message| {
             let _ = tx.send(message);
         })
         .ok_or("no link")?;
@@ -500,8 +530,8 @@ mod tests {
             }
         ));
         assert!(
-            matches!(request()?, IpcRequest::ShowOffers { question, chat }
-                if question == link.token() && chat.as_deref() == Some("c"))
+            matches!(request()?, IpcRequest::ShowOffers { question, chat, typed, begins: true }
+                if question == link.token() && chat.as_deref() == Some("c") && typed == ["what I typed"])
         );
 
         let mut say = |event: &SupervisorEvent| -> TestResult {
@@ -511,6 +541,11 @@ mod tests {
         say(&SupervisorEvent::Response(IpcResponse::Ok))?;
         say(&SupervisorEvent::Offer(offer("ls")))?;
         assert_eq!(next()?, ConfirmMessage::Offer(offer("ls")));
+        let opening = WebEvent::Opening {
+            url: "https://example.com/".to_owned(),
+        };
+        say(&SupervisorEvent::Web(opening.clone()))?;
+        assert_eq!(next()?, ConfirmMessage::Web(opening));
         link.end_chat()?;
         assert_eq!(request()?, IpcRequest::EndChat);
         link.answer(9, offer("ls").what, Decision::Yes)?;

@@ -31,6 +31,7 @@
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use trellis_ai::action_log;
@@ -38,19 +39,22 @@ use trellis_ai::chain::{ChainError, ChainObserver, ask_chain};
 use trellis_ai::claude::ClaudeProvider;
 use trellis_ai::events::{EventStream, outcome_event, stop_when_reader_leaves};
 use trellis_ai::folder_consent;
-use trellis_ai::gemini::GeminiProvider;
+use trellis_ai::gemini::{GeminiProvider, WebServer};
 use trellis_ai::local::LocalProvider;
 use trellis_ai::memory::cli::{CliError, MemoryCommand};
 use trellis_ai::memory::labels::{AskLedger, Labelling, Labels};
 use trellis_ai::memory::turn::{MemorySession, MessageOrigin, Route, Turn, answer_when_off};
 use trellis_ai::provider::{AiProvider, BrainEvent, DesktopServer, Provider, describe_tool};
 use trellis_ai::run::SessionStore;
+use trellis_ai::search_worker::SearchWorker;
 use trellis_ai::watch::{POLL, Paused, Watch, supervisor_check};
 use trellis_ai::workshop::{self, WorkshopServer};
 use trellis_proto::ai_actions::ACTION_LOG_DIR;
 use trellis_proto::ai_events::{AiErrorKind, AiEvent};
+use trellis_proto::ai_web_config::AiWebConfig;
 use trellis_proto::config::AiConfig;
 use trellis_proto::confirm::{QUESTION_ENV, is_question_token};
+use trellis_proto::web::{WorkerInput, WorkerLine};
 use trellis_proto::{ActionErrorCode, ActionGroup, AiActionsConfig};
 
 /// Exit status when Privacy Blackout refuses the request.
@@ -127,6 +131,16 @@ enum Command {
     },
     /// Put the AI's last reversible action back (window moves, focus, tags, layout, volume).
     Undo {
+        /// The supervisor's socket (default: the session's).
+        #[arg(long)]
+        supervisor_socket: Option<PathBuf>,
+    },
+    /// Search the web once, for `trellis-supervisor` (see `trellis_ai::search_worker`).
+    #[command(hide = true)]
+    SearchWorker {
+        /// The `claude` executable.
+        #[arg(long, default_value = "claude")]
+        claude: PathBuf,
         /// The supervisor's socket (default: the session's).
         #[arg(long)]
         supervisor_socket: Option<PathBuf>,
@@ -231,20 +245,32 @@ fn panel_question() -> Option<String> {
 
 /// The desktop server to attach. The user can only be asked (about a command, or a document) for
 /// a question the chat panel is showing, which it names in [`QUESTION_ENV`]. Without that the
-/// model is not offered commands.
-fn desktop_server(supervisor: &Path, mut actions: Vec<ActionGroup>) -> DesktopServer {
+/// model is not offered commands, nor web lookups, which are for what was typed there.
+fn desktop_server(
+    supervisor: &Path,
+    capture_socket: Option<PathBuf>,
+    config: &AiConfig,
+) -> DesktopServer {
+    let mut actions = config.actions.allow.clone();
     let question = panel_question().filter(|_| {
-        actions.contains(&ActionGroup::Terminal) || actions.contains(&ActionGroup::Open)
+        config.web.is_on()
+            || actions.contains(&ActionGroup::Terminal)
+            || actions.contains(&ActionGroup::Open)
     });
     if question.is_none() {
         actions.retain(|group| *group != ActionGroup::Terminal);
     }
+    let mut args = vec![
+        "--supervisor-socket".to_owned(),
+        supervisor.display().to_string(),
+    ];
+    if let Some(socket) = capture_socket.or_else(|| trellis_shot::default_capture_socket().ok()) {
+        args.extend(["--capture-socket".to_owned(), socket.display().to_string()]);
+    }
     DesktopServer {
         program: own_program("trellis-desktop-mcp"),
-        args: vec![
-            "--supervisor-socket".to_owned(),
-            supervisor.display().to_string(),
-        ],
+        args,
+        web: config.web.is_on() && question.is_some(),
         question,
         actions,
     }
@@ -264,6 +290,7 @@ fn ai_config() -> AiConfig {
         AiConfig {
             actions: AiActionsConfig { allow: Vec::new() },
             memory: trellis_proto::ai_memory_config::AiMemoryConfig::off(),
+            web: AiWebConfig::default(),
             ..AiConfig::default()
         }
     })
@@ -351,6 +378,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             supervisor_path(supervisor_socket)?,
         ),
         Command::Log { lines } => show_log(lines),
+        Command::SearchWorker {
+            claude,
+            supervisor_socket,
+        } => search_worker(claude, supervisor_path(supervisor_socket)?),
         Command::Undo { supervisor_socket } => undo(&supervisor_path(supervisor_socket)?),
         Command::Ask {
             new,
@@ -374,14 +405,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             let supervisor = supervisor_path(supervisor_socket)?;
             let mut config = ai_config();
-            let mut desktop = desktop_server(&supervisor, config.actions.allow.clone());
-            if let Some(socket) =
-                capture_socket.or_else(|| trellis_shot::default_capture_socket().ok())
-            {
-                desktop
-                    .args
-                    .extend(["--capture-socket".to_owned(), socket.display().to_string()]);
-            }
+            let desktop = desktop_server(&supervisor, capture_socket, &config);
             let mut chain = provider.map_or_else(|| config.providers.clone(), |p| vec![p]);
             if let (Some(p), Some(m)) = (provider, model) {
                 *model_of(&mut config, p) = Some(m);
@@ -633,6 +657,56 @@ fn memory_command(command: MemoryCommand, supervisor: PathBuf) -> Result<ExitCod
     }
 }
 
+/// Longest input of a search, in bytes; the messages in it are a few hundred characters.
+const MAX_SEARCH_INPUT_BYTES: u64 = 64 * 1024;
+
+/// Longest search. The supervisor ends it a little later, if this did not.
+const SEARCH_LIMIT: Duration = Duration::from_secs(90);
+
+/// `trellis-ai search-worker`.
+fn search_worker(claude: PathBuf, supervisor: PathBuf) -> Result<ExitCode, String> {
+    let watch = Watch::with_limit(
+        POLL,
+        SEARCH_LIMIT,
+        supervisor_check(supervisor, true).map_err(|e| e.to_string())?,
+    );
+    watch.end_on_signals().map_err(|e| e.to_string())?;
+    stop_when_reader_leaves(std::io::stdout());
+    let mut input = Vec::new();
+    std::io::stdin()
+        .take(MAX_SEARCH_INPUT_BYTES)
+        .read_to_end(&mut input)
+        .map_err(|e| e.to_string())?;
+    let input: WorkerInput = serde_json::from_slice(&input).map_err(|e| e.to_string())?;
+    let mut say = |line: &WorkerLine| {
+        if let Ok(line) = serde_json::to_string(line) {
+            let mut out = std::io::stdout();
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        }
+    };
+    let worker = SearchWorker {
+        claude,
+        model: ai_config().claude.model,
+    };
+    // Claude Code tells the model where it runs, so the name says nothing.
+    let cwd = trellis_proto::runtime_paths::runtime_base_dir()
+        .map_err(|e| e.to_string())?
+        .join("trellis/web-search");
+    let last = if let Err(why) = watch.check() {
+        WorkerLine::Failed {
+            why: why.to_string(),
+        }
+    } else {
+        watch.during(|| worker.run(&input, &cwd, &watch, &mut say))
+    };
+    say(&last);
+    Ok(match last {
+        WorkerLine::Done(_) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    })
+}
+
 /// Everything one exchange needs.
 struct Asked<'a> {
     chain: &'a [&'a dyn Provider],
@@ -656,6 +730,7 @@ impl Providers {
         claude.accept_tools.clone_from(&config.claude.accept_tools);
         let mut gemini = GeminiProvider::new(agy);
         gemini.model.clone_from(&config.gemini.model);
+        gemini.web = WebServer::for_desktop(desktop);
         let mut local = LocalProvider::new(config.local.endpoint.clone(), desktop.clone());
         local.model.clone_from(&config.local.model);
         local.max_tool_rounds = config.local.max_tool_rounds;

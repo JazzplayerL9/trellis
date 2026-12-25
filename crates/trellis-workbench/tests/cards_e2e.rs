@@ -46,6 +46,8 @@ impl Panel {
         let show = IpcRequest::ShowOffers {
             question,
             chat: None,
+            typed: Vec::new(),
+            begins: false,
         };
         for request in [hello, show] {
             panel.send(&request).await?;

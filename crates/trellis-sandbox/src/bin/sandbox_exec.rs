@@ -91,7 +91,7 @@ fn run() -> Result<std::io::Error, SandboxError> {
                 .map_or_else(|| enforcement.abi.to_string(), |v| v.to_string()),
             enforcement.fully_enforced,
             enforcement.resolve_unix,
-            policy.network.as_str(),
+            policy.network.to_wire(),
         ));
     }
     handoff::seal_descriptors_for_exec(ipc.as_ref())?;

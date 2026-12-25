@@ -14,6 +14,9 @@ use trellis_proto::confirm::QUESTION_ENV;
 
 use crate::provider::{DesktopServer, ProviderError};
 
+/// How long one tool call may take: longer than the longest, a web lookup.
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(4);
+
 /// A running `trellis-desktop-mcp` and a connected client.
 #[derive(Debug)]
 pub struct DesktopSession {
@@ -54,8 +57,12 @@ impl DesktopSession {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(failed("no pipes to", &"stdio was not captured"));
         };
+        let options = ClientOptions {
+            request_timeout: CALL_TIMEOUT,
+            ..ClientOptions::default()
+        };
         let client = runtime
-            .block_on(McpClient::connect(stdout, stdin, ClientOptions::default()))
+            .block_on(McpClient::connect(stdout, stdin, options))
             .map_err(|e| failed("could not connect to", &e))?;
         Ok(Self {
             runtime,
