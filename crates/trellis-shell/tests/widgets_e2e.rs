@@ -305,7 +305,10 @@ fn widgets_appear_can_be_dragged_and_stay_where_they_were_put() -> TestResult {
     h.run()?;
     assert!(wait_until(|| h.at(FIRST)), "it appears at the top right");
     // A second start for the same display ends by itself.
-    assert!(h.command().status()?.success());
+    let mut second = h.command().spawn()?;
+    let ended = wait_until(|| second.try_wait().is_ok_and(|status| status.is_some()));
+    let _ = second.kill();
+    assert!(second.wait()?.success() && ended, "only one host runs");
 
     // A new one appears without a restart, below the first.
     h.add("Second", "ui_label(\"hello\")")?;
