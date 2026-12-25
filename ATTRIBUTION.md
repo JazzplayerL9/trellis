@@ -268,7 +268,7 @@ Surveyed per Rule #5; the notes are in the `//!` docs of `bar_loop.rs`. No code 
 
 ## Desktop notifications and on-screen display (`trellis-shell`, 2026-12-23)
 
-Surveyed per Rule #5 for `crates/trellis-shell/src/notify/` and `osd.rs`; notes are in their `//!` docs. No code was copied.
+Surveyed per Rule #5 for `crates/trellis-notify` and `osd.rs` in `trellis-shell`; notes are in their `//!` docs. No code was copied.
 
 | Project / Specification | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |

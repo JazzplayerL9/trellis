@@ -40,6 +40,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 trellis-draw = { workspace = true, features = ["text"] }
 trellis-proto = { workspace = true, features = ["tokio"] }
+trellis-notify.workspace = true
 trellis-tray.workspace = true
 trellis-rhai-host = { path = "../trellis-rhai-host" }
 vello_cpu.workspace = true

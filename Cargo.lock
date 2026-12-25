@@ -4107,6 +4107,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellis-notify"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "png",
+ "serde",
+ "tokio",
+ "tracing",
+ "trellis-draw",
+ "trellis-test-support",
+ "zbus",
+]
+
+[[package]]
 name = "trellis-pointer"
 version = "0.1.0"
 dependencies = [
@@ -4181,6 +4195,7 @@ dependencies = [
  "trellis-client",
  "trellis-comp",
  "trellis-draw",
+ "trellis-notify",
  "trellis-proto",
  "trellis-rhai-host",
  "trellis-supervisor",
