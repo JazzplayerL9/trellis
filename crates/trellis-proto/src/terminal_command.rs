@@ -390,6 +390,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_warning_says_what_can_happen() {
+        use CommandWarning as W;
+        let shown = [
+            W::Administrator,
+            W::FeedsShell,
+            W::Deletes,
+            W::WritesDisk,
+            W::Overwrites,
+        ]
+        .map(W::describe);
+        assert_eq!(
+            shown,
+            [
+                "Runs with administrator rights",
+                "Feeds text to a program that will run it",
+                "Can delete files",
+                "Can write over a whole disk",
+                "Can overwrite files",
+            ]
+        );
+    }
+
+    #[test]
     fn only_one_plain_line_that_fits_can_be_proposed() {
         let longest = "x".repeat(MAX_COMMAND_CHARS);
         for good in ["btop", "echo 'a    b' > \"$HOME/x\" && ls ~", &longest] {

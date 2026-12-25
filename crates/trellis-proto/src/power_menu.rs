@@ -144,6 +144,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_action_is_shown_under_its_own_name() {
+        assert_eq!(
+            PowerAction::ALL.map(PowerAction::label),
+            ["Lock", "Sleep", "Restart", "Shut down", "Log out"]
+        );
+    }
+
     /// The AI's actions are a closed list. Adding one stops this from compiling until somebody
     /// has looked at whether it reaches the power menu or anything in it.
     #[test]
@@ -196,6 +204,22 @@ mod tests {
             text: "x".repeat(MAX_LINE_BYTES),
         };
         assert!(encode(&long).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_may_have_exactly_16_kib() -> Result<(), serde_json::Error> {
+        assert_eq!(MAX_LINE_BYTES, 16_384);
+        let message = |text: usize| MenuReply::Message {
+            text: "x".repeat(text),
+        };
+        let frame = encode(&message(0))?.len();
+        let fits = message(MAX_LINE_BYTES - frame);
+        let line = encode(&fits)?;
+        assert_eq!(line.len(), MAX_LINE_BYTES);
+        assert_eq!(decode(&line), Some(fits));
+        assert!(encode(&message(MAX_LINE_BYTES - frame + 1)).is_err());
+        assert_eq!(decode::<MenuReply>(&format!("{line} ")), None);
         Ok(())
     }
 }
