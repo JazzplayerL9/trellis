@@ -31,7 +31,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt as _;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -400,7 +400,9 @@ async fn send_call(
         }
         CallBody::Id(id) => bounded(conn.call_method(bus, path, interface, method, &(id,))).await,
         CallBody::Event(id) => {
-            let ts = u32::try_from(chrono::Utc::now().timestamp()).unwrap_or(0);
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| u32::try_from(since.as_secs()).unwrap_or(0));
             let args = (id, "clicked", Value::I32(0), ts);
             bounded(conn.call_method(bus, path, interface, method, &args)).await
         }

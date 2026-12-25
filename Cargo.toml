@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/trellis-proto",
     "crates/trellis-supervisor",
+    "crates/trellis-tray",
     "crates/trellis-comp",
     "crates/trellis-draw",
     "crates/trellis-shell",
@@ -54,6 +55,7 @@ print_stderr = "warn"
 trellis-proto = { path = "crates/trellis-proto" }
 trellis-draw = { path = "crates/trellis-draw", default-features = false }
 trellis-supervisor = { path = "crates/trellis-supervisor" }
+trellis-tray = { path = "crates/trellis-tray" }
 trellis-sandbox = { path = "crates/trellis-sandbox" }
 trellis-client = { path = "crates/trellis-client" }
 trellis-pointer = { path = "crates/trellis-pointer" }

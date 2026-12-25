@@ -4185,6 +4185,8 @@ dependencies = [
  "trellis-rhai-host",
  "trellis-supervisor",
  "trellis-test-support",
+ "trellis-tray",
+ "vello_cpu",
  "wayland-client",
  "xkbcommon",
  "zbus",
@@ -4243,6 +4245,19 @@ name = "trellis-test-support"
 version = "0.1.0"
 dependencies = [
  "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "trellis-tray"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "tokio",
+ "tracing",
+ "trellis-draw",
+ "trellis-test-support",
  "zbus",
 ]
 

@@ -243,7 +243,7 @@ For `screen_power.rs`, `awake_battery.rs` and `awake_reload.rs` in `crates/trell
 
 ## System tray: `StatusNotifierItem` watcher, host and dbusmenu popup (`trellis-shell`, 2026-12-23)
 
-Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full notes are in the `//!` docs of `tray/mod.rs`, `tray/watcher.rs`, `trellis-draw`'s `icon.rs`, `tray/menu.rs` and `tray/menu_ui.rs`. No code was copied.
+Surveyed per Rule #5 before writing `crates/trellis-tray`; the full notes are in the `//!` docs of its `lib.rs`, `watcher.rs` and `menu.rs`, of `icon.rs` in `trellis-draw` and of `tray/menu_ui.rs` in `trellis-shell`. No code was copied.
 
 | Project / Specification | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |

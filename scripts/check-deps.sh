@@ -23,6 +23,7 @@ ALLOW = {
     # The common crate.
     "trellis-proto": set(),
     # Libraries.
+    "trellis-tray": {"trellis-draw"},
     "trellis-client": {"trellis-proto"},
     "trellis-pointer": {"trellis-proto"},
     "trellis-mcp": {"trellis-client", "trellis-proto", "trellis-sandbox"},
@@ -37,7 +38,7 @@ ALLOW = {
     },
     "trellis-boot-guard": {"trellis-proto"},
     "trellis-comp": {"trellis-pointer", "trellis-proto"},
-    "trellis-shell": {"trellis-draw", "trellis-proto", "trellis-rhai-host"},
+    "trellis-shell": {"trellis-draw", "trellis-proto", "trellis-rhai-host", "trellis-tray"},
     "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},
 }
