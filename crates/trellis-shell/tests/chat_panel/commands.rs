@@ -27,9 +27,11 @@ use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 
 use super::*;
 
-// The stand-in microphone is a variable that release builds do not read.
+#[path = "idle.rs"]
+mod idle;
 #[path = "live_settings.rs"]
 mod live_settings;
+// The stand-in microphone is a variable that release builds do not read.
 #[cfg(debug_assertions)]
 #[path = "spoken.rs"]
 mod spoken;

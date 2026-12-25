@@ -33,6 +33,7 @@ use clap::{Parser, Subcommand};
 use trellis_ai::action_log;
 use trellis_ai::chain::{ChainError, ChainObserver, ask_chain};
 use trellis_ai::claude::ClaudeProvider;
+use trellis_ai::conversations::{self, InUse, Noting, Which};
 use trellis_ai::events::{EventStream, outcome_event, stop_when_reader_leaves};
 use trellis_ai::gemini::GeminiProvider;
 use trellis_ai::local::LocalProvider;
@@ -66,9 +67,8 @@ struct Cli {
 enum Command {
     /// Ask something; the reply streams to stdout. With no words (or `-`), reads stdin.
     Ask {
-        /// Start new conversations instead of continuing the last ones.
-        #[arg(long)]
-        new: bool,
+        #[command(flatten)]
+        conversation: ConversationArgs,
         /// Write the exchange as JSON lines (see `trellis_proto::ai_events`) instead of text.
         #[arg(long)]
         events: bool,
@@ -97,7 +97,7 @@ enum Command {
         /// What to ask.
         words: Vec<String>,
     },
-    /// Forget every provider's conversation; the next ask starts fresh.
+    /// Forget the conversations, the one before included; the next ask starts fresh.
     New,
     /// Show what the AI did on the desktop, newest last.
     Log {
@@ -119,6 +119,43 @@ enum Command {
         #[arg(long)]
         supervisor_socket: Option<PathBuf>,
     },
+}
+
+/// Which conversation the question belongs to. Without one of these it is the last one, or, after
+/// `[ai] idle_minutes` without a question or an answer, a new one. The chat panel always gives
+/// one, because it has told the user beforehand.
+#[derive(Debug, clap::Args)]
+#[group(multiple = false)]
+#[allow(clippy::struct_excessive_bools)] // clap's flags; `which` makes one value of them
+struct ConversationArgs {
+    /// Start a new conversation and forget all earlier ones.
+    #[arg(long)]
+    new: bool,
+    /// Go on with the last conversation, however long ago it was.
+    #[arg(long = "continue")]
+    same: bool,
+    /// Start a new conversation; `--previous` goes back to the last one.
+    #[arg(long)]
+    fresh: bool,
+    /// Go back to the conversation before this one, for a day after it ended.
+    #[arg(long)]
+    previous: bool,
+}
+
+impl ConversationArgs {
+    const fn which(&self) -> Which {
+        if self.new {
+            Which::New
+        } else if self.fresh {
+            Which::Fresh
+        } else if self.previous {
+            Which::Previous
+        } else if self.same {
+            Which::Continue
+        } else {
+            Which::Auto
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -256,9 +293,7 @@ fn ai_config() -> AiConfig {
 fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
         Command::New => {
-            let store = store()?;
-            store.forget_all().map_err(|e| e.to_string())?;
-            AskLedger::forget(store.dir()).map_err(|e| e.to_string())?;
+            store()?.forget_all().map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Memory {
@@ -271,7 +306,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Log { lines } => show_log(lines),
         Command::Undo { supervisor_socket } => undo(&supervisor_path(supervisor_socket)?),
         Command::Ask {
-            new,
+            conversation,
             events,
             provider,
             model,
@@ -322,11 +357,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let chain: Vec<&dyn Provider> = chain.iter().map(|p| providers.get(*p)).collect();
 
             let store = store()?;
-            if new {
-                store.forget_all().map_err(|e| e.to_string())?;
-                AskLedger::forget(store.dir()).map_err(|e| e.to_string())?;
-            }
-            let ledger = ledger(&store);
             // The chat panel runs in a session, where there is always a supervisor.
             let in_session = events && std::env::var_os("WAYLAND_DISPLAY").is_some();
             let check = supervisor_check(supervisor, in_session).map_err(|e| e.to_string())?;
@@ -335,16 +365,51 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if events {
                 stop_when_reader_leaves(std::io::stdout());
             }
+            let which = conversation.which();
+            let conversation = conversation_for(&store, which, config.idle_minutes, &watch)?;
+            let ledger = ledger(&store);
             let asked = Asked {
                 chain: &chain,
                 store: &store,
                 prompt: &prompt,
                 watch: &watch,
                 ledger: &ledger,
+                conversation: conversation.as_ref(),
             };
-            ask_with_memory(&config, &asked, origin, events)
+            let answered = ask_with_memory(&config, &asked, origin, events);
+            if let Some(conversation) = &conversation {
+                conversation.note();
+            }
+            answered
         }
     }
+}
+
+/// Finds the conversation the question belongs to. `None` while the AI is paused: nothing will be
+/// asked, so none is put away or counts as used. Only `--new` forgets even then.
+fn conversation_for(
+    store: &SessionStore,
+    which: Which,
+    idle_minutes: u16,
+    watch: &Watch,
+) -> Result<Option<InUse>, String> {
+    if watch.check().is_err() {
+        if which == Which::New {
+            store.forget_all().map_err(|e| e.to_string())?;
+        }
+        return Ok(None);
+    }
+    let limit = trellis_proto::ai_conversation::limit(idle_minutes);
+    let now = std::time::SystemTime::now();
+    let used = conversations::begin(store.dir(), which, limit, now).map_err(|e| e.to_string())?;
+    if which == Which::Auto && used.put_away {
+        let _ = writeln!(
+            std::io::stderr(),
+            "trellis-ai: more than {idle_minutes} idle minutes have passed, so this is a new \
+             conversation. `trellis-ai ask --previous ...` goes back to the last one."
+        );
+    }
+    Ok(Some(used))
 }
 
 /// One exchange: memory looks at the message first, then Trellis or the providers answer.
@@ -547,6 +612,7 @@ struct Asked<'a> {
     prompt: &'a str,
     watch: &'a Watch,
     ledger: &'a AskLedger,
+    conversation: Option<&'a InUse>,
 }
 
 /// One of each provider, configured.
@@ -628,7 +694,10 @@ fn converse_events(asked: &Asked<'_>) -> ExitCode {
         asked.prompt,
         asked.watch,
         &mut Labelling {
-            inner: &mut stream,
+            inner: &mut Noting {
+                inner: &mut stream,
+                conversation: asked.conversation,
+            },
             ledger: asked.ledger,
         },
     );
@@ -657,7 +726,10 @@ fn converse(asked: &Asked<'_>) -> ExitCode {
         asked.prompt,
         asked.watch,
         &mut Labelling {
-            inner: &mut terminal,
+            inner: &mut Noting {
+                inner: &mut terminal,
+                conversation: asked.conversation,
+            },
             ledger: asked.ledger,
         },
     );

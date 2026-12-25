@@ -210,7 +210,7 @@ fn the_chord_opens_the_panel_listening_and_letting_go_sends() -> TestResult {
     assert!(running(&mic) && h.lines("asked").is_empty(), "still held");
     h.evdev(SPACE, false)?;
     assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-pasted|A test."]
+        || h.lines("asked") == ["ask --events --continue --origin panel-pasted|A test."]
     ));
     assert!(!running(&mic), "the microphone is closed");
     assert!(wait_until(|| h.shows_reply()));
@@ -369,7 +369,7 @@ fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
     h.added_but_not_sent(1);
     h.key(ENTER)?;
     assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-pasted|so A test."]
+        || h.lines("asked") == ["ask --events --continue --origin panel-pasted|so A test."]
     ));
     h.close()?;
     h.assert_clean();
@@ -437,9 +437,10 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     h.toggle()?;
     assert!(wait_until(|| h.is_lit()));
     h.key(ENTER)?;
-    assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-pasted|A test. A test."]
-    ));
+    assert!(wait_until(|| h.lines("asked")
+        == [
+            "ask --events --continue --origin panel-pasted|A test. A test."
+        ]));
     h.assert_clean();
     Ok(())
 }
@@ -567,7 +568,7 @@ fn a_panel_started_by_hand_obeys_blackout_and_lock() -> TestResult {
     h.close()?;
     h.open()?;
     h.hold_ctrl_space(3)?;
-    let question = "ask --events --origin panel-pasted|A test.";
+    let question = "ask --events --continue --origin panel-pasted|A test.";
     assert!(wait_until(|| h.lines("asked") == [question]));
     h.assert_clean();
     drop(h);
@@ -613,7 +614,7 @@ fn the_button_listens_while_it_is_pressed() -> TestResult {
     assert!(running(&mic));
     h.button((600.0, 500.0), ButtonState::Released)?;
     assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-pasted|A test."]
+        || h.lines("asked") == ["ask --events --continue --origin panel-pasted|A test."]
     ));
     h.assert_clean();
     Ok(())
@@ -675,7 +676,7 @@ fn the_power_menu_ends_every_recording_and_sends_none() -> TestResult {
         assert_eq!(h.lines("asked").len(), n - 1, "way {n} does not send");
         h.key(ENTER)?;
         assert!(wait_until(|| h.lines("asked").len() == n), "Enter does");
-        let question = "ask --events --origin panel-pasted|A test.";
+        let question = "ask --events --continue --origin panel-pasted|A test.";
         assert_eq!(h.lines("asked").last().map(String::as_str), Some(question));
         assert!(wait_until(|| h.shows_reply()));
     }
@@ -697,7 +698,7 @@ fn review_shows_the_text_and_enter_sends_it() -> TestResult {
     h.type_text("no")?;
     h.key(ENTER)?;
     assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-pasted|A test. no"]
+        || h.lines("asked") == ["ask --events --continue --origin panel-pasted|A test. no"]
     ));
     Ok(())
 }
@@ -758,7 +759,7 @@ fn talking_calls_off_a_share_and_spoken_words_are_a_draft() -> TestResult {
     assert_eq!(h.lines("asked").len(), 1, "{:?}", h.lines("asked"));
     h.key(ENTER)?;
     assert!(wait_until(|| h.lines("asked").len() == 2));
-    let question = "ask --events --origin panel-pasted|A test.";
+    let question = "ask --events --continue --origin panel-pasted|A test.";
     assert_eq!(h.lines("asked").last().map(String::as_str), Some(question));
     Ok(())
 }

@@ -164,7 +164,8 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Enter` / `Shift+Enter` | Send / new line |
 | `Ctrl+Space`, held | Talk instead of typing |
 | `Ctrl+.` | Stop the reply |
-| `Ctrl+N` | New conversation |
+| `Ctrl+N` | New conversation, and forget the ones before |
+| `Ctrl+O` | The other conversation: go on with the old one after a break, or back to the one before |
 | `Ctrl+C` / `Ctrl+V` | Copy the newest reply / paste |
 | `Up` / `Down` | Move, or recall earlier messages |
 | `Page Up` / `Page Down` | Scroll |

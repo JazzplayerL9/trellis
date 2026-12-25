@@ -16,6 +16,7 @@ use trellis_proto::confirm::QUESTION_ENV;
 
 use super::group::{GRACE, Group};
 use super::model::Ask;
+use super::thread::Next;
 
 /// Overrides the `trellis-ai` program (tests, development).
 pub const AI_COMMAND_ENV: &str = "TRELLIS_AI_CMD";
@@ -124,6 +125,13 @@ impl Run {
         command.args(["ask", "--events"]);
         if ask.new {
             command.arg("--new");
+        }
+        if let Some(next) = ask.next {
+            command.arg(match next {
+                Next::Same | Next::Continue | Next::Newer { .. } => "--continue",
+                Next::Fresh { .. } => "--fresh",
+                Next::Previous => "--previous",
+            });
         }
         command.env_remove(QUESTION_ENV);
         if let Some(token) = question {
@@ -313,6 +321,7 @@ mod tests {
         Ask {
             prompt: prompt.to_owned(),
             new,
+            next: (!new).then_some(Next::Same),
             typed: true,
         }
     }
@@ -363,7 +372,7 @@ mod tests {
         let _ = fake.all();
         assert_eq!(
             std::fs::read_to_string(fake.dir.join("args"))?,
-            "ask --events --origin panel-pasted\n"
+            "ask --events --continue --origin panel-pasted\n"
         );
         Ok(())
     }
