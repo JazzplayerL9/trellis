@@ -71,8 +71,8 @@ const UNITS: &[(&str, &str, &str)] = &[
     ("MPa", "megapascal", "megapascals"),
     ("GPa", "gigapascal", "gigapascals"),
     ("mbar", "millibar", "millibars"),
-    ("psi", "P S I", "P S I"),
-    ("ksi", "K S I", "K S I"),
+    ("psi", PSI, PSI),
+    ("ksi", KSI, KSI),
     ("HRC", "Rockwell C", "Rockwell C"),
     // Angle, temperature
     ("°", "degree", "degrees"),
@@ -90,8 +90,8 @@ const UNITS: &[(&str, &str, &str)] = &[
     ("h", "hour", "hours"),
     ("hr", "hour", "hours"),
     ("hrs", "hour", "hours"),
-    ("rpm", "R P M", "R P M"),
-    ("RPM", "R P M", "R P M"),
+    ("rpm", RPM, RPM),
+    ("RPM", RPM, RPM),
     ("mph", "mile per hour", "miles per hour"),
     ("km/h", "kilometer per hour", "kilometers per hour"),
     ("fps", "frame per second", "frames per second"),
@@ -100,8 +100,8 @@ const UNITS: &[(&str, &str, &str)] = &[
     ("MHz", "megahertz", "megahertz"),
     ("GHz", "gigahertz", "gigahertz"),
     // Flow, power, energy, electricity
-    ("cfm", "C F M", "C F M"),
-    ("CFM", "C F M", "C F M"),
+    ("cfm", CFM, CFM),
+    ("CFM", CFM, CFM),
     ("gpm", "gallon per minute", "gallons per minute"),
     ("mW", "milliwatt", "milliwatts"),
     ("W", "watt", "watts"),
@@ -112,7 +112,7 @@ const UNITS: &[(&str, &str, &str)] = &[
     ("kJ", "kilojoule", "kilojoules"),
     ("Wh", "watt hour", "watt hours"),
     ("kWh", "kilowatt hour", "kilowatt hours"),
-    ("BTU", "B T U", "B T U"),
+    ("BTU", BTU, BTU),
     ("mV", "millivolt", "millivolts"),
     ("V", "volt", "volts"),
     ("kV", "kilovolt", "kilovolts"),
@@ -145,9 +145,16 @@ const UNITS: &[(&str, &str, &str)] = &[
     ("Mbps", "megabit per second", "megabits per second"),
     ("Gbps", "gigabit per second", "gigabits per second"),
     ("px", "pixel", "pixels"),
-    ("dpi", "D P I", "D P I"),
+    ("dpi", DPI, DPI),
 ];
 
+// Said letter by letter in one breath; "K S I" in plain text is spoken with a pause.
+const PSI: &str = "[psi](/pˌiˌɛsˈI/)";
+const KSI: &str = "[ksi](/kˌAˌɛsˈI/)";
+const RPM: &str = "[rpm](/ˌɑɹpˌiˈɛm/)";
+const CFM: &str = "[cfm](/sˌiˌɛfˈɛm/)";
+const BTU: &str = "[btu](/bˌitˌijˈu/)";
+const DPI: &str = "[dpi](/dˌipˌiˈI/)";
 const INCH: &str = "in";
 const SECOND: &str = "s";
 
