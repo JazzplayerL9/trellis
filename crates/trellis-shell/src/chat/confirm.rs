@@ -23,13 +23,16 @@
 //!
 //! # A decision, not a slip
 //! A card appears while the user may be typing or clicking. So nothing counts in the first
-//! [`SETTLE`] after it was drawn. A click on the button approves, or Ctrl+Enter; plain Enter,
+//! [`SETTLE`] after it was drawn, nor in the first after the panel got the keyboard: a menu that
+//! was in front of the card had it until then. A click on the button approves, or Ctrl+Enter; plain Enter,
 //! which sends messages, never does. Ctrl+Enter counts only if no other key was used and the
 //! keyboard did not come to the panel for as long before it, and if the message box is empty:
 //! elsewhere that chord sends a message. It never means two things: while a card waits, and
 //! for [`SETTLE`] after it went away ([`is_late`]), Ctrl+Enter is for the card alone. A memory
 //! offer ([`super::offer`]) ends when a card appears, and none is made while one waits; it does
-//! not come back, its entry stays on the review list. A held key does not repeat the chord,
+//! not come back, its entry stays on the review list. A card that appears while such an offer
+//! stands takes clicks only, for as long as it is there: the user was just told to press
+//! Ctrl+Enter, for something else. A held key does not repeat the chord,
 //! and time asleep counts against the card ([`Clock`]).
 //! There is no way to approve anything in advance.
 //!
@@ -215,6 +218,8 @@ pub struct Card {
     lifetime: Duration,
     /// Since when it has been on screen with the button that approves.
     visible_since: Option<Instant>,
+    /// Ctrl+Enter does not approve it.
+    click_only: bool,
 }
 
 impl Card {
@@ -240,7 +245,22 @@ impl Card {
             lifetime: Duration::from_millis(offer.expires_in_ms),
             offer,
             visible_since: None,
+            click_only: false,
         })
+    }
+
+    /// The same card, approved by a click alone. For one that appears where Ctrl+Enter was
+    /// just asked for something else.
+    #[must_use]
+    pub const fn with_click_only(mut self, click_only: bool) -> Self {
+        self.click_only = click_only;
+        self
+    }
+
+    /// Whether only a click approves it.
+    #[must_use]
+    pub const fn is_click_only(&self) -> bool {
+        self.click_only
     }
 
     /// The offer's id.
@@ -278,21 +298,29 @@ impl Card {
         now.passed(self.since) >= self.lifetime
     }
 
-    /// Whether a click on that button at `now` counts.
+    /// Whether a click on that button at `now` counts. `focused` is since when the panel has
+    /// had the keyboard: whatever may cover the card (the power menu, a launcher) takes it, so
+    /// without it nobody knows whether the card can be read.
     #[must_use]
-    pub fn takes_click(&self, now: Clock) -> bool {
-        !self.expired(now)
-            && self
-                .visible_since
-                .is_some_and(|since| now.steady.saturating_duration_since(since) >= SETTLE)
+    pub fn takes_click(&self, now: Clock, focused: Option<Instant>) -> bool {
+        let settled = |since: Option<Instant>| {
+            since.is_some_and(|since| now.steady.saturating_duration_since(since) >= SETTLE)
+        };
+        !self.expired(now) && settled(self.visible_since) && settled(focused)
     }
 
-    /// Whether Ctrl+Enter at `now` counts. `last_key` is when another key was last used, or
-    /// the keyboard came to the panel.
+    /// Whether Ctrl+Enter at `now` counts. `last_key` is when another key was last used;
+    /// `focused` as for [`Self::takes_click`].
     #[must_use]
-    pub fn takes_chord(&self, now: Clock, last_key: Option<Instant>, box_empty: bool) -> bool {
+    pub fn takes_chord(
+        &self,
+        now: Clock,
+        (last_key, focused): (Option<Instant>, Option<Instant>),
+        box_empty: bool,
+    ) -> bool {
         box_empty
-            && self.takes_click(now)
+            && !self.click_only
+            && self.takes_click(now, focused)
             && last_key.is_none_or(|last| now.steady.saturating_duration_since(last) >= SETTLE)
     }
 }
@@ -331,30 +359,46 @@ mod tests {
             wall: start.wall + Duration::from_millis(ms),
         };
         let mut card = Card::new(offer("ls"), ("t", "q"), start).ok_or("card")?;
-        assert!(!card.takes_click(at(5_000)), "never drawn");
+        // The panel had the keyboard all along.
+        let long = Some(key(0));
+        assert!(!card.takes_click(at(5_000), long), "never drawn");
         card.drawn(key(0), true);
         card.drawn(key(900), true);
-        assert!(!card.takes_click(at(999)));
-        assert!(card.takes_click(at(1_000)));
-        assert!(card.takes_chord(at(1_000), None, true));
-        assert!(!card.takes_chord(at(999), None, true));
-        assert!(!card.takes_chord(at(5_000), None, false), "a message");
-        assert!(!card.takes_chord(at(5_000), Some(key(4_001)), true));
-        assert!(card.takes_chord(at(5_000), Some(key(4_000)), true));
+        assert!(!card.takes_click(at(999), long));
+        assert!(card.takes_click(at(1_000), long));
+        assert!(card.takes_chord(at(1_000), (None, long), true));
+        assert!(!card.takes_chord(at(999), (None, long), true));
+        assert!(
+            !card.takes_chord(at(5_000), (None, long), false),
+            "a message"
+        );
+        assert!(!card.takes_chord(at(5_000), (Some(key(4_001)), long), true));
+        assert!(card.takes_chord(at(5_000), (Some(key(4_000)), long), true));
+        // A menu had the keyboard, and may have covered it, or still does.
+        for focused in [Some(key(4_001)), None] {
+            assert!(!card.takes_click(at(5_000), focused));
+            assert!(!card.takes_chord(at(5_000), (None, focused), true));
+        }
+        assert!(card.takes_click(at(5_000), Some(key(4_000))));
+        let clicked = card.clone().with_click_only(true);
+        assert!(clicked.takes_click(at(5_000), long));
+        assert!(!clicked.takes_chord(at(5_000), (None, long), true));
         // Its button went out of view and came back.
         card.drawn(key(6_000), false);
-        assert!(!card.takes_click(at(7_000)));
+        assert!(!card.takes_click(at(7_000), long));
         card.drawn(key(7_000), true);
-        assert!(!card.takes_click(at(7_500)));
-        assert!(card.takes_click(at(59_999)));
-        assert!(!card.takes_click(at(60_000)), "expired");
+        assert!(!card.takes_click(at(7_500), long));
+        assert!(card.takes_click(at(59_999), long));
+        assert!(!card.takes_click(at(60_000), long), "expired");
         // The laptop slept: only the wall clock went on.
         let woke = |seconds: u64| Clock {
             steady: key(9_000),
             wall: start.wall + Duration::from_secs(seconds),
         };
-        assert!(card.takes_click(woke(59)) && card.takes_chord(woke(59), None, true));
-        assert!(!card.takes_click(woke(60)) && !card.takes_chord(woke(60), None, true));
+        assert!(card.takes_click(woke(59), long) && card.takes_chord(woke(59), (None, long), true));
+        assert!(
+            !card.takes_click(woke(60), long) && !card.takes_chord(woke(60), (None, long), true)
+        );
         assert!(card.expired(woke(60)));
         Ok(())
     }

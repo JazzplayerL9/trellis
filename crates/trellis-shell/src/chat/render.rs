@@ -829,6 +829,20 @@ mod tests {
     }
 
     #[test]
+    fn the_card_says_when_only_a_click_approves() -> Result<(), TextError> {
+        let mut rig = Rig::new(1)?;
+        let mut shown = Vec::new();
+        for click_only in [false, true] {
+            rig.card = card("ls").map(|card| card.with_click_only(click_only));
+            rig.draw();
+            assert!(rig.area(Hit::Run(5)).is_some());
+            shown.push(rig.pixels.clone());
+        }
+        assert_ne!(shown.first(), shown.last());
+        Ok(())
+    }
+
+    #[test]
     fn a_command_is_shown_in_full_or_cannot_be_run() -> Result<(), TextError> {
         for scale in [1, 2] {
             let mut rig = Rig::new(scale)?;

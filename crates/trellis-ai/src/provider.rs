@@ -168,7 +168,9 @@ pub struct DesktopServer {
     pub args: Vec<String>,
     /// The chat panel's token for the question being answered, without which no command can be
     /// proposed. It goes to the server in its environment ([`QUESTION_ENV`]), never as an
-    /// argument, which every program can read, and never to the provider's own program.
+    /// argument, which every program can read, and is not in the environment of the provider's
+    /// own program. Claude Code can read it all the same: it starts the server itself, so the
+    /// token is in the configuration file it is given ([`crate::mcp_config`]).
     ///
     /// [`QUESTION_ENV`]: trellis_proto::confirm::QUESTION_ENV
     pub question: Option<String>,

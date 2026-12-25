@@ -24,6 +24,8 @@ pub(super) struct CardBox {
     /// Everything can be read, so it may be approved.
     readable: bool,
     approve: &'static str,
+    /// How to decide with the keyboard, or that it takes a click.
+    hint: String,
     /// Its height, with the space below it.
     pub(super) height: u32,
 }
@@ -62,6 +64,16 @@ fn sum(lines: &[Line]) -> u32 {
         .fold(0, |sum: u32, line| sum.saturating_add(line.height))
 }
 
+/// What is written beside the buttons.
+fn hint(card: &Card) -> String {
+    let approve = card.text().approve;
+    if card.is_click_only() {
+        format!("Click {approve} \u{b7} Esc: Cancel")
+    } else {
+        format!("Ctrl+Enter: {approve} \u{b7} Esc: Cancel")
+    }
+}
+
 /// Space inside the card's frame.
 const PAD: u32 = 10;
 
@@ -95,6 +107,7 @@ impl CardBox {
                 .flat_map(|warning| label(&format!("! {warning}"), Tone::Urgent))
                 .collect(),
             approve: text.approve,
+            hint: hint(card),
             readable: fonts.face(true).shows_ascii(),
             height: 0,
         };
@@ -174,8 +187,7 @@ impl CardBox {
             let run = cancel.saturating_sub(gap);
             let run = p.button(run, y, self.approve, theme.accent, Hit::Run(self.id));
             let room = run.saturating_sub(gap).saturating_sub(x);
-            let hint = format!("Ctrl+Enter: {} \u{b7} Esc: Cancel", self.approve);
-            let hint = fonts.face(false).ellipsize(&hint, fonts.size_px, room);
+            let hint = fonts.face(false).ellipsize(&self.hint, fonts.size_px, room);
             p.text(x, y.saturating_add(fonts.px(3)), &hint, false, theme.muted);
         }
     }
@@ -184,6 +196,30 @@ impl CardBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hint_names_only_what_approves() {
+        use trellis_proto::confirm::{Offer, Origin, Proposal};
+        let offer = Offer {
+            id: 5,
+            what: Proposal::TerminalCommand(trellis_proto::terminal_command::TerminalCommand {
+                command: "ls".to_owned(),
+                dir: "/home/me".to_owned(),
+            }),
+            origin: Origin::Question("t".to_owned()),
+            expires_in_ms: 60_000,
+        };
+        let card = Card::new(offer, ("t", "q"), trellis_proto::clock::Clock::now());
+        let hint_of = |click| card.clone().map(|c| hint(&c.with_click_only(click)));
+        assert_eq!(
+            hint_of(false).as_deref(),
+            Some("Ctrl+Enter: Run \u{b7} Esc: Cancel")
+        );
+        assert_eq!(
+            hint_of(true).as_deref(),
+            Some("Click Run \u{b7} Esc: Cancel")
+        );
+    }
 
     #[test]
     fn rows_keep_every_character_and_show_every_space() {

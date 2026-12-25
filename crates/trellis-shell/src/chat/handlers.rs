@@ -187,7 +187,7 @@ impl SeatHandler for App {
     ) {
         match capability {
             Capability::Keyboard => {
-                self.keyboard.release_all();
+                self.set_focused(false);
                 if let Some(keyboard) = self.keyboard_device.take() {
                     keyboard.release();
                 }

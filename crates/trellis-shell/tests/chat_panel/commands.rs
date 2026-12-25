@@ -325,13 +325,18 @@ impl Desk {
     }
 
     /// The reply that is still under way puts an entry on the memory review list, which
-    /// Ctrl+Enter may accept if nothing else is asked. Returns when that could be done.
-    fn offer_memory(&self) -> TestResult {
+    /// Ctrl+Enter may accept if nothing else is asked, or, to `share`, a local-only entry, which
+    /// takes it twice. Returns when that could be done.
+    fn offer_memory(&self, share: bool) -> TestResult {
         let event = encode_line(&AiEvent::Memory {
-            op: MemoryOp::Pending,
+            op: if share {
+                MemoryOp::Saved
+            } else {
+                MemoryOp::Pending
+            },
             id: Some(4),
             text: "pasted words".into(),
-            local_only: false,
+            local_only: share,
             undo: false,
         });
         let (part, file) = (self.h.dir.join("early.t"), self.h.dir.join("early-events"));
@@ -394,19 +399,32 @@ fn ctrl_enter_runs_exactly_what_was_shown_but_not_at_once() -> TestResult {
 fn one_press_never_answers_for_memory_too() -> TestResult {
     let desk = Desk::start("cmd-memory")?;
     let asked = || desk.h.lines("asked");
-    desk.offer_memory()?;
-    desk.propose();
-    thread::sleep(SETTLED);
-    desk.approve()?;
-    assert!(wait_until(|| desk.h.dir.join("ran").exists()));
-    std::fs::remove_file(desk.h.dir.join("ran"))?;
-    thread::sleep(SETTLED);
-    desk.approve()?;
-    assert!(!desk.ran());
-    assert_eq!(asked().len(), 1, "offered before: {:?}", asked());
+    for share in [false, true] {
+        desk.offer_memory(share)?;
+        if share {
+            // The first of two: the user is about to press it again.
+            desk.approve()?;
+        }
+        desk.propose();
+        // The card takes clicks only, however long it is there.
+        for _ in 0..2 {
+            thread::sleep(SETTLED);
+            desk.approve()?;
+            assert!(!desk.ran(), "that press was for memory");
+            assert!(desk.shows_card());
+        }
+        let [run, _] = desk.buttons()?;
+        desk.h.click(run)?;
+        assert!(wait_until(|| desk.h.dir.join("ran").exists()));
+        std::fs::remove_file(desk.h.dir.join("ran"))?;
+        thread::sleep(SETTLED);
+        desk.approve()?;
+        assert!(!desk.ran());
+        assert_eq!(asked().len(), 1, "offered before: {:?}", asked());
+    }
 
     desk.propose();
-    desk.offer_memory()?;
+    desk.offer_memory(false)?;
     desk.h.key(ESCAPE)?;
     assert!(wait_until(|| !desk.shows_card()));
     thread::sleep(SETTLED);
@@ -415,7 +433,7 @@ fn one_press_never_answers_for_memory_too() -> TestResult {
     assert_eq!(asked().len(), 1, "offered meanwhile: {:?}", asked());
 
     // One that comes later is offered as usual.
-    desk.offer_memory()?;
+    desk.offer_memory(false)?;
     desk.approve()?;
     assert!(wait_until(|| asked().len() == 2), "{:?}", asked());
     let last = asked().pop();
@@ -447,9 +465,11 @@ fn ctrl_enter_waits_after_the_keyboard_came_back() -> TestResult {
     assert!(wait_until(|| !desk.h.is_lit()));
     desk.propose();
     thread::sleep(SETTLED);
-    // On the panel's empty part, beside every button.
-    desk.h.click((1_270.0, 300.0))?;
-    assert!(wait_until(|| desk.h.is_lit()));
+    // Even on Run the click only turns to the panel.
+    let [run, _] = desk.buttons()?;
+    desk.h.click(run)?;
+    assert!(!desk.ran(), "the panel did not have the keyboard");
+    assert!(desk.shows_card());
     desk.approve()?;
     assert!(!desk.ran(), "too soon");
     thread::sleep(SETTLED);
@@ -484,7 +504,10 @@ fn keys_for_the_power_menu_are_not_for_the_card() -> TestResult {
         Ok(())
     };
     // Escape closes the menu, not the card.
+    let [run, _] = desk.buttons()?;
     press_in_menu(ESCAPE)?;
+    // Nor does a click count yet: the menu may have covered the card until now.
+    desk.h.click(run)?;
     desk.approve()?;
     assert!(!desk.ran(), "too soon after the menu");
     assert!(desk.shows_card());

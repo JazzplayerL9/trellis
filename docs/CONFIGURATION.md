@@ -325,7 +325,8 @@ allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
 - **Commands.** `terminal`, also off by default, lets the AI propose a command in the chat panel.
-  Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it), in a new
+  Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it;
+  if a note about memory was waiting for Ctrl+Enter just then, only the click runs it), in a new
   terminal, **with all your rights and no sandbox**. Read it first: the warnings on the card, and
   the refusal of commands that name Trellis's own AI programs or folders, only look at the text and
   protect against nothing deliberate, and a card without a warning is not a safe one. An approved

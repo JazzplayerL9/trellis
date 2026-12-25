@@ -193,6 +193,8 @@ pub(super) struct App {
     /// When a key was last used (Control alone does not count: the chord that approves starts
     /// with it), or the keyboard came to the panel.
     last_key: Option<Instant>,
+    /// Since when the panel has had the keyboard, if the compositor gave it.
+    focused_since: Option<Instant>,
     speaker: Speaker,
 }
 
@@ -266,7 +268,9 @@ impl App {
         if focused {
             // What was typed until now was for another window.
             self.last_key = Some(Instant::now());
+            self.focused_since = self.last_key;
         } else {
+            self.focused_since = None;
             self.keyboard.release_all();
             // The user turned to something else: a share does not stay one press away.
             if self.model.disarm() {
@@ -282,6 +286,7 @@ impl App {
     pub(super) fn close(&mut self) {
         self.end_question();
         self.panel = None;
+        self.focused_since = None;
         self.areas.clear();
         self.keyboard.release_all();
         self.speaker.stop();
@@ -406,11 +411,14 @@ impl App {
         };
         let question = self.model.question().unwrap_or_default();
         let (id, what) = (offer.id, offer.what.clone());
+        // Ctrl+Enter was asked for something else until now: a press meant for that is no yes.
+        let click_only = self.model.offer_message().is_some();
         // Not from this reply if that has ended.
         self.card = self
             .run
             .as_ref()
-            .and_then(|_| Card::new(offer, (link.token(), question), Clock::now()));
+            .and_then(|_| Card::new(offer, (link.token(), question), Clock::now()))
+            .map(|card| card.with_click_only(click_only));
         if self.card.is_none() {
             let _ = link.answer(id, what, false);
             return;
@@ -479,8 +487,11 @@ impl App {
             Command::Close => self.decide(false),
             Command::Confirm => {
                 let on_screen = self.areas.iter().any(|a| a.hit == Hit::Run(card.id()));
-                if on_screen && card.takes_chord(Clock::now(), before, box_empty) {
+                let used = (before, self.focused_since);
+                if on_screen && card.takes_chord(Clock::now(), used, box_empty) {
                     self.decide(true);
+                } else if card.is_click_only() {
+                    self.say("Ctrl+Enter was offered for a note, so this takes a click");
                 } else if box_empty {
                     self.not_yet();
                 } else {
@@ -488,7 +499,11 @@ impl App {
                 }
             }
             Command::Send if box_empty => {
-                self.say("Enter only sends messages: click the button or press Ctrl+Enter");
+                self.say(if card.is_click_only() {
+                    "Enter only sends messages: click the button"
+                } else {
+                    "Enter only sends messages: click the button or press Ctrl+Enter"
+                });
             }
             _ => return false,
         }
@@ -689,7 +704,9 @@ impl App {
                 let run = hit == Hit::Run(id);
                 match &self.card {
                     Some(card) if card.id() != id => {}
-                    Some(card) if run && !card.takes_click(Clock::now()) => self.not_yet(),
+                    Some(card) if run && !card.takes_click(Clock::now(), self.focused_since) => {
+                        self.not_yet();
+                    }
                     _ => self.decide(run),
                 }
             }
@@ -973,6 +990,7 @@ fn connect(
         card: None,
         card_gone: None,
         last_key: None,
+        focused_since: None,
         speaker,
     };
     // Seats, keyboard and output scale first, so the first frame is right and gets the focus.
