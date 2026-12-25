@@ -59,7 +59,7 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 
 ### Not yet confirmed on hardware
 
-- Workshop chats with SolidCraft and a real model
+- Workshop chats with SolidCraft and a real model; systemd scope, process namespace and the real SolidCraft together
 - Opening documents: the first card, an office file, a real old `.doc`, the focus, a stutter with files near 50 MiB
 - Rounded corners, shadows, animations and borders with dmabuf windows
 - Layout transactions with dmabuf windows
@@ -149,7 +149,7 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
-| Workshop chats: `/workshop FOLDER` starts a separate chat with one project folder and a confined SolidCraft; overwriting, deleting and files that run by themselves need a card, old versions are kept. Two rounds of independent security review; four low findings left, being fixed | full `verify.sh` on `75fd52a`; real SolidCraft 0.72.0 in an isolated home; not tried on the desktop or with a real model | `45cce73`, `4c4233c` |
+| Workshop chats: `/workshop FOLDER` starts a separate chat with one project folder and a confined SolidCraft; overwriting, deleting and files that run by themselves need a card, old versions are kept. Two rounds of independent security review; its four low findings fixed. SolidCraft runs in a process namespace, because a child that ignores signals outlived the systemd scope | full `verify.sh` on `75fd52a`; real SolidCraft 0.72.0 in an isolated home; not tried on the desktop or with a real model | `45cce73`, `4c4233c`, `1b31261` |
 | Opening documents: the AI opens text, PDF and pictures in `~/Projects` and `~/TrellisWorkspace` after the user agreed once; office files, formulas and remote pictures get a card each time; programs, scripts and macros are refused. Three rounds of independent security review, all findings fixed | full `verify.sh`; all breaks of the last round (28) caught; not tried on hardware | `c8be900` to `1d75d51` |
 | Live AI settings: an open chat panel follows `[ai.actions]` and `[ai.voice]`, a card is withdrawn when commands are turned off, and the AI can say where commands are allowed | full `verify.sh`; 25 breaks caught | `9984e96` to `3b6f1ce` |
 | Spoken units: `trellis-speak` says quantities as an engineer does (`0.4mm`, `±0.005"`, `N·m`, `1/4-20`), and leaves "5 in stock" alone | full `verify.sh`; 8 breaks caught; checked by ear | `cb1dd16`, `3b28ae6` |
