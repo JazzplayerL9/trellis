@@ -38,7 +38,7 @@ use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
 use trellis_proto::confirm::Offer;
 
-use super::confirm::{Card, ConfirmMessage, Link};
+use super::confirm::{Card, ConfirmMessage, Link, is_late};
 use super::control::{Claim, Instance};
 use super::editor::MAX_INPUT_BYTES;
 use super::keyboard::Keyboard;
@@ -187,6 +187,8 @@ pub(super) struct App {
     link: Option<Link>,
     /// What waits for the user's decision, always from question number [`Self::runs`].
     card: Option<Card>,
+    /// When the last one went away.
+    card_gone: Option<Instant>,
     /// When a key was last used (Control alone does not count: the chord that approves starts
     /// with it), or the keyboard came to the panel.
     last_key: Option<Instant>,
@@ -381,6 +383,7 @@ impl App {
     /// Takes the card away and shows the reply's text again.
     fn drop_card(&mut self) -> Option<Card> {
         let card = self.card.take()?;
+        self.card_gone = Some(Instant::now());
         self.model.set_reply_hidden(false);
         self.dirty = true;
         Some(card)
@@ -448,14 +451,20 @@ impl App {
     }
 
     /// Takes the keys that decide while a proposal waits. Returns whether the key was for it.
+    /// Ctrl+Enter always is, whether it approves or not, and also just after the proposal went
+    /// away: one press never answers for anything else as well.
     fn decide_by_key(&mut self, command: &Command, before: Option<Instant>) -> bool {
         let Some(card) = &self.card else {
-            return false;
+            let late = *command == Command::Confirm && is_late(self.card_gone, Instant::now());
+            if late {
+                self.say("The proposal is gone; press again if you mean something else");
+            }
+            return late;
         };
         let box_empty = self.model.editor.text().is_empty();
         match command {
             Command::Close => self.decide(false),
-            Command::Approve => {
+            Command::Confirm => {
                 let on_screen = self.areas.iter().any(|a| a.hit == Hit::Run(card.id()));
                 if on_screen && card.takes_chord(Instant::now(), before, box_empty) {
                     self.decide(true);
@@ -602,7 +611,7 @@ impl App {
             Command::Edge(true) => self.view.scroll_to_start(),
             Command::Edge(false) => self.view.scroll_to_end(),
             // Without a proposal there is nothing to approve.
-            Command::Approve | Command::Close => {}
+            Command::Confirm | Command::Close => {}
         }
     }
 
@@ -896,6 +905,7 @@ fn connect(
         commands_allowed: false,
         link: None,
         card: None,
+        card_gone: None,
         last_key: None,
         speaker,
     };

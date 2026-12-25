@@ -16,9 +16,9 @@ pub enum Command {
     Close,
     /// Send the message.
     Send,
-    /// Approve the proposal on screen. Its own chord, so that sending can never approve; it
-    /// does nothing else.
-    Approve,
+    /// Say yes to what Trellis is asking about. Its own chord, never plain Enter: that sends a
+    /// message, and a habit must not approve anything. It never sends one.
+    Confirm,
     /// Stop the running reply.
     Stop,
     /// Start a new conversation.
@@ -85,7 +85,7 @@ pub fn command_for(sym: u32, text: &str, mods: Mods) -> Option<Command> {
         k::KEY_Escape => C::Close,
         k::KEY_Return | k::KEY_KP_Enter if mods.shift => C::Insert("\n".to_owned()),
         k::KEY_Return | k::KEY_KP_Enter if mods.ctrl => {
-            return (!mods.alt).then_some(C::Approve);
+            return (!mods.alt).then_some(C::Confirm);
         }
         k::KEY_Return | k::KEY_KP_Enter => C::Send,
         k::KEY_Up | k::KEY_KP_Up => C::Up,
@@ -164,8 +164,8 @@ mod tests {
     #[test]
     fn control_chords_never_type() {
         for (sym, want) in [
-            (k::KEY_Return, Some(Command::Approve)),
-            (k::KEY_KP_Enter, Some(Command::Approve)),
+            (k::KEY_Return, Some(Command::Confirm)),
+            (k::KEY_KP_Enter, Some(Command::Confirm)),
             (k::KEY_period, Some(Command::Stop)),
             (k::KEY_n, Some(Command::New)),
             (k::KEY_z, Some(Command::MemoryUndo)),

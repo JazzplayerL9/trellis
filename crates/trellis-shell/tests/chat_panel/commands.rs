@@ -12,8 +12,8 @@ use trellis_proto::config::RgbaColor;
 use trellis_proto::confirm::{ConfirmEvent, ConfirmLogEntry, is_question_token};
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::{
-    ActionError, ActionGroup, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest,
-    IpcResponse, SupervisorEvent,
+    ActionError, ActionErrorCode, ActionGroup, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
+    IpcRequest, IpcResponse, SupervisorEvent,
 };
 use trellis_rhai_host::{NewWidget, WidgetStore};
 use trellis_supervisor::SupervisorBroker;
@@ -183,6 +183,12 @@ impl Desk {
             }
         }
         Err("no answer".into())
+    }
+
+    /// Whether nothing can be proposed for the question named `token` any more.
+    fn is_over(&self, token: &str) -> bool {
+        self.propose_for(token, "ls")
+            .is_ok_and(|told| told.is_err_and(|e| e.code == ActionErrorCode::Unsupported))
     }
 
     /// Proposes [`COMMAND`] and waits until the panel shows it. The panel's connection may
@@ -394,6 +400,43 @@ fn ctrl_enter_waits_after_the_keyboard_came_back() -> TestResult {
     Ok(())
 }
 
+/// The power menu takes the keys: none of them decides about the command, nor does one pressed
+/// just after the menu closed. (It does not reach the panel on this screen; that such a menu is
+/// in front where they meet is tested in `trellis-comp`'s `layer_shell_e2e`.)
+#[test]
+fn keys_for_the_power_menu_are_not_for_the_card() -> TestResult {
+    let desk = Desk::start("cmd-power")?;
+    {
+        let mut srv = desk.h.srv.lock().map_err(|_| "compositor mutex poisoned")?;
+        srv.set_power_menu_program(env!("CARGO_BIN_EXE_trellis-shell"));
+        srv.set_locker_program("/bin/true");
+    }
+    desk.propose();
+    thread::sleep(SETTLED);
+    let on_screen = || {
+        let srv = desk.h.srv.lock();
+        srv.is_ok_and(|srv| srv.power_menu_buffer().is_some())
+    };
+    // Ctrl+Enter there chooses Lock at most; Escape closes the menu, not the card.
+    for key in [ENTER, ESCAPE] {
+        desk.h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
+        assert!(wait_until(on_screen), "the menu is open");
+        assert!(wait_until(|| !desk.h.is_lit()), "the panel has no keyboard");
+        thread::sleep(SETTLED);
+        desk.h.chord(Some(CTRL), key)?;
+        assert!(wait_until(|| !on_screen()), "the menu took the key");
+        desk.approve()?;
+        assert!(!desk.ran(), "too soon after the menu");
+        assert!(wait_until(|| desk.h.is_lit()));
+        assert!(desk.shows_card());
+    }
+    assert_eq!(desk.proposals(), [ConfirmEvent::Proposed]);
+    thread::sleep(SETTLED);
+    desk.approve()?;
+    assert!(wait_until(|| desk.h.dir.join("ran").exists()));
+    Ok(())
+}
+
 /// A real widget process, started while the card is up, with a floating widget in the corner
 /// where the panel is.
 #[test]
@@ -508,6 +551,10 @@ fn blackout_and_a_new_question_withdraw() -> TestResult {
         wait_until(|| desk.h.lines("said") == [SPOKEN]),
         "this one is"
     );
+    // It has ended without a card, and its question with it.
+    let token = desk.token();
+    thread::sleep(Duration::from_millis(500));
+    assert!(desk.is_over(&token));
     Ok(())
 }
 
@@ -524,6 +571,9 @@ fn the_reply_comes_back_after_the_decision() -> TestResult {
     assert!(wait_until(
         || desk.proposals().last() == Some(&ConfirmEvent::Cancelled)
     ));
+    // The reply ended before the decision, so with that the question is over.
+    let token = desk.token();
+    assert!(wait_until(|| desk.is_over(&token)), "nothing more for it");
     // Long enough for the card to be off the screen: what is left is the reply's code block.
     thread::sleep(SETTLED);
     let reply_only = desk.h.count(code_background());

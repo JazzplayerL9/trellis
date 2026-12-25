@@ -26,7 +26,8 @@
 //! [`SETTLE`] after it was drawn. A click on the button approves, or Ctrl+Enter; plain Enter,
 //! which sends messages, never does. Ctrl+Enter counts only if no other key was used and the
 //! keyboard did not come to the panel for as long before it, and if the message box is empty:
-//! elsewhere that chord sends a message. Without a card it does nothing.
+//! elsewhere that chord sends a message. It never means two things: while a card waits, and
+//! for [`SETTLE`] after it went away ([`is_late`]), Ctrl+Enter is for the card alone.
 //! There is no way to approve anything in advance.
 //!
 //! # After the reply
@@ -193,6 +194,12 @@ fn listen(
     }
 }
 
+/// Whether a press at `now` may still be meant for the card that went away at `gone`.
+#[must_use]
+pub fn is_late(gone: Option<Instant>, now: Instant) -> bool {
+    gone.is_some_and(|gone| now.saturating_duration_since(gone) < SETTLE)
+}
+
 /// A proposal on screen.
 #[derive(Debug, Clone)]
 pub struct Card {
@@ -325,6 +332,15 @@ mod tests {
         assert!(card.takes_click(at(59_999)));
         assert!(!card.takes_click(at(60_000)), "expired");
         Ok(())
+    }
+
+    #[test]
+    fn a_press_for_a_card_that_just_went_is_for_nothing_else() {
+        let gone = Instant::now();
+        assert!(!is_late(None, gone));
+        assert!(is_late(Some(gone), gone));
+        assert!(is_late(Some(gone), gone + Duration::from_millis(999)));
+        assert!(!is_late(Some(gone), gone + SETTLE));
     }
 
     #[test]
