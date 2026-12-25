@@ -12,14 +12,23 @@
 
 use egui::Color32;
 
-use super::model::{Asking, Button, CLOSED_BUTTONS, Gate, Model, Silence, Target, tool_buttons};
-use super::wire::{Closed, PREVIEW, Picture, Ready, State, Tool};
+use super::model::{
+    Asking, Button, CLOSED_BUTTONS, Gate, Model, Silence, Target, open_buttons, tool_buttons,
+};
+use super::wire::{Closed, LARGE, PREVIEW, Picture, Ready, State, Tool};
 use crate::canvas::Canvas;
 use crate::chat::fonts::Fonts;
 use crate::chat::input_layout::InputLayout;
+use crate::theme::ResolvedTheme;
 use crate::widgets::scene::{Area, Look, Mark, Scene, mix};
 
 /// Space at the edges, in logical pixels.
+/// Above a widget that is open to be used.
+const OPEN: &str = "In the frame is the widget itself, to use.";
+
+/// The same once its script is another one.
+const OPEN_CHANGED: &str = "Changed since you opened it. Look before you click.";
+
 const PAD: u32 = 14;
 /// Space inside a card.
 const INNER: u32 = 10;
@@ -49,6 +58,14 @@ struct Block {
     well: Option<(Area, i64)>,
 }
 
+/// The open widget's picture as it is on view.
+struct Shown {
+    /// The part that shows.
+    area: Area,
+    /// Its top-left corner, which may be scrolled away.
+    corner: (i64, i64),
+}
+
 /// What has to be remembered between frames.
 #[derive(Default)]
 pub struct View {
@@ -62,6 +79,10 @@ pub struct View {
     fonts: Option<Fonts>,
     hits: Vec<(Area, Target)>,
     wells: Vec<(Area, i64)>,
+    /// Where the open widget's picture is.
+    open: Option<Shown>,
+    /// Which widget was open in the last frame.
+    was_open: Option<i64>,
     /// Where the lists' controls are, had they not been scrolled, and whose places are open.
     laid: Vec<(u32, u32, Target)>,
     placing: Option<i64>,
@@ -83,6 +104,20 @@ impl View {
     pub fn target_at(&self, at: (f64, f64)) -> Option<Target> {
         let hit = self.hits.iter().find(|(area, _)| area.contains(at));
         hit.map(|(_, target)| *target)
+    }
+
+    /// The pixel of the open widget's picture at the buffer position `at`. The drawer's own
+    /// controls come first; they are never on it.
+    #[must_use]
+    pub fn picture_at(&self, at: (f64, f64)) -> Option<(u32, u32)> {
+        let shown = self.open.as_ref()?;
+        if !shown.area.contains(at) || self.target_at(at).is_some() {
+            return None;
+        }
+        // On the surface, so in range.
+        #[allow(clippy::cast_possible_truncation)]
+        let pixel = |v: f64, from: i64| u32::try_from(v.floor() as i64 - from).ok();
+        Some((pixel(at.0, shown.corner.0)?, pixel(at.1, shown.corner.1)?))
     }
 
     /// Where every control is, in buffer pixels.
@@ -346,19 +381,10 @@ impl Draw<'_> {
             self.text(&mut block, (x, y), &line, body, theme.foreground);
             y += self.line_height(body);
         }
-        let (mark, color) = if tool.on_screen {
-            ("\u{25cf} On screen", theme.accent)
-        } else {
-            ("\u{25cb} Off screen", theme.muted)
-        };
+        let (mark, color) = on_screen_mark(tool, theme);
         self.text(&mut block, (x, y), mark, small, color);
         y += self.line_height(small);
-        let standing = match (tool.kept, tool.hours_left) {
-            (true, _) => "In your tools".to_owned(),
-            (false, Some(hours)) => format!("Closes by itself in {hours} h"),
-            (false, None) => "Temporary".to_owned(),
-        };
-        let mut facts = vec![(standing, theme.muted)];
+        let mut facts = vec![(standing(tool), theme.muted)];
         if tool.changed_by_ai {
             facts.push(("The AI changed it".to_owned(), theme.urgent));
         } else if tool.trouble {
@@ -377,22 +403,95 @@ impl Draw<'_> {
                 y += self.line_height(small);
             }
         }
-        let mut y = (well.y + well.h).max(y) + look.px(GAP);
+        let y = (well.y + well.h).max(y) + look.px(GAP);
         let placing = self.model.placing == Some(tool.id);
-        for line in tool_buttons(tool, placing) {
+        let lines = tool_buttons(tool, placing);
+        block.height = self.rows(&mut block, tool, lines, (y, inner, width)) + inner;
+        self.card(&mut block, width);
+        block
+    }
+
+    /// The buttons `lines` of `tool` from `y` down, `inner` from both sides; returns where they
+    /// end.
+    fn rows(
+        &self,
+        block: &mut Block,
+        tool: &Tool,
+        lines: Vec<Vec<Button>>,
+        (mut y, inner, width): (u32, u32, u32),
+    ) -> u32 {
+        let gap = self.look.px(GAP);
+        for line in lines {
             let labelled: Vec<(&str, Target)> = line
                 .iter()
                 .map(|b| (label(*b, tool), Target::Widget(tool.id, *b)))
                 .collect();
             let right = width.saturating_sub(inner);
             y = if matches!(line.first(), Some(Button::Spot(_))) {
-                self.spots(&mut block, (inner, y, right), &labelled)
+                self.spots(block, (inner, y, right), &labelled)
             } else {
-                self.buttons(&mut block, (inner, y, right), &labelled)
-            } + look.px(GAP);
+                self.buttons(block, (inner, y, right), &labelled)
+            } + gap;
         }
-        block.height = y - look.px(GAP) + inner;
-        self.card(&mut block, width);
+        y.saturating_sub(gap)
+    }
+
+    /// The widget that is used inside the drawer: a frame of the drawer's with its picture, and
+    /// below it what can be done with it.
+    fn open(&self, tool: &Tool, width: u32) -> Block {
+        let look = self.look;
+        let theme = &look.theme;
+        let mut block = Block::default();
+        let small = self.small();
+        // Both take the same room, so that a change does not move the widget under the pointer.
+        let usual = wrapped(look, OPEN, small, width, 2);
+        let changed = wrapped(look, OPEN_CHANGED, small, width, 2);
+        let lines = u32::try_from(usual.len().max(changed.len())).unwrap_or(2);
+        let (said, color) = if self.model.changed_since {
+            (changed, theme.urgent)
+        } else {
+            (usual, theme.muted)
+        };
+        let mut y = 0;
+        for line in said {
+            self.text(&mut block, (0, y), &line, small, color);
+            y += self.line_height(small);
+        }
+        y = self.line_height(small) * lines + look.px(4);
+        let line = look.px(2);
+        let most = (look.px(LARGE.0), look.px(LARGE.1));
+        let size = self.model.large.as_ref().map(|p| p.size);
+        let tall = size.map_or_else(|| look.px(PREVIEW.1), |(_, h)| h.min(most.1));
+        let frame = Area {
+            x: 0,
+            y,
+            w: width,
+            h: tall + (line + look.px(4)) * 2,
+        };
+        let inside = Area {
+            x: line,
+            y: y + line,
+            w: width.saturating_sub(line * 2),
+            h: frame.h - line * 2,
+        };
+        let radius = look.px(RADIUS);
+        for (area, color) in [(frame, theme.accent), (inside, self.well_color())] {
+            block.marks.push(Mark::Rounded {
+                area,
+                radius,
+                color,
+            });
+        }
+        block.well = Some((inside, tool.id));
+        y += frame.h + look.px(GAP);
+        let (mark, color) = on_screen_mark(tool, theme);
+        let standing = format!("{mark} \u{b7} {}", standing(tool));
+        let standing = look.text.ellipsize(&standing, small, width);
+        self.text(&mut block, (0, y), &standing, small, color);
+        y += self.line_height(small) + look.px(6);
+        let placing = self.model.placing == Some(tool.id);
+        let lines = open_buttons(tool, placing);
+        block.height = self.rows(&mut block, tool, lines, (y, 0, width)) + look.px(4);
         block
     }
 
@@ -489,34 +588,11 @@ impl Draw<'_> {
     }
 
     fn ready(&self, ready: &Ready, width: u32) -> Block {
-        let look = self.look;
-        let mut block = Block::default();
-        let inner = look.px(INNER);
-        let (body, small) = (look.size(1.0), self.small());
-        let w = self.button_width("Add");
-        let room = width.saturating_sub(inner * 2 + w + look.px(GAP));
-        let title = look.text.ellipsize(&ready.title, body, room);
-        self.text(
-            &mut block,
-            (inner, inner),
-            &title,
-            body,
-            look.theme.foreground,
-        );
-        let y = inner + self.line_height(body);
-        let about = look.text.ellipsize(&ready.about, small, room);
-        self.text(&mut block, (inner, y), &about, small, look.theme.muted);
-        block.height = y + self.line_height(small) + inner;
-        let h = look.px(BUTTON_HEIGHT);
-        let area = Area {
-            x: width.saturating_sub(inner + w),
-            y: block.height.saturating_sub(h) / 2,
-            w,
-            h,
-        };
-        self.button(&mut block, area, "Add", Target::Add(ready.id));
-        self.card(&mut block, width);
-        block
+        let buttons = [
+            ("On screen", Target::Add(ready.id, true)),
+            ("Tools only", Target::Add(ready.id, false)),
+        ];
+        self.put_away(&ready.title, &ready.about, &buttons, width)
     }
 
     /// The lists, or why there are none, with the space above each block.
@@ -553,6 +629,9 @@ impl Draw<'_> {
             };
             return vec![(gap, self.note(why, width))];
         };
+        if let Some(tool) = self.model.opened() {
+            return vec![(gap, self.open(tool, width))];
+        }
         let mut out = Vec::new();
         out.push((0, self.heading("Your widgets")));
         if lists.tools.is_empty() {
@@ -581,14 +660,6 @@ impl Draw<'_> {
         let theme = &look.theme;
         let mut block = Block::default();
         let pad = look.px(PAD);
-        let title = look.size(1.0);
-        self.text(
-            &mut block,
-            (pad, look.px(11)),
-            "Conjure",
-            title,
-            theme.foreground,
-        );
         let w = self.button_width("Close");
         let close = Area {
             x: width.saturating_sub(pad + w),
@@ -597,8 +668,24 @@ impl Draw<'_> {
             h: look.px(BUTTON_HEIGHT),
         };
         self.button(&mut block, close, "Close", Target::Close);
+        let mut left = pad;
+        let mut name = "Conjure".to_owned();
+        let size = look.size(1.0);
+        if let Some(tool) = self.model.opened() {
+            let back = Area {
+                x: pad,
+                w: self.button_width("Back"),
+                ..close
+            };
+            self.button(&mut block, back, "Back", Target::Back);
+            left = back.x + back.w + look.px(12);
+            let room = close.x.saturating_sub(left + look.px(12));
+            name = look.text.ellipsize(&tool.title, size, room);
+        }
+        let at = (left, look.px(11));
+        self.text(&mut block, at, &name, size, theme.foreground);
         let mut y = close.y + close.h + look.px(GAP);
-        if self.model.may_ask() {
+        if self.model.takes_text() {
             y = self.ask_box(&mut block, view, fonts, (y, width));
             y = self.asking(&mut block, (y, width));
         }
@@ -791,13 +878,32 @@ impl Draw<'_> {
     }
 }
 
+const fn on_screen_mark(tool: &Tool, theme: &ResolvedTheme) -> (&'static str, Color32) {
+    if tool.on_screen {
+        ("\u{25cf} On screen", theme.accent)
+    } else {
+        ("\u{25cb} Off screen", theme.muted)
+    }
+}
+
+/// How long `tool` stays.
+fn standing(tool: &Tool) -> String {
+    match (tool.kept, tool.hours_left) {
+        (true, _) => "In your tools".to_owned(),
+        (false, Some(hours)) => format!("Closes by itself in {hours} h"),
+        (false, None) => "Temporary".to_owned(),
+    }
+}
+
 /// What `button` says on `tool`.
 fn label(button: Button, tool: &Tool) -> &'static str {
     match button {
         Button::Screen if tool.on_screen && tool.kept => "Take off screen",
         Button::Screen if tool.on_screen => "Close",
         Button::Screen => "Show on screen",
+        Button::Open => "Use here",
         Button::Keep => "Keep in my tools",
+        Button::ToolsOnly => "Tools only",
         Button::KeepChange => "Keep the AI\u{2019}s change",
         Button::UndoChange => "Undo the AI\u{2019}s change",
         Button::Place => "Place",
@@ -846,24 +952,26 @@ fn clipped(area: Area, over: u32, top: u32, bottom: u32) -> Option<Area> {
     })
 }
 
-/// Draws the picture in the middle of `well`, paler than the widget itself. Whatever its size,
+/// Draws the picture in the middle of `well` at `strength`/255; returns where. Whatever its size,
 /// nothing is painted outside: there may be a button.
-fn paint_picture(canvas: &mut Canvas<'_>, well: Area, picture: &Picture) {
+fn paint_picture(canvas: &mut Canvas<'_>, well: Area, picture: &Picture, strength: u16) -> Area {
     let (w, h) = (picture.size.0.min(well.w), picture.size.1.min(well.h));
     let x = well.x + (well.w - w) / 2;
     let y = well.y + (well.h - h) / 2;
+    let area = Area { x, y, w, h };
     let bytes = |pixels: u32| usize::try_from(pixels).unwrap_or(0).saturating_mul(4);
     if w == 0 || h == 0 {
-        return;
+        return area;
     }
     let paler: Vec<u8> = picture
         .pixels
         .chunks_exact(bytes(picture.size.0))
         .take(usize::try_from(h).unwrap_or(0))
         .flat_map(|row| row.iter().take(bytes(w)))
-        .map(|v| u8::try_from(u16::from(*v) * PREVIEW_STRENGTH / 255).unwrap_or(u8::MAX))
+        .map(|v| u8::try_from(u16::from(*v) * strength / 255).unwrap_or(u8::MAX))
         .collect();
     canvas.blit_premultiplied(x, y, w, h, &paler);
+    area
 }
 
 /// Draws the drawer into `pixels` (`Argb8888`, `size` in buffer pixels) and remembers in `view`
@@ -907,6 +1015,10 @@ pub fn render(
     }
     view.total = y + look.px(GAP);
     view.page = bottom - top;
+    if view.was_open != model.open {
+        view.was_open = model.open;
+        view.scroll = 0;
+    }
     if let Some(target) = reveal
         && let Some((at, block)) = blocks
             .iter()
@@ -916,7 +1028,7 @@ pub fn render(
     }
     view.scroll_by(0.0);
     view.note_layout(&blocks, top, model.placing);
-    (view.hits, view.wells) = (Vec::new(), Vec::new());
+    (view.hits, view.wells, view.open) = (Vec::new(), Vec::new(), None);
     lists(&mut canvas, (look, model), view, blocks, (top, bottom));
     let mut hits = put(&mut canvas, look, head, (0, 0)).0;
     let foot_top = height.saturating_sub(foot.height);
@@ -959,8 +1071,18 @@ fn lists(
             }
         }
         let Some((well, id)) = well else { continue };
+        if model.open == Some(id) {
+            if let Some(picture) = &model.large {
+                let area = paint_picture(&mut list, well, picture, u16::from(u8::MAX));
+                let y = i64::from(area.y) - i64::from(over) + i64::from(top);
+                let corner = (i64::from(area.x), y);
+                let area = clipped(area, over, top, bottom);
+                view.open = area.map(|area| Shown { area, corner });
+            }
+            continue;
+        }
         if let Some(picture) = model.pictures.get(&id) {
-            paint_picture(&mut list, well, picture);
+            paint_picture(&mut list, well, picture, PREVIEW_STRENGTH);
         }
         if let Some(well) = clipped(well, over, top, bottom) {
             view.wells.push((well, id));

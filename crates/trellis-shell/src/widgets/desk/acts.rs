@@ -33,6 +33,8 @@ enum Back {
     Show,
     /// It was put on the screen.
     Close,
+    /// It was added to the user's tools.
+    Delete,
     /// It was deleted.
     Undelete,
     /// It was floated or put behind the windows.
@@ -203,6 +205,13 @@ impl Desk {
                 };
                 (format!("{} is in your tools", named(&widget)), None)
             }
+            Act::ToolsOnly { seen } => {
+                let was_shown = store.get(id).is_ok_and(|w| w.on_screen);
+                self.change(id, &Act::Keep { seen: *seen }, None, at)?;
+                store.hide(id)?;
+                let text = format!("{} is in your tools only", named(&store.get(id)?));
+                (text, was_shown.then_some(Back::Show))
+            }
             Act::UndoAi => {
                 let widget = store.get(id)?;
                 store.undo_ai(&widget.slug, now)?;
@@ -242,11 +251,17 @@ impl Desk {
         })
     }
 
-    /// Puts the ready-made widget called `title` on the screen.
+    /// Puts the ready-made widget called `title` on the screen for now, or in the user's tools
+    /// for good.
     ///
     /// # Errors
     /// A sentence for the user; nothing changed.
-    pub fn add_ready(&mut self, title: &str, now: Instant) -> Result<String, String> {
+    pub fn add_ready(
+        &mut self,
+        title: &str,
+        on_screen: bool,
+        now: Instant,
+    ) -> Result<String, String> {
         let made = ready::ALL
             .iter()
             .find(|r| r.title == title)
@@ -256,9 +271,18 @@ impl Desk {
             description: made.about,
             script: made.script,
         };
-        let widget = self.store.add(new, Utc::now()).map_err(|e| sentence(&e))?;
+        let store = &self.store;
+        let (wall, script) = (Utc::now(), made.script);
+        let (added, back) = if on_screen {
+            (store.add(new, wall), Back::Close)
+        } else {
+            let added = store.add_off_screen(new, wall);
+            let kept = added.and_then(|w| store.keep_seen(&w.slug, script).map(|()| w));
+            (kept, Back::Delete)
+        };
+        let widget = added.map_err(|e| sentence(&e))?;
         let label = format!("Added \u{201c}{}\u{201d}", widget.title);
-        self.remember(widget.id, Back::Close, label.clone());
+        self.remember(widget.id, back, label.clone());
         self.load_after_change(now);
         Ok(label)
     }
@@ -277,6 +301,7 @@ impl Desk {
             Back::Unclose => store.unclose(id, wall).map(drop),
             Back::Show => store.show(id, wall).map(drop),
             Back::Close => store.get(id).and_then(|w| store.close(&w.slug)).map(drop),
+            Back::Delete => store.delete(id, wall).map(drop),
             Back::Undelete => store.undelete(id),
             Back::Float(on_top) => store.get(id).and_then(|_| store.set_on_top(id, *on_top)),
             Back::Move(output, place) => store

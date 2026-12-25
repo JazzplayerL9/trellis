@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::Local;
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use notify::Watcher as _;
 use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::output::{OutputInfo, OutputState};
@@ -45,18 +45,21 @@ use smithay_client_toolkit::shell::wlr_layer::{
 };
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::SlotPool;
-use trellis_proto::StateSnapshot;
+use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
 use trellis_rhai_host::WidgetStore;
+use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::Place;
 
 use self::gallery::Asked;
 use super::WidgetsError;
 use super::card::{Card, Menu, Standing};
 use super::desk::{Desk, Item};
+use super::opened::Opened;
 use super::place::{Size, find_room, keep_inside};
 use super::previews::Previews;
 use super::scene::{Control, Look, Scene};
 use super::system::Sampler;
+use crate::controls::spawn_detached;
 use crate::gallery::wire::{Act, socket_path};
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
 use crate::layer_shell::MAX_BUFFER_SCALE;
@@ -81,6 +84,15 @@ const MAX_SYNC_GAP: Duration = Duration::from_secs(600);
 
 /// How long a widget says why its menu did nothing.
 const REFUSAL: Duration = Duration::from_secs(4);
+
+/// Longest sleep while an alert is set, and so how late it can be after the machine woke up.
+const ALERT_LOOK: Duration = Duration::from_secs(60);
+
+/// How late an alert may be without saying so.
+const LATE: TimeDelta = TimeDelta::seconds(90);
+
+/// Environment variable naming the program that shows alerts, instead of `notify-send`.
+pub const NOTIFY_COMMAND_ENV: &str = "TRELLIS_NOTIFY_CMD";
 
 /// Travel before a press becomes a drag, in logical pixels.
 const DRAG_THRESHOLD: f64 = 4.0;
@@ -162,6 +174,10 @@ pub(super) struct App {
     sync_at: Option<Instant>,
     /// The pictures the drawer shows.
     previews: Previews,
+    /// The widget that is open in the drawer.
+    opened: Opened,
+    /// Shows a widget's alert as a notification.
+    notifier: String,
 }
 
 /// The output the widgets are on.
@@ -321,6 +337,7 @@ impl App {
         let now = Instant::now();
         self.sync(now);
         self.previews.tidy(now);
+        self.opened.tidy(now);
         if !self.allowed(now) {
             self.surfaces.clear();
             self.pointer = PointerState::default();
@@ -336,6 +353,7 @@ impl App {
         }
         self.recolor(now);
         self.desk.run_due(now, Local::now());
+        self.tell_alerts();
         let desk = &self.desk;
         self.surfaces.retain(|s| {
             desk.items()
@@ -354,7 +372,8 @@ impl App {
         let now = Instant::now();
         let until = |at: Instant| at.saturating_duration_since(now);
         let sync = self.sync_at.map(until);
-        let pictures = self.previews.due().map(until);
+        let pictures = [self.previews.due(), self.opened.due()];
+        let pictures = pictures.into_iter().flatten().min().map(until);
         if !self.allowed(now) {
             return sync.into_iter().chain(pictures).min();
         }
@@ -369,11 +388,15 @@ impl App {
         let gone = (!self.shared.lock().is_ok_and(|s| s.connected))
             .then(|| self.supervisor_seen.map(|at| until(at + SUPERVISOR_GRACE)))
             .flatten();
+        // The clock these are for goes on while the machine sleeps, and can be set.
+        let alert = self.desk.next_alert(Utc::now());
+        let alert = alert.map(|left| left.min(ALERT_LOOK));
         // So does the evening.
         let colors = self.colors.longest_sleep();
         [
             sync,
             pictures,
+            alert,
             refusal,
             self.desk.next_due(now).map(until),
             frame,
@@ -383,6 +406,18 @@ impl App {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// Tells the user what widgets asked to have said by now.
+    fn tell_alerts(&mut self) {
+        let now = Local::now();
+        let format = &self.desk.snapshot().config.bar.clock_format;
+        let twelve_hour = is_twelve_hour_clock(format);
+        for (title, alert) in self.desk.take_alerts(now.to_utc()) {
+            let (title, text) = notice(&title, &alert, now, twelve_hour);
+            let args = ["--app-name=Trellis widgets", "--", &title, &text];
+            spawn_detached(&self.notifier, &args);
+        }
     }
 
     fn card(&self, item: &Item) -> Option<Card> {
@@ -640,6 +675,13 @@ impl App {
                     seen: self.desk.fingerprint(&item.widget.script),
                 }
             }
+            Control::ToolsOnly => {
+                let item = self.desk.items().iter().find(|i| i.widget.id == id);
+                let Some(item) = item else { return };
+                Act::ToolsOnly {
+                    seen: self.desk.fingerprint(&item.widget.script),
+                }
+            }
             Control::UndoAi => Act::UndoAi,
             Control::Float(on_top) => Act::Float(*on_top),
             Control::Close => Act::Close,
@@ -649,6 +691,22 @@ impl App {
             self.pointer.refusal = Some((id, why, now + REFUSAL));
         }
     }
+}
+
+/// A widget's alert as a notification: whose it is, and its text, which must not pass for markup.
+/// One that could not be shown in time says when it was due.
+fn notice(title: &str, alert: &Alert, now: DateTime<Local>, twelve_hour: bool) -> (String, String) {
+    let mut text = alert
+        .text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let due = DateTime::from_timestamp(alert.at, 0).map(|at| at.with_timezone(&Local));
+    if let Some(due) = due.filter(|due| now - due > LATE) {
+        let time = if twelve_hour { "%-I:%M %p" } else { "%H:%M" };
+        text = format!("{text} (It was due at {}.)", due.format(time));
+    }
+    (format!("Widget \u{201c}{title}\u{201d}"), text)
 }
 
 /// Attaches a freshly drawn buffer; the caller commits.
@@ -860,6 +918,8 @@ fn connect(
         supervisor_seen: None,
         sync_at: None,
         previews: Previews::default(),
+        opened: Opened::default(),
+        notifier: std::env::var(NOTIFY_COMMAND_ENV).unwrap_or_else(|_| "notify-send".to_owned()),
     };
     // Outputs and the seat first, so the first frame has the right size and scale.
     for _ in 0..2 {
@@ -872,4 +932,26 @@ fn connect(
         .insert(event_loop.handle())
         .map_err(|e| WidgetsError::Loop(e.to_string()))?;
     Ok(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_alert_names_its_widget_and_is_plain_text() {
+        let now = Local::now();
+        let alert = |ago| Alert {
+            at: now.timestamp() - ago,
+            text: "<b>Tea</b> & cake".to_owned(),
+        };
+        let (title, text) = notice("Timer", &alert(1), now, false);
+        assert_eq!(title, "Widget \u{201c}Timer\u{201d}");
+        assert_eq!(text, "&lt;b&gt;Tea&lt;/b&gt; &amp; cake");
+        assert!(
+            notice("Timer", &alert(600), now, false)
+                .1
+                .contains("due at")
+        );
+    }
 }

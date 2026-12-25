@@ -13,6 +13,9 @@
 //! A widget that is off the screen runs only while the drawer shows its picture
 //! ([`Desk::watch`]).
 //!
+//! A timer needs no script to finish: its handler leaves the time and the text with `alert_at`,
+//! and [`Desk::take_alerts`] hands them out when it is time, wherever the widget is.
+//!
 //! A script that keeps hitting a limit is paused after [`MAX_LIMIT_HITS`] runs: it costs
 //! nothing until someone changes it or clicks it. Any other failure is tried again, ever more
 //! slowly.
@@ -28,6 +31,7 @@ use chrono::{DateTime, Local, Utc};
 use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
 use trellis_rhai_host::api::state::state_map;
 use trellis_rhai_host::sandbox::toggled;
+use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::brief;
 use trellis_rhai_host::{
     RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetOutput, WidgetScript, WidgetStore,
@@ -279,6 +283,44 @@ impl Desk {
             twelve_hour: is_twelve_hour_clock(&self.snapshot.config.bar.clock_format),
             storage: item.widget.storage.clone(),
         }
+    }
+
+    /// When the script of the widget `id` runs next.
+    #[must_use]
+    pub fn due_of(&self, id: i64) -> Option<Instant> {
+        self.items.iter().find(|i| i.widget.id == id)?.due
+    }
+
+    /// How long until the next alert a widget has set, on the screen or not.
+    #[must_use]
+    pub fn next_alert(&self, wall: DateTime<Utc>) -> Option<Duration> {
+        let alerts = self.items.iter().filter_map(|i| i.widget.storage.alert());
+        let at = alerts.map(|alert| alert.at).min()?;
+        let left = at.saturating_mul(1000) - wall.timestamp_millis();
+        Some(Duration::from_millis(u64::try_from(left).unwrap_or(0)))
+    }
+
+    /// Takes the alerts that are due, each once, with the widget's name. None while nothing of
+    /// the widgets may be shown: they wait.
+    pub fn take_alerts(&mut self, wall: DateTime<Utc>) -> Vec<(String, Alert)> {
+        let mut due = Vec::new();
+        if self.snapshot.privacy.hides_content() {
+            return due;
+        }
+        for item in &mut self.items {
+            let alert = item.widget.storage.alert();
+            let Some(alert) = alert.filter(|a| a.at <= wall.timestamp()) else {
+                continue;
+            };
+            // Removing a value breaks no bound.
+            let _ = item.widget.storage.set_alert(None);
+            let (id, storage) = (item.widget.id, &item.widget.storage);
+            if let Err(err) = self.store.set_storage(id, storage) {
+                tracing::warn!(error = %err, "could not save a widget's state");
+            }
+            due.push((item.widget.title.clone(), alert));
+        }
+        due
     }
 
     /// Runs every script that is due at `now` (`wall` on the clock).

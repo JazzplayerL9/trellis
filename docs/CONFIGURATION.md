@@ -403,6 +403,14 @@ in the drawer (`Super+Shift+D`) or with `trellis-conjure keep NAME`. Kept widget
 edit one and it changes when you save, add one and it appears, delete one and it is listed under
 "Recently closed" in the drawer. At most 32 widgets are on the screen at once; the folder can hold 256.
 
+A widget that is off the screen runs only while you look at it in the drawer. A timer still ends: its
+script leaves the time and the text with `alert_at`, and the widget process shows the notification
+without running the script, at most a minute late after the computer slept. During Privacy Blackout
+and behind the lock screen it waits, and then says when it was due. A widget that shows its own
+"done" but does not call `alert_at` says nothing while it is out of sight; that includes copies of
+the ready-made "Focus" that you kept before it had this. A temporary widget stays until its timer is
+over; closing it drops the timer.
+
 Going back to a version of Trellis from before the drawer listed widgets (up to commit `ac46b20`)
 needs no step: it reads the same archive. It does not know "in my tools but off the screen", so
 kept widgets all appear on the screen, those past the 32nd are listed as closed, and deleted ones

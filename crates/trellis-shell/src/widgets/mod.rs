@@ -14,6 +14,7 @@
 //! | [`place`] | free places, keeping widgets on the screen |
 //! | [`tool`], [`preview`] | what the desktop's AI asks for, and pictures of the result |
 //! | [`previews`] | small pictures for the drawer ([`crate::gallery`]) |
+//! | [`opened`] | the widget that is used inside the drawer |
 //! | [`system`] | CPU, memory and temperature readings |
 //! | `steady` | a clock that cannot jump forward |
 //!
@@ -40,6 +41,7 @@ pub mod app;
 pub mod card;
 pub mod desk;
 mod handlers;
+pub mod opened;
 pub mod paint;
 pub mod place;
 pub mod preview;

@@ -250,6 +250,7 @@ impl Card {
         match self.standing {
             Standing::Temporary => {
                 rows.push(("Keep in my tools", Control::Keep, look.theme.accent));
+                rows.push(("Tools only", Control::ToolsOnly, foreground));
             }
             Standing::Kept => {}
             Standing::ChangedByAi => {
@@ -444,6 +445,7 @@ mod tests {
             [
                 Control::Menu,
                 Control::Keep,
+                Control::ToolsOnly,
                 Control::Float(true),
                 Control::Close
             ]

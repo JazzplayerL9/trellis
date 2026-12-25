@@ -27,10 +27,14 @@ const NOT_YET: Duration = Duration::from_secs(2);
 /// A control on one widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Button {
+    /// Shows it large in the drawer, to be used there.
+    Open,
     /// Puts it on the screen or takes it off.
     Screen,
     /// Saves it in the user's tools.
     Keep,
+    /// Saves it there and takes it off the screen.
+    ToolsOnly,
     /// Accepts what the AI changed in a saved one.
     KeepChange,
     /// Takes back what the AI changed.
@@ -62,8 +66,10 @@ pub enum Target {
     Undo,
     /// A control of the widget with this id.
     Widget(i64, Button),
-    /// Adds the ready-made widget with this id.
-    Add(u32),
+    /// Puts the ready-made widget with this id on the screen (`true`) or in the tools only.
+    Add(u32, bool),
+    /// Goes from the open widget back to the lists.
+    Back,
 }
 
 /// What the process has to do for the model.
@@ -77,6 +83,19 @@ pub enum Effect {
     Stop,
     /// Send this to the widget process.
     Tell(Request),
+    /// Ask for the pictures that are on view now.
+    Look,
+}
+
+/// The button went down on the open widget's picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Touch {
+    id: i64,
+    /// The picture and the script the user saw.
+    version: u64,
+    script: u64,
+    /// Where, in the picture's pixels.
+    at: (u32, u32),
 }
 
 /// Whether anything may be shown.
@@ -135,6 +154,14 @@ pub struct Model {
     pub missing: Option<Silence>,
     /// Pictures by widget.
     pub pictures: HashMap<i64, Picture>,
+    /// The widget that is used inside the drawer. It takes the place of the lists.
+    pub open: Option<i64>,
+    /// Its picture.
+    pub large: Option<Picture>,
+    /// Its script has changed since it was opened.
+    pub changed_since: bool,
+    /// How long until its script runs again, as of the last answer.
+    pub next_ms: Option<u32>,
     /// The widget whose choice of places is open.
     pub placing: Option<i64>,
     /// What came of the last change, and whether it was refused.
@@ -148,6 +175,8 @@ pub struct Model {
     focus: Option<Target>,
     /// Nothing that changes a widget is activated before this.
     held_until: Option<Instant>,
+    /// The open widget takes no clicks before this.
+    touch_held_until: Option<Instant>,
 }
 
 fn about(text: &str) -> String {
@@ -177,14 +206,20 @@ fn cleaned(mut reply: Reply) -> Reply {
 
 /// Whether `target` is one of the lists', which can change under the pointer.
 pub(super) const fn changes_a_widget(target: &Target) -> bool {
-    matches!(target, Target::Add(_) | Target::Widget(_, _))
+    matches!(target, Target::Add(_, _) | Target::Widget(_, _))
 }
 
 impl Model {
     /// The control the keyboard acts on.
     #[must_use]
     pub fn focus(&self) -> Target {
-        self.focus.unwrap_or(Target::Ask)
+        self.focus.unwrap_or_else(|| {
+            if self.open.is_some() {
+                Target::Back
+            } else {
+                Target::Ask
+            }
+        })
     }
 
     /// The lists, if there are any to show.
@@ -199,6 +234,18 @@ impl Model {
     #[must_use]
     pub fn may_ask(&self) -> bool {
         self.gate == Gate::Open && self.reply.as_ref().is_none_or(|r| r.state != State::Off)
+    }
+
+    /// Whether what is typed goes into the box.
+    #[must_use]
+    pub fn takes_text(&self) -> bool {
+        self.may_ask() && self.open.is_none()
+    }
+
+    /// The widget that is used inside the drawer.
+    #[must_use]
+    pub fn opened(&self) -> Option<&Tool> {
+        self.tool(self.open?)
     }
 
     fn tool(&self, id: i64) -> Option<&Tool> {
@@ -220,6 +267,17 @@ impl Model {
     pub fn rows(&self) -> Vec<Vec<Target>> {
         if !self.may_ask() {
             return Vec::new();
+        }
+        if let Some(tool) = self.opened() {
+            let mut rows = vec![vec![Target::Back]];
+            for line in open_buttons(tool, self.placing == Some(tool.id)) {
+                let targets = line.into_iter().map(|b| Target::Widget(tool.id, b));
+                rows.push(targets.collect());
+            }
+            if self.lists().is_some_and(|l| l.undo.is_some()) {
+                rows.push(vec![Target::Undo]);
+            }
+            return rows;
         }
         let mut rows = vec![vec![Target::Ask]];
         if matches!(self.asking, Asking::Running(_)) {
@@ -251,7 +309,12 @@ impl Model {
                 .iter()
                 .map(|d| vec![Target::Widget(d.id, Button::Restore)]),
         );
-        rows.extend(lists.ready.iter().map(|r| vec![Target::Add(r.id)]));
+        rows.extend(
+            lists
+                .ready
+                .iter()
+                .map(|r| [true, false].map(|shown| Target::Add(r.id, shown)).to_vec()),
+        );
         if lists.undo.is_some() {
             rows.push(vec![Target::Undo]);
         }
@@ -318,13 +381,82 @@ impl Model {
         }
     }
 
-    /// Escape: closes the choice of places, or the drawer.
-    pub const fn escape(&mut self) -> Option<Effect> {
+    /// Shows the widget `id` large, to be used.
+    fn open(&mut self, id: i64, now: Instant) -> Option<Effect> {
+        self.tool(id)?;
+        self.open = Some(id);
+        (self.large, self.changed_since) = (None, false);
+        self.placing = None;
+        self.said = None;
+        self.focus = Some(Target::Back);
+        self.reveal = None;
+        self.hold(now);
+        self.touch_held_until = Some(now + HOLD);
+        Some(Effect::Look)
+    }
+
+    /// Goes back to the lists, to where the widget is.
+    fn back(&mut self, now: Instant) -> Option<Effect> {
+        let id = self.open.take()?;
+        (self.large, self.placing) = (None, None);
+        self.set_focus(Some(&Target::Widget(id, Button::Open)));
+        self.hold(now);
+        Some(Effect::Look)
+    }
+
+    fn may_touch(&mut self, now: Instant) -> bool {
+        let held = self.touch_held_until.is_some_and(|until| now < until);
+        if held {
+            self.say_not_yet("Not yet: the widget has just opened or changed.", now);
+        }
+        !held
+    }
+
+    /// The button went down at `at` of the open widget's picture.
+    pub fn touch(&mut self, at: (u32, u32), now: Instant) -> Option<Touch> {
+        if !self.may_touch(now) {
+            return None;
+        }
+        let tool = self.opened()?;
+        Some(Touch {
+            id: tool.id,
+            version: self.large.as_ref()?.version,
+            script: tool.seen,
+            at,
+        })
+    }
+
+    /// It came up again at `to`: a click, if the script is still the one the user pressed on.
+    pub fn click(
+        &mut self,
+        touch: Touch,
+        to: (u32, u32),
+        scale: u32,
+        now: Instant,
+    ) -> Option<Effect> {
+        let same = self
+            .opened()
+            .is_some_and(|t| (t.id, t.seen) == (touch.id, touch.script));
+        if !same || !self.may_touch(now) {
+            return None;
+        }
+        Some(Effect::Tell(Request::Click {
+            id: touch.id,
+            version: touch.version,
+            from: touch.at,
+            to,
+            scale,
+        }))
+    }
+
+    /// Escape: closes the choice of places, the open widget, or the drawer.
+    pub fn escape(&mut self, now: Instant) -> Option<Effect> {
         match self.placing.take() {
             Some(id) => {
                 self.focus = Some(Target::Widget(id, Button::Place));
                 None
             }
+            None if self.open.is_some() => self.back(now),
             None => Some(Effect::Close),
         }
     }
@@ -361,6 +493,8 @@ impl Model {
         }
         match target {
             Target::Close => Some(Effect::Close),
+            Target::Back => self.back(now),
+            Target::Widget(id, Button::Open) => self.open(id, now),
             Target::Ask => None,
             Target::Send => self.send(),
             Target::Stop => Some(Effect::Stop),
@@ -370,9 +504,12 @@ impl Model {
                 self.lists()?;
                 Some(Effect::Tell(Request::Undo))
             }
-            Target::Add(id) => {
+            Target::Add(id, on_screen) => {
                 let ready = self.lists()?.ready.iter().find(|r| r.id == id)?;
-                Some(Effect::Tell(Request::Add(ready.title.clone())))
+                Some(Effect::Tell(Request::Add {
+                    title: ready.title.clone(),
+                    on_screen,
+                }))
             }
             Target::Widget(id, button) => self.press(id, button),
         }
@@ -399,10 +536,11 @@ impl Model {
             Button::Screen if on_screen => tell(Act::Close),
             Button::Screen => tell(Act::Show),
             Button::Keep | Button::KeepChange => tell(Act::Keep { seen }),
+            Button::ToolsOnly => tell(Act::ToolsOnly { seen }),
             Button::UndoChange => tell(Act::UndoAi),
             Button::Float => tell(Act::Float(!floats)),
             Button::Delete => tell(Act::Delete),
-            Button::Restore => None,
+            Button::Restore | Button::Open => None,
             Button::Place => {
                 let open = self.placing != Some(id);
                 self.placing = open.then_some(id);
@@ -422,7 +560,7 @@ impl Model {
 
     /// Enter in the box: the wish, if there is one and the AI is free.
     pub fn send(&mut self) -> Option<Effect> {
-        if !self.may_ask() || matches!(self.asking, Asking::Running(_)) {
+        if !self.takes_text() || matches!(self.asking, Asking::Running(_)) {
             return None;
         }
         let wish = self.editor.take()?;
@@ -472,6 +610,8 @@ impl Model {
     pub fn take(&mut self, reply: Reply, now: Instant) -> bool {
         let mut reply = cleaned(reply);
         let before = self.offered();
+        let script = self.opened().map(|t| t.seen);
+        self.next_ms = reply.next_ms.take();
         let mut changed = !reply.pictures.is_empty() || self.missing.is_some();
         self.missing = None;
         if let Some(said) = reply.said.take() {
@@ -481,6 +621,12 @@ impl Model {
         reply.refused = false;
         for picture in reply.pictures.drain(..) {
             self.pictures.insert(picture.id, picture);
+        }
+        if let Some(large) = reply.large.take()
+            && self.open == Some(large.id)
+        {
+            self.large = Some(large);
+            changed = true;
         }
         if self.reply.as_ref() != Some(&reply) {
             changed = true;
@@ -497,12 +643,26 @@ impl Model {
             let there: HashSet<i64> = reply.tools.iter().map(|t| t.id).collect();
             self.pictures.retain(|id, _| there.contains(id));
             self.reply = Some(reply);
+            self.follow_open(script, now);
             self.keep_focus();
             if had_lists && self.offered() != before {
                 self.hold(now);
             }
         }
         changed
+    }
+
+    /// Leaves the open widget if it is gone, and notes when its script, `before` this answer, is
+    /// another one.
+    fn follow_open(&mut self, before: Option<u64>, now: Instant) {
+        match self.opened().map(|t| t.seen) {
+            None => (self.open, self.large) = (None, None),
+            seen if before.is_some() && seen != before => {
+                self.changed_since = true;
+                self.touch_held_until = Some(now + HOLD);
+            }
+            Some(_) => {}
+        }
     }
 
     /// A change got no answer, for this reason.
@@ -524,6 +684,7 @@ impl Model {
         self.missing = Some(why);
         self.reply = None;
         self.pictures.clear();
+        (self.open, self.large) = (None, None);
         self.keep_focus();
         news
     }
@@ -538,6 +699,7 @@ impl Model {
             self.said = None;
             self.not_yet = None;
             self.placing = None;
+            (self.open, self.large) = (None, None);
             self.hover = None;
         }
         if matches!(gate, Gate::Blackout | Gate::Locked) {
@@ -577,6 +739,16 @@ impl Model {
 /// The controls of a recently closed widget.
 pub const CLOSED_BUTTONS: [Button; 3] = [Button::Screen, Button::Keep, Button::Delete];
 
+/// The controls of `tool` while it is open.
+#[must_use]
+pub fn open_buttons(tool: &Tool, placing: bool) -> Vec<Vec<Button>> {
+    let mut lines = tool_buttons(tool, placing);
+    for line in &mut lines {
+        line.retain(|b| *b != Button::Open);
+    }
+    lines
+}
+
 /// The controls of `tool`, line by line; `placing` adds the places.
 #[must_use]
 pub fn tool_buttons(tool: &Tool, placing: bool) -> Vec<Vec<Button>> {
@@ -584,10 +756,14 @@ pub fn tool_buttons(tool: &Tool, placing: bool) -> Vec<Vec<Button>> {
     if tool.changed_by_ai {
         lines.push(vec![Button::KeepChange, Button::UndoChange]);
     }
-    let mut line = vec![Button::Screen];
+    let mut line = vec![Button::Open];
     if !tool.kept {
-        line.insert(0, Button::Keep);
+        line.push(Button::Keep);
+        if tool.on_screen {
+            line.push(Button::ToolsOnly);
+        }
     }
+    line.push(Button::Screen);
     if tool.on_screen {
         line.extend([Button::Place, Button::Float]);
     }

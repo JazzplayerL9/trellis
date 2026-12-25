@@ -9,11 +9,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::card::Card;
 use super::desk::Item;
-use super::scene::Look;
+use super::scene::{Look, Scene};
 use crate::gallery::wire::{PREVIEW, Picture};
 
 /// How long the pictures are kept after the drawer last asked.
-const KEEP: Duration = Duration::from_secs(5);
+pub(super) const KEEP: Duration = Duration::from_secs(5);
 
 struct Shown {
     card: Card,
@@ -28,18 +28,21 @@ pub struct Previews {
     looked: Option<Instant>,
 }
 
+/// From the clock, so a drawer never takes a picture of this process for the same number from
+/// the process before.
+pub(super) fn first_version() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|t| u64::try_from(t.as_micros()).ok())
+        .unwrap_or(1)
+}
+
 impl Default for Previews {
     fn default() -> Self {
-        // From the clock, so a drawer never takes a picture of this process for the same number
-        // from the process before.
-        let start = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|t| u64::try_from(t.as_micros()).ok())
-            .unwrap_or(1);
         Self {
             shown: HashMap::new(),
-            version: start,
+            version: first_version(),
             looked: None,
         }
     }
@@ -97,11 +100,15 @@ impl Previews {
 
 /// `card`, fitted into [`PREVIEW`]. One that is smaller stays as it is.
 fn small(card: &Card, look: &Look) -> Option<Picture> {
-    let scene = card.compose(look);
+    fitted(&card.compose(look), look, PREVIEW)
+}
+
+/// `scene`, fitted into `most` logical pixels.
+pub(super) fn fitted(scene: &Scene, look: &Look, most: (u32, u32)) -> Option<Picture> {
     let (w, h) = scene.size;
     let mut pixels = vec![0; usize::try_from(u64::from(w) * u64::from(h) * 4).ok()?];
-    Card::paint(&scene, look, &mut pixels);
-    let (most_w, most_h) = (look.px(PREVIEW.0), look.px(PREVIEW.1));
+    Card::paint(scene, look, &mut pixels);
+    let (most_w, most_h) = (look.px(most.0), look.px(most.1));
     let size = if w <= most_w && h <= most_h {
         (w, h)
     } else if u64::from(w) * u64::from(most_h) >= u64::from(h) * u64::from(most_w) {

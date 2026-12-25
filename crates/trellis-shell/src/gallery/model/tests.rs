@@ -62,6 +62,10 @@ fn every_button_asks_for_what_it_says() {
     assert_eq!(press(1, Button::Screen), told(1, Act::Show));
     assert_eq!(press(2, Button::Screen), told(2, Act::Close));
     assert_eq!(press(2, Button::Keep), told(2, Act::Keep { seen: 77 }));
+    assert_eq!(
+        press(2, Button::ToolsOnly),
+        told(2, Act::ToolsOnly { seen: 77 })
+    );
     assert_eq!(press(3, Button::Float), told(3, Act::Float(false)));
     assert_eq!(press(3, Button::UndoChange), told(3, Act::UndoAi));
     assert_eq!(press(3, Button::Delete), told(3, Act::Delete));
@@ -80,11 +84,18 @@ fn each_widget_offers_what_applies() {
     let offered = |t: &Tool| tool_buttons(t, false).concat();
     assert_eq!(
         offered(&tool(1, true, false)),
-        [Button::Screen, Button::Delete]
+        [Button::Open, Button::Screen, Button::Delete]
     );
     assert_eq!(
         offered(&tool(1, false, true)),
-        [Button::Keep, Button::Screen, Button::Place, Button::Float]
+        [
+            Button::Open,
+            Button::Keep,
+            Button::ToolsOnly,
+            Button::Screen,
+            Button::Place,
+            Button::Float
+        ]
     );
     let changed = Tool {
         changed_by_ai: true,
@@ -129,10 +140,10 @@ fn the_keyboard_reaches_every_control() {
     model.focus_on(Target::Ask);
     model.move_row(true);
     model.move_column(true);
+    model.move_column(true);
     assert_eq!(model.focus(), on(1, Button::Place));
     model.move_row(true);
-    assert_eq!(model.focus(), on(2, Button::Screen));
-    model.move_column(false);
+    assert_eq!(model.focus(), on(2, Button::ToolsOnly));
     model.move_column(false);
     assert_eq!(model.focus(), on(2, Button::Keep));
     for _ in 0..9 {
@@ -159,8 +170,8 @@ fn a_place_is_chosen_like_a_corner_of_the_screen() {
     assert_eq!((model.placing, model.focus()), (None, on(1, Button::Place)));
     // Escape closes the choice first, then the drawer.
     model.activate(on(1, Button::Place), later());
-    assert_eq!(model.escape(), None);
-    assert_eq!(model.escape(), Some(Effect::Close));
+    assert_eq!(model.escape(later()), None);
+    assert_eq!(model.escape(later()), Some(Effect::Close));
 }
 
 #[test]
@@ -386,4 +397,126 @@ fn a_change_without_an_answer_says_what_happened() {
         (model.lists(), model.missing),
         (None, Some(Silence::NotRunning))
     );
+}
+
+fn large(id: i64, version: u64) -> Picture {
+    Picture {
+        id,
+        version,
+        size: (1, 1),
+        pixels: vec![0; 4],
+    }
+}
+
+/// `lists` with the widget 1 open and its picture there, and when it was opened.
+fn opened(lists: &Reply) -> (Model, Instant) {
+    let mut model = open(lists.clone());
+    let now = Instant::now();
+    assert_eq!(model.activate(on(1, Button::Open), now), Some(Effect::Look));
+    let mut answer = lists.clone();
+    answer.large = Some(large(1, 5));
+    assert!(model.take(answer, now));
+    (model, now)
+}
+
+#[test]
+fn a_ready_made_one_goes_on_the_screen_or_in_the_tools() {
+    let mut lists = reply(Vec::new());
+    lists.ready = vec![super::super::wire::Ready {
+        id: 7,
+        title: "Focus".to_owned(),
+        about: String::new(),
+    }];
+    let mut model = open(lists);
+    for on_screen in [true, false] {
+        let add = Effect::Tell(Request::Add {
+            title: "Focus".to_owned(),
+            on_screen,
+        });
+        assert_eq!(
+            model.activate(Target::Add(7, on_screen), later()),
+            Some(add)
+        );
+    }
+}
+
+#[test]
+fn an_open_widget_takes_the_place_of_the_lists_until_back() {
+    let lists = reply(vec![tool(1, true, false), tool(2, true, true)]);
+    let (mut model, now) = opened(&lists);
+    assert_eq!(model.focus(), Target::Back);
+    assert_eq!(
+        model.rows().concat(),
+        [Target::Back, on(1, Button::Screen), on(1, Button::Delete)]
+    );
+    assert!(!model.takes_text(), "nothing is typed into a widget");
+    model.editor.insert("x");
+    assert_eq!(model.send(), None);
+    // What the pointer hits after the change is not what it aimed at.
+    assert_eq!(model.activate(on(1, Button::Delete), now), None);
+    assert_eq!(model.escape(now), Some(Effect::Look));
+    assert_eq!((model.open, &model.large), (None, &None));
+    assert_eq!(model.focus(), on(1, Button::Open));
+    assert_eq!(model.activate(on(2, Button::Delete), now), None);
+
+    // It goes away: back to the lists.
+    let (mut model, now) = opened(&lists);
+    model.take(reply(vec![tool(2, true, true)]), now);
+    assert_eq!((model.open, model.focus()), (None, Target::Ask));
+    // So do a blackout and the lock.
+    for gate in [Gate::Blackout, Gate::Locked, Gate::Alone] {
+        let (mut model, _) = opened(&lists);
+        model.set_gate(gate);
+        assert_eq!((model.open, &model.large), (None, &None));
+    }
+    // A late picture of another one is not taken for it.
+    let (mut model, now) = opened(&lists);
+    let mut other = lists;
+    other.large = Some(large(2, 9));
+    model.take(other, now);
+    assert_eq!(model.large.map(|p| p.version), Some(5));
+}
+
+#[test]
+fn a_click_on_the_open_widget_says_where_and_on_what() {
+    let (mut model, opened_at) = opened(&reply(vec![tool(1, true, false)]));
+    let ms = |n| opened_at + Duration::from_millis(n);
+    assert_eq!(model.touch((3, 4), ms(299)), None, "it has just opened");
+    assert!(model.not_yet.is_some());
+    let touch = model.touch((3, 4), ms(300));
+    let click = touch.and_then(|t| model.click(t, (5, 6), 2, ms(301)));
+    let expected = Effect::Tell(Request::Click {
+        id: 1,
+        version: 5,
+        from: (3, 4),
+        to: (5, 6),
+        scale: 2,
+    });
+    assert_eq!(click, Some(expected));
+}
+
+/// The AI may swap the script while the user is about to click.
+#[test]
+fn another_script_in_the_open_widget_is_announced_and_takes_no_click_yet() {
+    let lists = reply(vec![tool(1, true, false)]);
+    let (mut model, _) = opened(&lists);
+    assert!(!model.changed_since);
+    let down = later();
+    let touch = model.touch((0, 0), down);
+    let mut swapped = lists;
+    if let Some(tool) = swapped.tools.first_mut() {
+        tool.seen = 78;
+    }
+    model.take(swapped.clone(), down);
+    assert!(model.changed_since, "the user is told");
+    let ms = |n| down + Duration::from_millis(n);
+    assert!(touch.is_some_and(|t| model.click(t, (0, 0), 1, ms(900)).is_none()));
+    assert_eq!(model.touch((0, 0), ms(299)), None);
+    assert!(model.touch((0, 0), ms(300)).is_some());
+    // The notice stays until the widget is opened again.
+    model.take(swapped, ms(5000));
+    assert!(model.changed_since);
+    model.activate(Target::Back, ms(5000));
+    model.activate(on(1, Button::Open), ms(9000));
+    assert!(!model.changed_since);
 }

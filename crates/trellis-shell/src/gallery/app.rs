@@ -35,7 +35,7 @@ use trellis_proto::chat_signal::{ChatAction, ChatSignal};
 use trellis_proto::conjure::wish_prompt;
 use xkbcommon::xkb::keysyms as k;
 
-use super::model::{Effect, Gate, Model, Silence, Target};
+use super::model::{Effect, Gate, Model, Silence, Target, Touch};
 use super::view::{View, render};
 use super::wire::{Reply, Request, ask, socket_path};
 use crate::chat::app::TEXT_MIMES;
@@ -66,6 +66,12 @@ pub const DRAWER_WIDTH: u32 = 440;
 
 /// Time between two looks at the widgets.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// How long after its script is due the open widget is looked at.
+const AFTER_RUN: Duration = Duration::from_millis(15);
+
+/// Shortest time between two looks at the open widget.
+const SHORTEST_LOOK: Duration = Duration::from_millis(100);
 
 /// Longest wait for the compositor's "draw now" before drawing anyway.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(50);
@@ -139,6 +145,8 @@ pub(super) struct App {
     view: View,
     /// What a button went down on.
     pressed: Option<Target>,
+    /// Or where on the open widget.
+    touched: Option<Touch>,
     look: Look,
     colors: LiveTheme,
     font_family: String,
@@ -167,6 +175,7 @@ impl App {
             self.look.scale = scale;
             // They are for the other scale, and may not fit.
             self.model.pictures.clear();
+            self.model.large = None;
             self.look_soon();
         }
     }
@@ -196,6 +205,7 @@ impl App {
     pub(super) fn close(&mut self) {
         self.panel = None;
         self.pressed = None;
+        self.touched = None;
         self.model.hover = None;
         self.keyboard.release_all();
     }
@@ -225,7 +235,7 @@ impl App {
             Incoming::Reply(change, reply) => self.on_reply(change, reply),
             Incoming::Run(id, message) => self.on_run(id, message),
             Incoming::Pasted(text) => {
-                if self.panel.is_some() && self.model.may_ask() {
+                if self.panel.is_some() && self.model.takes_text() {
                     self.model.focus_on(Target::Ask);
                     self.model.editor.insert(&text);
                     self.dirty = true;
@@ -294,7 +304,17 @@ impl App {
             return;
         }
         match reply {
-            Ok(reply) => self.dirty |= self.model.take(reply, Instant::now()),
+            Ok(reply) => {
+                let now = Instant::now();
+                self.dirty |= self.model.take(reply, now);
+                // Right after its script runs, so its seconds are not late.
+                if self.model.open.is_some()
+                    && let Some(ms) = self.model.next_ms
+                {
+                    let wait = Duration::from_millis(u64::from(ms)) + AFTER_RUN;
+                    self.next_look = self.next_look.min(now + wait.max(SHORTEST_LOOK));
+                }
+            }
             Err(why) if change => {
                 self.model.change_failed(why);
                 self.look_soon();
@@ -341,6 +361,7 @@ impl App {
         match effect {
             None => {}
             Some(Effect::Close) => self.close(),
+            Some(Effect::Look) => self.look_soon(),
             Some(Effect::Ask(wish)) => self.start_run(&wish),
             Some(Effect::Stop) => {
                 if let Some(run) = &self.run {
@@ -417,7 +438,7 @@ impl App {
     fn perform(&mut self, command: Command) {
         self.dirty = true;
         if command == Command::Close {
-            let effect = self.model.escape();
+            let effect = self.model.escape(Instant::now());
             self.carry_out(effect);
             return;
         }
@@ -436,6 +457,7 @@ impl App {
             }
             Command::Stop => self.carry_out(Some(Effect::Stop)),
             Command::Paste => self.paste(),
+            Command::Insert(_) if !self.model.takes_text() => {}
             Command::Insert(text) => {
                 self.model.focus_on(Target::Ask);
                 self.model.editor.insert(&text);
@@ -469,9 +491,13 @@ impl App {
         }
     }
 
-    fn target_at(&self, (x, y): (f64, f64)) -> Option<Target> {
+    fn to_buffer(&self, (x, y): (f64, f64)) -> (f64, f64) {
         let scale = f64::from(self.look.scale);
-        self.view.target_at((x * scale, y * scale))
+        (x * scale, y * scale)
+    }
+
+    fn target_at(&self, at: (f64, f64)) -> Option<Target> {
+        self.view.target_at(self.to_buffer(at))
     }
 
     /// The pointer is at `at` on the surface, or has left it.
@@ -485,12 +511,24 @@ impl App {
 
     pub(super) fn button_down(&mut self, at: (f64, f64)) {
         self.pressed = self.target_at(at);
+        self.touched = None;
+        if let Some(pixel) = self.view.picture_at(self.to_buffer(at)) {
+            self.touched = self.model.touch(pixel, Instant::now());
+            self.dirty = true;
+        }
     }
 
     /// A click counts if the button comes up over what it went down on: the lists may have
     /// moved in between.
     pub(super) fn button_up(&mut self, at: (f64, f64)) {
         let pressed = self.pressed.take();
+        if let Some(touch) = self.touched.take()
+            && let Some(pixel) = self.view.picture_at(self.to_buffer(at))
+        {
+            let scale = self.look.scale;
+            let effect = self.model.click(touch, pixel, scale, Instant::now());
+            self.carry_out(effect);
+        }
         if let Some(target) = pressed
             && self.target_at(at) == pressed
         {
@@ -544,18 +582,21 @@ impl App {
         {
             return;
         }
-        // Those out of view are not kept: they could add up.
+        // Those out of view are not kept: they could add up. An open widget only covers them.
         let wells = self.view.wells();
+        let open = self.model.open;
         self.model
             .pictures
-            .retain(|id, _| wells.iter().any(|(_, seen)| seen == id));
+            .retain(|id, _| open.is_some() || wells.iter().any(|(_, seen)| seen == id));
         let version = |id| self.model.pictures.get(id).map_or(0, |p| p.version);
         let want = self.view.wells().iter();
         let want = want.map(|(_, id)| (*id, version(id))).collect();
         self.looking = true;
         self.next_look = now + LOOK_EVERY;
+        let have = self.model.large.as_ref().map_or(0, |p| p.version);
         let look = Request::Look {
             want,
+            open: open.map(|id| (id, have)),
             scale: self.look.scale,
         };
         let _ = self.requests.send((look, now));
@@ -795,6 +836,7 @@ fn connect(
         model: Model::default(),
         view: View::default(),
         pressed: None,
+        touched: None,
         look: Look {
             text: TextRenderer::system(&theme.font_family),
             theme: *colors.colors(),
@@ -865,6 +907,7 @@ mod tests {
         });
         let look = |scale| Request::Look {
             want: Vec::new(),
+            open: None,
             scale,
         };
         let delete = Request::Do {
