@@ -239,10 +239,11 @@ fn a_spoken_question_may_be_answered_with_a_command() -> TestResult {
     assert!(wait_until(
         || desk.proposals().last() == Some(&ConfirmEvent::Cancelled)
     ));
+    // The reply has a code block, which looks like the command's box.
+    assert!(wait_until(|| !desk.shows_card()));
     let first = desk.token();
     std::fs::write(desk.h.dir.join("go"), "")?;
-    // The panel knows that the reply has ended, so the next question can be sent.
-    assert!(wait_until(|| desk.is_over(&first)));
+    assert!(wait_until(|| desk.h.shows_reply()));
     std::fs::remove_file(desk.h.dir.join("go"))?;
     std::fs::remove_file(desk.h.dir.join("token"))?;
     std::fs::write(desk.h.dir.join("heard"), " A slow one.\n")?;
