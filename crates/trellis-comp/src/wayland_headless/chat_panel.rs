@@ -18,6 +18,14 @@
 //! Only the panel itself can unmap its window. So that a hung one cannot keep the keyboard,
 //! one that is still mapped [`CLOSE_LIMIT`] after it was told to close loses it for good.
 //!
+//! `Super+Ctrl+Space` opens the panel listening for as long as the chord is held. The panel may
+//! not have the keyboard then, so the release of the space bar is watched for here ([`Talk`]).
+//! What opens the microphone is only ever sent while the chord is down, and its end is sent
+//! until it arrives, so neither a panel that is still starting nor a busy one listens on. Only
+//! letting go of the space bar ends it as something to send. When input goes away or the power
+//! menu opens, the panel is told so ([`HeadlessWaylandServer::cut_talk`]) whether or not the
+//! chord is down: it may be listening because of its own key or button.
+//!
 //! ## Research notes (Rule #5)
 //! `SwayNotificationCenter` and GNOME's message tray keep one process with the panel hidden and
 //! toggle it over IPC; `fuzzel`/`bemenu` start fresh each time and hold no state. The chat
@@ -28,6 +36,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use smithay::backend::input::KeyState;
+use smithay::input::pointer::MotionEvent;
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -36,7 +46,7 @@ use tracing::{info, warn};
 use trellis_proto::PrivacyTrigger;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal, socket_path};
 
-use super::{CapturedShmBuffer, HeadlessWaylandServer, layer_shell};
+use super::{CapturedShmBuffer, HeadlessWaylandServer, HeadlessWaylandState, layer_shell};
 
 /// How long after starting the panel its state is re-sent until it arrives: a blackout or lock
 /// may begin after the process was spawned but before its socket exists.
@@ -44,6 +54,33 @@ const ANNOUNCE_WINDOW: Duration = Duration::from_secs(10);
 
 /// How long the panel may take to close before it loses the keyboard.
 const CLOSE_LIMIT: Duration = Duration::from_millis(500);
+
+/// XKB keycode of the space bar (`KEY_SPACE` 57 + 8).
+const SPACE_KEYCODE: u32 = 65;
+
+/// `Super+Ctrl+Space`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Talk {
+    /// Up, and the panel knows.
+    #[default]
+    Up,
+    /// Down; whether the panel knows.
+    Down(bool),
+    /// Up, but the panel could not be told in this way yet.
+    Ending(ChatAction),
+}
+
+/// A way for a client to lose the pointer, for [`HeadlessWaylandServer::lose_pointer`].
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerLoss {
+    /// It leaves the surface although a button is down, as when a grab is broken.
+    Leave,
+    /// The seat has no pointer any more.
+    Unplugged,
+    /// The seat itself is gone.
+    Seat,
+}
 
 /// What the compositor remembers about the panel.
 #[derive(Debug, Default)]
@@ -55,6 +92,9 @@ pub(super) struct ChatPanelLink {
     announce_until: Option<Instant>,
     /// The surface that was told to close, and when.
     closing: Option<(ObjectId, Instant)>,
+    /// The last signal found the panel's queue full and was lost. The flags in it are owed.
+    full: bool,
+    talk: Talk,
 }
 
 impl ChatPanelLink {
@@ -68,10 +108,14 @@ impl ChatPanelLink {
         let Some(socket) = &self.socket else {
             return false;
         };
+        let was_full = std::mem::take(&mut self.full);
         match socket.send_to(signal.encode().as_bytes(), path) {
             Ok(_) => true,
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                warn!("the chat panel is not reading its signals");
+                self.full = true;
+                if !was_full {
+                    warn!("the chat panel is not reading its signals");
+                }
                 true
             }
             Err(_) => false,
@@ -141,9 +185,10 @@ impl HeadlessWaylandServer {
             },
         );
         if sent {
+            // One that was lost is sent again by `sync_chat_panel`.
             self.chat_panel.told = Some((blackout, locked));
             self.chat_panel.announce_until = None;
-            if action != ChatAction::Status {
+            if matches!(action, ChatAction::Toggle | ChatAction::Hide) {
                 self.expect_chat_panel_to_close();
             }
         }
@@ -188,6 +233,125 @@ impl HeadlessWaylandServer {
         if self.signal_chat_panel(ChatAction::Toggle) || self.spawns_frozen {
             return;
         }
+        self.start_chat_panel();
+    }
+
+    /// Opens the chat panel listening, with the keyboard, until [`Self::end_talk`].
+    pub(super) fn talk_to_chat_panel(&mut self) {
+        // Frozen: the session is about to be locked or replaced. No time to open a microphone.
+        if self.spawns_frozen || self.power_menu_open() || self.chat_panel.talk != Talk::Up {
+            return;
+        }
+        self.chat_panel.talk = Talk::Down(false);
+        if let Some(surface) = self.open_chat_panel()
+            && self.chat_panel.closing.is_none()
+        {
+            self.state.focus_on_demand_layer(&surface);
+        }
+        if !self.signal_talk(ChatAction::Talk) {
+            self.start_chat_panel();
+        }
+    }
+
+    /// Ends the talk when the space bar goes up.
+    pub(super) fn chat_talk_key(&mut self, xkb_keycode: u32, state: KeyState) {
+        if xkb_keycode == SPACE_KEYCODE && state == KeyState::Released {
+            self.end_talk();
+        }
+    }
+
+    /// The user let go of `Super+Ctrl+Space`.
+    fn end_talk(&mut self) {
+        match self.chat_panel.talk {
+            Talk::Down(true) => {
+                self.signal_talk(ChatAction::TalkEnd);
+            }
+            Talk::Down(false) => self.chat_panel.talk = Talk::Up,
+            Talk::Up | Talk::Ending(_) => {}
+        }
+    }
+
+    /// Ends listening, however it was started, without the user having let go.
+    fn cut_talk(&mut self, how: ChatAction) {
+        if self.chat_panel.talk == Talk::Ending(ChatAction::TalkDrop) {
+            return;
+        }
+        self.signal_talk(how);
+    }
+
+    /// Input no longer reaches the compositor (another terminal is shown). Call it before
+    /// releasing the keys that are held, so that no release looks like the user's.
+    pub fn talk_loses_input(&mut self) {
+        self.cut_talk(ChatAction::TalkDrop);
+    }
+
+    /// The power menu takes the keyboard.
+    pub(super) fn talk_meets_power_menu(&mut self) {
+        self.cut_talk(ChatAction::TalkKeep);
+    }
+
+    /// Takes the pointer away from the clients. For tests: no input here breaks a pointer grab,
+    /// and the seat stays for good, but the panel must not rely on that.
+    #[doc(hidden)]
+    pub fn lose_pointer(&mut self, how: PointerLoss) {
+        let state = &mut self.state;
+        match how {
+            PointerLoss::Leave => {
+                let (serial, time) = (state.alloc_serial(), state.elapsed_ms());
+                let pointer = state.pointer.clone();
+                pointer.unset_grab(state, serial, time);
+                let location = pointer.current_location();
+                let event = MotionEvent {
+                    location,
+                    serial,
+                    time,
+                };
+                pointer.motion(state, None, &event);
+                pointer.frame(state);
+            }
+            PointerLoss::Unplugged => state.seat.remove_pointer(),
+            PointerLoss::Seat => {
+                if let Some(seat) = state.seat.global() {
+                    state
+                        .display_handle
+                        .remove_global::<HeadlessWaylandState>(seat);
+                }
+            }
+        }
+    }
+
+    /// Sends the start or an end of talking and notes whether it arrived. `false` if there is no panel.
+    fn signal_talk(&mut self, action: ChatAction) -> bool {
+        let reached = self.signal_chat_panel(action);
+        let arrived = reached && !self.chat_panel.full;
+        self.chat_panel.talk = match action {
+            ChatAction::Talk => Talk::Down(arrived),
+            _ if reached && !arrived => Talk::Ending(action),
+            _ => Talk::Up,
+        };
+        reached
+    }
+
+    /// Sends what a starting or busy panel has missed of `Super+Ctrl+Space`.
+    fn sync_talk(&mut self) {
+        match self.chat_panel.talk {
+            Talk::Down(false)
+                if self.spawns_frozen || self.chat_panel_state() != (false, false) =>
+            {
+                self.chat_panel.talk = Talk::Up;
+            }
+            Talk::Down(false) => {
+                self.signal_talk(ChatAction::Talk);
+            }
+            Talk::Ending(how) => {
+                self.signal_talk(how);
+            }
+            Talk::Up | Talk::Down(true) => {}
+        }
+    }
+
+    /// Starts the panel's process; it opens by itself.
+    fn start_chat_panel(&mut self) {
         let (blackout, locked) = self.chat_panel_state();
         let runtime_dir = self
             .socket_path
@@ -227,7 +391,8 @@ impl HeadlessWaylandServer {
 
     /// Whether [`Self::pump_once`] must keep running promptly for the panel's sake: it was told
     /// to close and its close limit (500 ms) has not been acted on yet, or a panel that just
-    /// started is still being told the privacy state. For backends that slow their tick down
+    /// started is still being told the privacy state, or something it was told did not fit into
+    /// its queue. For backends that slow their tick down
     /// when nothing happens.
     #[must_use]
     pub fn chat_panel_needs_ticks(&self) -> bool {
@@ -240,25 +405,193 @@ impl HeadlessWaylandServer {
             .chat_panel
             .announce_until
             .is_some_and(|until| Instant::now() < until);
-        closing || announcing
+        let talk_owed = matches!(self.chat_panel.talk, Talk::Down(false) | Talk::Ending(_));
+        closing || announcing || talk_owed || self.chat_panel.full
     }
 
     /// Tells the panel when Privacy Blackout or the session lock changed, and takes the
     /// keyboard from one that hangs. Cheap when there is nothing to do; called once per pump.
     pub(super) fn sync_chat_panel(&mut self) {
         self.release_overdue_chat_panel();
+        self.sync_talk();
         let now = self.chat_panel_state();
         let retrying = self
             .chat_panel
             .announce_until
             .is_some_and(|until| Instant::now() < until);
-        if self.chat_panel.told == Some(now) && !retrying {
+        if self.chat_panel.told == Some(now) && !retrying && !self.chat_panel.full {
             return;
         }
         if !self.signal_chat_panel(ChatAction::Status) && !retrying {
             // Nobody is listening. A panel started later is told at its start.
+            self.chat_panel.full = false;
             self.chat_panel.told = Some(now);
             self.chat_panel.announce_until = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trellis_proto::TrellisConfig;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A server, and a panel that only reads when it is asked to.
+    struct Rig {
+        server: HeadlessWaylandServer,
+        panel: UnixDatagram,
+        path: std::path::PathBuf,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Rig {
+        fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
+            let dir =
+                std::env::temp_dir().join(format!("trellis-talk-{label}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir)?;
+            let name = "wayland-talk-0";
+            let config = TrellisConfig::default();
+            let server = HeadlessWaylandServer::bind_in_dir(&dir, name, config, 640, 480)?;
+            let path = socket_path(&dir, name);
+            let panel = UnixDatagram::bind(&path)?;
+            panel.set_nonblocking(true)?;
+            Ok(Self {
+                server,
+                panel,
+                path,
+                dir,
+            })
+        }
+
+        /// The signals in the panel's queue, which is empty afterwards.
+        fn read(&self) -> Vec<ChatSignal> {
+            let mut signals = Vec::new();
+            let mut buffer = [0; 256];
+            while let Ok(length) = self.panel.recv(&mut buffer) {
+                signals.extend(ChatSignal::parse(buffer.get(..length).unwrap_or_default()));
+            }
+            signals
+        }
+
+        fn actions(&self) -> Vec<ChatAction> {
+            self.read().iter().map(|signal| signal.action).collect()
+        }
+
+        /// Fills the panel's queue. One sender may run into its own buffer's limit first, so the
+        /// queue is full when a new one cannot send anything.
+        fn fill(&self) -> std::io::Result<()> {
+            loop {
+                let other = UnixDatagram::unbound()?;
+                other.set_nonblocking(true)?;
+                if other.send_to(b"x", &self.path).is_err() {
+                    return Ok(());
+                }
+                while other.send_to(b"x", &self.path).is_ok() {}
+            }
+        }
+
+        /// Runs `event` while the queue is full, and returns what arrives once it is not.
+        fn late(
+            &mut self,
+            event: impl FnOnce(&mut HeadlessWaylandServer),
+        ) -> std::io::Result<Vec<ChatAction>> {
+            self.fill()?;
+            event(&mut self.server);
+            self.server.sync_chat_panel();
+            assert!(self.server.chat_panel_needs_ticks(), "it is owed");
+            self.read();
+            self.server.sync_chat_panel();
+            self.server.sync_chat_panel();
+            assert!(!self.server.chat_panel_needs_ticks());
+            Ok(self.actions())
+        }
+    }
+
+    #[test]
+    fn a_busy_panel_hears_of_the_chord_and_its_end_later() -> TestResult {
+        let mut rig = Rig::new("busy")?;
+        let heard = rig.late(HeadlessWaylandServer::talk_to_chat_panel)?;
+        assert_eq!(heard, [ChatAction::Talk]);
+        assert_eq!(
+            rig.late(HeadlessWaylandServer::end_talk)?,
+            [ChatAction::TalkEnd]
+        );
+
+        // Let go before it was heard of: never sent.
+        rig.fill()?;
+        rig.server.talk_to_chat_panel();
+        rig.server.end_talk();
+        rig.read();
+        rig.server.sync_chat_panel();
+        assert_eq!(rig.actions(), [ChatAction::Status]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_chord_keeps_asking_for_a_panel() -> TestResult {
+        let mut rig = Rig::new("nobody")?;
+        rig.server.set_chat_panel_program("/nonexistent/panel");
+        std::fs::remove_file(&rig.path)?;
+        rig.server.talk_to_chat_panel();
+        rig.server.sync_chat_panel();
+        assert!(rig.server.chat_panel_needs_ticks());
+        rig.server.end_talk();
+        assert!(!rig.server.chat_panel_needs_ticks());
+        Ok(())
+    }
+
+    #[test]
+    fn only_letting_go_is_an_end_to_send() -> TestResult {
+        let mut rig = Rig::new("cut")?;
+        rig.server.sync_chat_panel();
+        rig.read();
+        // The panel may listen because of its own key, so it is told without the chord, too.
+        rig.server.talk_loses_input();
+        rig.server.talk_meets_power_menu();
+        assert_eq!(rig.actions(), [ChatAction::TalkDrop, ChatAction::TalkKeep]);
+        // The release that follows a cut says nothing.
+        rig.server.talk_to_chat_panel();
+        rig.server.talk_loses_input();
+        rig.server.end_talk();
+        assert_eq!(rig.actions(), [ChatAction::Talk, ChatAction::TalkDrop]);
+        // Lost, it is repeated, and nothing weaker takes its place.
+        let heard = rig.late(|server| {
+            server.talk_loses_input();
+            server.talk_meets_power_menu();
+        })?;
+        assert_eq!(heard, [ChatAction::TalkDrop]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_blackout_that_a_busy_panel_missed_is_told_again() -> TestResult {
+        let mut rig = Rig::new("notice")?;
+        rig.server.sync_chat_panel();
+        rig.read();
+        rig.fill()?;
+        rig.server
+            .state
+            .core
+            .privacy_gate_mut()
+            .toggle_user_hotkey();
+        rig.server.sync_chat_panel();
+        assert!(rig.server.chat_panel_needs_ticks());
+        rig.read();
+        rig.server.sync_chat_panel();
+        let heard = rig.read();
+        assert!(
+            heard.iter().any(|signal| signal.blackout == Some(true)),
+            "{heard:?}"
+        );
+        assert!(!rig.server.chat_panel_needs_ticks());
+        Ok(())
     }
 }

@@ -951,6 +951,7 @@ fn format_bar_ai_label(snapshot: &StateSnapshot) -> String {
         VoiceState::Off => "",
         VoiceState::WakeWordArmed => " MIC:ARMED",
         VoiceState::WorkshopActive => " WORKSHOP",
+        VoiceState::Listening => " MIC:ON",
         VoiceState::BlackoutSevered => " MIC:CUT",
     };
     snapshot.ai.quota_remaining_pct.map_or_else(

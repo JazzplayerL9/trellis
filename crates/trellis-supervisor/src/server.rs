@@ -7,12 +7,12 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, info, warn};
-use trellis_proto::StateDelta;
 use trellis_proto::line_reader::BoundedLineReader;
 use trellis_proto::{
     ClientRole, HealthSeverity, IpcRequest, IpcResponse, MAX_IPC_FRAME_BYTES, SupervisorEvent,
     ipc::{decode_frame, encode_frame},
 };
+use trellis_proto::{StateDelta, VoiceState};
 
 use crate::actions::ServingLink;
 use crate::broker::{SupervisorBroker, denied};
@@ -223,6 +223,8 @@ struct ClientSession {
     subscribed: bool,
     /// Set after the first accepted `Hello`; roles are immutable for the connection.
     hello_done: bool,
+    /// Its last accepted voice state was `Listening`.
+    listening: bool,
     /// Peer PID captured from `SO_PEERCRED` at accept time.
     peer_pid: Option<i32>,
     /// How the role is established (claimed on the public socket, or fixed by us).
@@ -236,7 +238,7 @@ struct ClientSession {
 impl ClientSession {
     /// A public connection starts as least-privileged CLI until `Hello`; an assigned one has
     /// its fixed role from the first byte.
-    const fn new(peer_pid: Option<i32>, binding: ConnectionBinding) -> Self {
+    const fn new(binding: ConnectionBinding, peer_pid: Option<i32>) -> Self {
         let role = match &binding {
             ConnectionBinding::Public(_) => ClientRole::Cli,
             ConnectionBinding::Assigned(assigned) => assigned.client_role(),
@@ -245,6 +247,7 @@ impl ClientSession {
             role,
             subscribed: false,
             hello_done: false,
+            listening: false,
             peer_pid,
             binding,
             serving: None,
@@ -359,7 +362,8 @@ async fn dispatch_incoming_line<W: AsyncWriteExt + Unpin>(
     }
 }
 
-/// Answers a request: here if it is about this very connection, else by the broker.
+/// Answers a request: here if it is about this very connection, noting what the connection's
+/// end must undo, else by the broker.
 async fn respond(
     req: IpcRequest,
     session: &mut ClientSession,
@@ -369,6 +373,15 @@ async fn respond(
         (IpcRequest::ServeActions, ClientRole::Compositor) => {
             session.serving = Some(broker.actions().open_link());
             IpcResponse::Ok
+        }
+        (IpcRequest::PublishVoiceState(voice), role) => {
+            let resp = broker
+                .publish_voice_state(role, voice, session.listening)
+                .await;
+            if resp == IpcResponse::Ok {
+                session.listening = voice == VoiceState::Listening;
+            }
+            resp
         }
         (IpcRequest::ShowOffers { question }, ClientRole::Shell) => {
             match broker.show_offers(question).await {
@@ -408,13 +421,24 @@ async fn next_action(serving: &mut Option<ServingLink>) -> Option<SupervisorEven
 }
 
 async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: ConnectionBinding) {
+    if serve_client(stream, &broker, binding).await {
+        broker.voice_publisher_gone().await;
+    }
+}
+
+/// Serves one connection to its end. Returns whether it left the voice state at `Listening`.
+async fn serve_client(
+    stream: UnixStream,
+    broker: &SupervisorBroker,
+    binding: ConnectionBinding,
+) -> bool {
     let peer_pid = stream.peer_cred().ok().and_then(|cred| cred.pid());
+    let mut session = ClientSession::new(binding, peer_pid);
     let (read_half, mut write_half) = stream.into_split();
     // Partial frames persist across `select!` iterations (cancel-safe), see
     // `BoundedLineReader`.
     let mut reader = BoundedLineReader::new(read_half, MAX_IPC_FRAME_BYTES);
 
-    let mut session = ClientSession::new(peer_pid, binding);
     let mut delta_rx = broker.subscribe_deltas();
     let mut privacy_rx = broker.subscribe_privacy_active();
     // Blackout epoch at connect: any later blackout start severs blocked roles, even if it
@@ -428,7 +452,7 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: Co
     if matches!(session.binding, ConnectionBinding::Assigned(_)) && broker.is_privacy_active().await
     {
         let _ = send_event(&mut write_half, &SupervisorEvent::PrivacyBlackoutDisconnect).await;
-        return;
+        return false;
     }
 
     loop {
@@ -497,7 +521,7 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: Co
                     Ok(Some(line)) => {
                         let was_identified = session.hello_done;
                         if matches!(
-                            dispatch_incoming_line(&line, &mut session, &broker, &mut write_half).await,
+                            dispatch_incoming_line(&line, &mut session, broker, &mut write_half).await,
                             ClientControl::Disconnect
                         ) {
                             break;
@@ -521,4 +545,5 @@ async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: Co
             }
         }
     }
+    session.listening
 }

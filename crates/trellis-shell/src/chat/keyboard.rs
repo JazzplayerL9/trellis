@@ -28,6 +28,8 @@ pub struct Keyboard {
     /// timer notices it is out of date.
     held: Option<u32>,
     generation: u64,
+    /// The compositor has said which modifiers are down since the keyboard came here.
+    modifiers_known: bool,
 }
 
 impl Default for Keyboard {
@@ -41,6 +43,7 @@ impl Default for Keyboard {
             repeat: Some((Duration::from_millis(400), Duration::from_millis(40))),
             held: None,
             generation: 0,
+            modifiers_known: false,
         }
     }
 }
@@ -91,7 +94,23 @@ impl Keyboard {
     pub fn set_modifiers(&mut self, depressed: u32, latched: u32, locked: u32, group: u32) {
         if let Some(state) = &mut self.state {
             state.update_mask(depressed, latched, locked, 0, 0, group);
+            self.modifiers_known = true;
         }
+    }
+
+    /// The keyboard went elsewhere, and what happens to the modifiers there is not heard here.
+    pub const fn forget_modifiers(&mut self) {
+        self.modifiers_known = false;
+    }
+
+    /// Whether it is known that no modifier key is down. Caps Lock being on does not count.
+    #[must_use]
+    pub fn modifiers_up(&self) -> bool {
+        self.modifiers_known
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.serialize_mods(xkb::STATE_MODS_DEPRESSED) == 0)
     }
 
     /// Takes the compositor's repeat settings: keys per second (0: off) and delay in ms.
@@ -224,6 +243,7 @@ mod tests {
             Command::Close,
             Command::Stop,
             Command::New,
+            Command::Talk,
         ] {
             assert_eq!(kb.pressed(28, &command), None);
         }

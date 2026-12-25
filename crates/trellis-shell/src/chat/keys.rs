@@ -42,6 +42,8 @@ pub enum Command {
     Down,
     /// Scroll a page towards older messages (`true`) or newer ones.
     Page(bool),
+    /// Talk instead of typing, for as long as the key is held.
+    Talk,
     /// Scroll to the oldest message (`true`) or the newest.
     Edge(bool),
 }
@@ -131,6 +133,7 @@ pub fn command_for(sym: u32, text: &str, mods: Mods) -> Option<Command> {
 const fn control(sym: u32) -> Option<Command> {
     use Command as C;
     Some(match sym {
+        k::KEY_space => C::Talk,
         k::KEY_period => C::Stop,
         k::KEY_n | k::KEY_N => C::New,
         k::KEY_c | k::KEY_C => C::Copy,
@@ -200,6 +203,7 @@ mod tests {
     #[test]
     fn control_chords_never_type() {
         for (sym, want) in [
+            (k::KEY_space, Some(Command::Talk)),
             (k::KEY_Return, Some(Command::Confirm)),
             (k::KEY_KP_Enter, Some(Command::Confirm)),
             (k::KEY_period, Some(Command::Stop)),

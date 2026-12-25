@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use trellis_proto::{AiProviderMode, BatteryStatus, PowerProfile};
+use trellis_proto::{AiProviderMode, BatteryStatus, PowerProfile, VoiceState};
 
 use super::super::tooltip::{Target, left_edge, render_tooltip, target_at};
 use super::super::{BarWidgetHit, hit_test_bar_widgets, render_bar_bgra};
@@ -230,6 +230,31 @@ fn blackout_keeps_its_words_and_the_ai_icon_turns_off() -> TestResult {
     let words = text.measure("Privacy Blackout", font_px(11.0, 1));
     assert!(pill >= usize::try_from(words)?, "{pill} against {words}");
     assert!((ai.0..ai.1).any(|x| (0..28).any(|y| shot.px(x, y) == Some(&want))));
+    Ok(())
+}
+
+#[test]
+fn an_open_microphone_is_named_in_every_style() -> TestResult {
+    let text = test_renderer()?;
+    for style in [BarStyle::Icons, BarStyle::IconsAndText, BarStyle::Text] {
+        let mut snap = snapshot();
+        snap.config.bar.style = style;
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        let c = theme.urgent;
+        let want = [c.b(), c.g(), c.r(), c.a()];
+        let pill = |snap: &StateSnapshot| {
+            let shot = shoot(snap, &text, (1280, 1), None, &[], None);
+            (0..shot.width)
+                .filter(|x| shot.px(*x, 6) == Some(&want))
+                .count()
+        };
+        assert_eq!(pill(&snap), 0, "{style:?}");
+        snap.ai.voice_state = VoiceState::Listening;
+        let words = usize::try_from(text.measure("Listening", font_px(11.0, 1)))?;
+        assert!(pill(&snap) >= words, "{style:?}");
+        snap.privacy.active = true;
+        assert_eq!(pill(&snap), 0, "blackout has closed it");
+    }
     Ok(())
 }
 

@@ -14,7 +14,7 @@ use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
 use crate::documents::DocumentRequest;
 use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
-use crate::state::{PrivacyState, StateDelta, StateSnapshot, WmState};
+use crate::state::{PrivacyState, StateDelta, StateSnapshot, VoiceState, WmState};
 use crate::terminal_command::CommandRequest;
 
 /// Hard maximum byte length of any single IPC JSON frame (1 MiB, excluding trailing `\n`).
@@ -126,6 +126,10 @@ pub enum IpcRequest {
     /// Put the last reversible action back ([`ClientRole::AiActions`] only); answered with
     /// [`IpcResponse::Action`].
     UndoAction,
+    /// Publish whether the user is being listened to (shell role only): `Listening`, or `Off`.
+    /// Refused with `privacy_blackout` during Privacy Blackout. Ending the connection means
+    /// `Off`. Added in protocol 0.1.4.
+    PublishVoiceState(VoiceState),
     /// Show the user a command to approve ([`ClientRole::AiActions`] only); answered with
     /// [`IpcResponse::Action`] once it is shown or refused, not when the user decides. Added in
     /// protocol 0.1.3, like the next two. See [`crate::confirm`].

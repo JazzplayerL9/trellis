@@ -31,7 +31,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ai_actions::{ActionError, ActionErrorCode};
+use crate::ai_actions::{ActionError, ActionErrorCode, ActionGroup};
 use crate::documents::DocumentOffer;
 use crate::terminal_command::{CommandWarning, TerminalCommand, warnings};
 
@@ -87,6 +87,15 @@ impl Proposal {
         match self {
             Self::TerminalCommand(what) => what.validate(),
             Self::OpenDocument(offer) => offer.validate(),
+        }
+    }
+
+    /// The group of actions the user has to allow for the AI to propose it.
+    #[must_use]
+    pub const fn group(&self) -> ActionGroup {
+        match self {
+            Self::TerminalCommand(_) => ActionGroup::Terminal,
+            Self::OpenDocument(_) => ActionGroup::Open,
         }
     }
 
@@ -249,6 +258,21 @@ mod tests {
             assert!(serde_json::from_str::<Offer>(&line).is_err(), "{line}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_proposal_is_as_strict_as_what_it_holds() {
+        let run = |command: &str, dir: &str| {
+            Proposal::TerminalCommand(TerminalCommand {
+                command: command.to_owned(),
+                dir: dir.to_owned(),
+            })
+            .validate()
+        };
+        assert_eq!(run("ls", "/"), Ok(()));
+        for (command, dir) in [("", "/"), ("ls\nrm x", "/"), ("ls", "not/absolute")] {
+            assert!(run(command, dir).is_err(), "{command:?} in {dir:?}");
+        }
     }
 
     #[test]

@@ -37,6 +37,10 @@
 //! The only thing that can be approved in advance is opening plain documents, and that card
 //! says so ([`trellis_proto::documents`]).
 //!
+//! No spoken word decides: what is recognised only ever goes into the message box, and is not
+//! even sent as a question while a card waits or if one came up meanwhile. Nor do the keys held
+//! to talk, or anything else until they are up ([`super::hold`]).
+//!
 //! # After the reply
 //! A card outlives the reply it came with, for the user to decide in peace, but once that
 //! reply has ended no other gets one: the connection ends with the reply, or with the

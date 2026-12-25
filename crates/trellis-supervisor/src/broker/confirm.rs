@@ -5,7 +5,8 @@
 use trellis_proto::confirm::{ConfirmEvent, Proposal, is_question_token};
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{
-    ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, ClientRole, PrivacyState,
+    ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, ClientRole,
+    PrivacyState, TrellisConfig,
 };
 
 use super::SupervisorBroker;
@@ -114,6 +115,15 @@ impl SupervisorBroker {
         result
     }
 
+    /// Takes back a proposal that waits if `config`, which applies from now on, does not let the
+    /// AI make it. Call it with the state locked: a proposal is checked under that lock, so
+    /// none slips in behind this.
+    pub(super) fn withdraw_what_is_off(&self, config: &TrellisConfig) {
+        self.actions
+            .confirm()
+            .end_waiting(|what| !config.ai.actions.allows(what.group()));
+    }
+
     /// Has the compositor open the terminal, if that is still allowed.
     async fn run_command(&self, what: TerminalCommand) -> ActionResult {
         let _turn = self.actions.take_turn().await;
@@ -123,5 +133,34 @@ impl SupervisorBroker {
             guard.config.ai.actions.require(ActionGroup::Terminal)?;
         }
         self.actions.forward_command(what).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::ActionDesk;
+
+    /// Turned off after Run was pressed and before the command's turn came.
+    #[tokio::test]
+    async fn an_approved_command_is_checked_again_when_its_turn_comes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let allowed = "[ai.actions]\nallow = [\"terminal\"]\n";
+        let broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(allowed)?)
+            .with_actions(
+                ActionDesk::default().with_confirm(|desk| desk.with_dir(Some("/".to_owned()))),
+            );
+        let what = broker.actions.confirm().place("ls".to_owned())?;
+        let turn = broker.actions.take_turn().await;
+        let waiting = {
+            let broker = broker.clone();
+            tokio::spawn(async move { broker.run_command(what).await })
+        };
+        tokio::task::yield_now().await;
+        broker.apply_config_toml("").await?;
+        drop(turn);
+        let refused = waiting.await?.err().map(|e| e.code);
+        assert_eq!(refused, Some(ActionErrorCode::NotAllowed));
+        Ok(())
     }
 }

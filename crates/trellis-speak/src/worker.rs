@@ -136,7 +136,7 @@ impl Voice for Cadenzia {
     }
 
     fn prepare(&self, text: &str) -> String {
-        self.settings(|s| s.lexicon.apply(text))
+        self.settings(|s| s.lexicon.apply(&crate::units::spell_out(text)))
     }
 
     fn speak(&self, text: &str) -> Result<Vec<f32>, String> {

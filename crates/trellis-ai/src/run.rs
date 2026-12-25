@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 use trellis_proto::confirm::QUESTION_ENV;
 
 use crate::provider::{AiProvider, BrainEvent, Outcome, ProviderError, reads_as_unavailable};
-use crate::watch::Watch;
+use crate::watch::{SpawnError, Watch};
 
 /// Largest `stream-json` line kept, in bytes. Tool results can carry base64 screenshots
 /// (a few MB); anything bigger is skipped, since the events read here are small.
@@ -277,7 +277,8 @@ pub fn stream_process(
     mut on_line: impl FnMut(&str) -> Result<(), ProviderError>,
 ) -> Result<ProcessEnd, ProviderError> {
     std::fs::create_dir_all(run.cwd).map_err(|e| failed("creating the working folder", &e))?;
-    let mut child = Command::new(run.program)
+    let mut command = Command::new(run.program);
+    command
         .args(&run.args)
         // Only the desktop server may have it.
         .env_remove(QUESTION_ENV)
@@ -286,12 +287,13 @@ pub fn stream_process(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| {
+        .process_group(0);
+    let mut child = watch.spawn(|| command.spawn()).map_err(|e| match e {
+        SpawnError::Stopped(why) => ProviderError::Failed(why.to_string()),
+        SpawnError::Io(e) => {
             ProviderError::Unavailable(format!("cannot run {}: {e}", run.program.display()))
-        })?;
-    watch.track(&child);
+        }
+    })?;
     if let Some(mut stdin) = child.stdin.take() {
         // A provider that exits early closes stdin; its result (or lack of one) says why.
         let _ = stdin.write_all(run.stdin);

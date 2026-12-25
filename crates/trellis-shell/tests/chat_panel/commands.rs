@@ -27,8 +27,16 @@ use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 
 use super::*;
 
+// The stand-in microphone is a variable that release builds do not read.
+#[path = "live_settings.rs"]
+mod live_settings;
+#[cfg(debug_assertions)]
+#[path = "spoken.rs"]
+mod spoken;
+
 const CONFIG: &str = "[ai.actions]\nallow = [\"terminal\"]\n\
-                      [ai.voice]\nenabled = true\ncommand = [\"DIR/say\", \"{text}\"]\n";
+                      [ai.voice]\nenabled = true\ncommand = [\"DIR/say\", \"{text}\"]\n\
+                      engine_command = [\"DIR/engine\"]\nmodel = \"DIR/heard\"\n";
 const COMMAND: &str = "sudo echo \"a b\" > 'c d'";
 /// A little more than what the panel waits before a decision counts.
 const SETTLED: Duration = Duration::from_millis(1_300);
@@ -38,7 +46,8 @@ struct Desk {
     stop: Arc<AtomicBool>,
     ticks: Option<JoinHandle<()>>,
     widgets: Option<Child>,
-    _runtime: tokio::runtime::Runtime,
+    broker: SupervisorBroker,
+    runtime: tokio::runtime::Runtime,
 }
 
 impl Drop for Desk {
@@ -113,7 +122,12 @@ impl Desk {
             .enable_all()
             .build()?;
         let guard = runtime.enter();
-        let serving = serve_with_verifier(bind_socket(&socket)?, socket.clone(), broker, verifier);
+        let serving = serve_with_verifier(
+            bind_socket(&socket)?,
+            socket.clone(),
+            broker.clone(),
+            verifier,
+        );
         runtime.spawn(async move {
             let _ = serving.await;
         });
@@ -146,7 +160,8 @@ impl Desk {
             stop,
             ticks: Some(ticks),
             widgets: None,
-            _runtime: runtime,
+            broker,
+            runtime,
         };
         if window {
             desk.h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;

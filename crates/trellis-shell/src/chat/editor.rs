@@ -38,8 +38,8 @@ pub struct Editor {
     history: Vec<String>,
     /// The history entry shown, and the draft it replaced.
     recalled: Option<(usize, String)>,
-    /// Whether the text may hold words that were not typed here: something was pasted into
-    /// it or recalled from the history. Stays until the message is sent.
+    /// Whether the text may hold words that were not typed here: something was pasted or
+    /// spoken into it or recalled from the history. Stays until the message is sent.
     foreign: bool,
 }
 
@@ -112,6 +112,16 @@ impl Editor {
             Motion::LineStart => before.rfind('\n').map_or(0, |i| i + 1),
             Motion::LineEnd => self.cursor + after.find('\n').unwrap_or(after.len()),
         }
+    }
+
+    /// Adds spoken `text` after what is there, as a new word. It counts as pasted: it may be
+    /// misheard, or somebody else in the room.
+    pub fn append(&mut self, text: &str) {
+        self.cursor = self.text.len();
+        if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
+            self.insert(" ");
+        }
+        self.paste(text);
     }
 
     /// Moves the cursor. Returns whether it moved.
@@ -321,6 +331,20 @@ mod tests {
         }
         assert_eq!(e.history.len(), MAX_HISTORY);
         assert_eq!(e.history.first().map(String::as_str), Some("5"));
+    }
+
+    #[test]
+    fn spoken_text_goes_after_a_draft() {
+        let mut e = Editor::default();
+        e.append("One");
+        assert_eq!(e.text(), "One");
+        e.move_by(Motion::LineStart);
+        e.append("two.");
+        assert_eq!((e.text(), e.cursor()), ("One two.", 8));
+        e.insert("\n");
+        e.append("Three");
+        assert_eq!(e.text(), "One two.\nThree");
+        assert!(!e.is_typed(), "it may be misheard, or somebody else");
     }
 
     /// Memory takes only a message typed key by key as the user's own words.

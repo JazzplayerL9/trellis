@@ -209,6 +209,12 @@ impl Harness {
     fn lock_requests(&self) -> Result<u64, Box<dyn std::error::Error>> {
         self.with(|s| s.state().idle_lock_requests())
     }
+
+    /// The user does something: the countdown to the idle lock, which runs since the server
+    /// started, begins anew. On a busy machine a test may take longer than that to get here.
+    fn user_input(&self) -> TestResult {
+        self.with(|s| s.state_mut().notify_input_activity())
+    }
 }
 
 impl Drop for Harness {
@@ -267,6 +273,7 @@ fn an_inhibitor_on_a_shown_window_holds_off_the_idle_lock_until_destroyed() -> T
     let manager = client.inhibit_manager.clone().ok_or("no inhibit manager")?;
     let notifier = client.idle_notifier.clone().ok_or("no idle notifier")?;
     let seat = client.seat.clone().ok_or("no seat")?;
+    h.user_input()?;
     let inhibitor = manager.create_inhibitor(&surface, &qh, ());
     let _notification = notifier.get_idle_notification(100, &seat, &qh, ());
     queue.roundtrip(&mut client)?;
@@ -275,9 +282,11 @@ fn an_inhibitor_on_a_shown_window_holds_off_the_idle_lock_until_destroyed() -> T
     assert!(status.client_inhibitor_active, "{status:?}");
     assert_eq!(status.client_app_ids, vec!["mpv".to_owned()]);
     assert_eq!(status.level, StayAwakeLevel::Off);
+    // From here on nothing may ask for the lock, however long it took to get here.
+    let before = h.lock_requests()?;
 
     settle(&mut queue, &mut client, Duration::from_millis(1600))?;
-    assert_eq!(h.lock_requests()?, 0, "no idle lock while inhibited");
+    assert_eq!(h.lock_requests()?, before, "no idle lock while inhibited");
     assert_eq!(client.idled, 0, "idle-notify clients are not told idle");
     assert_eq!(h.with(|s| s.state().automatic_idle_for())?, Duration::ZERO);
     assert_eq!(
@@ -295,12 +304,12 @@ fn an_inhibitor_on_a_shown_window_holds_off_the_idle_lock_until_destroyed() -> T
     let released = Instant::now();
     assert!(!h.status()?.client_inhibitor_active);
     let deadline = released + Duration::from_secs(4);
-    while h.lock_requests()? == 0 && Instant::now() < deadline {
+    while h.lock_requests()? == before && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
         queue.roundtrip(&mut client)?;
     }
     let waited = released.elapsed();
-    assert_eq!(h.lock_requests()?, 1, "the idle lock arms again");
+    assert_eq!(h.lock_requests()?, before + 1, "the idle lock arms again");
     assert!(
         waited >= Duration::from_millis(900),
         "the countdown restarts when inhibition ends (fired after {waited:?})"
@@ -318,14 +327,17 @@ fn a_fullscreen_window_holds_off_the_idle_lock() -> TestResult {
     let h = Harness::start("fullscreen")?;
     let (mut queue, mut client, surface) = map_window(&h, "mpv")?;
     let manager = client.inhibit_manager.clone().ok_or("no inhibit manager")?;
+    h.user_input()?;
     let _inhibitor = manager.create_inhibitor(&surface, &queue.handle(), ());
     queue.roundtrip(&mut client)?;
     h.with(|s| s.simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('f')))??;
     let covers = h.with(|s| s.wm_state().fullscreen_window_on("HEADLESS-0"))?;
     assert!(covers.is_some(), "not fullscreen");
+    assert!(h.status()?.client_inhibitor_active);
+    let before = h.lock_requests()?;
     settle(&mut queue, &mut client, Duration::from_millis(1600))?;
     assert!(h.status()?.client_inhibitor_active);
-    assert_eq!(h.lock_requests()?, 0, "locked during the video");
+    assert_eq!(h.lock_requests()?, before, "locked during the video");
     Ok(())
 }
 
@@ -435,8 +447,14 @@ fn manual_stay_awake_survives_blackout_and_sleep_level_holds_then_releases_its_i
     let status = h.status()?;
     assert_eq!(status.level, StayAwakeLevel::Idle);
     assert!(!status.client_inhibitor_active);
+    h.user_input()?;
+    let before = h.lock_requests()?;
     settle(&mut queue, &mut client, Duration::from_millis(1300))?;
-    assert_eq!(h.lock_requests()?, 0, "stay-awake holds off the idle lock");
+    assert_eq!(
+        h.lock_requests()?,
+        before,
+        "stay-awake holds off the idle lock"
+    );
     assert_eq!(
         live.load(Ordering::SeqCst),
         0,
@@ -462,7 +480,11 @@ fn manual_stay_awake_survives_blackout_and_sleep_level_holds_then_releases_its_i
     assert_eq!(h.status()?.level, StayAwakeLevel::Off);
     assert_eq!(live.load(Ordering::SeqCst), 0, "off releases the inhibitor");
     settle(&mut queue, &mut client, Duration::from_millis(1300))?;
-    assert_eq!(h.lock_requests()?, 1, "off: the idle lock fires again");
+    assert_eq!(
+        h.lock_requests()?,
+        before + 1,
+        "off: the idle lock fires again"
+    );
 
     // On again, then the compositor exits: released.
     h.with(|s| s.simulate_key(KeyModifiers::SUPER_CTRL, KeySymbol::Letter('a')))??;

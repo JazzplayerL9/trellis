@@ -6,18 +6,17 @@ word, are in the [session log archive](./docs/SESSION_LOG_ARCHIVE.md).
 
 ---
 
-## Current state (2026-12-24)
+## Current state (2026-12-25)
 
 Trellis runs as the author's daily desktop on one Arch Linux laptop. `dev` holds everything below;
-`main` was brought up to `dev` on 2026-12-24, after a full `verify.sh`, a green CI run and a first
-use of `trellis-conjure` on the laptop. `cargo mutants` and Miri were not run for this merge.
+`main` was brought up to `dev` on 2026-12-25, after a full `verify.sh`, a green CI run, a morning's
+use on the laptop, and `cargo mutants` and Miri on the parts listed under Session 21.
 
 ## Active Work in Progress
 
 Being built on branches, not in `dev`:
 
 - The AI opening documents in trusted folders without a question
-- Push-to-talk
 - MCP servers for the AI (CAD, 3D printers) in separate workshop chats
 
 ## Completed
@@ -47,6 +46,16 @@ On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
 - Chat panel with real Claude, including actions and undo
 - Lock and unlock, several times, with the fingerprint and with the password: capture was refused while locked and worked again afterwards, and stay-awake kept its inhibitor.
 
+On 2026-12-25, on the same laptop, the package of `658f4f1`:
+
+- Reload into it from `ac46b20`: terminals, Insync and KeePassXC came back, both with a tray icon
+- The power button and `Super+Escape` open the power menu; Trellis holds logind's power key block
+- The tools drawer with widgets used inside it; `Super+Shift+W`
+- Fullscreen, with floating widgets making way
+- AI memory with real Claude
+- A terminal command proposed by real Claude, approved on its card, run in a new terminal
+- Push-to-talk with the built-in microphone (package of `0aaf7f0`): no first word cut off; a spoken request led to a terminal command, another to a description of the screen
+
 ### Not yet confirmed on hardware
 
 - Rounded corners, shadows, animations and borders with dmabuf windows
@@ -60,18 +69,17 @@ On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
 - The battery limit of stay-awake
 - Workshop pictures with the real Claude Code
 - Plugging in a second screen
-- The power button and its menu: a real press through libinput and logind, and each entry of the menu. During the first reload into this version a press may still switch the computer off
-- AI memory with a real model
-- The new tools drawer, its battery cost, timers of widgets kept only there, and `Super+Shift+W`
-- A terminal command proposed by a real model and approved on the card
-- Fullscreen: browser video, `F11`, `Super+Shift+F`, an X11 game, and what shows above it
-- The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; a dark tray icon (KeePassXC); `LockedHint` with the real logind
+- Each entry of the power menu. During the first reload into this version a press may still switch the computer off
+- The battery cost of the tools drawer, and timers of widgets kept only there
+- Fullscreen: an X11 game, and what shows above a fullscreen window
+- The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; `LockedHint` with the real logind
 
 ## Open problems
 
 Collected from all entries. Remove a line only when it is fixed or decided.
 
 **Security and AI**
+- If `trellis-ai` is ended while a provider takes more than a second to start, that program can be left running (`watch.rs`).
 - Programs of the same user outside a sandbox can use the capture socket and can defeat the supervisor's check of who is connecting (`role_verify.rs`).
 - Window ids start again after a compositor restart.
 - Of the deliberate breaks prepared for the AI actions (62 left) and the chat panel (33 of 34 left), the rest had not been reported as run.
@@ -110,7 +118,7 @@ The agreed order is in the [roadmap](./docs/ROADMAP.md#what-comes-next). Next:
 1. `trellis-conjure` on the laptop: widgets after a reload and a login, hiding on lock and in Privacy Blackout. (Confirmed 2026-12-24 with Claude: conjuring, changing by request, floating.)
 2. Check the two security fixes with the real programs: one Workshop batch with a build in the sandbox, one Claude question that looks at the desktop, one Gemini question.
 3. Try the list under "Not yet confirmed on hardware" in a live session.
-4. The `cargo mutants` and Miri runs that Rule #8 asks for, still due after the merge to `main` of 2026-12-24.
+4. `cargo mutants` and Miri on what the merge to `main` of 2026-12-25 left out; see Session 21.
 
 Technical follow-ups:
 
@@ -138,6 +146,9 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| Live AI settings: an open chat panel follows `[ai.actions]` and `[ai.voice]`, a card is withdrawn when commands are turned off, and the AI can say where commands are allowed | full `verify.sh`; 25 breaks caught | `9984e96` to `3b6f1ce` |
+| Spoken units: `trellis-speak` says quantities as an engineer does (`0.4mm`, `±0.005"`, `N·m`, `1/4-20`), and leaves "5 in stock" alone | full `verify.sh`; 8 breaks caught; checked by ear | `cb1dd16`, `3b28ae6` |
+| Push-to-talk: hold `Super+Ctrl+Space` (or `Ctrl+Space` in the panel), speak, let go. Recognised on this computer by whisper.cpp; nothing spoken approves a card or a memory. Two independent security reviews | full `verify.sh`; 118 of 121 breaks caught, three are second layers; works with a real microphone | `89934cf`, `fb0d06f` |
 | Rare failures of `shm_upload_gles` were flaws in the tests, not stale pixels: two draws straddled a minute of the bar clock, and parallel tests closed the EGL display they share. `look_gles` had the second one too | full `verify.sh`; 760 clean runs; a broken partial upload is still caught | branch `fix-partial-upload` |
 | Power menu: a short press of the power button or `Super+Escape` opens Lock, Sleep, Restart, Shut down, Log out | full `verify.sh`; 37 deliberate breaks caught; not tried on hardware | `2b8bd98`, merge `a6671f2` |
 | Widgets out of the way: `Super+Shift+W` hides and restores them all, floating ones leave for a window that covers the screen; timers survive the lock and a failed notification | full `verify.sh`; 31 breaks caught | `6c5e559`, `eb72571` |
@@ -150,7 +161,15 @@ checked. The full text of Session 19 and earlier is in the
 | AI memory: written only from the user's own typed words or the command, with labels and a review list | full `verify.sh`; 59 of 60 breaks caught, one does not compile | `948476d`, merge `1b05a46` |
 | Smoother voice in `trellis-speak`: no gaps inside sentences, but speech starts later | full `verify.sh`; 11 breaks caught; approved by ear on the laptop | `e157658` |
 
-`cargo mutants` and Miri NOT RUN on these: the build machine was busy and short of cooling.
+`cargo mutants`, 2026-12-25, for the merge to `main`: `terminal_command.rs`, `confirm.rs`, `power_menu.rs`,
+`clock.rs` and `ai_memory_config.rs` in `trellis-proto` (101) and `workspace/fullscreen.rs` in `trellis-comp` (28).
+No defect found; 12 changes had survived, and new tests catch them all. NOT RUN on the other files of this
+session: one change in `trellis-comp` takes over a minute on this laptop.
+
+Miri, 2026-12-25, on `658f4f1`: no undefined behaviour. `trellis-proto`: 139 of 145 tests, 6 stopped after
+5 minutes. `trellis-comp` (`workspace`, `tags`, `layout`, `rules`, `privacy`, `power_losses`, `power_button`,
+`shm_store`): 99 of 101, one stopped after 5 minutes, one calls `kill`, which Miri does not support. Run it with
+`cargo miri nextest run -j2`: one test after the other takes hours.
 
 ### 2026-12-24 — Session 20 (branch `dev`: documentation before the merge to `main`)
 

@@ -102,7 +102,7 @@ pub enum DrawerError {
 /// What reaches the event loop from other threads.
 enum Incoming {
     /// A second start.
-    Signal(ChatSignal),
+    Toggle,
     /// The supervisor's state changed.
     State,
     /// The widget process answered a change (`true`) or a look, or could not be reached.
@@ -230,7 +230,7 @@ impl App {
 
     fn on_incoming(&mut self, incoming: Incoming) {
         match incoming {
-            Incoming::Signal(signal) => self.on_signal(signal),
+            Incoming::Toggle => self.on_toggle(),
             Incoming::State => self.take_state(Instant::now()),
             Incoming::Reply(change, reply) => self.on_reply(change, reply),
             Incoming::Run(id, message) => self.on_run(id, message),
@@ -244,16 +244,12 @@ impl App {
         }
     }
 
-    fn on_signal(&mut self, signal: ChatSignal) {
-        match signal.action {
-            ChatAction::Toggle if self.panel.is_some() && self.view.focused => self.close(),
-            // Open but without the keyboard: a new surface gets it.
-            ChatAction::Toggle => {
-                self.close();
-                self.open();
-            }
-            ChatAction::Hide => self.close(),
-            ChatAction::Status => {}
+    fn on_toggle(&mut self) {
+        let focused = self.panel.is_some() && self.view.focused;
+        self.close();
+        // Open but without the keyboard: a new surface gets it.
+        if !focused {
+            self.open();
         }
     }
 
@@ -731,8 +727,8 @@ pub fn run_drawer(
         EventLoop::try_new().map_err(|e| DrawerError::Loop(e.to_string()))?;
     let (sender, incoming) = channel::channel();
     let signals = sender.clone();
-    instance.listen(move |signal| {
-        let _ = signals.send(Incoming::Signal(signal));
+    instance.on_toggle(move || {
+        let _ = signals.send(Incoming::Toggle);
     })?;
     let replies = sender.clone();
     let requests = ask_on_a_thread(socket_path(&runtime_dir, &display), move |change, reply| {

@@ -103,4 +103,4 @@ libc = "0.2.191"
 
 # The built-in voice for spoken replies (trellis-speak only): pure-Rust front end + ONNX Runtime
 cadenzia = { version = "0.2.2", default-features = false, features = ["backend-ort", "ort-download-binaries"] }
-rustix = { version = "1.1.6", features = ["fs", "process", "stdio"] }
+rustix = { version = "1.1.6", features = ["fs", "net", "process", "stdio"] }
