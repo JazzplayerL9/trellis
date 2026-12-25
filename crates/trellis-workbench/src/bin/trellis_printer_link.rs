@@ -13,10 +13,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use trellis_workbench::printers::wire::{Answer, Ask, Trouble};
-use trellis_workbench::printers::{lock, moonraker, wire};
+use trellis_workbench::printers::{NOT_LOCKED, lock, moonraker, wire};
 
 fn run() -> Result<(), String> {
-    lock::lock()?;
     let say = |error: std::io::Error| error.to_string();
     let printer = std::io::stdin().as_fd().try_clone_to_owned().map_err(say)?;
     let gateway = std::io::stdout()
@@ -24,24 +23,30 @@ fn run() -> Result<(), String> {
         .try_clone_to_owned()
         .map_err(say)?;
     let (printer, gateway) = (TcpStream::from(printer), UnixStream::from(gateway));
-    let ask: Ask = wire::receive(&gateway).map_err(say)?;
+    let mut ask: Ask = wire::receive(&gateway).map_err(say)?;
     let patience = Some(Duration::from_secs(ask.patience.clamp(1, 600)));
     let timed = printer
         .set_read_timeout(patience)
         .and_then(|()| printer.set_write_timeout(patience));
     let answer = match timed {
-        Ok(()) => moonraker::answer(&printer, &ask, &gateway),
+        Ok(()) => moonraker::answer(&printer, &mut ask, &gateway),
         Err(_) => Answer::Failed(Trouble::NotSent),
     };
     wire::send(&gateway, &answer).map_err(say)
 }
 
+fn failed(error: &str, status: ExitCode) -> ExitCode {
+    let _ = writeln!(std::io::stderr(), "trellis-printer-link: {error}");
+    status
+}
+
 fn main() -> ExitCode {
+    // A status of its own: only this one says that nothing was sent.
+    if let Err(error) = lock::lock() {
+        return failed(&error, ExitCode::from(NOT_LOCKED));
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            let _ = writeln!(std::io::stderr(), "trellis-printer-link: {error}");
-            ExitCode::FAILURE
-        }
+        Err(error) => failed(&error, ExitCode::FAILURE),
     }
 }

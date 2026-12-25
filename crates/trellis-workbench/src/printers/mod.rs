@@ -4,7 +4,8 @@
 //! * [`tools`]: the closed list of tools and what the AI is told about them;
 //! * [`look`]: looking, which is free;
 //! * [`act`]: everything that does something, which needs a card, except the emergency stop;
-//! * [`gcode`]: what must not be in a print file;
+//! * [`gcode`], [`known`]: what may be in a print file;
+//! * [`tell`]: what the user is told about an emergency stop;
 //! * [`dial`]: the only connection to the network, made to a configured address;
 //! * [`wire`]: what is said between the gateway and `trellis-printer-link`;
 //! * [`lock`], [`http`], [`moonraker`]: that program.
@@ -25,9 +26,11 @@ pub mod config;
 pub mod dial;
 pub mod gcode;
 pub mod http;
+pub mod known;
 pub mod lock;
 pub mod look;
 pub mod moonraker;
+pub mod tell;
 pub mod tools;
 pub mod wire;
 
@@ -39,6 +42,9 @@ use wire::{Answer, Request, State, Trouble};
 
 /// The program that talks to a printer.
 pub const LINK_PROGRAM: &str = "trellis-printer-link";
+
+/// What that program ends with if it could not lock itself. Nothing was sent then.
+pub const NOT_LOCKED: u8 = 3;
 
 /// The user's `printers.toml`; no printers if there is none.
 ///
@@ -69,10 +75,30 @@ impl Printers {
         }
     }
 
+    /// Leaves this process, and what it starts, no way to the internet but TCP to the printers'
+    /// ports. It must have one thread only. Does nothing if there are no printers.
+    ///
+    /// # Errors
+    /// Why the kernel did not. The printers must not be used then.
+    pub fn seal(&self) -> Result<(), String> {
+        if self.list.is_empty() {
+            return Ok(());
+        }
+        let ports = self.list.values().map(|printer| printer.address().port());
+        trellis_sandbox::dialing::only_tcp_to(&ports.collect::<Vec<_>>()).map_err(|e| e.to_string())
+    }
+
     /// Their names.
     #[must_use]
     pub fn names(&self) -> Vec<&str> {
         self.list.keys().map(String::as_str).collect()
+    }
+
+    /// The printer that `arguments`, which have nothing else, name.
+    pub(crate) fn which(&self, arguments: serde_json::Value) -> Result<String, String> {
+        let tools::Which { printer } = tools::arguments(arguments)?;
+        self.named(&printer)?;
+        Ok(printer)
     }
 
     fn named(&self, name: &str) -> Result<&PrinterConfig, String> {
@@ -110,10 +136,24 @@ impl Printers {
     ) -> Result<Option<Answer>, String> {
         let printer = self.named(name)?;
         let acts = request.acts();
-        let trouble = match self.dialer.ask(printer, request, bytes).await {
-            Ok(Answer::Failed(Trouble::NotFound)) => return Ok(None),
+        let said = self.dialer.ask(printer, request, bytes).await;
+        if said == Ok(Answer::Failed(Trouble::NotFound)) {
+            return Ok(None);
+        }
+        Self::answered(name, printer, acts, said).map(Some)
+    }
+
+    /// What came of a request, with every failure as a sentence for the model. `acts` says
+    /// whether it was one that changes something.
+    fn answered(
+        name: &str,
+        printer: &PrinterConfig,
+        acts: bool,
+        said: Result<Answer, Silence>,
+    ) -> Result<Answer, String> {
+        let trouble = match said {
             Ok(Answer::Failed(trouble)) => trouble,
-            Ok(answer) => return Ok(Some(answer)),
+            Ok(answer) => return Ok(answer),
             Err(Silence::Unreachable) => {
                 return Err(format!(
                     "{name} cannot be reached; it is probably switched off. Nothing was sent."
@@ -147,6 +187,14 @@ impl Printers {
         })
     }
 
+    /// The names of its macros, in capitals.
+    async fn macros(&self, name: &str) -> Result<Vec<String>, String> {
+        match self.ask(name, Request::Macros, &[]).await? {
+            Answer::Macros(macros) => Ok(macros),
+            _ => Err(ODD.to_owned()),
+        }
+    }
+
     async fn state(&self, name: &str) -> Result<State, String> {
         match self.ask(name, Request::State, &[]).await? {
             Answer::State(state) => Ok(*state),
@@ -164,7 +212,12 @@ impl Request {
     pub const fn acts(&self) -> bool {
         !matches!(
             self,
-            Self::State | Self::Files | Self::Info { .. } | Self::History | Self::Check { .. }
+            Self::State
+                | Self::Files
+                | Self::Info { .. }
+                | Self::History
+                | Self::Macros
+                | Self::Check { .. }
         )
     }
 }

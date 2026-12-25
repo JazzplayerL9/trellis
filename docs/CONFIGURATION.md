@@ -632,6 +632,10 @@ question is asked.
 The limits hold for what the AI does and for the files it copies or prints, also when you say yes. Your
 own prints are not affected.
 
+A file the AI copies or prints may hold only the commands slicers write for Klipper, with ordinary
+values, and the macros your printer has. If a file of yours is refused, the answer names the command.
+You can still print it yourself.
+
 ## Keys without an effect
 
 These keys are accepted, but nothing uses them yet:

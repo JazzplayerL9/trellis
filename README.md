@@ -287,9 +287,11 @@ name. SolidCraft needs [an entry in `mcp.toml`](./docs/CONFIGURATION.md#mcp-serv
 
 With [`printers.toml`](./docs/CONFIGURATION.md#3d-printers) a workshop chat can also use your 3D
 printers. Looking is free. Copying a file to one, printing, pausing, resuming, cancelling, heating,
-moving, homing and restarting ask every time, on a card with the numbers. An **emergency stop asks
-nobody**. The AI never sees an address or key and cannot send G-code or macros. Limits on temperature
-and moves hold even after your yes. Trellis does not check the moves in a print file: stay near.
+moving, homing and restarting ask every time, on a card with the numbers. The first
+**emergency stop** asks nobody, another one before your next message does; Trellis notifies you of each.
+The AI never sees an address or key and cannot send G-code or macros. Limits on temperature
+and moves hold even after your yes. A print file may hold only what slicers write and your printer's
+own macros. Trellis does not check where a print file moves, or what your macros do: stay near.
 
 `gemini` is a plain chat: it gets your words only, no window list, no screenshots and no actions.
 

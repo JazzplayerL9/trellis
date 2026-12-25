@@ -38,6 +38,11 @@ pub enum Mood {
     ActsSay(String),
     /// Answers everything with this.
     Says(String),
+    /// Klipper stops a move's script at the move itself, so relative mode stays on. Whether the
+    /// mode can be put back.
+    MovesFail(bool),
+    /// The firmware is off: only Moonraker's own files answer.
+    NoFirmware,
 }
 
 #[derive(Debug, Default)]
@@ -46,6 +51,7 @@ pub struct Inner {
     pub files: BTreeMap<String, (Vec<u8>, f64)>,
     pub got: Vec<Got>,
     pub mood: Mood,
+    pub macros: Vec<String>,
 }
 
 /// The stub. Its thread ends with the test program.
@@ -75,11 +81,32 @@ fn ok(body: &str) -> Vec<u8> {
     format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}").into_bytes()
 }
 
+fn error(message: &str) -> Vec<u8> {
+    let body = json!({ "error": { "message": message } }).to_string();
+    let length = body.len();
+    format!("HTTP/1.1 400 Bad Request\r\nContent-Length: {length}\r\n\r\n{body}").into_bytes()
+}
+
 fn missing() -> Vec<u8> {
     b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}".to_vec()
 }
 
 impl Inner {
+    /// What a script does if moves fail, or nothing if the script is not about that.
+    fn failing(&mut self, got: &Got, settles: bool) -> Option<Vec<u8>> {
+        let absolute = self
+            .status
+            .pointer_mut("/gcode_move/absolute_coordinates")?;
+        if got.body.contains("G91") {
+            *absolute = json!(false);
+            return Some(error("Move out of range"));
+        }
+        if got.body.contains("RESTORE_GCODE_STATE") {
+            *absolute = json!(settles);
+        }
+        None
+    }
+
     fn answer(&mut self, got: &Got) -> Vec<u8> {
         let result = |value: &Value| ok(&json!({ "result": value }).to_string());
         if got.key != KEY {
@@ -89,6 +116,11 @@ impl Inner {
         let named = decoded(query.strip_prefix("filename=").unwrap_or_default());
         match path {
             "/printer/objects/query" => result(&json!({ "status": self.status })),
+            "/printer/objects/list" => {
+                let macros = self.macros.iter().map(|name| format!("gcode_macro {name}"));
+                let objects = macros.chain(["webhooks".to_owned(), "output_pin x".to_owned()]);
+                result(&json!({ "objects": objects.collect::<Vec<_>>() }))
+            }
             "/server/files/list" => {
                 let files = self.files.iter().map(|(name, (bytes, date))| {
                     json!({ "path": name, "size": bytes.len(), "modified": date,
@@ -169,6 +201,7 @@ impl Stub {
                 "webhooks": { "state": "ready", "state_message": "Printer is ready" },
                 "print_stats": { "state": "standby", "filename": "", "print_duration": 0.0 },
                 "virtual_sdcard": { "progress": 0.0 },
+                "gcode_move": { "absolute_coordinates": true },
                 "extruder": { "temperature": 21.3, "target": 0.0 },
                 "heater_bed": { "temperature": 20.9, "target": 0.0 },
                 "toolhead": {
@@ -177,6 +210,7 @@ impl Stub {
                     "axis_maximum": [120.0, 120.0, 118.0, 0.0]
                 }
             }),
+            macros: ["Print_Start", "PRINT_END"].map(str::to_owned).to_vec(),
             ..Inner::default()
         };
         let stub = Self {
@@ -202,7 +236,14 @@ impl Stub {
                 Mood::Silent => None,
                 Mood::Says(raw) => Some(raw.into_bytes()),
                 Mood::ActsSay(raw) if got.acts() => Some(raw.into_bytes()),
-                Mood::Well | Mood::ActsSay(_) => Some(inner.answer(&got)),
+                Mood::NoFirmware if got.target.starts_with("/printer/") => {
+                    Some(error("Klippy Host not connected"))
+                }
+                Mood::MovesFail(settles) => {
+                    let failed = inner.failing(&got, settles);
+                    failed.or_else(|| Some(inner.answer(&got)))
+                }
+                Mood::Well | Mood::ActsSay(_) | Mood::NoFirmware => Some(inner.answer(&got)),
             }
         };
         if let Some(answer) = answer {

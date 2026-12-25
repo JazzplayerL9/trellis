@@ -17,7 +17,8 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpStream, UnixStream};
 
-use super::config::{Key, PrinterConfig};
+use super::NOT_LOCKED;
+use super::config::PrinterConfig;
 use super::wire::{Answer, Ask, MAX_FRAME, Request, Trouble, frame};
 
 /// How long a printer may take to pick up.
@@ -42,8 +43,12 @@ pub struct Dialer {
 const fn patience(request: &Request) -> Duration {
     Duration::from_secs(match request {
         Request::Stop => 5,
-        Request::State | Request::Files | Request::Info { .. } | Request::History => 10,
-        Request::Heat { .. } | Request::Restart => 15,
+        Request::State
+        | Request::Files
+        | Request::Info { .. }
+        | Request::History
+        | Request::Macros => 10,
+        Request::Heat { .. } | Request::Restart | Request::Settle => 15,
         Request::Print { .. } | Request::Move { .. } => 60,
         // These run macros, which may move and wait.
         Request::Pause | Request::Resume | Request::Cancel => 120,
@@ -72,7 +77,7 @@ impl Dialer {
         let patience = patience(&request);
         let ask = Ask {
             host: printer.address().to_string(),
-            key: printer.key().map(Key::expose).map(str::to_owned),
+            key: printer.key().cloned(),
             patience: patience.as_secs(),
             request,
             bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
@@ -123,8 +128,11 @@ impl Dialer {
         let ((), answer) = tokio::join!(send, receive);
         match (answer, child.wait().await) {
             (Some(answer), _) => Ok(answer),
-            // It says so and ends before it reads the request if it cannot lock itself.
-            (None, Ok(status)) if status.code() == Some(1) => Err(Silence::NoLink),
+            // It ends before it reads the request if it cannot lock itself. Any other end may
+            // have come after the request was sent.
+            (None, Ok(status)) if status.code() == Some(i32::from(NOT_LOCKED)) => {
+                Err(Silence::NoLink)
+            }
             (None, _) => Ok(Answer::Failed(Trouble::NoAnswer)),
         }
     }

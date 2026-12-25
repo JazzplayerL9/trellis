@@ -12,8 +12,10 @@ use clap::Parser;
 use trellis_proto::confirm::{QUESTION_ENV, is_question_token};
 use trellis_proto::xdg::{BaseDir, trellis_path};
 use trellis_workbench::kept::KEPT_DIR;
-use trellis_workbench::printers::{self, LINK_PROGRAM, Printers};
+use trellis_workbench::printers::tell::Teller;
+use trellis_workbench::printers::{self, LINK_PROGRAM, Printers, lock};
 use trellis_workbench::solidcraft::SolidCraft;
+use trellis_workbench::written::{WRITTEN_DIR, Written};
 use trellis_workbench::{
     Cards, Gateway, Guard, Kept, NoCards, Parent, Project, Surroundings, serve,
 };
@@ -66,6 +68,18 @@ fn kept(project: &Project) -> Option<Kept> {
         .ok()
 }
 
+/// What the AI wrote in this project before.
+fn written(project: &Project) -> Written {
+    trellis_path(BaseDir::State, WRITTEN_DIR)
+        .map(|root| Written::open(&root, project))
+        .unwrap_or_default()
+}
+
+/// Shows notifications. Only in the user's session: a gateway without one is a test's.
+fn teller(in_session: bool) -> Teller {
+    Teller::new(in_session.then(|| PathBuf::from("/usr/bin/notify-send")))
+}
+
 /// The user's printers, reached through the program next to this one.
 fn printers() -> Option<Printers> {
     let list = printers::configured()
@@ -76,6 +90,8 @@ fn printers() -> Option<Printers> {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
+    // It reads the printers' keys.
+    lock::no_core_dump()?;
     let parent = Parent::now();
     let project = Project::at(
         &cli.project,
@@ -84,6 +100,14 @@ fn run(cli: Cli) -> Result<(), String> {
     let question = std::env::var(QUESTION_ENV)
         .ok()
         .filter(|q| is_question_token(q));
+    let (teller, written) = (teller(cli.in_session), written(&project));
+    let printers = printers().filter(|printers| match printers.seal() {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "no printers in this chat");
+            false
+        }
+    });
     let guard = Guard::new(cli.supervisor_socket.clone(), cli.in_session);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -101,14 +125,20 @@ fn run(cli: Cli) -> Result<(), String> {
             let socket = cli.supervisor_socket;
             let cards = Cards { socket, question };
             serve(
-                Gateway::new(&project, cad, kept, cards, guard)?.with_printers(printers()),
+                Gateway::new(&project, cad, kept, cards, guard)?
+                    .with_printers(printers)
+                    .telling(teller)
+                    .noting(written),
                 input,
                 output,
             )
             .await
         } else {
             serve(
-                Gateway::new(&project, cad, kept, NoCards, guard)?.with_printers(printers()),
+                Gateway::new(&project, cad, kept, NoCards, guard)?
+                    .with_printers(printers)
+                    .telling(teller)
+                    .noting(written),
                 input,
                 output,
             )

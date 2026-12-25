@@ -5,29 +5,42 @@
 //! The requests are a closed list. None carries a path of Moonraker's interface, a line of
 //! G-code or an address, so nothing else can be asked of a printer.
 
+use std::fmt;
 use std::io::{self, Read, Write};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use trellis_proto::printer_call::{Heater, PrintFile, Tenths};
 use trellis_proto::workshop_call::FileContent;
+use zeroize::Zeroizing;
+
+use super::config::Key;
 
 /// Longest message, in bytes.
 pub const MAX_FRAME: u32 = 2 * 1024 * 1024;
 
 /// The first thing the link is told.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Ask {
     /// The printer, for the `Host` header.
     pub host: String,
     /// Its key.
-    pub key: Option<String>,
+    pub key: Option<Key>,
     /// How long one read or write may take, in seconds.
     pub patience: u64,
     /// What is wanted.
     pub request: Request,
     /// How many bytes of a file follow.
     pub bytes: u64,
+}
+
+/// Only what is wanted: the address and the key are private.
+impl fmt::Debug for Ask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ask")
+            .field("request", &self.request)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Everything that can be asked of a printer.
@@ -45,12 +58,16 @@ pub enum Request {
     },
     /// The last prints.
     History,
+    /// The names of its macros.
+    Macros,
     /// Read a file on it and look for what must not be in it.
     Check {
         /// Its name there.
         file: String,
         /// The hottest nozzle and bed.
         hottest: (u16, u16),
+        /// Its macros, in capitals.
+        macros: Vec<String>,
     },
     /// Store a file, whose bytes follow.
     Upload {
@@ -87,6 +104,8 @@ pub enum Request {
         /// X, Y and Z.
         axes: [bool; 3],
     },
+    /// Put the coordinate mode back that a failed move left changed.
+    Settle,
     /// Emergency stop.
     Stop,
     /// Restart the firmware.
@@ -110,6 +129,8 @@ pub enum Answer {
     Info(Box<Info>),
     /// To [`Request::History`].
     History(Vec<Job>),
+    /// To [`Request::Macros`], in capitals.
+    Macros(Vec<String>),
     /// To [`Request::Check`].
     Checked {
         /// The file.
@@ -159,7 +180,7 @@ pub struct State {
     pub message: String,
     /// `standby`, `printing`, `paused`, `complete`, `cancelled` or `error`.
     pub job: String,
-    /// The file it is about.
+    /// The file it is about; a very long name is cut and has a checksum instead of the rest.
     pub file: String,
     /// How much of it is done, from 0 to 1.
     pub progress: f64,
@@ -173,6 +194,8 @@ pub struct State {
     pub position: [f64; 3],
     /// Which axes know where they are.
     pub homed: [bool; 3],
+    /// Whether positions in G-code are absolute (`G90`), if it says so.
+    pub absolute: Option<bool>,
     /// Where the axes begin.
     pub lowest: [f64; 3],
     /// Where they end.
@@ -226,15 +249,32 @@ pub struct Job {
 ///
 /// # Errors
 /// If it is too long.
-pub fn frame<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
-    let json = serde_json::to_vec(message)?;
-    let length = u32::try_from(json.len())
+pub fn frame<T: Serialize>(message: &T) -> io::Result<Zeroizing<Vec<u8>>> {
+    // Counted first, so that the buffer never moves and leaves a key behind.
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, message)?;
+    let length = u32::try_from(count.0)
         .ok()
         .filter(|length| *length <= MAX_FRAME)
         .ok_or_else(|| io::Error::other("message too long"))?;
-    let mut framed = length.to_le_bytes().to_vec();
-    framed.extend(json);
+    let mut framed = Zeroizing::new(Vec::with_capacity(count.0.saturating_add(4)));
+    framed.extend(length.to_le_bytes());
+    serde_json::to_writer(&mut *framed, message)?;
     Ok(framed)
+}
+
+/// Counts what is written to it.
+struct Count(usize);
+
+impl Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Sends `message`.
@@ -257,14 +297,27 @@ pub fn receive<T: DeserializeOwned>(mut from: impl Read) -> io::Result<T> {
     if length > MAX_FRAME {
         return Err(io::Error::other("message too long"));
     }
-    let mut json = Vec::new();
-    from.take(u64::from(length)).read_to_end(&mut json)?;
+    let size = usize::try_from(length).map_err(io::Error::other)?;
+    let mut json = Zeroizing::new(vec![0; size]);
+    from.read_exact(&mut json)?;
     Ok(serde_json::from_slice(&json)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neither_key_nor_address_is_printed() {
+        let ask = Ask {
+            host: "10.1.2.3".to_owned(),
+            key: Some("0123456789abcdef".to_owned().into()),
+            patience: 1,
+            request: Request::State,
+            bytes: 0,
+        };
+        assert_eq!(format!("{ask:?}"), "Ask { request: State, .. }");
+    }
 
     #[test]
     fn messages_come_through_whole_or_not_at_all() -> io::Result<()> {

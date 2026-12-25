@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use trellis_proto::file_change::{FileChange, Unseen};
 
 use crate::approval::{Action, Old};
@@ -20,8 +21,9 @@ use crate::change;
 use crate::confined::{Confined, EntryKind, FileId, FolderError, RelPath};
 use crate::kept::Kept;
 use crate::names::{holds_private_key, instructs_ai, off_limits};
-use crate::project::Project;
+use crate::project::{Project, hex};
 use crate::runnable::runs_by_itself;
+use crate::written::Written;
 
 /// Names of the file tools, always offered.
 pub const TOOLS: &[&str] = &["list_files", "read_file", "write_file", "delete_file"];
@@ -69,6 +71,8 @@ pub enum Step {
 pub struct ProjectFiles {
     folder: Confined,
     kept: Option<Kept>,
+    /// What the AI wrote.
+    written: Written,
     /// Files created without asking, and the bytes in them.
     created: (usize, usize),
 }
@@ -147,6 +151,7 @@ impl ProjectFiles {
         Ok(Self {
             folder,
             kept,
+            written: Written::default(),
             created: (0, 0),
         })
     }
@@ -305,6 +310,7 @@ impl ProjectFiles {
         }
         self.folder.create(&path, &bytes).map_err(|e| say(&e))?;
         self.created = (files, total);
+        self.wrote(&bytes);
         Ok(Step::Done(format!(
             "Created {path} ({} bytes).",
             bytes.len()
@@ -379,7 +385,7 @@ impl ProjectFiles {
     ///
     /// # Errors
     /// A sentence for the model; then nothing was changed.
-    pub fn carry_out(&self, action: &Action) -> Result<String, String> {
+    pub fn carry_out(&mut self, action: &Action) -> Result<String, String> {
         let (done, kept) = match action {
             Action::CreateRunnable { path, bytes, .. } => (
                 self.folder
@@ -418,7 +424,31 @@ impl ProjectFiles {
             Action::OpenInCad { path, .. } => (Ok(format!("Took {path}.")), String::new()),
             Action::Printer(_) => return Err("That is not a step on a file.".to_owned()),
         };
-        done.map(|done| done + &kept).map_err(|e| say(&e))
+        let done = done.map(|done| done + &kept).map_err(|e| say(&e))?;
+        if let Action::CreateRunnable { bytes, .. }
+        | Action::Overwrite { bytes, .. }
+        | Action::ExportFromCad { bytes, .. } = action
+        {
+            self.wrote(bytes);
+        }
+        Ok(done)
+    }
+
+    /// The same, remembering what the AI writes in `written`.
+    #[must_use]
+    pub fn noting(mut self, written: Written) -> Self {
+        self.written = written;
+        self
+    }
+
+    /// What the AI wrote.
+    #[must_use]
+    pub const fn written(&self) -> &Written {
+        &self.written
+    }
+
+    fn wrote(&mut self, bytes: &[u8]) {
+        self.written.add(hex(&Sha256::digest(bytes)));
     }
 }
 

@@ -15,14 +15,15 @@ use std::io::{self, Read, Write};
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use trellis_proto::printer_call::{Heater, Tenths};
+use trellis_proto::printer_call::{Heater, MAX_COMMAND_NAME, Tenths};
 use trellis_proto::workshop_call::FileContent;
 
-use super::config::PrinterLimits;
+use super::config::{Key, PrinterLimits};
 use super::gcode::Scanner;
 use super::http::{self, Body, Head, encode};
 use super::wire::{Answer, Ask, Info, Job, RemoteFile, Request, State, Trouble, Warmth};
 use crate::project::hex;
+use zeroize::Zeroizing;
 
 /// Longest answer that is JSON, in bytes.
 const MAX_JSON: u64 = 8 * 1024 * 1024;
@@ -34,6 +35,9 @@ pub const MAX_PRINT_FILE: u64 = 512 * 1024 * 1024;
 const MAX_LISTED: usize = 50;
 const MAX_JOBS: usize = 20;
 
+/// Most macros of a printer that are looked at.
+const MAX_MACROS: usize = 1000;
+
 /// Longest text of the printer's passed on, in characters.
 const MAX_TEXT: usize = 300;
 
@@ -43,27 +47,13 @@ const BOUNDARY: &str = "trellis-7d1c1f0e5a";
 
 const QUERY: &str = "/printer/objects/query?webhooks&print_stats&virtual_sdcard=progress\
 &extruder=temperature,target&heater_bed=temperature,target\
-&toolhead=position,homed_axes,axis_minimum,axis_maximum";
+&toolhead=position,homed_axes,axis_minimum,axis_maximum\
+&gcode_move=absolute_coordinates";
 
 /// Asks the printer on `line` for what `ask` wants. The bytes of an upload come from `file`.
-pub fn answer(line: impl Read + Write + Copy, ask: &Ask, file: impl Read) -> Answer {
-    match exchange(line, ask, file) {
-        Ok(answer) => answer,
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            Answer::Failed(Trouble::Garbled)
-        }
-        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
-            Answer::Failed(Trouble::NotSent)
-        }
-        Err(_) => Answer::Failed(Trouble::NoAnswer),
-    }
-}
-
-fn exchange(
-    mut line: impl Read + Write + Copy,
-    ask: &Ask,
-    mut file: impl Read,
-) -> io::Result<Answer> {
+/// Takes the key out of `ask`: it is gone when the head is sent.
+pub fn answer(line: impl Read + Write + Copy, ask: &mut Ask, file: impl Read) -> Answer {
+    let key = ask.key.take();
     let (method, target, kind, start) = on_the_wire(&ask.request);
     let end = match ask.request {
         Request::Upload { .. } => format!("\r\n--{BOUNDARY}--\r\n"),
@@ -74,13 +64,36 @@ fn exchange(
         method,
         target: &target,
         host: &ask.host,
-        key: ask.key.as_deref(),
+        key: key.as_ref().map(Key::expose),
         kind,
         length: length(&start)
             .saturating_add(ask.bytes)
             .saturating_add(length(&end)),
     };
-    http::send(line, &head)?;
+    let written = http::written(&head);
+    drop(key);
+    let Some(head) = written else {
+        return Answer::Failed(Trouble::NotSent);
+    };
+    // From here on it may have happened.
+    match exchange(line, ask, head, [&start, &end], file) {
+        Ok(answer) => answer,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            Answer::Failed(Trouble::Garbled)
+        }
+        Err(_) => Answer::Failed(Trouble::NoAnswer),
+    }
+}
+
+fn exchange(
+    mut line: impl Read + Write + Copy,
+    ask: &Ask,
+    head: Zeroizing<String>,
+    [start, end]: [&str; 2],
+    mut file: impl Read,
+) -> io::Result<Answer> {
+    line.write_all(head.as_bytes())?;
+    drop(head);
     line.write_all(start.as_bytes())?;
     let sent = io::copy(&mut (&mut file).take(ask.bytes), &mut line)?;
     if sent != ask.bytes {
@@ -89,8 +102,14 @@ fn exchange(
     line.write_all(end.as_bytes())?;
     line.flush()?;
     let (status, body) = http::receive(line)?;
-    if let (200, Request::Check { hottest, .. }) = (status, &ask.request) {
-        return check(body, *hottest);
+    if let (
+        200,
+        Request::Check {
+            hottest, macros, ..
+        },
+    ) = (status, &ask.request)
+    {
+        return check(body, *hottest, macros.clone());
     }
     let body = body.all(MAX_JSON)?;
     if !(200..=299).contains(&status) {
@@ -120,6 +139,7 @@ fn on_the_wire(request: &Request) -> (&'static str, String, Option<&'static str>
         Request::Files => get("/server/files/list?root=gcodes".to_owned()),
         Request::Info { file } => get(format!("/server/files/metadata?filename={}", encode(file))),
         Request::History => get(format!("/server/history/list?limit={MAX_JOBS}&order=desc")),
+        Request::Macros => get("/printer/objects/list".to_owned()),
         Request::Check { file, .. } => get(format!("/server/files/gcodes/{}", encode(file))),
         Request::Upload { to, sha256 } => (
             "POST",
@@ -143,6 +163,7 @@ fn on_the_wire(request: &Request) -> (&'static str, String, Option<&'static str>
             ))
         }
         Request::Move { by } => script(moving(by)),
+        Request::Settle => script("RESTORE_GCODE_STATE NAME=trellis".to_owned()),
         Request::Home { axes } => {
             let names = ["X", "Y", "Z"].iter().zip(axes);
             let names = names.filter(|(_, wanted)| **wanted);
@@ -177,6 +198,9 @@ fn upload(to: &str, sha256: &str) -> String {
 
 /// Moves by `by` and leaves the printer's coordinate mode as it was. Slow: 50 mm/s, and 5 mm/s
 /// up and down.
+///
+/// Klipper stops a script at the first line that fails, so after a refused move the last line
+/// is not run. [`Request::Settle`] is for that.
 fn moving(by: &Tenths) -> String {
     let mut line = "G1".to_owned();
     for (name, tenths) in ["X", "Y", "Z"].iter().zip(by) {
@@ -196,6 +220,16 @@ fn short(value: Option<&Value>) -> String {
     text.chars().take(MAX_TEXT).collect()
 }
 
+/// A name that is compared, whole if it is not absurdly long. A longer one is cut, with a
+/// checksum of all of it, so that two of them stay different.
+fn name(text: &str) -> String {
+    if text.len() <= MAX_TEXT {
+        return text.to_owned();
+    }
+    let start: String = text.chars().take(MAX_TEXT / 2).collect();
+    format!("{start}... {}", hex(&Sha256::digest(text)))
+}
+
 fn refusal(status: u16, body: &[u8]) -> Trouble {
     match status {
         401 => Trouble::NotAuthorized,
@@ -209,12 +243,17 @@ fn refusal(status: u16, body: &[u8]) -> Trouble {
 }
 
 /// Reads a print file to its end.
-fn check<R: Read>(mut body: Body<R>, (nozzle_max, bed_max): (u16, u16)) -> io::Result<Answer> {
-    let mut scanner = Scanner::new(PrinterLimits {
+fn check<R: Read>(
+    mut body: Body<R>,
+    (nozzle_max, bed_max): (u16, u16),
+    macros: Vec<String>,
+) -> io::Result<Answer> {
+    let limits = PrinterLimits {
         nozzle_max,
         bed_max,
         ..PrinterLimits::default()
-    });
+    };
+    let mut scanner = Scanner::new(limits, Some(macros));
     let mut hash = Sha256::new();
     let mut bytes = 0_u64;
     let mut buffer = vec![0_u8; 64 * 1024];
@@ -255,7 +294,7 @@ fn understood(request: &Request, result: &Value) -> Option<Answer> {
                 .iter()
                 .filter_map(|file| {
                     Some(RemoteFile {
-                        path: file.get("path")?.as_str()?.to_owned(),
+                        path: name(file.get("path")?.as_str()?),
                         size: file.get("size")?.as_u64()?,
                         modified: number(file, "modified"),
                     })
@@ -293,6 +332,7 @@ fn understood(request: &Request, result: &Value) -> Option<Answer> {
                 })
                 .collect(),
         ),
+        Request::Macros => Answer::Macros(macros(result.get("objects")?.as_array()?)),
         Request::Check { .. } => return None,
         Request::Upload { .. } => {
             result.get("item")?;
@@ -304,6 +344,20 @@ fn understood(request: &Request, result: &Value) -> Option<Answer> {
         }
         _ => Answer::Done,
     })
+}
+
+/// The macros among the printer's `objects`, in capitals as Klipper compares them. One with a
+/// name that a card could not show is left out, and a file that uses it is refused.
+fn macros(objects: &[Value]) -> Vec<String> {
+    let names = objects.iter().filter_map(Value::as_str);
+    let names = names.filter_map(|object| object.strip_prefix("gcode_macro "));
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    names
+        .map(str::trim)
+        .filter(|name| (1..=MAX_COMMAND_NAME).contains(&name.len()) && name.bytes().all(plain))
+        .take(MAX_MACROS)
+        .map(str::to_ascii_uppercase)
+        .collect()
 }
 
 fn state(status: &Value) -> Option<State> {
@@ -327,11 +381,11 @@ fn state(status: &Value) -> Option<State> {
         firmware: object("webhooks")?.get("state")?.as_str()?.to_owned(),
         message: short(object("webhooks")?.get("state_message")),
         job: short(print("state")),
-        // Never cut short: it is compared.
-        file: print("filename")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
+        file: name(
+            print("filename")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ),
         progress: object("virtual_sdcard").map_or(0.0, |card| number(card, "progress")),
         seconds: print("print_duration")
             .and_then(Value::as_f64)
@@ -339,6 +393,9 @@ fn state(status: &Value) -> Option<State> {
         nozzle: object("extruder").map(warmth).unwrap_or_default(),
         bed: object("heater_bed").map(warmth),
         position: three("position"),
+        absolute: object("gcode_move")
+            .and_then(|mode| mode.get("absolute_coordinates"))
+            .and_then(Value::as_bool),
         homed: ['x', 'y', 'z'].map(|axis| homed.contains(axis)),
         lowest: three("axis_minimum"),
         highest: three("axis_maximum"),
@@ -379,11 +436,37 @@ mod tests {
             Request::Check {
                 file,
                 hottest: (0, 0),
+                macros: Vec::new(),
             },
         ] {
             let (_, target, _, _) = on_the_wire(&request);
             assert!(target.ends_with("a%20b/%3Fx%3D1%26print%3Dtrue%23.gcode"));
         }
+    }
+
+    #[test]
+    fn only_macros_with_plain_names_are_macros() {
+        let objects = serde_json::json!([
+            "webhooks",
+            "gcode_macro Print_Start",
+            "gcode_macro",
+            "gcode_macro A B",
+            "gcode_macro gr\u{fc}n",
+            "delayed_gcode x",
+            7,
+            "output_pin SET_PIN"
+        ]);
+        let found = objects.as_array().map(|objects| macros(objects));
+        assert_eq!(found, Some(vec!["PRINT_START".to_owned()]));
+    }
+
+    #[test]
+    fn a_very_long_name_is_cut_and_still_its_own() {
+        let long = "a".repeat(100_000);
+        let cut = name(&long);
+        assert!(cut.len() < MAX_TEXT, "{}", cut.len());
+        assert_ne!(cut, name(&(long + "b")));
+        assert_eq!(name("a.gcode"), "a.gcode");
     }
 
     #[test]

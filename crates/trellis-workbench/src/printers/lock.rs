@@ -25,12 +25,24 @@ pub fn lock() -> Result<(), String> {
         network: NetworkAccess::Denied,
     };
     let filter = seccomp::build_sealed_filter().map_err(|e| e.to_string())?;
-    // A crash must not write a key to a core dump.
+    // A crash must not write a key to a core dump, and no other program may read this one's
+    // memory. The gateway cannot do the second: the supervisor would no longer see which
+    // program it is, and refuse its cards.
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+        .map_err(|e| e.to_string())?;
+    no_core_dump()?;
+    enforce::restrict_self(&nothing).map_err(|e| e.to_string())?;
+    seccomp::install(&filter).map_err(|e| e.to_string())
+}
+
+/// No core dumps of this process or its children.
+///
+/// # Errors
+/// Why not.
+pub fn no_core_dump() -> Result<(), String> {
     let none = rustix::process::Rlimit {
         current: Some(0),
         maximum: Some(0),
     };
-    rustix::process::setrlimit(rustix::process::Resource::Core, none).map_err(|e| e.to_string())?;
-    enforce::restrict_self(&nothing).map_err(|e| e.to_string())?;
-    seccomp::install(&filter).map_err(|e| e.to_string())
+    rustix::process::setrlimit(rustix::process::Resource::Core, none).map_err(|e| e.to_string())
 }

@@ -102,6 +102,7 @@ rusqlite = "0.34.0"
 # Process sandboxing for AI/MCP helpers (Landlock LSM + seccomp-bpf, both safe APIs)
 landlock = "0.4.8"
 seccompiler = "0.5.0"
+zeroize = "1"
 sha2 = "0.10.9"
 libc = "0.2.191"
 

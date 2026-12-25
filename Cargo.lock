@@ -4233,6 +4233,7 @@ dependencies = [
  "trellis-sandbox",
  "trellis-supervisor",
  "trellis-test-support",
+ "zeroize",
 ]
 
 [[package]]

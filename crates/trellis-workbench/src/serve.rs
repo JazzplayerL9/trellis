@@ -67,8 +67,10 @@ where
             // Also ready once the reader is gone, because the client hung up: what is still in
             // line is then dropped, and the loop ends.
             _ = cancelling.wait_for(|cancelled| cancelled.contains(&id)) => continue,
-            () = guard.until_paused(), if method.starts_with("tools/") => break Ok(()),
+            // Before the pause, so that it is always begun: the user is told about an emergency
+            // stop that is cut off. It looks for a pause itself before it does anything.
             outcome = answer(&mut gateway, &method, &params) => outcome,
+            () = guard.until_paused(), if method.starts_with("tools/") => break Ok(()),
         };
         let sent = async {
             let reply = encode_response(&id, outcome)?;

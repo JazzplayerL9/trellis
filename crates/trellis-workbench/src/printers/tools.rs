@@ -14,7 +14,7 @@ pub const LOOKING: &[&str] = &[
     "printer_history",
 ];
 
-/// The one tool that acts without a card.
+/// The one tool that can act without a card: once for each printer and question.
 pub const STOP: &str = "printer_emergency_stop";
 
 /// Tools that need a card, every time.
@@ -71,7 +71,8 @@ const fn describe(tool: &str) -> &'static str {
         b"printer_history" => "A printer's last prints and how they ended.",
         b"printer_emergency_stop" => {
             "Stops a printer at once: motors and heaters go off and the print is lost. Only for \
-             danger or if the user says so; nobody is asked first. To go on, printer_restart is \
+             danger or if the user says so. The first time nobody is asked, and Trellis tells the \
+             user; again in the same answer needs their approval. To go on, printer_restart is \
              needed. To end a print normally use printer_cancel."
         }
         b"printer_upload" => {
@@ -80,7 +81,8 @@ const fn describe(tool: &str) -> &'static str {
         }
         b"printer_print" => {
             "Prints a file that is on the printer. It is read and checked first, which can take a \
-             minute. The user has to approve it."
+             minute. Only commands that slicers write and macros the printer has may be in it. The \
+             user has to approve it."
         }
         b"printer_pause" => "Pauses the print. The user has to approve it.",
         b"printer_resume" => "Goes on with a paused print. The user has to approve it.",

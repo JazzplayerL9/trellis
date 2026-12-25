@@ -9,7 +9,9 @@
 //! * **`httparse`** (MIT/Apache-2.0) parses the head and chunk sizes.
 
 use std::fmt::Write as _;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read};
+
+use zeroize::Zeroizing;
 
 /// Longest head, in bytes.
 const MAX_HEAD: u64 = 32 * 1024;
@@ -22,7 +24,8 @@ fn garbled(why: &str) -> io::Error {
 }
 
 /// A request.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
+#[expect(missing_debug_implementations, reason = "it has the key")]
 pub struct Head<'a> {
     /// `GET` or `POST`.
     pub method: &'a str,
@@ -52,17 +55,19 @@ pub fn encode(text: &str) -> String {
     encoded
 }
 
-/// Sends `head`; the body has to follow.
-///
-/// # Errors
-/// If it cannot be sent, or something in it would end a line.
-pub fn send(mut to: impl Write, head: &Head<'_>) -> io::Result<()> {
+/// `head` as it is sent. `None` if something in it would end a line.
+#[must_use]
+pub fn written(head: &Head<'_>) -> Option<Zeroizing<String>> {
     let given = [Some(head.target), Some(head.host), head.key, head.kind];
     let breaks = |text: &str| !text.bytes().all(|b| matches!(b, b' '..=b'~'));
     if given.into_iter().flatten().any(breaks) || head.target.contains(' ') {
-        return Err(garbled("a header would break its line"));
+        return None;
     }
-    let mut text = format!(
+    // Room for all of it, so that the buffer never moves and leaves the key behind.
+    let long: usize = given.into_iter().flatten().map(str::len).sum();
+    let mut text = Zeroizing::new(String::with_capacity(long.saturating_add(512)));
+    let _ = write!(
+        text,
         "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
         head.method, head.target, head.host
     );
@@ -75,8 +80,7 @@ pub fn send(mut to: impl Write, head: &Head<'_>) -> io::Result<()> {
         let _ = write!(text, "Content-Length: {}\r\n", head.length);
     }
     text.push_str("\r\n");
-    to.write_all(text.as_bytes())?;
-    to.flush()
+    Some(text)
 }
 
 /// How the end of a body is known.
@@ -271,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_in_a_request_can_add_a_line() -> io::Result<()> {
+    fn nothing_in_a_request_can_add_a_line() -> Result<(), &'static str> {
         assert_eq!(
             encode("a b/\u{fc}?&#%\r\n"),
             "a%20b/%C3%BC%3F%26%23%25%0D%0A"
@@ -284,9 +288,7 @@ mod tests {
             kind: None,
             length: 3,
         };
-        let mut sent = Vec::new();
-        send(&mut sent, &head)?;
-        let sent = String::from_utf8_lossy(&sent).into_owned();
+        let sent = written(&head).ok_or("refused")?;
         assert!(sent.starts_with("POST /x HTTP/1.1\r\nHost: h\r\n"));
         assert!(sent.ends_with("X-Api-Key: k\r\nContent-Length: 3\r\n\r\n"));
         for bad in ["a\r\nX: y", "a\n", "a\r", "\u{fc}"] {
@@ -301,7 +303,7 @@ mod tests {
                     ..head
                 },
             ] {
-                assert!(send(Vec::new(), &head).is_err(), "{head:?}");
+                assert!(written(&head).is_none(), "{bad:?}");
             }
         }
         Ok(())

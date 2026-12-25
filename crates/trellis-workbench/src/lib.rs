@@ -15,6 +15,7 @@
 //! * [`change`]: what a new version changes, for the card;
 //! * [`kept`]: copies of what was replaced or deleted;
 //! * [`solidcraft`]: the CAD program in a sandbox;
+//! * [`written`]: which files the AI wrote;
 //! * [`printers`]: the user's 3D printers, through `trellis-printer-link`;
 //! * [`approval`]: asking the user, and what an approval is good for;
 //! * [`gateway`]: the list of tools and the decision about a call;
@@ -52,6 +53,7 @@ pub mod runnable;
 pub mod serve;
 pub mod solidcraft;
 pub mod trust;
+pub mod written;
 
 pub use approval::{Cards, NoCards};
 pub use gateway::Gateway;

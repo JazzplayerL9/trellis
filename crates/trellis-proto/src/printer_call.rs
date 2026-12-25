@@ -10,6 +10,10 @@
 //! are plain ASCII; otherwise the call is refused or, where the name is only for information,
 //! the card says that it cannot be shown.
 //!
+//! What a card says about a print file is what Trellis found by reading it, with the bounds of
+//! that: the file asks for a temperature, a macro of the printer can ask for more. What only a
+//! comment in the file says is marked as that.
+//!
 //! # Research
 //! See `docs/research/workshop-printers.md`.
 
@@ -34,8 +38,11 @@ pub struct PrintFile {
     pub nozzle: Option<u16>,
     /// Highest bed temperature.
     pub bed: Option<u16>,
-    /// Commands in it that are not standard ones: macros of the printer, mostly.
+    /// Macros of the printer in it.
     pub own_commands: Vec<String>,
+    /// The printer could not be asked whether it has these macros.
+    #[serde(default)]
+    pub unchecked: bool,
 }
 
 /// A part of a printer that heats.
@@ -46,6 +53,13 @@ pub enum Heater {
     Nozzle,
     /// The plate.
     Bed,
+}
+
+/// Whether `name` can be used and shown as a file on a printer: exact, inside its folder, and
+/// nothing that ends a quoted text, because Moonraker puts it into a command in quotes.
+#[must_use]
+pub fn is_file_name(name: &str) -> bool {
+    is_exact(name) && is_inside(name) && !name.contains(['"', '\'', '\\'])
 }
 
 /// A direction and an axis: tenths of a millimetre on X, Y and Z.
@@ -65,6 +79,8 @@ pub enum PrinterAct {
         replaces: Option<u64>,
         /// What it would do when printed.
         does: PrintFile,
+        /// Whether the AI wrote it, if that is known.
+        by_ai: Option<bool>,
     },
     /// Print a file that is on the printer.
     Print {
@@ -74,7 +90,9 @@ pub enum PrinterAct {
         content: FileContent,
         /// What it does.
         does: PrintFile,
-        /// How long the slicer said it takes.
+        /// Whether the AI wrote it, if that is known.
+        by_ai: Option<bool>,
+        /// How long it takes, as a comment in it says.
         minutes: Option<u32>,
     },
     /// Pause the print.
@@ -113,6 +131,8 @@ pub enum PrinterAct {
         /// X, Y and Z.
         axes: [bool; 3],
     },
+    /// Stop at once, once more. The first time nobody is asked.
+    Stop,
     /// Restart the printer's firmware, after an emergency stop for example.
     Restart,
 }
@@ -150,16 +170,30 @@ impl PrintFile {
             })
     }
 
-    fn describe(&self, card: &mut CardText) {
+    fn describe(&self, by_ai: Option<bool>, card: &mut CardText) {
+        let by = match by_ai {
+            Some(true) => "the AI, in this project",
+            Some(false) => "not the AI",
+            None => "not known; it could be the AI",
+        };
+        card.facts.push(("Written by", by.to_owned()));
         let degrees = |most: Option<u16>| most.map_or_else(|| "?".to_owned(), |c| format!("{c} C"));
-        let heat = match (self.nozzle, self.bed) {
+        let mut heat = match (self.nozzle, self.bed) {
             (None, None) => "not said in the file".to_owned(),
             (nozzle, bed) => format!("nozzle {}, bed {}", degrees(nozzle), degrees(bed)),
         };
-        card.facts.push(("Heats, at most", heat));
+        if !self.own_commands.is_empty() {
+            heat.push_str("; macros may heat further");
+        }
+        card.facts.push(("The file itself asks for at most", heat));
         if !self.own_commands.is_empty() {
             let names = self.own_commands.join(", ");
-            card.facts.push(("Runs these macros of the printer", names));
+            let label = if self.unchecked {
+                "Runs these, unchecked: the printer's firmware is off"
+            } else {
+                "Runs these macros of the printer"
+            };
+            card.facts.push((label, names));
         }
     }
 }
@@ -199,7 +233,7 @@ impl PrinterCall {
             PrinterAct::Home { axes } if *axes == [false; 3] => return Err("Name an axis."),
             _ => (None, None, None),
         };
-        if name.is_some_and(|name| !is_exact(name) || !is_inside(name)) {
+        if name.is_some_and(|name| !is_file_name(name)) {
             return Err(NAME);
         }
         if content.is_some_and(|content| !is_sha256(&content.sha256)) {
@@ -207,6 +241,9 @@ impl PrinterCall {
         }
         if does.is_some_and(|does| !does.is_valid()) {
             return Err("What the file does cannot be shown.");
+        }
+        if matches!(&self.act, PrinterAct::Print { does, .. } if does.unchecked) {
+            return Err("The printer could not be asked for its macros.");
         }
         Ok(())
     }
@@ -239,6 +276,7 @@ impl PrinterCall {
             } => ("Turn the bed's heater off?", "Turn off"),
             PrinterAct::Move { .. } => ("Move this printer?", "Move"),
             PrinterAct::Home { .. } => ("Home this printer?", "Home"),
+            PrinterAct::Stop => ("Stop this printer at once?", "Stop"),
             PrinterAct::Restart => ("Restart this printer's firmware?", "Restart"),
         }
     }
@@ -257,6 +295,7 @@ impl PrinterCall {
                 to,
                 replaces,
                 does,
+                by_ai,
             } => {
                 card.facts.push(("Name on the printer", to.clone()));
                 card.facts.push(("Content", content.describe()));
@@ -264,16 +303,21 @@ impl PrinterCall {
                     let old = format!("a file of {old} bytes, which is lost");
                     card.facts.push(("Replaces there", old));
                 }
-                does.describe(card);
+                does.describe(*by_ai, card);
                 card.warnings
                     .push("This only stores the file. Printing it asks again.");
             }
-            PrinterAct::Print { does, minutes, .. } => {
+            PrinterAct::Print {
+                does,
+                minutes,
+                by_ai,
+                ..
+            } => {
                 if let Some(minutes) = minutes {
                     let time = format!("about {} h {} min", minutes / 60, minutes % 60);
-                    card.facts.push(("Takes, says the slicer", time));
+                    card.facts.push(("Takes, says a comment in the file", time));
                 }
-                does.describe(card);
+                does.describe(*by_ai, card);
                 card.warnings.push(
                     "It heats and moves by itself until it is done. Look that the bed is empty, \
                      and stay near. Trellis checked the temperatures in the file, not its moves \
@@ -315,6 +359,10 @@ impl PrinterCall {
                      that nothing is in the way.",
                 );
             }
+            PrinterAct::Stop => card.warnings.push(
+                "The AI stopped it once already since your last message. Motors and heaters go off \
+                 at once, and a print is lost.",
+            ),
             PrinterAct::Restart => card
                 .warnings
                 .push("The printer can heat and move again afterwards. Look first why it stopped."),
@@ -384,7 +432,9 @@ mod tests {
                 nozzle: Some(245),
                 bed: None,
                 own_commands: own.iter().map(|&name| name.to_owned()).collect(),
+                unchecked: false,
             },
+            by_ai: Some(true),
             minutes: Some(135),
         }
     }
@@ -402,6 +452,7 @@ mod tests {
             to: "trellis/a.gcode".to_owned(),
             replaces: Some(7),
             does: PrintFile::default(),
+            by_ai: None,
         };
         for (act, title, said) in [
             (
@@ -409,16 +460,7 @@ mod tests {
                 "Copy this file to a printer?",
                 "a file of 7 bytes, which is lost",
             ),
-            (
-                print("lamp.gcode", &["PRINT_START"]),
-                "Start this print now?",
-                "nozzle 245 C, bed ?",
-            ),
-            (
-                print("lamp.gcode", &[]),
-                "Start this print now?",
-                "about 2 h 15 min",
-            ),
+            (PrinterAct::Stop, "Stop this printer at once?", "voron-a"),
             (
                 PrinterAct::Pause { job: job() },
                 "Pause the print?",
@@ -491,6 +533,24 @@ mod tests {
     }
 
     #[test]
+    fn a_print_card_says_what_is_known_and_how() {
+        for (own, wanted) in [
+            (
+                ["PRINT_START"].as_slice(),
+                "nozzle 245 C, bed ?; macros may heat further",
+            ),
+            (&[], "nozzle 245 C, bed ?"),
+            (&[], "about 2 h 15 min"),
+            (&[], "the AI, in this project"),
+        ] {
+            let card = call(print("lamp.gcode", own)).card_text();
+            assert_eq!(card.title, "Start this print now?");
+            let said = card.facts.iter().any(|(_, fact)| fact == wanted);
+            assert!(said, "{wanted}: {card:?}");
+        }
+    }
+
+    #[test]
     fn heating_and_printing_warn_and_turning_off_does_not() {
         let warnings = |act| call(act).card_text().warnings;
         let heat = |celsius| PrinterAct::Heat {
@@ -517,6 +577,9 @@ mod tests {
             "a\u{202e}b",
             "a\nb",
             "a     b",
+            "a\" X=1.gcode",
+            "it's.gcode",
+            "a\\b",
         ] {
             assert!(call(print(file, &[])).validate().is_err(), "{file:?}");
         }
@@ -528,6 +591,12 @@ mod tests {
                 .validate()
                 .is_err()
         );
+        // Printing needs the printer's word about the macros, storing does not.
+        let mut unchecked = print("a", &["PRINT_START"]);
+        if let PrinterAct::Print { does, .. } = &mut unchecked {
+            does.unchecked = true;
+        }
+        assert!(call(unchecked).validate().is_err());
         let still = PrinterAct::Move {
             by: [0; 3],
             to: [0; 3],

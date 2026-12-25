@@ -9,7 +9,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use trellis_proto::printer_call::{Heater, PrinterAct, PrinterCall, Tenths};
+use trellis_proto::printer_call::{Heater, PrinterAct, PrinterCall, Tenths, is_file_name};
 use trellis_proto::workshop_call::{FileContent, is_exact};
 
 use super::config::{PrinterConfig, PrinterLimits};
@@ -20,12 +20,13 @@ use super::{ODD, Printers};
 use crate::confined::RelPath;
 use crate::files::ProjectFiles;
 use crate::project::hex;
+use crate::written::Written;
 
 /// The folder on a printer that uploads go to, so that they replace nothing of the user's.
 const UPLOADS: &str = "trellis";
 
 /// What the decision rests on. Compared after the yes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Seen {
     firmware: String,
     job: String,
@@ -55,6 +56,20 @@ impl Plan {
     #[must_use]
     pub fn seen_text(&self) -> String {
         format!("{:?}", self.seen)
+    }
+
+    /// Another emergency stop of `printer`. It is right in every state.
+    #[must_use]
+    pub fn stop(printer: &str) -> Self {
+        Self {
+            path: None,
+            bytes: Vec::new(),
+            call: PrinterCall {
+                printer: printer.to_owned(),
+                act: PrinterAct::Stop,
+            },
+            seen: Seen::default(),
+        }
     }
 }
 
@@ -110,6 +125,11 @@ fn whole(number: f64) -> u16 {
     u16::try_from(tenths(number).max(0) / 10).unwrap_or(u16::MAX)
 }
 
+/// Size and date of a file.
+fn stamp(info: &Info) -> (u64, String) {
+    (info.size, info.modified.to_string())
+}
+
 impl State {
     fn is_busy(&self) -> bool {
         matches!(self.job.as_str(), "printing" | "paused")
@@ -125,7 +145,7 @@ impl State {
                 let wanted = [tenths(self.nozzle.target), tenths(bed.target)];
                 (wanted, self.position.map(tenths), self.homed)
             }),
-            stored: stored.map(|info| (info.size, info.modified.to_string())),
+            stored: stored.map(stamp),
         }
     }
 
@@ -145,7 +165,7 @@ impl State {
     /// It has a print in the state `job`.
     fn has(&self, jobs: &[&str]) -> Result<Option<String>, String> {
         if self.firmware == "ready" && jobs.contains(&self.job.as_str()) {
-            return Ok(Some(self.file.clone()).filter(|file| is_exact(file)));
+            return Ok(Some(self.file.clone()).filter(|file| is_file_name(file)));
         }
         Err(format!("There is no print that is {}.", jobs.join(" or ")))
     }
@@ -164,7 +184,9 @@ impl Printers {
     ) -> Result<Plan, String> {
         match tool {
             "printer_upload" => return self.plan_upload(arguments(given)?, files).await,
-            "printer_print" => return self.plan_print(arguments(given)?).await,
+            "printer_print" => {
+                return self.plan_print(arguments(given)?, files.written()).await;
+            }
             _ => {}
         }
         let (printer, act, state) = match tool {
@@ -241,31 +263,38 @@ impl Printers {
              be copied to a printer, and has to end in .gcode.",
         )?;
         let to = format!("{UPLOADS}/{name}");
-        let mut scanner = Scanner::new(limits);
-        scanner.read(&bytes);
-        let does = scanner.finish().map_err(|why| refused_file(&why))?;
-        let state = self.state(&args.printer).await?;
-        if state.is_busy() && state.file == to {
-            return Err("The printer is printing the file of that name now.".to_owned());
+        let scan = |macros| {
+            let mut scanner = Scanner::new(limits, macros);
+            scanner.read(&bytes);
+            scanner.finish().map_err(|why| refused_file(&why))
+        };
+        // What is wrong with any printer need not be asked about.
+        let mut does = scan(None)?;
+        // A file can be stored while the firmware is off, but then nobody knows its macros.
+        if let Ok(macros) = self.macros(&args.printer).await {
+            does = scan(Some(macros))?;
+            let state = self.state(&args.printer).await?;
+            if state.is_busy() && state.file == to {
+                return Err("The printer is printing the file of that name now.".to_owned());
+            }
         }
         let old = self.stored(&args.printer, &to).await?;
         let content = FileContent {
             bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             sha256: hex(&Sha256::digest(&bytes)),
         };
+        let by_ai = files.written().has(&content.sha256);
         let act = PrinterAct::Upload {
             content,
             to,
             replaces: old.as_ref().map(|info| info.size),
             does,
+            by_ai,
         };
         // Storing a file does not depend on anything but the file it replaces.
         let seen = Seen {
-            firmware: String::new(),
-            job: String::new(),
-            file: String::new(),
-            still: None,
-            stored: state.seen(old.as_ref()).stored,
+            stored: old.map(|info| stamp(&info)),
+            ..Seen::default()
         };
         Ok(Plan {
             path: Some(path),
@@ -278,18 +307,18 @@ impl Printers {
         })
     }
 
-    async fn plan_print(&self, args: WhichFile) -> Result<Plan, String> {
+    async fn plan_print(&self, args: WhichFile, written: &Written) -> Result<Plan, String> {
         let WhichFile { printer, file } = args;
         let limits = self.named(&printer)?.limits;
-        if !is_exact(&file) {
-            return Err("That name cannot be shown on a card, so it was refused.".to_owned());
-        }
+        // Refuses a name that is not one before anything is sent.
+        let info = self.info(&printer, &file).await?;
         let state = self.state(&printer).await?;
         state.idle()?;
-        let info = self.info(&printer, &file).await?;
+        let macros = self.macros(&printer).await?;
         let check = Request::Check {
             file: file.clone(),
             hottest: (limits.nozzle_max, limits.bed_max),
+            macros,
         };
         let Answer::Checked { content, does } = self.ask(&printer, check, &[]).await? else {
             return Err(ODD.to_owned());
@@ -309,6 +338,7 @@ impl Printers {
             call: PrinterCall {
                 printer,
                 act: PrinterAct::Print {
+                    by_ai: written.has(&content.sha256),
                     file,
                     content,
                     does,
@@ -336,11 +366,12 @@ impl Printers {
     /// A sentence for the model.
     pub async fn carry_out(&self, plan: &Plan) -> Result<String, String> {
         let PrinterCall { printer, act } = &plan.call;
+        let mut absolute = None;
         let (now, request, done) = match act {
             PrinterAct::Upload { content, to, .. } => {
                 let old = self.stored(printer, to).await?;
                 let now = Seen {
-                    stored: old.map(|info| (info.size, info.modified.to_string())),
+                    stored: old.map(|info| stamp(&info)),
                     ..plan.seen.clone()
                 };
                 let request = Request::Upload {
@@ -360,7 +391,9 @@ impl Printers {
                 (now, request, format!("{printer} starts to print {file}."))
             }
             _ => {
-                let now = self.state(printer).await?.seen(None);
+                let state = self.state(printer).await?;
+                absolute = state.absolute;
+                let now = state.seen(None);
                 let (request, done) = simple(act, self.named(printer)?)?;
                 (now, request, format!("{printer}: {done}"))
             }
@@ -368,12 +401,42 @@ impl Printers {
         if now != plan.seen {
             return Err(CHANGED.to_owned());
         }
-        match self.ask(printer, request, &plan.bytes).await? {
-            Answer::Done => Ok(done),
-            _ => Err(ODD.to_owned()),
+        let answer = self.ask(printer, request, &plan.bytes).await;
+        match answer {
+            Ok(Answer::Done) => Ok(done),
+            Ok(_) => Err(ODD.to_owned()),
+            Err(why) if matches!(act, PrinterAct::Move { .. }) => {
+                Err(why + self.settle(printer, absolute).await)
+            }
+            Err(why) => Err(why),
+        }
+    }
+
+    /// After a move that failed: puts the coordinate mode back if the move left it changed.
+    /// `absolute` is what it was before. What to add to the answer.
+    async fn settle(&self, printer: &str, absolute: Option<bool>) -> &'static str {
+        if absolute == Some(false) {
+            return ""; // The move did not change it.
+        }
+        let mode = async || self.state(printer).await.ok()?.absolute;
+        match mode().await {
+            Some(true) => "",
+            Some(false) => {
+                // Only now, when the state it goes back to is the one the move just saved.
+                let _ = self.ask(printer, Request::Settle, &[]).await;
+                if mode().await == Some(true) {
+                    " Its coordinate mode was put back as it was."
+                } else {
+                    LEFT_RELATIVE
+                }
+            }
+            None => LEFT_RELATIVE,
         }
     }
 }
+
+const LEFT_RELATIVE: &str = " It may still count positions from where it is (G91), so a move by \
+hand or a macro can go wrong. Tell the user: printer_restart or the command G90 puts that right.";
 
 const CHANGED: &str = "The printer or the file changed since this was looked at, so nothing was \
 done. Look at it again before you ask again.";
@@ -503,7 +566,10 @@ fn simple(act: &PrinterAct, printer: &PrinterConfig) -> Result<(Request, String)
             Request::Restart,
             "restarting; look at printer_status in a moment.".to_owned(),
         ),
-        PrinterAct::Upload { .. } | PrinterAct::Print { .. } => return Err(ODD.to_owned()),
+        // These are not done here.
+        PrinterAct::Upload { .. } | PrinterAct::Print { .. } | PrinterAct::Stop => {
+            return Err(ODD.to_owned());
+        }
     })
 }
 

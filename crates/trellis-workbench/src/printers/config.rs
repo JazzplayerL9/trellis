@@ -27,6 +27,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 use trellis_mcp::config::valid_server_name;
+use zeroize::Zeroizing;
 
 /// The file name inside the Trellis config directory.
 pub const CONFIG_FILE_NAME: &str = "printers.toml";
@@ -39,10 +40,23 @@ const NOZZLE_CEILING: u16 = 320;
 const BED_CEILING: u16 = 130;
 const MOVE_CEILING: u16 = 100;
 
-/// A key for a printer. It is never printed.
+/// A key for a printer. It is never printed, and its memory is cleared when it is dropped.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(transparent)]
-pub struct Key(String);
+#[serde(from = "String")]
+pub struct Key(Zeroizing<String>);
+
+impl From<String> for Key {
+    fn from(key: String) -> Self {
+        Self(Zeroizing::new(key))
+    }
+}
+
+/// For the message to `trellis-printer-link`, which is the only one with a key in it.
+impl serde::Serialize for Key {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&self.0)
+    }
+}
 
 impl Key {
     /// The key itself, to send it to its printer or to take it out of a text.
@@ -206,7 +220,7 @@ pub fn parse(text: &str) -> Result<PrinterList, String> {
 pub fn load(path: &Path) -> Result<PrinterList, String> {
     let say = |error: std::io::Error| format!("{CONFIG_FILE_NAME}: {error}");
     let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+        Ok(text) => Zeroizing::new(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(PrinterList::new());
         }

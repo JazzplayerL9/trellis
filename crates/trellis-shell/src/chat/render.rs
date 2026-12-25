@@ -976,7 +976,9 @@ mod tests {
                 nozzle: Some(245),
                 bed: Some(100),
                 own_commands: vec!["TIMELAPSE_TAKE_FRAME".to_owned(); MAX_OWN_COMMANDS],
+                unchecked: false,
             },
+            by_ai: None,
             minutes: Some(252),
         };
         let call = WorkshopCall {

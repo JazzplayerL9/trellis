@@ -5,6 +5,8 @@ mod common;
 #[path = "common/printer.rs"]
 mod printer;
 
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -14,7 +16,9 @@ use printer::{KEY, Mood, Stub};
 use serde_json::{Value, json};
 use trellis_proto::workshop_call::WorkshopCall;
 use trellis_workbench::approval::{Approver, Decision};
+use trellis_workbench::printers::tell::Teller;
 use trellis_workbench::printers::{Printers, config, tools};
+use trellis_workbench::written::Written;
 use trellis_workbench::{Gateway, NoCards};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -42,15 +46,58 @@ impl Shop {
     }
 
     fn client_with<A: Approver + Send + 'static>(&self, cards: A, key: &str) -> Result<Client> {
+        let link = env!("CARGO_BIN_EXE_trellis-printer-link").into();
+        self.client_through(cards, key, link)
+    }
+
+    /// Where the stand-in for `notify-send` writes what it is told.
+    fn notices(&self) -> Result<String> {
+        let path = self.fx.root.join("notices");
+        // It is another process, which nobody waits for.
+        for _ in 0..200 {
+            if let Ok(text) = std::fs::read_to_string(&path)
+                && text.ends_with(".\n")
+            {
+                std::fs::remove_file(&path)?;
+                return Ok(text);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Err("the user was not told".into())
+    }
+
+    fn teller(&self) -> Result<Teller> {
+        let program = self.fx.root.join("notify");
+        if !program.exists() {
+            let to = self.fx.root.join("notices");
+            std::fs::write(
+                &program,
+                format!(
+                    "#!/bin/sh\nprintf '%s|%s\\n' \"$4\" \"$5\" >> '{}'\n",
+                    to.display()
+                ),
+            )?;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(Teller::new(Some(program)))
+    }
+
+    fn client_through<A: Approver + Send + 'static>(
+        &self,
+        cards: A,
+        key: &str,
+        link: PathBuf,
+    ) -> Result<Client> {
         let text = format!(
             "[printers.voron-a]\naddress = \"{}\"\nport = {}\napi_key = \"{key}\"\n",
             self.stub.address.ip(),
             self.stub.address.port()
         );
-        let link = env!("CARGO_BIN_EXE_trellis-printer-link").into();
         let printers = Printers::new(config::parse(&text)?, link);
         let gateway = Gateway::new(&self.fx.project()?, None, None, cards, self.fx.guard())?;
-        Ok(Client::of(gateway.with_printers(Some(printers))))
+        let written = Written::open(&self.fx.root.join("written"), &self.fx.project()?);
+        let gateway = gateway.with_printers(Some(printers)).noting(written);
+        Ok(Client::of(gateway.telling(self.teller()?)))
     }
 }
 
@@ -211,6 +258,15 @@ async fn looking_is_free_and_what_comes_back_is_data() -> TestResult {
         text.contains("voron-a") && !text.contains(&address),
         "{text}"
     );
+    // A name that is none is not sent at all.
+    let before = shop.stub.lock().got.len();
+    for file in ["../a.gcode", "/a.gcode", "a\"b.gcode", "a//b.gcode"] {
+        for tool in ["printer_file_info", "printer_print"] {
+            let (text, error) = client.call(tool, on(json!({ "file": file }))).await?;
+            assert!(error, "{tool} {file}: {text}");
+        }
+    }
+    assert_eq!(shop.stub.lock().got.len(), before);
     let missing = on(json!({ "file": "no.gcode" }));
     let (text, error) = client.call("printer_file_info", missing).await?;
     assert!(error && text.contains("no such file"), "{text}");
@@ -382,6 +438,8 @@ async fn beyond_the_limits_nobody_is_even_asked() -> TestResult {
         ("printer_print", json!({ "file": "hot.gcode" })),
         ("printer_print", json!({ "file": "missing.gcode" })),
         ("printer_print", json!({ "file": "../../moonraker.conf" })),
+        ("printer_print", json!({ "file": "a\" X=\"1.gcode" })),
+        ("printer_print", json!({ "file": "a\\b.gcode" })),
         ("printer_pause", json!({})),
         ("printer_resume", json!({})),
         ("printer_cancel", json!({})),
@@ -410,15 +468,57 @@ async fn beyond_the_limits_nobody_is_even_asked() -> TestResult {
 }
 
 #[tokio::test]
-async fn an_emergency_stop_asks_nobody_and_a_restart_does() -> TestResult {
+async fn an_emergency_stop_is_free_once_and_the_user_is_told() -> TestResult {
     let shop = Shop::new("print-stop")?;
     shop.stub.set("/print_stats/state", json!("printing"));
-    let mut client = shop.client(NoCards)?;
+    let stops = || {
+        let acts = shop.stub.acts();
+        let stops = acts
+            .iter()
+            .filter(|got| got.target == "/printer/emergency_stop");
+        stops.count()
+    };
+    let cards = shop.fx.cards(User::Declines);
+    let mut client = shop.client(cards.clone())?;
     let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
     assert!(!error, "{text}");
-    let targets: Vec<String> = shop.stub.acts().into_iter().map(|got| got.target).collect();
-    assert_eq!(targets, ["/printer/emergency_stop"]);
-    // Klipper still says "printing" after a stop.
+    assert_eq!((stops(), cards.cards().len()), (1, 0));
+    assert!(shop.notices()?.starts_with("The AI stopped voron-a|"));
+    // Again: only with a yes, and never silently.
+    let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
+    assert!(error, "{text}");
+    assert_eq!((stops(), cards.cards().len()), (1, 1));
+    assert!(shop.notices()?.starts_with("voron-a was not stopped|"));
+    // The next question, without anybody to ask.
+    let mut client = shop.client(NoCards)?;
+    for (error, told, sent) in [(false, "The AI stopped", 2), (true, "voron-a was not", 2)] {
+        let (text, is_error) = client.call(tools::STOP, on(json!({}))).await?;
+        assert_eq!(is_error, error, "{text}");
+        assert!(shop.notices()?.starts_with(told), "{told}");
+        assert_eq!(stops(), sent);
+    }
+    let cards = shop.fx.cards(User::Approves);
+    let mut client = shop.client(cards.clone())?;
+    for asked in 0..=1 {
+        let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
+        assert!(!error, "{text}");
+        assert!(shop.notices()?.starts_with("The AI stopped"));
+        assert_eq!((stops(), cards.cards().len()), (3 + asked, asked));
+    }
+    // Klipper still says "printing" after a stop. A stop of a stopped printer is not one.
+    shop.stub.set("/webhooks/state", json!("shutdown"));
+    let mut client = shop.client(NoCards)?;
+    for _ in 0..2 {
+        let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
+        assert!(!error && text.contains("nothing was sent"), "{text}");
+        assert!(shop.notices()?.starts_with("voron-a is stopped|"));
+    }
+    assert_eq!(stops(), 4);
+    shop.stub.set("/webhooks/state", json!("ready"));
+    let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
+    assert!(!error, "it was not used up: {text}");
+    shop.notices()?;
+
     shop.stub.set("/webhooks/state", json!("shutdown"));
     let (_, error) = client.call("printer_restart", on(json!({}))).await?;
     assert!(error);
@@ -426,7 +526,154 @@ async fn an_emergency_stop_asks_nobody_and_a_restart_does() -> TestResult {
     let mut client = shop.client(cards.clone())?;
     let (text, error) = client.call("printer_restart", on(json!({}))).await?;
     assert!(!error, "{text}");
-    assert_eq!((cards.cards().len(), shop.stub.acts().len()), (1, 2));
+    assert_eq!(cards.cards().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stop_that_fails_or_is_cut_off_is_told_too() -> TestResult {
+    let shop = Shop::new("print-stop-fails")?;
+    let refusal = "HTTP/1.1 500 X\r\n\r\n{\"error\":{\"message\":\"no\"}}";
+    let mut client = shop.client(NoCards)?;
+    // It did not get there, so it is still free to try.
+    for _ in 0..2 {
+        shop.stub.lock().mood = Mood::ActsSay(refusal.to_owned());
+        let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
+        assert!(error && text.contains("refused"), "{text}");
+        assert!(shop.notices()?.starts_with("voron-a was not stopped|"));
+    }
+    // The user ends the chat while it is on its way.
+    shop.stub.lock().mood = Mood::Silent;
+    let mut client = shop.client(NoCards)?;
+    let call = client.call(tools::STOP, on(json!({})));
+    let ended = tokio::time::timeout(Duration::from_secs(2), call).await;
+    assert!(ended.is_err());
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(shop.notices()?.starts_with("Look at voron-a now|"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_move_does_not_leave_relative_mode_on() -> TestResult {
+    let shop = Shop::new("print-move-fails")?;
+    let mut client = shop.client(shop.fx.cards(User::Approves))?;
+    for (settles, said) in [(true, "was put back"), (false, "G91")] {
+        shop.stub.lock().mood = Mood::MovesFail(settles);
+        shop.stub
+            .set("/gcode_move/absolute_coordinates", json!(true));
+        let (text, error) = client.call("printer_move", on(json!({ "x": 1 }))).await?;
+        assert!(error && text.contains("Move out of range"), "{text}");
+        assert!(text.contains(said), "{text}");
+    }
+    // It was relative before: that is not for the AI to change.
+    shop.stub.lock().got.clear();
+    shop.stub
+        .set("/gcode_move/absolute_coordinates", json!(false));
+    let (text, error) = client.call("printer_move", on(json!({ "x": 1 }))).await?;
+    assert!(error && !text.contains("G91"), "{text}");
+    assert_eq!(shop.stub.acts().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_printers_own_macros_may_be_in_a_file() -> TestResult {
+    let shop = Shop::new("print-macros")?;
+    let cards = shop.fx.cards(User::Approves);
+    let mut client = shop.client(cards.clone())?;
+    let upload = || on(json!({ "path": "lamp.gcode" }));
+    let print = || on(json!({ "file": "lamp.gcode" }));
+    shop.stub.lock().macros.pop();
+    for (tool, given) in [("printer_upload", upload()), ("printer_print", print())] {
+        let (text, error) = client.call(tool, given).await?;
+        assert!(
+            error && text.contains("PRINT_END in it is neither"),
+            "{text}"
+        );
+    }
+    assert_eq!(cards.cards(), []);
+    // The firmware is off: storing is possible, and the card says what is not known.
+    shop.stub.lock().mood = Mood::NoFirmware;
+    let (text, error) = client.call("printer_print", print()).await?;
+    assert!(error, "{text}");
+    assert_eq!(cards.cards(), []);
+    let (text, error) = client.call("printer_upload", upload()).await?;
+    assert!(!error, "{text}");
+    let card = cards.cards().pop().ok_or("no card")?.card_text();
+    let unchecked = card
+        .facts
+        .iter()
+        .find(|(label, _)| label.contains("unchecked"));
+    let named = unchecked.map(|(_, names)| names.as_str());
+    assert_eq!(named, Some("PRINT_START, PRINT_END"), "{card:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_card_says_whether_the_ai_wrote_the_file() -> TestResult {
+    let shop = Shop::new("print-author")?;
+    let cards = shop.fx.cards(User::Approves);
+    let mut client = shop.client(cards.clone())?;
+    let mine = "G28\nG1 X1\n";
+    let write = json!({ "path": "mine.gcode", "content": mine });
+    let (text, error) = client.call("write_file", write).await?;
+    assert!(!error, "{text}");
+    shop.stub.put("renamed.gcode", mine, 1.0);
+    // Also in a later chat, and by its content alone.
+    let mut later = shop.client(cards.clone())?;
+    for (tool, given, by) in [
+        (
+            "printer_upload",
+            json!({ "path": "mine.gcode" }),
+            "the AI, in this project",
+        ),
+        (
+            "printer_print",
+            json!({ "file": "renamed.gcode" }),
+            "the AI, in this project",
+        ),
+        (
+            "printer_print",
+            json!({ "file": "lamp.gcode" }),
+            "not the AI",
+        ),
+    ] {
+        let (text, error) = later.call(tool, on(given)).await?;
+        assert!(!error, "{text}");
+        let card = cards.cards().pop().ok_or("no card")?.card_text();
+        let written = card.facts.iter().find(|(label, _)| *label == "Written by");
+        assert_eq!(written.map(|(_, by)| by.as_str()), Some(by), "{card:?}");
+    }
+    Ok(())
+}
+
+/// "Nothing was sent" is only said if that is certain.
+#[tokio::test]
+async fn a_link_that_breaks_may_have_sent_something() -> TestResult {
+    let shop = Shop::new("print-link")?;
+    let link = shop.fx.root.join("link");
+    // State requests go through; what acts ends with the status given.
+    for (status, said) in [
+        (3, "nothing was sent"),
+        (1, "may or may not"),
+        (101, "may or may not"),
+    ] {
+        let real = env!("CARGO_BIN_EXE_trellis-printer-link");
+        let count = shop.fx.root.join("count");
+        std::fs::write(
+            &link,
+            format!(
+                "#!/bin/sh\nn=$(/usr/bin/cat '{0}'); echo $((n + 1)) > '{0}'\n\
+                 [ \"$n\" -lt 2 ] && exec '{real}'\nexit {status}\n",
+                count.display()
+            ),
+        )?;
+        std::fs::write(&count, "0\n")?;
+        std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o755))?;
+        let mut client = shop.client_through(shop.fx.cards(User::Approves), KEY, link.clone())?;
+        let (text, error) = client.call("printer_home", on(json!({}))).await?;
+        assert!(error && text.contains(said), "{status}: {text}");
+    }
     Ok(())
 }
 
@@ -442,6 +689,10 @@ async fn while_the_ai_is_paused_no_printer_is_asked_anything() -> TestResult {
         }
     }
     assert_eq!(shop.stub.lock().got.len(), 0);
+    // A new chat, whose first call it is. A stop that is not made is told.
+    let mut client = shop.client(NoCards)?;
+    let _ = client.call(tools::STOP, on(json!({}))).await;
+    assert!(shop.notices()?.starts_with("voron-a was not stopped|"));
     Ok(())
 }
 
