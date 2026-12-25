@@ -39,6 +39,8 @@ pub enum Hit {
     Copy(u64),
     /// Run the proposed command with this id.
     Run(u64),
+    /// Approve the proposal with this id, and the same again during this chat.
+    ForChat(u64),
     /// Refuse the proposed command with this id.
     Cancel(u64),
 }
@@ -733,6 +735,7 @@ mod tests {
         pixels: Vec<u8>,
         areas: Vec<HitArea>,
         scale: u32,
+        width: u32,
         height: u32,
         card: Option<Card>,
     }
@@ -750,13 +753,14 @@ mod tests {
                 pixels: Vec::new(),
                 areas: Vec::new(),
                 scale,
+                width: W,
                 height: H,
                 card: None,
             })
         }
 
         fn draw(&mut self) {
-            let (w, h) = (W * self.scale, self.height * self.scale);
+            let (w, h) = (self.width * self.scale, self.height * self.scale);
             self.pixels = vec![0; usize::try_from(w * h * 4).unwrap_or(0)];
             self.areas = render(
                 &mut self.pixels,
@@ -782,7 +786,7 @@ mod tests {
 
         /// Pixels of `color` in rows `from..to`.
         fn count(&mut self, color: Color32, (from, to): (u32, u32)) -> usize {
-            let w = W * self.scale;
+            let w = self.width * self.scale;
             let canvas = Canvas::new(&mut self.pixels, w, self.height * self.scale);
             (from..to)
                 .flat_map(|y| (0..w).map(move |x| (x, y)))
@@ -1001,6 +1005,97 @@ mod tests {
         assert!(all > short, "{all} {short}: with all their rows");
         // Then there is only the box for the name, a row high.
         assert!(left_out * 3 < short, "{left_out} {short}");
+        Ok(())
+    }
+
+    /// Opening a folder with the longest texts a card for one can have, but `path`.
+    fn folder_card(place: trellis_proto::documents::DocumentPlace, path: &str) -> Option<Card> {
+        use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk, OpenAs};
+        card_of(trellis_proto::confirm::Proposal::OpenDocument(
+            DocumentOffer {
+                document: Document {
+                    path: path.to_owned(),
+                    app: "org.kde.dolphin".to_owned(),
+                    app_name: "Dolphin".to_owned(),
+                    risk: DocumentRisk::None,
+                    place,
+                    how: OpenAs::Folder,
+                    options: vec!["--new-window".to_owned()],
+                    stamp: String::new(),
+                    folder_stamp: "4:5".to_owned(),
+                },
+                standing: false,
+            },
+        ))
+    }
+
+    #[test]
+    fn only_a_card_that_says_what_it_covers_offers_the_whole_chat() -> Result<(), TextError> {
+        use trellis_proto::documents::DocumentPlace;
+        let mut rig = Rig::new(1)?;
+        rig.card = card("ls");
+        rig.draw();
+        assert!(rig.area(Hit::Run(5)).is_some() && rig.area(Hit::ForChat(5)).is_none());
+        for (place, offered) in [
+            (DocumentPlace::Home, true),
+            (DocumentPlace::Synced, false),
+            (DocumentPlace::Trusted, true),
+        ] {
+            rig.card = folder_card(place, "/home/me/Documents/letters");
+            rig.draw();
+            let run = rig.area(Hit::Run(5));
+            let chat = rig.area(Hit::ForChat(5));
+            assert_eq!(
+                (run.is_some(), chat.is_some()),
+                (true, offered),
+                "{place:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// In large and small panels: the buttons are apart and inside it, the third is there only
+    /// with the other two, and the longest command fits nowhere that a folder's card does not.
+    #[test]
+    fn three_buttons_fit_wherever_a_command_does() -> Result<(), TextError> {
+        let place = trellis_proto::documents::DocumentPlace::Home;
+        for scale in [1, 2] {
+            let mut rig = Rig::new(scale)?;
+            let mut shown = 0;
+            // Narrow ones are high, so that only the width decides there.
+            for (width, height) in [
+                (W, 440),
+                (W, 560),
+                (W, H),
+                (360, 900),
+                (280, 1_200),
+                (200, 1_600),
+                (160, 2_000),
+            ] {
+                (rig.width, rig.height) = (width, height);
+                rig.card = card(&"W".repeat(200));
+                rig.draw();
+                let command = rig.area(Hit::Run(5)).is_some();
+                rig.card = folder_card(place, "/home/me/Documents/letters");
+                rig.draw();
+                let at = format!("{width}x{height} at {scale}");
+                let [run, chat, cancel] =
+                    [Hit::Run(5), Hit::ForChat(5), Hit::Cancel(5)].map(|hit| rig.area(hit));
+                assert!(!command || run.is_some(), "{at}");
+                assert!(chat.is_some() || width < W || height < 560, "{at}");
+                let (Some(run), Some(chat)) = (run, chat) else {
+                    assert_eq!(chat, None, "{at}");
+                    continue;
+                };
+                shown += 1;
+                let cancel = cancel.unwrap_or_default();
+                assert!(chat.0 > 0 && chat.0 + chat.2 < run.0, "{at}");
+                assert!(run.0 + run.2 < cancel.0, "{at}");
+                assert!(cancel.0 + cancel.2 < width * scale, "{at}");
+                assert!(cancel.1 + cancel.3 < height * scale, "{at}");
+            }
+            assert!(shown > 0);
+        }
         Ok(())
     }
 

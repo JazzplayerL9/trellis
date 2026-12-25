@@ -279,6 +279,8 @@ impl WorkshopCall {
             warnings: Vec::new(),
             excerpt: Vec::new(),
             approve,
+            // Never: one approval, one call.
+            chat: None,
         };
         if let WorkshopStep::UseFolder { synced } = &self.step {
             card.details.clone_from(&self.project);
@@ -304,7 +306,8 @@ impl WorkshopCall {
         ) {
             card.warnings.push(
                 "Build tools or other programs run a file with this name by themselves, with all \
-                 your rights.",
+                 your rights. This card shows its first lines at most: read the whole file before \
+                 you build, test, install or run anything in this folder.",
             );
         }
         if matches!(
@@ -489,7 +492,9 @@ mod tests {
         };
         let warns = |step| {
             let card = call("build.rs", step).card_text();
-            card.warnings.concat().contains("by themselves")
+            card.warnings
+                .concat()
+                .contains("read the whole file before")
         };
         assert!(warns(step(true)) && warns(create) && !warns(step(false)));
     }

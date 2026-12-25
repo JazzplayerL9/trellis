@@ -6,6 +6,7 @@
 
 use trellis_proto::ai_conversation::{LAST_USED_FILE, PREVIOUS_DIR, stamp};
 
+use super::commands::{Desk, SETTLED};
 use super::*;
 
 const KEY_N: u32 = 49;
@@ -61,8 +62,8 @@ impl Harness {
             "question {n}"
         );
         assert!(wait_until(|| self.bar().is_none()), "said and done");
-        // The reply ends right after it.
-        thread::sleep(Duration::from_millis(400));
+        // The reply ends right after it, and a test then changes the notes.
+        thread::sleep(Duration::from_secs(1));
         Ok(self.lines("asked").last().cloned().unwrap_or_default())
     }
 
@@ -309,8 +310,10 @@ fn a_reply_and_a_waiting_command_keep_their_conversation() -> TestResult {
     desk.approve()?;
     assert!(!desk.ran());
     thread::sleep(SETTLED);
-    desk.approve()?;
-    assert!(wait_until(|| h.dir.join("ran").exists()));
+    assert!(press_until(
+        || desk.approve(),
+        || h.dir.join("ran").exists()
+    ));
     // Pressed three times beside the command, it has chosen nothing for afterwards either.
     assert!(wait_until(|| !desk.shows_card() || h.shows_reply()));
     thread::sleep(SETTLED);
@@ -379,5 +382,44 @@ fn spoken_words_are_not_sent_unannounced() -> TestResult {
         h.lines("asked").last().map(String::as_str),
         Some("ask --events --previous --origin panel-pasted|A test.")
     );
+    Ok(())
+}
+
+/// Going back to the conversation before ends what the user allowed "for this chat", over the
+/// real supervisor; so does every other change of conversation, which has the same way out.
+#[test]
+fn another_conversation_ends_what_was_allowed_for_this_one() -> TestResult {
+    let desk = Desk::start_allowing("idle-allowed", false, ActionGroup::Open)?;
+    desk.with_notes("Documents", &["a.md", "b.md"])?;
+    assert!(wait_until(|| is_question_token(&desk.token())));
+    desk.open_with_card("~/Documents/a.md");
+    thread::sleep(SETTLED);
+    let [for_chat, _, _] = desk.boxes(true, 3)?[..] else {
+        return Err("three buttons".into());
+    };
+    desk.h.click(for_chat)?;
+    let times = || desk.h.lines("viewed").len();
+    assert!(wait_until(|| times() == 1), "it opens");
+    desk.open("~/Documents/b.md")??;
+    assert!(wait_until(|| times() == 2), "without asking");
+
+    let (first, pid) = (desk.token(), desk.h.lines("provider").concat());
+    desk.h.chord(Some(CTRL), PERIOD)?;
+    assert!(wait_until(|| !running(&pid)), "Stop ends the reply");
+    desk.h.used(PREVIOUS_DIR, 60)?;
+    desk.h.switch()?;
+    assert!(desk.h.says_so());
+    desk.h.type_text("slow")?;
+    desk.h.key(ENTER)?;
+    assert!(wait_until(
+        || is_question_token(&desk.token()) && desk.token() != first
+    ));
+    assert_eq!(
+        desk.h.lines("asked").last().cloned(),
+        Some(format!("{PREVIOUS}slow"))
+    );
+    desk.open_with_card("~/Documents/b.md");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(times(), 2, "asked again");
     Ok(())
 }

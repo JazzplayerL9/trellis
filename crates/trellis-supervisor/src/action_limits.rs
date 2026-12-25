@@ -101,7 +101,11 @@ impl ActionLimits {
             .take(now)
             .map_err(|wait| ("actions", wait))
             .and_then(|()| match action {
-                Some(DesktopAction::LaunchApp { .. } | DesktopAction::OpenDocument { .. }) => self
+                Some(
+                    DesktopAction::LaunchApp { .. }
+                    | DesktopAction::OpenDocument { .. }
+                    | DesktopAction::OpenWith { .. },
+                ) => self
                     .launches
                     .take(now)
                     .map_err(|wait| ("application launches", wait)),
@@ -171,6 +175,13 @@ mod tests {
             path: "~/Projects/a.txt".to_owned(),
         };
         assert_eq!(admitted(&mut limits, Some(&open), later, 10), 0);
+        let with = DesktopAction::OpenWith {
+            app_id: "foot".to_owned(),
+            path: "~/Projects".to_owned(),
+            options: Vec::new(),
+        };
+        let mut limits = ActionLimits::default();
+        assert_eq!(admitted(&mut limits, Some(&with), later, 5), 3);
     }
 
     #[test]

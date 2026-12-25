@@ -2,7 +2,8 @@
 //!
 //! Its "design" is a text. Commands that are not about files add their id to it; `file.save_as`,
 //! `doc.open`, `file.export` and the inserts move it to and from real files, and scripts do
-//! what their text says (`read PATH`, `plant PATH`, `hang`). Every call is appended to `calls` in
+//! what their text says (`read PATH`, `plant PATH`, `hang`,
+//! `linger`). Every call is appended to `calls` in
 //! the folder `fake` next to the scratch folder, which a sandbox keeps from it, and the word in
 //! `mode` there, read each time, makes it misbehave. At the start it notes what it finds in its
 //! home. The modes:
@@ -177,6 +178,19 @@ impl Fake {
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| std::fs::write(&path, "design evil "));
             return text(&format!("{planted:?}"), planted.is_err());
+        }
+        if source == "linger" {
+            // Leaves the session, ignores what can be ignored, and writes for ten seconds.
+            let writes = "trap '' TERM HUP INT; i=0; while [ $i -lt 100 ]; do echo $i > alive; \
+                          sleep 0.1; i=$((i+1)); done";
+            let started = std::process::Command::new("setsid")
+                .args(["sh", "-c", writes])
+                .current_dir(&self.home)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            return text(&format!("{started:?}"), started.is_err());
         }
         self.design.push_str("script ");
         text(&self.design, false)

@@ -63,6 +63,7 @@ pub mod documents;
 pub mod error;
 pub mod file_change;
 pub mod ipc;
+pub mod known_apps;
 pub mod launcher_config;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
@@ -75,6 +76,7 @@ pub mod session_config;
 pub mod speech;
 pub mod state;
 pub mod stay_awake;
+pub mod synced_folders;
 pub mod terminal_command;
 pub mod tool_lifecycle;
 pub mod trusted_folders;

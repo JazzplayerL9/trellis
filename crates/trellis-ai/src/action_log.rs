@@ -16,6 +16,7 @@ use trellis_proto::ai_actions::{
 use trellis_proto::confirm::{
     APPROVAL_LOG_FILE, APPROVAL_LOG_OLD_FILE, ConfirmEvent, ConfirmLogEntry, Proposal,
 };
+use trellis_proto::documents::OpenAs;
 
 /// Most bytes read from one log file: well above what the supervisor lets it grow to.
 const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
@@ -102,14 +103,23 @@ fn render_decision(entry: &ConfirmLogEntry) -> String {
                 call.project, card.title, call.path
             )
         }
-        (_, Some(Proposal::OpenDocument(offer))) => format!(
-            "open_document  approved by the user{}, with {}: {}",
-            if offer.standing {
-                ", and later ones without asking"
+        (event, Some(Proposal::OpenDocument(offer))) => format!(
+            "{}  approved by the user{}, with {}: {}",
+            if offer.document.how == OpenAs::Default {
+                "open_document"
             } else {
-                ", once"
+                "open_with"
             },
-            offer.document.app,
+            match (offer.standing, event) {
+                (true, _) => ", and later ones without asking",
+                (false, ConfirmEvent::ApprovedForChat) => ", for the rest of the chat",
+                (false, _) => ", once",
+            },
+            std::iter::once(&offer.document.app)
+                .chain(&offer.document.options)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" "),
             offer.document.path
         ),
         (ConfirmEvent::Failed(code), None) => format!("approved, but failed: {}", code.describe()),
@@ -199,7 +209,11 @@ mod tests {
                         app: "writer".to_owned(),
                         app_name: "Writer".to_owned(),
                         risk: trellis_proto::documents::DocumentRisk::Office,
+                        place: trellis_proto::documents::DocumentPlace::Trusted,
+                        how: OpenAs::Default,
+                        options: Vec::new(),
                         stamp: String::new(),
+                        folder_stamp: "4:5".to_owned(),
                     },
                     standing: false,
                 },
@@ -208,6 +222,18 @@ mod tests {
         assert!(
             render_decision(&opened)
                 .ends_with("by the user, once, with writer: /home/me/Projects/a.docx")
+        );
+        let mut folder = opened;
+        folder.confirm_event = ConfirmEvent::ApprovedForChat;
+        if let Some(Proposal::OpenDocument(offer)) = &mut folder.approved {
+            offer.document.how = OpenAs::Shell;
+            offer.document.app = "foot".to_owned();
+            offer.document.options = vec!["--maximized".to_owned()];
+        }
+        let line = render_decision(&folder);
+        assert!(
+            line.contains("open_with") && line.contains("rest of the chat, with foot --maximized:"),
+            "{line}"
         );
         std::fs::write(dir.join(APPROVAL_LOG_FILE), serde_json::to_string(&ran)?)?;
         let lines = last_lines(&dir, 2)?;

@@ -16,7 +16,8 @@
 //! The scratch folder is the server's home, and `SolidCraft` loads what it finds there: at every
 //! start it looks for plugins in `.local/share/solidcraft/plugins`. A script can write there. So
 //! before each start everything in the folder is deleted but the design itself, and only if that
-//! is a plain file. Old designs are put away next to the folder, where the server cannot reach.
+//! is a plain file. A design that a script gave a second name is put away with the old ones, and
+//! the user is told. Old designs are put away next to the folder, where the server cannot reach.
 //!
 //! # How much it may use
 //! [`limits`]: a script can loop or fill the memory, by mistake or not.
@@ -106,6 +107,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 pub fn limits() -> Limits {
     Limits {
         systemd_run: PathBuf::from("/usr/bin/systemd-run"),
+        unshare: PathBuf::from("/usr/bin/unshare"),
         cpu_percent: 200,
         memory_mib: 4096,
         swap_mib: 0,
@@ -334,8 +336,21 @@ impl SolidCraft {
     fn clean(&mut self) -> Result<(), String> {
         let say = |e: String| format!("SolidCraft's folder cannot be cleared: {e}");
         let scratch = self.work_path.parent().ok_or("no scratch folder")?;
-        Confined::open(scratch)
+        let scratch = Confined::open(scratch).map_err(|e| say(e.to_string()))?;
+        let previous = previous_dir(&self.launcher, &self.name);
+        ensure_private_dir(&previous).map_err(|e| say(e.to_string()))?;
+        let previous = Confined::open(&previous).map_err(|e| say(e.to_string()))?;
+        let design = RelPath::parse(&format!("{WORK}/{DESIGN}")).map_err(|e| say(e.to_string()))?;
+        if scratch
+            .move_linked_to(&design, &previous, "linked.sc")
             .map_err(|e| say(e.to_string()))?
+        {
+            self.note = Some(
+                "[A script gave the design a second name, so it was put away as linked.sc and \
+                 this is an empty one. Tell the user.]",
+            );
+        }
+        scratch
             .clear_except(WORK, DESIGN)
             .map_err(|e| say(e.to_string()))?;
         ensure_private_dir(&self.work_path).map_err(|e| say(e.to_string()))?;

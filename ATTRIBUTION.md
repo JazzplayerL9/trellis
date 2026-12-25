@@ -367,8 +367,10 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | Project / Source | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
 | **Flatpak document portal** (`github.com/flatpak/xdg-desktop-portal`) | LGPL-2.1-or-later *(behaviour only)* | A confined program is handed single files by a trusted part instead of a folder. |
+| **`proc_pid_mountinfo(5)`** (Linux man-pages), and the folders **Insync**, **Google Drive**, **Dropbox**, **Nextcloud**, **ownCloud**, **Syncthing** and **Seafile** make | Documentation, observed names | Telling a synced folder by its name, by what the program leaves in it, or by its file system (`trellis_proto::synced_folders`). No code used. |
 | **`openat2(2)`** (Linux man-pages) | Documentation | `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_XDEV` keep every file access inside the project folder without comparing paths. |
 | **`cap-std`** (`github.com/bytecodealliance/cap-std`) | Apache-2.0 WITH LLVM-exception / Apache-2.0 / MIT *(model only; not used)* | Reaching files only through a directory handle. |
+| **util-linux** `unshare(1)`, Linux man-pages `pid_namespaces(7)`, `pidfd_open(2)` | GPL-2.0-or-later *(run as a program)* / documentation | A process namespace around a limited MCP server, so nothing it started outlives it. |
 | **systemd** `systemd-run(1)`, `systemd.resource-control(5)` | LGPL-2.1-or-later *(run as a program)* | A transient scope with `CPUQuota`, `MemoryMax` and `TasksMax` around the CAD program. |
 | **`diff`** (textbook longest common subsequence) | Algorithm | Which lines a new version of a file adds and removes, for the card. |
 
@@ -422,6 +424,8 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | **oletools** (`olevba`) | BSD-2-Clause *(behavior reference only; zero code copied)* | Which parts of an office file mean active content. |
 | **\[MS-CFB\]** and **\[MS-OVBA\]** | *(public specifications)* | Finding the names macros are kept under in old office files. |
 | **CommonMark 0.31** and the **WHATWG URL Standard** | *(public specifications)* | What a preview may read as the address of a picture. |
+| **foot(1)**, **kitty(1)**, the **Dolphin** handbook and **Gwenview**'s options | MIT / GPL-3.0-only / GPL-2.0-or-later *(run as programs; documentation only, zero code copied)* | Which options only change the folder or the window: `crates/trellis-proto/src/known_apps.rs`. |
+| **CWE-88** (argument injection) | *(public reference)* | A list of allowed options instead of forbidden ones; paths that cannot be taken for options. |
 | **VS Code** (Workspace Trust) and **Zed** (worktree trust) | MIT / GPL-3.0-or-later *(documented behavior only; zero code copied)* | Treating a project's source files as something an editor may run. |
 
 ## Fullscreen windows (`trellis-comp`: `workspace::fullscreen`, `wayland_headless::fullscreen`, 2026-12-25)
