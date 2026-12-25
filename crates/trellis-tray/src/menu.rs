@@ -174,85 +174,11 @@ pub fn parse_get_layout_reply(body: &Value<'_>) -> Option<(u32, MenuNode)> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use zbus::zvariant::{Array, Dict, Signature, StructureBuilder};
+mod tests {
+    use zbus::zvariant::StructureBuilder;
 
     use super::*;
-
-    /// Builds one `(ia{sv}av)` layout node the way a dbusmenu server sends it.
-    pub fn node(
-        id: i32,
-        props: &[(&str, Value<'static>)],
-        children: Vec<Value<'static>>,
-    ) -> Value<'static> {
-        let mut dict = Dict::new(&Signature::Str, &Signature::Variant);
-        for (k, v) in props {
-            let _ = dict.append(
-                Value::from((*k).to_owned()),
-                Value::Value(Box::new(v.clone())),
-            );
-        }
-        let mut arr = Array::new(&Signature::Variant);
-        for c in children {
-            let _ = arr.append(Value::Value(Box::new(c)));
-        }
-        StructureBuilder::new()
-            .add_field(id)
-            .append_field(Value::Dict(dict))
-            .append_field(Value::Array(arr))
-            .build()
-            .map_or(Value::Bool(false), Value::Structure)
-    }
-
-    fn s(v: &str) -> Value<'static> {
-        Value::from(v.to_owned())
-    }
-
-    /// A nested menu: a label with a mnemonic, a separator, a disabled row, a checkmark, a
-    /// radio, an invisible row, and a submenu with one child.
-    pub fn sample_layout() -> Value<'static> {
-        node(
-            0,
-            &[("children-display", s("submenu"))],
-            vec![
-                node(1, &[("label", s("_Open Vault"))], vec![]),
-                node(2, &[("type", s("separator"))], vec![]),
-                node(
-                    3,
-                    &[("label", s("Locked")), ("enabled", Value::Bool(false))],
-                    vec![],
-                ),
-                node(
-                    4,
-                    &[
-                        ("label", s("Show __hidden")),
-                        ("toggle-type", s("checkmark")),
-                        ("toggle-state", Value::I32(1)),
-                    ],
-                    vec![],
-                ),
-                node(
-                    5,
-                    &[
-                        ("label", s("Mode")),
-                        ("toggle-type", s("radio")),
-                        ("toggle-state", Value::I32(0)),
-                    ],
-                    vec![],
-                ),
-                node(
-                    6,
-                    &[("label", s("Ghost")), ("visible", Value::Bool(false))],
-                    vec![],
-                ),
-                node(
-                    7,
-                    &[("label", s("More")), ("children-display", s("submenu"))],
-                    vec![node(8, &[("label", s("Inner"))], vec![])],
-                ),
-            ],
-        )
-    }
+    use crate::testing::{node, sample_layout, text as s};
 
     #[test]
     fn nested_layout_parses_labels_separators_toggles_and_submenus()

@@ -19,8 +19,8 @@ use super::center::{Action, Center, Content, Event, Expiry, Urgency};
 use super::clean::{clean_body, clean_line};
 use super::hints::Hints;
 use super::rate::RateLimiter;
-use super::{Clock, Shared};
-use crate::tray::icon::{IconImage, IconLookup, IconSearch, load_png, scale_to_fit};
+use super::{Clock, ServerInfo, Shared};
+use trellis_draw::icon::{IconImage, IconLookup, IconSearch, load_png, scale_to_fit};
 
 /// The well-known name and interface.
 pub const BUS_NAME: &str = "org.freedesktop.Notifications";
@@ -51,6 +51,7 @@ pub const CAPABILITIES: &[&str] = &["actions", "body", "icon-static"];
 
 /// The served object.
 struct Server {
+    info: ServerInfo,
     center: Shared,
     clock: Clock,
     limiter: Mutex<RateLimiter>,
@@ -181,7 +182,7 @@ mod object {
         CAPABILITIES, Content, Expiry, Hints, MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, Server,
         SignalEmitter, Urgency, clean_body, clean_line, fdo, interface, parse_actions, pick_icon,
     };
-    use crate::notify::center::CloseReason;
+    use crate::center::CloseReason;
 
     #[interface(name = "org.freedesktop.Notifications")]
     impl Server {
@@ -268,11 +269,10 @@ mod object {
         }
 
         /// Name, vendor, version and specification version.
-        #[allow(clippy::unused_self)]
         const fn get_server_information(
             &self,
         ) -> (&'static str, &'static str, &'static str, &'static str) {
-            ("trellis-shell", "Trellis", env!("CARGO_PKG_VERSION"), "1.2")
+            (self.info.name, self.info.vendor, self.info.version, "1.2")
         }
 
         /// A notification closed; `reason` is a [`CloseReason`] code.
@@ -295,6 +295,7 @@ mod object {
 
 /// What [`run`] serves, and whom it tells.
 pub(super) struct Served<'a> {
+    pub(super) info: ServerInfo,
     pub(super) center: Shared,
     pub(super) clock: Clock,
     pub(super) icons: IconSearch,
@@ -319,6 +320,7 @@ pub(super) async fn run(
 ) -> zbus::Result<()> {
     use std::sync::atomic::Ordering;
     let Served {
+        info,
         center,
         clock,
         icons,
@@ -326,6 +328,7 @@ pub(super) async fn run(
         on_change,
     } = job;
     let server = Server {
+        info,
         center: Arc::clone(&center),
         clock: Arc::clone(&clock),
         limiter: Mutex::default(),

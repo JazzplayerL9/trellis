@@ -16,6 +16,17 @@
 //!
 //! The `trellis-mcp` binary is a command-line front end for inspecting and calling servers.
 //!
+//! ## Without the rest of Trellis
+//! The client needs only a Tokio runtime and two streams (`examples/list_tools.rs`):
+//! * `default-features = false`: [`jsonrpc`], [`protocol`] and [`client`];
+//! * feature `launch`: also [`config`], [`launch`] and [`inside`], which need the
+//!   `trellis-sandbox-exec` program next to the running one, and Linux;
+//! * feature `desktop` (default): also the Blackout errors and the `trellis-mcp` program. No
+//!   Trellis session counts as no Blackout there.
+//!
+//! It speaks to servers over stdio-like streams only, not over HTTP. The crate is not API-stable:
+//! pin the version.
+//!
 //! ## Research notes (AGENTS.md Rule #5)
 //! * **Spec:** MCP `2026-07-28` (stdio transport, `server/discover`, `_meta` per request,
 //!   probe-then-fallback rules) and `2025-11-25` (the `initialize` handshake).
@@ -30,14 +41,19 @@
 //!   does the same: the hint only picks the default, and the user's `mcp.toml` always wins.
 
 pub mod client;
+#[cfg(feature = "launch")]
 pub mod config;
+#[cfg(feature = "launch")]
 pub mod inside;
 pub mod jsonrpc;
+#[cfg(feature = "launch")]
 pub mod launch;
 pub mod protocol;
 
 pub use client::{ClientOptions, McpClient};
+#[cfg(feature = "launch")]
 pub use config::{McpConfig, ServerConfig, ToolDecision};
+#[cfg(feature = "launch")]
 pub use launch::{McpLauncher, ServerProcess};
 pub use protocol::{CallToolResult, Era, Resource, Tool};
 
@@ -101,13 +117,16 @@ pub enum McpError {
     #[error("cannot start the MCP server: {0}")]
     Launch(String),
     /// The supervisor could not be asked about Privacy Blackout.
+    #[cfg(feature = "desktop")]
     #[error("cannot confirm Privacy Blackout is off: {0}")]
     Privacy(#[from] trellis_client::ClientError),
     /// Privacy Blackout is active.
+    #[cfg(feature = "desktop")]
     #[error("Privacy Blackout is active: MCP servers stay stopped")]
     PrivacyBlackout,
 }
 
+#[cfg(feature = "desktop")]
 impl From<trellis_client::BlackoutActive> for McpError {
     fn from(_: trellis_client::BlackoutActive) -> Self {
         Self::PrivacyBlackout

@@ -1,5 +1,22 @@
 //! # `trellis-sandbox` — the boundary between the desktop and AI/MCP helper code
 //!
+//! Runs a program so that it cannot reach files, desktop sockets or the network beyond what it
+//! was granted. It works on its own, without the rest of Trellis:
+//!
+//! - in your own process, just before `exec`: [`SandboxPolicy::baseline`],
+//!   [`SandboxPolicy::validate`], [`enforce::restrict_self`], [`seccomp::install`]
+//!   (`examples/run_confined.rs` is a complete program);
+//! - or through the `trellis-sandbox-exec` program, whose arguments [`LaunchSpec::to_args`] writes.
+//!
+//! ## What it needs
+//! Linux on x86-64 with Landlock ABI 6 (kernel 6.12) or newer, and no privileges. On anything less
+//! it refuses instead of running the program with a weaker sandbox. It uses no crate of ours. Two
+//! names say Trellis: scratch folders in `$HOME` must be below `$XDG_STATE_HOME/trellis/sandboxes`
+//! for the launcher, and a socket handed over is announced in [`IPC_FD_ENV`].
+//!
+//! The crate is not API-stable: pin the version.
+//!
+//! ## Why
 //! Trellis's long-term plan is software made on demand: AI agents, MCP servers and
 //! short-lived generated tools. That code is written by a model and read by nobody, so it
 //! must not be able to do what an ordinary same-UID process can: rewrite

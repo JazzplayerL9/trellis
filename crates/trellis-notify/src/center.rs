@@ -2,7 +2,7 @@
 //!
 //! Pure state with time passed in, shared by the D-Bus thread (which adds and closes
 //! notifications and emits signals) and the Wayland thread (which draws them and reports
-//! clicks); see [`crate::notify`].
+//! clicks); see the [crate docs](crate).
 //!
 //! ## Rules
 //! - A notification is *open* until it expires, is dismissed, or its app closes it. Then it
@@ -23,7 +23,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::tray::icon::IconImage;
+use trellis_draw::icon::IconImage;
+
+/// How long a notification stays when its app does not say, until [`Center::configure`].
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// How many cards are shown at once, until [`Center::configure`].
+pub const DEFAULT_VISIBLE: usize = 5;
 
 /// Most notifications open at once.
 pub const MAX_OPEN: usize = 50;
@@ -243,10 +249,8 @@ impl Center {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            default_timeout: Duration::from_secs(
-                trellis_proto::notifications_config::DEFAULT_NOTIFICATION_TIMEOUT_SECS.into(),
-            ),
-            max_visible: trellis_proto::notifications_config::DEFAULT_NOTIFICATIONS_VISIBLE.into(),
+            default_timeout: DEFAULT_TIMEOUT,
+            max_visible: DEFAULT_VISIBLE,
             open: Vec::new(),
             history: VecDeque::new(),
             last_id: 0,

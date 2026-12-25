@@ -18,6 +18,8 @@
 //! mistakes, not against a hostile caller. Read-only grants inside `$HOME` are allowed because
 //! the supervisor may legitimately share, say, a project directory with a tool.
 
+use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::SandboxError;
@@ -148,26 +150,36 @@ pub struct HostLayout {
 }
 
 impl HostLayout {
-    /// Builds the layout from the calling process's environment: `$HOME`, the Trellis
-    /// runtime directory (see [`trellis_proto::runtime_paths::runtime_base_dir`]), and
+    /// Builds the layout from the calling process's environment: `$HOME`, the private runtime
+    /// directory (`$XDG_RUNTIME_DIR`, or `/tmp/trellis-<uid>` without one), and
     /// `$XDG_STATE_HOME/trellis/sandboxes` (default `~/.local/state/trellis/sandboxes`).
+    ///
+    /// This is what `trellis-sandbox-exec` checks grants against. A program that applies the
+    /// sandbox itself may fill in the fields with places of its own.
     ///
     /// # Errors
     /// Returns [`SandboxError::HostLayout`] if `$HOME` is unset or relative, or the runtime
     /// directory cannot be determined.
     pub fn from_env() -> Result<Self, SandboxError> {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
+        Self::from_lookup(|name| std::env::var_os(name))
+    }
+
+    /// [`HostLayout::from_env`] with the environment as a function.
+    ///
+    /// The two rules here are those of `trellis-proto` (`runtime_paths`, `xdg`), written out so
+    /// that the sandbox can be read without another crate; a test compares them.
+    ///
+    /// # Errors
+    /// See [`HostLayout::from_env`].
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, SandboxError> {
+        let absolute = |name| lookup(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let home = absolute("HOME")
             .ok_or_else(|| SandboxError::HostLayout("HOME is unset or not absolute".to_owned()))?;
-        let runtime_dir = trellis_proto::runtime_paths::runtime_base_dir()
-            .map_err(|err| SandboxError::HostLayout(format!("runtime directory: {err}")))?;
-        let state_home = trellis_proto::xdg::base_dir_from(
-            trellis_proto::xdg::BaseDir::State,
-            std::env::var_os("XDG_STATE_HOME"),
-            Some(home.clone().into_os_string()),
-        )
-        .unwrap_or_else(|| home.join(".local/state"));
+        let runtime_dir = lookup("XDG_RUNTIME_DIR")
+            .and_then(|dir| dir.into_string().ok())
+            .filter(|dir| !dir.trim().is_empty())
+            .map_or_else(fallback_runtime_dir, |dir| Ok(PathBuf::from(dir)))?;
+        let state_home = absolute("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local/state"));
         Ok(Self {
             home,
             runtime_dir,
@@ -188,6 +200,14 @@ impl HostLayout {
                 .unwrap_or_else(|_| self.sandbox_root.clone()),
         })
     }
+}
+
+/// `/tmp/trellis-<uid>`, where Trellis keeps its sockets when there is no `$XDG_RUNTIME_DIR`.
+fn fallback_runtime_dir() -> Result<PathBuf, SandboxError> {
+    let uid = std::fs::metadata("/proc/self")
+        .map_err(|err| SandboxError::HostLayout(format!("runtime directory: {err}")))?
+        .uid();
+    Ok(PathBuf::from(format!("/tmp/trellis-{uid}")))
 }
 
 fn is_system_default(path: &Path) -> bool {

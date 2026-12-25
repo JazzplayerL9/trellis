@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use zbus::zvariant::{Signature, Type};
 
-use crate::tray::icon::{IconImage, MAX_ICON_DIM};
+use trellis_draw::icon::{IconImage, MAX_ICON_DIM};
 
 /// Longest string hint kept, in bytes (longer ones are ignored; they name files and icons).
 const MAX_HINT_STRING: usize = 4096;
@@ -72,7 +72,8 @@ impl RawImage<'_> {
         for row in self.data.chunks(stride).take(rows) {
             for px in row.get(..row_len)?.chunks_exact(pixel) {
                 let at = |i: usize| px.get(i).copied().unwrap_or(u8::MAX);
-                let color = egui::Color32::from_rgba_unmultiplied(at(0), at(1), at(2), at(3));
+                let color =
+                    trellis_draw::Color32::from_rgba_unmultiplied(at(0), at(1), at(2), at(3));
                 bgra.extend_from_slice(&[color.b(), color.g(), color.r(), color.a()]);
             }
         }

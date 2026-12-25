@@ -14,7 +14,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, interface};
 
 use super::icon::IconSearch;
-use super::menu::tests::sample_layout;
+use super::testing::sample_layout;
 use super::{ItemStatus, TrayCommand, TrayHandle, TrayModel, spawn_tray_on};
 
 pub(super) type TestResult = Result<(), Box<dyn std::error::Error>>;

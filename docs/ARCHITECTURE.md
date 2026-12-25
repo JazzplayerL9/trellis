@@ -121,13 +121,13 @@ A single typed pub/sub daemon mediating between GNU/Linux, local UI, Living Apps
 ---
 
 ### 3.3 Immediate-Mode Shell & Live Mutability (`trellis-shell` + `trellis-rhai-host`)
-Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repainting** (rendering only on input, active animations, or State Graph deltas to keep idle power draw low on laptops).
+Built on **`smithay-client-toolkit` and `wl_shm` buffers drawn by the processor** (`egui` + `wgpu` only for the optional preview window, feature `preview`) with **event-driven repainting** (rendering only on input, active animations, or State Graph deltas to keep idle power draw low on laptops).
 
 **Bar event loop (implemented).** The `--layer-shell` bar sleeps in one `poll` (`crates/trellis-shell/src/bar_loop.rs`) until the compositor, the supervisor, the tray, a notification, a watched file (stay-awake status, screen brightness) or the clock's next change wakes it; an idle bar wakes once a minute for its clock, or every 20 s while its colors follow the daylight.
 
-**System tray (implemented).** `trellis-shell --layer-shell` runs a `StatusNotifierItem` tray (`crates/trellis-shell/src/tray/`): one `zbus` thread serves `org.kde.StatusNotifierWatcher` when no other process owns it, registers as a host either way, keeps item properties and decoded icons in a shared model, and carries out clicks and `com.canonical.dbusmenu` calls; the bar's Wayland thread draws the icons (`tray` module, left of the clock) and shows menus in a full-output `overlay` layer surface with exclusive keyboard. *(Planned: SVG icons, the `org.freedesktop` watcher flavour.)*
+**System tray (implemented).** `trellis-shell --layer-shell` runs a `StatusNotifierItem` tray (`crates/trellis-tray`, drawn by `trellis-shell`): one `zbus` thread serves `org.kde.StatusNotifierWatcher` when no other process owns it, registers as a host either way, keeps item properties and decoded icons in a shared model, and carries out clicks and `com.canonical.dbusmenu` calls; the bar's Wayland thread draws the icons (`tray` module, left of the clock) and shows menus in a full-output `overlay` layer surface with exclusive keyboard. *(Planned: SVG icons, the `org.freedesktop` watcher flavour.)*
 
-**Notifications and on-screen display (implemented).** `trellis-shell --layer-shell` serves `org.freedesktop.Notifications` (`crates/trellis-shell/src/notify/`) from its own `zbus` thread when the name is free. A mutex-guarded `Center` holds open notifications, timers, history and do-not-disturb; the bar draws the cards in a `trellis-notifications` layer surface with an input region per card, which `trellis-comp` honours when hit-testing layer surfaces. `PrivacyState::session_locked` (protocol 0.1.2) tells the shell about a lock even when it causes no blackout, so popups are held; during Privacy Blackout the compositor refuses captures, so cards stay visible only to the user. `osd.rs` shows volume (from `AudioState`) and brightness (from `/sys/class/backlight`) changes in a `trellis-osd` surface that takes no input.
+**Notifications and on-screen display (implemented).** `trellis-shell --layer-shell` serves `org.freedesktop.Notifications` (`crates/trellis-notify`) from its own `zbus` thread when the name is free. A mutex-guarded `Center` holds open notifications, timers, history and do-not-disturb; the bar draws the cards in a `trellis-notifications` layer surface with an input region per card, which `trellis-comp` honours when hit-testing layer surfaces. `PrivacyState::session_locked` (protocol 0.1.2) tells the shell about a lock even when it causes no blackout, so popups are held; during Privacy Blackout the compositor refuses captures, so cards stay visible only to the user. `osd.rs` shows volume (from `AudioState`) and brightness (from `/sys/class/backlight`) changes in a `trellis-osd` surface that takes no input.
 
 | Tier | Mechanism | Target Reload Speed | Safety Mechanism |
 | :--- | :--- | :--- | :--- |
@@ -348,10 +348,11 @@ Triggered via hardcoded compositor hotkey or automatically upon screen lock (`ex
 ## 4. Proposed Rust Workspace Layout
 
 This is the target. Today's crates are listed in the [README](../README.md#how-it-is-built):
-`trellis-client`, `trellis-sandbox`, `trellis-shot`, `trellis-speak`, `trellis-workshop` and
-`trellis-test-support` have been added; `trellis-rescue-tui` and `trellis-safe-shell` are programs
-inside `trellis-boot-guard` and `trellis-shell`; and `trellis-craft`, `trellis-app-sdk`,
-`trellis-voice` and `trellis-greeter` do not exist yet.
+`trellis-client`, `trellis-draw`, `trellis-lock`, `trellis-notify`, `trellis-sandbox`,
+`trellis-shot`, `trellis-speak`, `trellis-tray`, `trellis-workshop` and `trellis-test-support` have
+been added; `trellis-rescue-tui` and `trellis-safe-shell` are programs inside `trellis-boot-guard`
+and `trellis-shell`; and `trellis-craft`, `trellis-app-sdk`, `trellis-voice` and `trellis-greeter`
+do not exist yet.
 
 ```text
 trellis/
@@ -364,7 +365,7 @@ trellis/
 │   ├── trellis-rescue-tui/        # Minimal TTY recovery console for broken boot/GPU/Wayland states (local LLM & rollback)
 │   ├── trellis-mcp/               # Bidirectional MCP engine (stdio/HTTP Client, Inbound Desktop MCP Server, keyring/policy)
 │   ├── trellis-craft/             # Craft & Graft engine (REA-style MCP inspector, MECHANICS/ATTRIBUTION generator, headless + AccessKit verification runner)
-│   ├── trellis-shell/             # Main egui+wgpu layer-shell (Bar + AI Quota Pill, Launcher, App Manager, Notifs, Quick Settings, Tray, Polkit, Lock, Screenshot, Wallpaper, AI Console)
+│   ├── trellis-shell/             # Main layer-shell program (Bar + AI Quota Pill, Launcher, App Manager, Notifs, Quick Settings, Tray, Polkit, Lock, Screenshot, Wallpaper, AI Console)
 │   ├── trellis-rhai-host/         # Sandboxed Rhai -> egui + egui_plot + State Graph runtime & ephemeral app host
 │   ├── trellis-app-sdk/           # Shared Living App SDK (live theme sync, AccessKit/egui_mcp endpoint, pipe API, Bubblewrap/Landlock manifest harness)
 │   ├── trellis-safe-shell/        # Minimal recovery shell & fallback screen locker

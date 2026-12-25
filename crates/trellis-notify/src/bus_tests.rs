@@ -14,11 +14,17 @@ use zbus::zvariant::{StructureBuilder, Value};
 use super::center::{Badge, CLICK_GUARD, View};
 use super::rate::SENDER_BURST;
 use super::service::{BUS_NAME, MAX_BODY, OBJECT_PATH};
-use super::{NotifyHandle, spawn_on};
-use crate::tray::icon::IconSearch;
+use super::{NotifyHandle, ServerInfo, spawn};
+use trellis_draw::icon::IconSearch;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Hints<'a> = HashMap<&'a str, Value<'a>>;
+
+const SERVER: ServerInfo = ServerInfo {
+    name: "a-server",
+    vendor: "A Vendor",
+    version: "7.1",
+};
 
 /// A clock tests move by hand.
 #[derive(Clone, Default)]
@@ -27,7 +33,8 @@ struct FakeClock(Arc<AtomicU64>);
 impl FakeClock {
     fn spawn(&self, bus: &PrivateBus) -> NotifyHandle {
         let millis = Arc::clone(&self.0);
-        spawn_on(
+        spawn(
+            SERVER,
             Some(bus.address().to_owned()),
             IconSearch::new(Vec::new(), Vec::new(), None),
             Arc::new(move || Duration::from_millis(millis.load(Ordering::Acquire))),
@@ -137,7 +144,7 @@ async fn notify_replace_expire_and_close_with_their_signals() -> TestResult {
 
     let info = app.call("GetServerInformation", &()).await?;
     let info: (String, String, String, String) = info.body().deserialize()?;
-    assert_eq!((info.0.as_str(), info.3.as_str()), ("trellis-shell", "1.2"));
+    assert_eq!((info.0.as_str(), info.3.as_str()), ("a-server", "1.2"));
     let caps = app.call("GetCapabilities", &()).await?;
     let caps: Vec<String> = caps.body().deserialize()?;
     assert_eq!(caps, vec!["actions", "body", "icon-static"]);

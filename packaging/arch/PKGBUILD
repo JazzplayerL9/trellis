@@ -1,0 +1,97 @@
+# Builds Trellis Desktop from a release tag, with everything an ordinary day needs:
+#
+#     cd packaging/arch && makepkg -si
+#
+# For a new release: set pkgver, reset pkgrel, run `updpkgsums`.
+pkgname=trellis-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Tiling Wayland desktop with an AI assistant'
+arch=('x86_64')
+url='https://github.com/JazzplayerL9/trellis'
+license=('MIT')
+depends=(
+    # Libraries.
+    'dbus' 'glibc' 'libdrm' 'libgcc' 'libinput' 'libxkbcommon' 'mesa' 'pam' 'seatd' 'sqlite'
+    'systemd-libs' 'wayland'
+    # Text.
+    'fontconfig' 'noto-fonts'
+    # Super+Enter, Super+R, and safe mode, which runs in the terminal.
+    'foot' 'bemenu-wayland' 'j4-dmenu-desktop'
+    # Volume, brightness and media keys; sound itself.
+    'pipewire' 'pipewire-pulse' 'wireplumber' 'brightnessctl' 'playerctl'
+    # Battery in the bar.
+    'upower'
+    # Programs asking for the administrator's password.
+    'polkit' 'polkit-gnome'
+    # Messages from the desktop itself (notify-send).
+    'libnotify'
+    # Programs that still use X11.
+    'xorg-xwayland'
+    # File dialogs, links and dark mode for sandboxed programs and browsers.
+    'xdg-desktop-portal' 'xdg-desktop-portal-gtk'
+)
+makedepends=('git' 'rust')
+optdepends=(
+    'network-manager-applet: Wi-Fi in the tray'
+    'blueman: Bluetooth in the tray'
+    'power-profiles-daemon: power profiles in the bar'
+    'fprintd: unlocking with a fingerprint'
+    'whisper-cpp: talking to the AI (run trellis-voice-setup once)'
+    'bubblewrap: sandbox for the commands of Workshop fixes'
+    'socat: needed by the same sandbox'
+    'shpool: programs in terminals survive trellis-reload (AUR)'
+)
+conflicts=('trellis-desktop-git' 'trellis-desktop-local')
+backup=('etc/pam.d/trellis-lock')
+source=("trellis::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+# scripts/check-package.sh compares this with the programs the workspace builds.
+_programs=(
+    trellis-ai
+    trellis-awake
+    trellis-boot-guard
+    trellis-comp
+    trellis-conjure
+    trellis-desktop-mcp
+    trellis-lock
+    trellis-mcp
+    trellis-rescue-tui
+    trellis-safe-shell
+    trellis-sandbox-exec
+    trellis-shell
+    trellis-shot
+    trellis-speak
+    trellis-supervisor
+    trellis-workbench-mcp
+    trellis-workshop
+)
+
+prepare() {
+    cd trellis
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+# Needs the network: the voice's build script downloads ONNX Runtime. The tests run in CI.
+build() {
+    cd trellis
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR="$srcdir/target"
+    # Keep the builder's paths out of the programs.
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build"
+    RUSTFLAGS+=" --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry=/cargo"
+    cargo build --frozen --release --workspace
+}
+
+package() {
+    cd trellis
+    install -Dm755 -t "$pkgdir/usr/bin" "${_programs[@]/#/$srcdir/target/release/}" \
+        systemd/trellis-session systemd/trellis-reload scripts/trellis-voice-setup
+    install -Dm644 systemd/trellis-lock.pam "$pkgdir/etc/pam.d/trellis-lock"
+    install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" systemd/trellis.desktop
+    install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" systemd/trellis-portals.conf
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/user" systemd/*.service systemd/*.target
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE ATTRIBUTION.md
+}

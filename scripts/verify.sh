@@ -10,11 +10,24 @@ if [ "${1:-}" = "--online" ]; then
     OFFLINE=""
 fi
 
+echo "==> crate boundaries"
+./scripts/check-deps.sh
+
+echo "==> package recipe"
+./scripts/check-package.sh
+
 echo "==> cargo fmt --check"
 cargo fmt --all --check
 
 echo "==> cargo clippy (all targets, all features, -D warnings)"
 cargo clippy --workspace --all-targets --all-features $OFFLINE -- -D warnings
+
+# What `--all-features` and the default build do not cover: each piece without its features.
+echo "==> cargo clippy (pieces without their features)"
+for piece in "trellis-draw" "trellis-speak" "trellis-mcp" "trellis-mcp --features launch"; do
+    # shellcheck disable=SC2086
+    cargo clippy -p $piece --no-default-features --all-targets $OFFLINE -- -D warnings
+done
 
 echo "==> cargo test"
 cargo test --workspace $OFFLINE

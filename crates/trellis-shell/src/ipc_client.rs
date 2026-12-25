@@ -67,6 +67,8 @@ pub struct LiveShellState {
     /// The bar's stay-awake indicator, read from the compositor's status file
     /// ([`crate::layer_shell::stay_awake_label_from_file`]); `None` hides it.
     pub stay_awake_label: Option<&'static str>,
+    /// What the source of `snapshot` can tell; the bar leaves out the rest.
+    pub caps: crate::desktop_source::Caps,
 }
 
 /// Applies an incoming [`StateDelta`] onto `snapshot` in place.

@@ -1,6 +1,6 @@
 [package]
 name = "trellis-shell"
-description = "Immediate-mode egui + wgpu desktop shell and hot-reload status bar for Trellis Desktop"
+description = "Status bar, lock screen, chat panel, widgets and other surfaces of Trellis Desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,34 +19,43 @@ path = "src/bin/safe_shell.rs"
 [lints]
 workspace = true
 
+[features]
+# `trellis-shell` without a mode: the bar in an ordinary window, drawn with `eframe` and `wgpu`.
+# Nothing else uses those two.
+preview = ["dep:eframe"]
+
 [dependencies]
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 clap.workspace = true
-eframe.workspace = true
+eframe = { workspace = true, optional = true }
 egui.workspace = true
-harfrust.workspace = true
-skrifa.workspace = true
 rustix = { workspace = true, features = ["event", "time"] }
 smithay-client-toolkit = { workspace = true, features = ["calloop"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+trellis-draw = { workspace = true, features = ["text"] }
 trellis-proto = { workspace = true, features = ["tokio"] }
+trellis-lock.workspace = true
+trellis-notify.workspace = true
+trellis-tray.workspace = true
 trellis-rhai-host = { path = "../trellis-rhai-host" }
 vello_cpu.workspace = true
-zbus.workspace = true
 png.workspace = true
-futures-util.workspace = true
 wayland-client.workspace = true
 libc = "0.2"
 notify.workspace = true
-xkbcommon = { version = "0.8", default-features = false }
+xkbcommon.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
+zbus.workspace = true
+trellis-tray = { workspace = true, features = ["testing"] }
+trellis-draw = { workspace = true, features = ["testing"] }
 trellis-client.workspace = true
 rusqlite.workspace = true
 trellis-ai = { path = "../trellis-ai" }
