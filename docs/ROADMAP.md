@@ -9,7 +9,6 @@ what was.
 On branches, not in `dev`:
 
 - **Widgets out of the way:** one key that hides them all, and stepping aside for a fullscreen window.
-- **Fullscreen windows.**
 - **Opening documents** in trusted folders at the AI's request.
 - **Push-to-talk.**
 - **MCP servers for the AI** in separate workshop chats, which cannot reach the user's files, memory, calendar or the web.

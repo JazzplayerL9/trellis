@@ -17,7 +17,6 @@ use of `trellis-conjure` on the laptop. `cargo mutants` and Miri were not run fo
 Being built on branches, not in `dev`:
 
 - One key that hides all widgets, and floating ones stepping aside for a fullscreen window
-- Fullscreen windows: the compositor has ignored these requests so far
 - The AI opening documents in trusted folders without a question
 - Push-to-talk
 - MCP servers for the AI (CAD, 3D printers) in separate workshop chats
@@ -66,6 +65,7 @@ On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
 - AI memory with a real model
 - The new tools drawer, its battery cost, and timers of widgets kept only there
 - A terminal command proposed by a real model and approved on the card
+- Fullscreen: browser video, `F11`, `Super+Shift+F`, an X11 game, and what shows above it
 - The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; a dark tray icon (KeePassXC); `LockedHint` with the real logind
 
 ## Open problems
@@ -79,6 +79,7 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - Privacy Blackout does not freeze helper processes (cgroups), mute the microphone, cut the network or stop other programs. `PrivacyGate` has rules for clipboard observation (data-control) and synthetic input (virtual keyboard and pointer), but the compositor offers neither protocol, so nothing uses those rules yet; whoever adds the protocols must connect them. `trellis-sandbox` sets no memory, CPU or process limits.
 
 **Compositor**
+- Fullscreen is not kept across a reload and has no direct scanout; the output a client asks for is ignored.
 - Fractional or mismatched `wl_shm` buffer scale; popup keyboard grabs; no question before `Super+Shift+E`.
 - Popups do not follow a window while it animates. Click order between floating X11 and Wayland windows can differ from paint order.
 - X11: `move_request` and `resize_request` need checking for interactive moves; HiDPI drawing needs confirming on hardware.
@@ -141,7 +142,8 @@ checked. The full text of Session 19 and earlier is in the
 | :-- | :-- | :-- |
 | Rare failures of `shm_upload_gles` were flaws in the tests, not stale pixels: two draws straddled a minute of the bar clock, and parallel tests closed the EGL display they share. `look_gles` had the second one too | full `verify.sh`; 760 clean runs; a broken partial upload is still caught | branch `fix-partial-upload` |
 | Power menu: a short press of the power button or `Super+Escape` opens Lock, Sleep, Restart, Shut down, Log out | full `verify.sh`; 37 deliberate breaks caught; not tried on hardware | `2b8bd98`, merge `a6671f2` |
-| Terminal commands: the AI proposes one, a card shows the exact command and folder, and only a click on Run or `Ctrl+Enter` runs it. Two independent security reviews, their findings fixed | full `verify.sh`; deliberate breaks caught but for one still being looked at (`Ctrl+Enter` ignoring the focus rule) | `06bcd62`, `7fbf7bd`, merge `73c598b` |
+| Fullscreen windows: `Super+Shift+F` and requests of Wayland and X11 apps. The focused window decides what covers the screen; bar and floated widgets go below, cards, overlays and menus stay above | full `verify.sh`; 24 of 25 breaks caught, one has no visible effect | `0d45bee`, `77f5f19` |
+| Terminal commands: the AI proposes one, a card shows the exact command and folder, and only a click on Run or `Ctrl+Enter` runs it. Two independent security reviews, their findings fixed | full `verify.sh`; deliberate breaks caught, but for one whose rule a second check now enforces as well | `06bcd62`, `7fbf7bd`, merge `73c598b` |
 | Widgets used inside the drawer; timers that notify after it closed (`alert_at`); locked sessions refuse the AI's widget tools; reviewed | full `verify.sh`; 32 breaks caught | `45809b1`, `6fb7bbf`, merge `fab29ec` |
 | Tools drawer rebuilt: a widget is in the user's tools or not, and on the screen or not; live previews, Recently closed, Deleted with a day to undo; the AI cannot keep, float or delete. The old volume and power buttons are gone (the bar and keys have them). Independent security review, its findings fixed | full `verify.sh`; 57 breaks caught; upgrade and downgrade tried on a copy of a real archive | `f21ab1c`, `ae372a3`, merge `684e8f0` |
 | Small fixes: the bar sleeps until something changes (headless: 154 wake-ups in 4 s before, 0 after), dark tray icons are lightened, started commands are reaped, logind learns about the lock | full `verify.sh`; 10 breaks caught | `4dbbd62` to `ed749df`, merge `d214bf4` |

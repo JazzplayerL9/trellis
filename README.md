@@ -204,7 +204,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 windows with the mouse, configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
-**In progress:** push-to-talk, fullscreen windows, and MCP servers in separate workshop chats. See the [roadmap](./docs/ROADMAP.md).
+**In progress:** push-to-talk, and MCP servers in separate workshop chats. See the [roadmap](./docs/ROADMAP.md).
 
 ## Widgets made by the AI
 
