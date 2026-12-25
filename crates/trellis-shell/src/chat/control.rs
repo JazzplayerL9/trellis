@@ -139,6 +139,19 @@ impl Instance {
         })
     }
 
+    /// Calls `on_toggle` when another start asks for the window that is open already, for a
+    /// program the compositor sends nothing to (the drawer). Every other message is ignored.
+    ///
+    /// # Errors
+    /// The I/O error if the socket cannot be shared with the thread.
+    pub fn on_toggle(&self, on_toggle: impl Fn() + Send + 'static) -> io::Result<()> {
+        self.listen(None, move |heard| {
+            if let Heard::Toggle(_) = heard {
+                on_toggle();
+            }
+        })
+    }
+
     /// Calls `on_signal` for every message from now on, on a thread of its own. `compositor` is
     /// the process to believe.
     ///
@@ -359,6 +372,26 @@ mod tests {
         assert!(ends_soon(pid.trim()));
         assert_eq!(never_read.recv_timeout(Duration::from_secs(5))?, lock);
         drop(microphone);
+        Ok(())
+    }
+
+    #[test]
+    fn a_program_the_compositor_never_calls_hears_toggles_only() -> TestResult {
+        let dir = Dir::new("toggles")?;
+        let Claim::First(first) = Instance::claim(&dir.0, "wayland-t", TOGGLE)? else {
+            return Err("nobody else runs".into());
+        };
+        let (tx, rx) = mpsc::channel();
+        first.on_toggle(move || {
+            let _ = tx.send(());
+        })?;
+        let sender = UnixDatagram::unbound()?;
+        for action in [ChatAction::Hide, ChatAction::Talk, ChatAction::Toggle] {
+            let signal = ChatSignal { action, ..TOGGLE };
+            sender.send_to(signal.encode().as_bytes(), socket_path(&dir.0, "wayland-t"))?;
+        }
+        rx.recv_timeout(Duration::from_secs(5))?;
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         Ok(())
     }
 
