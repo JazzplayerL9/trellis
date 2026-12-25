@@ -284,7 +284,11 @@ impl LayerBarState {
 
         let (snapshot, stay_awake) = self.shared.lock().map_or_else(
             |_| (StateSnapshot::default(), None),
-            |g| (g.snapshot.clone(), g.stay_awake.clone()),
+            |g| {
+                let mut snapshot = g.snapshot.clone();
+                g.caps.limit(&mut snapshot.config.bar);
+                (snapshot, g.stay_awake.clone())
+            },
         );
         self.cup.heard(stay_awake.as_ref());
         let theme = ResolvedTheme::current(&snapshot.config.theme);

@@ -15,6 +15,7 @@
 //!   health alert badge, and clock.
 //! - [`bar_loop`]: the event loop of the `--layer-shell` bar; it sleeps until something it shows
 //!   changes.
+//! - [`desktop_source`]: who tells the bar about the desktop. So far the supervisor alone.
 //! - [`status_icons`]: The bar's vector icons, the state tables that pick them, and the full
 //!   words for their tooltips.
 //! - [`ipc_client`]: Reconnecting asynchronous client for `trellis-supervisor` that merges
@@ -43,6 +44,7 @@ pub mod bar;
 pub mod bar_loop;
 pub mod chat;
 pub mod controls;
+pub mod desktop_source;
 pub mod gallery;
 pub mod ipc_client;
 pub mod launcher;

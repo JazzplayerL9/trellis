@@ -37,7 +37,8 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use trellis_proto::config::{BarModule, ThemeConfig};
 
-use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
+use crate::desktop_source::{DesktopSource, TrellisSource};
+use crate::ipc_client::LiveShellState;
 use crate::layer_shell::{LayerShellClient, LayerShellError, stay_awake_from_file};
 use crate::notify::{self, monotonic_clock};
 use crate::osd::{BACKLIGHT_POLL, BACKLIGHT_ROOT};
@@ -298,13 +299,25 @@ pub fn run_bar(
     options: &BarOptions,
     shared: &Arc<Mutex<LiveShellState>>,
 ) -> Result<(), LayerShellError> {
+    let socket = options.supervisor_socket.clone();
+    run_bar_from(Box::new(TrellisSource { socket }), options, shared)
+}
+
+/// [`run_bar`] with another source of the desktop's state than the supervisor.
+///
+/// # Errors
+/// As [`run_bar`].
+pub fn run_bar_from(
+    source: Box<dyn DesktopSource>,
+    options: &BarOptions,
+    shared: &Arc<Mutex<LiveShellState>>,
+) -> Result<(), LayerShellError> {
     let waker = Arc::new(Waker::new().map_err(LayerShellError::Wait)?);
     let on_change = Arc::clone(&waker);
-    spawn_ipc_thread(
-        options.supervisor_socket.clone(),
-        Arc::clone(shared),
-        move || on_change.redraw(),
-    );
+    if let Ok(mut state) = shared.lock() {
+        state.caps = source.caps();
+    }
+    source.start(Arc::clone(shared), Box::new(move || on_change.redraw()));
     let mut client = connect_with_retry(options, shared)?;
     client.set_osd_sources(monotonic_clock(), options.backlight_root.clone());
     if let Some(status) = &options.stay_awake_status {
