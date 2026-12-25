@@ -696,3 +696,35 @@ fn a_failure_is_remembered_until_the_script_changes() -> TestResult {
     assert!(error.starts_with("a b"), "{error}");
     Ok(())
 }
+
+#[test]
+fn a_temporary_widget_stays_until_its_timer_was_told() -> TestResult {
+    use trellis_rhai_host::storage::Alert;
+    let home = Home::new()?;
+    let store = home.open()?;
+    let now = Utc::now();
+    let made = store.create_off_screen(new("Tea", "1"), now)?;
+    assert!(!made.on_screen);
+    let alert = |at: chrono::DateTime<Utc>| -> Result<WidgetStorage, String> {
+        let mut storage = WidgetStorage::default();
+        storage.set_alert(Some(&Alert {
+            at: at.timestamp(),
+            text: "Tea".to_owned(),
+        }))?;
+        Ok(storage)
+    };
+    store.set_storage(made.id, &alert(now + TimeDelta::hours(30))?)?;
+    // Also when it is over: until somebody has told the user.
+    for hours in [25, 31, 300] {
+        store.put_away_expired(now + TimeDelta::hours(hours))?;
+        assert_eq!(slugs(&store)?, ["tea"]);
+    }
+    store.set_storage(made.id, &WidgetStorage::default())?;
+    store.put_away_expired(now + TimeDelta::hours(31))?;
+    assert_eq!(slugs(&store)?, Vec::<String>::new());
+
+    // One that ended while the widget was closed is not brought up again.
+    store.set_storage(made.id, &alert(now - TimeDelta::hours(1))?)?;
+    assert_eq!(store.show(made.id, now)?.storage.alert(), None);
+    Ok(())
+}

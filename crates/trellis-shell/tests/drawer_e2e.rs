@@ -20,7 +20,9 @@ use trellis_comp::headless_render::Framebuffer;
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::ai_events::{AiEvent, encode_line};
 use trellis_proto::config::{AiProvider, RgbaColor};
-use trellis_proto::{ClientRole, IpcRequest, IpcResponse, PrivacyState, TrellisConfig};
+use trellis_proto::{
+    ClientRole, IpcRequest, IpcResponse, OutputState, PrivacyState, TrellisConfig, WmState,
+};
 use trellis_rhai_host::{NewWidget, WidgetStore};
 use trellis_shell::ResolvedTheme;
 use trellis_shell::gallery::model::{Button, Gate, Model, Target};
@@ -98,6 +100,11 @@ impl Harness {
             env!("CARGO_BIN_EXE_trellis-shell")
         );
         install_executable(&dir.join("shell"), drawer.as_bytes())?;
+        // Stands in for `notify-send`: a test must not reach the user's own desktop.
+        let notify = format!(
+            "#!/bin/sh\nif [ -e '{at}/deaf' ]; then rm '{at}/deaf'; exit 1; fi\nprintf '%s|' \"$@\" >> '{at}/notified'\n"
+        );
+        install_executable(&dir.join("notify"), notify.as_bytes())?;
         let config = TrellisConfig::default();
         let mut server =
             HeadlessWaylandServer::bind_in_dir(&dir, DISPLAY, config.clone(), 1280, 720)?;
@@ -159,6 +166,7 @@ impl Harness {
             .env("XDG_RUNTIME_DIR", &self.dir)
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
             .env("XDG_DATA_HOME", self.dir.join("data"))
+            .env("TRELLIS_NOTIFY_CMD", self.dir.join("notify"))
             .stdin(Stdio::null())
             .spawn()?;
         self.host = Some(host);
@@ -191,12 +199,17 @@ impl Harness {
         ask(&socket_path(&self.dir, DISPLAY), request)
     }
 
-    fn pixel(&self, x: i32, y: i32) -> Option<RgbaColor> {
+    fn frame(&self) -> Option<Framebuffer> {
         let mut fb = Framebuffer::new(1280, 720, EMPTY);
         let guard = self.srv.lock().ok()?;
         guard.state().composite_shm_overlays(&mut fb);
         drop(guard);
-        fb.get_pixel(u32::try_from(x).ok()?, u32::try_from(y).ok()?)
+        Some(fb)
+    }
+
+    fn pixel(&self, x: i32, y: i32) -> Option<RgbaColor> {
+        self.frame()?
+            .get_pixel(u32::try_from(x).ok()?, u32::try_from(y).ok()?)
     }
 
     fn is_open(&self) -> bool {
@@ -280,15 +293,26 @@ impl Harness {
 
     /// The drawer as it must look now, unscrolled.
     fn drawer(&self) -> Result<View, Box<dyn std::error::Error>> {
+        self.drawer_with(None)
+    }
+
+    /// The same with this widget open.
+    fn drawer_with(&self, open: Option<i64>) -> Result<View, Box<dyn std::error::Error>> {
         let mut model = Model::default();
         model.set_gate(Gate::Open);
-        model.take(
+        let look = |open: Option<i64>| {
             self.ask(&Request::Look {
                 want: Vec::new(),
+                open: open.map(|id| (id, 0)),
                 scale: 1,
-            })?,
-            Instant::now(),
-        );
+            })
+        };
+        model.take(look(None)?, Instant::now());
+        if let Some(id) = open {
+            let later = Instant::now() + Duration::from_secs(9);
+            model.activate(Target::Widget(id, Button::Open), later);
+            model.take(look(open)?, later);
+        }
         let config = TrellisConfig::default().theme;
         let look = Look {
             text: TextRenderer::system(&config.font_family),
@@ -324,6 +348,41 @@ impl Harness {
             .runtime
             .block_on(self.broker.handle_request(ClientRole::Compositor, request));
         assert!(matches!(answer, IpcResponse::Ok), "{answer:?}");
+    }
+
+    /// Says that this is what the windows are.
+    fn windows(&self, windows: &serde_json::Value) -> TestResult {
+        let wm = WmState {
+            outputs: vec![OutputState::default()],
+            windows: serde_json::from_value(windows.clone())?,
+            ..WmState::default()
+        };
+        let request = IpcRequest::PublishWmState(wm);
+        let answer = self
+            .runtime
+            .block_on(self.broker.handle_request(ClientRole::Compositor, request));
+        assert!(matches!(answer, IpcResponse::Ok), "{answer:?}");
+        Ok(())
+    }
+
+    /// `Super+Shift+W`.
+    fn hide_or_show(&self) -> TestResult {
+        self.srv
+            .lock()
+            .map_err(|_| "compositor mutex poisoned")?
+            .simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('w'))?;
+        Ok(())
+    }
+
+    /// How many pixels anything covers, the pointer included.
+    fn covered(&self) -> usize {
+        let Some(frame) = self.frame() else {
+            return 0;
+        };
+        let spots = (0..1280).flat_map(|x| (0..720).map(move |y| (x, y)));
+        spots
+            .filter(|(x, y)| frame.get_pixel(*x, *y).is_some_and(|p| p != EMPTY))
+            .count()
     }
 
     fn lines(&self, file: &str) -> Vec<String> {
@@ -499,6 +558,7 @@ fn a_blackout_hides_the_widgets_from_the_drawer_and_refuses_every_change() -> Te
     h.open()?;
     let look = Request::Look {
         want: vec![(id, 0)],
+        open: None,
         scale: 1,
     };
     assert!(wait_until(|| h
@@ -529,7 +589,10 @@ fn a_blackout_hides_the_widgets_from_the_drawer_and_refuses_every_change() -> Te
             id,
             act: Act::Close,
         },
-        Request::Add("System".to_owned()),
+        Request::Add {
+            title: "System".to_owned(),
+            on_screen: true,
+        },
         Request::Undo,
     ] {
         assert_eq!(h.ask(&request)?, hidden, "{request:?}");
@@ -555,6 +618,7 @@ fn a_widget_off_the_screen_costs_nothing_until_the_drawer_shows_it() -> TestResu
     assert!(wait_until(|| h
         .ask(&Request::Look {
             want: vec![],
+            open: None,
             scale: 1
         })
         .is_ok_and(|r| r.tools.iter().any(|t| !t.on_screen))));
@@ -567,6 +631,7 @@ fn a_widget_off_the_screen_costs_nothing_until_the_drawer_shows_it() -> TestResu
     let picture = || {
         let look = Request::Look {
             want: vec![(id, 0)],
+            open: None,
             scale: 1,
         };
         let reply = h.ask(&look).ok()?;
@@ -634,13 +699,25 @@ fn a_locked_screen_hides_the_widgets_and_refuses_every_change() -> TestResult {
     let id = h.add("Secret", "ui_label(\"plan\")")?;
     assert!(wait_until(|| h.on_screen()));
     h.open()?;
+    // The AI is at work: s, l, o, w
+    for code in [31, 38, 24, 17] {
+        h.chord(None, code)?;
+    }
+    h.chord(None, ENTER)?;
+    assert!(wait_until(|| !h.lines("asked").is_empty()));
     h.set_privacy(PrivacyState {
         session_locked: true,
         ..PrivacyState::default()
     });
     assert!(wait_until(|| !h.on_screen()), "off the desktop");
+    h.chord(None, ESCAPE)?;
+    assert!(
+        wait_until(|| !h.drawer_runs()),
+        "the AI was stopped, so nothing is left to wait for"
+    );
     let look = Request::Look {
         want: vec![(id, 0)],
+        open: None,
         scale: 1,
     };
     let delete = Request::Do {
@@ -748,5 +825,229 @@ fn neither_process_uses_a_folder_others_can_get_into() -> TestResult {
         assert!(ended && status.is_some_and(|s| !s.success()), "{part}");
         assert_eq!(std::fs::read_dir(&open)?.count(), 0, "{part} made nothing");
     }
+    Ok(())
+}
+
+/// How often the [`COUNTER`] was pressed.
+fn count(h: &Harness, id: i64) -> Option<i64> {
+    let storage = h.store().ok()?.get(id).ok()?.storage;
+    storage.get("n").and_then(serde_json::Value::as_i64)
+}
+
+/// The middle of the open widget's picture on the screen.
+fn middle_of_picture(view: &View) -> Option<(f64, f64)> {
+    let ys: Vec<u32> = (0..720)
+        .filter(|y| view.picture_at((220.0, f64::from(*y))).is_some())
+        .collect();
+    let (first, last) = (ys.first()?, ys.last()?);
+    Some((220.0, f64::from(u32::midpoint(*first, *last))))
+}
+
+#[test]
+fn a_tools_only_widget_is_used_inside_the_drawer_and_is_the_same_one_on_the_screen() -> TestResult {
+    let h = Harness::start("use")?;
+    let id = h.add("Counter", COUNTER)?;
+    h.store()?.keep("counter")?;
+    h.store()?.close("counter")?;
+    h.open()?;
+    thread::sleep(Duration::from_millis(1500));
+    h.press(Target::Widget(id, Button::Open))?;
+    thread::sleep(Duration::from_millis(1500));
+    let view = h.drawer_with(Some(id))?;
+    let at = middle_of_picture(&view).ok_or("no picture")?;
+    h.click(at)?;
+    assert!(wait_until(|| count(&h, id) == Some(1)), "it was pressed");
+    // Keys are not for the widget.
+    h.chord(None, 31)?;
+    thread::sleep(Duration::from_millis(300));
+    assert!(!h.on_screen(), "it is in the drawer only");
+    h.click(at)?;
+    assert!(wait_until(|| count(&h, id) == Some(2)));
+
+    // The AI swaps the script: the click that was on its way does nothing.
+    let other = COUNTER.replace("+ 1", "+ 100");
+    let look = Request::Look {
+        want: Vec::new(),
+        open: Some((id, 0)),
+        scale: 1,
+    };
+    let picture = h.ask(&look)?.large.ok_or("no picture")?;
+    let middle = (picture.size.0 / 2, picture.size.1 / 2);
+    let on_its_way = Request::Click {
+        id,
+        version: picture.version,
+        from: middle,
+        to: middle,
+        scale: 1,
+    };
+    h.store()?.set_script("counter", &other, Utc::now())?;
+    // At once, before the widget process has looked for changes by itself.
+    let reply = h.ask(&on_its_way)?;
+    assert!(reply.refused, "{:?}", reply.said);
+    h.click(at)?;
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(count(&h, id), Some(2));
+    thread::sleep(Duration::from_millis(2000));
+    h.click(at)?;
+    assert!(wait_until(|| count(&h, id) == Some(102)), "seen by now");
+
+    // Escape goes back, and only then closes.
+    h.chord(None, ESCAPE)?;
+    thread::sleep(Duration::from_millis(500));
+    assert!(h.is_open());
+    h.chord(None, ESCAPE)?;
+    assert!(wait_until(|| !h.is_open()));
+    // On the screen it goes on from there.
+    h.store()?.show(id, Utc::now())?;
+    assert!(wait_until(|| h.on_screen()));
+    assert_eq!(count(&h, id), Some(102));
+    Ok(())
+}
+
+#[test]
+fn a_timer_set_in_the_drawer_ends_after_it_closed() -> TestResult {
+    let h = Harness::start("timer")?;
+    let script = "fn begin() { alert_at(now().unix + 6, \"Tea & <b>cake</b>\"); save(\"n\", 1); }\n\
+                  refresh_every(1); ui_column([ui_button(\"Go Go Go\", \"begin\"), ui_label(format_time(\"%S\"))])";
+    let id = h.add("Timer", script)?;
+    h.store()?.keep("timer")?;
+    h.store()?.close("timer")?;
+    h.open()?;
+    thread::sleep(Duration::from_millis(1500));
+    h.press(Target::Widget(id, Button::Open))?;
+    thread::sleep(Duration::from_millis(1500));
+    let view = h.drawer_with(Some(id))?;
+    let top = (0..720).find(|y| view.picture_at((220.0, f64::from(*y))).is_some());
+    let button = f64::from(top.ok_or("no picture")?) + 28.0;
+    let left = (0..440).find(|x| view.picture_at((f64::from(*x), button)).is_some());
+    h.click((f64::from(left.ok_or("no picture")?) + 40.0, button))?;
+    assert!(wait_until(|| count(&h, id) == Some(1)));
+    h.chord(None, ESCAPE)?;
+    thread::sleep(Duration::from_millis(100));
+    h.chord(None, ESCAPE)?;
+    assert!(wait_until(|| !h.is_open()));
+    assert_eq!(h.lines("notified").len(), 0);
+    // The first try fails.
+    std::fs::write(h.dir.join("deaf"), "")?;
+    assert!(wait_until(|| !h.dir.join("deaf").exists()), "it is tried");
+    assert!(wait_until(|| !h.lines("notified").is_empty()), "it ends");
+    let said = h.lines("notified").concat();
+    assert!(
+        said.contains("Widget \u{201c}Timer\u{201d}|Tea &amp; &lt;b&gt;cake&lt;/b&gt;|"),
+        "{said}"
+    );
+    Ok(())
+}
+
+#[test]
+fn one_key_hides_the_widgets_and_brings_the_same_ones_back() -> TestResult {
+    let mut h = Harness::start("hide")?;
+    let bare = h.covered();
+    h.add("Clock", "refresh_every(1); ui_label(format_time(\"%S\"))")?;
+    assert!(wait_until(|| h.on_screen()));
+    let before = h.store()?.find("clock")?;
+    h.hide_or_show()?;
+    assert!(wait_until(|| h.covered() == bare), "nothing is left");
+    assert_eq!(h.store()?.find("clock")?, before, "nothing else changed");
+    thread::sleep(Duration::from_millis(500));
+    let slept = h.wakeups().ok_or("no process")?;
+    thread::sleep(Duration::from_secs(4));
+    let slept = h.wakeups().ok_or("no process")? - slept;
+    assert!(slept <= 2, "{slept} wake-ups in 4 s");
+
+    // A new one appears, and leaves the hidden one its place.
+    h.add("New", "ui_label(\"new\")")?;
+    assert!(wait_until(|| h.covered() > bare));
+    assert!(!h.on_screen());
+    // A reload changes nothing about that.
+    if let Some(mut host) = h.host.take() {
+        host.kill()?;
+        host.wait()?;
+    }
+    assert!(wait_until(|| h.covered() == bare));
+    h.run()?;
+    assert!(wait_until(|| h.covered() > bare));
+    thread::sleep(Duration::from_millis(500));
+    assert!(!h.on_screen(), "still hidden");
+    h.hide_or_show()?;
+    assert!(wait_until(|| h.on_screen()), "back in its place");
+
+    // Hidden again, the drawer says so and has the way back.
+    h.hide_or_show()?;
+    assert!(wait_until(|| h.covered() == bare));
+    h.open()?;
+    thread::sleep(Duration::from_millis(1500));
+    h.press(Target::BringBack)?;
+    assert!(wait_until(|| h.on_screen()));
+    // Not behind the lock.
+    h.set_privacy(PrivacyState {
+        session_locked: true,
+        ..PrivacyState::default()
+    });
+    assert!(wait_until(|| !h.on_screen()));
+    h.hide_or_show()?;
+    thread::sleep(Duration::from_millis(500));
+    h.privacy(false);
+    assert!(wait_until(|| h.on_screen()), "the key did nothing there");
+    Ok(())
+}
+
+/// Two widgets, one floating; the drawer and the power menu are open as well.
+#[test]
+fn only_floating_widgets_make_way_for_a_full_screen_window() -> TestResult {
+    let h = Harness::start("aside")?;
+    let bare = h.covered();
+    let id = h.add("Float", "ui_label(\"float\")")?;
+    h.store()?.set_on_top(id, true)?;
+    assert!(wait_until(|| h.on_screen()));
+    let alone = h.covered();
+    h.add("Behind", "ui_label(\"behind\")")?;
+    assert!(wait_until(|| h.covered() > alone));
+    let behind = h.covered() - alone;
+    let film = serde_json::json!([{
+        "id": 1, "app_id": "x", "title": "", "output": "default", "tag_mask": 1,
+        "floating": false, "fullscreen": true, "urgent": false, "pid": null,
+        "geometry": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+    }]);
+    let none = serde_json::json!([]);
+
+    // A flash of full screen moves nothing.
+    h.windows(&film)?;
+    thread::sleep(Duration::from_millis(60));
+    h.windows(&none)?;
+    for _ in 0..20 {
+        assert!(h.on_screen(), "no flicker");
+        thread::sleep(Duration::from_millis(20));
+    }
+    h.windows(&film)?;
+    assert!(wait_until(|| !h.on_screen()), "out of the way");
+    assert_eq!(h.covered(), bare + behind, "the other one stays");
+    assert!(h.store()?.get(id)?.on_screen, "in its record too");
+    // Short breaks do not bring it back.
+    h.windows(&none)?;
+    thread::sleep(Duration::from_millis(300));
+    h.windows(&film)?;
+    for _ in 0..30 {
+        assert!(!h.on_screen(), "no flicker");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    h.open()?;
+    h.open_power_menu()?;
+    thread::sleep(Duration::from_millis(500));
+    assert!(h.power_menu_shows() && h.is_open(), "both stay over it");
+    h.chord(None, ESCAPE)?;
+    assert!(wait_until(|| !h.power_menu_shows()));
+    h.toggle()?;
+    assert!(wait_until(|| !h.is_open()));
+    h.windows(&none)?;
+    assert!(wait_until(|| h.on_screen()), "back in its place");
+
+    // Not wanted.
+    h.runtime
+        .block_on(h.broker.apply_config_toml("[conjure]\nstep_aside = false"))?;
+    h.windows(&film)?;
+    thread::sleep(Duration::from_millis(600));
+    assert!(h.on_screen());
     Ok(())
 }

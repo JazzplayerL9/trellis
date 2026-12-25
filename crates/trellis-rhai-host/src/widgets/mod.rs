@@ -183,7 +183,7 @@ pub fn brief(message: &str) -> String {
 
 /// `text` as one trimmed line of at most `max` characters, without control characters or the
 /// direction overrides that can make a name read as something else.
-fn clean_line(text: &str, max: usize) -> String {
+pub(crate) fn clean_line(text: &str, max: usize) -> String {
     crate::archive::sanitize_for_line_comment(text)
         .split_whitespace()
         .collect::<Vec<_>>()

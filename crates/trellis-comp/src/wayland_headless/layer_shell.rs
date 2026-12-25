@@ -42,8 +42,8 @@
 //!   focused; an exclusive one still wins. Trellis differs in one point: when one maps, only
 //!   its own chat panel gets the focus, because the user asked for that with a chord. Any
 //!   other client could appear in the middle of typing.
-//! - Hyprland and `KWin` render `overlay` above fullscreen windows and `top` below them;
-//!   Trellis has no separate fullscreen layer yet, so both go above all windows.
+//! - Hyprland, `KWin` and niri render `overlay` above fullscreen windows and `top` below them.
+//!   Trellis does too, except for `top` surfaces that take the keyboard; see [`super::fullscreen`].
 
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
@@ -163,6 +163,12 @@ fn wants_keyboard(state: &LayerSurfaceCachedState) -> bool {
 /// Whether `layer` is drawn above the windows.
 const fn above_windows(layer: Layer) -> bool {
     matches!(layer, Layer::Top | Layer::Overlay)
+}
+
+/// Whether `surface` goes below a fullscreen window: on `top`, and it takes no keyboard.
+fn yields_to_fullscreen(surface: &LayerSurface) -> bool {
+    let state = cached_state(surface);
+    state.layer == Layer::Top && state.keyboard_interactivity == KeyboardInteractivity::None
 }
 
 /// Logical size of a committed `wl_shm` buffer: its viewport destination, else buffer size
@@ -309,6 +315,15 @@ impl HeadlessWaylandState {
         // Stable: other surfaces on the same layer keep creation order.
         found.sort_by_key(|(ls, _, layer)| (rank(*layer), raised(ls, *layer)));
         found
+    }
+
+    /// The free layer surfaces that a fullscreen window covers although they are above the others.
+    pub(super) fn layers_under_fullscreen(&self) -> Vec<ObjectId> {
+        self.layer_surfaces
+            .iter()
+            .filter(|ls| yields_to_fullscreen(ls))
+            .map(|ls| ls.wl_surface().id())
+            .collect()
     }
 
     /// GPU-pass placements of the free layer surfaces above (`above = true`) or below the
@@ -472,9 +487,11 @@ impl HeadlessWaylandState {
         py: f64,
         above: bool,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let covered = above && self.fullscreen_cover().is_some();
         self.free_layers_in_paint_order(above)
             .into_iter()
             .rev()
+            .filter(|(ls, ..)| !(covered && yields_to_fullscreen(ls)))
             .find_map(|(ls, buf, _)| {
                 let r = self.free_layer_rect(ls, buf);
                 let (x0, y0) = (f64::from(r.x), f64::from(r.y));

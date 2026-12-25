@@ -127,6 +127,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
 | `Super+I` / `Super+D` | One more / one fewer window in the master area |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
+| `Super+Shift+F` | The window fullscreen, or back to its place |
 | **Tags** | |
 | `Super+1` … `9` | Show a tag |
 | `Super+Ctrl+1` … `9` | Add a tag to the view, or remove it |
@@ -137,6 +138,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Space` | AI chat panel, open or close |
 | `Super+N` | Note about this window, for the Workshop |
 | `Super+Shift+D` | The drawer with your widgets, open or close |
+| `Super+Shift+W` | Hide all widgets, or bring them back |
 | `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |
 | **Session** | |
 | `Super+Shift+P` | Privacy Blackout on or off |
@@ -203,8 +205,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 windows with the mouse, configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
-**In progress:** terminal commands that you approve one by one, push-to-talk, and MCP
-servers in separate workshop chats. See the [roadmap](./docs/ROADMAP.md).
+**In progress:** push-to-talk, and MCP servers in separate workshop chats. See the [roadmap](./docs/ROADMAP.md).
 
 ## Widgets made by the AI
 
@@ -221,6 +222,14 @@ changes in the same conversation.
   it off the screen. Only you can keep, float or delete one; the AI cannot.
 - A widget you keep is in your tools whether it is on the screen or not. Taking it off the screen
   keeps its place and what it stored; one click in the drawer puts it back.
+- "Use here" opens a widget large inside the drawer, buttons and all, so one can be in your tools
+  only and never on the screen. "Tools only" puts it there; `trellis-conjure --tools WHAT` asks
+  for a new one that way. It is the same widget in both places: what you start in the drawer goes
+  on when you put it on the screen.
+- A timer ends with a notification that names the widget, also when the drawer is closed.
+- `Super+Shift+W` hides all widgets and brings the same ones back. One you conjure meanwhile still
+  appears. The drawer says that they are hidden and can bring them back too.
+- Floating widgets step aside while a window covers the whole screen, and return after it.
 - A widget you do not keep closes 24 hours after its last change. The drawer lists it under
   "Recently closed", where you can bring it back or keep it.
 - Deleting is a button in the drawer, and can be undone for a day: deleted widgets are listed there

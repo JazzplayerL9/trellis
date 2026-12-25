@@ -17,7 +17,7 @@
 //!   policy for gated protocols (screen capture and the window list are exposed; the rest
 //!   are not yet).
 //! - [`workspace`]: Multi-output [`workspace::CompositorCore`] state machine: per-tag focus
-//!   memory and layouts, dock/undock recall, scratchpads, swallowing, urgency, restore
+//!   memory and layouts, fullscreen, dock/undock recall, scratchpads, swallowing, urgency, restore
 //!   placement, and [`trellis_proto::WmState`] export.
 //! - [`transaction`]: Layout transactions: tiled windows change geometry on screen together,
 //!   once every resized client has answered or after a 200 ms timeout (sway-style).

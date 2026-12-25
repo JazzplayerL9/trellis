@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::super::wire::Reply;
+use super::super::wire::{Missed, Reply};
 use super::*;
 use crate::text::{TextError, test_renderer};
 use crate::theme::ResolvedTheme;
@@ -39,6 +39,7 @@ impl Rig {
             scale,
         };
         let long = "A very long name that goes on and on and on";
+        let tools_count = tools;
         let tools = (1..=tools)
             .map(|n| Tool {
                 id: i64::try_from(n).unwrap_or(0),
@@ -75,6 +76,7 @@ impl Rig {
                     when: "tomorrow, 2:05 PM".to_owned(),
                     was_kept: true,
                 }],
+                hidden: tools_count % 2 == 0,
                 undo: Some(long.repeat(5)),
                 ..Reply::default()
             },
@@ -277,5 +279,146 @@ fn text_wraps_at_words_and_ends_with_an_ellipsis() -> Result<(), TextError> {
     assert!(lines.iter().all(|l| rig.look.text.measure(l, 16.0) <= 70));
     assert_eq!(wrapped(&rig.look, "  ", 16.0, 70, 2), Vec::<String>::new());
     assert_eq!(wrapped(&rig.look, "one", 16.0, 70, 1), ["one"]);
+    Ok(())
+}
+
+/// What the AI says pushes the lists down only when it takes another line.
+#[test]
+fn a_frame_knows_whether_it_moved_the_lists() -> Result<(), TextError> {
+    let mut rig = Rig::new(3, 1, 700)?;
+    rig.draw(None);
+    assert!(!rig.view.has_moved(), "the first");
+    rig.model.asking = Asking::Running("Thinking".to_owned());
+    rig.draw(None);
+    assert!(rig.view.has_moved(), "a button came");
+    rig.model.asking = Asking::Running("Writing".to_owned());
+    rig.draw(None);
+    assert!(!rig.view.has_moved(), "other words in the same place");
+    rig.view.scroll_by(60.0);
+    rig.draw(None);
+    assert!(!rig.view.has_moved(), "the user scrolled");
+    rig.model.placing = Some(2);
+    rig.draw(None);
+    assert!(!rig.view.has_moved(), "the user opened it");
+    rig.model.asking = Asking::Answered("long ".repeat(60));
+    rig.draw(None);
+    assert!(rig.view.has_moved());
+    Ok(())
+}
+
+/// The first widget open, as large as one gets.
+fn with_open(scale: u32, height: u32) -> Result<Rig, TextError> {
+    let mut rig = Rig::new(3, scale, height)?;
+    rig.model.activate(
+        Target::Widget(1, Button::Open),
+        Instant::now() + std::time::Duration::from_secs(9),
+    );
+    let size = (LARGE.0 * scale, LARGE.1 * scale);
+    let count = usize::try_from(size.0 * size.1).unwrap_or(0);
+    rig.model.large = Some(Picture {
+        id: 1,
+        version: 1,
+        size,
+        pixels: [255, 0, 255, 255].repeat(count),
+    });
+    rig.draw(None);
+    Ok(rig)
+}
+
+/// However it is scrolled, the widget's pixels stay in the frame, below no control, and a place
+/// on them is known to the pixel.
+#[test]
+fn an_open_widget_stays_in_its_frame_and_knows_where_it_is_clicked() -> Result<(), TextError> {
+    for scale in [1, 2] {
+        let mut rig = with_open(scale, 400)?;
+        assert!(rig.view.wells().is_empty(), "no list behind it");
+        let mut seen = 0;
+        for _ in 0..30 {
+            for (hit, target) in rig.view.hits().to_vec() {
+                assert_eq!(rig.view.picture_at(middle(hit)), None, "{target:?}");
+            }
+            for y in (0..rig.size.1).step_by(3) {
+                for x in (0..rig.size.0).step_by(11) {
+                    let at = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                    let glares = rig.pixel(x, y) == Some([255, 0, 255, 255]);
+                    assert_eq!(rig.view.picture_at(at).is_some(), glares, "{at:?}");
+                    seen += u32::from(glares);
+                }
+            }
+            rig.view.scroll_by(f64::from(29 * scale));
+            rig.draw(None);
+        }
+        assert!(seen > 500);
+    }
+    Ok(())
+}
+
+#[test]
+fn places_in_the_open_widget_count_from_its_own_corner() -> Result<(), TextError> {
+    let mut rig = with_open(1, 900)?;
+    let first = (0..rig.size.1)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .find(|(x, y)| {
+            rig.view
+                .picture_at((f64::from(*x), f64::from(*y)))
+                .is_some()
+        });
+    let (x, y) = first.map_or((0.0, 0.0), |(x, y)| (f64::from(x), f64::from(y)));
+    assert_eq!(rig.view.picture_at((x, y)), Some((0, 0)));
+    assert_eq!(rig.view.picture_at((x + 20.9, y + 100.0)), Some((20, 100)));
+    // Saying that it has changed does not move it under the pointer.
+    rig.model.changed_since = true;
+    rig.draw(None);
+    assert_eq!(rig.view.picture_at((x, y)), Some((0, 0)));
+    // Scrolled, the same place is the same pixel.
+    rig.size = (W, 500);
+    rig.pixels
+        .truncate(usize::try_from(W * 500 * 4).unwrap_or(0));
+    rig.draw(None);
+    rig.view.scroll_by(60.0);
+    rig.draw(None);
+    assert_eq!(rig.view.picture_at((x + 20.0, y + 100.0)), Some((20, 160)));
+    // One that is larger than allowed is cut, not let out.
+    if let Some(large) = &mut rig.model.large {
+        large.size = (2000, 1000);
+        large.pixels = [255, 0, 255, 255].repeat(2_000_000);
+    }
+    rig.draw(None);
+    let right = (0..rig.size.1).any(|y| rig.pixel(W - 6, y) == Some([255, 0, 255, 255]));
+    assert!(!right);
+    Ok(())
+}
+
+#[test]
+fn a_timer_nobody_was_told_of_is_said_in_the_list_and_in_the_open_widget() -> Result<(), TextError>
+{
+    let mut seen = Vec::new();
+    for text in ["Tea", "Cake"] {
+        let mut rig = Rig::new(1, 1, 900)?;
+        let mut lists = rig.model.lists().cloned().unwrap_or_default();
+        for tool in &mut lists.tools {
+            tool.missed = Some(Missed {
+                at: 1,
+                when: "2:05 PM".to_owned(),
+                text: text.to_owned(),
+            });
+        }
+        rig.model.take(lists, Instant::now());
+        rig.draw(None);
+        let listed = rig.pixels.clone();
+        let later = Instant::now() + std::time::Duration::from_secs(9);
+        let open = Target::Widget(1, Button::Open);
+        rig.model.activate(open, later);
+        rig.draw(None);
+        for (area, target) in rig.view.hits() {
+            assert!(area.x + area.w <= W, "{target:?}");
+        }
+        seen.push((listed, rig.pixels.clone()));
+    }
+    let (Some(tea), Some(cake)) = (seen.first(), seen.get(1)) else {
+        return Ok(());
+    };
+    assert!(tea.0 != cake.0, "in the list");
+    assert!(tea.1 != cake.1, "in the open one");
     Ok(())
 }

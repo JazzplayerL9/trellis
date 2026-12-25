@@ -10,8 +10,11 @@
 //! and after a click. Intervals end on whole multiples of wall-clock time, so ten widgets that
 //! show seconds cost one wake-up a second, not ten.
 //!
-//! A widget that is off the screen runs only while the drawer shows its picture
-//! ([`Desk::watch`]).
+//! A widget that is off the screen, hidden or making way for a window runs only while the drawer
+//! shows its picture ([`Desk::watch`]).
+//!
+//! A timer needs no script to finish: its handler leaves the time and the text with `alert_at`,
+//! and [`Desk::due_alerts`] hands them out when it is time, wherever the widget is.
 //!
 //! A script that keeps hitting a limit is paused after [`MAX_LIMIT_HITS`] runs: it costs
 //! nothing until someone changes it or clicks it. Any other failure is tried again, ever more
@@ -21,6 +24,7 @@ mod acts;
 
 pub use acts::Move;
 
+use std::collections::BTreeSet;
 use std::hash::{BuildHasher as _, RandomState};
 use std::time::{Duration, Instant};
 
@@ -28,11 +32,13 @@ use chrono::{DateTime, Local, Utc};
 use trellis_proto::{StateSnapshot, is_twelve_hour_clock};
 use trellis_rhai_host::api::state::state_map;
 use trellis_rhai_host::sandbox::toggled;
+use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::brief;
 use trellis_rhai_host::{
     RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetOutput, WidgetScript, WidgetStore,
 };
 
+use super::alerts::Alerts;
 use super::card::Contents;
 use super::scene::Control;
 use super::steady::SteadyClock;
@@ -103,10 +109,17 @@ pub struct Desk {
     version: Option<i64>,
     /// What the user did last, newest at the end.
     steps: Vec<acts::Step>,
+    /// The widgets the user has hidden for now, all with one key. They are still on the screen as
+    /// far as their own record goes.
+    away: BTreeSet<i64>,
+    /// Whether floating widgets are making way for a window.
+    aside: bool,
     /// Widgets off the screen whose picture is on view, and until when to believe that.
     watched: Option<(Vec<i64>, Instant)>,
     /// For [`Self::fingerprint`].
     hasher: RandomState,
+    /// How far the telling of alerts is.
+    alerts: Alerts,
     /// For what is lost for good when its time is up.
     clock: SteadyClock,
 }
@@ -124,8 +137,11 @@ impl Desk {
             items: Vec::new(),
             version: None,
             steps: Vec::new(),
+            away: BTreeSet::new(),
+            aside: false,
             watched: None,
             hasher: RandomState::new(),
+            alerts: Alerts::default(),
             clock: SteadyClock::start(),
         }
     }
@@ -187,6 +203,11 @@ impl Desk {
             self.items.push(item);
         }
         self.version = Some(version);
+        let items = &self.items;
+        self.away.retain(|id| {
+            let item = items.iter().find(|i| i.widget.id == *id);
+            item.is_some_and(|i| i.widget.on_screen)
+        });
         Ok(())
     }
 
@@ -251,10 +272,47 @@ impl Desk {
         self.watched = Some((ids, until));
     }
 
-    /// Whether `item`'s script may run at `now`: nobody sees one that is off the screen, unless
+    /// Hides every widget that is on the screen now, until [`Self::bring_back`]. One that comes
+    /// later is shown. Nothing about the widgets themselves changes. Returns how many.
+    pub fn hide_all(&mut self) -> usize {
+        let shown = self.items.iter().filter(|i| i.widget.on_screen);
+        self.away = shown.map(|i| i.widget.id).collect();
+        self.away.len()
+    }
+
+    /// Hides these, as remembered from before this process started.
+    pub fn hide_again(&mut self, ids: BTreeSet<i64>) {
+        self.away = ids;
+    }
+
+    /// Shows what [`Self::hide_all`] hid.
+    pub fn bring_back(&mut self) {
+        self.away.clear();
+    }
+
+    /// What is hidden.
+    #[must_use]
+    pub const fn away(&self) -> &BTreeSet<i64> {
+        &self.away
+    }
+
+    /// Sets whether floating widgets make way for a window.
+    pub const fn set_aside(&mut self, aside: bool) {
+        self.aside = aside;
+    }
+
+    /// Whether `item` is to be seen on the screen now.
+    #[must_use]
+    pub fn is_shown(&self, item: &Item) -> bool {
+        item.widget.on_screen
+            && !self.away.contains(&item.widget.id)
+            && !(self.aside && item.widget.on_top)
+    }
+
+    /// Whether `item`'s script may run at `now`: nobody sees one that is not shown, unless
     /// the drawer shows its picture.
     fn runs(&self, item: &Item, now: Instant) -> bool {
-        item.widget.on_screen
+        self.is_shown(item)
             || self
                 .watched
                 .as_ref()
@@ -279,6 +337,70 @@ impl Desk {
             twelve_hour: is_twelve_hour_clock(&self.snapshot.config.bar.clock_format),
             storage: item.widget.storage.clone(),
         }
+    }
+
+    /// When the script of the widget `id` runs next.
+    #[must_use]
+    pub fn due_of(&self, id: i64) -> Option<Instant> {
+        self.items.iter().find(|i| i.widget.id == id)?.due
+    }
+
+    /// How long until the next alert that a widget has set, on the screen or not, is to be told.
+    #[must_use]
+    pub fn next_alert(&self, wall: DateTime<Utc>, now: Instant) -> Option<Duration> {
+        let left = |item: &Item| {
+            let alert = item.widget.storage.alert()?;
+            self.alerts.left(item.widget.id, &alert, wall, now)
+        };
+        self.items.iter().filter_map(left).min()
+    }
+
+    /// The alerts to be told now, with the widget's id and name; [`Self::alert_told`] has to say
+    /// what came of each. None while nothing of the widgets may be shown: they wait.
+    pub fn due_alerts(&mut self, wall: DateTime<Utc>, now: Instant) -> Vec<(i64, String, Alert)> {
+        if self.snapshot.privacy.hides_content() {
+            return Vec::new();
+        }
+        let items = &self.items;
+        self.alerts.retain(|id| {
+            let item = items.iter().find(|i| i.widget.id == id);
+            item.is_some_and(|i| i.widget.storage.alert().is_some())
+        });
+        let mut due = Vec::new();
+        for Item { widget, .. } in items {
+            if let Some(alert) = widget.storage.alert()
+                && self.alerts.left(widget.id, &alert, wall, now) == Some(Duration::ZERO)
+            {
+                self.alerts.begin(widget.id, &alert);
+                due.push((widget.id, widget.title.clone(), alert));
+            }
+        }
+        due
+    }
+
+    /// The user was `told` the `alert` of the widget `id`, which is thereby over, or it did not
+    /// work.
+    pub fn alert_told(&mut self, id: i64, alert: &Alert, told: bool, now: Instant) {
+        self.alerts.end(id, alert, told, now);
+        let item = self.items.iter_mut().find(|i| i.widget.id == id);
+        // The user may have stopped it or set another one since.
+        let same = |i: &&mut Item| i.widget.storage.alert().as_ref() == Some(alert);
+        if told && let Some(item) = item.filter(same) {
+            // Removing a value breaks no bound.
+            let _ = item.widget.storage.set_alert(None);
+            if let Err(err) = self.store.set_storage(id, &item.widget.storage) {
+                tracing::warn!(error = %err, "could not save a widget's state");
+            }
+        }
+    }
+
+    /// The alert of `item` that nobody could be told, for the drawer to say.
+    #[must_use]
+    pub fn missed_alert(&self, item: &Item) -> Option<Alert> {
+        let alert = item.widget.storage.alert()?;
+        self.alerts
+            .is_missed(item.widget.id, &alert)
+            .then_some(alert)
     }
 
     /// Runs every script that is due at `now` (`wall` on the clock).

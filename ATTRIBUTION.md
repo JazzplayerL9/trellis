@@ -395,3 +395,15 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | **MIME Applications Associations** and **Desktop Entry Specification** (freedesktop.org) | *(public specifications)* | Finding the default application in `mimeapps.list` and `mimeinfo.cache`, and giving it the file through `%f`/`%u`. |
 | **`xdg-desktop-portal`** (`OpenURI.OpenFile`) | LGPL-2.1-or-later *(public D-Bus API; behavior reference only, zero code copied)* | Deciding about an open file rather than about a path. |
 | **VS Code** (Workspace Trust) and **Zed** (worktree trust) | MIT / GPL-3.0-or-later *(documented behavior only; zero code copied)* | Treating a project's source files as something an editor may run. |
+
+## Fullscreen windows (`trellis-comp`: `workspace::fullscreen`, `wayland_headless::fullscreen`, 2026-12-25)
+
+Surveyed per Rule #5; notes are in the `//!` docs of the two modules. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **`dwl`** (`dwl.c`: `mapnotify`, `focustop`, `setfullscreen`) | GPL-3.0 *(behavior reference only; zero code copied)* | A new window ends fullscreen; windows belonging to the fullscreen one stay above it; the old geometry is kept; black behind the window; X11 clients may set the state before mapping. |
+| **sway** (`sway/tree/view.c`, `sway/commands/focus.c`, `sway/input/seat.c`) | MIT *(behavior reference only; zero code copied)* | Focusing a window hidden by a fullscreen one ends fullscreen first. |
+| **`KWin`** (`src/window.cpp` `isActiveFullScreen`, `src/layers.cpp`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Only the active window may cover everything else. |
+| **niri** (`src/niri.rs`, `src/layout/scrolling.rs`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | The `top` layer goes below a fullscreen window, `overlay` stays above. |
+| **xdg-shell**, **EWMH** (`_NET_WM_STATE_FULLSCREEN`) and **wlr-layer-shell-unstable-v1** | MIT / public specifications | Every request is answered with a configure; a smaller client is centred on black; states and layers. |

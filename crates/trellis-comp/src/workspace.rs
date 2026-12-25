@@ -18,6 +18,7 @@ use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
 
+mod fullscreen;
 mod window_ops;
 
 pub use window_ops::WindowPlacement;
@@ -133,9 +134,13 @@ struct ManagedWindow {
     origin_output: String,
     tags: TagMask,
     floating: bool,
-    fullscreen: bool,
     urgent: bool,
+    /// Where it is now: the whole output while it is fullscreen.
     geometry: Rect,
+    /// Set while it is fullscreen: the slot or floating rectangle it goes back to.
+    windowed: Option<Rect>,
+    /// A floating window that got the focus over a fullscreen one, and is shown above it.
+    above_fullscreen: bool,
     scratchpad: Option<ScratchpadSlot>,
     /// If `Some(child_id)`, this terminal is currently swallowed by `child_id`.
     swallowed_by: Option<u64>,
@@ -387,9 +392,10 @@ impl CompositorCore {
             origin_output: output_name,
             tags,
             floating: decision.floating,
-            fullscreen: false,
             urgent: false,
             geometry,
+            windowed: None,
+            above_fullscreen: false,
             scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
                 name,
                 visible: true,
@@ -433,7 +439,7 @@ impl CompositorCore {
         let (Some(win), Some(area)) = (self.windows.get_mut(&id), work) else {
             return false;
         };
-        if !win.floating || win.fullscreen {
+        if !win.floating || win.is_fullscreen() {
             return false;
         }
         let (float_w, float_h) = late_float_size(&win.app_id);
@@ -527,7 +533,7 @@ impl CompositorCore {
                     win.floating = true;
                     if let Some(area) = work {
                         let (float_w, float_h) = late_float_size(&cur_app_id);
-                        win.geometry = center_rect(area, float_w, float_h);
+                        win.set_windowed_geometry(center_rect(area, float_w, float_h));
                     }
                     needs_relayout = true;
                 }
@@ -562,6 +568,9 @@ impl CompositorCore {
             }
         } else if window_id.is_none() {
             self.focused_window = None;
+        }
+        if self.settle_fullscreen() {
+            self.relayout_all();
         }
     }
 
@@ -637,7 +646,8 @@ impl CompositorCore {
 
     /// Moves/resizes a **floating** window (e.g. an X11 app's own `ConfigureRequest`), keeping
     /// at least a 32 px corner of it on its output so it can never be lost off-screen.
-    /// Tiled windows are owned by the layout and are left unchanged. Returns the geometry the
+    /// Tiled windows are owned by the layout and are left unchanged; a fullscreen one goes there
+    /// when it stops being fullscreen. Returns the geometry the
     /// window actually has afterwards, or `None` if `id` is unknown.
     pub fn set_floating_geometry(&mut self, id: u64, requested: Rect) -> Option<Rect> {
         let out_geo = self
@@ -671,12 +681,12 @@ impl CompositorCore {
             let y_hi = out_bottom.saturating_sub(VISIBLE).max(out.y);
             y = y.min(y_hi).max(y_lo);
         }
-        win.geometry = Rect {
+        win.set_windowed_geometry(Rect {
             x,
             y,
             width,
             height,
-        };
+        });
         Some(win.geometry)
     }
 
@@ -916,6 +926,13 @@ impl CompositorCore {
                 self.set_layout(layout);
                 ActionOutcome::RelayoutRequired
             }
+            CompositorAction::ToggleFullscreen => {
+                if self.toggle_fullscreen() {
+                    ActionOutcome::RelayoutRequired
+                } else {
+                    ActionOutcome::NoOp
+                }
+            }
             CompositorAction::CloseFocused => self
                 .focused_window
                 .map_or(ActionOutcome::NoOp, ActionOutcome::CloseWindowRequested),
@@ -923,6 +940,7 @@ impl CompositorCore {
             CompositorAction::SpawnLauncher => ActionOutcome::SpawnLauncherRequested,
             CompositorAction::OpenNotePopup => self.note_popup_outcome(),
             CompositorAction::SpawnDrawer => ActionOutcome::SpawnDrawerRequested,
+            CompositorAction::ToggleWidgets => ActionOutcome::ToggleWidgetsRequested,
             CompositorAction::LockSession => ActionOutcome::LockSessionRequested,
             CompositorAction::ToggleStayAwake(level) => ActionOutcome::StayAwakeRequested(
                 trellis_proto::stay_awake::AwakeCommand::Toggle(level),
@@ -1107,7 +1125,7 @@ impl CompositorCore {
                 output: w.output.clone(),
                 tag_mask: w.tags.bits(),
                 floating: w.floating,
-                fullscreen: w.fullscreen,
+                fullscreen: w.is_fullscreen(),
                 urgent: w.urgent,
                 geometry: w.geometry,
                 // The layout core has no Wayland clients; the server layer fills this in.
@@ -1272,6 +1290,7 @@ impl CompositorCore {
     }
 
     fn relayout_all(&mut self) {
+        let _ = self.settle_fullscreen();
         let output_snapshots: Vec<ManagedOutput> = self.outputs.values().cloned().collect();
         for out in output_snapshots {
             let work_area = self.work_area_for(out.geometry, out.insets);
@@ -1283,7 +1302,6 @@ impl CompositorCore {
                     self.windows.get(id).is_some_and(|w| {
                         w.output == out.name
                             && !w.floating
-                            && !w.fullscreen
                             && w.swallowed_by.is_none()
                             && !w.is_scratchpad_hidden()
                             && w.tags.intersects(out.selected_tags)
@@ -1305,10 +1323,11 @@ impl CompositorCore {
 
             for (id, rect) in tiled_ids.into_iter().zip(rects) {
                 if let Some(win) = self.windows.get_mut(&id) {
-                    win.geometry = rect;
+                    win.set_windowed_geometry(rect);
                 }
             }
         }
+        self.cover_outputs();
     }
 }
 

@@ -33,6 +33,8 @@ enum Back {
     Show,
     /// It was put on the screen.
     Close,
+    /// It was added to the user's tools.
+    Delete,
     /// It was deleted.
     Undelete,
     /// It was floated or put behind the windows.
@@ -128,6 +130,9 @@ impl Desk {
         if let Ok((label, Some(back))) = &done {
             self.remember(id, back.clone(), label.clone());
         }
+        if *act == Act::Show && done.is_ok() {
+            self.away.remove(&id);
+        }
         if *act == Act::Undelete && done.is_ok() {
             self.steps
                 .retain(|s| s.id != id || s.back != Back::Undelete);
@@ -203,6 +208,13 @@ impl Desk {
                 };
                 (format!("{} is in your tools", named(&widget)), None)
             }
+            Act::ToolsOnly { seen } => {
+                let was_shown = store.get(id).is_ok_and(|w| w.on_screen);
+                self.change(id, &Act::Keep { seen: *seen }, None, at)?;
+                store.hide(id)?;
+                let text = format!("{} is in your tools only", named(&store.get(id)?));
+                (text, was_shown.then_some(Back::Show))
+            }
             Act::UndoAi => {
                 let widget = store.get(id)?;
                 store.undo_ai(&widget.slug, now)?;
@@ -230,6 +242,21 @@ impl Desk {
                 let text = format!("Moved {}", named(&widget));
                 (text, Some(Back::Move(output.clone(), *from)))
             }
+            Act::AlertSeen { at } => {
+                let Widget {
+                    title, mut storage, ..
+                } = store.get(id)?;
+                // Not another one that was set since.
+                if storage.alert().is_some_and(|a| a.at == *at) {
+                    // Removing a value breaks no bound.
+                    let _ = storage.set_alert(None);
+                    store.set_storage(id, &storage)?;
+                }
+                (
+                    format!("You have seen that \u{201c}{title}\u{201d} ended"),
+                    None,
+                )
+            }
             Act::Close => {
                 let widget = store.close(&store.get(id)?.slug)?;
                 if widget.kept {
@@ -242,11 +269,17 @@ impl Desk {
         })
     }
 
-    /// Puts the ready-made widget called `title` on the screen.
+    /// Puts the ready-made widget called `title` on the screen for now, or in the user's tools
+    /// for good.
     ///
     /// # Errors
     /// A sentence for the user; nothing changed.
-    pub fn add_ready(&mut self, title: &str, now: Instant) -> Result<String, String> {
+    pub fn add_ready(
+        &mut self,
+        title: &str,
+        on_screen: bool,
+        now: Instant,
+    ) -> Result<String, String> {
         let made = ready::ALL
             .iter()
             .find(|r| r.title == title)
@@ -256,9 +289,18 @@ impl Desk {
             description: made.about,
             script: made.script,
         };
-        let widget = self.store.add(new, Utc::now()).map_err(|e| sentence(&e))?;
+        let store = &self.store;
+        let (wall, script) = (Utc::now(), made.script);
+        let (added, back) = if on_screen {
+            (store.add(new, wall), Back::Close)
+        } else {
+            let added = store.add_off_screen(new, wall);
+            let kept = added.and_then(|w| store.keep_seen(&w.slug, script).map(|()| w));
+            (kept, Back::Delete)
+        };
+        let widget = added.map_err(|e| sentence(&e))?;
         let label = format!("Added \u{201c}{}\u{201d}", widget.title);
-        self.remember(widget.id, Back::Close, label.clone());
+        self.remember(widget.id, back, label.clone());
         self.load_after_change(now);
         Ok(label)
     }
@@ -277,6 +319,7 @@ impl Desk {
             Back::Unclose => store.unclose(id, wall).map(drop),
             Back::Show => store.show(id, wall).map(drop),
             Back::Close => store.get(id).and_then(|w| store.close(&w.slug)).map(drop),
+            Back::Delete => store.delete(id, wall).map(drop),
             Back::Undelete => store.undelete(id),
             Back::Float(on_top) => store.get(id).and_then(|_| store.set_on_top(id, *on_top)),
             Back::Move(output, place) => store

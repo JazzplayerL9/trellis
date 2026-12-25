@@ -312,6 +312,23 @@ fn an_inhibitor_on_a_shown_window_holds_off_the_idle_lock_until_destroyed() -> T
     Ok(())
 }
 
+/// A video player's usual order: inhibit, then fullscreen (here by the shortcut).
+#[test]
+fn a_fullscreen_window_holds_off_the_idle_lock() -> TestResult {
+    let h = Harness::start("fullscreen")?;
+    let (mut queue, mut client, surface) = map_window(&h, "mpv")?;
+    let manager = client.inhibit_manager.clone().ok_or("no inhibit manager")?;
+    let _inhibitor = manager.create_inhibitor(&surface, &queue.handle(), ());
+    queue.roundtrip(&mut client)?;
+    h.with(|s| s.simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('f')))??;
+    let covers = h.with(|s| s.wm_state().fullscreen_window_on("HEADLESS-0"))?;
+    assert!(covers.is_some(), "not fullscreen");
+    settle(&mut queue, &mut client, Duration::from_millis(1600))?;
+    assert!(h.status()?.client_inhibitor_active);
+    assert_eq!(h.lock_requests()?, 0, "locked during the video");
+    Ok(())
+}
+
 #[test]
 fn only_shown_windows_count_subsurfaces_count_for_their_window_and_dead_clients_stop() -> TestResult
 {

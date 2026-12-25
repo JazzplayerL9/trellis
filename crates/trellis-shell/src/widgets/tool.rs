@@ -13,6 +13,7 @@
 //! Whatever fails is the reply, with its line, and the desktop stays as it was. What worked
 //! comes back as a picture, so the model judges what the user sees.
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -29,7 +30,7 @@ use trellis_rhai_host::{
     NewWidget, Origin, RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetStorage, WidgetStore,
 };
 
-use super::app::{is_running, lock_path};
+use super::app::{hidden_in, hidden_path, is_running, lock_path};
 use super::card::{Card, Contents, MAX_CONTENT_HEIGHT};
 use super::place::{PLACE_NAMES, Size, named};
 use super::scene::Look;
@@ -94,6 +95,7 @@ pub fn run_widget_tool(input: impl Read, mut output: impl Write) -> Result<(), W
             ResolvedTheme::current(config),
         ),
         showing: is_showing(),
+        hidden: hidden_now(),
         snapshot: *request.snapshot,
     };
     let reply = tools.call(&request.tool, &request.args);
@@ -109,6 +111,14 @@ fn is_showing() -> bool {
         .is_ok_and(|dir| is_running(&lock_path(&dir, &display)))
 }
 
+/// The widgets the user has hidden for now.
+fn hidden_now() -> BTreeSet<i64> {
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    trellis_proto::runtime_paths::runtime_base_dir()
+        .map(|dir| hidden_in(&hidden_path(&dir, &display)))
+        .unwrap_or_default()
+}
+
 /// Everything a call needs.
 pub struct Tools {
     /// The archive.
@@ -119,6 +129,8 @@ pub struct Tools {
     pub look: Look,
     /// Whether the desktop's widget process is running.
     pub showing: bool,
+    /// The widgets the user has hidden for now.
+    pub hidden: BTreeSet<i64>,
     /// The desktop.
     pub snapshot: StateSnapshot,
 }
@@ -130,6 +142,8 @@ struct CreateArgs {
     script: String,
     description: Option<String>,
     place: Option<String>,
+    #[serde(default)]
+    tools_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -192,6 +206,11 @@ impl Tools {
     pub fn call(&self, tool: &str, args: &Value) -> Reply {
         let result = if self.snapshot.privacy.active {
             Err("Privacy Blackout is on, so no widget runs.".to_owned())
+        } else if self.snapshot.privacy.hides_content() {
+            Err(
+                "The screen is locked. Widgets can be made and changed once the user is back."
+                    .to_owned(),
+            )
         } else {
             match tool {
                 "widget_reference" => no_args(args).map(|()| Reply {
@@ -255,20 +274,32 @@ impl Tools {
             description: args.description.as_deref().unwrap_or_default(),
             script: &args.script,
         };
-        let widget = self
-            .store
-            .create(new, Utc::now())
-            .map_err(|e| sentence(&e))?;
+        let store = &self.store;
+        let made = if args.tools_only {
+            store.create_off_screen(new, Utc::now())
+        } else {
+            store.create(new, Utc::now())
+        };
+        let widget = made.map_err(|e| sentence(&e))?;
         self.put(&widget, place, &card)?;
         let text = format!(
-            "The widget \"{}\" is on the screen (name for the other tools: {}). It is \
+            "The widget \"{}\" is {} (name for the other tools: {}). It is \
              temporary: it closes {} h after its last change unless the user keeps it in \
              their tools, with its menu. Look at the picture and fix what does not look right.{}{}",
             widget.title,
+            if args.tools_only {
+                "in the user's drawer (Super+Shift+D), where they can use it, not on the screen"
+            } else {
+                "on the screen"
+            },
             widget.slug,
             self.snapshot.config.conjure.temporary_hours,
             histories(&args.script),
-            self.visibility(&widget)
+            if args.tools_only {
+                String::new()
+            } else {
+                self.visibility(&widget)
+            }
         );
         self.pictured(text, &card)
     }
@@ -399,6 +430,13 @@ impl Tools {
             .find(|w| w.slug == name)
             .or_else(|| active.iter().find(|w| w.title.eq_ignore_ascii_case(name)));
         let id = match known {
+            Some(widget) if self.hidden.contains(&widget.id) => {
+                return Err(format!(
+                    "\"{}\" is on the screen, but the user has hidden their widgets for now. \
+                     Super+Shift+W brings them back: tell them that.",
+                    widget.title
+                ));
+            }
             Some(widget) if widget.on_screen => {
                 return Err(format!("\"{}\" is on the screen already.", widget.title));
             }
@@ -475,6 +513,11 @@ impl Tools {
             return " It is in the user's tools but not on the screen; restore_widget puts it there."
                 .to_owned();
         }
+        if self.hidden.contains(&widget.id) {
+            return " The user has hidden their widgets for now, this one too; Super+Shift+W brings \
+                    them back. Tell them that."
+                .to_owned();
+        }
         let covered = self.output().is_some_and(|(output, _)| {
             self.snapshot
                 .wm
@@ -540,6 +583,7 @@ pub fn tools_in(dir: &Path, look: Look) -> trellis_rhai_host::Result<Tools> {
         host: RhaiHost::default(),
         look,
         showing: true,
+        hidden: BTreeSet::new(),
         snapshot: StateSnapshot::default(),
     })
 }
@@ -774,10 +818,38 @@ mod tests {
             "geometry": { "x": 0, "y": 0, "width": 9, "height": 9 }, "pid": null
         }))?];
         assert!(make(&f, "Two")?.contains("right-click"));
+        // Hidden ones are not to be put on the screen again behind the user's back.
+        f.tools.hidden = f.tools.store.active()?.iter().map(|w| w.id).collect();
+        let again = f.refused("restore_widget", &json!({ "name": "Two" }));
+        assert!(again.contains("Super+Shift+W"), "{again}");
         f.tools.showing = false;
         assert!(make(&f, "Three")?.contains("not running"));
         f.tools.snapshot.privacy.active = true;
         assert!(f.refused("list_widgets", &json!({})).contains("Blackout"));
+        // A lock need not be a blackout.
+        f.tools.snapshot.privacy.active = false;
+        f.tools.snapshot.privacy.session_locked = true;
+        for (tool, args) in [
+            (
+                "create_widget",
+                json!({ "name": "Four", "script": "ui_label(1)" }),
+            ),
+            ("remove_widget", json!({ "name": "One" })),
+        ] {
+            assert!(f.refused(tool, &args).contains("locked"));
+        }
+        assert_eq!(f.tools.store.active()?.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_widget_can_be_made_for_the_drawer_only() -> TestResult {
+        let f = Fixture::new("toolsonly")?;
+        let args = json!({ "name": "Tea", "script": "ui_label(1)", "tools_only": true });
+        let reply = f.ok("create_widget", &args)?;
+        assert!(reply.text.contains("drawer") && reply.png.is_some());
+        let tea = f.tools.store.find("tea")?;
+        assert!(!tea.on_screen && !tea.kept, "keeping is the user's");
         Ok(())
     }
 

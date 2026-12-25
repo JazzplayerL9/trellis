@@ -15,9 +15,10 @@ use trellis_rhai_host::{NewWidget, WidgetStore};
 use trellis_shell::ResolvedTheme;
 use trellis_shell::gallery::model::{Asking, Button, Gate, Model, Target};
 use trellis_shell::gallery::view::{View, render};
-use trellis_shell::gallery::wire::{Closed, Ready, Reply, State, Tool};
+use trellis_shell::gallery::wire::{Closed, Missed, Ready, Reply, State, Tool};
 use trellis_shell::text::TextRenderer;
 use trellis_shell::widgets::desk::Desk;
+use trellis_shell::widgets::opened::Opened;
 use trellis_shell::widgets::previews::Previews;
 use trellis_shell::widgets::scene::Look;
 use trellis_shell::widgets::system::Sampler;
@@ -77,12 +78,22 @@ fn reply(
             about: item.widget.description.clone(),
             kept: n % 3 != 2,
             on_screen: n % 2 == 0,
+            hidden: false,
             floats: n == 0,
             changed_by_ai: n == 3,
             hours_left: (n % 3 == 2).then_some(19),
             trouble: item.widget.error.is_some(),
+            missed: (n == 2).then(|| Missed {
+                at: 1,
+                when: "2:05 PM".to_owned(),
+                text: "Time is up. Take a break.".to_owned(),
+            }),
             seen: 1,
         });
+        if n == 1 {
+            let mut opened = Opened::default();
+            reply.large = opened.picture(item, 1, look, 1, now).cloned();
+        }
         let picture = previews.of(item, look, 1).ok_or("it did not run")?;
         reply.pictures.push(picture.clone());
     }
@@ -216,6 +227,13 @@ fn pictures_of_the_drawer() -> TestResult {
         model.asking = Asking::Running("conjuring \"Tea timer\"...".to_owned());
         picture(&named("one"), &look, &mut model, &mut view())?;
 
+        let mut hidden = reply(&look, &named("hidden"), many.get(..2).unwrap_or_default())?;
+        hidden.hidden = true;
+        for tool in &mut hidden.tools {
+            tool.hidden = tool.on_screen;
+        }
+        picture(&named("hidden"), &look, &mut open(hidden), &mut view())?;
+
         let mut all = reply(&look, &named("many"), &many)?;
         all.closed = vec![Closed {
             id: 900,
@@ -230,6 +248,7 @@ fn pictures_of_the_drawer() -> TestResult {
             was_kept: true,
         }];
         all.undo = Some(format!("Took \u{201c}{long}\u{201d} off the screen"));
+        let large = all.large.take();
         let mut model = open(all);
         let first = model
             .lists()
@@ -244,6 +263,16 @@ fn pictures_of_the_drawer() -> TestResult {
         picture(&named("many-end"), &look, &mut model, &mut scrolled)?;
         model.activate(Target::Widget(first, Button::Place), Instant::now());
         picture(&named("placing"), &look, &mut model, &mut view())?;
+        let second = model
+            .lists()
+            .and_then(|l| l.tools.get(1))
+            .map_or(0, |t| t.id);
+        let later = Instant::now() + std::time::Duration::from_secs(9);
+        model.activate(Target::Widget(second, Button::Open), later);
+        model.large = large;
+        picture(&named("open"), &look, &mut model, &mut view())?;
+        model.changed_since = true;
+        picture(&named("open-changed"), &look, &mut model, &mut view())?;
         model.set_gate(Gate::Blackout);
         picture(&named("blackout"), &look, &mut model, &mut view())?;
     }

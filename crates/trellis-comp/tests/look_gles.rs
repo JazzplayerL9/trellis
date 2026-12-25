@@ -133,6 +133,45 @@ fn eprintln_skip() {
     eprintln!("skipped: no software EGL device on this machine");
 }
 
+/// A fullscreen window that is smaller than the screen: black around it, above a tile, on its way
+/// there and at rest.
+#[test]
+fn gles_matches_the_cpu_for_a_fullscreen_window() -> TestResult {
+    let Some(mut renderer) = software_renderer()? else {
+        eprintln_skip();
+        return Ok(());
+    };
+    let mut cache = ShmTextureCache::new();
+    let mut scene = Scene::start("gles-fullscreen", TrellisConfig::default())?;
+    let start = Instant::now();
+    let step = |scene: &Scene, ms: u64| -> TestResult {
+        let mut server = scene.server()?;
+        let now = start + Duration::from_millis(ms);
+        server.state_mut().set_motion_clock(Some(now));
+        server.pump_once()?;
+        drop(server);
+        Ok(())
+    };
+    step(&scene, 0)?;
+    let (_left, right) = scene.two_tiled_plain()?;
+    step(&scene, 5000)?;
+    step(&scene, 6000)?;
+    right.toplevel.set_fullscreen(None);
+    scene.roundtrip()?;
+    let (serial, ..) = scene.latest_configure(&right)?;
+    right.xdg.ack_configure(serial);
+    scene.draw(&right, (640, 480), GREEN)?;
+    for ms in [6000, 6060, 9000, 10_000] {
+        step(&scene, ms)?;
+        let (cpu, gles) = both(&scene, &mut renderer, &mut cache)?;
+        compare(&cpu, &gles, &format!("fullscreen at {ms} ms"))?;
+        let corner = cpu.get_pixel(0, 0);
+        let black = Some(scene_support::argb_to_rgba(0xff00_0000));
+        check(ms < 9000 || corner == black, format!("corner {corner:?}"))?;
+    }
+    Ok(())
+}
+
 /// While locked, the GPU frame is black whatever base texture it is given.
 #[test]
 fn a_locked_gles_frame_is_black() -> TestResult {

@@ -182,6 +182,14 @@ ui_row([ui_big(load("n", 0)), ui_button("+1", "add", 1)])"#,
 ui_button("Reset", "reset")"#,
     ),
     doc(
+        "alert_at",
+        "alert_at(unix, text)",
+        "Has the desktop tell the user text at that time, in a notification with the widget's name, even if the widget is off the screen then. For timers: store the end time, and set this beside it. One per widget; alert_at(()) takes it back. Only inside a handler.",
+        r#"fn start() { let end = now().unix + 300; save("ends", end); alert_at(end, "Tea is ready"); }
+fn stop() { save("ends", ()); alert_at(()); }
+ui_row([ui_button("5 min", "start"), ui_button("Stop", "stop")])"#,
+    ),
+    doc(
         "refresh_every",
         "refresh_every(seconds)",
         "How often to run again. Rarely needed: a script that reads the clock already runs every second, one that reads state.system every 2 seconds, any other when state changes.",

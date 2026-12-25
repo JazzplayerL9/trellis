@@ -10,7 +10,7 @@ use egui::{Context, ViewportBuilder};
 use trellis_shell::bar::render_status_bar;
 use trellis_shell::bar_loop::{BarOptions, run_bar};
 use trellis_shell::chat::run_chat_panel;
-use trellis_shell::gallery::run_drawer;
+use trellis_shell::gallery::{run_drawer, toggle_widgets};
 use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
 use trellis_shell::launcher::{exec_app, run_terminal_launcher};
 use trellis_shell::lock_screen::run_default_screen_locker;
@@ -83,13 +83,17 @@ struct Cli {
     #[arg(long)]
     widgets: bool,
 
+    /// Hide every widget, or bring them back (`Super+Shift+W`; started by `trellis-comp`).
+    #[arg(long)]
+    toggle_widgets: bool,
+
     /// Carry out one widget request of the desktop's AI: JSON on stdin and stdout (started by
     /// `trellis-desktop-mcp`; see `trellis_shell::widgets::tool`).
     #[arg(long)]
     widget_tool: bool,
 
-    /// Explicit Wayland socket path for `--layer-shell`, `--widgets`, `--drawer`, `--chat` and
-    /// `--power-menu` (defaults to `WAYLAND_DISPLAY`).
+    /// Explicit Wayland socket path for `--layer-shell`, `--widgets`, `--toggle-widgets`,
+    /// `--drawer`, `--chat` and `--power-menu` (defaults to `WAYLAND_DISPLAY`).
     #[arg(long)]
     wayland_socket: Option<PathBuf>,
 
@@ -185,6 +189,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.chat {
         // Started by hand, the panel does not know about blackout; `trellis-ai` checks anyway.
         run_chat_panel(cli.wayland_socket.as_deref(), cli.blackout.then_some(true))?;
+        return Ok(());
+    }
+
+    if cli.toggle_widgets {
+        // Not inside the macro: it leaves out what it is not going to log.
+        let done = toggle_widgets(cli.wayland_socket.as_deref())?;
+        tracing::info!("{done}");
         return Ok(());
     }
 

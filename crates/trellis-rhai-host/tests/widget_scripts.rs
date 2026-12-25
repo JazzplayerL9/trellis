@@ -285,26 +285,30 @@ fn nesting_is_limited_exactly() {
 }
 
 #[test]
-fn nothing_runs_in_a_blackout() -> TestResult {
+fn nothing_runs_in_a_blackout_or_behind_the_lock() -> TestResult {
     let host = RhaiHost::default();
     let script = host.compile("fn act() { } ui_button(\"Go\", \"act\")")?;
-    let snapshot = StateSnapshot {
-        privacy: PrivacyState {
-            active: true,
-            ..PrivacyState::default()
-        },
-        ..StateSnapshot::default()
-    };
-    let input = WidgetInput::new(&snapshot, &SystemReadings::default());
     let blocked = |r: Result<(), RhaiHostError>| {
         assert!(
             matches!(r, Err(RhaiHostError::BlockedByPrivacyBlackout)),
             "{r:?}"
         );
     };
-    blocked(host.draw(&script, &input).map(drop));
-    blocked(host.act(&script, &input, "act", None).map(drop));
-    blocked(host.check(&script, &input).map(drop));
+    for (active, session_locked) in [(true, false), (false, true)] {
+        let snapshot = StateSnapshot {
+            privacy: PrivacyState {
+                active,
+                session_locked,
+                ..PrivacyState::default()
+            },
+            ..StateSnapshot::default()
+        };
+        let input = WidgetInput::new(&snapshot, &SystemReadings::default());
+        blocked(host.draw(&script, &input).map(drop));
+        blocked(host.act(&script, &input, "act", None).map(drop));
+        blocked(host.check(&script, &input).map(drop));
+        blocked(host.render_sprout("ui_label(1)", &snapshot).map(drop));
+    }
     Ok(())
 }
 
@@ -329,5 +333,31 @@ fn stored_values_reach_the_script_and_a_checkbox_shows_its_key() -> TestResult {
         Some(UiNode::Checkbox { checked: true, .. })
     ));
     assert!(matches!(children.get(1), Some(UiNode::Label { text, .. }) if text == "first"));
+    Ok(())
+}
+
+#[test]
+fn an_alert_is_set_by_a_handler_for_a_time_to_come() -> TestResult {
+    let host = RhaiHost::default();
+    let script = host.compile(
+        r#"fn at(s) { alert_at(now().unix + s, "Tea\nis <b>ready</b>"); } fn off() { alert_at(()); }
+           fn mute() { alert_at(now().unix + 5, " "); }
+           ui_label("x")"#,
+    )?;
+    let mut input = WidgetInput::default();
+    let now = input.now.timestamp();
+    input.storage = host.act(&script, &input, "at", Some(&json!(60)))?;
+    let alert = input.storage.alert().ok_or("no alert")?;
+    assert_eq!(
+        (alert.at, alert.text.as_str()),
+        (now + 60, "Tea is <b>ready</b>")
+    );
+    for bad in [0, -5, 8 * 24 * 3600] {
+        assert!(host.act(&script, &input, "at", Some(&json!(bad))).is_err());
+    }
+    assert!(host.act(&script, &input, "mute", None).is_err());
+    let off = host.act(&script, &input, "off", None)?;
+    assert_eq!(off.alert(), None);
+    assert!(failure("alert_at(now().unix + 60, \"x\"); ui_label(1)").contains("handler"));
     Ok(())
 }

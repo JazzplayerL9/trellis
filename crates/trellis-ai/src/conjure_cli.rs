@@ -9,6 +9,7 @@ pub const USAGE: &str = "\
 Conjure small live widgets onto the desktop.
 
   trellis-conjure WHAT YOU WANT   ask the desktop's AI for a widget, or to change one
+  trellis-conjure --tools WHAT    the same, but in your tools only, not on the screen
   trellis-conjure list            the widgets on the screen, your other tools, and the
                                   recently closed ones
   trellis-conjure show NAME       one widget's details and script
@@ -63,6 +64,13 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
         [command @ ("show" | "keep" | "close" | "remove" | "dismiss" | "restore")] => {
             Err(format!("{command} which widget? Try: trellis-conjure list"))
         }
+        ["--tools"] => {
+            Err("what do you want in your tools? Try: trellis-conjure --help".to_owned())
+        }
+        ["--tools", wish @ ..] => Ok(Request::Ask(format!(
+            "{} (in my tools only, not on the screen)",
+            wish.join(" ")
+        ))),
         [first, ..] if first.starts_with('-') => Err(format!(
             "unknown option {first}; see trellis-conjure --help"
         )),
@@ -103,6 +111,10 @@ mod tests {
             wish("delete tea"),
             "no such command"
         );
-        assert!(of(&["--lsit"]).is_err());
+        assert!(of(&["--lsit"]).is_err() && of(&["--tools"]).is_err());
+        assert_eq!(
+            of(&["--tools", "a", "timer"]),
+            wish("a timer (in my tools only, not on the screen)")
+        );
     }
 }

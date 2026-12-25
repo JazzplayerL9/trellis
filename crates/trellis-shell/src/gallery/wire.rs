@@ -4,6 +4,7 @@
 //! JSON and reads one [`Reply`]: a line of JSON, then the pixels of its pictures one after the
 //! other. Scripts run, and are laid out, only on the other side; what arrives here is short text
 //! and finished pixels of a bounded size, so nothing a script does can act in the drawer.
+//! A click on the widget that is open goes back as a place in its picture.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -24,6 +25,10 @@ pub const MAX_PICTURES: usize = 40;
 /// Largest preview, in logical pixels.
 pub const PREVIEW: (u32, u32) = (150, 112);
 
+/// Largest picture of the widget that is open, in logical pixels: as wide as the drawer has room
+/// for, and as tall as a widget gets.
+pub const LARGE: (u32, u32) = (404, 600);
+
 /// Most widgets, closed and deleted ones and ready-made ones taken from a reply. The widget
 /// process stays far below; this keeps whatever else may answer from filling the drawer.
 pub const MAX_LISTED: usize = 200;
@@ -41,12 +46,22 @@ pub enum Act {
         /// Which script the user was looking at.
         seen: u64,
     },
+    /// Save it in the user's tools like [`Act::Keep`], and take it off the screen.
+    ToolsOnly {
+        /// Which script the user was looking at.
+        seen: u64,
+    },
     /// Go back to what it was before the AI changed it.
     UndoAi,
     /// Float it above windows, or put it behind them.
     Float(bool),
     /// Move it to a place of [`PLACE_NAMES`](crate::widgets::place::PLACE_NAMES).
     Place(String),
+    /// The user has read [`Tool::missed`].
+    AlertSeen {
+        /// Which one: [`Missed::at`].
+        at: i64,
+    },
     /// Take it off the screen; one that is not kept goes to the recently closed ones.
     Close,
     /// Put it on the screen.
@@ -65,6 +80,23 @@ pub enum Request {
     Look {
         /// The widgets on view, each with the picture the drawer has of it (0: none).
         want: Vec<(i64, u64)>,
+        /// The widget that is open, with the picture the drawer has of it.
+        #[serde(default)]
+        open: Option<(i64, u64)>,
+        /// Buffer pixels per logical pixel.
+        scale: u32,
+    },
+    /// Click on the widget that is open: where the button went down and came up, in pixels of
+    /// that picture. What is there only the widget process knows.
+    Click {
+        /// The widget.
+        id: i64,
+        /// The picture that was there when the button went down.
+        version: u64,
+        /// Where it went down.
+        from: (u32, u32),
+        /// Where it came up.
+        to: (u32, u32),
         /// Buffer pixels per logical pixel.
         scale: u32,
     },
@@ -75,10 +107,51 @@ pub enum Request {
         /// How.
         act: Act,
     },
-    /// Put a ready-made widget on the screen.
-    Add(String),
+    /// Take a ready-made widget.
+    Add {
+        /// Its name.
+        title: String,
+        /// On the screen for now, or else in the user's tools only, for good.
+        on_screen: bool,
+    },
+    /// Hide every widget that is on the screen, bring them back, or whichever of the two it is
+    /// not now. The widgets themselves stay as they are.
+    HideAll(Option<bool>),
     /// Take the last change back.
     Undo,
+}
+
+/// The pictures a request asks for.
+#[derive(Debug, Clone, Copy)]
+pub struct Wanted<'r> {
+    /// Small ones, each with the one the drawer has.
+    pub want: &'r [(i64, u64)],
+    /// The large one, likewise.
+    pub open: Option<(i64, u64)>,
+    /// Buffer pixels per logical pixel.
+    pub scale: u32,
+}
+
+impl Request {
+    /// The pictures it asks for, if it is one that does.
+    #[must_use]
+    pub fn view(&self) -> Option<Wanted<'_>> {
+        match self {
+            Self::Look { want, open, scale } => Some(Wanted {
+                want,
+                open: *open,
+                scale: *scale,
+            }),
+            Self::Click {
+                id, version, scale, ..
+            } => Some(Wanted {
+                want: &[],
+                open: Some((*id, *version)),
+                scale: *scale,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// Whether the widgets may be shown.
@@ -108,6 +181,10 @@ pub struct Tool {
     pub kept: bool,
     /// On the screen.
     pub on_screen: bool,
+    /// On the screen but not to be seen now: hidden with all the others, or making way for a
+    /// window.
+    #[serde(default)]
+    pub hidden: bool,
     /// Above the windows when on the screen.
     pub floats: bool,
     /// The AI has changed it since the user kept it.
@@ -116,8 +193,22 @@ pub struct Tool {
     pub hours_left: Option<u32>,
     /// Its script fails.
     pub trouble: bool,
+    /// Its timer ended and no notification could be shown.
+    #[serde(default)]
+    pub missed: Option<Missed>,
     /// Stands for its script; see [`Act::Keep`].
     pub seen: u64,
+}
+
+/// A timer that ended without a notification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missed {
+    /// When, in seconds since 1970: which one it is.
+    pub at: i64,
+    /// The same in words.
+    pub when: String,
+    /// What the widget wanted to say.
+    pub text: String,
 }
 
 /// A recently closed or deleted widget.
@@ -163,6 +254,9 @@ pub struct Picture {
 pub struct Reply {
     /// Whether anything may be shown; the rest is empty unless [`State::Ready`].
     pub state: State,
+    /// The user has hidden their widgets for now.
+    #[serde(default)]
+    pub hidden: bool,
     /// The widgets on the screen and in the user's tools, oldest first.
     pub tools: Vec<Tool>,
     /// Recently closed widgets, newest first.
@@ -179,6 +273,12 @@ pub struct Reply {
     pub refused: bool,
     /// Pictures that differ from what the drawer has.
     pub pictures: Vec<Picture>,
+    /// The open widget's picture, if it differs.
+    #[serde(default)]
+    pub large: Option<Picture>,
+    /// Milliseconds until the open widget's script runs again.
+    #[serde(default)]
+    pub next_ms: Option<u32>,
 }
 
 /// The widget process's socket, next to its lock ([`crate::widgets::app::lock_path`]).
@@ -251,16 +351,16 @@ pub fn write_reply(mut output: impl Write, reply: &Reply) -> io::Result<()> {
     let mut head = serde_json::to_vec(reply)?;
     head.push(b'\n');
     output.write_all(&head)?;
-    for picture in &reply.pictures {
+    for picture in reply.pictures.iter().chain(&reply.large) {
         output.write_all(&picture.pixels)?;
     }
     output.flush()
 }
 
-/// The bytes of a picture of `size`, if a preview at `scale` may be that large.
-fn picture_len((w, h): (u32, u32), scale: u32) -> Option<usize> {
+/// The bytes of a picture of `size`, if one of at most `largest` at `scale` may be that large.
+fn picture_len((w, h): (u32, u32), largest: (u32, u32), scale: u32) -> Option<usize> {
     let most = scale.clamp(1, crate::layer_shell::MAX_BUFFER_SCALE);
-    if w > PREVIEW.0 * most || h > PREVIEW.1 * most {
+    if w > largest.0 * most || h > largest.1 * most {
         return None;
     }
     usize::try_from(u64::from(w) * u64::from(h) * 4).ok()
@@ -272,10 +372,12 @@ fn picture_len((w, h): (u32, u32), scale: u32) -> Option<usize> {
 /// The I/O error, or `InvalidData` for anything that is not one, holds too much or has a picture
 /// that `request` did not ask for.
 pub fn read_reply(input: impl Read, request: &Request) -> io::Result<Reply> {
-    let (want, scale) = match request {
-        Request::Look { want, scale } => (want.as_slice(), *scale),
-        _ => (&[][..], 1),
-    };
+    let Wanted { want, open, scale } = request.view().unwrap_or(Wanted {
+        want: &[],
+        open: None,
+        scale: 1,
+    });
+    let too_large = || bad("a picture is too large");
     let mut input = BufReader::new(input);
     let mut line = String::new();
     input.by_ref().take(MAX_HEAD).read_line(&mut line)?;
@@ -287,11 +389,19 @@ pub fn read_reply(input: impl Read, request: &Request) -> io::Result<Reply> {
     reply.closed.truncate(MAX_LISTED);
     reply.deleted.truncate(MAX_LISTED);
     reply.ready.truncate(MAX_LISTED);
-    let mut open: Vec<i64> = want.iter().map(|(id, _)| *id).collect();
+    let mut left: Vec<i64> = want.iter().map(|(id, _)| *id).collect();
     for picture in &mut reply.pictures {
-        let asked = open.iter().position(|id| *id == picture.id);
-        open.swap_remove(asked.ok_or_else(|| bad("a picture nobody asked for"))?);
-        let len = picture_len(picture.size, scale).ok_or_else(|| bad("a picture is too large"))?;
+        let asked = left.iter().position(|id| *id == picture.id);
+        left.swap_remove(asked.ok_or_else(|| bad("a picture nobody asked for"))?);
+        let len = picture_len(picture.size, PREVIEW, scale).ok_or_else(too_large)?;
+        picture.pixels = vec![0; len];
+        input.read_exact(&mut picture.pixels)?;
+    }
+    if let Some(picture) = &mut reply.large {
+        if open.is_none_or(|(id, _)| id != picture.id) {
+            return Err(bad("a picture nobody asked for"));
+        }
+        let len = picture_len(picture.size, LARGE, scale).ok_or_else(too_large)?;
         picture.pixels = vec![0; len];
         input.read_exact(&mut picture.pixels)?;
     }
@@ -330,6 +440,7 @@ mod tests {
     fn look(scale: u32) -> Request {
         Request::Look {
             want: vec![(3, 0); MAX_PICTURES],
+            open: None,
             scale,
         }
     }
@@ -371,7 +482,8 @@ mod tests {
         assert!(read_reply(&b"{\"state\":"[..], &look(1)).is_err());
 
         assert_eq!(read_request(&b"\"undo\"\n"[..])?, Request::Undo);
-        let long = format!("{{\"add\":\"{}\"}}", "x".repeat(70_000));
+        let long = "x".repeat(70_000);
+        let long = format!("{{\"add\":{{\"title\":\"{long}\",\"on_screen\":true}}}}");
         assert!(read_request(long.as_bytes()).is_err());
         assert!(read_request(&b"{\"run\":\"rm\"}\n"[..]).is_err());
         Ok(())
@@ -396,10 +508,45 @@ mod tests {
         assert!(read(&look(9000), (PREVIEW.0 * 9, 1)).is_err());
         let other = Request::Look {
             want: vec![(4, 0)],
+            open: None,
             scale: 1,
         };
         assert!(read(&other, (1, 1)).is_err());
         assert!(read(&Request::Undo, (1, 1)).is_err());
+    }
+
+    #[test]
+    fn a_large_picture_is_taken_only_of_the_open_widget() {
+        let read = |request: &Request, size: (u32, u32)| -> io::Result<Reply> {
+            let mut bytes = Vec::new();
+            let len = usize::try_from(size.0 * size.1 * 4).unwrap_or(0);
+            let reply = Reply {
+                large: Some(picture(size, len)),
+                ..Reply::default()
+            };
+            write_reply(&mut bytes, &reply)?;
+            read_reply(bytes.as_slice(), request)
+        };
+        let open = |id| Request::Look {
+            want: vec![(3, 0)],
+            open: id,
+            scale: 1,
+        };
+        let got = read(&open(Some((3, 0))), LARGE);
+        assert!(got.is_ok_and(|r| r.large.is_some_and(|p| p.pixels.len() == 404 * 600 * 4)));
+        assert!(read(&open(Some((3, 0))), (LARGE.0 + 1, 1)).is_err());
+        assert!(read(&open(Some((3, 0))), (1, LARGE.1 + 1)).is_err());
+        assert!(read(&open(Some((4, 0))), (1, 1)).is_err());
+        assert!(read(&open(None), (1, 1)).is_err());
+        assert!(read(&Request::Undo, (1, 1)).is_err());
+        let click = Request::Click {
+            id: 3,
+            version: 1,
+            from: (0, 0),
+            to: (0, 0),
+            scale: 1,
+        };
+        assert!(read(&click, LARGE).is_ok());
     }
 
     #[test]
