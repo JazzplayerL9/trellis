@@ -246,6 +246,21 @@ mod tests {
     }
 
     #[test]
+    fn a_proposal_is_as_strict_as_what_it_holds() {
+        let run = |command: &str, dir: &str| {
+            Proposal::TerminalCommand(TerminalCommand {
+                command: command.to_owned(),
+                dir: dir.to_owned(),
+            })
+            .validate()
+        };
+        assert_eq!(run("ls", "/"), Ok(()));
+        for (command, dir) in [("", "/"), ("ls\nrm x", "/"), ("ls", "not/absolute")] {
+            assert!(run(command, dir).is_err(), "{command:?} in {dir:?}");
+        }
+    }
+
+    #[test]
     fn a_card_says_exactly_what_would_happen() {
         let text = Proposal::TerminalCommand(TerminalCommand {
             command: "sudo ls".to_owned(),
