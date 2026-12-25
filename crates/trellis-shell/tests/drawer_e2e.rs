@@ -100,6 +100,14 @@ impl Harness {
         let mut server =
             HeadlessWaylandServer::bind_in_dir(&dir, DISPLAY, config.clone(), 1280, 720)?;
         server.set_chat_panel_program(dir.join("shell"));
+        let menu = format!(
+            "#!/bin/sh\nexec env -i PATH=/usr/bin:/bin HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
+             XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" WAYLAND_DISPLAY=\"$WAYLAND_DISPLAY\" \
+             '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_trellis-shell")
+        );
+        install_executable(&dir.join("menu"), menu.as_bytes())?;
+        server.set_power_menu_program(dir.join("menu"));
         let srv = Arc::new(Mutex::new(server));
         let stop = Arc::new(AtomicBool::new(false));
         let (pump_srv, pump_stop) = (Arc::clone(&srv), Arc::clone(&stop));
@@ -220,6 +228,23 @@ impl Harness {
         assert!(wait_until(|| self.is_open()), "the drawer opens");
         assert!(wait_until(|| self.is_focused()), "with the keyboard");
         Ok(())
+    }
+
+    /// `Super+Escape`, and waits until the power menu is drawn and has the keyboard.
+    fn open_power_menu(&self) -> TestResult {
+        self.srv
+            .lock()
+            .map_err(|_| "compositor mutex poisoned")?
+            .simulate_key(KeyModifiers::SUPER, KeySymbol::Escape)?;
+        assert!(wait_until(|| self.power_menu_shows()), "the menu appears");
+        thread::sleep(Duration::from_millis(200));
+        Ok(())
+    }
+
+    fn power_menu_shows(&self) -> bool {
+        self.srv
+            .lock()
+            .is_ok_and(|srv| srv.power_menu_buffer().is_some())
     }
 
     fn chord(&self, held: Option<u32>, code: u32) -> TestResult {
@@ -565,5 +590,29 @@ fn the_ai_finishes_a_wish_while_the_drawer_is_closed() -> TestResult {
     assert!(wait_until(|| !h.is_open()));
     std::fs::write(h.dir.join("go"), "")?;
     assert!(wait_until(|| !h.drawer_runs()), "then it ends");
+    Ok(())
+}
+
+#[test]
+fn the_power_menu_has_the_keyboard_whichever_of_the_two_opened_last() -> TestResult {
+    let h = Harness::start("power")?;
+    h.open()?;
+    h.open_power_menu()?;
+    h.chord(None, ESCAPE)?;
+    assert!(wait_until(|| !h.power_menu_shows()), "Escape is the menu's");
+    assert!(h.is_open(), "the drawer is still there");
+    assert!(wait_until(|| h.is_focused()), "and has the keyboard again");
+    h.chord(None, ESCAPE)?;
+    assert!(wait_until(|| !h.drawer_runs()));
+
+    h.open_power_menu()?;
+    h.toggle()?;
+    assert!(wait_until(|| h.drawer_runs()));
+    // Long enough for the drawer to appear and want the keyboard.
+    thread::sleep(Duration::from_secs(1));
+    assert!(h.power_menu_shows(), "nothing hides the menu");
+    h.chord(None, ESCAPE)?;
+    assert!(wait_until(|| !h.power_menu_shows()));
+    assert!(h.drawer_runs(), "Escape was the menu's");
     Ok(())
 }
