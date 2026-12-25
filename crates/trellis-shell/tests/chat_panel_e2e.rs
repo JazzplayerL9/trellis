@@ -33,11 +33,11 @@ use trellis_test_support::install_executable;
 // The stand-in microphone is a variable that release builds do not read.
 #[path = "chat_panel/commands.rs"]
 mod commands;
-#[path = "chat_panel/workshop_card.rs"]
-mod workshop_card;
 #[cfg(debug_assertions)]
 #[path = "chat_panel_e2e/listening.rs"]
 mod listening;
+#[path = "chat_panel/workshop_card.rs"]
+mod workshop_card;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Shared = Arc<Mutex<HeadlessWaylandServer>>;
@@ -772,7 +772,9 @@ fn a_copied_reply_can_be_pasted() -> TestResult {
     thread::sleep(Duration::from_millis(200));
     h.chord(Some(CTRL), KEY_V)?;
     // Enter does nothing until the text has arrived, and nothing more once it is sent.
-    assert!(wait_until(|| h.key(ENTER).is_ok() && h.lines("asked").len() == 2));
+    assert!(wait_until(
+        || h.key(ENTER).is_ok() && h.lines("asked").len() == 2
+    ));
     let pasted = format!(
         "ask --events --origin panel-pasted|{}",
         REPLY.replace('\n', "/")
