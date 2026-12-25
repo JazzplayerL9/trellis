@@ -19,7 +19,13 @@
 //! reach the CLI by themselves; [`Watch::end_on_signals`] passes them on. A group id may be
 //! signalled only until its leader is reaped (the number can be reused after that), so
 //! [`Watch::reap`] waits with `WNOWAIT` and reaps under the same lock signals are sent under.
+//!
+//! A CLI is started through [`Watch::spawn`], which says beforehand that one is on its way:
+//! whoever ends everything in that moment waits for it (up to [`GRACE`]), and it is killed as
+//! soon as its group is known. The lock is not held while it starts, because `execve(2)` can
+//! take long on a slow disk and the signals must not wait behind it.
 
+use std::io;
 use std::path::PathBuf;
 use std::process::{Child, ExitStatus};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -69,7 +75,7 @@ pub type Check = Box<dyn FnMut() -> Option<Paused> + Send>;
 ///
 /// # Errors
 /// The I/O error if the runtime it needs cannot be made.
-pub fn supervisor_check(socket: PathBuf, in_session: bool) -> std::io::Result<Check> {
+pub fn supervisor_check(socket: PathBuf, in_session: bool) -> io::Result<Check> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -102,6 +108,19 @@ struct Running {
     stopped: Option<Paused>,
     /// The running CLI's process group, until it is reaped.
     group: Option<Pid>,
+    /// A CLI is being started, and its group is not known yet.
+    starting: bool,
+}
+
+/// Why [`Watch::spawn`] started nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum SpawnError {
+    /// Everything was stopped before.
+    #[error(transparent)]
+    Stopped(Paused),
+    /// The program cannot be run.
+    #[error(transparent)]
+    Io(#[from] io::Error),
 }
 
 struct Shared {
@@ -209,16 +228,48 @@ impl Watch {
         }
     }
 
-    /// Notes that `child`, the leader of its own process group, is the running CLI. If
-    /// everything was stopped just before, it is killed.
-    pub fn track(&self, child: &Child) {
-        let mut running = self.running();
-        running.group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
-        let too_late = running.stopped.is_some();
-        drop(running);
-        if too_late {
-            self.kill();
+    /// Runs `start`, whose child must lead its own process group, and notes it as the running
+    /// CLI. If everything was stopped meanwhile, it is killed at once.
+    ///
+    /// # Errors
+    /// [`SpawnError::Stopped`] if everything was stopped before (`start` is not called), and
+    /// the error of `start`.
+    pub fn spawn(&self, start: impl FnOnce() -> io::Result<Child>) -> Result<Child, SpawnError> {
+        {
+            let mut running = self.running();
+            if let Some(why) = running.stopped {
+                return Err(SpawnError::Stopped(why));
+            }
+            running.starting = true;
         }
+        let started = start();
+        let mut running = self.running();
+        running.starting = false;
+        if let Ok(child) = &started {
+            running.group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+            if running.stopped.is_some()
+                && let Some(group) = running.group
+            {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+        }
+        drop(running);
+        Ok(started?)
+    }
+
+    /// Ends the running CLI's group, and one that is just being started. Returns when it is
+    /// gone, or after [`GRACE`].
+    fn end(&self) {
+        self.stop(Paused::Interrupted);
+        let deadline = Instant::now() + GRACE;
+        let busy = || {
+            let running = self.running();
+            running.starting || running.group.is_some()
+        };
+        while busy() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.kill();
     }
 
     /// Waits for the tracked `child` to exit. When everything was stopped, what is left of
@@ -226,7 +277,7 @@ impl Watch {
     ///
     /// # Errors
     /// The I/O error if waiting fails.
-    pub fn reap(&self, child: &mut Child) -> std::io::Result<ExitStatus> {
+    pub fn reap(&self, child: &mut Child) -> io::Result<ExitStatus> {
         let group = self.running().group;
         if let Some(leader) = group {
             let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
@@ -284,7 +335,7 @@ impl Watch {
     ///
     /// # Errors
     /// The I/O error if the signals cannot be watched.
-    pub fn end_on_signals(&self) -> std::io::Result<()> {
+    pub fn end_on_signals(&self) -> io::Result<()> {
         use tokio::signal::unix::{SignalKind, signal};
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -306,12 +357,7 @@ impl Watch {
                     _ = hup.recv() => 129,
                 }
             });
-            watch.stop(Paused::Interrupted);
-            let deadline = Instant::now() + GRACE;
-            while watch.running().group.is_some() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            watch.kill();
+            watch.end();
             std::process::exit(status);
         });
         Ok(())
@@ -370,8 +416,97 @@ pub(crate) mod tests {
         assert!(started.elapsed() >= short && started.elapsed() < Duration::from_secs(10));
     }
 
+    /// A child in its own group that would run for a minute.
+    fn sleeper() -> io::Result<Child> {
+        use std::os::unix::process::CommandExt as _;
+        std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+    }
+
+    /// The signal comes after the program started and before anybody knows its group.
     #[test]
-    fn a_missing_socket_is_fine_only_outside_a_session() -> std::io::Result<()> {
+    fn a_signal_while_the_provider_starts_ends_it() -> Result<(), Box<dyn std::error::Error>> {
+        let watch = clear();
+        let (ended, end) = mpsc::channel();
+        let stopper = watch.clone();
+        let mut early = false;
+        let mut child = watch.spawn(|| {
+            let child = sleeper()?;
+            std::thread::spawn(move || {
+                stopper.end();
+                let _ = ended.send(());
+            });
+            while watch.stopped().is_none() {
+                std::thread::yield_now();
+            }
+            // Whoever ends everything would exit now if it did not wait.
+            early = end.recv_timeout(Duration::from_millis(200)).is_ok();
+            Ok(child)
+        })?;
+        let started = Instant::now();
+        let status = watch.reap(&mut child)?;
+        assert!(!early, "it left while a provider was starting");
+        assert!(!status.success());
+        assert!(started.elapsed() < Duration::from_secs(10), "it was ended");
+        end.recv_timeout(Duration::from_secs(10))?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_start_that_hangs_does_not_hold_the_end_up() -> Result<(), Box<dyn std::error::Error>> {
+        let watch = clear();
+        let mut child = watch.spawn(|| {
+            let ended = watch.clone();
+            let (done, end) = mpsc::channel();
+            let started = Instant::now();
+            std::thread::spawn(move || {
+                ended.end();
+                let _ = done.send(());
+            });
+            let in_time = end.recv_timeout(GRACE * 5);
+            assert!(in_time.is_ok(), "it does not wait for ever");
+            assert!(started.elapsed() >= GRACE, "it gave it time");
+            sleeper()
+        })?;
+        // Nobody is left to end it, so whoever started it does.
+        let started = Instant::now();
+        while child.try_wait()?.is_none() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let alive = child.try_wait()?.is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!alive, "it was killed");
+        Ok(())
+    }
+
+    #[test]
+    fn a_start_that_fails_is_over() {
+        let watch = clear();
+        let result = watch.spawn(|| Err(io::ErrorKind::NotFound.into()));
+        assert!(matches!(result, Err(SpawnError::Io(_))));
+        let started = Instant::now();
+        watch.end();
+        assert!(started.elapsed() < GRACE);
+    }
+
+    #[test]
+    fn nothing_starts_once_everything_is_stopped() {
+        let watch = clear();
+        watch.stop(Paused::Blackout);
+        let mut called = false;
+        let result = watch.spawn(|| {
+            called = true;
+            sleeper()
+        });
+        assert!(matches!(result, Err(SpawnError::Stopped(Paused::Blackout))));
+        assert!(!called);
+    }
+
+    #[test]
+    fn a_missing_socket_is_fine_only_outside_a_session() -> io::Result<()> {
         let nowhere = std::env::temp_dir().join("trellis-ai-watch-test/none.sock");
         assert_eq!(supervisor_check(nowhere.clone(), false)?(), None);
         assert_eq!(supervisor_check(nowhere, true)?(), Some(Paused::Unreadable));

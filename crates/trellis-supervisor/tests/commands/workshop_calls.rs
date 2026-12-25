@@ -192,3 +192,19 @@ async fn only_a_verified_program_with_the_panels_token_is_heard() -> TestResult 
     assert!(panel.quiet().await);
     Ok(())
 }
+
+/// `[ai.actions]` is about the desktop: turning all of it off leaves a workshop card alone.
+#[tokio::test]
+async fn new_settings_for_the_desktop_leave_a_card_alone() -> TestResult {
+    let session = Session::start("asksettings", NOTHING, LONG)?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    ai.send(&ask(ONE, call("a"))).await?;
+    let offer = panel.offer().await?;
+    let off = "[ai.actions]\nallow = []\n";
+    session.broker.apply_config_toml(off).await?;
+    assert!(panel.quiet().await);
+    panel.result(&answer(&offer, true)).await??;
+    assert_eq!(ai.event().await?, decided(Some(call("a"))));
+    Ok(())
+}

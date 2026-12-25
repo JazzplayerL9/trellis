@@ -51,6 +51,15 @@ pub async fn propose(socket: &Path, question: String, command: String) -> Action
     request(socket, IpcRequest::ProposeCommand { question, command }).await
 }
 
+/// Asks the supervisor at `socket` to open the document at `path` while answering `question`
+/// (empty: none). Success means open, or that the user is asked; the summary says which.
+///
+/// # Errors
+/// As for [`act`].
+pub async fn open_document(socket: &Path, question: String, path: String) -> ActionResult {
+    request(socket, IpcRequest::OpenDocument { question, path }).await
+}
+
 /// Asks the user, through the supervisor at `socket`, about `call`, a step of the workshop chat
 /// that answers `question`, and waits.
 ///

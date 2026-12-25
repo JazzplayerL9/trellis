@@ -3,6 +3,7 @@
 //! temporary directory; nothing reaches the real session. The whole path is tested in
 //! `trellis-ai`'s `desktop_actions_e2e`.
 
+use trellis_proto::documents::{Document, DocumentRisk};
 use trellis_proto::{ActionGroup, Rect, TrellisConfig, WmState};
 
 use super::*;
@@ -394,6 +395,169 @@ fn only_known_applications_start_and_without_a_shell() -> TestResult {
     Ok(())
 }
 
+impl Desk {
+    fn inspect(&mut self, path: &str) -> Result<Document, ActionError> {
+        let step = DocumentStep::Inspect(path.to_owned());
+        let report = self.actions.document(&mut self.server, &step)?;
+        report
+            .document
+            .map(|document| *document)
+            .ok_or_else(|| ActionError::new(ActionErrorCode::Failed, "no document"))
+    }
+
+    fn open(&mut self, document: &Document) -> ActionResult {
+        let step = DocumentStep::Open(document.clone());
+        self.actions.document(&mut self.server, &step)
+    }
+
+    /// An application for plain text that writes its arguments to a file, and a home folder:
+    /// `(file, home, handlers)`.
+    fn viewer(&self) -> Result<(PathBuf, PathBuf, Handlers), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let out = self.dir.join("out");
+        let script = format!("{{ printf '%s|' \"$@\"; echo end; }} > '{}'", out.display());
+        let program = self.script("viewer", &script)?;
+        let (apps, home) = (self.dir.join("applications"), self.dir.join("home"));
+        std::fs::create_dir_all(&apps)?;
+        std::fs::create_dir_all(home.join("Projects"))?;
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(home.join("Projects"), private)?;
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=V\nExec={} --view %f\n",
+            program.display()
+        );
+        std::fs::write(apps.join("viewer.desktop"), entry)?;
+        std::fs::write(
+            apps.join("mimeinfo.cache"),
+            "[MIME Cache]\ntext/plain=viewer.desktop;\n",
+        )?;
+        Ok((out, home, Handlers::new(&[], vec![apps])))
+    }
+}
+
+/// A document inside a trusted folder opens in the user's default application, as one argument,
+/// and only if it is still the one that was looked at.
+#[test]
+fn a_document_opens_in_the_default_application() -> TestResult {
+    let mut desk = Desk::new("open", TrellisConfig::default())?;
+    let (out, home, handlers) = desk.viewer()?;
+    let ask = "~/Projects/a b;$(id).txt";
+    let code = |found: Result<Document, ActionError>| found.err().map(|e| e.code);
+    assert_eq!(code(desk.inspect(ask)), Some(ActionErrorCode::Unsupported));
+
+    desk.actions = ActionServer::isolated().with_documents(home.clone(), handlers);
+    let file = home.join("Projects/a b;$(id).txt");
+    assert_eq!(code(desk.inspect(ask)), Some(ActionErrorCode::NotFound));
+    assert!(home.join("TrellisWorkspace").is_dir(), "made on first use");
+    std::fs::write(&file, "hi")?;
+    let document = desk.inspect(ask)?;
+    let real = file.canonicalize()?.display().to_string();
+    assert_eq!((&document.path, document.app.as_str()), (&real, "viewer"));
+    assert_eq!(document.risk, DocumentRisk::None);
+    std::fs::write(home.join("Projects/t.csv"), "1,=2")?;
+    let table = desk.inspect("~/Projects/t.csv")?;
+    assert_eq!(table.risk, DocumentRisk::Formulas, "to warn the user of");
+    std::fs::write(home.join("Projects/p.txt"), "![](HTTPS://e.org/?q=x)")?;
+    let pictures = desk.inspect("~/Projects/p.txt")?;
+    assert_eq!(pictures.risk, DocumentRisk::RemotePictures);
+    // As an action it is refused: nobody would have asked the user.
+    let action = DesktopAction::OpenDocument {
+        path: ask.to_owned(),
+    };
+    assert_eq!(desk.code(&action), Some(ActionErrorCode::Unsupported));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!out.exists(), "looking opens nothing");
+
+    let report = desk.open(&document)?;
+    assert!(
+        report.summary.contains("a b;$(id).txt in viewer"),
+        "{}",
+        report.summary
+    );
+    assert_eq!(read_when_done(&out)?, format!("--view|{real}|end\n"));
+
+    // Its window will not take the focus from the user's.
+    desk.map("editor");
+    assert!(!desk.server.state().focus_on_map(None, "viewer").0);
+
+    std::fs::remove_file(&out)?;
+    std::fs::write(home.join("secret.txt"), "secret")?;
+    let outside = desk.inspect("~/secret.txt");
+    assert_eq!(code(outside), Some(ActionErrorCode::Invalid));
+    // Anything about it is not what the user was asked about.
+    for other in [
+        Document {
+            app: "other".to_owned(),
+            ..document.clone()
+        },
+        Document {
+            risk: DocumentRisk::Office,
+            ..document.clone()
+        },
+        Document {
+            stamp: "1".to_owned(),
+            ..document.clone()
+        },
+    ] {
+        let opened = desk.open(&other).map_err(|e| e.code);
+        assert_eq!(opened.err(), Some(ActionErrorCode::Failed), "{other:?}");
+    }
+    // Changed while a card waited: another text of the same kind and length.
+    std::fs::write(&file, "ho")?;
+    assert_eq!(
+        desk.open(&document).err().map(|e| e.code),
+        Some(ActionErrorCode::Failed)
+    );
+    let mut config = TrellisConfig::default();
+    config
+        .ai
+        .actions
+        .allow
+        .retain(|group| *group != ActionGroup::Open);
+    desk.server.state_mut().apply_config(config)?;
+    assert_eq!(code(desk.inspect(ask)), Some(ActionErrorCode::NotAllowed));
+    let opened = desk.open(&document).err().map(|e| e.code);
+    assert_eq!(opened, Some(ActionErrorCode::NotAllowed));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!out.exists(), "nothing else was started");
+    Ok(())
+}
+
+/// The last look, just before the application starts.
+#[test]
+fn a_document_that_changed_at_the_last_moment_does_not_open() -> TestResult {
+    let mut desk = Desk::new("open-late", TrellisConfig::default())?;
+    let (out, home, handlers) = desk.viewer()?;
+    let ask = "~/Projects/a.txt";
+    let file = home.join("Projects/a.txt");
+    std::fs::write(home.join("secret.txt"), "secret")?;
+    std::fs::write(&file, "ho")?;
+    // Changed, then swapped, between the last look and the start.
+    let opening = open_document::prepare(&home, &handlers, ask)?;
+    std::fs::write(&file, "hi")?;
+    let started = desk
+        .actions
+        .start(&mut desk.server, &Launch::Document(&opening));
+    assert_eq!(started.map_err(|e| e.code), Err(ActionErrorCode::Failed));
+    let opening = open_document::prepare(&home, &handlers, ask)?;
+    std::fs::remove_file(&file)?;
+    std::os::unix::fs::symlink(home.join("secret.txt"), &file)?;
+    let started = desk
+        .actions
+        .start(&mut desk.server, &Launch::Document(&opening));
+    assert_eq!(started.map_err(|e| e.code), Err(ActionErrorCode::Failed));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!out.exists(), "nothing was started");
+    // Unchanged it does start.
+    std::fs::remove_file(&file)?;
+    std::fs::write(&file, "hi")?;
+    let opening = open_document::prepare(&home, &handlers, ask)?;
+    desk.actions
+        .start(&mut desk.server, &Launch::Document(&opening))?;
+    assert!(read_when_done(&out)?.ends_with("a.txt|end\n"));
+    Ok(())
+}
+
 /// "Open btop": the entry says `Terminal=true`, and a real `foot` opens a window running it.
 #[test]
 fn a_terminal_program_opens_in_a_terminal_of_its_own() -> TestResult {
@@ -461,6 +625,7 @@ fn launched_apps_get_their_own_kind_of_scope() {
         description: String::new(),
         argv: vec!["btop".to_owned()],
         terminal: true,
+        window_class: None,
     };
     let wrapper = ["w".to_owned()];
     assert_eq!(
@@ -481,6 +646,7 @@ fn launched_apps_get_their_own_kind_of_scope() {
     );
     let window_app = InstalledApp {
         terminal: false,
+        window_class: None,
         ..app
     };
     assert_eq!(app_command(&window_app, &wrapper, true), ["w", "btop"]);

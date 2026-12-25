@@ -26,6 +26,9 @@ fn every_action() -> Vec<DesktopAction> {
         DesktopAction::LaunchApp {
             app_id: "org.kde.dolphin".to_owned(),
         },
+        DesktopAction::OpenDocument {
+            path: "~/Projects/report.pdf".to_owned(),
+        },
         DesktopAction::CloseWindow { window_id: 4 },
         DesktopAction::SetVolume { percent: 40 },
         DesktopAction::SetBrightness { percent: 40 },
@@ -73,6 +76,7 @@ fn every_message_survives_the_wire() -> Result<(), ProtoError> {
         let report = ActionReport {
             summary: "Done.".to_owned(),
             undo: Some(action.clone()),
+            document: None,
         };
         for outcome in [Ok(report), Err(ActionError::blackout())] {
             let answer = IpcRequest::AnswerAction {
@@ -275,7 +279,7 @@ fn group_names_round_trip() {
 #[test]
 fn the_log_names_only_what_exists() {
     for action in every_action() {
-        assert_eq!(action.for_log(|_| true, |_| true), action);
+        assert_eq!(action.for_log(|_| true, |_| true, true), action);
     }
     // Well-formed is not enough: any short text without spaces is a valid name.
     let secret = "Bank-statement-Q3";
@@ -287,6 +291,9 @@ fn the_log_names_only_what_exists() {
         DesktopAction::LaunchApp {
             app_id: secret.to_owned(),
         },
+        DesktopAction::OpenDocument {
+            path: format!("~/{secret}"),
+        },
         DesktopAction::SwitchTag(view.clone()),
         DesktopAction::Arrange(Arrangement {
             view: Some(view),
@@ -295,7 +302,7 @@ fn the_log_names_only_what_exists() {
         }),
     ] {
         assert_eq!(action.validate(), Ok(()));
-        let logged = format!("{:?}", action.for_log(|_| false, |_| false));
+        let logged = format!("{:?}", action.for_log(|_| false, |_| false, false));
         assert!(!logged.contains("Bank"), "{logged}");
         assert!(logged.contains(UNKNOWN_NAME), "{logged}");
     }

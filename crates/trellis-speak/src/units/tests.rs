@@ -39,8 +39,11 @@ fn units_are_said_as_engineers_say_them() {
             "5 newton meters, 5 newton meters, 5 newton meters",
         ),
         ("20 ft-lb of torque", "20 foot pounds of torque"),
-        ("250 MPa at 3000 rpm", "250 megapascals at 3000 R P M"),
-        ("36 ksi", "36 K S I"),
+        (
+            "250 MPa at 3000 rpm",
+            "250 megapascals at 3000 [rpm](/ˌɑɹpˌiˈɛm/)",
+        ),
+        ("36 ksi", "36 [ksi](/kˌAˌɛsˈI/)"),
         ("2A and 24V", "2 amps and 24 volts"),
         ("a 5000 mAh battery", "a 5000 milliamp hour battery"),
         ("4.7 kΩ", "4.7 kilo ohms"),

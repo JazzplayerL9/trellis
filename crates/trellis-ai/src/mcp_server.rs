@@ -90,6 +90,12 @@ pub trait Desktop {
     /// Why it was not shown; the message goes to the model.
     fn propose(&mut self, command: String) -> ActionResult;
 
+    /// Opens the document at `path`, or has the user asked about it.
+    ///
+    /// # Errors
+    /// Why neither happened; the message goes to the model.
+    fn open(&mut self, path: String) -> ActionResult;
+
     /// Carries out one of the widget tools ([`crate::conjure_tools`]).
     ///
     /// # Errors
@@ -313,7 +319,10 @@ fn act(tool: &str, args: &Value, desktop: &mut dyn Desktop) -> Value {
     let result = if tool == "run_in_terminal" {
         action_tools::proposed_command(args).map(|command| desktop.propose(command))
     } else {
-        action_tools::action(tool, args).map(|action| desktop.act(action))
+        action_tools::action(tool, args).map(|action| match action {
+            DesktopAction::OpenDocument { path } => desktop.open(path),
+            action => desktop.act(action),
+        })
     };
     match result {
         Ok(Ok(report)) => json!({ "content": [{ "type": "text", "text": report.summary }] }),
@@ -473,8 +482,14 @@ mod tests {
                 None => Ok(trellis_proto::ActionReport {
                     summary: "Done.".to_owned(),
                     undo: None,
+                    document: None,
                 }),
             }
+        }
+
+        fn open(&mut self, path: String) -> ActionResult {
+            self.proposed.push(format!("open {path}"));
+            self.act(DesktopAction::OpenDocument { path })
         }
 
         fn propose(&mut self, command: String) -> ActionResult {
@@ -482,6 +497,7 @@ mod tests {
             Ok(trellis_proto::ActionReport {
                 summary: "Shown.".to_owned(),
                 undo: None,
+                document: None,
             })
         }
 
@@ -492,6 +508,7 @@ mod tests {
                 description: String::new(),
                 argv: vec!["foot".to_owned()],
                 terminal: false,
+                window_class: None,
             }]
         }
     }
@@ -781,6 +798,17 @@ mod tests {
         );
         assert_eq!(desk.proposed, ["ls"]);
         assert_eq!(desk.acts.len(), 1);
+
+        // A document goes the way on which the user can be asked, not that of other actions.
+        let params = json!({ "name": "open_document", "arguments": { "path": "~/Projects/a.md" } });
+        let mut opening = McpServer::with_actions(vec![ActionGroup::Open]);
+        call(&mut opening, &mut desk, &request(4, "tools/call", &params))?;
+        assert_eq!(desk.proposed, ["ls", "open ~/Projects/a.md"]);
+        // And documents alone do not bring commands along.
+        let params = json!({ "name": "run_in_terminal", "arguments": { "command": "ls" } });
+        let reply = call(&mut opening, &mut desk, &request(5, "tools/call", &params))?;
+        assert_eq!(reply.pointer("/result/isError"), Some(&json!(true)));
+        assert_eq!(desk.proposed.len(), 2);
 
         desk.refuse = Some("dark");
         let (failed, text) = tool(&mut desk, "switch_tag", json!({ "tag": 3 }))?;

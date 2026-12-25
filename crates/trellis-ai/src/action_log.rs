@@ -102,6 +102,16 @@ fn render_decision(entry: &ConfirmLogEntry) -> String {
                 call.project, card.title, call.path
             )
         }
+        (_, Some(Proposal::OpenDocument(offer))) => format!(
+            "open_document  approved by the user{}, with {}: {}",
+            if offer.standing {
+                ", and later ones without asking"
+            } else {
+                ", once"
+            },
+            offer.document.app,
+            offer.document.path
+        ),
         (ConfirmEvent::Failed(code), None) => format!("approved, but failed: {}", code.describe()),
         (event, None) => format!("{event:?}"),
     };
@@ -179,6 +189,26 @@ mod tests {
                 },
             )),
         };
+        let opened = ConfirmLogEntry {
+            time: entry(8).time,
+            confirm_event: ConfirmEvent::Approved,
+            approved: Some(Proposal::OpenDocument(
+                trellis_proto::documents::DocumentOffer {
+                    document: trellis_proto::documents::Document {
+                        path: "/home/me/Projects/a.docx".to_owned(),
+                        app: "writer".to_owned(),
+                        app_name: "Writer".to_owned(),
+                        risk: trellis_proto::documents::DocumentRisk::Office,
+                        stamp: String::new(),
+                    },
+                    standing: false,
+                },
+            )),
+        };
+        assert!(
+            render_decision(&opened)
+                .ends_with("by the user, once, with writer: /home/me/Projects/a.docx")
+        );
         std::fs::write(dir.join(APPROVAL_LOG_FILE), serde_json::to_string(&ran)?)?;
         let lines = last_lines(&dir, 2)?;
         assert_eq!(lines.len(), 2);

@@ -24,6 +24,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::conjure::ConjureStep;
+use crate::documents::Document;
 use crate::error::ProtoError;
 use crate::state::Rect;
 
@@ -69,6 +70,8 @@ pub enum ActionGroup {
     Arrange,
     /// Start an installed application.
     Launch,
+    /// Open a document from a trusted folder in its default application.
+    Open,
     /// Set the output volume.
     Volume,
     /// Set the screen brightness.
@@ -85,12 +88,13 @@ pub enum ActionGroup {
 
 impl ActionGroup {
     /// Every group.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
         Self::Arrange,
         Self::Launch,
+        Self::Open,
         Self::Volume,
         Self::Brightness,
         Self::Conjure,
@@ -100,12 +104,13 @@ impl ActionGroup {
 
     /// The groups allowed when the user's config says nothing: everything but [`Self::Close`]
     /// and [`Self::Terminal`].
-    pub const DEFAULT: [Self; 8] = [
+    pub const DEFAULT: [Self; 9] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
         Self::Arrange,
         Self::Launch,
+        Self::Open,
         Self::Volume,
         Self::Brightness,
         Self::Conjure,
@@ -120,6 +125,7 @@ impl ActionGroup {
             Self::Tags => "tags",
             Self::Arrange => "arrange",
             Self::Launch => "launch",
+            Self::Open => "open",
             Self::Volume => "volume",
             Self::Brightness => "brightness",
             Self::Conjure => "conjure",
@@ -153,7 +159,8 @@ impl std::str::FromStr for ActionGroup {
 ///
 /// ```toml
 /// [ai.actions]
-/// allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "conjure"]
+/// allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "brightness",
+///          "conjure"]
 /// ```
 ///
 /// `allow = []` makes the AI read-only again. `close` and `terminal` are the groups that
@@ -231,6 +238,17 @@ pub const UNKNOWN_NAME: &str = "(unknown)";
 /// Whether `name` can be an output name (`eDP-1`): short, printable, no spaces.
 fn is_output_name(name: &str) -> bool {
     (1..=64).contains(&name.len()) && name.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// Longest path of a document, in bytes.
+pub const MAX_DOCUMENT_PATH_BYTES: usize = 1024;
+
+/// Whether `path` can name a document: absolute or below `~/`, and without characters that would
+/// look like something else in a log or an answer.
+fn is_document_path(path: &str) -> bool {
+    (path.starts_with('/') || path.starts_with("~/"))
+        && path.len() <= MAX_DOCUMENT_PATH_BYTES
+        && !path.contains(|c: char| c.is_control() || is_deceptive(c))
 }
 
 /// Characters that reorder text or cannot be seen.
@@ -338,6 +356,13 @@ pub enum DesktopAction {
         /// Desktop-file id without `.desktop` (`firefox`, `org.kde.dolphin`).
         app_id: String,
     },
+    /// Open a document in the user's default application for it. The compositor decides whether
+    /// it is one, and whether it is in a trusted folder; the user may be asked first. So this is
+    /// not handed to the compositor as it is, but as [`crate::documents::DocumentStep`]s.
+    OpenDocument {
+        /// Its path, absolute or starting with `~/`.
+        path: String,
+    },
     /// Politely ask a window to close; the app may ask the user first.
     CloseWindow {
         /// The window, by its `desktop_state` id.
@@ -375,6 +400,7 @@ impl DesktopAction {
             Self::SwitchTag(_) => ActionGroup::Tags,
             Self::Arrange(_) => ActionGroup::Arrange,
             Self::LaunchApp { .. } => ActionGroup::Launch,
+            Self::OpenDocument { .. } => ActionGroup::Open,
             Self::CloseWindow { .. } => ActionGroup::Close,
             Self::SetVolume { .. } => ActionGroup::Volume,
             Self::SetBrightness { .. } => ActionGroup::Brightness,
@@ -396,6 +422,9 @@ impl DesktopAction {
                 "That is not an application id. Call list_apps and use one of its ids; commands \
                  and paths cannot be launched.",
             ),
+            Self::OpenDocument { path } if !is_document_path(path) => invalid(
+                "Give the document's full path, starting with ~/ and without unusual characters.",
+            ),
             Self::SetVolume { percent } if *percent > MAX_ACTION_VOLUME_PCT => {
                 invalid("Volume is 0 to 100 percent.")
             }
@@ -412,6 +441,7 @@ impl DesktopAction {
             Self::FocusWindow { .. }
             | Self::CloseWindow { .. }
             | Self::LaunchApp { .. }
+            | Self::OpenDocument { .. }
             | Self::SetVolume { .. }
             | Self::SetBrightness { .. }
             | Self::Conjure { .. } => Ok(()),
@@ -430,14 +460,21 @@ impl DesktopAction {
         Ok(())
     }
 
-    /// This action as the audit log records it. The application id and the output name are the
-    /// only text in an action, and could be anything the model has read, so each is replaced
-    /// by `(unknown)` unless `is_app` or `is_output` knows it.
+    /// This action as the audit log records it. The application id, the output name and a
+    /// document's path are the only text in an action, and could be anything the model has read,
+    /// so each is replaced by `(unknown)` unless `is_app` or `is_output` knows it. So is a document's path unless it
+    /// was opened (`done`).
     #[must_use]
-    pub fn for_log(&self, is_app: impl Fn(&str) -> bool, is_output: impl Fn(&str) -> bool) -> Self {
+    pub fn for_log(
+        &self,
+        is_app: impl Fn(&str) -> bool,
+        is_output: impl Fn(&str) -> bool,
+        done: bool,
+    ) -> Self {
         let mut action = self.clone();
         match &mut action {
             Self::LaunchApp { app_id } if !is_app(app_id) => UNKNOWN_NAME.clone_into(app_id),
+            Self::OpenDocument { path } if !done => UNKNOWN_NAME.clone_into(path),
             Self::SwitchTag(TagView {
                 output: Some(output),
                 ..
@@ -586,7 +623,7 @@ impl ActionError {
 }
 
 /// A carried-out action.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ActionReport {
     /// What changed, in a sentence without window titles.
     pub summary: String,
@@ -594,6 +631,9 @@ pub struct ActionReport {
     /// to the supervisor, which keeps it and never sends it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<DesktopAction>,
+    /// The document it was about. Like [`Self::undo`], from the compositor to the supervisor only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<Box<Document>>,
 }
 
 /// How an action ended.

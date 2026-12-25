@@ -432,7 +432,7 @@ async fn next_decision(asking: &mut Option<Asking>) -> IpcResponse {
     };
     IpcResponse::Decision(match approved {
         Some(Proposal::WorkshopCall(call)) => Some(Box::new(call)),
-        Some(Proposal::TerminalCommand(_)) | None => None,
+        Some(Proposal::TerminalCommand(_) | Proposal::OpenDocument(_)) | None => None,
     })
 }
 

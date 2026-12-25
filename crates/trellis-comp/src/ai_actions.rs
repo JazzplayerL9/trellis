@@ -24,6 +24,11 @@
 //! when it maps, so that it does not take the keyboard from the user
 //! (`wayland_headless::ai_windows`).
 //!
+//! # Documents
+//! They come as two steps ([`trellis_proto::documents`]), so that the supervisor can ask the user
+//! in between. Opening starts an application the same way, with one argument more; which
+//! documents and applications is decided in [`crate::open_document`].
+//!
 //! # Closing
 //! Only a window on a tag that is being shown. Whether an id is "fresh" cannot be known here,
 //! but this rule makes it matter less: the user sees what is asked to close, and any dialog
@@ -52,6 +57,7 @@ use std::time::{Duration, Instant};
 
 use trellis_proto::ai_actions::{Arrangement, TagView, WindowMove};
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app};
+use trellis_proto::documents::DocumentStep;
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, DesktopAction,
@@ -60,6 +66,8 @@ use trellis_proto::{
 
 use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component, session_env};
 use crate::launcher::program_on_path;
+use crate::open_document::handler::Handlers;
+use crate::open_document::{self, Opening, create_workspace};
 use crate::supervisor_bridge::SupervisorBridge;
 use crate::tags::TagMask;
 use crate::terminal_app::{RUN_IN_TERMINAL_FLAG, RUNNER_PROGRAM};
@@ -92,6 +100,8 @@ pub struct ActionServer {
     /// `brightnessctl`, when brightness may be changed.
     brightness_tool: Option<PathBuf>,
     running: Vec<LevelChange>,
+    /// The user's home and default applications, when documents may be opened.
+    documents: Option<(PathBuf, Handlers)>,
 }
 
 /// A volume or brightness change whose tool is still running.
@@ -122,6 +132,7 @@ impl ActionServer {
             volume_tool: None,
             brightness_tool: None,
             running: Vec::new(),
+            documents: None,
         }
     }
 
@@ -142,6 +153,10 @@ impl ActionServer {
             volume_tool: Some("wpctl".into()),
             brightness_tool: Some("brightnessctl".into()),
             running: Vec::new(),
+            documents: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| (home, Handlers::live(application_dirs()))),
         }
     }
 
@@ -149,6 +164,14 @@ impl ActionServer {
     #[must_use]
     pub fn with_app_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.app_dirs = dirs;
+        self
+    }
+
+    /// Opens documents in the trusted folders below `home` with `handlers` (tests: a temporary
+    /// one).
+    #[must_use]
+    pub fn with_documents(mut self, home: PathBuf, handlers: Handlers) -> Self {
+        self.documents = Some((home, handlers));
         self
     }
 
@@ -178,6 +201,10 @@ impl ActionServer {
         for request in bridge.take_actions() {
             let request = match request {
                 SupervisorEvent::Action(request) => request,
+                SupervisorEvent::Document(request) => {
+                    answers.push((request.id, self.document(server, &request.step)));
+                    continue;
+                }
                 SupervisorEvent::RunCommand(request) => {
                     answers.push((request.id, run_command(server, &request.what)));
                     continue;
@@ -284,23 +311,106 @@ impl ActionServer {
     }
 
     fn launch(&mut self, server: &mut HeadlessWaylandServer, app_id: &str) -> ActionResult {
-        if server.spawns_frozen() {
-            return Err(ActionError::new(
-                ActionErrorCode::Failed,
-                "Trellis is reloading; try again in a few seconds.",
-            ));
-        }
         let app = find_app(&self.app_dirs, app_id).ok_or_else(|| {
             ActionError::new(
                 ActionErrorCode::NotFound,
                 "No installed application has that id. Call list_apps and use one of its ids.",
             )
         })?;
+        // As for the launcher: a terminal program survives a reload in a session of its own.
+        let sessions = server.terminal_sessions_enabled();
+        self.start(
+            server,
+            &Launch::App {
+                app: &app,
+                sessions,
+            },
+        )?;
+        Ok(done(
+            format!(
+                "Started {app_id}. Its window opens on the tag being viewed, without taking the \
+                 focus from the window the user is in; call desktop_state in a moment for its id."
+            ),
+            None,
+        ))
+    }
+
+    /// Looks at a document or opens it; see [`crate::open_document`].
+    fn document(
+        &mut self,
+        server: &mut HeadlessWaylandServer,
+        step: &DocumentStep,
+    ) -> ActionResult {
+        let asked = match step {
+            DocumentStep::Inspect(path) => path,
+            DocumentStep::Open(document) => &document.path,
+        };
+        may_act(
+            server,
+            &DesktopAction::OpenDocument {
+                path: asked.clone(),
+            },
+        )?;
+        let Some((home, handlers)) = &self.documents else {
+            return Err(ActionError::new(
+                ActionErrorCode::Unsupported,
+                "Documents cannot be opened in this session.",
+            ));
+        };
+        create_workspace(home);
+        let opening = open_document::prepare(home, handlers, asked)?;
+        let now = opening.describe();
+        let report = |summary: String| ActionReport {
+            document: Some(Box::new(now.clone())),
+            ..done(summary, None)
+        };
+        let DocumentStep::Open(document) = step else {
+            return Ok(report("Found it.".to_owned()));
+        };
+        if now != *document {
+            return Err(ActionError::new(
+                ActionErrorCode::Failed,
+                "The document changed since it was looked at, so it was not opened; try again.",
+            ));
+        }
+        let Opening { found, app, .. } = &opening;
+        // A running application shows it in the window the user is typing into, perhaps, and no
+        // compositor can keep it from doing that.
+        if !app.terminal && server.state().user_is_in(&app.window_names()) {
+            return Err(ActionError::new(
+                ActionErrorCode::Failed,
+                "The user is working in the application that would open it, and what they type \
+                 could end up in the document. It was not opened. Tell them where it is.",
+            ));
+        }
+        self.start(server, &Launch::Document(&opening))?;
+        Ok(report(format!(
+            "Opened {} in {}. If it opens a new window, that is on the tag being viewed and does \
+             not take the focus.",
+            found.name(),
+            app.id
+        )))
+    }
+
+    /// Starts an application. A document is looked at once more at the last moment.
+    fn start(
+        &mut self,
+        server: &mut HeadlessWaylandServer,
+        what: &Launch<'_>,
+    ) -> Result<(), ActionError> {
+        let (app, sessions) = match *what {
+            Launch::App { app, sessions } => (app, sessions),
+            Launch::Document(opening) => (&opening.app, false),
+        };
+        let failed = |why: String| Err(ActionError::new(ActionErrorCode::Failed, why));
+        if server.spawns_frozen() {
+            return failed("Trellis is reloading; try again in a few seconds.".to_owned());
+        }
+        let app_id = &app.id;
         let env = app_env(server);
         let path = env.get("PATH").map(std::ffi::OsStr::new);
-        // As for the launcher: a terminal program survives a reload in a session of its own.
-        let sessions = server.terminal_sessions_enabled() && program_on_path(RUNNER_PROGRAM, path);
-        let argv = app_command(&app, &self.app_wrapper, sessions);
+        let sessions = sessions && program_on_path(RUNNER_PROGRAM, path);
+        let argv = app_command(app, &self.app_wrapper, sessions);
         for program in [
             app.argv.first().map(String::as_str),
             app.terminal.then_some(TERMINAL),
@@ -309,32 +419,40 @@ impl ActionServer {
         .flatten()
         {
             if !program_on_path(program, path) {
-                return Err(ActionError::new(
-                    ActionErrorCode::Failed,
-                    format!("`{app_id}` needs the program `{program}`, which is not installed."),
+                return failed(format!(
+                    "`{app_id}` needs the program `{program}`, which is not installed."
                 ));
             }
+        }
+        if let Launch::Document(opening) = what
+            && !opening.found.is_still_there()
+        {
+            return failed("The document changed just now; try again.".to_owned());
         }
         let unit = scope_name(app_id, self.runner.random());
         match self.runner.start(&unit, &argv, &env) {
             Ok(pid) => {
                 tracing::info!(app_id, pid, %unit, "launched an application for the AI");
-                server.state_mut().expect_ai_window(app_id);
-                Ok(done(
-                    format!(
-                        "Started {app_id}. Its window opens on the tag being viewed, without \
-                         taking the focus from the window the user is in; call desktop_state \
-                         in a moment for its id."
-                    ),
-                    None,
-                ))
+                for name in app.window_names() {
+                    server.state_mut().expect_ai_window(&name);
+                }
+                Ok(())
             }
-            Err(err) => Err(ActionError::new(
-                ActionErrorCode::Failed,
-                format!("`{app_id}` could not be started: {err}"),
-            )),
+            Err(err) => failed(format!("`{app_id}` could not be started: {err}")),
         }
     }
+}
+
+/// What [`ActionServer::start`] starts.
+enum Launch<'a> {
+    /// An application, if it is a terminal program and `sessions` is set, in a session.
+    App {
+        app: &'a InstalledApp,
+        sessions: bool,
+    },
+    /// The application of a document. Never in a shell session: those are given their command as
+    /// one line of text.
+    Document(&'a Opening),
 }
 
 /// The terminal `Terminal=true` applications run in, as for `Super+R`'s fallback launcher.
@@ -466,7 +584,11 @@ fn no_tool(what: &str) -> ActionError {
 }
 
 const fn done(summary: String, undo: Option<DesktopAction>) -> ActionReport {
-    ActionReport { summary, undo }
+    ActionReport {
+        summary,
+        undo,
+        document: None,
+    }
 }
 
 /// Tag numbers in `tags`, for people: `3`, or `1 and 4`.
@@ -486,6 +608,7 @@ fn change_windows(core: &mut CompositorCore, action: &DesktopAction) -> ActionRe
         DesktopAction::SwitchTag(view) => switch_tag(core, view),
         DesktopAction::Arrange(arrangement) => arrange(core, arrangement),
         DesktopAction::LaunchApp { .. }
+        | DesktopAction::OpenDocument { .. }
         | DesktopAction::CloseWindow { .. }
         | DesktopAction::SetVolume { .. }
         | DesktopAction::SetBrightness { .. }

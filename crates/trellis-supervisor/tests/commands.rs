@@ -4,7 +4,8 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -13,6 +14,7 @@ use trellis_proto::confirm::{
     APPROVAL_LOG_FILE, ConfirmEvent, ConfirmLogEntry, Offer, Origin, PROPOSAL_LOG_FILE, Proposal,
 };
 use trellis_proto::conjure::ConjureStep;
+use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk, DocumentStep};
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::terminal_command::{CommandRequest, TerminalCommand};
 use trellis_proto::{
@@ -21,8 +23,10 @@ use trellis_proto::{
     TrellisConfig,
 };
 use trellis_supervisor::SupervisorBroker;
+use trellis_supervisor::action_limits::LAUNCHES_WINDOW;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
 use trellis_supervisor::confirm::MAX_OFFERS;
+use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::RoleVerifier;
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 
@@ -113,16 +117,35 @@ impl Drop for Session {
 
 impl Session {
     fn start(name: &str, config: &str, lifetime: Duration) -> Result<Self, AnyError> {
+        Self::start_at(name, config, lifetime, Instant::now)
+    }
+
+    /// For documents: only a few may be opened in half a minute, so each request comes one later.
+    fn documents(name: &str, lifetime: Duration) -> Result<Self, AnyError> {
+        let (start, requests) = (Instant::now(), AtomicU32::new(0));
+        let clock = move || start + LAUNCHES_WINDOW * requests.fetch_add(1, Ordering::Relaxed);
+        Self::start_at(name, OPEN, lifetime, clock)
+    }
+
+    fn start_at(
+        name: &str,
+        config: &str,
+        lifetime: Duration,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+    ) -> Result<Self, AnyError> {
         let dir =
             std::env::temp_dir().join(format!("trellis-supcmd-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let socket = dir.join("run/supervisor.sock");
         let broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(config)?)
             .with_actions(
-                ActionDesk::with_log(ActionLog::new(dir.join("audit"))).with_confirm(|desk| {
-                    desk.with_dir(Some("/home/me".to_owned()))
-                        .with_lifetime(lifetime)
-                }),
+                ActionDesk::with_log(ActionLog::new(dir.join("audit")))
+                    .with_clock(clock)
+                    .with_confirm(|desk| {
+                        desk.with_dir(Some("/home/me".to_owned()))
+                            .with_consent(Consent::new(dir.join("consent")))
+                            .with_lifetime(lifetime)
+                    }),
             );
         let me = std::env::current_exe()?;
         let verifier = RoleVerifier::with_exe_policy(move |_, exe| exe == me);
@@ -222,10 +245,13 @@ fn answer(offer: &Offer, approve: bool) -> IpcRequest {
     }
 }
 
-/// Changes the command in `offer`.
-fn change(offer: &mut Offer, how: impl FnOnce(&mut TerminalCommand)) {
-    if let Proposal::TerminalCommand(what) = &mut offer.what {
-        how(what);
+/// The command in `offer`.
+fn text(offer: &mut Offer) -> std::io::Result<&mut TerminalCommand> {
+    match &mut offer.what {
+        Proposal::TerminalCommand(what) => Ok(what),
+        Proposal::OpenDocument(_) | Proposal::WorkshopCall(_) => {
+            Err(std::io::Error::other("not a command"))
+        }
     }
 }
 
@@ -292,6 +318,7 @@ async fn an_approved_command_runs_once_and_is_logged() -> TestResult {
         outcome: Ok(ActionReport {
             summary: "Running.".to_owned(),
             undo: None,
+            document: None,
         }),
     })
     .await?;
@@ -335,7 +362,7 @@ async fn cancel_and_a_different_text_run_nothing() -> TestResult {
     ai.propose(ONE, "secret two").await??;
     let mut offer = panel.offer().await?;
     let real = offer.what.clone();
-    change(&mut offer, |what| what.command.push('!'));
+    text(&mut offer)?.command.push('!');
     let changed = panel.result(&answer(&offer, true)).await?;
     assert_eq!(code(&changed), Some(ActionErrorCode::Invalid));
     // It is used up, also for the right text.
@@ -345,7 +372,7 @@ async fn cancel_and_a_different_text_run_nothing() -> TestResult {
 
     ai.propose(ONE, "secret three").await??;
     let mut offer = panel.offer().await?;
-    change(&mut offer, |what| what.dir = "/".to_owned());
+    text(&mut offer)?.dir = "/".to_owned();
     let moved = panel.result(&answer(&offer, true)).await?;
     assert_eq!(code(&moved), Some(ActionErrorCode::Invalid));
 
@@ -477,8 +504,8 @@ async fn one_at_a_time_and_only_a_few() -> TestResult {
         ai.propose(ONE, "ls").await??;
         let swap = ai.propose(ONE, "rm x").await?;
         assert_eq!(code(&swap), Some(ActionErrorCode::RateLimited));
-        let offer = panel.offer().await?;
-        assert_eq!(offer.what.card_text().details, "ls");
+        let mut offer = panel.offer().await?;
+        assert_eq!(text(&mut offer)?.command, "ls");
         panel.result(&answer(&offer, false)).await??;
     }
     let more = ai.propose(ONE, "ls").await?;
@@ -514,24 +541,31 @@ async fn blackout_and_a_config_change_come_first() -> TestResult {
     let mut comp = session.compositor().await?;
     let mut panel = session.panel(ONE).await?;
     let mut ai = session.connect(ClientRole::AiActions).await?;
-    // Turned off between the proposal and Run.
-    ai.propose(ONE, "ls").await??;
-    let offer = panel.offer().await?;
-    session
-        .broker
-        .apply_config_toml("[ai.actions]\nallow = []\n")
-        .await?;
-    let off = panel.result(&answer(&offer, true)).await?;
-    assert_eq!(code(&off), Some(ActionErrorCode::NotAllowed));
-    assert_eq!(
-        session.events(APPROVAL_LOG_FILE)?,
-        [
-            ConfirmEvent::Approved,
-            ConfirmEvent::Failed(ActionErrorCode::NotAllowed)
-        ]
-    );
-    session.broker.apply_config_toml(ALLOWED).await?;
+    // Turned off, or made unreadable, between the proposal and Run.
+    for config in ["[ai.actions]\nallow = []\n", "[ai.actions\n"] {
+        ai.propose(ONE, "ls").await??;
+        let offer = panel.offer().await?;
+        // Another change leaves it alone.
+        session.broker.apply_config_toml(MORE).await?;
+        assert!(panel.quiet().await);
+        let _ = session.broker.apply_config_toml(config).await;
+        assert_eq!(panel.event().await?, SupervisorEvent::OfferGone(offer.id));
+        assert!(session.logged(ConfirmEvent::Withdrawn).await);
+        let late = panel.ask(&answer(&offer, true)).await?;
+        assert!(!matches!(
+            late,
+            SupervisorEvent::Response(IpcResponse::Action(Ok(_)))
+        ));
+        let off = ai.propose(ONE, "ls").await?;
+        assert_eq!(code(&off), Some(ActionErrorCode::NotAllowed));
+        session.broker.apply_config_toml(ALLOWED).await?;
+        panel = session.panel(ONE).await?;
+    }
+    assert_eq!(session.text(APPROVAL_LOG_FILE), "", "nothing was approved");
 
+    // With nothing waiting the question goes on as soon as it is allowed again.
+    session.broker.apply_config_toml("").await?;
+    session.broker.apply_config_toml(ALLOWED).await?;
     ai.propose(ONE, "ls").await??;
     let offer = panel.offer().await?;
     comp.send(&IpcRequest::SetPrivacyState(dark())).await?;
@@ -652,6 +686,7 @@ async fn nothing_else_is_done_while_a_command_waits() -> TestResult {
         outcome: Ok(ActionReport {
             summary: "Set.".to_owned(),
             undo: Some(DesktopAction::SetVolume { percent: 50 }),
+            document: None,
         }),
     })
     .await?;
@@ -723,5 +758,326 @@ async fn an_expired_command_is_the_last_one_for_its_question() -> TestResult {
     let mut next = session.panel(TWO).await?;
     ai.propose(TWO, "ls").await??;
     let _ = next.offer().await?;
+    Ok(())
+}
+
+const OPEN: &str = "[ai.actions]\nallow = [\"open\"]\n";
+
+fn document(name: &str, risk: DocumentRisk) -> Document {
+    Document {
+        path: format!("/home/me/Projects/{name}"),
+        app: "viewer".to_owned(),
+        app_name: "Viewer".to_owned(),
+        risk,
+        stamp: "1:2:3".to_owned(),
+    }
+}
+
+fn open(question: &str) -> IpcRequest {
+    IpcRequest::OpenDocument {
+        question: question.to_owned(),
+        path: "~/Projects/link".to_owned(),
+    }
+}
+
+impl Client {
+    /// As the compositor: the next step about a document, answered with `outcome`.
+    async fn answer_step(
+        &mut self,
+        outcome: Result<Document, ActionError>,
+    ) -> Result<DocumentStep, AnyError> {
+        let SupervisorEvent::Document(request) = self.event().await? else {
+            return Err("no document".into());
+        };
+        self.send(&IpcRequest::AnswerAction {
+            id: request.id,
+            outcome: outcome.map(|document| ActionReport {
+                summary: "Opened it.".to_owned(),
+                undo: None,
+                document: Some(Box::new(document)),
+            }),
+        })
+        .await?;
+        assert_eq!(self.event().await?, ok());
+        Ok(request.step)
+    }
+
+    /// As the AI: the answer to what was sent.
+    async fn told(&mut self) -> Result<ActionResult, AnyError> {
+        match self.event().await? {
+            SupervisorEvent::Response(IpcResponse::Action(outcome)) => Ok(outcome),
+            other => Err(format!("not a result: {other:?}").into()),
+        }
+    }
+}
+
+const INSPECT: &str = "~/Projects/link";
+
+/// The first document needs a yes, which then holds for plain ones, also after a restart, until
+/// its file is deleted.
+#[tokio::test]
+async fn the_first_document_asks_and_a_yes_is_remembered() -> TestResult {
+    let session = Session::documents("first", LONG)?;
+    let mut comp = session.compositor().await?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let notes = document("notes.md", DocumentRisk::None);
+    let consent = Consent::new(session.dir.join("consent"));
+
+    // A decision about something else, and a yes to what then does not open, store nothing.
+    for real in [false, true] {
+        ai.send(&open(ONE)).await?;
+        let step = comp.answer_step(Ok(notes.clone())).await?;
+        assert_eq!(step, DocumentStep::Inspect(INSPECT.to_owned()));
+        let told = ai.told().await??;
+        assert!(told.summary.contains("asked"), "{}", told.summary);
+        assert_eq!(told.document, None, "the AI gets no path");
+        let mut offer = panel.offer().await?;
+        let expected = DocumentOffer {
+            document: notes.clone(),
+            standing: true,
+        };
+        assert_eq!(offer.what, Proposal::OpenDocument(expected.clone()));
+        if real {
+            panel.send(&answer(&offer, true)).await?;
+            let changed = ActionError::new(ActionErrorCode::Failed, "changed");
+            let step = comp.answer_step(Err(changed)).await?;
+            assert_eq!(step, DocumentStep::Open(notes.clone()));
+            panel.event().await?;
+        } else {
+            offer.what = Proposal::OpenDocument(DocumentOffer {
+                standing: false,
+                ..expected
+            });
+            let _ = panel.result(&answer(&offer, true)).await?;
+            assert!(comp.quiet().await, "nothing is opened");
+        }
+        assert!(!consent.is_given());
+    }
+
+    ai.send(&open(ONE)).await?;
+    comp.answer_step(Ok(notes.clone())).await?;
+    ai.told().await??;
+    let offer = panel.offer().await?;
+    panel.send(&answer(&offer, true)).await?;
+    let step = comp.answer_step(Ok(notes.clone())).await?;
+    assert_eq!(step, DocumentStep::Open(notes.clone()));
+    let name = "notes.md".to_owned();
+    let told = [panel.event().await?, panel.event().await?];
+    assert!(told.contains(&SupervisorEvent::DocumentOpened { name }));
+    assert!(consent.is_given());
+    assert!(session.text(APPROVAL_LOG_FILE).contains("notes.md"));
+
+    // Now without asking, for any AI, with or without a panel.
+    let plain = IpcRequest::PerformAction(DesktopAction::OpenDocument {
+        path: INSPECT.to_owned(),
+    });
+    for request in [open(ONE), open(""), plain.clone()] {
+        ai.send(&request).await?;
+        comp.answer_step(Ok(notes.clone())).await?;
+        comp.answer_step(Ok(notes.clone())).await?;
+        assert_eq!(ai.told().await??.summary, "Opened it.");
+        assert!(matches!(
+            panel.event().await?,
+            SupervisorEvent::DocumentOpened { .. }
+        ));
+    }
+    // Taken back: without a panel there is nobody to ask.
+    std::fs::remove_dir_all(session.dir.join("consent"))?;
+    for request in [plain, open(""), open(TWO)] {
+        ai.send(&request).await?;
+        comp.answer_step(Ok(notes.clone())).await?;
+        let refused = ai.told().await?;
+        assert_eq!(code(&refused), Some(ActionErrorCode::Unsupported));
+    }
+    assert!(comp.quiet().await && panel.quiet().await);
+    let refused = ai.propose(ONE, "ls").await?;
+    assert_eq!(code(&refused), Some(ActionErrorCode::NotAllowed));
+    Ok(())
+}
+
+/// Office files and formulas: one yes, one opening, also when plain documents need none.
+#[tokio::test]
+async fn a_risky_document_asks_every_time() -> TestResult {
+    let session = Session::documents("risky", LONG)?;
+    let mut comp = session.compositor().await?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let consent = Consent::new(session.dir.join("consent"));
+    let risks = [
+        DocumentRisk::Office,
+        DocumentRisk::OldOffice,
+        DocumentRisk::Formulas,
+        DocumentRisk::RemotePictures,
+    ];
+    for (n, risk) in risks.into_iter().enumerate() {
+        if n == 3 {
+            panel = session.panel(TWO).await?;
+        }
+        let question = if n < 3 { ONE } else { TWO };
+        let letter = document("letter.docx", risk);
+        ai.send(&open(question)).await?;
+        comp.answer_step(Ok(letter.clone())).await?;
+        ai.told().await??;
+        let offer = panel.offer().await?;
+        assert!(comp.quiet().await, "asked first");
+        assert_eq!(
+            offer.what,
+            Proposal::OpenDocument(DocumentOffer {
+                document: letter.clone(),
+                standing: false,
+            })
+        );
+        panel.send(&answer(&offer, true)).await?;
+        // The compositor finds it changed the last time.
+        let changed = ActionError::new(ActionErrorCode::Failed, "changed");
+        let outcome = if n == 3 {
+            Err(changed)
+        } else {
+            Ok(letter.clone())
+        };
+        let step = comp.answer_step(outcome).await?;
+        assert_eq!(step, DocumentStep::Open(letter));
+        panel.event().await?;
+        if n < 3 {
+            panel.event().await?;
+        }
+        assert_eq!(
+            consent.is_given(),
+            n > 0,
+            "a yes to this one stores nothing"
+        );
+        consent.give()?;
+    }
+    assert!(panel.quiet().await, "the last one did not open");
+    Ok(())
+}
+
+/// No decision, a refused path, and one that cannot be shown.
+#[tokio::test]
+async fn without_a_timely_yes_nothing_is_opened_or_stored() -> TestResult {
+    let session = Session::documents("late", Duration::from_millis(300))?;
+    let mut comp = session.compositor().await?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    let consent = Consent::new(session.dir.join("consent"));
+    let no = ActionError::new(ActionErrorCode::Invalid, "no");
+    ai.send(&open(ONE)).await?;
+    comp.answer_step(Err(no)).await?;
+    assert_eq!(code(&ai.told().await?), Some(ActionErrorCode::Invalid));
+    assert!(panel.quiet().await);
+
+    // What cannot be shown exactly is not asked about.
+    ai.send(&open(ONE)).await?;
+    comp.answer_step(Ok(document("\u{e9}.md", DocumentRisk::None)))
+        .await?;
+    assert_eq!(code(&ai.told().await?), Some(ActionErrorCode::Unsupported));
+
+    ai.send(&open(ONE)).await?;
+    comp.answer_step(Ok(document("a.md", DocumentRisk::None)))
+        .await?;
+    ai.told().await??;
+    let offer = panel.offer().await?;
+    assert_eq!(panel.event().await?, SupervisorEvent::OfferGone(offer.id));
+    let late = panel.result(&answer(&offer, true)).await?;
+    assert_eq!(code(&late), Some(ActionErrorCode::NotFound));
+    assert!(comp.quiet().await && !consent.is_given());
+
+    Ok(())
+}
+
+/// Turning documents off takes a waiting card away; another change of the settings does not,
+/// although they do not allow commands.
+#[tokio::test]
+async fn a_document_card_goes_when_documents_are_turned_off() -> TestResult {
+    let session = Session::documents("off", LONG)?;
+    let mut comp = session.compositor().await?;
+    let mut panel = session.panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    ai.send(&open(ONE)).await?;
+    comp.answer_step(Ok(document("a.md", DocumentRisk::None)))
+        .await?;
+    ai.told().await??;
+    let offer = panel.offer().await?;
+    let other = "[ai.actions]\nallow = [\"open\", \"volume\"]\n";
+    session.broker.apply_config_toml(other).await?;
+    assert!(panel.quiet().await, "it stays");
+    let off = "[ai.actions]\nallow = [\"terminal\"]\n";
+    session.broker.apply_config_toml(off).await?;
+    assert_eq!(panel.event().await?, SupervisorEvent::OfferGone(offer.id));
+    let _ = panel.ask(&answer(&offer, true)).await?;
+    let consent = Consent::new(session.dir.join("consent"));
+    assert!(comp.quiet().await && !consent.is_given());
+    Ok(())
+}
+
+/// After a no, or none in time, to opening documents without asking, each card is for its one
+/// document. A no to such a card, or to a risky one, says nothing about the rest.
+#[tokio::test]
+async fn a_declined_standing_yes_is_not_asked_for_again() -> TestResult {
+    let notes = document("notes.md", DocumentRisk::None);
+    let letter = document("letter.docx", DocumentRisk::Office);
+    for expires in [false, true] {
+        let lifetime = if expires {
+            Duration::from_millis(500)
+        } else {
+            LONG
+        };
+        let session = Session::documents(if expires { "worn-e" } else { "worn" }, lifetime)?;
+        let mut comp = session.compositor().await?;
+        let mut ai = session.connect(ClientRole::AiActions).await?;
+        let consent = Consent::new(session.dir.join("consent"));
+        for (what, standing, approve) in [
+            (&letter, false, false),
+            (&notes, true, false),
+            (&notes, false, false),
+            (&notes, false, true),
+            (&notes, false, true),
+        ] {
+            let mut panel = session.panel(ONE).await?;
+            ai.send(&open(ONE)).await?;
+            comp.answer_step(Ok(what.clone())).await?;
+            ai.told().await??;
+            let offer = panel.offer().await?;
+            assert!(
+                matches!(&offer.what, Proposal::OpenDocument(o) if o.standing == standing),
+                "{offer:?}"
+            );
+            if approve {
+                panel.send(&answer(&offer, true)).await?;
+                comp.answer_step(Ok(what.clone())).await?;
+                panel.event().await?;
+            } else if expires {
+                assert_eq!(panel.event().await?, SupervisorEvent::OfferGone(offer.id));
+            } else {
+                panel.result(&answer(&offer, false)).await??;
+            }
+            assert!(!consent.is_given());
+        }
+    }
+    Ok(())
+}
+
+/// The panel names its question to the supervisor for documents too. That alone lets nobody
+/// propose a command: it takes the `terminal` group, and the other way round.
+#[tokio::test]
+async fn a_question_is_no_permission() -> TestResult {
+    for (config, commands) in [("", false), (OPEN, false), (ALLOWED, true)] {
+        let session = Session::start("group", config, LONG)?;
+        let mut comp = session.compositor().await?;
+        let mut panel = session.panel(ONE).await?;
+        let mut ai = session.connect(ClientRole::AiActions).await?;
+        if commands {
+            ai.send(&open(ONE)).await?;
+            assert_eq!(code(&ai.told().await?), Some(ActionErrorCode::NotAllowed));
+            assert!(panel.quiet().await && comp.quiet().await);
+            ai.propose(ONE, "ls").await??;
+            let _ = panel.offer().await?;
+        } else {
+            let refused = ai.propose(ONE, "ls").await?;
+            assert_eq!(code(&refused), Some(ActionErrorCode::NotAllowed));
+            assert!(panel.quiet().await && comp.quiet().await);
+        }
+    }
     Ok(())
 }

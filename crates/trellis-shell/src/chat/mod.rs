@@ -72,6 +72,7 @@ pub mod render;
 pub mod resident;
 pub mod runner;
 pub mod sentences;
+mod settings;
 pub mod voice;
 pub mod workshop;
 

@@ -24,6 +24,7 @@
 //! - [`actions`]: Hardcoded keybind table and [`CompositorAction`] dispatch.
 //! - [`layer_geometry`]: Pure `wlr-layer-shell` sizing, placement and exclusive zones for
 //!   layer surfaces other than the Trellis bar (launcher menus, popups, other bars).
+//! - [`open_document`]: Which documents the AI may open, and with what.
 //! - [`launcher`]: What `Super+R` runs (themed `j4-dmenu-desktop` + `bemenu`, a custom
 //!   `[launcher] command`, or the terminal fallback), built purely from the config.
 //! - [`look`]: Rounded corners, gradient borders, shadows, the backdrop or wallpaper, and window
@@ -88,6 +89,7 @@ pub mod locked_hint;
 pub mod logind;
 pub mod look;
 pub mod media_keys;
+pub mod open_document;
 pub mod perf_stats;
 pub mod persistence;
 pub mod power_button;

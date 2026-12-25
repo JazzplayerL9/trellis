@@ -379,6 +379,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | **whisper.cpp** 1.9 (`github.com/ggml-org/whisper.cpp`) | MIT *(run as a program)* | `whisper-cli -f -` reads a WAV from stdin; its options, model files and published CPU benchmarks (issue 89); how `ggml-vulkan` picks devices, to keep it off the GPU. |
 | **Whisper** (OpenAI; `ggml` conversions at `huggingface.co/ggerganov/whisper.cpp`) | MIT *(model weights; downloaded by the user)* | The recognition models. |
 | **xdotool** (`github.com/jordansissel/xdotool`) | BSD-3-Clause *(behaviour only)* | `--clearmodifiers`: keys still held from a shortcut change what follows; hence nothing is approved until the chord to talk is up (`chat::hold`). |
+| **OpenSSH** (`ssh(1)`) | BSD-style *(behaviour only)* | Reads its settings for each connection and stops at a mistake instead of leaving lines out; hence `chat::settings` reads for each question and allows nothing from a bad file. |
 | `unix(7)`, `prctl(2)`, `sudoers(5)` `secure_path` | Manual pages | Who sent a datagram (`SCM_CREDENTIALS`), children that end with their parent, no core dump while the panel holds sound, and looking for programs only in system folders. |
 | **PipeWire** `pw-record` | MIT *(run as a program)* | Raw samples on stdout, ended with SIGTERM. |
 | Rabiner & Sambur, "An algorithm for determining the endpoints of isolated utterances" (1975) | Paper | Finding speech by loudness against a noise floor taken from the recording itself. |
@@ -410,6 +411,18 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | **`bemenu`** | GPL-3.0-or-later / LGPL-3.0-or-later *(run by the launcher; only its look is followed)* | The menu's layout and colors, as Trellis themes the launcher. |
 | **shpool** (`SHPOOL_SESSION_NAME`) | Apache-2.0 *(run as a program)* | Finding the programs inside a kept terminal by the session name in their environment. |
 | **wlr-layer-shell-unstable-v1** | MIT *(public protocol)* | An `overlay` surface with the exclusive keyboard, above fullscreen windows. |
+
+## Opening documents for the AI (`trellis-comp`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **MIME Applications Associations** and **Desktop Entry Specification** (freedesktop.org) | *(public specifications)* | Finding the default application in `mimeapps.list` and `mimeinfo.cache`, and giving it the file through `%f`/`%u`. |
+| **`xdg-desktop-portal`** (`OpenURI.OpenFile`) | LGPL-2.1-or-later *(public D-Bus API; behavior reference only, zero code copied)* | Deciding about an open file rather than about a path. |
+| **ECMA-376 Part 2**, **OASIS ODF 1.3 Part 2** and **APPNOTE.TXT** (ZIP) | *(public specifications)* | Reading an office file's list of parts to find macros. |
+| **oletools** (`olevba`) | BSD-2-Clause *(behavior reference only; zero code copied)* | Which parts of an office file mean active content. |
+| **\[MS-CFB\]** and **\[MS-OVBA\]** | *(public specifications)* | Finding the names macros are kept under in old office files. |
+| **CommonMark 0.31** and the **WHATWG URL Standard** | *(public specifications)* | What a preview may read as the address of a picture. |
+| **VS Code** (Workspace Trust) and **Zed** (worktree trust) | MIT / GPL-3.0-or-later *(documented behavior only; zero code copied)* | Treating a project's source files as something an editor may run. |
 
 ## Fullscreen windows (`trellis-comp`: `workspace::fullscreen`, `wayland_headless::fullscreen`, 2026-12-25)
 

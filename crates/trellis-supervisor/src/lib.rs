@@ -35,6 +35,7 @@ pub mod actions;
 pub mod ai_status;
 pub mod broker;
 pub mod confirm;
+pub mod consent;
 pub mod dbus;
 pub mod error;
 pub mod helpers;

@@ -178,6 +178,15 @@ impl Desktop for LiveDesktop {
         ))
     }
 
+    fn open(&mut self, path: String) -> ActionResult {
+        let question = self.question.clone().unwrap_or_default();
+        self.runtime.block_on(trellis_client::open_document(
+            &self.supervisor_socket,
+            question,
+            path,
+        ))
+    }
+
     fn conjure(&mut self, tool: &str, args: &Value) -> Result<WidgetReply, String> {
         let snapshot = self.snapshot()?.ok_or(NO_SESSION_REASON)?;
         // The supervisor's config counts, not what this server was started with.

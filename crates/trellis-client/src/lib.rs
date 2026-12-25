@@ -14,7 +14,7 @@
 
 pub mod actions;
 
-pub use actions::{act, propose, undo};
+pub use actions::{act, open_document, propose, undo};
 
 use std::path::Path;
 use std::time::Duration;

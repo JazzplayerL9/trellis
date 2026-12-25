@@ -179,6 +179,7 @@ fn report(summary: &str, undo: Option<DesktopAction>) -> ActionReport {
     ActionReport {
         summary: summary.to_owned(),
         undo,
+        document: None,
     }
 }
 

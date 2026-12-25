@@ -17,9 +17,11 @@
 //! step out itself.
 //!
 //! # More kinds, more origins
-//! There are two kinds, a terminal command and a workshop step. Another is a [`Proposal`] variant: its exact
-//! content, its check in [`Proposal::validate`], its [`CardText`], its log line and what
-//! carries it out. The panel draws every kind from its [`CardText`] alone. The matches on it have no catch-all, so the compiler asks for each.
+//! Kinds so far: a terminal command, a document to open ([`crate::documents`]) and a workshop
+//! step. Another is a [`Proposal`] variant: its exact content, its check in
+//! [`Proposal::validate`], its [`CardText`], its log line and what carries it out. The panel
+//! draws every kind from its [`CardText`] alone. The matches on it have no catch-all, so the
+//! compiler asks for each.
 //! An offer that does not belong to a question on screen (from a background job, say) needs an
 //! [`Origin`] of its own and a list of its own: the panel shows nothing next to a question
 //! that is not from that question. A peer that does not know a kind or an origin cannot decode
@@ -34,7 +36,8 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ai_actions::{ActionError, ActionErrorCode};
+use crate::ai_actions::{ActionError, ActionErrorCode, ActionGroup};
+use crate::documents::DocumentOffer;
 use crate::terminal_command::{CommandWarning, TerminalCommand, warnings};
 use crate::workshop_call::WorkshopCall;
 
@@ -79,6 +82,8 @@ pub enum Proposal {
     TerminalCommand(TerminalCommand),
     /// Let a workshop chat do this to a file of its project.
     WorkshopCall(WorkshopCall),
+    /// Open this document, and perhaps later ones without asking.
+    OpenDocument(DocumentOffer),
 }
 
 impl Proposal {
@@ -89,6 +94,7 @@ impl Proposal {
     pub fn validate(&self) -> Result<(), ActionError> {
         match self {
             Self::TerminalCommand(what) => what.validate(),
+            Self::OpenDocument(offer) => offer.validate(),
             Self::WorkshopCall(what) => what.validate(),
         }
     }
@@ -97,8 +103,19 @@ impl Proposal {
     #[must_use]
     pub fn for_log(&self) -> Self {
         match self {
-            Self::TerminalCommand(_) => self.clone(),
+            Self::TerminalCommand(_) | Self::OpenDocument(_) => self.clone(),
             Self::WorkshopCall(what) => Self::WorkshopCall(what.for_log()),
+        }
+    }
+
+    /// The group of actions the user has to allow for the AI to propose it. `None` for a step
+    /// of a workshop chat: those groups are about the desktop, and the user started that chat.
+    #[must_use]
+    pub const fn group(&self) -> Option<ActionGroup> {
+        match self {
+            Self::TerminalCommand(_) => Some(ActionGroup::Terminal),
+            Self::OpenDocument(_) => Some(ActionGroup::Open),
+            Self::WorkshopCall(_) => None,
         }
     }
 
@@ -118,12 +135,13 @@ impl Proposal {
                 approve: "Run",
             },
             Self::WorkshopCall(what) => what.card_text(),
+            Self::OpenDocument(offer) => offer.card_text(),
         }
     }
 }
 
 /// What the card for a [`Proposal`] says, the same for every kind. Approving is good for this
-/// one time only.
+/// one time only, unless the card says otherwise.
 ///
 /// The `&'static str` parts are Trellis's own words. Whatever the model, a server or a file
 /// had a say in belongs in [`Self::details`] or [`Self::facts`], which are drawn character by

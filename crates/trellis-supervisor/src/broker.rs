@@ -14,6 +14,7 @@ use trellis_proto::{
 use crate::actions::ActionDesk;
 
 mod confirm;
+mod documents;
 
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
 const BROADCAST_CAPACITY: usize = 256;
@@ -325,6 +326,7 @@ impl SupervisorBroker {
                 let event = {
                     let mut guard = self.inner.write().await;
                     guard.config = valid.clone();
+                    self.withdraw_what_is_off(&guard.config);
                     guard.health.push(
                         "config",
                         HealthSeverity::Info,
@@ -360,6 +362,7 @@ impl SupervisorBroker {
                 return;
             }
             guard.config.ai.actions.allow.clear();
+            self.withdraw_what_is_off(&guard.config);
             guard.config.clone()
         };
         let _ = self
@@ -473,6 +476,9 @@ impl SupervisorBroker {
             IpcRequest::ShowOffers { .. } | IpcRequest::AnswerOffer { .. } => {
                 denied("only the chat panel may confirm proposals")
             }
+            IpcRequest::OpenDocument { question, path } => {
+                IpcResponse::Action(self.open_document(role, &question, path).await)
+            }
             IpcRequest::PerformAction(action) => {
                 IpcResponse::Action(self.perform_action(role, action).await)
             }
@@ -563,6 +569,7 @@ impl SupervisorBroker {
             return Ok(ActionReport {
                 summary: step.admitted().to_owned(),
                 undo: None,
+                document: None,
             });
         }
         let mut report = self.actions.forward(action.clone()).await?;
@@ -580,6 +587,10 @@ impl SupervisorBroker {
 
     /// Carries out one AI action; see [`crate::actions`] for the order of checks.
     async fn perform_action(&self, role: ClientRole, action: DesktopAction) -> ActionResult {
+        if let DesktopAction::OpenDocument { path } = action {
+            // Without a question the user cannot be asked, but may have agreed before.
+            return self.open_document(role, "", path).await;
+        }
         self.may_act(role).await?;
         self.admit(Some(&action)).await?;
         let _turn = self.actions.take_turn().await;

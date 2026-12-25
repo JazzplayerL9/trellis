@@ -6,7 +6,8 @@ use trellis_proto::confirm::{ConfirmEvent, Proposal, is_question_token};
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::workshop_call::WorkshopCall;
 use trellis_proto::{
-    ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, ClientRole, PrivacyState,
+    ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, ClientRole,
+    PrivacyState, TrellisConfig,
 };
 
 use super::SupervisorBroker;
@@ -14,7 +15,7 @@ use crate::confirm::{Approved, Asking, ConfirmingPanel};
 
 /// Refuses during blackout, and while the session is locked: a lock need not black out
 /// (`blackout_on_screen_lock = false`), but nobody is there to decide.
-fn user_can_decide(privacy: &PrivacyState) -> Result<(), ActionError> {
+pub(super) fn user_can_decide(privacy: &PrivacyState) -> Result<(), ActionError> {
     if privacy.active {
         return Err(ActionError::blackout());
     }
@@ -49,6 +50,7 @@ impl SupervisorBroker {
                       what it does, and end your reply: you can do nothing else until then."
                 .to_owned(),
             undo: None,
+            document: None,
         })
     }
 
@@ -135,10 +137,12 @@ impl SupervisorBroker {
             return Ok(ActionReport {
                 summary: "Cancelled.".to_owned(),
                 undo: None,
+                document: None,
             });
         };
         let result = match &approved.what {
             Proposal::TerminalCommand(what) => self.run_command(what.clone()).await,
+            Proposal::OpenDocument(offer) => self.open_approved(offer.clone()).await,
             Proposal::WorkshopCall(_) => self.hand_back(approved).await,
         };
         if let Err(error) = &result {
@@ -158,7 +162,18 @@ impl SupervisorBroker {
         Ok(ActionReport {
             summary: "Approved, this once.".to_owned(),
             undo: None,
+            document: None,
         })
+    }
+
+    /// Takes back a proposal that waits if `config`, which applies from now on, does not let the
+    /// AI make it. Call it with the state locked: a proposal is checked under that lock, so
+    /// none slips in behind this. A step of a workshop chat needs no group and stays.
+    pub(super) fn withdraw_what_is_off(&self, config: &TrellisConfig) {
+        self.actions.confirm().end_waiting(|what| {
+            what.group()
+                .is_some_and(|group| !config.ai.actions.allows(group))
+        });
     }
 
     /// Has the compositor open the terminal, if that is still allowed.
@@ -170,5 +185,65 @@ impl SupervisorBroker {
             guard.config.ai.actions.require(ActionGroup::Terminal)?;
         }
         self.actions.forward_command(what).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::ActionDesk;
+
+    /// Turned off after Run was pressed and before the command's turn came.
+    #[tokio::test]
+    async fn an_approved_command_is_checked_again_when_its_turn_comes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let allowed = "[ai.actions]\nallow = [\"terminal\"]\n";
+        let broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(allowed)?)
+            .with_actions(
+                ActionDesk::default().with_confirm(|desk| desk.with_dir(Some("/".to_owned()))),
+            );
+        let what = broker.actions.confirm().place("ls".to_owned())?;
+        let turn = broker.actions.take_turn().await;
+        let waiting = {
+            let broker = broker.clone();
+            tokio::spawn(async move { broker.run_command(what).await })
+        };
+        tokio::task::yield_now().await;
+        broker.apply_config_toml("").await?;
+        drop(turn);
+        let refused = waiting.await?.err().map(|e| e.code);
+        assert_eq!(refused, Some(ActionErrorCode::NotAllowed));
+        Ok(())
+    }
+
+    /// The same for a document; nothing is remembered either.
+    #[tokio::test]
+    async fn an_approved_document_is_checked_again_when_its_turn_comes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk};
+        let broker = SupervisorBroker::new(TrellisConfig::default());
+        let offer = DocumentOffer {
+            document: Document {
+                path: "/home/me/Projects/a.md".to_owned(),
+                app: "viewer".to_owned(),
+                app_name: "Viewer".to_owned(),
+                risk: DocumentRisk::None,
+                stamp: String::new(),
+            },
+            standing: true,
+        };
+        let turn = broker.actions.take_turn().await;
+        let waiting = {
+            let broker = broker.clone();
+            tokio::spawn(async move { broker.open_approved(offer).await })
+        };
+        tokio::task::yield_now().await;
+        broker
+            .apply_config_toml("[ai.actions]\nallow = []\n")
+            .await?;
+        drop(turn);
+        let refused = waiting.await?.err().map(|e| e.code);
+        assert_eq!(refused, Some(ActionErrorCode::NotAllowed));
+        Ok(())
     }
 }

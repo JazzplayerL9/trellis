@@ -87,6 +87,14 @@ struct Harness {
     pump: Option<JoinHandle<()>>,
 }
 
+/// Makes `config` the panel's `trellis.toml` in one step, as editors do. `DIR` in it is `dir`.
+fn configure(dir: &std::path::Path, config: &str) -> std::io::Result<()> {
+    let file = dir.join("config/trellis/trellis.toml");
+    let part = dir.join("config/trellis/part");
+    std::fs::write(&part, config.replace("DIR", &dir.display().to_string()))?;
+    std::fs::rename(part, file)
+}
+
 impl Harness {
     /// `config` is the panel's `trellis.toml`; `DIR` in it is the test's folder.
     fn start(label: &str, config: &str, reply: &str) -> Result<Self, Box<dyn std::error::Error>> {
@@ -99,10 +107,7 @@ impl Harness {
         ));
         std::fs::create_dir_all(dir.join("config/trellis"))?;
         let at = dir.display().to_string();
-        std::fs::write(
-            dir.join("config/trellis/trellis.toml"),
-            config.replace("DIR", &at),
-        )?;
+        configure(&dir, config)?;
 
         let script = |name: &str, body: &str| {
             install_executable(&dir.join(name), format!("#!/bin/sh\n{body}\n").as_bytes())

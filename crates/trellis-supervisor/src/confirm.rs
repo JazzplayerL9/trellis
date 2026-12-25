@@ -12,7 +12,8 @@
 //! same user that is not sandboxed can pass for the panel).
 //!
 //! # What an approval is good for
-//! For the exact content that was shown, once, within [`OFFER_LIFETIME`], which goes on while
+//! For the exact content that was shown (which may say that it is good for more, see
+//! [`crate::consent`]), once, within [`OFFER_LIFETIME`], which goes on while
 //! the computer sleeps ([`Clock`]). The answer repeats
 //! it; if anything differs, the offer is used up and nothing happens. While one is waiting no
 //! other is taken, so it cannot be swapped under the user's finger, and a question gets at
@@ -38,7 +39,7 @@
 //!
 //! With its connection: the panel closes that for a new question, Stop, when it is closed
 //! itself, and on blackout. Blackout and lock (which need not black out) also end it from this
-//! side.
+//! side, and so does a configuration that no longer lets the AI propose it, or cannot be read.
 //!
 //! # Audit log
 //! [`ConfirmEvent`] for every step, but the content only once a person has approved it.
@@ -56,6 +57,7 @@ use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{ActionError, ActionErrorCode, SupervisorEvent};
 
 use crate::actions::ActionLog;
+use crate::consent::Consent;
 
 /// How often the wall clock is looked at while a proposal waits: timers stand still during
 /// sleep. Longer than a decision after waking may take, which is why [`ConfirmDesk::decide`]
@@ -131,6 +133,8 @@ struct Question {
 struct State {
     question: Option<Question>,
     last_generation: u64,
+    /// The user did not agree to have documents opened without asking.
+    standing_declined: bool,
 }
 
 /// Holds what is pending; see the [module docs](self).
@@ -140,6 +144,7 @@ pub struct ConfirmDesk {
     lifetime: Duration,
     log: Option<ActionLog>,
     dir: Option<String>,
+    consent: Consent,
 }
 
 impl Default for ConfirmDesk {
@@ -149,6 +154,7 @@ impl Default for ConfirmDesk {
             lifetime: OFFER_LIFETIME,
             log: None,
             dir: None,
+            consent: Consent::default(),
         }
     }
 }
@@ -248,6 +254,32 @@ impl ConfirmDesk {
         self
     }
 
+    /// Keeps what the user agrees to for good there.
+    #[must_use]
+    pub fn with_consent(mut self, consent: Consent) -> Self {
+        self.consent = consent;
+        self
+    }
+
+    /// Whether the user said no, or nothing in time, when asked to agree to something for good.
+    /// Kept until the supervisor ends, so that they are not worn down.
+    #[must_use]
+    pub fn standing_declined(&self) -> bool {
+        self.state().standing_declined
+    }
+
+    fn note_declined(&self, what: &Proposal) {
+        if matches!(what, Proposal::OpenDocument(offer) if offer.standing) {
+            self.state().standing_declined = true;
+        }
+    }
+
+    /// What the user agreed to for good.
+    #[must_use]
+    pub const fn consent(&self) -> &Consent {
+        &self.consent
+    }
+
     /// `command` in the folder commands run in, checked.
     ///
     /// # Errors
@@ -306,11 +338,18 @@ impl ConfirmDesk {
 
     /// Ends the question, or only question `generation`. A waiting offer goes with it.
     pub fn end(&self, generation: Option<u64>) {
+        self.end_if(|q| generation.is_none_or(|g| g == q.generation));
+    }
+
+    /// Ends the question if an offer waits that is one of `which`.
+    pub fn end_waiting(&self, which: impl Fn(&Proposal) -> bool) {
+        self.end_if(|q| q.pending.as_ref().is_some_and(|p| which(&p.offer.what)));
+    }
+
+    fn end_if(&self, which: impl FnOnce(&Question) -> bool) {
         let ended = {
             let mut state = self.state();
-            state
-                .question
-                .take_if(|q| generation.is_none_or(|g| g == q.generation))
+            state.question.take_if(|q| which(q))
         };
         if let Some(Question {
             pending: Some(pending),
@@ -344,6 +383,16 @@ impl ConfirmDesk {
         }
         drop(state);
         Ok(())
+    }
+
+    /// Tells the panel, if it shows a question, that a document was opened. The token does not
+    /// matter: the user should know whichever AI did it.
+    pub fn tell_opened(&self, name: &str) {
+        if let Some(question) = &self.state().question {
+            let _ = question.events.send(SupervisorEvent::DocumentOpened {
+                name: name.to_owned(),
+            });
+        }
     }
 
     /// Shows `what` in the panel, if question `token` is open there and nothing is waiting.
@@ -473,6 +522,7 @@ impl ConfirmDesk {
             drop(state);
             expired
         };
+        self.note_declined(&expired.offer.what);
         self.record(ConfirmEvent::Expired, None);
         Some(expired.offer.id)
     }
@@ -502,6 +552,7 @@ impl ConfirmDesk {
         }
         .ok_or_else(gone)?;
         if self.is_over(&pending, now) {
+            self.note_declined(&pending.offer.what);
             self.record(ConfirmEvent::Expired, None);
             return Err(gone());
         }
@@ -513,6 +564,7 @@ impl ConfirmDesk {
             ));
         }
         if !approve {
+            self.note_declined(&pending.offer.what);
             self.record(ConfirmEvent::Cancelled, None);
             return Ok(None);
         }
@@ -579,6 +631,36 @@ mod tests {
         let id = id_of(&desk);
         let in_time = desk.decide(panel.generation, asleep(50), id, &what, true)?;
         assert_eq!(in_time.map(|approved| approved.what), Some(what));
+        Ok(())
+    }
+
+    /// The laptop slept through a card that asked for good, and the answer came before any timer.
+    #[test]
+    fn a_standing_yes_that_came_too_late_counts_as_declined() -> Result<(), ActionError> {
+        use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk};
+        let desk = ConfirmDesk::default();
+        let what = Proposal::OpenDocument(DocumentOffer {
+            document: Document {
+                path: "/home/me/Projects/a.md".to_owned(),
+                app: "viewer".to_owned(),
+                app_name: "Viewer".to_owned(),
+                risk: DocumentRisk::None,
+                stamp: String::new(),
+            },
+            standing: true,
+        });
+        let panel = desk.open("a".to_owned());
+        desk.offer("a", what.clone())?;
+        let id = desk
+            .state()
+            .question
+            .as_ref()
+            .and_then(|q| q.pending.as_ref())
+            .map_or(0, |p| p.offer.id);
+        assert!(!desk.standing_declined());
+        let late = desk.decide(panel.generation, asleep(61), id, &what, true);
+        assert_eq!(late.err().map(|e| e.code), Some(ActionErrorCode::NotFound));
+        assert!(desk.standing_declined());
         Ok(())
     }
 }
