@@ -23,7 +23,7 @@ use trellis_proto::{Rect, TrellisConfig};
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1, ext_session_lock_v1,
 };
@@ -68,7 +68,10 @@ pub struct Client {
     pub states: HashMap<u32, Vec<u32>>,
     pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     pub locked: bool,
+    pub seat: Option<wl_seat::WlSeat>,
     pub pointer: Option<wl_pointer::WlPointer>,
+    /// Every button event: `(serial, button, pressed)`.
+    pub buttons: Vec<(u32, u32, bool)>,
     /// The surface the pointer is on and where on it.
     pub pointer_at: Option<(wl_surface::WlSurface, f64, f64)>,
     /// Every scroll event as text, `|` ending a frame that had any.
@@ -101,6 +104,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
                 }
             }
             wl_pointer::Event::Leave { .. } => state.pointer_at = None,
+            wl_pointer::Event::Button {
+                serial,
+                button,
+                state: how,
+                ..
+            } => {
+                let pressed = how == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                state.buttons.push((serial, button, pressed));
+            }
             wl_pointer::Event::AxisSource { axis_source } => {
                 state.scrolls.push(format!("source {axis_source:?}"));
             }
@@ -140,6 +152,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "wl_seat" => {
                     let seat: wl_seat::WlSeat = registry.bind(name, 8, qh, ());
                     state.pointer = Some(seat.get_pointer(qh, ()));
+                    state.seat = Some(seat);
                 }
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 4, qh, ())),

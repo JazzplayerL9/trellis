@@ -62,7 +62,8 @@ In this order:
 - [x] X11 clipboard bridge and live DRM output hotplug (hotplug not yet confirmed on hardware)
 - [x] Look and motion: rounded corners, borders, shadows, animations, wallpaper by day and night; layout transactions
 - [x] Copy and upload only what changed, and sleep until something happens (`TRELLIS_PERF_LOG`)
-- [ ] Lazy XWayland start, fractional scaling, keyboard layouts from the settings, touchpad gestures, moving and resizing with the mouse, configurable keys
+- [ ] Lazy XWayland start, fractional scaling, keyboard layouts from the settings, touchpad gestures, configurable keys
+- [x] Moving and resizing windows with the mouse
 - [ ] `smithay-egui` last-resort overlay
 
 ### 1.4 Immediate-Mode `egui` Status Bar & Session Entry (`trellis-shell` + `systemd/`)

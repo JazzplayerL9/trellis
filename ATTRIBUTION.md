@@ -439,3 +439,22 @@ Surveyed per Rule #5; notes are in the `//!` docs of the two modules. No code wa
 | **`KWin`** (`src/window.cpp` `isActiveFullScreen`, `src/layers.cpp`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Only the active window may cover everything else. |
 | **niri** (`src/niri.rs`, `src/layout/scrolling.rs`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | The `top` layer goes below a fullscreen window, `overlay` stays above. |
 | **xdg-shell**, **EWMH** (`_NET_WM_STATE_FULLSCREEN`) and **wlr-layer-shell-unstable-v1** | MIT / public specifications | Every request is answered with a configure; a smaller client is centred on black; states and layers. |
+
+## Moving and resizing with the mouse (`trellis-pointer`; `trellis-comp`: `wayland_headless::pointer_drag`, `cursor`, 2026-12-25)
+
+Surveyed per Rule #5; notes are in the `//!` docs of the modules. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Anvil** (Smithay's example, `shell/grabs.rs`) | MIT *(behavior reference only; zero code copied)* | The `resizing` state, and moving a window resized from the left or top only with the commit of the acknowledged size. |
+| **sway** (`seatop_move_floating.c`, `seatop_resize_floating.c`, `seatop_move_tiling.c`) | MIT *(behavior reference only; zero code copied)* | Computing from the values at the start, limits before positions, no pointer focus meanwhile, swapping tiles, client requests only for floating windows. |
+| **`dwl`** (`dwl.c`: `moveresize`, `motionnotify`) | GPL-3.0 *(behavior reference only; zero code copied)* | No dragging of fullscreen windows; snapping to the usable area. |
+| **xdg-shell** and **EWMH** (`_NET_WM_MOVERESIZE`) | MIT / public specifications | Requests bound to the press that caused them; the edges' numbers. |
+| **freedesktop.org cursor naming specification**, CSS cursor names | *(public specifications)* | What each pointer image means. The images are our own. |
+
+## Primary selection (`trellis-comp`: `wayland_headless::selections`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **primary-selection-unstable-v1**, **ICCCM** (`PRIMARY`) | MIT / public specifications | The selection pasted with the middle button, and who may read it when. |
+| **Smithay 0.7** and **Anvil** | MIT *(API used; behavior reference only)* | Both selections wired alike, `XWayland` included. |

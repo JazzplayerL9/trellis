@@ -131,7 +131,20 @@ touchpad_natural_scroll = true
 touchpad_click_method = "default"   # "button_areas" or "clickfinger"
 focus_follows_mouse = true
 power_button_menu = true        # false: the power button shuts down at once, as without Trellis
+drag_snap_px = 10               # how near a moved window sticks to an edge, 0 (never) to 100
 ```
+
+### Moving and resizing with the mouse
+
+Hold `Super` and drag anywhere in a window.
+
+| | Left button | Right button |
+| :-- | :-- | :-- |
+| Floating window | Moves it. It sticks to the edges of the screen and the bar. | Resizes it at the nearest corner; near the middle of a side, only that side. |
+| Tiled window | Swaps it with the tile you drag it onto. | Moves the divider between the master area and the stack, like `Super+H` and `Super+L`. |
+
+A tiled window stays tiled. In the one-window layout, and for a fullscreen window, dragging does
+nothing. Programs that draw their own title bar can be moved by it while they float.
 
 ### Power button
 

@@ -73,10 +73,9 @@ use smithay::wayland::dmabuf::{
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-    clear_data_device_selection, current_data_device_selection_userdata,
-    request_data_device_client_selection, set_data_device_focus, set_data_device_selection,
 };
-use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
+use smithay::wayland::selection::SelectionTarget;
+use smithay::wayland::selection::primary_selection::PrimarySelectionState;
 use smithay::wayland::session_lock::{
     LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
 };
@@ -139,10 +138,12 @@ mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
+mod pointer_drag;
 mod power_menu;
 mod power_press;
 mod scene;
 mod screen_power;
+mod selections;
 mod shm_store;
 mod terminal_apps;
 mod wake_fds;
@@ -153,6 +154,7 @@ pub use capture_protocol::{
     CaptureTarget, PendingCapture, ToplevelHandleData, WindowCaptureScene,
 };
 pub(crate) use content::x11_rect;
+pub(crate) use pointer_drag::DragRequest;
 pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
 pub use shm_store::{BufRect, BufferDamage};
@@ -327,6 +329,7 @@ pub struct HeadlessWaylandState {
     dmabuf_global: Option<DmabufGlobal>,
     _viewporter_state: ViewporterState,
     data_device_state: DataDeviceState,
+    primary_selection_state: PrimarySelectionState,
     seat_state: SeatState<Self>,
     seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
@@ -446,6 +449,8 @@ pub struct HeadlessWaylandState {
     motion_clock: Option<Instant>,
     /// The cached backdrop or wallpaper.
     backdrop: crate::look::backdrop::Backdrop,
+    /// The window being moved or resized with the mouse.
+    drag: pointer_drag::PointerDrag,
     /// Day or night (see the `daylight_state` submodule).
     light: daylight_state::Light,
 }
@@ -499,6 +504,7 @@ impl HeadlessWaylandState {
             dmabuf_global: None,
             _viewporter_state: viewporter_state,
             data_device_state,
+            primary_selection_state: PrimarySelectionState::new::<Self>(dh),
             seat_state,
             seat,
             keyboard,
@@ -560,6 +566,7 @@ impl HeadlessWaylandState {
             motions: crate::look::motion::Motions::default(),
             motion_clock: None,
             backdrop: crate::look::backdrop::Backdrop::default(),
+            drag: pointer_drag::PointerDrag::default(),
             light: daylight_state::Light::default(),
         })
     }
@@ -684,7 +691,7 @@ impl HeadlessWaylandState {
         })
     }
 
-    /// Synchronizes `wl_keyboard`, `X11Wm` activation, and `wl_data_device` (clipboard) focus
+    /// Synchronizes `wl_keyboard`, `X11Wm` activation, and selection (clipboard, primary) focus
     /// with [`CompositorCore`]'s currently focused window.
     pub fn sync_keyboard_focus(&mut self) {
         let focused_surface = if self.session_locked {
@@ -719,7 +726,7 @@ impl HeadlessWaylandState {
         let focused_client = focused_surface
             .as_ref()
             .and_then(|surf| self.display_handle.get_client(surf.id()).ok());
-        set_data_device_focus(&self.display_handle, &self.seat, focused_client);
+        selections::set_selection_focus(&self.display_handle, &self.seat, focused_client);
 
         let serial = self.alloc_serial();
         let keyboard = self.keyboard.clone();
@@ -927,6 +934,9 @@ impl HeadlessWaylandState {
         self.pointer_pos = (cx, cy);
         // The cursor is a GPU sprite on live backends: moving it needs no CPU base rebuild.
         self.redraw_hints.cursor = true;
+        if self.drag_moves() {
+            return;
+        }
 
         // Sloppy focus-follows-mouse: entering another window immediately focuses it while
         // drifting into gaps or the top status bar preserves the last focused window.
@@ -1070,7 +1080,11 @@ impl HeadlessWaylandState {
     /// moving the cursor (ensures newly mapped windows receive clicks immediately).
     pub fn sync_pointer_focus(&mut self) {
         let (cx, cy) = self.pointer_pos;
-        let focus = self.hit_under_pointer().and_then(|hit| hit.surface);
+        // While a window is dragged, no client has the pointer.
+        let focus = (!self.is_dragging())
+            .then(|| self.hit_under_pointer())
+            .flatten()
+            .and_then(|hit| hit.surface);
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let pointer = self.pointer.clone();
@@ -1090,7 +1104,9 @@ impl HeadlessWaylandState {
     /// the clicked window on press) and forwards `wl_pointer::button` to the Wayland surface
     /// under the cursor.
     pub fn handle_pointer_button(&mut self, button_code: u32, state: ButtonState) {
-        if self.button_wakes_or_is_swallowed(button_code, state) {
+        if self.button_wakes_or_is_swallowed(button_code, state)
+            || self.drag_takes_button(button_code, state)
+        {
             return;
         }
         if state == ButtonState::Pressed && self.popup_under_pointer().is_none() {
@@ -1135,6 +1151,9 @@ impl HeadlessWaylandState {
                         self.sync_keyboard_focus();
                         self.push_all_toplevel_configures();
                         self.surface_dirty = true;
+                    }
+                    if self.begin_super_drag(win_id, button_code) {
+                        return;
                     }
                 }
                 Some(PointerHit {
@@ -1334,13 +1353,15 @@ impl HeadlessWaylandState {
         let mut waits: HashMap<u64, ReadyWhen> = HashMap::new();
         for tracked in self.toplevels.values() {
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
-                let content = self.content_rect(summary.geometry);
+                let content = self.content_rect(self.configured_frame(summary));
+                let is_resizing = self.is_resizing(summary.id);
                 let w = i32::try_from(content.width).unwrap_or(0);
                 let h = i32::try_from(content.height).unwrap_or(0);
                 let is_focused = wm.focused_window_id == Some(tracked.window_id);
                 let is_tiled = !summary.floating && !summary.fullscreen;
                 tracked.surface.with_pending_state(|state| {
                     state.size = Some(Size::from((w, h)));
+                    pointer_drag::set_resizing(state, is_resizing);
                     if is_focused {
                         state.states.set(xdg_toplevel::State::Activated);
                     } else {
@@ -1421,6 +1442,7 @@ impl HeadlessWaylandState {
                 }
             }
         }
+        self.note_resize_configure(&waits);
         self.record_layout(&waits);
     }
 
@@ -1496,6 +1518,7 @@ impl HeadlessWaylandState {
         if physical_width == 0 || physical_height == 0 {
             return false;
         }
+        self.end_drag();
         let scale = scale.clamp(1, 4);
         let logical_w = (physical_width / scale).max(1);
         let logical_h = (physical_height / scale).max(1);
@@ -1603,7 +1626,8 @@ impl HeadlessWaylandState {
         self.shm_buffers.contains_key(surface_id) || self.transaction_keeps_surface(surface_id)
     }
 
-    /// Computes physical `(cursor_x, cursor_y, cursor_scale)` for the software pointer arrow.
+    /// Computes physical `(cursor_x, cursor_y, cursor_scale)` for the software pointer image:
+    /// where its top-left corner goes.
     #[must_use]
     pub fn physical_cursor_geometry(&self) -> (i32, i32, u32) {
         let out_scale = self.output_scale.max(1);
@@ -1614,11 +1638,16 @@ impl HeadlessWaylandState {
         } else {
             2
         };
+        let hotspot = self.cursor_shape().hotspot();
         let scaled_ptr_x = (self.pointer_pos.0 * f64::from(out_scale)).floor();
         let scaled_ptr_y = (self.pointer_pos.1 * f64::from(out_scale)).floor();
         let cursor_x = format!("{scaled_ptr_x:.0}").parse::<i32>().unwrap_or(0);
         let cursor_y = format!("{scaled_ptr_y:.0}").parse::<i32>().unwrap_or(0);
-        (cursor_x, cursor_y, cursor_scale)
+        (
+            cursor_x.saturating_sub_unsigned(hotspot.0.saturating_mul(cursor_scale)),
+            cursor_y.saturating_sub_unsigned(hotspot.1.saturating_mul(cursor_scale)),
+            cursor_scale,
+        )
     }
 
     /// Renders a tiny transparent RGBA cursor sprite (`(sprite_fb, phys_x, phys_y)`) for GPU
@@ -1626,8 +1655,10 @@ impl HeadlessWaylandState {
     #[must_use]
     pub fn render_cursor_sprite(&self) -> (crate::headless_render::Framebuffer, i32, i32) {
         let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
-        let sprite_w = 12_u32.saturating_mul(cursor_scale).max(16);
-        let sprite_h = 16_u32.saturating_mul(cursor_scale).max(16);
+        let shape = self.cursor_shape();
+        let (width, height) = shape.size();
+        let sprite_w = width.saturating_mul(cursor_scale).max(16);
+        let sprite_h = height.saturating_mul(cursor_scale).max(16);
         let mut sprite = crate::headless_render::Framebuffer::new(
             sprite_w,
             sprite_h,
@@ -1638,7 +1669,7 @@ impl HeadlessWaylandState {
                 a: 0,
             },
         );
-        sprite.draw_cursor(0, 0, cursor_scale);
+        shape.draw(&mut sprite, 0, 0, cursor_scale);
         (sprite, cursor_x, cursor_y)
     }
 
@@ -2198,6 +2229,7 @@ impl CompositorHandler for HeadlessWaylandState {
             self.map_toplevel_on_initial_commit(toplevel);
         }
         self.note_window_commit(surface);
+        self.note_resize_commit(surface);
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self
@@ -2289,6 +2321,22 @@ impl XdgShellHandler for HeadlessWaylandState {
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         self.send_configure_if_mapped(&surface);
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
+        self.toplevel_asks_for_drag(&surface, serial, DragRequest::Move);
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: WlSeat,
+        serial: Serial,
+        edges: xdg_toplevel::ResizeEdge,
+    ) {
+        if let Some(edges) = trellis_pointer::Edges::from_xdg(edges.into()) {
+            self.toplevel_asks_for_drag(&surface, serial, DragRequest::Resize(edges));
+        }
     }
 
     fn popup_destroyed(&mut self, surface: PopupSurface) {
@@ -2399,106 +2447,6 @@ impl SeatHandler for HeadlessWaylandState {
     }
 }
 
-impl HeadlessWaylandState {
-    /// Returns `true` when the session is unlocked and the currently focused window is a
-    /// managed `XWayland` client (used to focus-gate X11 clipboard reads).
-    pub(crate) fn is_focused_window_x11(&self) -> bool {
-        if self.session_locked {
-            return false;
-        }
-        let Some(focused_id) = self.core.export_wm_state().focused_window_id else {
-            return false;
-        };
-        self.x11_windows
-            .values()
-            .any(|x| !x.override_redirect && x.window_id == Some(focused_id))
-    }
-
-    /// Publishes an X11 `CLIPBOARD` selection to native Wayland clients via `wl_data_device`.
-    pub(crate) fn on_x11_new_selection(&mut self, mime_types: Vec<String>) {
-        if self.session_locked {
-            return;
-        }
-        if !mime_types.is_empty() {
-            self.core.privacy_gate_mut().notify_user_clipboard_copy();
-        }
-        set_data_device_selection(&self.display_handle, &self.seat, mime_types, ());
-    }
-
-    /// Clears the Wayland clipboard only if it is currently owned by the `XWayland` bridge.
-    pub(crate) fn on_x11_cleared_selection(&self) {
-        if current_data_device_selection_userdata(&self.seat).is_some() {
-            clear_data_device_selection(&self.display_handle, &self.seat);
-        }
-    }
-
-    /// Streams the active native Wayland client's clipboard into an X11 requester's `fd`.
-    pub(crate) fn on_x11_send_selection(&self, mime_type: String, fd: OwnedFd) {
-        if !self.is_focused_window_x11() {
-            return;
-        }
-        if let Err(err) = request_data_device_client_selection(&self.seat, mime_type, fd) {
-            debug!(error = %err, "failed forwarding Wayland clipboard data to X11");
-        }
-    }
-
-    /// Drops any pending Wayland→X11 transfer FDs and clears any X11-owned Wayland clipboard.
-    pub(crate) fn on_x11_disconnected_selection(&mut self) {
-        self.pending_x11_selection_sends.clear();
-        self.on_x11_cleared_selection();
-    }
-}
-
-impl SelectionHandler for HeadlessWaylandState {
-    type SelectionUserData = ();
-
-    fn new_selection(
-        &mut self,
-        ty: SelectionTarget,
-        source: Option<SelectionSource>,
-        _seat: Seat<Self>,
-    ) {
-        // Only a real new copy (a source with content) lifts the post-blackout mask; clearing
-        // the clipboard (`source == None`) must not.
-        if ty == SelectionTarget::Clipboard && source.is_some() {
-            self.core.privacy_gate_mut().notify_user_clipboard_copy();
-        }
-        if ty == SelectionTarget::Clipboard
-            && !self.session_locked
-            && self.x11_display.is_some()
-            && let Some(ref mut xwm) = self.xwm
-        {
-            let mimes = source.map(|s| s.mime_types());
-            if let Err(err) = xwm.new_selection(ty, mimes) {
-                debug!(error = %err, "failed forwarding Wayland clipboard to X11Wm");
-            }
-        }
-    }
-
-    fn send_selection(
-        &mut self,
-        ty: SelectionTarget,
-        mime_type: String,
-        fd: OwnedFd,
-        _seat: Seat<Self>,
-        _user_data: &Self::SelectionUserData,
-    ) {
-        const MAX_PENDING_X11_SENDS: usize = 64;
-        if ty != SelectionTarget::Clipboard
-            || self.session_locked
-            || self.x11_display.is_none()
-            || self.xwm.is_none()
-        {
-            return;
-        }
-        if self.pending_x11_selection_sends.len() < MAX_PENDING_X11_SENDS {
-            self.pending_x11_selection_sends.push((ty, mime_type, fd));
-        } else {
-            warn!("dropping Wayland->X11 clipboard request: pending queue full");
-        }
-    }
-}
-
 impl ClientDndGrabHandler for HeadlessWaylandState {}
 impl ServerDndGrabHandler for HeadlessWaylandState {}
 
@@ -2521,6 +2469,7 @@ impl SessionLockHandler for HeadlessWaylandState {
             drop(confirmation);
             return;
         }
+        self.end_drag();
         // Engage compositor-authoritative screen-lock Privacy Blackout BEFORE confirming lock.
         let _ = self.core.privacy_gate_mut().set_screen_locked(true);
         self.session_locked = true;
@@ -3674,7 +3623,8 @@ impl HeadlessWaylandServer {
 
     /// Stops all further spawning (deferred relaunches, terminals, launcher) for the rest of this
     /// compositor's life. Called right after a reload checkpoint is saved.
-    pub const fn freeze_spawns(&mut self) {
+    pub fn freeze_spawns(&mut self) {
+        self.state.end_drag();
         self.spawns_frozen = true;
     }
 
@@ -4374,6 +4324,7 @@ impl HeadlessWaylandServer {
         if let Some(hint) = &mut self.locked_hint {
             hint.sync(self.state.is_session_locked(), Instant::now());
         }
+        self.state.tick_drag(Instant::now());
         self.state.tick_look();
         self.sync_chat_panel();
         self.sync_power_menu();

@@ -16,6 +16,7 @@
 //!    so a growing one is ready when it commits a buffer of the tile's size; a shrinking one
 //!    is never waited for, because X11 clients need not redraw after a shrink).
 //! 7. X11 windows can be fullscreen, asked for before or after they map.
+//! 8. A floating X11 window is moved and resized with the mouse when it asks to be.
 //!
 //! Both tests skip (pass trivially) when `Xwayland`, `xmessage`, or `kill` is not installed.
 
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use smithay::backend::input::ButtonState;
 use smithay::reexports::x11rb::connection::Connection as _;
 use smithay::reexports::x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux,
@@ -473,6 +475,16 @@ fn wait_child_stdout_while_pumping(
 
 #[test]
 fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
+    selection_goes_both_ways("xwl-clip", "clipboard", &[])
+}
+
+#[test]
+fn x11_and_wayland_share_the_primary_selection() -> TestResult {
+    selection_goes_both_ways("xwl-primary", "primary", &["--primary"])
+}
+
+/// `x11` is what `xclip` calls the selection, `wayland` the option of `wl-copy` and `wl-paste`.
+fn selection_goes_both_ways(label: &str, x11: &str, wayland: &[&str]) -> TestResult {
     use std::io::Write as _;
 
     if !x11_tools_available()
@@ -482,14 +494,14 @@ fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
     {
         return Ok(());
     }
-    let mut fx = Fixture::start("xwl-clip")?;
+    let mut fx = Fixture::start(label)?;
     let wayland_display = "wayland-trellis-xwl-0";
 
     // 1. X11 -> Wayland: `xclip` owns X11 CLIPBOARD; native `wl-paste` reads it.
     let mut x11_copy = Command::new("xclip")
         .args([
             "-selection",
-            "clipboard",
+            x11,
             "-t",
             "UTF8_STRING",
             "-in",
@@ -509,6 +521,7 @@ fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
 
     let mut wl_paste = Command::new("wl-paste")
         .args(["--no-newline"])
+        .args(wayland)
         .env("XDG_RUNTIME_DIR", &fx.runtime_dir)
         .env("WAYLAND_DISPLAY", wayland_display)
         .env_remove("DISPLAY")
@@ -528,6 +541,7 @@ fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
     // 2. Wayland -> X11: `wl-copy` owns Wayland clipboard; focused X11 `xmessage` allows `xclip -o`.
     let mut wl_copy = Command::new("wl-copy")
         .args(["--foreground", "--type", "text/plain;charset=utf-8"])
+        .args(wayland)
         .env("XDG_RUNTIME_DIR", &fx.runtime_dir)
         .env("WAYLAND_DISPLAY", wayland_display)
         .env_remove("DISPLAY")
@@ -541,7 +555,7 @@ fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
     let _ = fx.pump_until(Duration::from_millis(500), |_| false)?;
 
     let mut x11_paste = Command::new("xclip")
-        .args(["-selection", "clipboard", "-out"])
+        .args(["-selection", x11, "-out"])
         .env("DISPLAY", &fx.display)
         .env_remove("WAYLAND_DISPLAY")
         .stdin(Stdio::null())
@@ -836,5 +850,95 @@ fn x11_windows_go_fullscreen_before_and_after_mapping() -> TestResult {
     let restored = x11_window(fx.server()?, "trellis-floats").map(|w| (w.floating, w.geometry));
     assert!(place.is_some_and(|(floating, _)| floating), "{place:?}");
     assert_eq!(restored, place);
+    Ok(())
+}
+
+/// `_NET_WM_MOVERESIZE` moves and resizes a floating X11 window for as long as the press it was
+/// sent for is held, and the client hears where it ended up. Without a press it does nothing.
+#[test]
+fn x11_windows_are_moved_and_resized_with_the_mouse() -> TestResult {
+    const LEFT_BUTTON: u32 = 0x110;
+    if !x11_tools_available() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-drag")?;
+    let client = X11Client::connect(&fx.display)?;
+    let message = client
+        .connection
+        .intern_atom(false, b"_NET_WM_MOVERESIZE")?
+        .reply()?
+        .atom;
+    let window = client.open("trellis-floats", false)?;
+    let ask = |direction: u32| -> TestResult {
+        let event = ClientMessageEvent::new(32, window, message, [0, 0, direction, 1, 1]);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        client
+            .connection
+            .send_event(false, client.root, mask, event)?;
+        client.connection.flush()?;
+        // Answered only once the server has the message.
+        client.connection.get_input_focus()?.reply()?;
+        Ok(())
+    };
+    let frame = |s: &HeadlessWaylandServer| x11_window(s, "trellis-floats").map(|w| w.geometry);
+    let drawn = fx.pump_until(Duration::from_secs(10), |s| {
+        frame(s).is_some_and(|rect| empty_pixels_in(s, rect).is_ok_and(|n| n == 0))
+    })?;
+    assert!(drawn, "windows = {}", fx.windows_debug());
+    let start = frame(fx.server()?).ok_or("no window")?;
+    let (x, y) = (f64::from(start.x + 50), f64::from(start.y + 60));
+
+    // No button is down: a program cannot take the mouse by itself.
+    ask(8)?;
+    fx.pump_until(Duration::from_millis(100), |_| false)?;
+    assert!(!fx.server()?.state().is_dragging());
+
+    for (direction, by, want) in [
+        (8, (30.0, 40.0), (30, 40, 0, 0)),
+        // The top-left corner: the opposite one stays.
+        (0, (-20.0, -10.0), (-20, -10, 20, 10)),
+        (4, (20.0, 10.0), (0, 0, 20, 10)),
+    ] {
+        let before = frame(fx.server()?).ok_or("no window")?;
+        let server = fx.server.as_mut().ok_or("fixture torn down")?;
+        server.handle_pointer_absolute(x, y)?;
+        server.handle_pointer_button(LEFT_BUTTON, ButtonState::Pressed)?;
+        ask(direction)?;
+        let begun = fx.pump_until(Duration::from_secs(5), |s| s.state().is_dragging())?;
+        assert!(begun, "direction {direction} did not start");
+        let server = fx.server.as_mut().ok_or("fixture torn down")?;
+        server.handle_pointer_absolute(x + by.0, y + by.1)?;
+        server.handle_pointer_button(LEFT_BUTTON, ButtonState::Released)?;
+        assert!(!server.state().is_dragging());
+        let after = frame(fx.server()?).ok_or("no window")?;
+        let moved = (
+            after.x - before.x,
+            after.y - before.y,
+            i64::from(after.width) - i64::from(before.width),
+            i64::from(after.height) - i64::from(before.height),
+        );
+        assert_eq!(moved, want, "direction {direction}");
+        // X11 agrees, inside the border.
+        let told = Instant::now() + Duration::from_secs(5);
+        loop {
+            fx.pump_until(Duration::from_millis(10), |_| false)?;
+            let size = client.connection.get_geometry(window)?.reply()?;
+            let at = client
+                .connection
+                .translate_coordinates(window, client.root, 0, 0)?
+                .reply()?;
+            let got = (
+                i32::from(at.dst_x),
+                i32::from(at.dst_y),
+                u32::from(size.width),
+                u32::from(size.height),
+            );
+            let want = (after.x + 2, after.y + 2, after.width - 4, after.height - 4);
+            if got == want {
+                break;
+            }
+            assert!(Instant::now() < told, "X11 says {got:?}, not {want:?}");
+        }
+    }
     Ok(())
 }

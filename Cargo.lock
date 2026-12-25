@@ -4080,6 +4080,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellis-pointer"
+version = "0.1.0"
+dependencies = [
+ "trellis-proto",
+]
+
+[[package]]
 name = "trellis-proto"
 version = "0.1.0"
 dependencies = [

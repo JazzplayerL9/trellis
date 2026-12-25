@@ -1011,6 +1011,7 @@ fn register_event_sources(
                 state.keys.reset();
                 state.server.talk_loses_input();
                 state.server.state_mut().release_all_pressed_keys();
+                state.server.state_mut().drag_loses_input();
                 state.libinput.suspend();
                 state.drm.pause();
             }

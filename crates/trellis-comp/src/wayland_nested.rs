@@ -148,6 +148,9 @@ pub fn run_nested_winit(
     let mut should_exit = false;
     let mut dirty = true;
 
+    if matches!(mod_key, NestedModKey::Alt) {
+        server.state_mut().use_alt_as_super();
+    }
     while !should_exit {
         server.pump_once()?;
         if let Some(ref mut xwl) = xwayland {
@@ -173,6 +176,8 @@ pub fn run_nested_winit(
             }
             WinitEvent::Focus(false) => {
                 keys.reset();
+                server.state_mut().release_all_pressed_keys();
+                server.state_mut().drag_loses_input();
             }
             WinitEvent::Input(input) => {
                 handle_nested_input(
