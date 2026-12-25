@@ -389,8 +389,8 @@ async fn respond(
             }
             resp
         }
-        (IpcRequest::ShowOffers { question }, ClientRole::Shell) => {
-            match broker.show_offers(question).await {
+        (IpcRequest::ShowOffers { question, chat }, ClientRole::Shell) => {
+            match broker.show_offers(question, chat).await {
                 Ok(panel) => {
                     session.confirming = Some(panel);
                     IpcResponse::Ok
@@ -398,14 +398,26 @@ async fn respond(
                 Err(why) => denied(why),
             }
         }
-        (IpcRequest::AnswerOffer { id, shown, approve }, ClientRole::Shell) => {
-            match &session.confirming {
-                Some(panel) => {
-                    IpcResponse::Action(broker.answer_offer(panel, id, &shown, approve).await)
-                }
-                None => denied("nothing was offered on this connection"),
+        (IpcRequest::EndChat, ClientRole::Shell) => session.confirming.as_ref().map_or_else(
+            || denied("no question is shown on this connection"),
+            |panel| {
+                panel.end_chat();
+                IpcResponse::Ok
+            },
+        ),
+        (
+            IpcRequest::AnswerOffer {
+                id,
+                shown,
+                decision,
+            },
+            ClientRole::Shell,
+        ) => match &session.confirming {
+            Some(panel) => {
+                IpcResponse::Action(broker.answer_offer(panel, id, &shown, decision).await)
             }
-        }
+            None => denied("nothing was offered on this connection"),
+        },
         (IpcRequest::AskUser { question, call }, role) => {
             if session.asking.is_some() {
                 denied("this connection is already waiting for a decision")

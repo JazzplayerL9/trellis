@@ -11,7 +11,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use trellis_proto::desktop_apps::{InstalledApp, find_app_for_file};
+use trellis_proto::desktop_apps::{InstalledApp, find_app, find_app_for_file};
 
 /// Largest list read.
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
@@ -60,6 +60,12 @@ impl Handlers {
             .filter(|dir| dir.is_absolute())
             .collect();
         Self::new(&dirs, app_dirs)
+    }
+
+    /// The installed application with this id, without a file.
+    #[must_use]
+    pub fn installed(&self, id: &str) -> Option<InstalledApp> {
+        find_app(&self.app_dirs, id)
     }
 
     /// The application for `file`, which is of the first type in `mimes` that has one. Its

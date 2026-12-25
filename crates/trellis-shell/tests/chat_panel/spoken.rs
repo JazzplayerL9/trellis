@@ -127,6 +127,42 @@ fn no_key_or_click_approves_until_the_chord_is_up() -> TestResult {
     Ok(())
 }
 
+/// The button for the whole chat is no way around that.
+#[test]
+fn for_this_chat_waits_for_the_chord_as_well() -> TestResult {
+    let desk = Desk::start_allowing("chord-chat", false, ActionGroup::Open)?;
+    desk.with_notes("Documents", &["a.md"])?;
+    std::fs::write(desk.h.dir.join("sound"), [3, 0].repeat(24_000))?;
+    assert!(wait_until(|| is_question_token(&desk.token())));
+    desk.open_with_card("~/Documents/a.md");
+    std::fs::write(desk.h.dir.join("go"), "")?;
+    thread::sleep(SETTLED);
+    let click = || -> TestResult {
+        let [for_chat, _, _] = desk.boxes(true, 3)?[..] else {
+            return Err("three buttons".into());
+        };
+        desk.h.click(for_chat)
+    };
+    let assert_waiting = |when: &str| {
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(desk.h.lines("viewed").len(), 0, "{when}");
+        desk.assert_waiting(when);
+    };
+    desk.talk(Way::Key, 1)?;
+    thread::sleep(SETTLED);
+    click()?;
+    assert_waiting("while recording");
+    desk.h.evdev(SPACE, false)?;
+    thread::sleep(SETTLED);
+    click()?;
+    assert_waiting("with Control down");
+    desk.h.evdev(CTRL, false)?;
+    thread::sleep(SETTLED);
+    click()?;
+    assert!(wait_until(|| desk.h.lines("viewed").len() == 1), "it opens");
+    Ok(())
+}
+
 #[test]
 fn a_memory_offer_waits_for_the_chord_as_well() -> TestResult {
     let desk = Desk::start("chord-memory")?;

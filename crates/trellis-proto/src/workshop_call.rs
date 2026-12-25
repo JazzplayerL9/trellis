@@ -279,6 +279,8 @@ impl WorkshopCall {
             warnings: Vec::new(),
             excerpt: Vec::new(),
             approve,
+            // Never: one approval, one call.
+            chat: None,
         };
         if let WorkshopStep::UseFolder { synced } = &self.step {
             card.details.clone_from(&self.project);

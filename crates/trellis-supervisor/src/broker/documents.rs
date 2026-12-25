@@ -1,10 +1,12 @@
-//! Opening a document: at once, or after asking the user in the chat panel. See
+//! Opening a document or folder: at once, or after asking the user in the chat panel. See
 //! [`trellis_proto::documents`] for when they are asked and [`crate::consent`] for what is
 //! remembered.
 
 use tracing::warn;
 use trellis_proto::confirm::{ConfirmEvent, Proposal};
-use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk, DocumentStep};
+use trellis_proto::documents::{
+    Document, DocumentOffer, DocumentPlace, DocumentStep, OpenRequest, Permission, unavailable,
+};
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, ClientRole,
     DesktopAction,
@@ -12,6 +14,7 @@ use trellis_proto::{
 
 use super::SupervisorBroker;
 use super::confirm::user_can_decide;
+use crate::confirm::ChatNumber;
 
 /// What the model is told when a card was shown.
 const ASKED: &str = "The user is asked in the chat panel whether to open it. You are not told the \
@@ -19,63 +22,72 @@ const ASKED: &str = "The user is asked in the chat panel whether to open it. You
                      can do nothing else until then.";
 
 impl SupervisorBroker {
-    /// Opens the document at `path`, or asks the user in the panel that shows `question`.
+    /// Opens `what`, or asks the user in the panel that shows `question`.
     pub(super) async fn open_document(
         &self,
         role: ClientRole,
         question: &str,
-        path: String,
+        what: OpenRequest,
     ) -> ActionResult {
         self.may_act(role).await?;
-        let mut action = DesktopAction::OpenDocument { path };
+        let mut action = what.into_action();
         self.admit(Some(&action)).await?;
         let _turn = self.actions.take_turn().await;
         let result = match self.inspect(&action).await {
-            Ok(document)
-                if document.risk == DocumentRisk::None
-                    && self.actions.confirm().consent().is_given() =>
-            {
+            Ok(document) if self.is_allowed(question, &document) => {
                 let result = self.open_now(&document).await;
                 if result.is_ok() {
-                    action = DesktopAction::OpenDocument {
-                        path: document.path,
-                    };
+                    action = document.request().into_action();
                 }
                 result
             }
-            Ok(document) => match self.ask_about(question, document).await {
-                // Nothing was done yet; the log of decisions has it.
-                Ok(()) => {
-                    return Ok(ActionReport {
-                        summary: ASKED.to_owned(),
-                        ..ActionReport::default()
-                    });
-                }
-                Err(error) => {
-                    if error.code != ActionErrorCode::PrivacyBlackout {
-                        let event = ConfirmEvent::Refused(error.code);
-                        self.actions.confirm().record(event, None);
+            Ok(document) => {
+                let trusted = document.place == DocumentPlace::Trusted;
+                match self.ask_about(question, document).await {
+                    // Nothing was done yet; the log of decisions has it.
+                    Ok(()) => {
+                        return Ok(ActionReport {
+                            summary: ASKED.to_owned(),
+                            ..ActionReport::default()
+                        });
                     }
-                    Err(error)
+                    Err(error) => {
+                        if error.code != ActionErrorCode::PrivacyBlackout {
+                            let event = ConfirmEvent::Refused(error.code);
+                            self.actions.confirm().record(event, None);
+                        }
+                        // Why the user cannot be asked would say that there is something to ask about.
+                        Err(if trusted { error } else { unavailable() })
+                    }
                 }
-            },
+            }
             Err(error) => Err(error),
         };
         self.log_action(&action, false, &result).await;
         result
     }
 
-    /// What the compositor finds at the path in `action`, under the checks of any action.
+    /// Whether the user has agreed to this before, for good or for the chat of `question`.
+    fn is_allowed(&self, question: &str, document: &Document) -> bool {
+        let desk = self.actions.confirm();
+        match document.permission() {
+            Permission::Standing => desk.consent().is_given(),
+            Permission::Chat => desk.chat_allows(question, document),
+            Permission::Once => false,
+        }
+    }
+
+    /// What the compositor finds for `action`, under the checks of any action.
     async fn inspect(&self, action: &DesktopAction) -> Result<Document, ActionError> {
         action.check_requested()?;
         self.check_action(action).await?;
         self.actions.confirm().admit_action(false)?;
-        let DesktopAction::OpenDocument { path } = action else {
+        let Some(what) = OpenRequest::from_action(action) else {
             return Err(ActionError::new(ActionErrorCode::Invalid, "No document."));
         };
         let found = self
             .actions
-            .forward_document(DocumentStep::Inspect(path.clone()))
+            .forward_document(DocumentStep::Inspect(what))
             .await?;
         found.document.map(|document| *document).ok_or_else(|| {
             ActionError::new(
@@ -87,7 +99,7 @@ impl SupervisorBroker {
 
     async fn ask_about(&self, question: &str, document: Document) -> Result<(), ActionError> {
         let offer = DocumentOffer {
-            standing: document.risk == DocumentRisk::None
+            standing: document.permission() == Permission::Standing
                 && !self.actions.confirm().standing_declined(),
             document,
         };
@@ -104,8 +116,12 @@ impl SupervisorBroker {
         asked
     }
 
-    /// The user said yes to `offer`.
-    pub(super) async fn open_approved(&self, offer: DocumentOffer) -> ActionResult {
+    /// The user said yes to `offer`, and to its like for the conversation `chat` if given.
+    pub(super) async fn open_approved(
+        &self,
+        offer: DocumentOffer,
+        chat: Option<ChatNumber>,
+    ) -> ActionResult {
         let _turn = self.actions.take_turn().await;
         {
             let guard = self.inner.read().await;
@@ -119,9 +135,12 @@ impl SupervisorBroker {
         {
             warn!(error = %err, "could not remember that the AI may open documents");
         }
-        let action = DesktopAction::OpenDocument {
-            path: offer.document.path,
-        };
+        if let Some(chat) = chat
+            && result.is_ok()
+        {
+            self.actions.confirm().allow_for_chat(chat, &offer.document);
+        }
+        let action = offer.document.request().into_action();
         self.log_action(&action, false, &result).await;
         result
     }
@@ -130,7 +149,7 @@ impl SupervisorBroker {
     async fn open_now(&self, document: &Document) -> ActionResult {
         let step = DocumentStep::Open(document.clone());
         let report = self.actions.forward_document(step).await?;
-        self.actions.confirm().tell_opened(document.name());
+        self.actions.confirm().tell_opened(&document.label());
         Ok(ActionReport {
             summary: report.summary,
             ..ActionReport::default()

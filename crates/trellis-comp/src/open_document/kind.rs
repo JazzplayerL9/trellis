@@ -129,6 +129,15 @@ impl Kind {
         }
     }
 
+    /// Whether this is a picture.
+    #[must_use]
+    pub const fn is_picture(self) -> bool {
+        matches!(
+            self,
+            Self::Png | Self::Jpeg | Self::Gif | Self::Webp | Self::Bmp | Self::Tiff
+        )
+    }
+
     /// Whether this is text, to be read as a whole.
     const fn is_text(self) -> bool {
         matches!(self, Self::Text | Self::Markdown | Self::Csv | Self::Tsv)

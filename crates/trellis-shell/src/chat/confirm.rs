@@ -34,8 +34,9 @@
 //! stands takes clicks only, for as long as it is there: the user was just told to press
 //! Ctrl+Enter, for something else. A held key does not repeat the chord,
 //! and time asleep counts against the card ([`Clock`]).
-//! The only thing that can be approved in advance is opening plain documents, and that card
-//! says so ([`trellis_proto::documents`]).
+//! The only things that can be approved in advance are opening plain documents, and opening
+//! something again during the same chat; the card says so ([`trellis_proto::documents`]). The
+//! second has a button of its own and takes a click, never a key.
 //!
 //! No spoken word decides: what is recognised only ever goes into the message box, and is not
 //! even sent as a question while a card waits or if one came up meanwhile. Nor do the keys held
@@ -60,7 +61,7 @@ use std::time::{Duration, Instant};
 
 use super::clean::clean_line;
 use trellis_proto::clock::Clock;
-use trellis_proto::confirm::{CardText, Offer, Origin, Proposal, random_question_token};
+use trellis_proto::confirm::{CardText, Decision, Offer, Origin, Proposal, random_question_token};
 use trellis_proto::ipc::{MAX_IPC_FRAME_BYTES, decode_frame, encode_frame};
 use trellis_proto::{
     ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse, SupervisorEvent,
@@ -104,15 +105,24 @@ pub struct Link {
 }
 
 impl Link {
-    /// Opens a connection to the supervisor at `socket` for a new question; `report` is called
-    /// from another thread. `None` if there are no random numbers for its token.
+    /// Opens a connection to the supervisor at `socket` for a new question of the conversation
+    /// `chat`; `report` is called from another thread. `None` if there are no random numbers for its token.
     #[must_use]
-    pub fn open(socket: PathBuf, report: impl Fn(ConfirmMessage) + Send + 'static) -> Option<Self> {
+    pub fn open(
+        socket: PathBuf,
+        chat: Option<String>,
+        report: impl Fn(ConfirmMessage) + Send + 'static,
+    ) -> Option<Self> {
         let token = random_question_token().ok()?;
         let shared = Arc::<Mutex<Shared>>::default();
         let (question, thread_shared) = (token.clone(), Arc::clone(&shared));
         std::thread::spawn(move || {
-            if let Err(why) = listen(&socket, question, &thread_shared, &report) {
+            if let Err(why) = listen(
+                &socket,
+                &IpcRequest::ShowOffers { question, chat },
+                &thread_shared,
+                &report,
+            ) {
                 tracing::debug!(error = %why, "nothing can be proposed for this question");
             }
             report(ConfirmMessage::Closed);
@@ -130,11 +140,28 @@ impl Link {
     ///
     /// # Errors
     /// Any I/O error; nothing happens then.
-    pub fn answer(&self, id: u64, shown: Proposal, approve: bool) -> std::io::Result<()> {
+    pub fn answer(&self, id: u64, shown: Proposal, decision: Decision) -> std::io::Result<()> {
+        self.send(&IpcRequest::AnswerOffer {
+            id,
+            shown,
+            decision,
+        })
+    }
+
+    /// Says that the conversation the question began in is over.
+    ///
+    /// # Errors
+    /// Any I/O error. The connection is over then, and the next question names another
+    /// conversation, which has the same effect.
+    pub fn end_chat(&self) -> std::io::Result<()> {
+        self.send(&IpcRequest::EndChat)
+    }
+
+    fn send(&self, request: &IpcRequest) -> std::io::Result<()> {
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         let sent = shared.stream.as_mut().map_or_else(
             || Err(std::io::ErrorKind::NotConnected.into()),
-            |stream| send(stream, &IpcRequest::AnswerOffer { id, shown, approve }),
+            |stream| send(stream, request),
         );
         drop(shared);
         sent
@@ -159,7 +186,7 @@ fn send(stream: &mut UnixStream, request: &IpcRequest) -> std::io::Result<()> {
 /// Connects, names the question and reports what comes, until the connection ends.
 fn listen(
     socket: &Path,
-    question: String,
+    question: &IpcRequest,
     shared: &Mutex<Shared>,
     report: &dyn Fn(ConfirmMessage),
 ) -> std::io::Result<()> {
@@ -176,7 +203,7 @@ fn listen(
             protocol_version: CURRENT_PROTOCOL_VERSION,
         },
     )?;
-    send(&mut stream, &IpcRequest::ShowOffers { question })?;
+    send(&mut stream, question)?;
     {
         let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
         if shared.closed {
@@ -449,7 +476,7 @@ mod tests {
         let socket = dir.join("s.sock");
         let listener = UnixListener::bind(&socket)?;
         let (tx, rx) = mpsc::channel();
-        let link = Link::open(socket, move |message| {
+        let link = Link::open(socket, Some("c".to_owned()), move |message| {
             let _ = tx.send(message);
         })
         .ok_or("no link")?;
@@ -473,7 +500,8 @@ mod tests {
             }
         ));
         assert!(
-            matches!(request()?, IpcRequest::ShowOffers { question } if question == link.token())
+            matches!(request()?, IpcRequest::ShowOffers { question, chat }
+                if question == link.token() && chat.as_deref() == Some("c"))
         );
 
         let mut say = |event: &SupervisorEvent| -> TestResult {
@@ -483,10 +511,12 @@ mod tests {
         say(&SupervisorEvent::Response(IpcResponse::Ok))?;
         say(&SupervisorEvent::Offer(offer("ls")))?;
         assert_eq!(next()?, ConfirmMessage::Offer(offer("ls")));
-        link.answer(9, offer("ls").what, true)?;
+        link.end_chat()?;
+        assert_eq!(request()?, IpcRequest::EndChat);
+        link.answer(9, offer("ls").what, Decision::Yes)?;
         assert!(matches!(
             request()?,
-            IpcRequest::AnswerOffer { id: 9, shown, approve: true } if shown == offer("ls").what
+            IpcRequest::AnswerOffer { id: 9, shown, decision: Decision::Yes } if shown == offer("ls").what
         ));
         let done: ActionResult = Ok(ActionReport {
             summary: "Running.".to_owned(),

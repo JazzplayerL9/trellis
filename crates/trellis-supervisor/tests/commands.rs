@@ -11,10 +11,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use trellis_proto::confirm::{
-    APPROVAL_LOG_FILE, ConfirmEvent, ConfirmLogEntry, Offer, Origin, PROPOSAL_LOG_FILE, Proposal,
+    APPROVAL_LOG_FILE, ConfirmEvent, ConfirmLogEntry, Decision, Offer, Origin, PROPOSAL_LOG_FILE,
+    Proposal,
 };
 use trellis_proto::conjure::ConjureStep;
-use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk, DocumentStep};
+use trellis_proto::documents::{
+    Document, DocumentOffer, DocumentPlace, DocumentRisk, DocumentStep, OpenAs, OpenRequest,
+    unavailable,
+};
 use trellis_proto::ipc::{decode_frame, encode_frame};
 use trellis_proto::terminal_command::{CommandRequest, TerminalCommand};
 use trellis_proto::{
@@ -33,7 +37,7 @@ use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 #[path = "commands/workshop_calls.rs"]
 mod workshop_calls;
 
-type AnyError = Box<dyn std::error::Error>;
+type AnyError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), AnyError>;
 
 const ONE: &str = "11111111111111111111111111111111";
@@ -234,6 +238,7 @@ fn propose(question: &str, command: &str) -> IpcRequest {
 fn confirm(question: &str) -> IpcRequest {
     IpcRequest::ShowOffers {
         question: question.to_owned(),
+        chat: None,
     }
 }
 
@@ -241,7 +246,7 @@ fn answer(offer: &Offer, approve: bool) -> IpcRequest {
     IpcRequest::AnswerOffer {
         id: offer.id,
         shown: offer.what.clone(),
-        approve,
+        decision: if approve { Decision::Yes } else { Decision::No },
     }
 }
 
@@ -439,7 +444,7 @@ async fn only_the_panel_that_shows_the_question_can_answer() -> TestResult {
     let wrong_id = IpcRequest::AnswerOffer {
         id: offer.id.wrapping_add(1),
         shown: offer.what.clone(),
-        approve: true,
+        decision: Decision::Yes,
     };
     let wrong = panel.result(&wrong_id).await?;
     assert_eq!(code(&wrong), Some(ActionErrorCode::NotFound));
@@ -769,14 +774,25 @@ fn document(name: &str, risk: DocumentRisk) -> Document {
         app: "viewer".to_owned(),
         app_name: "Viewer".to_owned(),
         risk,
+        place: DocumentPlace::Trusted,
+        how: OpenAs::Default,
+        options: Vec::new(),
         stamp: "1:2:3".to_owned(),
+        folder_stamp: "4:5".to_owned(),
+    }
+}
+
+fn link() -> OpenRequest {
+    OpenRequest {
+        path: INSPECT.to_owned(),
+        ..OpenRequest::default()
     }
 }
 
 fn open(question: &str) -> IpcRequest {
     IpcRequest::OpenDocument {
         question: question.to_owned(),
-        path: "~/Projects/link".to_owned(),
+        what: link(),
     }
 }
 
@@ -786,7 +802,16 @@ impl Client {
         &mut self,
         outcome: Result<Document, ActionError>,
     ) -> Result<DocumentStep, AnyError> {
-        let SupervisorEvent::Document(request) = self.event().await? else {
+        let event = self.event().await?;
+        self.answer_event(event, outcome).await
+    }
+
+    async fn answer_event(
+        &mut self,
+        event: SupervisorEvent,
+        outcome: Result<Document, ActionError>,
+    ) -> Result<DocumentStep, AnyError> {
+        let SupervisorEvent::Document(request) = event else {
             return Err("no document".into());
         };
         self.send(&IpcRequest::AnswerAction {
@@ -828,7 +853,7 @@ async fn the_first_document_asks_and_a_yes_is_remembered() -> TestResult {
     for real in [false, true] {
         ai.send(&open(ONE)).await?;
         let step = comp.answer_step(Ok(notes.clone())).await?;
-        assert_eq!(step, DocumentStep::Inspect(INSPECT.to_owned()));
+        assert_eq!(step, DocumentStep::Inspect(link()));
         let told = ai.told().await??;
         assert!(told.summary.contains("asked"), "{}", told.summary);
         assert_eq!(told.document, None, "the AI gets no path");
@@ -1079,5 +1104,259 @@ async fn a_question_is_no_permission() -> TestResult {
             assert!(panel.quiet().await && comp.quiet().await);
         }
     }
+    Ok(())
+}
+
+/// Names of two conversations.
+const CHAT: &str = "cccccccccccccccccccccccccccccccc";
+const OTHER_CHAT: &str = "dddddddddddddddddddddddddddddddd";
+
+fn elsewhere(path: &str) -> Document {
+    Document {
+        path: path.to_owned(),
+        place: DocumentPlace::Home,
+        ..document("", DocumentRisk::None)
+    }
+}
+
+/// A session for opening things, with its compositor, a panel and an AI.
+struct Opening {
+    session: Session,
+    comp: Client,
+    panel: Client,
+    ai: Client,
+}
+
+impl Opening {
+    async fn new(name: &str) -> Result<Self, AnyError> {
+        let session = Session::documents(name, LONG)?;
+        Ok(Self {
+            comp: session.compositor().await?,
+            panel: in_chat(&session, ONE, CHAT).await?,
+            ai: session.connect(ClientRole::AiActions).await?,
+            session,
+        })
+    }
+
+    async fn show(&mut self, question: &str, chat: &str) -> TestResult {
+        self.panel = in_chat(&self.session, question, chat).await?;
+        Ok(())
+    }
+
+    /// The AI asks for `what` in question [`ONE`]; `Some` is the card.
+    async fn ask(&mut self, what: &Document) -> Result<Option<Offer>, AnyError> {
+        self.ai.send(&open(ONE)).await?;
+        self.comp.answer_step(Ok(what.clone())).await?;
+        // Either the user is asked, or it is opened.
+        let event = tokio::select! {
+            offer = self.panel.offer() => {
+                self.ai.told().await??;
+                return Ok(Some(offer?));
+            }
+            event = self.comp.event() => event?,
+        };
+        let step = self.comp.answer_event(event, Ok(what.clone())).await?;
+        assert_eq!(step, DocumentStep::Open(what.clone()));
+        self.ai.told().await??;
+        self.panel.event().await?;
+        Ok(None)
+    }
+
+    /// The user answers `offer` for the chat, and it opens.
+    async fn allow(&mut self, offer: &Offer, what: &Document) -> TestResult {
+        self.panel.send(&for_chat(offer)).await?;
+        self.comp.answer_step(Ok(what.clone())).await?;
+        self.panel.event().await?;
+        self.panel.event().await?;
+        Ok(())
+    }
+
+    /// Allows `what` for the chat, which takes a card.
+    async fn agree(&mut self, what: &Document) -> TestResult {
+        let offer = self.ask(what).await?.ok_or("opened without asking")?;
+        self.allow(&offer, what).await
+    }
+
+    /// Whether `what` takes a card. That is declined.
+    async fn asks(&mut self, what: &Document) -> Result<bool, AnyError> {
+        let offer = self.ask(what).await?;
+        if let Some(offer) = &offer {
+            self.panel.result(&answer(offer, false)).await??;
+        }
+        Ok(offer.is_some())
+    }
+}
+
+async fn in_chat(session: &Session, question: &str, chat: &str) -> Result<Client, AnyError> {
+    let mut client = session.connect(ClientRole::Shell).await?;
+    let request = IpcRequest::ShowOffers {
+        question: question.to_owned(),
+        chat: Some(chat.to_owned()),
+    };
+    assert_eq!(client.ask(&request).await?, ok());
+    Ok(client)
+}
+
+fn for_chat(offer: &Offer) -> IpcRequest {
+    IpcRequest::AnswerOffer {
+        id: offer.id,
+        shown: offer.what.clone(),
+        decision: Decision::ForChat,
+    }
+}
+
+/// "For this chat" is for the same application and folder, in every question of that chat.
+#[tokio::test]
+async fn what_is_allowed_for_a_chat_is_not_asked_again_in_it() -> TestResult {
+    let mut desk = Opening::new("chat").await?;
+    let first = elsewhere("/home/me/Documents/a.md");
+    let second = elsewhere("/home/me/Documents/b.md");
+    // Once is once.
+    let offer = desk.ask(&first).await?.ok_or("no card")?;
+    desk.panel.send(&answer(&offer, true)).await?;
+    desk.comp.answer_step(Ok(first.clone())).await?;
+    desk.panel.event().await?;
+    desk.panel.event().await?;
+    desk.agree(&first).await?;
+    assert!(!desk.asks(&first).await? && !desk.asks(&second).await?);
+    assert_eq!(
+        desk.session.events(APPROVAL_LOG_FILE)?,
+        [ConfirmEvent::Approved, ConfirmEvent::ApprovedForChat]
+    );
+    // The next question of the chat.
+    desk.show(ONE, CHAT).await?;
+    assert!(!desk.asks(&second).await?);
+    // Not for another folder, another application, a risky one or a synced folder.
+    for other in [
+        elsewhere("/home/me/Documents/below/a.md"),
+        Document {
+            app: "other".to_owned(),
+            ..first.clone()
+        },
+        Document {
+            risk: DocumentRisk::Formulas,
+            ..first.clone()
+        },
+    ] {
+        assert!(desk.asks(&other).await?, "{other:?}");
+    }
+    desk.show(ONE, CHAT).await?;
+    let synced = Document {
+        place: DocumentPlace::Synced,
+        ..first.clone()
+    };
+    assert!(desk.asks(&synced).await?);
+    // Nor for another folder in its place.
+    let replaced = Document {
+        folder_stamp: "4:6".to_owned(),
+        ..first.clone()
+    };
+    assert!(desk.asks(&replaced).await?);
+    // Nor for an AI that does not answer the question on screen.
+    for question in [TWO, ""] {
+        desk.ai.send(&open(question)).await?;
+        desk.comp.answer_step(Ok(first.clone())).await?;
+        assert_eq!(desk.ai.told().await?, Err(unavailable()));
+    }
+    assert!(desk.comp.quiet().await);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_end_of_a_chat_ends_what_was_allowed_for_it() -> TestResult {
+    let mut desk = Opening::new("chat-end").await?;
+    let what = elsewhere("/home/me/Documents/a.md");
+    for end in ["another", "said", "lock", "blackout", "off", "unnamed"] {
+        desk.show(ONE, CHAT).await?;
+        desk.agree(&what).await.map_err(|e| format!("{end}: {e}"))?;
+        assert!(!desk.asks(&what).await?, "{end}");
+        match end {
+            "another" => desk.show(ONE, OTHER_CHAT).await?,
+            "said" => assert_eq!(desk.panel.ask(&IpcRequest::EndChat).await?, ok()),
+            "unnamed" => desk.panel = desk.session.panel(ONE).await?,
+            "off" => {
+                let broker = &desk.session.broker;
+                broker
+                    .apply_config_toml("[ai.actions]\nallow = []\n")
+                    .await?;
+                broker.apply_config_toml(OPEN).await?;
+            }
+            _ => {
+                let hidden = if end == "lock" { locked() } else { dark() };
+                for state in [hidden, PrivacyState::default()] {
+                    let event = desk.comp.ask(&IpcRequest::SetPrivacyState(state)).await?;
+                    assert_eq!(event, ok());
+                }
+                // Blackout ends its connection.
+                desk.ai = desk.session.connect(ClientRole::AiActions).await?;
+            }
+        }
+        // The same conversation again, by its name.
+        if !matches!(end, "said" | "off") {
+            desk.show(ONE, CHAT).await?;
+        }
+        assert!(desk.asks(&what).await?, "{end}");
+        desk.show(TWO, OTHER_CHAT).await?;
+    }
+    Ok(())
+}
+
+/// What cannot be allowed for a chat, whatever the panel says; and what did not open.
+#[tokio::test]
+async fn only_what_the_card_says_can_be_allowed_for_a_chat() -> TestResult {
+    let mut desk = Opening::new("chat-not").await?;
+    let what = elsewhere("/home/me/Documents/a.md");
+    let synced = Document {
+        place: DocumentPlace::Synced,
+        ..what.clone()
+    };
+    for not in [synced, document("a.md", DocumentRisk::None)] {
+        let offer = desk.ask(&not).await?.ok_or("no card")?;
+        let refused = desk.panel.result(&for_chat(&offer)).await?;
+        assert_eq!(code(&refused), Some(ActionErrorCode::Invalid));
+        assert!(desk.comp.quiet().await, "not opened either");
+    }
+    desk.show(ONE, CHAT).await?;
+    let offer = desk.ask(&what).await?.ok_or("no card")?;
+    desk.panel.send(&for_chat(&offer)).await?;
+    let failed = ActionError::new(ActionErrorCode::Failed, "changed");
+    desk.comp.answer_step(Err(failed)).await?;
+    desk.panel.event().await?;
+    assert!(desk.asks(&what).await?, "it did not open");
+    // The chat ended while it was opened.
+    let offer = desk.ask(&what).await?.ok_or("no card")?;
+    desk.panel.send(&for_chat(&offer)).await?;
+    let mut next = in_chat(&desk.session, TWO, OTHER_CHAT).await?;
+    desk.comp.answer_step(Ok(what.clone())).await?;
+    assert!(matches!(
+        next.event().await?,
+        SupervisorEvent::DocumentOpened { .. }
+    ));
+    for chat in [OTHER_CHAT, CHAT] {
+        desk.show(ONE, chat).await?;
+        assert!(desk.asks(&what).await?, "{chat}");
+    }
+    Ok(())
+}
+
+/// Outside the trusted folders the AI hears the same whether there is nothing or nobody to ask.
+#[tokio::test]
+async fn elsewhere_the_answer_does_not_say_what_is_there() -> TestResult {
+    let mut desk = Opening::new("silent").await?;
+    for (question, outcome) in [
+        (ONE, Err(unavailable())),
+        (TWO, Ok(elsewhere("/home/me/Documents/a.md"))),
+        (ONE, Ok(elsewhere("/home/me/Documents/\u{e9}.md"))),
+    ] {
+        desk.ai.send(&open(question)).await?;
+        desk.comp.answer_step(outcome).await?;
+        assert_eq!(desk.ai.told().await?, Err(unavailable()));
+    }
+    assert!(desk.panel.quiet().await);
+    let logs = desk.session.text("refused.jsonl") + &desk.session.text("actions.jsonl");
+    assert!(
+        !logs.contains("Documents") && !logs.contains("link"),
+        "{logs}"
+    );
     Ok(())
 }

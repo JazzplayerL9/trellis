@@ -34,7 +34,7 @@ use smithay_client_toolkit::shm::slot::SlotPool;
 use thiserror::Error;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
-use trellis_proto::confirm::Offer;
+use trellis_proto::confirm::{Decision, Offer, random_question_token};
 
 use super::confirm::{Card, ConfirmMessage, Link, is_late};
 use super::control::{Claim, Heard, Instance};
@@ -191,6 +191,8 @@ pub(super) struct App {
     runs: u64,
     /// The supervisor's line for the current question, number [`Self::runs`].
     link: Option<Link>,
+    /// The number and the token of the conversation, for what is allowed "for this chat".
+    chat: (u64, Option<String>),
     /// What waits for the user's decision, always from question number [`Self::runs`].
     card: Option<Card>,
     /// When the last one went away.
@@ -412,7 +414,9 @@ impl App {
                     Ok(())
                 };
                 self.streamed = true;
-                if let Some(reply) = self.model.apply(event)
+                let reply = self.model.apply(event);
+                self.follow_conversation();
+                if let Some(reply) = reply
                     && open
                     && spoken.is_ok()
                 {
@@ -473,7 +477,7 @@ impl App {
             .and_then(|_| Card::new(offer, (link.token(), question), Clock::now()))
             .map(|card| card.with_click_only(click_only));
         if self.card.is_none() {
-            let _ = link.answer(id, what, false);
+            let _ = link.answer(id, what, Decision::No);
             return;
         }
         self.model.set_reply_hidden(true);
@@ -517,13 +521,13 @@ impl App {
     }
 
     /// The user decided about the command on screen. Called for real input only.
-    fn decide(&mut self, approve: bool) {
+    fn decide(&mut self, decision: Decision) {
         let (Some(card), Some(link)) = (self.drop_card(), &self.link) else {
             return;
         };
         self.dirty = true;
         if link
-            .answer(card.id(), card.what().clone(), approve)
+            .answer(card.id(), card.what().clone(), decision)
             .is_err()
         {
             self.model
@@ -552,12 +556,12 @@ impl App {
         match command {
             // First it takes back what is being said.
             Command::Close if self.listener.is_active() => return false,
-            Command::Close => self.decide(false),
+            Command::Close => self.decide(Decision::No),
             Command::Confirm => {
                 let on_screen = self.areas.iter().any(|a| a.hit == Hit::Run(card.id()));
                 let used = (before, self.focused_since);
                 if on_screen && card.takes_chord(Clock::now(), used, box_empty) {
-                    self.decide(true);
+                    self.decide(Decision::Yes);
                 } else if card.is_click_only() {
                     self.say("Ctrl+Enter was offered for a note, so this takes a click");
                 } else if box_empty {
@@ -639,6 +643,7 @@ impl App {
         }
         self.view.scroll_to_end();
         self.runs += 1;
+        self.follow_conversation();
         self.link = self.open_link(ask.workshop.is_some());
         let sender = self.sender.clone();
         let question = self.link.as_ref().map(Link::token);
@@ -651,6 +656,18 @@ impl App {
         }
     }
 
+    /// Gives a new conversation a new token, and ends what was allowed for the old one.
+    fn follow_conversation(&mut self) {
+        let now = self.model.conversation();
+        if self.chat.0 == now {
+            return;
+        }
+        self.chat = (now, random_question_token().ok());
+        if let Some(link) = &self.link {
+            let _ = link.end_chat();
+        }
+    }
+
     /// The line for what the AI asks the user, and the documents it opens, in the run that starts
     /// now: if the user allows commands or documents, and always in a workshop chat, whose steps
     /// need approval.
@@ -660,7 +677,7 @@ impl App {
         }
         let socket = trellis_proto::runtime_paths::default_supervisor_socket_path().ok()?;
         let (sender, id) = (self.sender.clone(), self.runs);
-        Link::open(socket, move |message| {
+        Link::open(socket, self.chat.1.clone(), move |message| {
             let _ = sender.send(Incoming::Confirm(id, message));
         })
     }
@@ -830,8 +847,13 @@ impl App {
             Hit::Unmute => self.unmute(),
             Hit::Copy(id) => self.copy(Some(id)),
             // Only for the command that is on screen now.
-            Hit::Run(id) | Hit::Cancel(id) => {
-                let run = hit == Hit::Run(id);
+            Hit::Run(id) | Hit::ForChat(id) | Hit::Cancel(id) => {
+                let decision = match hit {
+                    Hit::Run(_) => Decision::Yes,
+                    Hit::ForChat(_) => Decision::ForChat,
+                    _ => Decision::No,
+                };
+                let run = decision != Decision::No;
                 match &self.card {
                     Some(card) if card.id() != id => {}
                     Some(_) if run && self.is_talking() => {
@@ -840,7 +862,7 @@ impl App {
                     Some(card) if run && !card.takes_click(Clock::now(), self.focused_since) => {
                         self.not_yet();
                     }
-                    _ => self.decide(run),
+                    _ => self.decide(decision),
                 }
             }
         }
@@ -1144,6 +1166,7 @@ fn connect(
         run: None,
         runs: 0,
         link: None,
+        chat: (0, random_question_token().ok()),
         card: None,
         card_gone: None,
         last_key: None,

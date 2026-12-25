@@ -342,15 +342,10 @@ impl ActionServer {
         step: &DocumentStep,
     ) -> ActionResult {
         let asked = match step {
-            DocumentStep::Inspect(path) => path,
-            DocumentStep::Open(document) => &document.path,
+            DocumentStep::Inspect(asked) => asked.clone(),
+            DocumentStep::Open(document) => document.request(),
         };
-        may_act(
-            server,
-            &DesktopAction::OpenDocument {
-                path: asked.clone(),
-            },
-        )?;
+        may_act(server, &asked.clone().into_action())?;
         let Some((home, handlers)) = &self.documents else {
             return Err(ActionError::new(
                 ActionErrorCode::Unsupported,
@@ -358,7 +353,7 @@ impl ActionServer {
             ));
         };
         create_workspace(home);
-        let opening = open_document::prepare(home, handlers, asked)?;
+        let opening = open_document::prepare(home, handlers, &asked)?;
         let now = opening.describe();
         let report = |summary: String| ActionReport {
             document: Some(Box::new(now.clone())),
@@ -373,10 +368,10 @@ impl ActionServer {
                 "The document changed since it was looked at, so it was not opened; try again.",
             ));
         }
-        let Opening { found, app, .. } = &opening;
+        let app = &opening.app;
         // A running application shows it in the window the user is typing into, perhaps, and no
         // compositor can keep it from doing that.
-        if !app.terminal && server.state().user_is_in(&app.window_names()) {
+        if !app.terminal && !opening.own_window && server.state().user_is_in(&app.window_names()) {
             return Err(ActionError::new(
                 ActionErrorCode::Failed,
                 "The user is working in the application that would open it, and what they type \
@@ -387,7 +382,7 @@ impl ActionServer {
         Ok(report(format!(
             "Opened {} in {}. If it opens a new window, that is on the tag being viewed and does \
              not take the focus.",
-            found.name(),
+            now.label(),
             app.id
         )))
     }
@@ -609,6 +604,7 @@ fn change_windows(core: &mut CompositorCore, action: &DesktopAction) -> ActionRe
         DesktopAction::Arrange(arrangement) => arrange(core, arrangement),
         DesktopAction::LaunchApp { .. }
         | DesktopAction::OpenDocument { .. }
+        | DesktopAction::OpenWith { .. }
         | DesktopAction::CloseWindow { .. }
         | DesktopAction::SetVolume { .. }
         | DesktopAction::SetBrightness { .. }
