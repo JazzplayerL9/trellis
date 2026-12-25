@@ -28,6 +28,19 @@ struct BrokerInner {
     power: PowerState,
     sleep_lock: SleepLockMachine,
     health: HealthRingBuffer,
+    /// Connections that say they listen to the user.
+    listeners: usize,
+}
+
+impl BrokerInner {
+    /// What the voice state is outside a blackout.
+    const fn voice_state(&self) -> VoiceState {
+        if self.listeners > 0 {
+            VoiceState::Listening
+        } else {
+            VoiceState::Off
+        }
+    }
 }
 
 /// Observable summary of the [`SleepLockMachine`], published after every transition.
@@ -114,6 +127,7 @@ impl SupervisorBroker {
             power: PowerState::default(),
             sleep_lock: SleepLockMachine::new(),
             health,
+            listeners: 0,
         };
 
         Self {
@@ -463,6 +477,7 @@ impl SupervisorBroker {
             IpcRequest::UndoAction => IpcResponse::Action(self.undo_action(role).await),
             IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
             IpcRequest::PublishPowerState(power) => self.publish_power_state(role, power).await,
+            IpcRequest::PublishVoiceState(v) => self.publish_voice_state(role, v, false).await,
         }
     }
 
@@ -684,6 +699,75 @@ impl SupervisorBroker {
         IpcResponse::Ok
     }
 
+    /// Takes the shell's word that the user is being listened to, or no longer.
+    ///
+    /// Checked and written under one guard, so a blackout that begins in between can never be
+    /// overwritten: then the state stays [`VoiceState::BlackoutSevered`].
+    ///
+    /// `listening`: the same connection has said so before and not taken it back. Connections
+    /// are counted, so one that ends cannot hide that another still listens.
+    pub async fn publish_voice_state(
+        &self,
+        role: ClientRole,
+        voice: VoiceState,
+        listening: bool,
+    ) -> IpcResponse {
+        let error = |code: &str, message: &str| IpcResponse::Error {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        };
+        if role != ClientRole::Shell {
+            return error(
+                "permission_denied",
+                "only the shell may publish the voice state",
+            );
+        }
+        if !matches!(voice, VoiceState::Listening | VoiceState::Off) {
+            return error(
+                "invalid_state",
+                "the shell may only publish `listening` or `off`",
+            );
+        }
+        let mut guard = self.inner.write().await;
+        if guard.privacy.active {
+            return error(
+                "privacy_blackout",
+                "no listening while Privacy Blackout is on",
+            );
+        }
+        // A lock need not be a blackout (`privacy.blackout_on_screen_lock = false`).
+        if voice == VoiceState::Listening && guard.privacy.session_locked {
+            return error("session_locked", "no listening while the session is locked");
+        }
+        match (listening, voice == VoiceState::Listening) {
+            (false, true) => guard.listeners += 1,
+            (true, false) => guard.listeners = guard.listeners.saturating_sub(1),
+            _ => {}
+        }
+        self.show_voice_state(&mut guard);
+        drop(guard);
+        IpcResponse::Ok
+    }
+
+    /// Broadcasts the voice state if the number of listeners changed it.
+    fn show_voice_state(&self, guard: &mut BrokerInner) {
+        let voice = guard.voice_state();
+        if !guard.privacy.active && guard.ai.voice_state != voice {
+            guard.ai.voice_state = voice;
+            let _ = self
+                .delta_tx
+                .send(StateDelta::AiStatusUpdated(guard.ai.clone()));
+        }
+    }
+
+    /// A shell connection that had published `Listening` has ended.
+    pub async fn voice_publisher_gone(&self) {
+        let mut guard = self.inner.write().await;
+        guard.listeners = guard.listeners.saturating_sub(1);
+        self.show_voice_state(&mut guard);
+        drop(guard);
+    }
+
     async fn publish_power_state(&self, role: ClientRole, power: PowerState) -> IpcResponse {
         if !role.may_publish_system_telemetry() {
             return IpcResponse::Error {
@@ -713,7 +797,8 @@ impl SupervisorBroker {
         if new_privacy.active {
             guard.ai.voice_state = VoiceState::BlackoutSevered;
         } else if guard.ai.voice_state == VoiceState::BlackoutSevered {
-            guard.ai.voice_state = VoiceState::Off;
+            // Whoever still says so then is believed: better a warning too many.
+            guard.ai.voice_state = guard.voice_state();
         }
         // Notify connection loops FIRST so AI/MCP sockets sever immediately.
         if new_privacy.active {

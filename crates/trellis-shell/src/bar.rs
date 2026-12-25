@@ -54,6 +54,7 @@ pub fn format_ai_pill(ai: &AiStatusState, privacy_active: bool) -> String {
         VoiceState::Off => "",
         VoiceState::WakeWordArmed => " [mic:armed]",
         VoiceState::WorkshopActive => " [workshop]",
+        VoiceState::Listening => " [mic:on]",
         VoiceState::BlackoutSevered => " [mic:cut]",
     };
     ai.quota_remaining_pct.map_or_else(

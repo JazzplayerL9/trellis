@@ -9,7 +9,7 @@ use trellis_proto::{
     AudioState, BatteryStatus, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse,
     MAX_AUDIO_VOLUME_PCT, MAX_BATTERY_PCT, MAX_IPC_FRAME_BYTES, PowerProfile, PowerState,
     PrivacyState, PrivacyTrigger, ProtocolVersion, SleepLockDirective, SleepLockEvent, StateDelta,
-    SupervisorEvent, TrellisConfig,
+    SupervisorEvent, TrellisConfig, VoiceState,
     ipc::{decode_frame, encode_frame},
 };
 use trellis_supervisor::broker::SupervisorBroker;
@@ -813,6 +813,118 @@ fn a_blackout_that_already_ended_still_severs_blocked_roles() {
     assert!(must_sever_before_delta(&quiet, 3, 4));
     // The delta itself announces a blackout: sever even before the epoch is observed.
     assert!(must_sever_before_delta(&loud, 3, 3));
+}
+
+/// Push to talk: only the shell may say that it listens, never during a blackout, and the
+/// state goes back to `Off` when it leaves without a word.
+#[tokio::test]
+async fn the_voice_state_follows_the_shell_that_listens() -> Result<(), Box<dyn std::error::Error>>
+{
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let listening = || IpcRequest::PublishVoiceState(VoiceState::Listening);
+    for role in [ClientRole::Compositor, ClientRole::AiAgent, ClientRole::Cli] {
+        let answer = broker.handle_request(role, listening()).await;
+        assert!(
+            matches!(&answer, IpcResponse::Error { code, .. } if code == "permission_denied"),
+            "{role:?}: {answer:?}"
+        );
+    }
+    let armed = IpcRequest::PublishVoiceState(VoiceState::WakeWordArmed);
+    assert!(matches!(
+        broker.handle_request(ClientRole::Shell, armed).await,
+        IpcResponse::Error { code, .. } if code == "invalid_state"
+    ));
+
+    // Over the socket: a panel that dies without a word.
+    let sock = unique_socket_path("voice");
+    let server_task = tokio::spawn(serve_with_verifier(
+        bind_socket(&sock)?,
+        sock.clone(),
+        broker.clone(),
+        test_verifier()?,
+    ));
+    let hello = IpcRequest::Hello {
+        role: ClientRole::Shell,
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+    };
+    let mut panels = Vec::new();
+    for _ in 0..2 {
+        let (r, mut w) = UnixStream::connect(&sock).await?.into_split();
+        let mut reader = BufReader::new(r);
+        // Said twice, it still counts once.
+        for request in [hello.clone(), listening(), listening()] {
+            send_req(&mut w, &request).await?;
+            assert_eq!(
+                read_event(&mut reader).await?,
+                Some(SupervisorEvent::Response(IpcResponse::Ok))
+            );
+        }
+        panels.push((w, reader));
+    }
+    assert_eq!(
+        broker.snapshot().await.ai.voice_state,
+        VoiceState::Listening
+    );
+    drop(panels.pop());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        broker.snapshot().await.ai.voice_state,
+        VoiceState::Listening,
+        "the other one still listens"
+    );
+    drop(panels);
+    for _ in 0..200 {
+        if broker.snapshot().await.ai.voice_state == VoiceState::Off {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(broker.snapshot().await.ai.voice_state, VoiceState::Off);
+    server_task.abort();
+    let _ = std::fs::remove_file(&sock);
+
+    // Locked without a blackout: it may end, not begin.
+    let locked = IpcRequest::SetPrivacyState(PrivacyState {
+        session_locked: true,
+        ..PrivacyState::default()
+    });
+    broker.handle_request(ClientRole::Compositor, locked).await;
+    assert!(matches!(
+        broker.handle_request(ClientRole::Shell, listening()).await,
+        IpcResponse::Error { code, .. } if code == "session_locked"
+    ));
+    let off = IpcRequest::PublishVoiceState(VoiceState::Off);
+    assert_eq!(
+        broker.handle_request(ClientRole::Shell, off).await,
+        IpcResponse::Ok
+    );
+
+    let blackout = |active| {
+        IpcRequest::SetPrivacyState(PrivacyState {
+            active,
+            trigger: active.then_some(PrivacyTrigger::UserHotkey),
+            clipboard_masked: active,
+            ..PrivacyState::default()
+        })
+    };
+    broker.handle_request(ClientRole::Shell, listening()).await;
+    broker
+        .handle_request(ClientRole::Compositor, blackout(true))
+        .await;
+    assert_eq!(
+        broker.snapshot().await.ai.voice_state,
+        VoiceState::BlackoutSevered
+    );
+    assert!(matches!(
+        broker.handle_request(ClientRole::Shell, listening()).await,
+        IpcResponse::Error { code, .. } if code == "privacy_blackout"
+    ));
+    broker.voice_publisher_gone().await;
+    assert_eq!(
+        broker.snapshot().await.ai.voice_state,
+        VoiceState::BlackoutSevered
+    );
+    Ok(())
 }
 
 /// With `blackout_on_screen_lock = false` the compositor reports a lock as "locked, not blacked

@@ -25,8 +25,14 @@ use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 
 use super::*;
 
+// The stand-in microphone is a variable that release builds do not read.
+#[cfg(debug_assertions)]
+#[path = "spoken.rs"]
+mod spoken;
+
 const CONFIG: &str = "[ai.actions]\nallow = [\"terminal\"]\n\
-                      [ai.voice]\nenabled = true\ncommand = [\"DIR/say\", \"{text}\"]\n";
+                      [ai.voice]\nenabled = true\ncommand = [\"DIR/say\", \"{text}\"]\n\
+                      engine_command = [\"DIR/engine\"]\nmodel = \"DIR/heard\"\n";
 const COMMAND: &str = "sudo echo \"a b\" > 'c d'";
 /// A little more than what the panel waits before a decision counts.
 const SETTLED: Duration = Duration::from_millis(1_300);

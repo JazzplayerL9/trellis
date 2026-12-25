@@ -39,11 +39,15 @@ use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 use trellis_proto::confirm::Offer;
 
 use super::confirm::{Card, ConfirmMessage, Link, is_late};
-use super::control::{Claim, Instance};
+use super::control::{Claim, Heard, Instance};
 use super::editor::MAX_INPUT_BYTES;
+use super::hold::Hold;
 use super::keyboard::Keyboard;
 use super::keys::Command;
 use super::layout::Fonts;
+use super::listen::publish::Listening;
+use super::listen::{Event, Listener};
+use super::listening::{Held, Talk, Undumpable, listener};
 use super::model::{ChatModel, Phase};
 use super::offer::Clock;
 use super::render::{Hit, HitArea, View, render};
@@ -96,14 +100,18 @@ pub enum ChatError {
 /// What reaches the event loop from other threads.
 #[derive(Debug)]
 pub(super) enum Incoming {
-    /// The compositor's (or a second start's) message.
-    Signal(ChatSignal),
+    /// The compositor's (or another program's) message.
+    Signal(Heard),
     /// Something from run number `.0`.
     Run(u64, RunMessage),
     /// Something about the commands proposed in run number `.0`.
     Confirm(u64, ConfirmMessage),
     /// Clipboard text.
     Pasted(String),
+    /// Something from the microphone or the recogniser, for recording number `.0`.
+    Spoken(u64, Event),
+    /// Whether unmuting the microphone worked.
+    Unmuted(bool),
     /// What a memory command (undo) said.
     Memory(String),
     /// Why the built-in voice cannot speak.
@@ -153,8 +161,8 @@ pub(super) struct App {
     layer_shell: LayerShell,
     pub(super) data_devices: Option<DataDeviceManagerState>,
     pub(super) qh: QueueHandle<Self>,
-    handle: LoopHandle<'static, Self>,
-    sender: Sender<Incoming>,
+    pub(super) handle: LoopHandle<'static, Self>,
+    pub(super) sender: Sender<Incoming>,
     pub(super) keyboard_device: Option<wl_keyboard::WlKeyboard>,
     pub(super) pointer: Option<wl_pointer::WlPointer>,
     pub(super) data_device: Option<DataDevice>,
@@ -171,10 +179,10 @@ pub(super) struct App {
     /// When the last frame was drawn.
     drawn: Option<Instant>,
     areas: Vec<HitArea>,
-    model: ChatModel,
+    pub(super) model: ChatModel,
     view: View,
     theme: LiveTheme,
-    voice_config: AiVoiceConfig,
+    pub(super) voice_config: AiVoiceConfig,
     body: Arc<TextRenderer>,
     /// Loaded after the first frame, so looking the font up never delays opening.
     mono: Option<Arc<TextRenderer>>,
@@ -192,10 +200,21 @@ pub(super) struct App {
     card_gone: Option<Instant>,
     /// When a key was last used (Control alone does not count: the chord that approves starts
     /// with it), or the keyboard came to the panel.
-    last_key: Option<Instant>,
+    pub(super) last_key: Option<Instant>,
     /// Since when the panel has had the keyboard, if the compositor gave it.
     focused_since: Option<Instant>,
-    speaker: Speaker,
+    pub(super) speaker: Speaker,
+    pub(super) listener: Listener,
+    /// Held while the microphone is open.
+    pub(super) published: Option<Listening>,
+    /// Held while this process has what the user said.
+    pub(super) undumpable: Option<Undumpable>,
+    /// What in the panel is held to talk.
+    held: Held,
+    /// Nothing is approved while the user talks.
+    pub(super) hold: Hold,
+    /// When the spoken message under way, or the last one, began.
+    pub(super) talk_since: Option<Instant>,
 }
 
 impl App {
@@ -205,6 +224,7 @@ impl App {
         self.theme = LiveTheme::new(config.theme.clone());
         self.commands_allowed = config.ai.actions.require(ActionGroup::Terminal).is_ok();
         self.voice_config = config.ai.voice;
+        self.configure_listening();
         self.body = TextRenderer::system(&config.theme.font_family);
         self.renew_fonts();
     }
@@ -272,6 +292,14 @@ impl App {
         } else {
             self.focused_since = None;
             self.keyboard.release_all();
+            self.keyboard.forget_modifiers();
+            // The release of a key held here goes elsewhere, and with the button held something
+            // else took over, such as the power menu. `Super+Ctrl+Space` is watched by the
+            // compositor and does not need the focus.
+            let key = self.held.key.take().is_some();
+            if std::mem::take(&mut self.held.button) || key {
+                self.keep_talk();
+            }
             // The user turned to something else: a share does not stay one press away.
             if self.model.disarm() {
                 self.dirty = true;
@@ -290,6 +318,8 @@ impl App {
         self.areas.clear();
         self.keyboard.release_all();
         self.speaker.stop();
+        self.hold.lift();
+        self.cancel_talk();
         self.model.clear_notice();
         // What Ctrl+Enter was offered for is out of sight: the offer goes with it.
         self.model.end_offer();
@@ -297,7 +327,7 @@ impl App {
 
     fn on_incoming(&mut self, incoming: Incoming) {
         match incoming {
-            Incoming::Signal(signal) => self.on_signal(signal),
+            Incoming::Signal(heard) => self.on_signal(heard),
             Incoming::Run(id, message) => self.on_run(id, message),
             Incoming::Confirm(id, message) => self.on_confirm(id, message),
             Incoming::Pasted(text) => {
@@ -305,6 +335,8 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Incoming::Spoken(number, event) => self.on_spoken(number, event),
+            Incoming::Unmuted(done) => self.on_unmuted(done),
             Incoming::Memory(said) => {
                 if !self.model.blackout() {
                     self.model.set_notice(&said);
@@ -318,9 +350,9 @@ impl App {
         }
     }
 
-    fn on_signal(&mut self, signal: ChatSignal) {
+    fn on_signal(&mut self, Heard { signal, sure }: Heard) {
         if let Some(on) = signal.blackout {
-            self.set_blackout(on);
+            self.set_blackout(on, sure);
         }
         if signal.locked == Some(true) {
             self.stop_run();
@@ -331,17 +363,42 @@ impl App {
             ChatAction::Toggle if self.panel.is_some() => self.close(),
             ChatAction::Toggle => self.open(),
             ChatAction::Hide => self.close(),
+            ChatAction::Talk => {
+                self.open();
+                self.talk(Talk::Chord);
+            }
+            ChatAction::TalkEnd => self.talk(Talk::Release),
+            ChatAction::TalkKeep => self.keep_talk(),
+            ChatAction::TalkDrop => {
+                self.hold.lift();
+                self.cancel_talk();
+            }
             ChatAction::Status => {}
         }
     }
 
-    fn set_blackout(&mut self, on: bool) {
+    /// Privacy Blackout is on or off; `sure` is whether the compositor says so.
+    fn set_blackout(&mut self, on: bool, sure: bool) {
         if on {
             self.stop_run();
             self.speaker.stop();
+            self.cancel_talk();
         }
-        if self.model.set_blackout(on) {
-            self.dirty = true;
+        if on && !sure {
+            self.model.claim_blackout();
+        } else {
+            self.model.set_blackout(on);
+        }
+        self.dirty = true;
+    }
+
+    /// The user pressed Escape: the panel closes, and what others than the compositor said of
+    /// Privacy Blackout and the lock is forgotten with it.
+    fn close_in_person(&mut self) {
+        self.close();
+        self.listener.switch().forgive();
+        if self.model.is_claimed() {
+            self.model.set_blackout(false);
         }
     }
 
@@ -351,7 +408,8 @@ impl App {
         }
         match message {
             RunMessage::Event(event) => {
-                let open = self.panel.is_some();
+                // Not while the user talks: the microphone would hear it.
+                let open = self.panel.is_some() && !self.listener.is_active();
                 // A stopped reply may still have events under way.
                 let mut spoken = if self.model.phase() == Phase::Running {
                     self.speaker.hear(&self.voice_config, &event, open)
@@ -475,6 +533,12 @@ impl App {
     /// Ctrl+Enter always is, whether it approves or not, and also just after the proposal went
     /// away: one press never answers for anything else as well.
     fn decide_by_key(&mut self, command: &Command, before: Option<Instant>) -> bool {
+        // The chord to talk is held with Control: an Enter that slips in decides nothing.
+        if *command == Command::Confirm && self.is_talking() {
+            self.model.disarm();
+            self.say("Ctrl+Enter decides nothing while you talk; let go and press it again");
+            return true;
+        }
         let Some(card) = &self.card else {
             let late = *command == Command::Confirm && is_late(self.card_gone, Instant::now());
             if late {
@@ -484,6 +548,8 @@ impl App {
         };
         let box_empty = self.model.editor.text().is_empty();
         match command {
+            // First it takes back what is being said.
+            Command::Close if self.listener.is_active() => return false,
             Command::Close => self.decide(false),
             Command::Confirm => {
                 let on_screen = self.areas.iter().any(|a| a.hit == Hit::Run(card.id()));
@@ -510,6 +576,22 @@ impl App {
         true
     }
 
+    /// Whether nothing may be approved because the user talks, or did a moment ago.
+    fn is_talking(&self) -> bool {
+        self.listener.is_active() || self.hold.blocks(Instant::now())
+    }
+
+    /// Looks whether the keys to talk are all up again.
+    pub(super) fn settle_hold(&mut self) {
+        let quiet = self.keyboard.modifiers_up() && !self.listener.is_active();
+        self.hold.settle(quiet, Instant::now());
+    }
+
+    /// Whether a proposal waits, or did at some time since the user began to talk.
+    pub(super) fn card_met_talk(&self) -> bool {
+        self.card.is_some() || (self.card_gone.is_some() && self.card_gone >= self.talk_since)
+    }
+
     /// Says why a decision did not count.
     fn not_yet(&mut self) {
         let expired = self.card.as_ref().is_some_and(|c| c.expired(Clock::now()));
@@ -525,7 +607,7 @@ impl App {
         self.model.set_notice(notice);
     }
 
-    fn send(&mut self) {
+    pub(super) fn send(&mut self) {
         // Before the new question is there: the card belongs to the old one.
         if self.model.phase() == Phase::Idle && !self.model.editor.text().trim().is_empty() {
             self.end_question();
@@ -612,6 +694,7 @@ impl App {
 
     /// A key went down (`code` is its evdev code).
     pub(super) fn key_pressed(&mut self, code: u32) {
+        self.settle_hold();
         let before = self.last_key;
         if !self.keyboard.is_control(code) {
             self.last_key = Some(Instant::now());
@@ -636,15 +719,31 @@ impl App {
                 tracing::warn!(error = %err.error, "key repeat is unavailable");
             }
         }
+        if command == Command::Talk {
+            self.held.key = Some(code);
+        }
         if !self.decide_by_key(&command, before) {
             self.perform(command);
+        }
+    }
+
+    /// The key with evdev code `code` went up.
+    pub(super) fn key_released(&mut self, code: u32) {
+        self.settle_hold();
+        self.keyboard.released(code);
+        if self.held.key == Some(code) {
+            self.held.key = None;
+            self.talk(Talk::Release);
         }
     }
 
     fn perform(&mut self, command: Command) {
         self.dirty = true;
         if command == Command::Close {
-            self.close();
+            // Escape takes back what is being said before it closes the panel.
+            if !self.cancel_talk() {
+                self.close_in_person();
+            }
             return;
         }
         if self.model.blackout() {
@@ -656,7 +755,10 @@ impl App {
             self.model.disarm();
         }
         match command {
+            // The words still to come belong to the same message.
+            Command::Send if self.listener.is_active() => {}
             Command::Send => self.send(),
+            Command::Talk => self.talk(Talk::Press),
             Command::Stop => self.click(Hit::Stop),
             Command::New => self.click(Hit::New),
             Command::Copy => self.copy(None),
@@ -698,12 +800,20 @@ impl App {
                 self.speaker.stop();
                 self.model.new_conversation();
             }
+            Hit::Talk => {
+                self.held.button = true;
+                self.talk(Talk::Press);
+            }
+            Hit::Unmute => self.unmute(),
             Hit::Copy(id) => self.copy(Some(id)),
             // Only for the command that is on screen now.
             Hit::Run(id) | Hit::Cancel(id) => {
                 let run = hit == Hit::Run(id);
                 match &self.card {
                     Some(card) if card.id() != id => {}
+                    Some(_) if run && self.is_talking() => {
+                        self.say("Nothing is approved while you talk; let go and click again");
+                    }
                     Some(card) if run && !card.takes_click(Clock::now(), self.focused_since) => {
                         self.not_yet();
                     }
@@ -723,6 +833,20 @@ impl App {
         if let Some(hit) = super::render::hit_test(&self.areas, x * scale, y * scale) {
             self.model.clear_notice();
             self.click(hit);
+        }
+    }
+
+    /// The pointer button went up, wherever it is by now.
+    pub(super) fn pointer_released(&mut self) {
+        if std::mem::take(&mut self.held.button) {
+            self.talk(Talk::Release);
+        }
+    }
+
+    /// The pointer left while its button was down, or there is no pointer any more.
+    pub(super) fn pointer_lost(&mut self) {
+        if std::mem::take(&mut self.held.button) {
+            self.keep_talk();
         }
     }
 
@@ -885,6 +1009,8 @@ pub fn run_chat_panel(
         blackout,
         locked: None,
     };
+    // Before anything else: the compositor starts the panel, and a parent that ended is replaced.
+    let compositor = rustix::process::getppid();
     let display = wayland_socket.map_or_else(
         || std::env::var("WAYLAND_DISPLAY").unwrap_or_default(),
         |path| path.to_string_lossy().into_owned(),
@@ -899,10 +1025,17 @@ pub fn run_chat_panel(
         EventLoop::try_new().map_err(|e| ChatError::Loop(e.to_string()))?;
     let (sender, incoming) = channel::channel();
     let signals = sender.clone();
-    instance.listen(move |signal| {
-        let _ = signals.send(Incoming::Signal(signal));
-    })?;
     let mut app = connect(wayland_socket, &event_loop, sender)?;
+    let switch = app.listener.switch();
+    // Whoever started this may not be the compositor. First, so that nothing newer is undone.
+    let request = Heard {
+        signal: request,
+        sure: false,
+    };
+    switch.hear(request);
+    instance.obey(compositor, switch, move |heard| {
+        let _ = signals.send(Incoming::Signal(heard));
+    })?;
     event_loop
         .handle()
         .insert_source(incoming, |event, &mut (), app| {
@@ -925,6 +1058,7 @@ pub fn run_chat_panel(
         }
     };
     app.speaker.stop();
+    app.cancel_talk();
     if app.model.phase() != Phase::Idle
         && let Some(run) = &app.run
     {
@@ -952,6 +1086,7 @@ fn connect(
             let _ = problems.send(Incoming::VoiceProblem(why));
         }),
     );
+    let listener = listener(&sender);
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -992,6 +1127,12 @@ fn connect(
         last_key: None,
         focused_since: None,
         speaker,
+        listener,
+        published: None,
+        undumpable: None,
+        held: Held::default(),
+        hold: Hold::default(),
+        talk_since: None,
     };
     // Seats, keyboard and output scale first, so the first frame is right and gets the focus.
     for _ in 0..2 {

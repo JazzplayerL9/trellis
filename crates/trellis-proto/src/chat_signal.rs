@@ -9,6 +9,9 @@
 //! The text is `trellis-chat/1 ACTION [blackout=0|1] [locked=0|1]`. The flags are optional
 //! because a second `trellis-shell --chat` started by hand does not know them. Unknown words
 //! are ignored; an unknown version or action is refused.
+//!
+//! The panel obeys all of this only from the process that started it, the compositor; from any
+//! other it takes nothing but `toggle`, without the flags.
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +33,16 @@ pub enum ChatAction {
     /// Open if closed, close if open (`Super+Space`; the compositor only sends it to an open
     /// panel that has the keyboard).
     Toggle,
+    /// `Super+Ctrl+Space` went down: open if closed, and listen until [`Self::TalkEnd`].
+    Talk,
+    /// `Super+Ctrl+Space` went up: stop listening and send what was said.
+    TalkEnd,
+    /// Input went away (another terminal is shown): stop listening, however it was started, and
+    /// forget what was said.
+    TalkDrop,
+    /// Something else takes the keyboard (the power menu): stop listening, however it was
+    /// started, and leave what was said in the message box.
+    TalkKeep,
     /// Close if open (another surface needs the keyboard).
     Hide,
     /// Only take note of the flags.
@@ -37,11 +50,23 @@ pub enum ChatAction {
 }
 
 impl ChatAction {
-    const ALL: [Self; 3] = [Self::Toggle, Self::Hide, Self::Status];
+    const ALL: [Self; 7] = [
+        Self::Toggle,
+        Self::Talk,
+        Self::TalkEnd,
+        Self::TalkDrop,
+        Self::TalkKeep,
+        Self::Hide,
+        Self::Status,
+    ];
 
     const fn as_str(self) -> &'static str {
         match self {
             Self::Toggle => "toggle",
+            Self::Talk => "talk",
+            Self::TalkEnd => "talk-end",
+            Self::TalkDrop => "talk-drop",
+            Self::TalkKeep => "talk-keep",
             Self::Hide => "hide",
             Self::Status => "status",
         }

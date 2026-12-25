@@ -880,6 +880,7 @@ impl CompositorCore {
             }
             CompositorAction::EnterSafeModeRollback => ActionOutcome::ShellSignal("safe_mode"),
             CompositorAction::ToggleAiConsole => ActionOutcome::ShellSignal("toggle_ai_console"),
+            CompositorAction::TalkToAi => ActionOutcome::ShellSignal("talk_to_ai"),
             CompositorAction::ToggleVoiceWorkshop => {
                 ActionOutcome::ShellSignal("toggle_voice_workshop")
             }

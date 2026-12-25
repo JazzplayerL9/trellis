@@ -216,14 +216,29 @@ struct Offer {
     painted: Option<Instant>,
 }
 
+/// Privacy Blackout, as far as the panel knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Blackout {
+    #[default]
+    Off,
+    /// Somebody other than the compositor said that it is on.
+    Claimed,
+    /// The compositor said so.
+    On,
+}
+
 /// The panel's conversation and message box.
 #[derive(Debug, Clone, Default)]
 pub struct ChatModel {
     /// The message box.
     pub editor: Editor,
+    /// What to show about a spoken message under way.
+    pub listen: super::listen::Status,
+    /// Whether the user may talk (`[ai.voice] listen`).
+    pub can_listen: bool,
     messages: Vec<Message>,
     phase: Phase,
-    blackout: bool,
+    blackout: Blackout,
     notice: Option<String>,
     /// The next question starts a new conversation.
     fresh: bool,
@@ -248,7 +263,7 @@ impl ChatModel {
     /// Whether Privacy Blackout is on.
     #[must_use]
     pub const fn blackout(&self) -> bool {
-        self.blackout
+        !matches!(self.blackout, Blackout::Off)
     }
 
     /// A short remark for the footer ("copied"), until [`Self::clear_notice`].
@@ -296,7 +311,7 @@ impl ChatModel {
     /// what to do to memory, if anything: nothing while a message is being written, while
     /// the note is out of sight, and on the first of the two presses a share takes.
     pub fn confirm(&mut self, now: Clock, visible: bool) -> Option<Review> {
-        if self.blackout {
+        if self.blackout() {
             return None;
         }
         self.tick(now);
@@ -413,13 +428,13 @@ impl ChatModel {
     /// Adds clipboard text to the message box. Returns whether it did: text that arrives after
     /// Privacy Blackout began is refused, like everything typed then.
     pub fn paste(&mut self, text: &str) -> bool {
-        !self.blackout && self.editor.paste(text)
+        !self.blackout() && self.editor.paste(text)
     }
 
     /// Sends the message box. `None` when it is blank or may not be sent now (a notice says
     /// why, and the text stays).
     pub fn submit(&mut self) -> Option<Ask> {
-        if self.blackout {
+        if self.blackout() {
             return None;
         }
         if self.phase != Phase::Idle {
@@ -647,7 +662,26 @@ impl ChatModel {
         if on {
             self.end_offer();
         }
-        std::mem::replace(&mut self.blackout, on) != on
+        let was_on = self.blackout();
+        self.blackout = if on { Blackout::On } else { Blackout::Off };
+        was_on != on
+    }
+
+    /// Privacy Blackout is on as far as somebody other than the compositor says. Returns whether
+    /// that is a change.
+    pub fn claim_blackout(&mut self) -> bool {
+        let before = self.blackout;
+        let changed = self.set_blackout(true);
+        if before != Blackout::On {
+            self.blackout = Blackout::Claimed;
+        }
+        changed
+    }
+
+    /// Whether Privacy Blackout is on only because somebody other than the compositor said so.
+    #[must_use]
+    pub const fn is_claimed(&self) -> bool {
+        matches!(self.blackout, Blackout::Claimed)
     }
 
     /// The text of the reply with message id `id`, or of the newest reply that has any.
@@ -887,6 +921,20 @@ mod tests {
         assert_eq!(m.messages().len(), 0);
         assert!(m.set_blackout(false));
         assert!(m.submit().is_some());
+    }
+
+    #[test]
+    fn a_blackout_the_compositor_confirms_is_no_claim() {
+        let mut m = ChatModel::default();
+        assert!(m.claim_blackout());
+        assert!(!m.claim_blackout());
+        assert!(m.blackout() && m.is_claimed());
+        m.set_blackout(true);
+        assert!(m.blackout() && !m.is_claimed());
+        m.claim_blackout();
+        assert!(!m.is_claimed(), "it was sure already");
+        m.set_blackout(false);
+        assert!(!m.blackout() && !m.is_claimed());
     }
 
     #[test]

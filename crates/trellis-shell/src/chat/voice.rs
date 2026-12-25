@@ -336,6 +336,7 @@ mod tests {
                 command: std::iter::once(self.0.join("say").display().to_string())
                     .chain(args.iter().map(|a| (*a).to_owned()))
                     .collect(),
+                ..AiVoiceConfig::default()
             }
         }
 

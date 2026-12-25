@@ -193,6 +193,7 @@ impl SeatHandler for App {
                 }
             }
             Capability::Pointer => {
+                self.pointer_lost();
                 if let Some(pointer) = self.pointer.take() {
                     pointer.release();
                 }
@@ -201,7 +202,10 @@ impl SeatHandler for App {
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {
+        self.pointer_lost();
+        self.set_focused(false);
+    }
 }
 
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
@@ -227,9 +231,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 mods_locked,
                 group,
                 ..
-            } => app
-                .keyboard
-                .set_modifiers(mods_depressed, mods_latched, mods_locked, group),
+            } => {
+                app.keyboard
+                    .set_modifiers(mods_depressed, mods_latched, mods_locked, group);
+                app.settle_hold();
+            }
             wl_keyboard::Event::RepeatInfo { rate, delay } => app.keyboard.set_repeat(rate, delay),
             // A key can still arrive between closing the panel and losing the focus.
             wl_keyboard::Event::Key {
@@ -245,7 +251,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 key,
                 state: WEnum::Value(wl_keyboard::KeyState::Released),
                 ..
-            } => app.keyboard.released(key),
+            } => app.key_released(key),
             _ => {}
         }
     }
@@ -276,6 +282,8 @@ impl PointerHandler for App {
                     self.serial = *serial;
                     self.pointer_pressed(event.position);
                 }
+                PointerEventKind::Release { button: 0x110, .. } => self.pointer_released(),
+                PointerEventKind::Leave { .. } => self.pointer_lost(),
                 PointerEventKind::Axis { vertical, .. } => self.scrolled(axis_lines(vertical)),
                 _ => {}
             }

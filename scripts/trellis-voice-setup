@@ -1,0 +1,75 @@
+#!/bin/sh
+# Gets a speech recognition model for talking to the AI, or tries it out.
+#
+#   trellis-voice-setup [MODEL]          download and check MODEL (default base.en-q5_1)
+#   trellis-voice-setup --check [MODEL]  read five sentences aloud and compare what comes out
+#
+# MODEL is tiny.en-q5_1, base.en-q5_1, base.en or small.en-q5_1. The models are OpenAI's Whisper
+# (MIT) converted by whisper.cpp's author. Recognition runs on this computer, on the CPU.
+set -eu
+
+folder="${XDG_DATA_HOME:-$HOME/.local/share}/trellis/whisper"
+check=0
+if [ "${1:-}" = "--check" ]; then
+    check=1
+    shift
+fi
+name="${1:-base.en-q5_1}"
+case "$name" in
+tiny.en-q5_1) sum=c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b ;;
+base.en-q5_1) sum=4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f ;;
+base.en) sum=a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002 ;;
+small.en-q5_1) sum=bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30 ;;
+*)
+    sed -n '2,8s/^# \{0,1\}//p' "$0" >&2
+    exit 2
+    ;;
+esac
+model="$folder/ggml-$name.bin"
+
+if [ "$check" = 0 ]; then
+    mkdir -p "$folder"
+    if ! printf '%s  %s\n' "$sum" "$model" | sha256sum --check --status 2>/dev/null; then
+        part="$model.part"
+        trap 'rm -f "$part"' EXIT
+        curl --fail --location --proto '=https' --output "$part" \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$name.bin"
+        if ! printf '%s  %s\n' "$sum" "$part" | sha256sum --check --status; then
+            echo "The download does not match its checksum and was deleted." >&2
+            exit 1
+        fi
+        mv "$part" "$model"
+    fi
+    echo "Ready: $model"
+    command -v whisper-cli >/dev/null || echo "Still missing: sudo pacman -S whisper-cpp"
+    if [ "$name" != base.en-q5_1 ] || [ "$folder" != "$HOME/.local/share/trellis/whisper" ]; then
+        echo "To use it, set this under [ai.voice] in trellis.toml:"
+        echo "model = \"$model\""
+    fi
+    exit 0
+fi
+
+[ -f "$model" ] || { echo "Run first: trellis-voice-setup $name" >&2; exit 1; }
+# The recording is kept in memory (a tmpfs), read by nobody else and removed whatever happens.
+# It is recognised with the panel's own arguments, from stdin like there.
+umask 077
+work="$(mktemp -d "${XDG_RUNTIME_DIR:?}/trellis-voice.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+while read -r sentence; do
+    printf '\nPress Enter, then read this aloud (6 seconds):\n    %s\n' "$sentence"
+    read -r _ </dev/tty
+    timeout -s INT 6 pw-record --rate 16000 --channels 1 --format s16 "$work/a.wav" || true
+    began="$(date +%s%N)"
+    GGML_VK_VISIBLE_DEVICES='' whisper-cli -m "$model" -f - -t 3 -l en \
+        --no-gpu --no-prints --no-timestamps --suppress-nst --output-txt \
+        --audio-ctx 1024 --prompt "Trellis, btop, conjure." <"$work/a.wav" | sed 's/^ */Heard: /'
+    echo "Took:  $((($(date +%s%N) - began) / 1000000)) ms"
+    rm -f "$work/a.wav"
+done <<'SENTENCES'
+Open the terminal on workspace two and tell me what is running.
+Which window is using the most memory right now?
+Turn the brightness down and stay awake until the build is done.
+Summarise the last three commits in the Trellis repository.
+Remind me to call the dentist on Thursday at half past nine.
+SENTENCES
