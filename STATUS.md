@@ -16,7 +16,8 @@ use of `trellis-conjure` on the laptop. `cargo mutants` and Miri were not run fo
 
 Being built on branches, not in `dev`:
 
-- AI memory
+- Accepting and sharing remembered entries from the chat panel
+- Widgets kept in the tools menu, on the screen, or both
 - Terminal commands the user approves one by one
 - Push-to-talk
 - MCP servers for the AI (CAD, 3D printers) in separate workshop chats
@@ -61,6 +62,8 @@ On 2026-12-24, on an HP Spectre x360 with Iris Xe, `dev` at `9d03ad5`:
 - The battery limit of stay-awake
 - Workshop pictures with the real Claude Code
 - Plugging in a second screen
+- The power button and its menu: a real press through libinput and logind, and each entry of the menu. During the first reload into this version a press may still switch the computer off
+- AI memory with a real model
 
 ## Open problems
 
@@ -112,7 +115,7 @@ Technical follow-ups:
 
 ## Known Blockers / Environment Notes
 
-- **Toolchain:** Rust 1.95 or newer (Edition 2024); development uses `rustc 1.100.1`, `cargo-mutants 27.1.0` and nightly with Miri on Arch Linux.
+- **Toolchain:** Rust 1.95 or newer (Edition 2024); development uses `rustc 1.101`, `cargo-mutants 27.1.0` and nightly with Miri on Arch Linux.
 - **CI:** GitHub Actions runs `./scripts/verify.sh --online` on every push and pull request. Its kernel reports Landlock ABI 8.
 - **`/tmp`:** a tmpfs. For large mutant runs use `TMPDIR=$HOME/.cache/trellis-mutants cargo mutants ...`.
 - **Build folder:** this Cargo puts test binaries under `target/debug/build/<pkg>/<hash>/out/`, not `target/debug/deps/`. Tests that look for workspace binaries search upwards (`crates/trellis-supervisor/tests/helpers.rs::real_launcher`).
@@ -126,6 +129,16 @@ Technical follow-ups:
 Newest first. One short entry per piece of work: what changed, what is not done, how it was
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
+
+### 2026-12-24, evening — Session 21 (branch `dev`)
+
+| Work | Checked | Commits |
+| :-- | :-- | :-- |
+| Power menu: a short press of the power button or `Super+Escape` opens Lock, Sleep, Restart, Shut down, Log out | full `verify.sh`; 37 deliberate breaks caught; not tried on hardware | `2b8bd98`, merge `a6671f2` |
+| AI memory: written only from the user's own typed words or the command, with labels and a review list | full `verify.sh`; 59 of 60 breaks caught, one does not compile | `948476d`, merge `1b05a46` |
+| Smoother voice in `trellis-speak`: no gaps inside sentences, but speech starts later | full `verify.sh`; 11 breaks caught; approved by ear on the laptop | `e157658` |
+
+`cargo mutants` and Miri NOT RUN on these: the build machine was busy and short of cooling.
 
 ### 2026-12-24 — Session 20 (branch `dev`: documentation before the merge to `main`)
 

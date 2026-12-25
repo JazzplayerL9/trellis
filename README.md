@@ -193,7 +193,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 windows with the mouse, configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
-**In progress:** AI memory, terminal commands that you approve one by one, push-to-talk, and MCP
+**In progress:** terminal commands that you approve one by one, push-to-talk, and MCP
 servers in separate workshop chats. See the [roadmap](./docs/ROADMAP.md).
 
 ## Widgets made by the AI
