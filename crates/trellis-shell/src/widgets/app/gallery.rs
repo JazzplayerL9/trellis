@@ -21,12 +21,14 @@ use trellis_rhai_host::widgets::{DELETED_FOR, MAX_STORED_TEMPORARY, StoredWidget
 use super::{App, Incoming, Output};
 use crate::gallery::ready;
 use crate::gallery::wire::{
-    Act, Closed, MAX_LISTED, MAX_PICTURES, Ready, Reply, Request, State, Timed, Tool, read_request,
-    write_reply,
+    Act, Closed, MAX_LISTED, MAX_PICTURES, Ready, Reply, Request, State, Timed, Tool, Wanted,
+    read_request, write_reply,
 };
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::widgets::desk::Move;
+use crate::widgets::opened::Click;
 use crate::widgets::place::named;
+use crate::widgets::scene::Look;
 
 /// Longest a client may take for everything: its request, the wait and reading the reply.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -175,8 +177,22 @@ impl App {
         }
         let done = match request {
             Request::Look { .. } => None,
+            Request::Click {
+                id,
+                version,
+                from,
+                to,
+                ..
+            } => {
+                let click = Click {
+                    version: *version,
+                    from: *from,
+                    to: *to,
+                };
+                self.click_in_drawer(*id, &click, now).err().map(Err)
+            }
             Request::Do { id, act } => Some(self.act(*id, act, now)),
-            Request::Add(title) => Some(self.desk.add_ready(title, now)),
+            Request::Add { title, on_screen } => Some(self.desk.add_ready(title, *on_screen, now)),
             Request::Undo => {
                 let undone = self.desk.undo(now);
                 self.follow_places();
@@ -184,8 +200,8 @@ impl App {
             }
         };
         let mut reply = self.lists();
-        if let Request::Look { want, scale } = request {
-            self.picture(want, *scale, now, &mut reply);
+        if let Some(view) = request.view() {
+            self.picture(&view, now, &mut reply);
         }
         if let Some(done) = done {
             reply.refused = done.is_err();
@@ -274,10 +290,42 @@ impl App {
             .collect()
     }
 
-    /// Adds the pictures of `want` that differ from what the drawer has.
-    fn picture(&mut self, want: &[(i64, u64)], scale: u32, now: Instant, reply: &mut Reply) {
+    /// Carries out a click on the widget that is open in the drawer, as on the desktop.
+    fn click_in_drawer(&mut self, id: i64, click: &Click, now: Instant) -> Result<(), String> {
+        // The AI may have changed it a moment ago.
+        if let Err(err) = self.desk.reload_if_changed(now) {
+            tracing::debug!(error = %err, "could not look for changes");
+        }
+        let item = self.desk.items().iter().find(|i| i.widget.id == id);
+        let item = item.ok_or("That widget is not there any more.")?;
+        let script = self.desk.fingerprint(&item.widget.script);
+        let control = self.opened.control(item, script, click, &self.look, now)?;
+        if let Some(control) = control {
+            self.desk.press(id, &control, now, Local::now());
+        }
+        Ok(())
+    }
+
+    /// Adds the large picture of the open widget if it differs from the picture `have`.
+    fn large(&mut self, (id, have): (i64, u64), look: &Look, now: Instant, reply: &mut Reply) {
+        let Some(item) = self.desk.items().iter().find(|i| i.widget.id == id) else {
+            return;
+        };
+        let script = self.desk.fingerprint(&item.widget.script);
+        let picture = self
+            .opened
+            .picture(item, script, look, self.look_version, now);
+        reply.large = picture.filter(|p| p.version != have).cloned();
+        let left = |at: Instant| at.saturating_duration_since(now).as_millis();
+        let due = self.desk.due_of(id).map(left);
+        reply.next_ms = due.and_then(|ms| u32::try_from(ms).ok());
+    }
+
+    /// Adds the pictures of `view` that differ from what the drawer has.
+    fn picture(&mut self, view: &Wanted<'_>, now: Instant, reply: &mut Reply) {
+        let (want, scale) = (view.want, view.scale);
         let want = want.get(..MAX_PICTURES).unwrap_or(want);
-        let ids = want.iter().map(|(id, _)| *id).collect();
+        let ids = want.iter().chain(&view.open).map(|(id, _)| *id).collect();
         self.desk.watch(ids, now + WATCH);
         self.desk.run_due(now, Local::now());
         self.recolor(now);
@@ -294,6 +342,9 @@ impl App {
             }
         }
         self.previews.looked(want, now);
+        if let Some(open) = view.open {
+            self.large(open, &look, now, reply);
+        }
     }
 }
 

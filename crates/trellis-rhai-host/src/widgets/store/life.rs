@@ -163,6 +163,29 @@ impl WidgetStore {
             .ok_or_else(|| unknown(id))
     }
 
+    /// Takes back an alert of the widget `id` that was due while it was closed: it is no news any
+    /// more.
+    fn forget_missed_alert(&self, id: i64) -> Result<()> {
+        let mut storage = self.get(id)?.storage;
+        if storage
+            .alert()
+            .is_some_and(|a| a.at <= Utc::now().timestamp())
+        {
+            // Removing a value breaks no bound.
+            let _ = storage.set_alert(None);
+            self.set_storage(id, &storage)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the widget `id` off the screen and nothing else, kept or not.
+    ///
+    /// # Errors
+    /// [`RhaiHostError::Sqlite`].
+    pub fn hide(&self, id: i64) -> Result<()> {
+        self.set_on_screen(id, false)
+    }
+
     /// Brings a recently closed widget back as a temporary one behind the windows, with what it
     /// had stored. If its name is in use by now it gets a number.
     ///
@@ -205,6 +228,7 @@ impl WidgetStore {
             params![id, floating],
         )?;
         self.expire_at(id, Some(now + self.lifetime))?;
+        self.forget_missed_alert(id)?;
         tx.commit()?;
         self.get(id)
     }
@@ -240,6 +264,7 @@ impl WidgetStore {
             name = format!("{slug}-{n}.rhai");
         }
         self.mark_kept(id, &name)?;
+        self.forget_missed_alert(id)?;
         folder::write(&self.folder, &name, &tool.rhai_source, false)
     }
 

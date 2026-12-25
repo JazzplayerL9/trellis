@@ -1,9 +1,15 @@
 // A focus timer that counts the rounds you finish.
 fn start(minutes) {
-    save("ends", now().unix + minutes * 60);
+    let end = now().unix + minutes * 60;
+    save("ends", end);
     save("length", minutes * 60);
+    // Said even if the widget is off the screen by then.
+    alert_at(end, "Time is up. Take a break.");
 }
-fn stop() { save("ends", ()); }
+fn stop() {
+    save("ends", ());
+    alert_at(());
+}
 fn finish() {
     save("ends", ());
     save("rounds", load("rounds", 0) + 1);

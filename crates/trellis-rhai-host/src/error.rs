@@ -6,8 +6,8 @@ use thiserror::Error;
 /// Errors returned by the sandboxed Rhai sprout runtime or SQLite Quiet Tool Archive.
 #[derive(Debug, Error)]
 pub enum RhaiHostError {
-    /// Operation refused because Privacy Blackout Mode is currently engaged.
-    #[error("blocked: Privacy Blackout Mode is active")]
+    /// Operation refused because Privacy Blackout is on or the screen is locked.
+    #[error("blocked: Privacy Blackout Mode is active or the screen is locked")]
     BlockedByPrivacyBlackout,
 
     /// Rhai script failed to parse or compile.

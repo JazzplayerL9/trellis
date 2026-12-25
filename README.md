@@ -221,6 +221,11 @@ changes in the same conversation.
   it off the screen. Only you can keep, float or delete one; the AI cannot.
 - A widget you keep is in your tools whether it is on the screen or not. Taking it off the screen
   keeps its place and what it stored; one click in the drawer puts it back.
+- "Use here" opens a widget large inside the drawer, buttons and all, so one can be in your tools
+  only and never on the screen. "Tools only" puts it there; `trellis-conjure --tools WHAT` asks
+  for a new one that way. It is the same widget in both places: what you start in the drawer goes
+  on when you put it on the screen.
+- A timer ends with a notification that names the widget, also when the drawer is closed.
 - A widget you do not keep closes 24 hours after its last change. The drawer lists it under
   "Recently closed", where you can bring it back or keep it.
 - Deleting is a button in the drawer, and can be undone for a day: deleted widgets are listed there

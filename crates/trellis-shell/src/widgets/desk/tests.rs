@@ -306,7 +306,7 @@ fn act(f: &mut Fixture, id: i64, act: &Act) -> Result<String, String> {
         from: Place { x: 1, y: 1 },
         to: Place { x: 9, y: 9 },
     };
-    let now = if matches!(act, Act::Keep { .. }) {
+    let now = if matches!(act, Act::Keep { .. } | Act::ToolsOnly { .. }) {
         f.looked += 2000;
         f.at(f.looked)
     } else {
@@ -390,9 +390,9 @@ fn every_act_can_be_undone() -> TestResult {
         ("ui_label(2)", true)
     );
 
-    let ready = f.desk.add_ready("System", f.start)?;
+    let ready = f.desk.add_ready("System", true, f.start)?;
     assert_eq!(ready, "Added \u{201c}System\u{201d}");
-    assert!(f.desk.add_ready("Nope", f.start).is_err());
+    assert!(f.desk.add_ready("Nope", true, f.start).is_err());
     f.desk.undo(f.start)?;
     assert_eq!(f.desk.items().len(), 1);
     Ok(())
@@ -539,5 +539,76 @@ fn only_what_the_user_saw_is_kept() -> TestResult {
     let seen = f.desk.fingerprint("ui_label(2)");
     act(&mut f, id, &Act::Keep { seen })?;
     assert!(f.desk.store().find("a")?.kept);
+    Ok(())
+}
+
+#[test]
+fn tools_only_keeps_what_was_seen_and_takes_it_off_the_screen() -> TestResult {
+    let mut f = Fixture::new("toolsonly")?;
+    let id = f.add("Tea", "ui_label(1)")?;
+    let unseen = Act::ToolsOnly { seen: 1 };
+    assert!(act(&mut f, id, &unseen).is_err());
+    let before = f.desk.store().find("tea")?;
+    assert!(!before.kept && before.on_screen, "all or nothing");
+    let seen = f.desk.fingerprint("ui_label(1)");
+    act(&mut f, id, &Act::ToolsOnly { seen })?;
+    let tea = f.desk.store().find("tea")?;
+    assert!(tea.kept && !tea.on_screen);
+    f.desk.undo(f.start)?;
+    assert!(f.desk.store().find("tea")?.on_screen);
+
+    // A ready-made one, for good; undone it can still be had back.
+    f.desk.add_ready("Focus", false, f.start)?;
+    let focus = f.desk.store().find("focus")?;
+    assert!(focus.kept && !focus.on_screen);
+    f.desk.undo(f.start)?;
+    assert!(f.desk.store().find("focus").is_err());
+    assert_eq!(f.desk.store().deleted()?.len(), 1);
+    Ok(())
+}
+
+/// The one thing a widget does off the screen, and it runs no script.
+#[test]
+fn a_timer_ends_wherever_its_widget_is() -> TestResult {
+    let mut f = Fixture::new("alert")?;
+    let script = "refresh_every(1);\nfn begin(s) { alert_at(now().unix + s, \"Tea\"); }\n\
+                  fn stop() { alert_at(()); }\nui_label(format_time(\"%S\"))";
+    let id = f.add("Timer", script)?;
+    f.run(0);
+    let go = |seconds: i64| Control::Button {
+        action: "begin".to_owned(),
+        arg: Some(serde_json::json!(seconds)),
+    };
+    f.click(id, &go(60));
+    let seen = f.desk.fingerprint(script);
+    act(&mut f, id, &Act::ToolsOnly { seen })?;
+    let wall = |ms: i64| (f.wall + chrono::TimeDelta::milliseconds(ms)).to_utc();
+    let (early, due, later) = (wall(0), wall(60_000), wall(90_000));
+    // 14:30:05.250 to 14:31:05.
+    assert_eq!(
+        f.desk.next_alert(early),
+        Some(Duration::from_millis(59_750))
+    );
+    assert_eq!(f.next(), None, "no script wakes for it");
+    assert_eq!(f.desk.take_alerts(early), []);
+
+    // Nothing of the widgets is said behind the lock; it waits.
+    let mut locked = StateSnapshot::default();
+    locked.privacy.session_locked = true;
+    f.desk.set_snapshot(locked, f.start);
+    assert_eq!(f.desk.take_alerts(due), []);
+    f.desk.set_snapshot(StateSnapshot::default(), f.start);
+    let told = f.desk.take_alerts(later);
+    assert!(
+        matches!(told.as_slice(), [(title, alert)] if title == "Timer" && alert.text == "Tea"),
+        "{told:?}"
+    );
+    assert_eq!(f.desk.take_alerts(later), [], "once");
+    f.desk.reload(f.start)?;
+    assert_eq!(f.desk.next_alert(later), None, "also after a restart");
+
+    f.click(id, &go(60));
+    f.click(id, &button("stop"));
+    assert_eq!(f.desk.next_alert(early), None);
     Ok(())
 }
