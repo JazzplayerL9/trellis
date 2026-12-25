@@ -656,7 +656,7 @@ mod tests {
         switch.hear(end);
         assert!(rig.microphone_closed());
         let done = Event::Captured(Captured::Done {
-            samples: vec![6_000; 16_000],
+            samples: vec![6_000; 16_000].into(),
             full: false,
         });
         assert_eq!(rig.listener.on_event(number, done), Outcome::Nothing);

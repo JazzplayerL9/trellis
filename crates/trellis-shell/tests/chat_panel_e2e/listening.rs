@@ -469,8 +469,11 @@ fn a_tap_never_leaves_the_microphone_open() -> TestResult {
 fn a_tap_is_a_tap_for_a_panel_that_hears_of_it_late() -> TestResult {
     for way in 0..3 {
         // A busy machine may take longer than a tap to open the microphone.
-        let tapped = (0..20).any(|_| late_tap(way).is_ok_and(|tapped| tapped));
-        assert!(tapped, "way {way}");
+        let mut tries = 0;
+        while !late_tap(way)? {
+            tries += 1;
+            assert!(tries < 20, "way {way}: never quick enough");
+        }
     }
     Ok(())
 }
