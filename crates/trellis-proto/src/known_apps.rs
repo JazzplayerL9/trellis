@@ -13,6 +13,8 @@
 //! # Research
 //! - **foot(1)**, **kitty(1)**, the **Dolphin** handbook ("Command line options") and
 //!   **Gwenview**'s option table.
+//! - The desktop files and options of foot 1.29.0, kitty 0.51.1, Dolphin and Gwenview 26.12.0, as
+//!   installed.
 //! - **CWE-88** (argument injection): folders are absolute paths, so none can be taken for an
 //!   option, and each is one argument.
 
@@ -45,6 +47,8 @@ pub struct KnownApp {
     pub shell: bool,
     /// The documents it may be given.
     pub documents: TakesDocuments,
+    /// What a card says about what the AI may see, if that is more than what was opened.
+    pub shows_more: Option<&'static str>,
     /// It always opens a window of its own, so nothing appears in one the user types in.
     pub own_window: bool,
 }
@@ -59,6 +63,7 @@ pub const KNOWN_APPS: [KnownApp; 4] = [
         folder_prefix: "--working-directory=",
         shell: true,
         documents: TakesDocuments::No,
+        shows_more: None,
         own_window: true,
     },
     KnownApp {
@@ -69,6 +74,7 @@ pub const KNOWN_APPS: [KnownApp; 4] = [
         folder_prefix: "--directory=",
         shell: true,
         documents: TakesDocuments::No,
+        shows_more: None,
         own_window: true,
     },
     KnownApp {
@@ -79,6 +85,10 @@ pub const KNOWN_APPS: [KnownApp; 4] = [
         folder_prefix: "",
         shell: false,
         documents: TakesDocuments::No,
+        shows_more: Some(
+            "The AI may see the names of all files in the folder, and what it sees goes to its \
+             provider",
+        ),
         own_window: true,
     },
     KnownApp {
@@ -89,6 +99,9 @@ pub const KNOWN_APPS: [KnownApp; 4] = [
         folder_prefix: "",
         shell: false,
         documents: TakesDocuments::Pictures,
+        shows_more: Some(
+            "The AI may see all pictures in the folder, and what it sees goes to its provider",
+        ),
         own_window: false,
     },
 ];

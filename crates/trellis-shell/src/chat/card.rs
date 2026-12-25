@@ -113,6 +113,16 @@ fn hint(card: &Card) -> String {
     }
 }
 
+/// Whether buttons with these words fit next to each other into `width`.
+fn fit(words: &[&str], width: u32, fonts: &Fonts) -> bool {
+    let buttons = words.iter().map(|word| fonts.width(word, false));
+    let gaps = u32::try_from(words.len()).unwrap_or(u32::MAX);
+    buttons
+        .fold(0, u32::saturating_add)
+        .saturating_add(fonts.px(8 * 3).saturating_mul(gaps))
+        <= width
+}
+
 /// Space inside the card's frame.
 const PAD: u32 = 10;
 
@@ -151,7 +161,9 @@ impl CardBox {
                 .flat_map(|warning| label(&format!("! {warning}"), Tone::Urgent))
                 .collect(),
             approve: text.approve,
-            chat: text.chat,
+            chat: text
+                .chat
+                .filter(|chat| fit(&[chat, text.approve, "Cancel"], inner, fonts)),
             hint: hint(card),
             readable: fonts.face(true).shows_ascii(),
             height: 0,

@@ -230,6 +230,7 @@ impl Opening {
             how: self.how,
             options: self.options.clone(),
             stamp: self.found.stamp(),
+            folder_stamp: self.found.folder_stamp(),
         }
     }
 }

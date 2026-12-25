@@ -854,10 +854,17 @@ fn for_this_chat_ends_with_new() -> TestResult {
     assert!(wait_until(|| is_question_token(&desk.token())));
     let times = || desk.h.lines("viewed").len();
     desk.open_with_card("~/Documents/a.md");
-    thread::sleep(SETTLED);
+    let shown = Instant::now();
     let [for_chat, _, _] = desk.boxes(true, 3)?[..] else {
         return Err("three buttons".into());
     };
+    if shown.elapsed() < Duration::from_millis(500) {
+        desk.h.click(for_chat)?;
+        thread::sleep(Duration::from_millis(200));
+        assert!(desk.shows_card(), "a click meant for something else");
+        assert_eq!(times(), 0);
+    }
+    thread::sleep(SETTLED);
     desk.h.click(for_chat)?;
     assert!(wait_until(|| times() == 1), "it opens");
     assert!(wait_until(|| !desk.shows_card()));

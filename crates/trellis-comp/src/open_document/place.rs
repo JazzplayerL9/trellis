@@ -7,10 +7,8 @@
 //! are one and the same ([`unavailable`]).
 //!
 //! # Synced folders
-//! Whether a folder is kept in step with other computers is not recorded anywhere common. It
-//! counts as such if a part of its path is named like a known service, or if one of the folders
-//! on the way has a file such a program leaves there ([`SYNC_MARKERS`]). One that shows neither
-//! is taken for an ordinary folder, for which the user is asked too, but may agree for a chat.
+//! Recognized by hints ([`trellis_proto::synced_folders`]). One that shows none is taken for an
+//! ordinary folder, for which the user is asked too, but may agree for a chat.
 
 use std::fs::File;
 use std::os::fd::AsRawFd as _;
@@ -20,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use trellis_proto::ai_actions::is_deceptive;
 use trellis_proto::documents::{DocumentPlace, unavailable};
+use trellis_proto::synced_folders::{self, mounts};
 use trellis_proto::{ActionError, ActionErrorCode};
 
 use super::{TRUSTED_FOLDERS, refused};
@@ -30,6 +29,11 @@ pub const MAX_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
 /// What tells one state of one file from another.
 type Identity = (u64, u64, u64, i64, i64);
 
+/// An [`Identity`] as text, to be compared by others.
+fn stamp((dev, ino, size, seconds, nanos): Identity) -> String {
+    format!("{dev}:{ino}:{size}:{seconds}.{nanos}")
+}
+
 /// A regular file or a folder below the home folder, open.
 #[derive(Debug)]
 pub struct Found {
@@ -38,6 +42,8 @@ pub struct Found {
     path: PathBuf,
     file: File,
     identity: Identity,
+    /// The folder it is directly in, or itself if it is one.
+    within: Identity,
     place: DocumentPlace,
     folder: bool,
 }
@@ -71,8 +77,14 @@ impl Found {
     /// stays the same while its content changes.
     #[must_use]
     pub fn stamp(&self) -> String {
-        let (dev, ino, size, seconds, nanos) = self.identity;
-        format!("{dev}:{ino}:{size}:{seconds}.{nanos}")
+        stamp(self.identity)
+    }
+
+    /// Changes when the folder it is directly in is replaced by another; its own [`Self::stamp`]
+    /// if it is a folder itself.
+    #[must_use]
+    pub fn folder_stamp(&self) -> String {
+        stamp(self.within)
     }
 
     /// Its name.
@@ -94,7 +106,21 @@ impl Found {
 fn identity(file: &File) -> std::io::Result<Identity> {
     let meta = file.metadata()?;
     if meta.is_dir() {
-        return Ok((meta.dev(), meta.ino(), 0, 0, 0));
+        // The number of a folder that is gone may be given to the next one, but not its birth
+        // time. Not every file system has one.
+        let born = meta
+            .created()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .unwrap_or_default();
+        let seconds = i64::try_from(born.as_secs()).unwrap_or(i64::MAX);
+        return Ok((
+            meta.dev(),
+            meta.ino(),
+            0,
+            seconds,
+            i64::from(born.subsec_nanos()),
+        ));
     }
     Ok((
         meta.dev(),
@@ -198,61 +224,16 @@ fn is_kept_out(name: &str) -> bool {
     plain == "trellis" || SECRET_WORDS.iter().any(|word| plain.contains(word))
 }
 
-/// What names of synced folders contain, as [`plain`] text.
-const SYNC_WORDS: [&str; 14] = [
-    "googledrive",
-    "dropbox",
-    "onedrive",
-    "nextcloud",
-    "owncloud",
-    "insync",
-    "syncthing",
-    "megasync",
-    "pcloud",
-    "icloud",
-    "protondrive",
-    "seafile",
-    "tresorit",
-    "yandexdisk",
-];
-
-/// Names of synced folders that are too common to look for within a name, as [`plain`] text.
-const SYNC_NAMES: [&str; 5] = ["mydrive", "gdrive", "sync", "mega", "box"];
-
-/// Files that programs which sync a folder leave in it.
-pub const SYNC_MARKERS: [&str; 8] = [
-    ".stfolder",
-    ".stignore",
-    ".dropbox",
-    ".dropbox.cache",
-    ".insync-trash",
-    ".nextcloudsync.log",
-    ".owncloudsync.log",
-    ".seafile-data",
-];
-
-/// Whether `relative` below `home` is, or is in, a synced folder.
-fn is_synced(home: &Path, relative: &Path) -> bool {
-    let by_name = relative.components().any(|part| {
-        let name = plain(&part.as_os_str().to_string_lossy());
-        SYNC_NAMES.contains(&name.as_str()) || SYNC_WORDS.iter().any(|word| name.contains(word))
-    });
-    by_name
-        || relative.ancestors().any(|folder| {
-            let folder = home.join(folder);
-            // Whatever keeps the answer back is taken for a yes, except that it is not there.
-            SYNC_MARKERS.iter().any(|marker| {
-                std::fs::symlink_metadata(folder.join(marker)).map_or_else(
-                    |err| {
-                        !matches!(
-                            err.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                        )
-                    },
-                    |_| true,
-                )
-            })
-        })
+/// Whether `relative` below `home` is, or is in, a synced folder. `mounts` is what
+/// [`synced_folders::mounts`] gives.
+pub(super) fn is_synced(home: &Path, relative: &Path, mounts: &str) -> bool {
+    relative
+        .components()
+        .any(|part| synced_folders::by_name(&part.as_os_str().to_string_lossy()).is_some())
+        || relative
+            .ancestors()
+            .any(|folder| synced_folders::by_mark(&home.join(folder), home).is_some())
+        || synced_folders::by_mount(&home.join(relative), mounts).is_some()
 }
 
 const OUTSIDE: &str = "Only what is in the user's home folder can be opened. Tell the user where \
@@ -347,7 +328,7 @@ fn find_trusted(home: &Path, name: &str, relative: &Path) -> Result<Found, Actio
     let relative = resolve(&root, relative)
         .filter(|real| is_open_to_all(real))
         .ok_or_else(missing)?;
-    let place = if is_synced(home, &Path::new(name).join(&relative)) {
+    let place = if is_synced(home, &Path::new(name).join(&relative), &mounts()) {
         DocumentPlace::Synced
     } else {
         DocumentPlace::Trusted
@@ -373,7 +354,7 @@ fn find_elsewhere(home: &Path, relative: &Path) -> Option<Found> {
             return find_trusted(home, name, inside).ok();
         }
     }
-    let place = if is_synced(home, &relative) {
+    let place = if is_synced(home, &relative, &mounts()) {
         DocumentPlace::Synced
     } else {
         DocumentPlace::Home
@@ -389,7 +370,13 @@ fn found(root: PathBuf, relative: PathBuf, place: DocumentPlace) -> Result<Found
     if !folder {
         check(&meta)?;
     }
-    let identity = identity(&file).map_err(|_| missing())?;
+    let own = identity(&file).map_err(|_| missing())?;
+    let within = match relative.parent() {
+        Some(parent) if !folder => open(&root, parent)
+            .and_then(|parent| identity(&parent))
+            .map_err(|_| missing())?,
+        _ => own,
+    };
     // Joining nothing would leave a slash at the end.
     let path = if relative.as_os_str().is_empty() {
         root.clone()
@@ -401,7 +388,8 @@ fn found(root: PathBuf, relative: PathBuf, place: DocumentPlace) -> Result<Found
         relative,
         path,
         file,
-        identity,
+        identity: own,
+        within,
         place,
         folder,
     })

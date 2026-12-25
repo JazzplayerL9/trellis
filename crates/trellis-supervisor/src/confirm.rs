@@ -754,6 +754,7 @@ mod tests {
                 how: OpenAs::Default,
                 options: Vec::new(),
                 stamp: String::new(),
+                folder_stamp: "4:5".to_owned(),
             },
             standing: true,
         });

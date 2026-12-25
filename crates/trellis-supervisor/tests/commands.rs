@@ -778,6 +778,7 @@ fn document(name: &str, risk: DocumentRisk) -> Document {
         how: OpenAs::Default,
         options: Vec::new(),
         stamp: "1:2:3".to_owned(),
+        folder_stamp: "4:5".to_owned(),
     }
 }
 
@@ -1245,6 +1246,12 @@ async fn what_is_allowed_for_a_chat_is_not_asked_again_in_it() -> TestResult {
         ..first.clone()
     };
     assert!(desk.asks(&synced).await?);
+    // Nor for another folder in its place.
+    let replaced = Document {
+        folder_stamp: "4:6".to_owned(),
+        ..first.clone()
+    };
+    assert!(desk.asks(&replaced).await?);
     // Nor for an AI that does not answer the question on screen.
     for question in [TWO, ""] {
         desk.ai.send(&open(question)).await?;

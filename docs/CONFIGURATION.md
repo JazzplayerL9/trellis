@@ -348,7 +348,7 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
 
   **For this chat** lets the AI open the same again without asking: other plain documents directly
   in that one folder (not in folders inside it), with the same application, or that same folder in
-  that same application. It ends when you press New or a new conversation starts, when you go
+  that same application. A new folder under the old name is asked about again. It ends when you press New or a new conversation starts, when you go
   to a workshop chat, when the screen locks, with Privacy Blackout, when you take `"open"` off the list, and when Trellis reloads or
   you log in again. It takes a click; Ctrl+Enter only ever means this one time.
 
@@ -374,8 +374,9 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
     starting with a dot are kept from it, so a file called `passwords.txt` there can be opened like
     any other. A secret under a harmless name still gets a card, so read the path.
   - **Synced folders are recognized** by the names of common services (Google Drive, My Drive,
-    Dropbox, OneDrive, Nextcloud, Syncthing and others) and by the files some of them leave in a
-    folder. One that shows neither is treated as an ordinary folder.
+    Dropbox, OneDrive, Nextcloud, Syncthing and others), by the files Insync and others leave in a
+    folder, and by the kind of file system (rclone, NFS and the like). One that shows none of these
+    is treated as an ordinary folder.
 - **Commands.** `terminal`, also off by default, lets the AI propose a command in the chat panel.
   Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it;
   if a note about memory was waiting for Ctrl+Enter just then, only the click runs it), in a new

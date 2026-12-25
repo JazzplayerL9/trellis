@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::ai_actions::{ActionError, ActionErrorCode, DesktopAction};
 use crate::confirm::CardText;
 use crate::desktop_apps::is_app_id;
+use crate::known_apps::KNOWN_APPS;
 use crate::terminal_command::MAX_SPACE_RUN;
 
 /// Longest path shown on a card, in bytes.
@@ -179,6 +180,8 @@ pub struct ChatScope {
     how: OpenAs,
     /// The folder itself, or the one the documents are directly in.
     folder: String,
+    /// [`Document::folder_stamp`]: another folder in its place is not covered.
+    folder_stamp: String,
 }
 
 /// A document or folder as the compositor found it.
@@ -203,6 +206,10 @@ pub struct Document {
     pub options: Vec<String>,
     /// Changes with the file. Compared only, never shown.
     pub stamp: String,
+    /// Changes when the folder it is directly in, or it itself if it is one, is replaced by
+    /// another. Compared only. Without it nothing can be allowed for a chat.
+    #[serde(default)]
+    pub folder_stamp: String,
 }
 
 fn is_plain(text: &str) -> bool {
@@ -238,11 +245,13 @@ impl Document {
                 (folder, _) => folder,
             },
         };
-        (self.permission() == Permission::Chat).then(|| ChatScope {
+        let possible = self.permission() == Permission::Chat && !self.folder_stamp.is_empty();
+        possible.then(|| ChatScope {
             app: self.app.clone(),
             options: self.options.clone(),
             how: self.how,
             folder: folder.to_owned(),
+            folder_stamp: self.folder_stamp.clone(),
         })
     }
 
@@ -299,6 +308,7 @@ pub struct DocumentOffer {
     pub standing: bool,
 }
 
+/// Said unless the application shows more ([`crate::known_apps::KnownApp::shows_more`]).
 const READS: &str = "The AI can read what it opens, and what it reads goes to its provider";
 
 impl DocumentOffer {
@@ -331,16 +341,12 @@ impl DocumentOffer {
         }
         let chat = document.chat_scope();
         if let Some(scope) = &chat {
-            facts.push(match scope.how {
-                OpenAs::Default | OpenAs::Chosen => (
-                    "\"For this chat\" also covers other plain documents directly in",
-                    scope.folder.clone(),
-                ),
-                OpenAs::Folder | OpenAs::Shell => (
-                    "\"For this chat\" covers opening the same again, until you press New or lock",
-                    scope.folder.clone(),
-                ),
-            });
+            let covers = match scope.how {
+                OpenAs::Default | OpenAs::Chosen => "other plain documents directly in that folder",
+                OpenAs::Folder | OpenAs::Shell => "the same again, until you press New or lock",
+            };
+            // The path is above, and a card that is too high cannot be approved.
+            facts.push(("\"For this chat\" also covers", covers.to_owned()));
         }
         CardText {
             title: self.title(),
@@ -364,7 +370,8 @@ impl DocumentOffer {
 
     fn warnings(&self) -> Vec<&'static str> {
         let document = &self.document;
-        let mut warnings = vec![READS];
+        let known = KNOWN_APPS.iter().find(|known| known.id == document.app);
+        let mut warnings = vec![known.and_then(|known| known.shows_more).unwrap_or(READS)];
         if self.standing {
             warnings.push(
                 "From now on it opens documents in Projects and TrellisWorkspace without asking",
@@ -419,6 +426,7 @@ mod tests {
                 how: OpenAs::Default,
                 options: Vec::new(),
                 stamp: "1".to_owned(),
+                folder_stamp: "2".to_owned(),
             },
             standing,
         }
@@ -553,6 +561,10 @@ mod tests {
             ),
             ("chosen", with(&|d| d.how = OpenAs::Chosen)),
             (
+                "another folder of that name",
+                with(&|d| "3".clone_into(&mut d.folder_stamp)),
+            ),
+            (
                 "the folder itself",
                 with(&|d| {
                     d.how = OpenAs::Folder;
@@ -579,6 +591,45 @@ mod tests {
             shell.chat_scope(),
             at(DocumentPlace::Home, OpenAs::Folder, DocumentRisk::None).chat_scope()
         );
+    }
+
+    #[test]
+    fn a_folder_nobody_identified_is_not_allowed_for_a_chat() {
+        let unknown = Document {
+            folder_stamp: String::new(),
+            ..at(DocumentPlace::Home, OpenAs::Folder, DocumentRisk::None)
+        };
+        assert_eq!(unknown.chat_scope(), None);
+        let card = DocumentOffer {
+            document: unknown,
+            standing: false,
+        }
+        .card_text();
+        assert_eq!(card.chat, None);
+    }
+
+    /// The picture viewer and the file manager show more than what was asked for.
+    #[test]
+    fn the_card_says_what_else_the_application_shows() {
+        for how in [OpenAs::Default, OpenAs::Chosen, OpenAs::Folder] {
+            let warned = |app: &str, words: &str| {
+                let document = Document {
+                    app: app.to_owned(),
+                    ..at(DocumentPlace::Home, how, DocumentRisk::None)
+                };
+                let card = DocumentOffer {
+                    document,
+                    standing: false,
+                }
+                .card_text();
+                card.warnings.iter().any(|warning| warning.contains(words))
+            };
+            assert!(warned("org.kde.gwenview", "all pictures"), "{how:?}");
+            assert!(warned("org.kde.dolphin", "names of all files"), "{how:?}");
+            for words in ["all pictures", "names of all files"] {
+                assert!(!warned("foot", words) && !warned("writer", words));
+            }
+        }
     }
 
     #[test]

@@ -75,6 +75,7 @@ pub mod session_config;
 pub mod speech;
 pub mod state;
 pub mod stay_awake;
+pub mod synced_folders;
 pub mod terminal_command;
 pub mod tool_lifecycle;
 pub mod trusted_folders;

@@ -746,3 +746,59 @@ fn a_folder_that_was_swapped_is_noticed() -> TestResult {
     assert_ne!(now.stamp(), stamp);
     Ok(())
 }
+
+/// What was allowed for a folder is bound to that folder, not to its name.
+#[test]
+fn a_document_says_which_folder_it_is_in() -> TestResult {
+    let home = Home::new("in-folder")?;
+    let folder_of = |path: &str| {
+        home.find(path)
+            .map(|found| found.folder_stamp())
+            .map_err(|c| format!("{c:?}"))
+    };
+    home.write("Documents/x/a.txt", b"hi")?;
+    let first = folder_of("~/Documents/x/a.txt")?;
+    assert_eq!(folder_of("~/Documents/x")?, first, "the folder itself");
+    home.write("Documents/x/b.txt", b"other")?;
+    assert_eq!(folder_of("~/Documents/x/b.txt")?, first);
+    assert_ne!(folder_of("~/Documents")?, first);
+    // The very same file in another folder of that name, first with the old one still there,
+    // then with its number free again.
+    let (x, y) = (home.0.join("Documents/x"), home.0.join("Documents/y"));
+    std::fs::rename(&x, &y)?;
+    std::fs::create_dir(&x)?;
+    std::fs::rename(y.join("a.txt"), x.join("a.txt"))?;
+    let second = folder_of("~/Documents/x/a.txt")?;
+    assert_ne!(second, first);
+    std::fs::remove_dir_all(&x)?;
+    home.write("Documents/x/a.txt", b"hi")?;
+    assert_ne!(folder_of("~/Documents/x/a.txt")?, second);
+    // Directly in the home folder and in a trusted one.
+    home.write("a.txt", b"hi")?;
+    home.write("Projects/a.txt", b"hi")?;
+    assert_eq!(folder_of("~/a.txt")?, folder_of("~/")?);
+    assert_eq!(folder_of("~/Projects/a.txt")?, folder_of("~/Projects")?);
+    Ok(())
+}
+
+#[test]
+fn a_folder_on_a_cloud_mount_or_left_by_insync_counts_as_synced() -> TestResult {
+    let home = Home::new("mounted")?;
+    let mounts = format!(
+        "22 1 0:20 / / rw - ext4 /dev/sda1 rw\n\
+         33 22 0:33 / {}/Files rw - fuse.rclone gdrive: rw\n",
+        home.0.display()
+    );
+    let synced = |path: &str| place::is_synced(&home.0, Path::new(path), &mounts);
+    assert!(synced("Files/a.txt") && synced("Files"));
+    assert!(!synced("Documents/a.txt"));
+    // Settings in the home folder say nothing; what Insync leaves in a folder does.
+    std::fs::create_dir(home.0.join(".dropbox"))?;
+    assert!(!synced("Documents/a.txt"));
+    std::fs::create_dir_all(home.0.join("Papers/.insync-trash"))?;
+    std::fs::create_dir_all(home.0.join("Letters/.tmp.drivedownload"))?;
+    assert!(synced("Papers/a.txt") && synced("Letters/deep/a.txt"));
+    std::fs::create_dir(home.0.join(".stfolder"))?;
+    assert!(synced("Documents/a.txt"), "all of the home folder");
+    Ok(())
+}

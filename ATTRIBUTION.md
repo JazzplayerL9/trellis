@@ -367,6 +367,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | Project / Source | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
 | **Flatpak document portal** (`github.com/flatpak/xdg-desktop-portal`) | LGPL-2.1-or-later *(behaviour only)* | A confined program is handed single files by a trusted part instead of a folder. |
+| **`proc_pid_mountinfo(5)`** (Linux man-pages), and the folders **Insync**, **Google Drive**, **Dropbox**, **Nextcloud**, **ownCloud**, **Syncthing** and **Seafile** make | Documentation, observed names | Telling a synced folder by its name, by what the program leaves in it, or by its file system (`trellis_proto::synced_folders`). No code used. |
 | **`openat2(2)`** (Linux man-pages) | Documentation | `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_XDEV` keep every file access inside the project folder without comparing paths. |
 | **`cap-std`** (`github.com/bytecodealliance/cap-std`) | Apache-2.0 WITH LLVM-exception / Apache-2.0 / MIT *(model only; not used)* | Reaching files only through a directory handle. |
 | **util-linux** `unshare(1)`, Linux man-pages `pid_namespaces(7)`, `pidfd_open(2)` | GPL-2.0-or-later *(run as a program)* / documentation | A process namespace around a limited MCP server, so nothing it started outlives it. |
