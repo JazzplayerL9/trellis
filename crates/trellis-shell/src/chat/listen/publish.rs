@@ -36,6 +36,7 @@ pub struct Listening(Slot);
 
 impl Listening {
     /// Publishes it at `socket`, on another thread.
+    #[must_use]
     pub fn publish(socket: PathBuf, answer: Answer) -> Self {
         let slot: Slot = Arc::new(Mutex::new(Ok(None)));
         let shared = Arc::clone(&slot);
