@@ -411,6 +411,7 @@ a wall.
 [conjure]
 enabled = true                  # false hides every widget
 temporary_hours = 24            # 1 to 720: how long one you did not keep stays after its last change
+step_aside = true               # false leaves floating widgets above a window that covers the whole screen
 ```
 
 The AI may make widgets while `"conjure"` is in `[ai.actions] allow`, at most 8 temporary ones at a
@@ -419,13 +420,27 @@ in the drawer (`Super+Shift+D`) or with `trellis-conjure keep NAME`. Kept widget
 edit one and it changes when you save, add one and it appears, delete one and it is listed under
 "Recently closed" in the drawer. At most 32 widgets are on the screen at once; the folder can hold 256.
 
+`Super+Shift+W` (or `trellis-shell --toggle-widgets`) hides the widgets that are on the screen; the
+next press shows them again. It only hides: what is in your tools and what is on the screen stay as
+they are, hidden widgets run nothing, and one that is conjured or shown meanwhile appears. They stay
+hidden across `trellis-reload`, and are back after you log in again. Like all of Trellis' keys this
+one cannot be changed yet.
+
+With `step_aside`, floating widgets leave the screen once a window has covered all of it for a fifth
+of a second, and return 0.7 seconds after it no longer does. A window counts if it is fullscreen, or
+floating and as large as the screen. Only the screen that the widgets are on matters. Trellis does
+not grant programs that ask for full screen that state yet, so for now these are windows that make
+themselves that large, as many games do. Notifications, the volume overlay and the power menu stay.
+
 A widget that is off the screen runs only while you look at it in the drawer. A timer still ends: its
 script leaves the time and the text with `alert_at`, and the widget process shows the notification
 without running the script, at most a minute late after the computer slept. During Privacy Blackout
 and behind the lock screen it waits, and then says when it was due. A widget that shows its own
 "done" but does not call `alert_at` says nothing while it is out of sight; that includes copies of
-the ready-made "Focus" that you kept before it had this. A temporary widget stays until its timer is
-over; closing it drops the timer.
+the ready-made "Focus" that you kept before it had this. A temporary widget stays until its
+timer has been told; closing it drops the timer. If the notification cannot be shown (`notify-send`
+is missing or fails), it is tried again after 5 seconds, 30 seconds and 2 minutes; then the widget's
+card in the drawer says that the timer ended, until you press "OK, I have seen it".
 
 Going back to a version of Trellis from before the drawer listed widgets (up to commit `ac46b20`)
 needs no step: it reads the same archive. It does not know "in my tools but off the screen", so

@@ -208,6 +208,8 @@ pub enum CompositorAction {
     OpenNotePopup,
     /// Open or close the drawer of the user's widgets (`Super+Shift+D`).
     SpawnDrawer,
+    /// Hide every desktop widget or bring them back (`Super+Shift+W`).
+    ToggleWidgets,
     /// Lock the active Wayland session via `trellis-shell --lock` (`Super+Shift+L`).
     LockSession,
     /// Toggle a named scratchpad slot.
@@ -258,6 +260,9 @@ pub enum ActionOutcome {
     NotePopupRequested(Option<NoteTarget>),
     /// Request the Wayland frontend to open or close the drawer (`Super+Shift+D`).
     SpawnDrawerRequested,
+    /// Request the Wayland frontend to have the widgets hidden or brought back
+    /// (`Super+Shift+W`).
+    ToggleWidgetsRequested,
     /// Request the Wayland frontend to lock the session via `trellis-shell --lock`.
     LockSessionRequested,
     /// Forward an immutable shell/supervisor escape hatch signal (safe mode, AI console, etc.).
@@ -277,6 +282,9 @@ pub enum ActionOutcome {
 
 /// The chord for [`CompositorAction::SpawnDrawer`], as log messages name it.
 pub const DRAWER_SHORTCUT: &str = "Super+Shift+D";
+
+/// The chord for [`CompositorAction::ToggleWidgets`], as log messages name it.
+pub const WIDGETS_SHORTCUT: &str = "Super+Shift+W";
 
 /// Resolves a physical or simulated `(KeyModifiers, KeySymbol)` chord into a
 /// [`CompositorAction`].
@@ -339,6 +347,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false, KeySymbol::Letter('r' | 'R')) => Some(CompositorAction::SpawnLauncher),
         (false, false, KeySymbol::Letter('n' | 'N')) => Some(CompositorAction::OpenNotePopup),
         (false, true, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::SpawnDrawer),
+        (false, true, KeySymbol::Letter('w' | 'W')) => Some(CompositorAction::ToggleWidgets),
         (false, true, KeySymbol::Letter('a' | 'A')) => {
             Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Idle))
         }
@@ -544,19 +553,21 @@ mod tests {
     }
 
     #[test]
-    fn the_logged_drawer_shortcut_is_the_one_that_opens_it() -> Result<(), &'static str> {
-        let (mods, key) = DRAWER_SHORTCUT.rsplit_once('+').ok_or("no modifiers")?;
-        let mods = match mods {
-            "Super" => KeyModifiers::SUPER,
-            "Super+Shift" => KeyModifiers::SUPER_SHIFT,
-            "Super+Ctrl" => KeyModifiers::SUPER_CTRL,
-            _ => return Err("unknown modifiers"),
-        };
-        let key = key.chars().next().ok_or("no key")?.to_ascii_lowercase();
-        assert_eq!(
-            resolve_keybind(mods, KeySymbol::Letter(key)),
-            Some(CompositorAction::SpawnDrawer)
-        );
+    fn the_logged_shortcuts_are_the_ones_that_work() -> Result<(), &'static str> {
+        for (shortcut, action) in [
+            (DRAWER_SHORTCUT, CompositorAction::SpawnDrawer),
+            (WIDGETS_SHORTCUT, CompositorAction::ToggleWidgets),
+        ] {
+            let (mods, key) = shortcut.rsplit_once('+').ok_or("no modifiers")?;
+            let mods = match mods {
+                "Super" => KeyModifiers::SUPER,
+                "Super+Shift" => KeyModifiers::SUPER_SHIFT,
+                "Super+Ctrl" => KeyModifiers::SUPER_CTRL,
+                _ => return Err("unknown modifiers"),
+            };
+            let key = key.chars().next().ok_or("no key")?.to_ascii_lowercase();
+            assert_eq!(resolve_keybind(mods, KeySymbol::Letter(key)), Some(action));
+        }
         Ok(())
     }
 
@@ -584,6 +595,7 @@ mod tests {
             (s, Letter('r'), A::SpawnLauncher),
             (s, Letter('n'), A::OpenNotePopup),
             (ss, Letter('d'), A::SpawnDrawer),
+            (ss, Letter('w'), A::ToggleWidgets),
             (ss, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Idle)),
             (sc, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Sleep)),
             (ss, Letter('b'), A::BlankScreens),

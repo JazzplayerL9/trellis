@@ -580,35 +580,123 @@ fn a_timer_ends_wherever_its_widget_is() -> TestResult {
         arg: Some(serde_json::json!(seconds)),
     };
     f.click(id, &go(60));
-    let seen = f.desk.fingerprint(script);
-    act(&mut f, id, &Act::ToolsOnly { seen })?;
+    f.desk.store().hide(id)?;
+    f.desk.reload(f.start)?;
     let wall = |ms: i64| (f.wall + chrono::TimeDelta::milliseconds(ms)).to_utc();
     let (early, due, later) = (wall(0), wall(60_000), wall(90_000));
     // 14:30:05.250 to 14:31:05.
     assert_eq!(
-        f.desk.next_alert(early),
+        f.desk.next_alert(early, f.start),
         Some(Duration::from_millis(59_750))
     );
     assert_eq!(f.next(), None, "no script wakes for it");
-    assert_eq!(f.desk.take_alerts(early), []);
+    assert_eq!(f.desk.due_alerts(early, f.start), []);
 
     // Nothing of the widgets is said behind the lock; it waits.
     let mut locked = StateSnapshot::default();
     locked.privacy.session_locked = true;
     f.desk.set_snapshot(locked, f.start);
-    assert_eq!(f.desk.take_alerts(due), []);
+    assert_eq!(f.desk.due_alerts(due, f.start), []);
+    // Its own time has long passed by then: it stays for this.
+    f.desk
+        .store()
+        .put_away_expired(chrono::Utc::now() + chrono::TimeDelta::days(3))?;
+    f.desk.reload(f.start)?;
     f.desk.set_snapshot(StateSnapshot::default(), f.start);
-    let told = f.desk.take_alerts(later);
+    let told = f.desk.due_alerts(later, f.start);
     assert!(
-        matches!(told.as_slice(), [(title, alert)] if title == "Timer" && alert.text == "Tea"),
+        matches!(told.as_slice(), [(_, title, alert)] if title == "Timer" && alert.text == "Tea"),
         "{told:?}"
     );
-    assert_eq!(f.desk.take_alerts(later), [], "once");
+    assert_eq!(f.desk.due_alerts(later, f.start), [], "once");
+    let (_, _, alert) = told.first().ok_or("none")?.clone();
+
+    // The program failed: it is still set, and tried again until only the drawer is left.
+    let mut now = f.start;
+    for wait in super::super::alerts::RETRY {
+        f.desk.alert_told(id, &alert, false, now);
+        assert_eq!(f.desk.next_alert(later, now), Some(wait));
+        assert!(f.desk.store().find("timer")?.storage.alert().is_some());
+        now += wait;
+        assert_eq!(f.desk.due_alerts(later, now).len(), 1);
+    }
+    f.desk.alert_told(id, &alert, false, now);
+    assert_eq!(f.desk.next_alert(later, now), None);
+    let missed = |f: &Fixture| f.desk.items().first().and_then(|i| f.desk.missed_alert(i));
+    assert_eq!(missed(&f), Some(alert.clone()));
+    act(&mut f, id, &Act::AlertSeen { at: alert.at - 1 })?;
+    assert!(missed(&f).is_some(), "another one was meant");
+    act(&mut f, id, &Act::AlertSeen { at: alert.at })?;
+    assert_eq!(missed(&f), None);
+    assert_eq!(f.desk.due_alerts(later, now), []);
+
+    // Told, it is over.
+    f.click(id, &go(60));
+    assert_eq!(f.desk.due_alerts(later, now).len(), 1);
+    f.desk.alert_told(id, &alert, true, now);
     f.desk.reload(f.start)?;
-    assert_eq!(f.desk.next_alert(later), None, "also after a restart");
+    assert_eq!(f.desk.next_alert(later, now), None, "also after a restart");
 
     f.click(id, &go(60));
     f.click(id, &button("stop"));
-    assert_eq!(f.desk.next_alert(early), None);
+    assert_eq!(f.desk.next_alert(early, now), None);
+    Ok(())
+}
+
+#[test]
+fn hidden_widgets_run_nothing_and_are_otherwise_as_they_were() -> TestResult {
+    let mut f = Fixture::new("hidden")?;
+    let script = "refresh_every(1);\nui_label(format_time(\"%S\"))";
+    let clock = f.add("Clock", script)?;
+    let before = f.desk.store().find("clock")?;
+    f.run(0);
+    assert_eq!(f.desk.hide_all(), 1);
+    assert_eq!(f.next(), None);
+    f.run(5000);
+    assert_eq!(f.text(clock), "05");
+    assert_eq!(f.desk.store().find("clock")?, before);
+
+    // One that comes later is there.
+    let later = f.add("Later", "ui_label(1)")?;
+    let shown = |f: &Fixture| -> Vec<i64> {
+        let items = f.desk.items().iter();
+        items
+            .filter(|i| f.desk.is_shown(i))
+            .map(|i| i.widget.id)
+            .collect()
+    };
+    assert_eq!(shown(&f), [later]);
+    f.desk.bring_back();
+    assert_eq!(shown(&f), [clock, later]);
+    f.run(7000);
+    assert_eq!(f.text(clock), "12");
+
+    // Taken off the screen while hidden, and put there again: the user wants to see it.
+    f.desk.hide_all();
+    act(&mut f, clock, &Act::Close)?;
+    f.desk.undo(f.start)?;
+    assert_eq!(shown(&f), [clock]);
+    f.desk.hide_all();
+    act(&mut f, later, &Act::Show)?;
+    assert_eq!(shown(&f), [later]);
+    Ok(())
+}
+
+#[test]
+fn only_floating_widgets_make_way() -> TestResult {
+    let mut f = Fixture::new("aside")?;
+    let float = f.add("Float", "refresh_every(1); ui_label(1)")?;
+    let behind = f.add("Behind", "ui_label(1)")?;
+    act(&mut f, float, &Act::Float(true))?;
+    f.run(0);
+    f.desk.set_aside(true);
+    let shown = |f: &Fixture, id| {
+        let item = f.desk.items().iter().find(|i| i.widget.id == id);
+        item.is_some_and(|i| f.desk.is_shown(i))
+    };
+    assert!(!shown(&f, float) && shown(&f, behind));
+    assert_eq!(f.next(), None, "it runs nothing");
+    f.desk.set_aside(false);
+    assert!(shown(&f, float));
     Ok(())
 }

@@ -45,6 +45,26 @@ const fn on(id: i64, button: Button) -> Target {
 }
 
 #[test]
+fn a_timer_nobody_was_told_of_is_noted_by_the_user() {
+    let missed = Tool {
+        missed: Some(crate::gallery::wire::Missed {
+            at: 5,
+            ..Default::default()
+        }),
+        ..tool(1, false, false)
+    };
+    assert_eq!(
+        tool_buttons(&missed, false).first(),
+        Some(&vec![Button::Seen])
+    );
+    let mut model = open(reply(vec![missed, tool(2, false, false)]));
+    let mut press = |id, button| model.activate(on(id, button), later());
+    assert_eq!(press(1, Button::Seen), told(1, Act::AlertSeen { at: 5 }));
+    assert_eq!(press(2, Button::Seen), None);
+    assert_eq!(press(2, Button::Close), told(2, Act::Close));
+}
+
+#[test]
 fn every_button_asks_for_what_it_says() {
     let mut floating = tool(3, true, true);
     (floating.floats, floating.changed_by_ai) = (true, true);
@@ -104,6 +124,11 @@ fn each_widget_offers_what_applies() {
     assert_eq!(
         offered(&changed).get(..2),
         Some(&[Button::KeepChange, Button::UndoChange][..])
+    );
+    // Neither kept nor on the screen: it can be put away all the same.
+    assert_eq!(
+        offered(&tool(1, false, false)),
+        [Button::Open, Button::Keep, Button::Screen, Button::Close]
     );
     assert_eq!(tool_buttons(&tool(1, true, true), true).len(), 4);
     assert_eq!(tool_buttons(&tool(1, true, false), true).len(), 1);
@@ -519,4 +544,20 @@ fn another_script_in_the_open_widget_is_announced_and_takes_no_click_yet() {
     model.activate(Target::Back, ms(5000));
     model.activate(on(1, Button::Open), ms(9000));
     assert!(!model.changed_since);
+}
+
+#[test]
+fn hidden_widgets_can_be_brought_back_from_the_drawer() {
+    let mut lists = reply(vec![tool(1, true, true)]);
+    let shown = open(lists.clone());
+    assert!(!shown.rows().concat().contains(&Target::BringBack));
+    lists.hidden = true;
+    let mut model = open(lists);
+    model.move_row(true);
+    assert_eq!(model.focus(), Target::BringBack);
+    let back = Effect::Tell(Request::HideAll(Some(false)));
+    assert_eq!(
+        model.activate(Target::BringBack, Instant::now()),
+        Some(back)
+    );
 }

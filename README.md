@@ -138,6 +138,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Space` | AI chat panel, open or close |
 | `Super+N` | Note about this window, for the Workshop |
 | `Super+Shift+D` | The drawer with your widgets, open or close |
+| `Super+Shift+W` | Hide all widgets, or bring them back |
 | `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |
 | **Session** | |
 | `Super+Shift+P` | Privacy Blackout on or off |
@@ -226,6 +227,9 @@ changes in the same conversation.
   for a new one that way. It is the same widget in both places: what you start in the drawer goes
   on when you put it on the screen.
 - A timer ends with a notification that names the widget, also when the drawer is closed.
+- `Super+Shift+W` hides all widgets and brings the same ones back. One you conjure meanwhile still
+  appears. The drawer says that they are hidden and can bring them back too.
+- Floating widgets step aside while a window covers the whole screen, and return after it.
 - A widget you do not keep closes 24 hours after its last change. The drawer lists it under
   "Recently closed", where you can bring it back or keep it.
 - Deleting is a button in the drawer, and can be undone for a day: deleted widgets are listed there

@@ -16,13 +16,14 @@ use chrono::{DateTime, Local, Utc};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use trellis_proto::is_twelve_hour_clock;
 use trellis_rhai_host::Widget;
+use trellis_rhai_host::storage::Alert;
 use trellis_rhai_host::widgets::{DELETED_FOR, MAX_STORED_TEMPORARY, StoredWidget};
 
-use super::{App, Incoming, Output};
+use super::{App, Incoming, Output, due_time};
 use crate::gallery::ready;
 use crate::gallery::wire::{
-    Act, Closed, MAX_LISTED, MAX_PICTURES, Ready, Reply, Request, State, Timed, Tool, Wanted,
-    read_request, write_reply,
+    Act, Closed, MAX_LISTED, MAX_PICTURES, Missed, Ready, Reply, Request, State, Timed, Tool,
+    Wanted, read_request, write_reply,
 };
 use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::widgets::desk::Move;
@@ -193,6 +194,7 @@ impl App {
             }
             Request::Do { id, act } => Some(self.act(*id, act, now)),
             Request::Add { title, on_screen } => Some(self.desk.add_ready(title, *on_screen, now)),
+            Request::HideAll(hide) => Some(Ok(self.hide_all(*hide))),
             Request::Undo => {
                 let undone = self.desk.undo(now);
                 self.follow_places();
@@ -208,6 +210,20 @@ impl App {
             reply.said = Some(done.unwrap_or_else(|why| why));
         }
         reply
+    }
+
+    /// Hides every widget, or brings them back; without a word on which, the other of the two.
+    fn hide_all(&mut self, hide: Option<bool>) -> String {
+        if hide.unwrap_or_else(|| self.desk.away().is_empty()) {
+            match self.desk.hide_all() {
+                0 => "There is no widget on the screen to hide.".to_owned(),
+                1 => "Your widget is hidden".to_owned(),
+                n => format!("Your {n} widgets are hidden"),
+            }
+        } else {
+            self.desk.bring_back();
+            "Your widgets are back".to_owned()
+        }
     }
 
     /// Carries out `act` on the widget `id`: from its own menu or from the drawer.
@@ -234,7 +250,13 @@ impl App {
 
     fn lists(&self) -> Reply {
         let now = Utc::now();
-        let tool = |widget: &Widget| Tool {
+        let twelve_hour = is_twelve_hour_clock(&self.desk.snapshot().config.bar.clock_format);
+        let missed = |alert: Alert| Missed {
+            at: alert.at,
+            when: due_time(&alert, twelve_hour),
+            text: alert.text,
+        };
+        let tool = |widget: &Widget, hidden: bool, untold: Option<Alert>| Tool {
             id: widget.id,
             title: widget.title.clone(),
             about: if widget.description.trim() == widget.title {
@@ -244,15 +266,27 @@ impl App {
             },
             kept: widget.kept,
             on_screen: widget.on_screen,
+            hidden,
             floats: widget.on_top,
             changed_by_ai: widget.changed_by_ai,
             hours_left: widget
                 .expires_at
+                // Past that it waits for its timer to be told.
+                .filter(|at| *at > now)
                 .map(|at| u32::try_from((at - now).num_hours() + 1).unwrap_or(0)),
             trouble: widget.error.is_some(),
+            missed: untold.map(missed),
             seen: self.desk.fingerprint(&widget.script),
         };
-        let tools: Vec<Tool> = self.desk.items().iter().map(|i| tool(&i.widget)).collect();
+        let tools: Vec<Tool> = self
+            .desk
+            .items()
+            .iter()
+            .map(|i| {
+                let hidden = i.widget.on_screen && !self.desk.is_shown(i);
+                tool(&i.widget, hidden, self.desk.missed_alert(i))
+            })
+            .collect();
         let ready = ready::ALL
             .iter()
             .zip(0..)
@@ -265,6 +299,7 @@ impl App {
             .collect();
         Reply {
             state: State::Ready,
+            hidden: !self.desk.away().is_empty(),
             tools,
             closed: closed(self.desk.store().stored(u32::MAX).unwrap_or_default(), now),
             deleted: self.deleted(),

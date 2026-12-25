@@ -523,17 +523,16 @@ impl WidgetStore {
         Ok(candidate)
     }
 
-    /// Puts away the temporary widgets whose time is up, but lets one with a timer running finish
-    /// first. Returns when the next one is due.
+    /// Puts away the temporary widgets whose time is up. One with an alert that has not been told
+    /// stays until it has. Returns when the next one is due.
     ///
     /// # Errors
     /// [`RhaiHostError::Sqlite`].
     pub fn put_away_expired(&self, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>> {
         let mut next: Option<DateTime<Utc>> = None;
         for widget in self.active()? {
-            let timer = widget.storage.alert();
-            let timer = timer.and_then(|a| DateTime::from_timestamp(a.at.saturating_add(1), 0));
-            match widget.expires_at.map(|at| timer.map_or(at, |t| t.max(at))) {
+            let untold = widget.storage.alert().is_some();
+            match widget.expires_at.filter(|_| !untold) {
                 Some(at) if at <= now => {
                     self.close(&widget.slug)?;
                 }

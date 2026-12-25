@@ -395,6 +395,7 @@ impl Draw<'_> {
             self.text(&mut block, (x, y), &text, small, color);
             y += self.line_height(small);
         }
+        y = self.missed(&mut block, tool, (x, y, room));
         let left = (well.y + well.h).saturating_sub(y) / self.line_height(small).max(1);
         let lines = usize::try_from(left).unwrap_or(0).min(3);
         if lines > 0 {
@@ -434,6 +435,13 @@ impl Draw<'_> {
             } + gap;
         }
         y.saturating_sub(gap)
+    }
+
+    /// Says that the widgets are hidden, with the way back.
+    fn hidden(&self, width: u32) -> Block {
+        let button = ("Bring them back", Target::BringBack);
+        let how = "Super+Shift+W hides them and brings them back";
+        self.put_away("Your widgets are hidden", how, &[button], width)
     }
 
     /// The widget that is used inside the drawer: a frame of the drawer's with its picture, and
@@ -488,11 +496,30 @@ impl Draw<'_> {
         let standing = format!("{mark} \u{b7} {}", standing(tool));
         let standing = look.text.ellipsize(&standing, small, width);
         self.text(&mut block, (0, y), &standing, small, color);
-        y += self.line_height(small) + look.px(6);
+        y += self.line_height(small);
+        y = self.missed(&mut block, tool, (0, y, width)) + look.px(6);
         let placing = self.model.placing == Some(tool.id);
         let lines = open_buttons(tool, placing);
         block.height = self.rows(&mut block, tool, lines, (y, 0, width)) + look.px(4);
         block
+    }
+
+    /// Says at `(x, y)` that the timer of `tool` ended, if no notification did; returns where
+    /// that ends. The widget's own words are in quotation marks.
+    fn missed(&self, block: &mut Block, tool: &Tool, (x, mut y, room): (u32, u32, u32)) -> u32 {
+        let Some(missed) = &tool.missed else {
+            return y;
+        };
+        let small = self.small();
+        let text = format!(
+            "Its timer ended at {}: \u{201c}{}\u{201d}",
+            missed.when, missed.text
+        );
+        for line in wrapped(self.look, &text, small, room, 6) {
+            self.text(block, (x, y), &line, small, self.look.theme.urgent);
+            y += self.line_height(small);
+        }
+        y
     }
 
     /// Three places side by side, laid out like the screen they stand for.
@@ -633,6 +660,9 @@ impl Draw<'_> {
             return vec![(gap, self.open(tool, width))];
         }
         let mut out = Vec::new();
+        if lists.hidden {
+            out.push((gap, self.hidden(width)));
+        }
         out.push((0, self.heading("Your widgets")));
         if lists.tools.is_empty() {
             let hint = "None yet. Ask for one above, or add one of the ready-made ones below.";
@@ -879,7 +909,9 @@ impl Draw<'_> {
 }
 
 const fn on_screen_mark(tool: &Tool, theme: &ResolvedTheme) -> (&'static str, Color32) {
-    if tool.on_screen {
+    if tool.hidden {
+        ("\u{25d0} On screen, hidden now", theme.accent)
+    } else if tool.on_screen {
         ("\u{25cf} On screen", theme.accent)
     } else {
         ("\u{25cb} Off screen", theme.muted)
@@ -914,6 +946,8 @@ fn label(button: Button, tool: &Tool) -> &'static str {
         Button::Float if tool.floats => "Put behind",
         Button::Float => "Float",
         Button::Delete => "Delete",
+        Button::Close => "Close",
+        Button::Seen => "OK, I have seen it",
         Button::Restore => "Bring back",
     }
 }

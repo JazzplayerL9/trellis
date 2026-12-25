@@ -44,4 +44,23 @@ pub mod ready;
 pub mod view;
 pub mod wire;
 
+/// `trellis-shell --toggle-widgets` (`Super+Shift+W`): hides every widget of the display, or
+/// brings them back. Returns what happened, in words.
+///
+/// # Errors
+/// The I/O error if the widget process is not there.
+pub fn toggle_widgets(wayland_socket: Option<&std::path::Path>) -> std::io::Result<String> {
+    let display = wayland_socket.map_or_else(
+        || std::env::var("WAYLAND_DISPLAY").unwrap_or_default(),
+        |path| path.to_string_lossy().into_owned(),
+    );
+    let runtime_dir = trellis_proto::runtime_paths::runtime_base_dir()?;
+    trellis_proto::runtime_paths::verify_private_dir(&runtime_dir)?;
+    let socket = wire::socket_path(&runtime_dir, &display);
+    let reply = wire::ask(&socket, &wire::Request::HideAll(None))?;
+    Ok(reply
+        .said
+        .unwrap_or_else(|| "The widgets are not shown now anyway.".to_owned()))
+}
+
 pub use app::{DRAWER_NAMESPACE, DrawerError, run_drawer};
