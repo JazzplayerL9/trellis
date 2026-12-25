@@ -285,26 +285,30 @@ fn nesting_is_limited_exactly() {
 }
 
 #[test]
-fn nothing_runs_in_a_blackout() -> TestResult {
+fn nothing_runs_in_a_blackout_or_behind_the_lock() -> TestResult {
     let host = RhaiHost::default();
     let script = host.compile("fn act() { } ui_button(\"Go\", \"act\")")?;
-    let snapshot = StateSnapshot {
-        privacy: PrivacyState {
-            active: true,
-            ..PrivacyState::default()
-        },
-        ..StateSnapshot::default()
-    };
-    let input = WidgetInput::new(&snapshot, &SystemReadings::default());
     let blocked = |r: Result<(), RhaiHostError>| {
         assert!(
             matches!(r, Err(RhaiHostError::BlockedByPrivacyBlackout)),
             "{r:?}"
         );
     };
-    blocked(host.draw(&script, &input).map(drop));
-    blocked(host.act(&script, &input, "act", None).map(drop));
-    blocked(host.check(&script, &input).map(drop));
+    for (active, session_locked) in [(true, false), (false, true)] {
+        let snapshot = StateSnapshot {
+            privacy: PrivacyState {
+                active,
+                session_locked,
+                ..PrivacyState::default()
+            },
+            ..StateSnapshot::default()
+        };
+        let input = WidgetInput::new(&snapshot, &SystemReadings::default());
+        blocked(host.draw(&script, &input).map(drop));
+        blocked(host.act(&script, &input, "act", None).map(drop));
+        blocked(host.check(&script, &input).map(drop));
+        blocked(host.render_sprout("ui_label(1)", &snapshot).map(drop));
+    }
     Ok(())
 }
 

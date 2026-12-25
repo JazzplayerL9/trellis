@@ -21,6 +21,9 @@ const MAX_STATUS: usize = 400;
 /// or key that was meant for what was there before must not hit what is there now.
 const HOLD: Duration = Duration::from_millis(300);
 
+/// How long the drawer says why a click did nothing.
+const NOT_YET: Duration = Duration::from_secs(2);
+
 /// A control on one widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Button {
@@ -106,6 +109,17 @@ pub enum Asking {
     Failed(String),
 }
 
+/// Why the widget process gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Silence {
+    /// It is not running.
+    NotRunning,
+    /// It is there, but took too long.
+    Late,
+    /// A change waited so long for its turn that it was not sent at all.
+    NotSent,
+}
+
 /// The state of the drawer.
 #[derive(Debug, Default)]
 pub struct Model {
@@ -118,13 +132,15 @@ pub struct Model {
     /// The widget process's last answer; `None` before the first and while it is not there.
     pub reply: Option<Reply>,
     /// The widget process does not answer.
-    pub missing: bool,
+    pub missing: Option<Silence>,
     /// Pictures by widget.
     pub pictures: HashMap<i64, Picture>,
     /// The widget whose choice of places is open.
     pub placing: Option<i64>,
     /// What came of the last change, and whether it was refused.
     pub said: Option<(String, bool)>,
+    /// Why the last click did nothing, until the time beside it.
+    pub not_yet: Option<(&'static str, Instant)>,
     /// The control under the pointer.
     pub hover: Option<Target>,
     /// Scroll this into view with the next frame.
@@ -157,6 +173,11 @@ fn cleaned(mut reply: Reply) -> Reply {
         *text = clean_line(text, MAX_STATUS);
     }
     reply
+}
+
+/// Whether `target` is one of the lists', which can change under the pointer.
+pub(super) const fn changes_a_widget(target: &Target) -> bool {
+    matches!(target, Target::Add(_) | Target::Widget(_, _))
 }
 
 impl Model {
@@ -313,11 +334,29 @@ impl Model {
         self.held_until = Some(now + HOLD);
     }
 
+    /// Says for a moment why a click did nothing.
+    pub fn say_not_yet(&mut self, why: &'static str, now: Instant) {
+        self.not_yet = Some((why, now + NOT_YET));
+    }
+
+    /// Forgets [`Self::not_yet`] when its time is up: returns whether it just was, or else how
+    /// long that takes.
+    pub fn forget_not_yet(&mut self, now: Instant) -> (bool, Option<Duration>) {
+        let left = self
+            .not_yet
+            .map(|(_, until)| until.saturating_duration_since(now));
+        if left == Some(Duration::ZERO) {
+            self.not_yet = None;
+            return (true, None);
+        }
+        (false, left)
+    }
+
     /// Does what `target` is for.
     pub fn activate(&mut self, target: Target, now: Instant) -> Option<Effect> {
         // Undo stays where it is, and takes back the user's own last step whatever the AI does.
-        let changes = matches!(target, Target::Add(_) | Target::Widget(_, _));
-        if changes && self.held_until.is_some_and(|until| now < until) {
+        if changes_a_widget(&target) && self.held_until.is_some_and(|until| now < until) {
+            self.say_not_yet("Not yet: the list has just changed.", now);
             return None;
         }
         match target {
@@ -423,15 +462,18 @@ impl Model {
     /// What there is to activate, and on what script it would act.
     fn offered(&self) -> (Vec<Vec<Target>>, Vec<u64>) {
         let seen = self.lists().map(|l| l.tools.iter().map(|t| t.seen));
-        (self.rows(), seen.into_iter().flatten().collect())
+        let mut rows = self.rows();
+        // The others stay where they are.
+        rows.retain(|row| row.iter().all(changes_a_widget));
+        (rows, seen.into_iter().flatten().collect())
     }
 
     /// Takes the widget process's answer. Returns whether anything on view changed.
     pub fn take(&mut self, reply: Reply, now: Instant) -> bool {
         let mut reply = cleaned(reply);
         let before = self.offered();
-        let mut changed = !reply.pictures.is_empty() || self.missing;
-        self.missing = false;
+        let mut changed = !reply.pictures.is_empty() || self.missing.is_some();
+        self.missing = None;
         if let Some(said) = reply.said.take() {
             self.said = Some((said, reply.refused));
             changed = true;
@@ -463,10 +505,23 @@ impl Model {
         changed
     }
 
-    /// The widget process did not answer. Returns whether that is news.
-    pub fn lost(&mut self) -> bool {
-        let news = !self.missing;
-        self.missing = true;
+    /// A change got no answer, for this reason.
+    pub fn change_failed(&mut self, why: Silence) {
+        let text = match why {
+            Silence::NotRunning => {
+                self.lost(why);
+                return;
+            }
+            Silence::Late => "The widgets did not answer in time. Check above whether it was done.",
+            Silence::NotSent => "Not done: the widgets were busy for too long. Try again.",
+        };
+        self.said = Some((text.to_owned(), true));
+    }
+
+    /// The widget process did not answer a look. Returns whether that is news.
+    pub fn lost(&mut self, why: Silence) -> bool {
+        let news = self.missing != Some(why);
+        self.missing = Some(why);
         self.reply = None;
         self.pictures.clear();
         self.keep_focus();
@@ -481,10 +536,11 @@ impl Model {
             self.reply = None;
             self.pictures.clear();
             self.said = None;
+            self.not_yet = None;
             self.placing = None;
             self.hover = None;
         }
-        if gate == Gate::Blackout {
+        if matches!(gate, Gate::Blackout | Gate::Locked) {
             self.asking = Asking::Idle;
         }
         changed

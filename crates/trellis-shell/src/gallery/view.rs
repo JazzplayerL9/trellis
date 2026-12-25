@@ -12,7 +12,7 @@
 
 use egui::Color32;
 
-use super::model::{Asking, Button, CLOSED_BUTTONS, Gate, Model, Target, tool_buttons};
+use super::model::{Asking, Button, CLOSED_BUTTONS, Gate, Model, Silence, Target, tool_buttons};
 use super::wire::{Closed, PREVIEW, Picture, Ready, State, Tool};
 use crate::canvas::Canvas;
 use crate::chat::fonts::Fonts;
@@ -62,6 +62,10 @@ pub struct View {
     fonts: Option<Fonts>,
     hits: Vec<(Area, Target)>,
     wells: Vec<(Area, i64)>,
+    /// Where the lists' controls are, had they not been scrolled, and whose places are open.
+    laid: Vec<(u32, u32, Target)>,
+    placing: Option<i64>,
+    moved: bool,
 }
 
 impl View {
@@ -91,6 +95,30 @@ impl View {
     #[must_use]
     pub fn wells(&self) -> &[(Area, i64)] {
         &self.wells
+    }
+
+    /// Whether the last frame moved controls that were on view, other than because the user
+    /// scrolled or opened a choice of places.
+    #[must_use]
+    pub const fn has_moved(&self) -> bool {
+        self.moved
+    }
+
+    /// Notes where the lists' controls are, `top` pixels down and further.
+    fn note_layout(&mut self, blocks: &[(u32, Block)], top: u32, placing: Option<i64>) {
+        let laid = blocks.iter().flat_map(|(at, block)| {
+            let hits = block.hits.iter();
+            hits.map(move |(area, target)| (area.x, top + at + area.y, *target))
+        });
+        let laid: Vec<_> = laid.collect();
+        let was_seen = |target| self.hits.iter().any(|(_, seen)| *seen == target);
+        let same_places = placing == self.placing;
+        self.moved = same_places
+            && self
+                .laid
+                .iter()
+                .any(|was| was_seen(was.2) && !laid.contains(was));
+        (self.laid, self.placing) = (laid, placing);
     }
 
     /// Scrolls the lists down by `pixels` buffer pixels, or up.
@@ -514,8 +542,11 @@ impl Draw<'_> {
                     "Widgets are turned off. Set enabled = true under [conjure] \
                                       in trellis.toml to show them."
                 }
-                Gate::Open if self.model.missing => {
+                Gate::Open if self.model.missing == Some(Silence::NotRunning) => {
                     "The widget process is not running. trellis-reload starts it."
+                }
+                Gate::Open if self.model.missing.is_some() => {
+                    "The widgets are slow to answer. Still asking\u{2026}"
                 }
                 // The answer is under way.
                 Gate::Waiting | Gate::Open => return Vec::new(),
@@ -707,8 +738,15 @@ impl Draw<'_> {
     fn foot(&self, width: u32) -> Block {
         let mut block = Block::default();
         let undo = self.model.lists().and_then(|l| l.undo.as_deref());
-        let refused = self.model.said.as_ref().filter(|(_, refused)| *refused);
-        let said = self.model.said.as_ref().map(|(text, _)| text.as_str());
+        let said = self
+            .model
+            .said
+            .as_ref()
+            .map(|(text, no)| (text.as_str(), *no));
+        let not_yet = self.model.not_yet.map(|(text, _)| (text, true));
+        let said = not_yet.or(said);
+        let refused = said.is_some_and(|(_, refused)| refused);
+        let said = said.map(|(text, _)| text);
         let Some(text) = said.or(undo).filter(|_| self.model.lists().is_some()) else {
             return block;
         };
@@ -737,11 +775,7 @@ impl Draw<'_> {
             self.button(&mut block, area, "Undo", Target::Undo);
             taken = w + look.px(GAP);
         }
-        let color = if refused.is_some() {
-            theme.urgent
-        } else {
-            theme.muted
-        };
+        let color = if refused { theme.urgent } else { theme.muted };
         let small = self.small();
         let room = width.saturating_sub(pad * 2 + taken);
         let lines = wrapped(look, text, small, room, 2);
@@ -881,6 +915,7 @@ pub fn render(
         view.show(*at, at + block.height + look.px(GAP));
     }
     view.scroll_by(0.0);
+    view.note_layout(&blocks, top, model.placing);
     (view.hits, view.wells) = (Vec::new(), Vec::new());
     lists(&mut canvas, (look, model), view, blocks, (top, bottom));
     let mut hits = put(&mut canvas, look, head, (0, 0)).0;

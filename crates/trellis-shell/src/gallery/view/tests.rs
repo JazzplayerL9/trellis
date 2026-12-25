@@ -279,3 +279,27 @@ fn text_wraps_at_words_and_ends_with_an_ellipsis() -> Result<(), TextError> {
     assert_eq!(wrapped(&rig.look, "one", 16.0, 70, 1), ["one"]);
     Ok(())
 }
+
+/// What the AI says pushes the lists down only when it takes another line.
+#[test]
+fn a_frame_knows_whether_it_moved_the_lists() -> Result<(), TextError> {
+    let mut rig = Rig::new(3, 1, 700)?;
+    rig.draw(None);
+    assert!(!rig.view.has_moved(), "the first");
+    rig.model.asking = Asking::Running("Thinking".to_owned());
+    rig.draw(None);
+    assert!(rig.view.has_moved(), "a button came");
+    rig.model.asking = Asking::Running("Writing".to_owned());
+    rig.draw(None);
+    assert!(!rig.view.has_moved(), "other words in the same place");
+    rig.view.scroll_by(60.0);
+    rig.draw(None);
+    assert!(!rig.view.has_moved(), "the user scrolled");
+    rig.model.placing = Some(2);
+    rig.draw(None);
+    assert!(!rig.view.has_moved(), "the user opened it");
+    rig.model.asking = Asking::Answered("long ".repeat(60));
+    rig.draw(None);
+    assert!(rig.view.has_moved());
+    Ok(())
+}

@@ -35,7 +35,7 @@ use trellis_proto::chat_signal::{ChatAction, ChatSignal};
 use trellis_proto::conjure::wish_prompt;
 use xkbcommon::xkb::keysyms as k;
 
-use super::model::{Effect, Gate, Model, Target};
+use super::model::{Effect, Gate, Model, Silence, Target};
 use super::view::{View, render};
 use super::wire::{Reply, Request, ask, socket_path};
 use crate::chat::app::TEXT_MIMES;
@@ -100,7 +100,7 @@ enum Incoming {
     /// The supervisor's state changed.
     State,
     /// The widget process answered a change (`true`) or a look, or could not be reached.
-    Reply(bool, io::Result<Reply>),
+    Reply(bool, Result<Reply, Silence>),
     /// Something from run number `.0`.
     Run(u64, RunMessage),
     /// Clipboard text.
@@ -276,14 +276,14 @@ impl App {
         if self.model.set_gate(gate) {
             self.look_soon();
         }
-        if gate == Gate::Blackout
+        if matches!(gate, Gate::Blackout | Gate::Locked)
             && let Some(run) = &self.run
         {
             run.stop();
         }
     }
 
-    fn on_reply(&mut self, change: bool, reply: io::Result<Reply>) {
+    fn on_reply(&mut self, change: bool, reply: Result<Reply, Silence>) {
         if change {
             self.changing = false;
         } else {
@@ -295,10 +295,11 @@ impl App {
         }
         match reply {
             Ok(reply) => self.dirty |= self.model.take(reply, Instant::now()),
-            Err(err) => {
-                tracing::debug!(error = %err, "the widget process does not answer");
-                self.dirty |= self.model.lost();
+            Err(why) if change => {
+                self.model.change_failed(why);
+                self.look_soon();
             }
+            Err(why) => self.dirty |= self.model.lost(why),
         }
     }
 
@@ -307,7 +308,6 @@ impl App {
             return;
         }
         self.dirty = true;
-        let before = self.model.asking.clone();
         match message {
             RunMessage::Event(event) => self.model.hear(event),
             RunMessage::Ended(why) => {
@@ -315,10 +315,6 @@ impl App {
                 self.model.run_ended(&why);
                 self.look_soon();
             }
-        }
-        // What it says may take more or fewer lines, and the lists are below.
-        if self.model.asking != before {
-            self.model.hold(Instant::now());
         }
     }
 
@@ -354,7 +350,10 @@ impl App {
             }
             // The one before has not been answered, so the lists may be about to change. Undo
             // means whatever came last.
-            Some(Effect::Tell(request)) if self.changing && request != Request::Undo => {}
+            Some(Effect::Tell(request)) if self.changing && request != Request::Undo => {
+                let why = "Not yet: the last change is still under way.";
+                self.model.say_not_yet(why, Instant::now());
+            }
             Some(Effect::Tell(request)) => {
                 let now = Instant::now();
                 self.changing = self.requests.send((request, now)).is_ok();
@@ -572,12 +571,14 @@ impl App {
             self.look.theme = *self.colors.colors();
             self.dirty = true;
         }
+        let (over, not_yet) = self.model.forget_not_yet(now);
+        self.dirty |= over;
         let frame = self.draw_if_due(now);
         let until = |at: Instant| at.saturating_duration_since(now);
         let look = (self.model.gate == Gate::Open && !self.looking).then(|| until(self.next_look));
         let alone = until(self.supervisor_seen + SUPERVISOR_GRACE);
         let alone = (!alone.is_zero() && self.model.gate != Gate::Alone).then_some(alone);
-        [frame, look, alone, self.colors.longest_sleep()]
+        [frame, look, alone, not_yet, self.colors.longest_sleep()]
             .into_iter()
             .flatten()
             .min()
@@ -599,6 +600,10 @@ impl App {
         let before: Vec<i64> = self.view.wells().iter().map(|(_, id)| *id).collect();
         if let Err(why) = self.draw() {
             tracing::warn!(why, "drawing the drawer failed");
+        }
+        // What the AI says may take more or fewer lines, and the lists are below.
+        if self.view.has_moved() {
+            self.model.hold(now);
         }
         // Widgets that have just come into view have no picture yet.
         if self
@@ -726,16 +731,24 @@ pub fn run_drawer(
 /// whether it was a change and what came of it. A change that had to wait too long is not sent.
 fn ask_on_a_thread(
     path: PathBuf,
-    answer: impl Fn(bool, io::Result<Reply>) -> bool + Send + 'static,
+    answer: impl Fn(bool, Result<Reply, Silence>) -> bool + Send + 'static,
 ) -> mpsc::Sender<(Request, Instant)> {
     let (requests, todo): (_, Receiver<(Request, Instant)>) = mpsc::channel();
     std::thread::spawn(move || {
         for (request, asked) in todo {
             let change = !matches!(request, Request::Look { .. });
             let reply = if change && asked.elapsed() > FRESH {
-                Err(io::Error::from(io::ErrorKind::TimedOut))
+                Err(Silence::NotSent)
             } else {
-                ask(&path, &request)
+                ask(&path, &request).map_err(|err| {
+                    tracing::debug!(error = %err, "the widget process does not answer");
+                    match err.kind() {
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                            Silence::NotRunning
+                        }
+                        _ => Silence::Late,
+                    }
+                })
             };
             if !answer(change, reply) {
                 return;

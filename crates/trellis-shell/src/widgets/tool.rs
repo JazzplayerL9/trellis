@@ -192,6 +192,11 @@ impl Tools {
     pub fn call(&self, tool: &str, args: &Value) -> Reply {
         let result = if self.snapshot.privacy.active {
             Err("Privacy Blackout is on, so no widget runs.".to_owned())
+        } else if self.snapshot.privacy.hides_content() {
+            Err(
+                "The screen is locked. Widgets can be made and changed once the user is back."
+                    .to_owned(),
+            )
         } else {
             match tool {
                 "widget_reference" => no_args(args).map(|()| Reply {
@@ -778,6 +783,19 @@ mod tests {
         assert!(make(&f, "Three")?.contains("not running"));
         f.tools.snapshot.privacy.active = true;
         assert!(f.refused("list_widgets", &json!({})).contains("Blackout"));
+        // A lock need not be a blackout.
+        f.tools.snapshot.privacy.active = false;
+        f.tools.snapshot.privacy.session_locked = true;
+        for (tool, args) in [
+            (
+                "create_widget",
+                json!({ "name": "Four", "script": "ui_label(1)" }),
+            ),
+            ("remove_widget", json!({ "name": "One" })),
+        ] {
+            assert!(f.refused(tool, &args).contains("locked"));
+        }
+        assert_eq!(f.tools.store.active()?.len(), 3);
         Ok(())
     }
 

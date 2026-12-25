@@ -6,7 +6,7 @@
 //! 2. **Strict Resource Caps:** Every evaluation enforces [`SandboxLimits`] (`max_operations`,
 //!    `max_call_levels`, `max_expr_depth`, string/array/map caps) so an infinite loop or
 //!    exponential allocation terminates immediately.
-//! 3. **Privacy Blackout Cutoff:** When `snapshot.privacy.active` is `true`, [`RhaiHost`]
+//! 3. **Privacy Blackout Cutoff:** In a blackout or behind the lock screen, [`RhaiHost`]
 //!    refuses to execute sprouts against desktop state and returns
 //!    [`RhaiHostError::BlockedByPrivacyBlackout`].
 //! 4. **Time Limit:** Every evaluation also has [`SandboxLimits::max_time`]. Operations are not
@@ -82,7 +82,7 @@ impl Default for SandboxLimits {
 /// What one evaluation reads.
 #[derive(Debug, Clone)]
 pub struct WidgetInput {
-    /// Privacy Blackout is on: nothing runs.
+    /// Privacy Blackout is on or the screen is locked: nothing runs.
     pub blackout: bool,
     /// The `state` variable ([`state_map`]).
     pub state: Dynamic,
@@ -99,7 +99,7 @@ impl WidgetInput {
     #[must_use]
     pub fn new(snapshot: &StateSnapshot, system: &SystemReadings) -> Self {
         Self {
-            blackout: snapshot.privacy.active,
+            blackout: snapshot.privacy.hides_content(),
             state: state_map(snapshot, system),
             now: Local::now(),
             twelve_hour: is_twelve_hour_clock(&snapshot.config.bar.clock_format),
@@ -368,7 +368,7 @@ impl RhaiHost {
     /// # Errors
     /// As for [`Self::compile`] and [`Self::draw`].
     pub fn render_sprout(&self, script: &str, snapshot: &StateSnapshot) -> Result<UiNode> {
-        if snapshot.privacy.active {
+        if snapshot.privacy.hides_content() {
             return Err(RhaiHostError::BlockedByPrivacyBlackout);
         }
         let input = WidgetInput::new(snapshot, &SystemReadings::default());

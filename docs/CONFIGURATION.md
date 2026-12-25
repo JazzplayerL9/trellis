@@ -406,7 +406,8 @@ edit one and it changes when you save, add one and it appears, delete one and it
 Going back to a version of Trellis from before the drawer listed widgets (up to commit `ac46b20`)
 needs no step: it reads the same archive. It does not know "in my tools but off the screen", so
 kept widgets all appear on the screen, those past the 32nd are listed as closed, and deleted ones
-are listed as closed too. Nothing is lost.
+are listed as closed too. Nothing is lost at once, but while it runs it only keeps the 100
+most recently closed widgets and does not spare the ones that were in your tools.
 
 ## Spoken replies
 

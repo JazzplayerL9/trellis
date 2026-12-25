@@ -634,11 +634,22 @@ fn a_locked_screen_hides_the_widgets_and_refuses_every_change() -> TestResult {
     let id = h.add("Secret", "ui_label(\"plan\")")?;
     assert!(wait_until(|| h.on_screen()));
     h.open()?;
+    // The AI is at work: s, l, o, w
+    for code in [31, 38, 24, 17] {
+        h.chord(None, code)?;
+    }
+    h.chord(None, ENTER)?;
+    assert!(wait_until(|| !h.lines("asked").is_empty()));
     h.set_privacy(PrivacyState {
         session_locked: true,
         ..PrivacyState::default()
     });
     assert!(wait_until(|| !h.on_screen()), "off the desktop");
+    h.chord(None, ESCAPE)?;
+    assert!(
+        wait_until(|| !h.drawer_runs()),
+        "the AI was stopped, so nothing is left to wait for"
+    );
     let look = Request::Look {
         want: vec![(id, 0)],
         scale: 1,

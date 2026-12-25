@@ -246,6 +246,11 @@ fn a_blackout_leaves_nothing_behind() {
     model.editor.insert("x");
     assert_eq!(model.send(), None);
     assert_eq!(model.activate(on(1, Button::Delete), later()), None);
+    // A lock without a blackout leaves as little.
+    model.set_gate(Gate::Open);
+    model.asking = Asking::Answered("about you".to_owned());
+    model.set_gate(Gate::Locked);
+    assert_eq!(model.asking, Asking::Idle);
     // Without the supervisor nobody would say that a blackout began.
     model.set_gate(Gate::Alone);
     assert!(!model.may_ask());
@@ -334,4 +339,51 @@ fn nothing_is_changed_just_after_the_lists_moved() {
     model.take(reply(vec![other]), now + Duration::from_secs(1));
     assert_eq!(press(&mut model, 1299), None);
     assert_eq!(press(&mut model, 1300), told(2, Act::Delete));
+}
+
+#[test]
+fn a_click_that_came_too_early_is_answered() {
+    let mut model = open(reply(vec![tool(1, true, true), tool(2, true, true)]));
+    let now = Instant::now();
+    model.take(reply(vec![tool(2, true, true)]), now);
+    assert_eq!(model.activate(on(2, Button::Delete), now), None);
+    assert!(
+        model
+            .not_yet
+            .is_some_and(|(why, _)| why.contains("Not yet"))
+    );
+    assert_eq!(model.forget_not_yet(now), (false, Some(NOT_YET)));
+    assert_eq!(model.forget_not_yet(now + NOT_YET), (true, None));
+    assert_eq!(model.not_yet, None);
+}
+
+/// The undo at the bottom and the pictures come and go without moving the lists.
+#[test]
+fn only_a_change_of_the_lists_makes_clicks_wait() {
+    let first = reply(vec![tool(1, true, true)]);
+    let mut model = open(first.clone());
+    let now = Instant::now();
+    let with_undo = Reply {
+        undo: Some("Took it off".to_owned()),
+        ..first
+    };
+    model.take(with_undo, now);
+    let delete = on(1, Button::Delete);
+    assert_eq!(model.activate(delete, now), told(1, Act::Delete));
+}
+
+#[test]
+fn a_change_without_an_answer_says_what_happened() {
+    let mut model = open(reply(vec![tool(1, true, true)]));
+    let said = |model: &Model| model.said.clone().map(|(text, _)| text).unwrap_or_default();
+    model.change_failed(Silence::NotSent);
+    assert!(said(&model).contains("Not done"));
+    model.change_failed(Silence::Late);
+    assert!(said(&model).contains("whether it was done"));
+    assert!(model.lists().is_some() && model.missing.is_none());
+    model.change_failed(Silence::NotRunning);
+    assert_eq!(
+        (model.lists(), model.missing),
+        (None, Some(Silence::NotRunning))
+    );
 }
