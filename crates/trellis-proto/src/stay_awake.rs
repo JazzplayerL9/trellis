@@ -18,6 +18,13 @@
 //! An app's `zwp_idle_inhibitor_v1` (video playback) holds off the idle lock *and* keeps the
 //! displays on. `trellis-awake blank` ([`AwakeCommand::Blank`]) turns them off now.
 //!
+//! ## For a while
+//! `trellis-awake on --for 1h` and the bar's menu give a level an end
+//! ([`AwakeCommand::Until`]). The end is a second of the kernel's boot clock
+//! (`CLOCK_BOOTTIME`): it counts on while the machine sleeps, does not care when somebody sets
+//! the clock, and means the same to every process until the next boot. The compositor ends the
+//! level; the others only read [`AwakeStatus::until_boot_secs`].
+//!
 //! Two levels follow KDE Plasma's battery applet ("Manually block sleep and screen locking")
 //! and GNOME's Caffeine extension, which both separate "keep the screen on" from "never
 //! suspend"; the research is in `trellis_comp::stay_awake` and `ATTRIBUTION.md`.
@@ -83,15 +90,68 @@ impl StayAwakeLevel {
     }
 }
 
-/// One request written to the trigger file by `trellis-awake` or produced by a keybinding.
+/// The longest a level can be asked for ([`AwakeCommand::Until`]): a week.
+pub const MAX_AWAKE_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Reads a span such as `45m`, `1h`, `1h30m` or `90s` into seconds. `None` for anything else, for
+/// zero, and for more than [`MAX_AWAKE_SECS`].
+#[must_use]
+pub fn parse_span(text: &str) -> Option<u64> {
+    let mut rest = text.trim();
+    let mut total = 0_u64;
+    let mut last_unit = u64::MAX;
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        let (number, tail) = rest.split_at_checked(digits)?;
+        let mut chars = tail.chars();
+        let unit = match chars.next()? {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        // Each unit once, the largest first.
+        if unit >= last_unit {
+            return None;
+        }
+        last_unit = unit;
+        total = number
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(unit)?
+            .checked_add(total)?;
+        rest = chars.as_str();
+    }
+    (1..=MAX_AWAKE_SECS).contains(&total).then_some(total)
+}
+
+/// `secs` in words, in whole minutes rounded up: `48 min`, `2 h`, `1 h 20 min`.
+#[must_use]
+pub fn span_words(secs: u64) -> String {
+    let minutes = secs.div_ceil(60);
+    match (minutes / 60, minutes % 60) {
+        (0, 0..=1) => "1 min".to_owned(),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// One request written to the trigger file by `trellis-awake` or the bar, or produced by a
+/// keybinding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AwakeCommand {
-    /// Switch to exactly this level.
+    /// Switch to exactly this level, until something changes it.
     Set(StayAwakeLevel),
+    /// Switch to exactly this level, and to [`StayAwakeLevel::Off`] at this second of the boot
+    /// clock.
+    Until(StayAwakeLevel, u64),
     /// Off → this level; any other level → off.
     Toggle(StayAwakeLevel),
     /// Turn the displays off now; the level stays as it is.
     Blank,
+    /// Lock the session now, as `Super+Shift+L` does; the level stays as it is.
+    Lock,
 }
 
 /// Longest trigger file the compositor reads (one word and a newline fit easily).
@@ -108,27 +168,56 @@ pub const MAX_REPORTED_APP_ID_CHARS: usize = 128;
 
 impl AwakeCommand {
     /// Parses one trigger word: `off`, `on`/`idle`, `sleep`, `toggle` (toggles `idle`),
-    /// `toggle-sleep` or `blank`. Surrounding whitespace is ignored; anything else is `None`.
+    /// `toggle-sleep`, `blank` or `lock`; or `on until N` and `sleep until N` with a second of
+    /// the boot clock. Surrounding whitespace is ignored; anything else is `None`.
     #[must_use]
     pub fn parse(word: &str) -> Option<Self> {
         match word.trim() {
             "toggle" => Some(Self::Toggle(StayAwakeLevel::Idle)),
             "toggle-sleep" => Some(Self::Toggle(StayAwakeLevel::Sleep)),
             "blank" => Some(Self::Blank),
-            other => StayAwakeLevel::parse_word(other).map(Self::Set),
+            "lock" => Some(Self::Lock),
+            other => match other.split_once(" until ") {
+                None => StayAwakeLevel::parse_word(other).map(Self::Set),
+                Some((level, end)) => StayAwakeLevel::parse_word(level)
+                    .filter(|level| *level != StayAwakeLevel::Off)
+                    .zip(end.trim().parse().ok())
+                    .map(|(level, end)| Self::Until(level, end)),
+            },
         }
     }
 
-    /// The trigger word that [`Self::parse`] reads back as `self`.
+    /// The trigger text that [`Self::parse`] reads back as `self`.
     #[must_use]
-    pub const fn as_word(self) -> &'static str {
+    pub fn to_text(self) -> String {
+        let word = |level| match level {
+            StayAwakeLevel::Off => "off",
+            StayAwakeLevel::Idle => "on",
+            StayAwakeLevel::Sleep => "sleep",
+        };
         match self {
-            Self::Set(StayAwakeLevel::Off) => "off",
-            Self::Set(StayAwakeLevel::Idle) => "on",
-            Self::Set(StayAwakeLevel::Sleep) => "sleep",
+            Self::Set(level) | Self::Until(level @ StayAwakeLevel::Off, _) => word(level),
+            Self::Until(level, end) => return format!("{} until {end}", word(level)),
             Self::Toggle(StayAwakeLevel::Sleep) => "toggle-sleep",
             Self::Toggle(StayAwakeLevel::Idle | StayAwakeLevel::Off) => "toggle",
             Self::Blank => "blank",
+            Self::Lock => "lock",
+        }
+        .to_owned()
+    }
+
+    /// Whether this sets the level, rather than acting on the screen.
+    #[must_use]
+    pub const fn sets_level(self) -> bool {
+        !matches!(self, Self::Blank | Self::Lock)
+    }
+
+    /// When the level this sets ends by itself, on the boot clock.
+    #[must_use]
+    pub const fn ends_at(self) -> Option<u64> {
+        match self {
+            Self::Until(StayAwakeLevel::Idle | StayAwakeLevel::Sleep, end) => Some(end),
+            _ => None,
         }
     }
 
@@ -139,8 +228,8 @@ impl AwakeCommand {
     #[must_use]
     pub const fn apply(self, current: StayAwakeLevel) -> StayAwakeLevel {
         match self {
-            Self::Set(level) => level,
-            Self::Blank => current,
+            Self::Set(level) | Self::Until(level, _) => level,
+            Self::Blank | Self::Lock => current,
             Self::Toggle(_) if !matches!(current, StayAwakeLevel::Off) => StayAwakeLevel::Off,
             Self::Toggle(StayAwakeLevel::Sleep) => StayAwakeLevel::Sleep,
             Self::Toggle(StayAwakeLevel::Idle | StayAwakeLevel::Off) => StayAwakeLevel::Idle,
@@ -221,6 +310,9 @@ impl AwakeBattery {
 pub struct AwakeStatus {
     /// The manual stay-awake level.
     pub level: StayAwakeLevel,
+    /// The second of the boot clock at which the level ends by itself; `None`: when somebody
+    /// turns it off.
+    pub until_boot_secs: Option<u64>,
     /// Whether the compositor holds a `systemd-logind` block inhibitor right now. With
     /// [`StayAwakeLevel::Sleep`] this is `false` until logind grants it (or if it refused).
     pub sleep_inhibitor_held: bool,
@@ -251,26 +343,38 @@ impl AwakeStatus {
         self.level.blocks_automatic_idle() || self.client_inhibitor_active
     }
 
-    /// The bar's indicator text, or `None` when nothing keeps the machine awake.
+    /// The bar's indicator text. Sleep is only called blocked while it is.
     #[must_use]
-    pub const fn bar_label(&self) -> Option<&'static str> {
+    pub const fn bar_label(&self) -> &'static str {
         match self.level {
-            StayAwakeLevel::Sleep => Some("Awake: no sleep"),
-            StayAwakeLevel::Idle => Some("Awake"),
-            StayAwakeLevel::Off if self.client_inhibitor_active => Some("Awake (app)"),
-            StayAwakeLevel::Off => None,
+            StayAwakeLevel::Sleep if self.sleep_inhibitor_held => "Awake: no sleep",
+            StayAwakeLevel::Sleep if self.sleep_inhibitor_error.is_some() => {
+                "Awake: can't stop sleep"
+            }
+            StayAwakeLevel::Sleep | StayAwakeLevel::Idle => "Awake",
+            StayAwakeLevel::Off if self.client_inhibitor_active => "Awake (app)",
+            StayAwakeLevel::Off => "Awake off",
         }
     }
 
-    /// Human-readable lines for `trellis-awake status`.
+    /// Seconds until the level ends by itself, at `boot_secs` on the boot clock.
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub fn secs_left(&self, boot_secs: u64) -> Option<u64> {
+        Some(self.until_boot_secs?.saturating_sub(boot_secs))
+    }
+
+    /// Human-readable lines for `trellis-awake status`, at `boot_secs` on the boot clock.
+    #[must_use]
+    pub fn describe(&self, boot_secs: u64) -> String {
         let level = match self.level {
             StayAwakeLevel::Off => "off",
             StayAwakeLevel::Idle => "on (no idle lock; sleep still allowed)",
             StayAwakeLevel::Sleep => "sleep (no idle lock, no suspend or lid-close sleep)",
         };
         let mut out = format!("stay awake: {level}\n");
+        if let Some(left) = self.secs_left(boot_secs) {
+            let _ = writeln!(out, "turns itself off: in {}", span_words(left));
+        }
         if self.level.blocks_sleep() {
             if self.sleep_inhibitor_held {
                 out.push_str("sleep inhibitor: held\n");
@@ -410,13 +514,31 @@ mod tests {
             AwakeCommand::Toggle(Idle),
             AwakeCommand::Toggle(Sleep),
             AwakeCommand::Blank,
+            AwakeCommand::Lock,
+            AwakeCommand::Until(Idle, 0),
+            AwakeCommand::Until(Sleep, u64::MAX),
         ];
         for cmd in all {
-            assert_eq!(AwakeCommand::parse(cmd.as_word()), Some(cmd));
+            assert_eq!(AwakeCommand::parse(&cmd.to_text()), Some(cmd));
+            assert!(cmd.to_text().len() < 64);
         }
         assert_eq!(AwakeCommand::parse("idle\n"), Some(AwakeCommand::Set(Idle)));
-        assert_eq!(AwakeCommand::Toggle(Off).as_word(), "toggle");
-        for bad in ["", "status", "toggle sleep", "TOGGLE", "on off", "reload"] {
+        assert_eq!(AwakeCommand::Toggle(Off).to_text(), "toggle");
+        assert_eq!(AwakeCommand::Until(Off, 7).to_text(), "off");
+        for bad in [
+            "",
+            "status",
+            "toggle sleep",
+            "TOGGLE",
+            "on off",
+            "reload",
+            "off until 5",
+            "toggle until 5",
+            "on until",
+            "on until -1",
+            "on until 1h",
+            "sleep until 18446744073709551616",
+        ] {
             assert_eq!(AwakeCommand::parse(bad), None, "{bad:?}");
         }
     }
@@ -440,6 +562,8 @@ mod tests {
             (AwakeCommand::Blank, Off, Off),
             (AwakeCommand::Blank, Idle, Idle),
             (AwakeCommand::Blank, Sleep, Sleep),
+            (AwakeCommand::Lock, Sleep, Sleep),
+            (AwakeCommand::Until(Sleep, 5), Idle, Sleep),
         ];
         for (cmd, from, want) in cases {
             assert_eq!(cmd.apply(from), want, "{cmd:?} from {from:?}");
@@ -447,21 +571,87 @@ mod tests {
     }
 
     #[test]
+    fn only_a_timed_level_has_an_end() {
+        use StayAwakeLevel::{Idle, Off, Sleep};
+        assert_eq!(AwakeCommand::Until(Idle, 9).ends_at(), Some(9));
+        for cmd in [
+            AwakeCommand::Until(Off, 9),
+            AwakeCommand::Set(Sleep),
+            AwakeCommand::Toggle(Idle),
+            AwakeCommand::Blank,
+        ] {
+            assert_eq!(cmd.ends_at(), None, "{cmd:?}");
+        }
+        assert!(AwakeCommand::Until(Idle, 9).sets_level() && AwakeCommand::Set(Off).sets_level());
+        assert!(!AwakeCommand::Blank.sets_level() && !AwakeCommand::Lock.sets_level());
+    }
+
+    #[test]
+    fn spans_are_read_and_written() {
+        for (text, secs) in [
+            ("30m", 1800),
+            ("1h", 3600),
+            (" 1h30m\n", 5400),
+            ("1h30m5s", 5405),
+            ("90s", 90),
+            ("90m", 5400),
+            ("168h", MAX_AWAKE_SECS),
+        ] {
+            assert_eq!(parse_span(text), Some(secs), "{text:?}");
+        }
+        for bad in [
+            "", "0m", "30", "h", "1h30", "30m1h", "1h1h", "1d", "-1h", "1.5h", "1 h", "168h1s",
+            "99999999999999999999h", "6000000000000000h", "1é",
+        ] {
+            assert_eq!(parse_span(bad), None, "{bad:?}");
+        }
+        for (secs, words) in [
+            (0, "1 min"),
+            (60, "1 min"),
+            (61, "2 min"),
+            (3540, "59 min"),
+            (3541, "1 h"),
+            (3601, "1 h 1 min"),
+            (7200, "2 h"),
+        ] {
+            assert_eq!(span_words(secs), words, "{secs}");
+        }
+    }
+
+    #[test]
+    fn the_end_is_told_as_time_left() {
+        let mut s = AwakeStatus {
+            level: StayAwakeLevel::Idle,
+            until_boot_secs: Some(5000),
+            ..AwakeStatus::default()
+        };
+        assert_eq!(s.secs_left(1400), Some(3600));
+        assert_eq!(s.secs_left(6000), Some(0), "never negative");
+        assert!(s.describe(1400).contains("turns itself off: in 1 h\n"));
+        s.until_boot_secs = None;
+        assert_eq!(s.secs_left(1400), None);
+        assert!(!s.describe(1400).contains("turns itself off"));
+    }
+
+    #[test]
     fn bar_label_shows_manual_level_first_then_an_app() {
         let mut s = AwakeStatus::default();
-        assert_eq!(s.bar_label(), None);
+        assert_eq!(s.bar_label(), "Awake off");
         assert!(!s.automatic_idle_blocked());
         s.client_inhibitor_active = true;
-        assert_eq!(s.bar_label(), Some("Awake (app)"));
+        assert_eq!(s.bar_label(), "Awake (app)");
         assert!(s.automatic_idle_blocked());
         s.level = StayAwakeLevel::Idle;
-        assert_eq!(s.bar_label(), Some("Awake"));
-        s.level = StayAwakeLevel::Sleep;
-        assert_eq!(s.bar_label(), Some("Awake: no sleep"));
+        assert_eq!(s.bar_label(), "Awake");
         s.client_inhibitor_active = false;
         assert!(s.automatic_idle_blocked());
-        s.level = StayAwakeLevel::Idle;
+        s.level = StayAwakeLevel::Sleep;
         assert!(s.automatic_idle_blocked());
+        assert_eq!(s.bar_label(), "Awake", "not granted yet: no claim");
+        s.sleep_inhibitor_error = Some("Access denied".to_owned());
+        assert_eq!(s.bar_label(), "Awake: can't stop sleep");
+        s.sleep_inhibitor_held = true;
+        assert_eq!(s.bar_label(), "Awake: no sleep");
     }
 
     #[test]
@@ -474,20 +664,20 @@ mod tests {
             client_app_ids: vec!["firefox".to_owned(), "mpv".to_owned()],
             ..AwakeStatus::default()
         };
-        let text = s.describe();
+        let text = s.describe(0);
         assert!(text.starts_with("stay awake: sleep"), "{text}");
         assert!(text.contains("sleep inhibitor: NOT held (access denied)"));
         assert!(text.contains("app inhibitor: active (firefox, mpv)"));
         s.sleep_inhibitor_held = true;
         s.client_app_ids.clear();
         s.client_app_ids_hidden = true;
-        let text = s.describe();
+        let text = s.describe(0);
         assert!(text.contains("sleep inhibitor: held"));
         assert!(text.contains("hidden during Privacy Blackout"));
         assert!(!text.contains("mpv"));
         s.level = StayAwakeLevel::Idle;
         s.client_inhibitor_active = false;
-        let text = s.describe();
+        let text = s.describe(0);
         assert!(text.starts_with("stay awake: on"));
         assert!(!text.contains("sleep inhibitor"), "{text}");
         assert!(text.contains("app inhibitor: none"));
@@ -503,36 +693,36 @@ mod tests {
             },
             ..AwakeStatus::default()
         };
-        assert!(s.describe().contains("screen: on (goes dark after 600 s"));
+        assert!(s.describe(0).contains("screen: on (goes dark after 600 s"));
         s.client_inhibitor_active = true;
-        assert!(s.describe().contains("screen: on (kept on by the app)"));
+        assert!(s.describe(0).contains("screen: on (kept on by the app)"));
         s.client_inhibitor_active = false;
         s.screen.off_awake_secs = 0;
-        assert!(s.describe().contains("never goes dark by itself"));
+        assert!(s.describe(0).contains("never goes dark by itself"));
         s.screen.dark = true;
         assert!(
-            s.describe()
+            s.describe(0)
                 .contains("screen: dark (any input wakes it, unlocked)")
         );
         s.screen.wakes_locked = true;
         assert!(
-            s.describe()
+            s.describe(0)
                 .contains("screen: dark (any input wakes it, locked)")
         );
         s.screen.dark = false;
         s.level = StayAwakeLevel::Off;
-        assert!(s.describe().contains("screen: on\n"));
+        assert!(s.describe(0).contains("screen: on\n"));
     }
 
     #[test]
     fn describe_shows_the_battery_rule_reading_warning_and_release() {
         let mut s = AwakeStatus::default();
-        assert!(s.describe().contains("battery rule: off\n"));
+        assert!(s.describe(0).contains("battery rule: off\n"));
         s.battery.warn_pct = 15;
-        assert!(s.describe().contains("warn at 15%, never release sleep\n"));
+        assert!(s.describe(0).contains("warn at 15%, never release sleep\n"));
         s.battery.release_pct = 10;
         s.battery.pct = Some(14);
-        let text = s.describe();
+        let text = s.describe(0);
         assert!(
             text.contains(
                 "battery rule: warn at 15%, allow sleep again at 10% (now 14%, not discharging)"
@@ -542,14 +732,14 @@ mod tests {
         assert!(!text.contains("LOW") && !text.contains("turned itself off"));
         s.battery.discharging = true;
         s.battery.warning = true;
-        let text = s.describe();
+        let text = s.describe(0);
         assert!(text.contains("(now 14%, discharging)") && text.contains("battery warning: LOW"));
         s.battery = AwakeBattery {
             release_pct: 10,
             released_at_pct: Some(9),
             ..AwakeBattery::default()
         };
-        let text = s.describe();
+        let text = s.describe(0);
         assert!(text.contains("battery rule: allow sleep again at 10%\n"));
         assert!(text.contains("turned itself off at 9%"));
     }

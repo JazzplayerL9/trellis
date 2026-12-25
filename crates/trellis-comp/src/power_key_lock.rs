@@ -30,7 +30,7 @@ use tracing::warn;
 use crate::awake_reload::HOLD_TIMEOUT;
 use crate::logind::LogindBus;
 use crate::stay_awake::{
-    InhibitCall, SleepBlocker as _, ThreadedSleepBlocker, read_capped, write_private_atomic,
+    InhibitCall, SleepBlocker as _, ThreadedSleepBlocker, read_capped,
 };
 
 /// What the lock covers.

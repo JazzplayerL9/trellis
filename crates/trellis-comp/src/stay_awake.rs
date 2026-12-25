@@ -21,6 +21,11 @@
 //! is visible then). Locking the session or engaging Privacy Blackout does not end
 //! stay-awake; the logind inhibitor stays held through both.
 //!
+//! A level can have an end (`--for 1h`, the bar's menu). [`StayAwake`] keeps it and turns itself
+//! off when the time has come, so it does not depend on the program that asked. A reload hands
+//! it to the next compositor; after a crash nothing is taken over and the machine idles, locks
+//! and sleeps as usual. A plain `on`, a toggle and the battery valve drop the end.
+//!
 //! When inhibition ends, the idle-lock countdown starts again from that moment, so the
 //! desktop never locks the instant a video ends.
 //!
@@ -46,7 +51,8 @@
 //! - **KDE Plasma** (battery applet "Manually block sleep and screen locking", `PowerDevil`) and
 //!   **GNOME** (the Caffeine extension; `gnome-session` `Inhibit` flags `idle` vs `suspend`):
 //!   both separate "keep the screen on" from "never suspend", which is where the two levels
-//!   come from.
+//!   come from. Both can block for a while and show the time left (Plasma's `PowerDevil`
+//!   "for 1 hour", Caffeine's "Activation duration"), which the end of a level follows.
 //! - **systemd-logind** (`systemd.io/INHIBITOR_LOCKS`, `org.freedesktop.login1(5)`):
 //!   `Manager.Inhibit(what, who, why, mode)` returns a file descriptor and the lock lasts until
 //!   every copy of it is closed, so a crashed compositor can never leak one. `block` mode
@@ -67,9 +73,10 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 use trellis_proto::config::PrivacyConfig;
+use trellis_proto::runtime_paths::write_private_atomic;
 use trellis_proto::stay_awake::{
-    AwakeCommand, AwakeStatus, MAX_STATUS_BYTES, MAX_TRIGGER_BYTES, StayAwakeLevel, status_path,
-    trigger_path,
+    AwakeCommand, AwakeStatus, MAX_AWAKE_SECS, MAX_STATUS_BYTES, MAX_TRIGGER_BYTES, StayAwakeLevel,
+    parse_span, status_path, trigger_path,
 };
 
 use crate::awake_battery::{BatteryEvent, BatteryGuard, BatteryRead, BatteryRule};
@@ -84,8 +91,16 @@ pub const LOGIND_INHIBIT_WHY: &str = "Stay awake is on";
 pub const SLEEP_BLOCK_RETRY: Duration = Duration::from_secs(30);
 /// A handed-over status file older than this belongs to a reload that never finished.
 const HANDOVER_MAX_AGE: Duration = Duration::from_secs(120);
-/// How often [`StayAwake::poll_trigger`] looks for the trigger file.
-const TRIGGER_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Reads the boot clock in whole seconds; tests inject a fake.
+pub type BootClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Seconds since the machine was started, with the time it slept (`CLOCK_BOOTTIME`).
+#[must_use]
+pub fn boot_secs() -> u64 {
+    use smithay::reexports::rustix::time::{ClockId, clock_gettime};
+    u64::try_from(clock_gettime(ClockId::Boottime).tv_sec).unwrap_or(0)
+}
 
 /// Something that keeps a sleep inhibitor alive while it exists (the logind file descriptor in
 /// production). Dropping it releases the inhibitor.
@@ -311,10 +326,12 @@ pub fn logind_block_inhibit() -> Result<InhibitGuard, String> {
 /// The manual stay-awake level, its sleep blocker, and (once enabled) its files.
 pub struct StayAwake {
     level: StayAwakeLevel,
+    /// When the level ends by itself, on the boot clock. Always `None` while it is off.
+    until: Option<u64>,
+    boot_clock: BootClock,
     blocker: Box<dyn SleepBlocker>,
     runtime_dir: Option<PathBuf>,
     last_written: Option<AwakeStatus>,
-    next_trigger_check: Instant,
     battery: BatteryGuard,
 }
 
@@ -322,6 +339,7 @@ impl std::fmt::Debug for StayAwake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StayAwake")
             .field("level", &self.level)
+            .field("until", &self.until)
             .field("sleep_inhibitor_held", &self.blocker.is_held())
             .field("runtime_dir", &self.runtime_dir)
             .field("battery", &self.battery)
@@ -341,10 +359,11 @@ impl StayAwake {
     pub fn new(blocker: Box<dyn SleepBlocker>) -> Self {
         Self {
             level: StayAwakeLevel::Off,
+            until: None,
+            boot_clock: Arc::new(boot_secs),
             blocker,
             runtime_dir: None,
             last_written: None,
-            next_trigger_check: Instant::now(),
             battery: BatteryGuard::default(),
         }
     }
@@ -352,6 +371,11 @@ impl StayAwake {
     /// Reads the battery with `read` while the `sleep` level is on.
     pub fn set_battery_reader(&mut self, read: BatteryRead) {
         self.battery.set_reader(read);
+    }
+
+    /// Uses another boot clock (tests).
+    pub fn set_boot_clock(&mut self, clock: BootClock) {
+        self.boot_clock = clock;
     }
 
     /// The current level.
@@ -372,19 +396,30 @@ impl StayAwake {
         self.sync_blocker(Instant::now());
     }
 
-    /// Starts serving `trellis-awake` from `runtime_dir/trellis/`. A level handed over by the
+    /// Starts serving `trellis-awake` from `runtime_dir/trellis/`. A level (and its end) handed
+    /// over by the
     /// previous compositor of this session ([`Self::hand_over`]) wins over `default_level`. A
     /// file left by a crash or a kill is ignored: the runtime directory can outlive a login.
     pub fn enable_files(&mut self, runtime_dir: &Path, default_level: StayAwakeLevel) {
-        let carried = handed_over_level(runtime_dir);
+        let carried = handed_over(runtime_dir);
         self.runtime_dir = Some(runtime_dir.to_path_buf());
         self.last_written = None;
         // A command left over from before this compositor started is stale.
         let _ = consume_trigger(runtime_dir);
-        self.set_level(carried.unwrap_or(default_level));
+        let (level, until) = carried.unwrap_or((default_level, None));
+        self.set_level(level);
+        self.set_end(until);
     }
 
-    /// Switches to `level` and asks the blocker to match.
+    /// Lets the level end at `until` on the boot clock, at most [`MAX_AWAKE_SECS`] from now.
+    fn set_end(&mut self, until: Option<u64>) {
+        let latest = (self.boot_clock)().saturating_add(MAX_AWAKE_SECS);
+        self.until = until
+            .filter(|_| self.level != StayAwakeLevel::Off)
+            .map(|end| end.min(latest));
+    }
+
+    /// Switches to `level`, without an end, and asks the blocker to match.
     pub fn set_level(&mut self, level: StayAwakeLevel) {
         if self.level != level {
             info!(
@@ -394,17 +429,19 @@ impl StayAwake {
             );
         }
         self.level = level;
+        self.until = None;
         self.sync_blocker(Instant::now());
     }
 
-    /// Applies `cmd` and returns the new level. [`AwakeCommand::Blank`] changes nothing here;
-    /// the caller turns the displays off.
+    /// Applies `cmd` and returns the new level. [`AwakeCommand::Blank`] and
+    /// [`AwakeCommand::Lock`] change nothing here; the caller acts on the screen.
     pub fn apply(&mut self, cmd: AwakeCommand) -> StayAwakeLevel {
-        if cmd != AwakeCommand::Blank {
+        if cmd.sets_level() {
             // Set by hand: the battery rule starts over (see `awake_battery`).
             self.battery.reset();
+            self.set_level(cmd.apply(self.level));
+            self.set_end(cmd.ends_at());
         }
-        self.set_level(cmd.apply(self.level));
         self.level
     }
 
@@ -412,22 +449,28 @@ impl StayAwake {
         self.blocker.set_wanted(self.level.blocks_sleep(), now);
     }
 
-    /// Consumes a pending trigger file (at most every 250 ms) and applies it. Returns the
-    /// command applied, if any.
-    pub fn poll_trigger(&mut self, now: Instant) -> Option<AwakeCommand> {
-        if now < self.next_trigger_check {
-            return None;
-        }
-        self.next_trigger_check = now + TRIGGER_POLL_INTERVAL;
+    /// Consumes a pending trigger file and applies it; call every pump. Returns the command
+    /// applied, if any.
+    ///
+    /// The bar writes the file and then commits its surface. That commit wakes the compositor,
+    /// so a click on the cup acts at once, without the file being watched.
+    pub fn poll_trigger(&mut self) -> Option<AwakeCommand> {
         let cmd = consume_trigger(self.runtime_dir.as_deref()?)?;
         self.apply(cmd);
         Some(cmd)
     }
 
-    /// Collects blocker results; call every pump.
-    pub fn tick(&mut self, now: Instant) {
+    /// Ends a level whose time is up and collects blocker results; call every pump. Returns
+    /// whether the level just ended.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let over = self.until.is_some_and(|end| (self.boot_clock)() >= end);
+        if over {
+            info!("the time asked for is up");
+            self.set_level(StayAwakeLevel::Off);
+        }
         self.sync_blocker(now);
         self.blocker.poll(now);
+        over
     }
 
     /// Runs the battery valve with the thresholds from `privacy`; call every pump. When it
@@ -448,6 +491,7 @@ impl StayAwake {
         let held = self.blocker.is_held();
         AwakeStatus {
             level: self.level,
+            until_boot_secs: self.until,
             sleep_inhibitor_held: held,
             sleep_inhibitor_error: if self.level.blocks_sleep() && !held {
                 self.blocker.last_error().map(str::to_owned)
@@ -500,36 +544,13 @@ impl StayAwake {
     /// next login starts from `privacy.stay_awake_default`.
     pub fn end_session(&mut self) {
         self.level = StayAwakeLevel::Off;
+        self.until = None;
         self.sync_blocker(Instant::now());
         if let Some(dir) = self.runtime_dir.take() {
             let _ = std::fs::remove_file(status_path(&dir));
         }
         self.last_written = None;
     }
-}
-
-/// Writes `contents` to `dest` atomically with mode `0600`, creating the private parent.
-pub(crate) fn write_private_atomic(dest: &Path, contents: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let parent = dest
-        .parent()
-        .ok_or_else(|| io::Error::other("path has no parent directory"))?;
-    trellis_proto::runtime_paths::ensure_private_dir(parent)?;
-    let name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| io::Error::other("path has no file name"))?;
-    let tmp = parent.join(format!(".{name}.tmp.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    // `create_new` (O_EXCL) never follows a planted symlink; the file is born `0600`.
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    io::Write::write_all(&mut file, contents)?;
-    drop(file);
-    std::fs::rename(&tmp, dest)
 }
 
 /// Reads at most `limit` bytes of `path`; longer files are an error.
@@ -556,7 +577,7 @@ pub(crate) fn read_capped(path: &Path, limit: u64) -> io::Result<String> {
 pub fn write_trigger(runtime_dir: &Path, cmd: AwakeCommand) -> io::Result<()> {
     write_private_atomic(
         &trigger_path(runtime_dir),
-        format!("{}\n", cmd.as_word()).as_bytes(),
+        format!("{}\n", cmd.to_text()).as_bytes(),
     )
 }
 
@@ -620,8 +641,8 @@ pub fn read_status(runtime_dir: &Path) -> io::Result<Option<AwakeStatus>> {
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
-/// The level a reloading compositor left for its successor, if it did so just now.
-fn handed_over_level(runtime_dir: &Path) -> Option<StayAwakeLevel> {
+/// The level a reloading compositor left for its successor, and its end, if it did so just now.
+fn handed_over(runtime_dir: &Path) -> Option<(StayAwakeLevel, Option<u64>)> {
     let status = read_status(runtime_dir).ok().flatten()?;
     if status.compositor_pid.is_some() {
         return None;
@@ -631,25 +652,29 @@ fn handed_over_level(runtime_dir: &Path) -> Option<StayAwakeLevel> {
         .ok()?;
     // A clock set back in between makes the age negative; that is still recent.
     let age = written.elapsed().unwrap_or(Duration::ZERO);
-    (age <= HANDOVER_MAX_AGE).then_some(status.level)
+    (age <= HANDOVER_MAX_AGE).then_some((status.level, status.until_boot_secs))
 }
 
 /// `trellis-awake --help` text.
 pub const CLI_USAGE: &str = "\
-Usage: trellis-awake [on | sleep | off | toggle | toggle-sleep | blank | status]
+Usage: trellis-awake [on | sleep] [--for TIME]
+       trellis-awake [off | toggle | toggle-sleep | blank | lock | status]
 
-Keep Trellis Desktop awake on demand.
+Keep Trellis Desktop awake on demand. The cup on the bar does the same: click
+it, or right-click it for times.
 
   on            No automatic idle lock (Super+Shift+A). The screen may still go
                 dark after [privacy] screen_off_awake_secs; it wakes unlocked.
   sleep         Also block suspend and lid-close sleep with a logind inhibitor
                 (Super+Ctrl+A). On battery it turns itself off when the charge
                 falls to [privacy] awake_battery_release_pct.
+  --for TIME    Turn off by itself after TIME: 45m, 1h, 1h30m (at most 168h).
   off           Back to normal idle and sleep behaviour.
   toggle        off -> on; anything else -> off.
   toggle-sleep  off -> sleep; anything else -> off.
   blank         Turn the screen off now (Super+Shift+B). Any input wakes it:
                 unlocked while stay-awake is on, otherwise locked.
+  lock          Lock the screen now (Super+Shift+L).
   status        Show the level, the logind inhibitor, any app (by app_id)
                 holding idle off, the screen, and the battery rule. This is
                 the default.
@@ -681,17 +706,9 @@ impl CliOutcome {
 /// waiting up to `wait` for the compositor to pick up a command.
 #[must_use]
 pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcome {
-    let word = match args {
-        [] => "status",
-        [one] => one.as_str(),
-        _ => {
-            return CliOutcome {
-                text: format!("error: expected one argument\n{CLI_USAGE}"),
-                exit_code: 2,
-            };
-        }
-    };
+    let word = args.first().map_or("status", String::as_str);
     match word {
+        _ if args.len() > 1 => {}
         "-h" | "--help" | "help" => return CliOutcome::ok(CLI_USAGE.to_owned()),
         "status" => return cli_status(runtime_dir),
         crate::awake_reload::HOLD_COMMAND => {
@@ -705,16 +722,21 @@ pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcom
         }
         _ => {}
     }
-    let Some(cmd) = AwakeCommand::parse(word) else {
-        return CliOutcome {
-            text: format!("error: unknown command {word:?}\n{CLI_USAGE}"),
-            exit_code: 2,
-        };
+    let cmd = match cli_command(args) {
+        Ok(cmd) => cmd,
+        Err(problem) => {
+            return CliOutcome {
+                text: format!("error: {problem}\n{CLI_USAGE}"),
+                exit_code: 2,
+            };
+        }
     };
-    let before = read_status(runtime_dir).ok().flatten().map(|s| s.level);
-    // Which level the compositor should report once it applied `cmd` (unknown if Trellis
-    // never wrote a status: then any status will do).
-    let expected = before.map(|level| cmd.apply(level));
+    let before = read_status(runtime_dir).ok().flatten();
+    // Which level and end the compositor should report once it applied `cmd` (unknown if
+    // Trellis never wrote a status: then any status will do).
+    let expected = before
+        .filter(|_| cmd.sets_level())
+        .map(|s| (cmd.apply(s.level), cmd.ends_at()));
     if let Err(err) = write_trigger(runtime_dir, cmd) {
         return CliOutcome::fail(format!("error: could not write the request: {err}\n"));
     }
@@ -725,7 +747,7 @@ pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcom
         let applied = !trigger.exists()
             && current
                 .as_ref()
-                .is_some_and(|s| expected.is_none_or(|want| s.level == want))
+                .is_some_and(|s| expected.is_none_or(|want| (s.level, s.until_boot_secs) == want))
             && (cmd != AwakeCommand::Blank || current.as_ref().is_some_and(|s| s.screen.dark));
         if applied {
             return cli_status(runtime_dir);
@@ -744,9 +766,36 @@ pub fn run_cli(args: &[String], runtime_dir: &Path, wait: Duration) -> CliOutcom
     cli_status(runtime_dir)
 }
 
+/// The command `args` ask for, or what is wrong with them.
+fn cli_command(args: &[String]) -> Result<AwakeCommand, String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (word, span) = match args.as_slice() {
+        [word] => (*word, None),
+        [word, "--for", span] | ["--for", span, word] => (*word, Some(*span)),
+        [word, option] => match option.strip_prefix("--for=") {
+            Some(span) => (*word, Some(span)),
+            None if *option == "--for" => return Err("--for needs a time, such as 1h".to_owned()),
+            None => return Err(format!("unexpected argument {option:?}")),
+        },
+        _ => return Err("too many arguments".to_owned()),
+    };
+    let cmd = AwakeCommand::parse(word).ok_or_else(|| format!("unknown command {word:?}"))?;
+    let Some(span) = span else {
+        return Ok(cmd);
+    };
+    let secs = parse_span(span)
+        .ok_or_else(|| format!("{span:?} is not a time such as 45m, 1h or 1h30m (at most 168h)"))?;
+    match cmd {
+        AwakeCommand::Set(level) if level != StayAwakeLevel::Off => {
+            Ok(AwakeCommand::Until(level, boot_secs().saturating_add(secs)))
+        }
+        _ => Err("--for goes with `on` or `sleep`".to_owned()),
+    }
+}
+
 fn cli_status(runtime_dir: &Path) -> CliOutcome {
     match read_status(runtime_dir) {
-        Ok(Some(status)) => CliOutcome::ok(status.describe()),
+        Ok(Some(status)) => CliOutcome::ok(status.describe(boot_secs())),
         Ok(None) => CliOutcome::fail(
             "stay awake: unknown (no status file; is Trellis running on this seat?)\n".to_owned(),
         ),
@@ -1005,19 +1054,12 @@ mod tests {
         assert_eq!(next.level(), StayAwakeLevel::Idle);
         assert!(!trigger_path(&dir).exists());
 
-        // The trigger poller applies new commands, at most every 250 ms.
-        write_trigger(&dir, AwakeCommand::Set(StayAwakeLevel::Off))?;
-        let now = Instant::now();
-        assert_eq!(
-            next.poll_trigger(now),
-            Some(AwakeCommand::Set(StayAwakeLevel::Off))
-        );
-        write_trigger(&dir, AwakeCommand::Set(StayAwakeLevel::Sleep))?;
-        assert_eq!(next.poll_trigger(now + Duration::from_millis(100)), None);
-        assert_eq!(
-            next.poll_trigger(now + TRIGGER_POLL_INTERVAL),
-            Some(AwakeCommand::Set(StayAwakeLevel::Sleep))
-        );
+        // Commands are applied as soon as they are there: a click must not wait.
+        for level in [StayAwakeLevel::Off, StayAwakeLevel::Sleep] {
+            write_trigger(&dir, AwakeCommand::Set(level))?;
+            assert_eq!(next.poll_trigger(), Some(AwakeCommand::Set(level)));
+            assert_eq!(next.poll_trigger(), None, "once");
+        }
         assert_eq!(next.level(), StayAwakeLevel::Sleep);
 
         next.end_session();
@@ -1091,6 +1133,74 @@ mod tests {
         assert_eq!(awake.status(None, false).battery.released_at_pct, None);
     }
 
+    /// A [`StayAwake`] on a clock the test moves.
+    fn timed(start: u64) -> (StayAwake, Arc<std::sync::atomic::AtomicU64>) {
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(start));
+        let mut awake = StayAwake::default();
+        let read = Arc::clone(&clock);
+        awake.set_boot_clock(Arc::new(move || read.load(Ordering::SeqCst)));
+        (awake, clock)
+    }
+
+    #[test]
+    fn a_timed_level_ends_by_itself_and_every_other_change_drops_the_end() {
+        use StayAwakeLevel::{Idle, Off, Sleep};
+        let (mut awake, clock) = timed(1000);
+        let end = |awake: &StayAwake| awake.status(None, false).until_boot_secs;
+        awake.apply(AwakeCommand::Until(Sleep, 1060));
+        assert_eq!((awake.level(), end(&awake)), (Sleep, Some(1060)));
+        clock.store(1059, Ordering::SeqCst);
+        assert!(!awake.tick(Instant::now()));
+        assert_eq!(awake.level(), Sleep, "one second left");
+        awake.apply(AwakeCommand::Blank);
+        awake.apply(AwakeCommand::Lock);
+        assert_eq!(end(&awake), Some(1060), "the screen has nothing to do with it");
+        clock.store(1060, Ordering::SeqCst);
+        assert!(awake.tick(Instant::now()));
+        assert_eq!((awake.level(), end(&awake)), (Off, None));
+        assert!(!awake.tick(Instant::now()), "told once");
+
+        for (change, level) in [
+            (AwakeCommand::Set(Idle), Idle),
+            (AwakeCommand::Set(Off), Off),
+            (AwakeCommand::Toggle(Sleep), Off),
+        ] {
+            awake.apply(AwakeCommand::Until(Idle, 2000));
+            assert_eq!(end(&awake), Some(2000));
+            awake.apply(change);
+            assert_eq!((awake.level(), end(&awake)), (level, None), "{change:?}");
+        }
+        awake.apply(AwakeCommand::Until(Idle, u64::MAX));
+        assert_eq!(end(&awake), Some(1060 + MAX_AWAKE_SECS), "never for ever");
+        awake.apply(AwakeCommand::Until(Idle, 5));
+        assert!(awake.tick(Instant::now()), "an end in the past is over");
+    }
+
+    #[test]
+    fn the_end_survives_a_reload_but_not_a_crash() -> TestResult {
+        let dir = temp_runtime("until");
+        let (mut old, _) = timed(1000);
+        old.enable_files(&dir, StayAwakeLevel::Off);
+        old.apply(AwakeCommand::Until(StayAwakeLevel::Idle, 1600));
+        old.publish(old.status(None, false));
+        let _ = old.hand_over();
+        for (now, level) in [(1599, StayAwakeLevel::Idle), (1600, StayAwakeLevel::Off)] {
+            let (mut next, _) = timed(now);
+            next.enable_files(&dir, StayAwakeLevel::Off);
+            next.tick(Instant::now());
+            assert_eq!(next.level(), level, "at {now}");
+        }
+        let (mut crashed, _) = timed(1000);
+        crashed.enable_files(&dir, StayAwakeLevel::Off);
+        crashed.publish(crashed.status(None, false));
+        drop(crashed);
+        let (mut login, _) = timed(1001);
+        login.enable_files(&dir, StayAwakeLevel::Off);
+        assert_eq!(login.level(), StayAwakeLevel::Off);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
     #[test]
     fn a_level_left_by_a_crash_or_an_unfinished_reload_is_not_inherited() -> TestResult {
         let dir = temp_runtime("stale");
@@ -1114,7 +1224,7 @@ mod tests {
             (HANDOVER_MAX_AGE * 2, StayAwakeLevel::Off),
         ] {
             status.set_modified(now - age)?;
-            assert_eq!(handed_over_level(&dir).unwrap_or_default(), want, "{age:?}");
+            assert_eq!(handed_over(&dir).unwrap_or_default().0, want, "{age:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
@@ -1142,7 +1252,20 @@ mod tests {
         let dir = temp_runtime("cli-usage");
         let wait = Duration::from_millis(50);
         assert_eq!(run_cli(&args(&["coffee"]), &dir, wait).exit_code, 2);
-        assert_eq!(run_cli(&args(&["on", "off"]), &dir, wait).exit_code, 2);
+        for (bad, why) in [
+            (&["on", "off"][..], "unexpected argument"),
+            (&["on", "--for"], "needs a time"),
+            (&["on", "--for", "soon"], "is not a time"),
+            (&["on", "--for=200h"], "is not a time"),
+            (&["off", "--for", "1h"], "goes with"),
+            (&["toggle", "--for", "1h"], "goes with"),
+            (&["status", "--for", "1h"], "unknown command"),
+            (&["on", "--for", "1h", "now"], "too many"),
+        ] {
+            let out = run_cli(&args(bad), &dir, wait);
+            assert_eq!(out.exit_code, 2, "{bad:?}");
+            assert!(out.text.contains(why), "{bad:?}: {}", out.text);
+        }
         let help = run_cli(&args(&["--help"]), &dir, wait);
         assert_eq!(help.exit_code, 0);
         assert!(help.text.contains("Super+Ctrl+A") && help.text.contains("Super+Shift+B"));
@@ -1173,7 +1296,7 @@ mod tests {
         let stop_bg = Arc::clone(&stop);
         let compositor = std::thread::spawn(move || {
             while !stop_bg.load(Ordering::SeqCst) {
-                awake.poll_trigger(Instant::now());
+                awake.poll_trigger();
                 awake.tick(Instant::now());
                 awake.publish(awake.status(Some(vec!["mpv".to_owned()]), false));
                 std::thread::sleep(Duration::from_millis(5));
@@ -1193,6 +1316,15 @@ mod tests {
             assert!(out.text.starts_with(want), "{word}: {}", out.text);
             assert!(out.text.contains("app inhibitor: active (mpv)"));
         }
+        for words in [&["on", "--for", "2h"][..], &["on", "--for=1h30m"]] {
+            let out = run_cli(&args(words), &dir, wait);
+            assert_eq!(out.exit_code, 0, "{words:?}: {}", out.text);
+            let time = if words.len() == 3 { "2 h" } else { "1 h 30 min" };
+            let told = out.text.contains(&format!("turns itself off: in {time}\n"));
+            assert!(told, "{words:?}: {}", out.text);
+        }
+        let out = run_cli(&args(&["sleep"]), &dir, wait);
+        assert!(!out.text.contains("turns itself off"), "{}", out.text);
         let status = run_cli(&args(&["status"]), &dir, wait);
         assert!(
             status
