@@ -130,6 +130,8 @@ mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
+mod power_menu;
+mod power_press;
 mod scene;
 mod screen_power;
 mod shm_store;
@@ -2771,6 +2773,10 @@ pub struct HeadlessWaylandServer {
     /// Program run for the `Super+Space` chat panel, and the link to the running one.
     chat_panel_program: PathBuf,
     chat_panel: chat_panel::ChatPanelLink,
+    /// Program that locks the session, and the power menu's state.
+    locker_program: PathBuf,
+    power_menu: power_menu::PowerMenuLink,
+    power_press: power_press::ButtonLink,
 }
 
 /// A saved GUI app whose relaunch waits for the old instance (`old_pid`) to exit, or until
@@ -2900,6 +2906,9 @@ impl HeadlessWaylandServer {
             inspected_clients: std::collections::HashSet::new(),
             shpool_program: PathBuf::from("shpool"),
             chat_panel: chat_panel::ChatPanelLink::default(),
+            locker_program: PathBuf::from("trellis-shell"),
+            power_menu: power_menu::PowerMenuLink::default(),
+            power_press: power_press::ButtonLink::default(),
         })
     }
 
@@ -3123,6 +3132,7 @@ impl HeadlessWaylandServer {
                 self.state.apply_stay_awake(cmd);
                 self.state.surface_dirty = true;
             }
+            ActionOutcome::PowerMenuRequested => self.open_power_menu(),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("safe_mode") => {
                 self.spawn_safe_shell();
@@ -3913,13 +3923,14 @@ impl HeadlessWaylandServer {
         if self.spawns_frozen || self.state.is_session_locked() {
             return;
         }
-        if !self.spawn_locker_binary("trellis-shell") {
+        let locker = self.locker_program.clone();
+        if !self.spawn_locker_binary(&locker) {
             warn!("falling back to trellis-safe-shell --lock after primary locker spawn failure");
-            let _ = self.spawn_locker_binary("trellis-safe-shell");
+            let _ = self.spawn_locker_binary(Path::new("trellis-safe-shell"));
         }
     }
 
-    fn spawn_locker_binary(&mut self, bin: &str) -> bool {
+    fn spawn_locker_binary(&mut self, bin: &Path) -> bool {
         let runtime_dir = self
             .socket_path
             .parent()
@@ -3934,12 +3945,12 @@ impl HeadlessWaylandServer {
             .stderr(Stdio::null());
         match cmd.spawn() {
             Ok(child) => {
-                info!(pid = child.id(), locker = bin, "spawned session locker");
+                info!(pid = child.id(), locker = %bin.display(), "spawned session locker");
                 self.spawned_children.push(child);
                 true
             }
             Err(err) => {
-                warn!(error = %err, locker = bin, "failed to launch session locker");
+                warn!(error = %err, locker = %bin.display(), "failed to launch session locker");
                 false
             }
         }
@@ -4252,6 +4263,7 @@ impl HeadlessWaylandServer {
         self.state.resolve_pending_unlock();
         self.state.tick_look();
         self.sync_chat_panel();
+        self.sync_power_menu();
         self.poll_stay_awake_trigger();
         self.state.refresh_idle_inhibit();
         let idle_lock = self.state.tick_idle_notifications();

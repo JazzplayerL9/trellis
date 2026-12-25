@@ -143,6 +143,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+B` | Screen off now |
 | `Super+Ctrl+R` | Reload Trellis (press twice if it warns that a program would end) |
 | `Super+Ctrl+Shift+R` | Safe mode |
+| Power button / `Super+Escape` | Power menu: lock, sleep, restart, shut down, log out |
 | `Super+Shift+E` | Log out, at once and without asking |
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
 | Volume, mute, microphone mute, brightness, play, next, previous, stop | What the key says, also while locked |
@@ -197,7 +198,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 windows with the mouse, configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
-**In progress:** AI memory, terminal commands that you approve one by one, push-to-talk, and MCP
+**In progress:** terminal commands that you approve one by one, push-to-talk, and MCP
 servers in separate workshop chats. See the [roadmap](./docs/ROADMAP.md).
 
 ## Widgets made by the AI
