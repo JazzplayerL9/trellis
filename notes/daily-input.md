@@ -22,13 +22,13 @@ Worktree: the one with branch `daily-input` checked out. Nothing is pushed or in
   window for a real press and the user has pressed nothing since; AI windows only urgent.
 
 ## State
-- A: written, WIP commit, first compile/test run in the queue (log ~/.cache/tm/di2.log).
-- Not done: deliberate breaks for A, B, C, D, final verify.sh.
+- A, B, C, D: all written, one WIP commit each; first compile in the queue (log ~/.cache/tm/di2.log).
+- Not done: compile and test all, deliberate breaks for A to D, final verify.sh, clean commits.
 - Tools: check.sh (clippy + given tests) here; run it as
   `TMPDIR=~/.cache/tm ~/.local/bin/trellis-heavy .../check.sh -p trellis-comp --test NAME`.
 
 ## Next step
-Read di2.log, fix, squash the WIP commit into "A", then breaks, then B.
+Read di2.log, fix, run all touched tests, breaks, then rebuild the history as four commits A, B, C, D.
 
 ## After A to D (from the coordinator; not started, separate hand-back)
 ext-workspace-v1 + foreign-toplevel management + data-control behind the lock/blackout gates

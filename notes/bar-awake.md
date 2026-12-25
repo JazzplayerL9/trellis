@@ -21,10 +21,16 @@ in this folder; deliberate breaks; full ./scripts/verify.sh; delete own target/;
   App = window badge; Refused = warning mark, urgent colour.
 
 ## Commits
-none yet
+Three `wip:` commits (proto+comp, shell, tests). Squash into clean ones at the end (git reset --soft dev).
+Extra decisions: trigger file is read every compositor tick (no 250 ms wait), the bar commits its surface after writing it, which wakes
+the compositor; trigger word `lock` for "Lock now" (goes through spawn_screen_locker); tooltip can have several lines and stays open
+over the cup after a click; cup has a tooltip in the text style too.
+New files: shell/src/stay_awake.rs + stay_awake/tests.rs (pure), layer_shell/awake_menu.rs, tests/bar_awake_e2e.rs.
+Pictures: TRELLIS_AWAKE_SHOTS=<dir> cargo test -p trellis-shell --lib -- --ignored awake_pictures
 ## Proved
-nothing yet
+nothing compiled yet at the time of writing
 ## Not proved / open
-everything
+clippy, tests, pictures, deliberate breaks, docs, screenshot docs/screenshots/trellis-bar-icons.png, verify.sh
 ## Next step
-write proto + comp part, then shell
+comp1.log (clippy+tests of proto/comp), then clippy+tests of trellis-shell
+Queued: turn1.sh (clippy, tests, pictures in one turn); log turn1.log. Queue is long.

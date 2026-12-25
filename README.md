@@ -17,7 +17,7 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 ## To-do, in order of priority
 | P | What | State | Where | Before it ships |
 |---|---|---|---|---|
-| 1 | AI chats end after 30 idle minutes, a key continues | merged, in full check | dev | install, try |
+| 1 | AI chats end after 30 idle minutes, a key continues | in dev (9c6f903), all checks passed, installed | dev | try on hardware: idle mark after 30 min, Ctrl+O continues, also across sleep |
 | 1 | Push-to-talk: short taps judged by event time; idle-chat follow-ups | testing | wip/late-tap, notes/voice.md | merge |
 | 1 | Talk to the AI without its window; profiles quiet, standard, silent | next | notes/voice.md | security review |
 | 1 | Web search for the AI, provider swappable, off by default | testing | wip/web-lookup, plans/ai-data-safety.md | security review |
