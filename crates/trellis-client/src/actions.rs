@@ -1,14 +1,17 @@
-//! Asking the desktop to do something ([`act`]) and to put the last thing back ([`undo`]).
+//! Asking the desktop to do something ([`act`]) to put the last thing back
+//! ([`undo`]), and asking the user about a step of a workshop chat ([`ask_user`]).
 //!
 //! Each call is one connection that identifies itself as
 //! [`ClientRole::AiActions`]. The supervisor checks that
-//! the calling program is one of Trellis's own, so this only works from `trellis-desktop-mcp`
-//! and `trellis-ai`. Every failure, the supervisor missing included, comes back as an
+//! the calling program is one of Trellis's own, so this only works from `trellis-desktop-mcp`,
+//! `trellis-workbench-mcp` and `trellis-ai`. Every failure, the supervisor missing included, comes back as an
 //! [`ActionError`] whose sentence can be shown to the model as it is.
 
 use std::path::Path;
 use std::time::Duration;
 
+use trellis_proto::confirm::OFFER_LIFETIME;
+use trellis_proto::workshop_call::WorkshopCall;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionResult, CURRENT_PROTOCOL_VERSION, ClientRole,
     DesktopAction, IpcRequest, IpcResponse, SupervisorEvent,
@@ -18,6 +21,10 @@ use crate::{ClientError, converse};
 
 /// How long an action may take, waiting behind others included.
 pub const ACT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long to wait for the user's decision. The supervisor ends the wait first; this is for
+/// one that hangs.
+const DECISION_TIMEOUT: Duration = OFFER_LIFETIME.saturating_add(ACT_TIMEOUT);
 
 /// Asks the supervisor at `socket` to carry out `action`.
 ///
@@ -44,29 +51,67 @@ pub async fn propose(socket: &Path, question: String, command: String) -> Action
     request(socket, IpcRequest::ProposeCommand { question, command }).await
 }
 
-async fn request(socket: &Path, request: IpcRequest) -> ActionResult {
-    let hello = IpcRequest::Hello {
+/// Asks the user, through the supervisor at `socket`, about `call`, a step of the workshop chat
+/// that answers `question`, and waits. Returns what they approved, which the caller has to
+/// compare with what it asked, or `None` if they did not approve. Dropping the future withdraws
+/// the question.
+///
+/// # Errors
+/// As for [`act`], if the user could not be asked.
+pub async fn ask_user(
+    socket: &Path,
+    question: String,
+    call: WorkshopCall,
+) -> Result<Option<WorkshopCall>, ActionError> {
+    let requests = [hello(), IpcRequest::AskUser { question, call }];
+    let heard = converse(socket, &requests, DECISION_TIMEOUT, |event| {
+        Ok(match event {
+            SupervisorEvent::Response(IpcResponse::Decision(approved)) => Some(Ok(approved)),
+            other => outcome(other).and_then(Result::err).map(Err),
+        })
+    });
+    match heard.await {
+        Ok(Some(answer)) => answer,
+        Ok(None) => Err(no_session()),
+        Err(ClientError::Timeout(_)) => Ok(None),
+        Err(err) => Err(unreachable_desktop(&err)),
+    }
+}
+
+const fn hello() -> IpcRequest {
+    IpcRequest::Hello {
         role: ClientRole::AiActions,
         protocol_version: CURRENT_PROTOCOL_VERSION,
-    };
-    match converse(socket, &[hello, request], ACT_TIMEOUT, |event| {
+    }
+}
+
+fn no_session() -> ActionError {
+    ActionError::new(
+        ActionErrorCode::Unsupported,
+        "No Trellis session is running, so there is nothing to act on.",
+    )
+}
+
+fn unreachable_desktop(err: &ClientError) -> ActionError {
+    ActionError::new(
+        ActionErrorCode::Failed,
+        format!("The desktop could not be reached ({err}). Tell the user."),
+    )
+}
+
+async fn request(socket: &Path, request: IpcRequest) -> ActionResult {
+    match converse(socket, &[hello(), request], ACT_TIMEOUT, |event| {
         Ok(outcome(event))
     })
     .await
     {
         Ok(Some(outcome)) => outcome,
-        Ok(None) => Err(ActionError::new(
-            ActionErrorCode::Unsupported,
-            "No Trellis session is running, so there is nothing to act on.",
-        )),
+        Ok(None) => Err(no_session()),
         Err(err @ ClientError::Timeout(_)) => Err(ActionError::new(
             ActionErrorCode::TimedOut,
             format!("{err}. It may still happen; call desktop_state before trying again."),
         )),
-        Err(err) => Err(ActionError::new(
-            ActionErrorCode::Failed,
-            format!("The desktop could not be reached ({err}). Tell the user."),
-        )),
+        Err(err) => Err(unreachable_desktop(&err)),
     }
 }
 

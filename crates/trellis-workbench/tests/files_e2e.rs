@@ -196,9 +196,9 @@ async fn overwriting_and_deleting_wait_for_the_user() -> TestResult {
     assert!(!client.call("delete_file", delete).await?.1);
     assert_eq!(fx.file("notes.md"), None);
     let shown = cards.cards();
-    let titles: Vec<&str> = shown.iter().map(|card| card.title).collect();
+    let titles: Vec<&str> = shown.iter().map(|call| call.card_text().title).collect();
     assert_eq!(titles, ["Overwrite this file?", "Delete this file?"]);
-    assert!(shown.iter().all(|card| card.details == "notes.md"));
+    assert!(shown.iter().all(|call| call.path == "notes.md"));
     Ok(())
 }
 

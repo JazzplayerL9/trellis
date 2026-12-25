@@ -1,7 +1,8 @@
 //! `trellis-workbench-mcp`: the tools of one workshop chat as an MCP server on stdio.
 //!
 //! Started by the AI's client on behalf of `trellis-ai ask --workshop FOLDER`, never by hand.
-//! Messages go over stdin and stdout, logs to stderr.
+//! Messages go over stdin and stdout, logs to stderr. The chat panel's token comes in
+//! `TRELLIS_QUESTION`, never as an argument, where every process could read it.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -9,8 +10,9 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use trellis_mcp::McpLauncher;
+use trellis_proto::confirm::{QUESTION_ENV, is_question_token};
 use trellis_workbench::solidcraft::SolidCraft;
-use trellis_workbench::{Gateway, Guard, NoCards, Project, Surroundings, serve};
+use trellis_workbench::{Cards, Gateway, Guard, NoCards, Project, Surroundings, serve};
 
 /// Serve one project folder to an AI model over MCP (stdio).
 #[derive(Debug, Parser)]
@@ -58,7 +60,10 @@ fn run(cli: Cli) -> Result<(), String> {
         &cli.project,
         &Surroundings::from(|name| std::env::var_os(name))?,
     )?;
-    let guard = Guard::new(cli.supervisor_socket, cli.in_session);
+    let question = std::env::var(QUESTION_ENV)
+        .ok()
+        .filter(|q| is_question_token(q));
+    let guard = Guard::new(cli.supervisor_socket.clone(), cli.in_session);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -69,10 +74,15 @@ fn run(cli: Cli) -> Result<(), String> {
             tracing::warn!(%error, "no SolidCraft in this chat");
             None
         });
-        let gateway = Gateway::new(&project, cad, NoCards, guard)?;
-        serve(gateway, tokio::io::stdin(), tokio::io::stdout())
-            .await
-            .map_err(|e| e.to_string())
+        let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
+        let ended = if let Some(question) = question {
+            let socket = cli.supervisor_socket;
+            let cards = Cards { socket, question };
+            serve(Gateway::new(&project, cad, cards, guard)?, input, output).await
+        } else {
+            serve(Gateway::new(&project, cad, NoCards, guard)?, input, output).await
+        };
+        ended.map_err(|e| e.to_string())
     });
     // A read of stdin may still be blocked on its thread; it must not keep the process alive.
     runtime.shutdown_background();

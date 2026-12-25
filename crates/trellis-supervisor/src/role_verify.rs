@@ -63,7 +63,11 @@ pub const fn expected_binary_names(role: ClientRole) -> &'static [&'static str] 
         ClientRole::Compositor => &["trellis-comp"],
         ClientRole::Shell => &["trellis-shell", "trellis-safe-shell"],
         ClientRole::SystemDaemon => &["trellis-supervisor"],
-        ClientRole::AiActions => &["trellis-desktop-mcp", "trellis-ai"],
+        ClientRole::AiActions => &[
+            "trellis-desktop-mcp",
+            "trellis-workbench-mcp",
+            "trellis-ai",
+        ],
         ClientRole::AiAgent | ClientRole::ExternalMcp | ClientRole::Cli => &[],
     }
 }
@@ -244,6 +248,8 @@ mod tests {
         for (exe, allowed) in [
             ("/usr/bin/trellis-desktop-mcp", true),
             ("/usr/bin/trellis-ai", true),
+            ("/usr/bin/trellis-workbench-mcp", true),
+            ("/usr/bin/trellis-workbench", false),
             ("/usr/bin/trellis-ai-x", false),
             ("/usr/bin/python3", false),
             ("/usr/bin/claude", false),

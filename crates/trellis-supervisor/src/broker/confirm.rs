@@ -4,12 +4,13 @@
 
 use trellis_proto::confirm::{ConfirmEvent, Proposal, is_question_token};
 use trellis_proto::terminal_command::TerminalCommand;
+use trellis_proto::workshop_call::WorkshopCall;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, ClientRole, PrivacyState,
 };
 
 use super::SupervisorBroker;
-use crate::confirm::ConfirmingPanel;
+use crate::confirm::{Approved, Asking, ConfirmingPanel};
 
 /// Refuses during blackout, and while the session is locked: a lock need not black out
 /// (`blackout_on_screen_lock = false`), but nobody is there to decide.
@@ -41,13 +42,7 @@ impl SupervisorBroker {
         // Not while an action is still under way: it would happen beside the proposal.
         let _turn = self.actions.take_turn().await;
         let shown = self.show_command(question, command).await;
-        if let Err(error) = &shown
-            && error.code != ActionErrorCode::PrivacyBlackout
-        {
-            self.actions
-                .confirm()
-                .record(ConfirmEvent::Refused(error.code), None);
-        }
+        self.record_refusal(&shown);
         shown.map(|()| ActionReport {
             summary: "The command is shown to the user, who decides whether it runs in a new \
                       terminal. You are not told the decision or the output. Say in one sentence \
@@ -55,6 +50,48 @@ impl SupervisorBroker {
                 .to_owned(),
             undo: None,
         })
+    }
+
+    fn record_refusal<T>(&self, shown: &Result<T, ActionError>) {
+        if let Err(error) = shown
+            && error.code != ActionErrorCode::PrivacyBlackout
+        {
+            self.actions
+                .confirm()
+                .record(ConfirmEvent::Refused(error.code), None);
+        }
+    }
+
+    /// Asks the user about a step of a workshop chat. Dropping the result withdraws it.
+    ///
+    /// It needs no group in `[ai.actions]`: those are about the desktop, and the user started
+    /// the workshop chat for this very folder.
+    pub(crate) async fn ask_user(
+        &self,
+        role: ClientRole,
+        question: &str,
+        call: WorkshopCall,
+    ) -> Result<Asking, ActionError> {
+        self.may_act(role).await?;
+        self.admit(None).await?;
+        // As for a command: not beside an action that is still under way.
+        let _turn = self.actions.take_turn().await;
+        let asked = self.show_call(question, call).await;
+        self.record_refusal(&asked);
+        asked
+    }
+
+    async fn show_call(&self, question: &str, call: WorkshopCall) -> Result<Asking, ActionError> {
+        // Held for the same reason as in `show_command`.
+        let guard = self.inner.read().await;
+        user_can_decide(&guard.privacy)?;
+        call.validate()?;
+        let asked = self
+            .actions
+            .confirm()
+            .ask(question, Proposal::WorkshopCall(call));
+        drop(guard);
+        asked
     }
 
     async fn show_command(&self, question: &str, command: String) -> Result<(), ActionError> {
@@ -94,14 +131,15 @@ impl SupervisorBroker {
         shown: &Proposal,
         approve: bool,
     ) -> ActionResult {
-        let Some(what) = panel.decide(id, shown, approve)? else {
+        let Some(approved) = panel.decide(id, shown, approve)? else {
             return Ok(ActionReport {
                 summary: "Cancelled.".to_owned(),
                 undo: None,
             });
         };
-        let result = match what {
-            Proposal::TerminalCommand(what) => self.run_command(what).await,
+        let result = match &approved.what {
+            Proposal::TerminalCommand(what) => self.run_command(what.clone()).await,
+            Proposal::WorkshopCall(_) => self.hand_back(approved).await,
         };
         if let Err(error) = &result {
             self.actions
@@ -109,6 +147,18 @@ impl SupervisorBroker {
                 .record(ConfirmEvent::Failed(error.code), None);
         }
         result
+    }
+
+    /// Tells the workshop chat that waits for it, if work may still go on.
+    async fn hand_back(&self, approved: Approved) -> ActionResult {
+        let guard = self.inner.read().await;
+        user_can_decide(&guard.privacy)?;
+        approved.hand_back()?;
+        drop(guard);
+        Ok(ActionReport {
+            summary: "Approved, this once.".to_owned(),
+            undo: None,
+        })
     }
 
     /// Has the compositor open the terminal, if that is still allowed.

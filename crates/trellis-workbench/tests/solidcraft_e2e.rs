@@ -252,7 +252,8 @@ async fn files_go_in_and_out_only_with_approval() -> TestResult {
         assert!(!error, "{text}");
         assert_eq!(shop.fx.file(path).as_deref(), Some(content), "{path}");
     }
-    let titles: Vec<&str> = cards.cards().iter().map(|card| card.title).collect();
+    let shown = cards.cards();
+    let titles: Vec<&str> = shown.iter().map(|call| call.card_text().title).collect();
     assert_eq!(
         titles,
         [

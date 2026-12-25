@@ -26,6 +26,9 @@ use trellis_supervisor::confirm::MAX_OFFERS;
 use trellis_supervisor::role_verify::RoleVerifier;
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 
+#[path = "commands/workshop_calls.rs"]
+mod workshop_calls;
+
 type AnyError = Box<dyn std::error::Error>;
 type TestResult = Result<(), AnyError>;
 
@@ -219,10 +222,10 @@ fn answer(offer: &Offer, approve: bool) -> IpcRequest {
     }
 }
 
-/// The command in `offer`.
-const fn text(offer: &mut Offer) -> &mut TerminalCommand {
-    match &mut offer.what {
-        Proposal::TerminalCommand(what) => what,
+/// Changes the command in `offer`.
+fn change(offer: &mut Offer, how: impl FnOnce(&mut TerminalCommand)) {
+    if let Proposal::TerminalCommand(what) = &mut offer.what {
+        how(what);
     }
 }
 
@@ -332,7 +335,7 @@ async fn cancel_and_a_different_text_run_nothing() -> TestResult {
     ai.propose(ONE, "secret two").await??;
     let mut offer = panel.offer().await?;
     let real = offer.what.clone();
-    text(&mut offer).command.push('!');
+    change(&mut offer, |what| what.command.push('!'));
     let changed = panel.result(&answer(&offer, true)).await?;
     assert_eq!(code(&changed), Some(ActionErrorCode::Invalid));
     // It is used up, also for the right text.
@@ -342,7 +345,7 @@ async fn cancel_and_a_different_text_run_nothing() -> TestResult {
 
     ai.propose(ONE, "secret three").await??;
     let mut offer = panel.offer().await?;
-    text(&mut offer).dir = "/".to_owned();
+    change(&mut offer, |what| what.dir = "/".to_owned());
     let moved = panel.result(&answer(&offer, true)).await?;
     assert_eq!(code(&moved), Some(ActionErrorCode::Invalid));
 

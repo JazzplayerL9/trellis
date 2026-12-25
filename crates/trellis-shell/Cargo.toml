@@ -47,6 +47,7 @@ notify.workspace = true
 xkbcommon = { version = "0.8", default-features = false }
 
 [dev-dependencies]
+trellis-client.workspace = true
 rusqlite.workspace = true
 trellis-ai = { path = "../trellis-ai" }
 trellis-test-support.workspace = true

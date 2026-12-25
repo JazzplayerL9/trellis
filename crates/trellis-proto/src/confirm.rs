@@ -12,8 +12,12 @@
 //! the same does anything happen. Nothing in an offer is an explanation by the model: what a
 //! card says about it is Trellis's own text.
 //!
+//! A step of a workshop chat ([`WorkshopCall`]) comes from `trellis-workbench-mcp` instead,
+//! with [`AskUser`](crate::IpcRequest::AskUser): it waits for the decision, and carries the
+//! step out itself.
+//!
 //! # More kinds, more origins
-//! A terminal command is the only kind so far. Another is a [`Proposal`] variant: its exact
+//! There are two kinds, a terminal command and a workshop step. Another is a [`Proposal`] variant: its exact
 //! content, its check in [`Proposal::validate`], its [`CardText`], its log line and what
 //! carries it out. The panel draws every kind from its [`CardText`] alone. The matches on it have no catch-all, so the compiler asks for each.
 //! An offer that does not belong to a question on screen (from a background job, say) needs an
@@ -32,6 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai_actions::{ActionError, ActionErrorCode};
 use crate::terminal_command::{CommandWarning, TerminalCommand, warnings};
+use crate::workshop_call::WorkshopCall;
 
 /// How long a proposal can be approved.
 pub const OFFER_LIFETIME: Duration = Duration::from_mins(1);
@@ -72,6 +77,8 @@ pub fn random_question_token() -> std::io::Result<String> {
 pub enum Proposal {
     /// Run this command in a new terminal.
     TerminalCommand(TerminalCommand),
+    /// Let a workshop chat do this to a file of its project.
+    WorkshopCall(WorkshopCall),
 }
 
 impl Proposal {
@@ -82,6 +89,7 @@ impl Proposal {
     pub fn validate(&self) -> Result<(), ActionError> {
         match self {
             Self::TerminalCommand(what) => what.validate(),
+            Self::WorkshopCall(what) => what.validate(),
         }
     }
 
@@ -99,6 +107,7 @@ impl Proposal {
                     .collect(),
                 approve: "Run",
             },
+            Self::WorkshopCall(what) => what.card_text(),
         }
     }
 }

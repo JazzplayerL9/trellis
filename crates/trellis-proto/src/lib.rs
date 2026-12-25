@@ -75,6 +75,7 @@ pub mod stay_awake;
 pub mod terminal_command;
 pub mod tool_lifecycle;
 pub mod widget_tool;
+pub mod workshop_call;
 pub mod xdg;
 pub mod zone_place;
 

@@ -32,6 +32,8 @@ use trellis_test_support::install_executable;
 
 #[path = "chat_panel/commands.rs"]
 mod commands;
+#[path = "chat_panel/workshop_card.rs"]
+mod workshop_card;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Shared = Arc<Mutex<HeadlessWaylandServer>>;
@@ -389,8 +391,14 @@ fn typing_workshop_binds_the_panel_to_a_folder() -> TestResult {
     h.type_text("b")?;
     h.key(ENTER)?;
     assert!(wait_until(|| h.lines("asked").len() == 2));
-    let in_workshop = format!("ask --events --workshop {}|a", folder.display());
-    assert_eq!(h.lines("asked"), [in_workshop.as_str(), "ask --events|b"]);
+    let in_workshop = format!(
+        "ask --events --workshop {} --origin panel-typed|a",
+        folder.display()
+    );
+    assert_eq!(h.lines("asked"), [
+            in_workshop.as_str(),
+            "ask --events --origin panel-typed|b"
+        ]);
     Ok(())
 }
 

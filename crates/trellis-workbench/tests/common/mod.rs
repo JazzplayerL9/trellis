@@ -13,8 +13,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream, Lines};
 use tokio::task::JoinHandle;
+use trellis_proto::workshop_call::WorkshopCall;
 use trellis_proto::{IpcResponse, StateSnapshot, SupervisorEvent};
-use trellis_workbench::approval::{Approver, CallDigest, Card, Decision};
+use trellis_workbench::approval::{Approver, Decision};
 use trellis_workbench::{Gateway, Guard, Project, Surroundings};
 
 /// Result type for tests.
@@ -47,7 +48,7 @@ pub enum User {
 #[derive(Debug, Clone)]
 pub struct FakeCards {
     pub user: User,
-    pub shown: Arc<Mutex<Vec<Card>>>,
+    pub shown: Arc<Mutex<Vec<WorkshopCall>>>,
     /// Cards whose question was dropped before an answer.
     pub withdrawn: Arc<AtomicUsize>,
     pub privacy: Arc<Privacy>,
@@ -62,7 +63,7 @@ impl Drop for Withdraw {
 }
 
 impl FakeCards {
-    pub fn cards(&self) -> Vec<Card> {
+    pub fn cards(&self) -> Vec<WorkshopCall> {
         self.shown
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -75,22 +76,25 @@ impl Approver for FakeCards {
         true
     }
 
-    async fn ask(&mut self, card: &Card) -> Decision {
+    async fn ask(&mut self, call: &WorkshopCall) -> Decision {
         self.shown
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(card.clone());
+            .push(call.clone());
         match self.user {
-            User::Approves => Decision::Approved(card.digest),
+            User::Approves => Decision::Approved(call.clone()),
             User::Declines => Decision::NotApproved,
-            User::ApprovesAnother => Decision::Approved(CallDigest([7; 32])),
+            User::ApprovesAnother => Decision::Approved(WorkshopCall {
+                digest: "7".repeat(64),
+                ..call.clone()
+            }),
             User::IsAway => {
                 let _withdraw = Withdraw(Arc::clone(&self.withdrawn));
                 std::future::pending().await
             }
             User::BlacksOutAndApproves => {
                 self.privacy.blackout.store(true, Ordering::SeqCst);
-                Decision::Approved(card.digest)
+                Decision::Approved(call.clone())
             }
         }
     }

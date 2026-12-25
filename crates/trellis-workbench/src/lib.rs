@@ -41,7 +41,7 @@ pub mod project;
 pub mod serve;
 pub mod solidcraft;
 
-pub use approval::NoCards;
+pub use approval::{Cards, NoCards};
 pub use gateway::Gateway;
 pub use guard::Guard;
 pub use project::{Project, Surroundings};

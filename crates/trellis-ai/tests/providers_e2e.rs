@@ -738,6 +738,13 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
     assert!(!sb.read("claude.args")?.contains("--resume"));
     assert_eq!(std::fs::read_to_string(sb.state("session"))?, normal);
 
+    // Without memory: these are words for the model like any others.
+    let words = "remember that I like tea";
+    assert!(ask(&["--workshop", &folder, words])?.status.success());
+    assert_eq!(sb.read("claude.stdin")?.trim(), words);
+    let memory = sb.trellis_ai(&["memory", "list"])?;
+    assert!(!text(&memory.stdout).contains("tea"));
+
     std::fs::remove_file(sb.path("claude.args"))?;
     for refused in [
         vec!["--provider", "gemini", "--workshop", &folder, "x"],
@@ -749,6 +756,35 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
     let home = sb.path("home").display().to_string();
     assert!(!ask(&["--workshop", &home, "x"])?.status.success());
     assert!(!sb.ran("claude") && !sb.ran("agy"));
+    Ok(())
+}
+
+/// Only the workshop's server gets the panel's token, and it needs no `[ai.actions]`.
+#[test]
+fn a_workshop_chat_can_ask_the_user_if_the_panel_shows_it() -> TestResult {
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    let sb = Sandbox::new("workshop-token")?;
+    let claude = sb.fake("claude", CLAUDE_OK, 0)?.display().to_string();
+    let project = sb.path("home/lamp");
+    std::fs::create_dir_all(&project)?;
+    let folder = project.canonicalize()?.display().to_string();
+    let args = ["ask", "--claude", &claude, "--workshop", &folder, "hi"];
+    for token in [Some(TOKEN), None, Some("--not-a-token")] {
+        let out = sb.trellis_ai_for(token, &args)?;
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let args = sb.read("claude.args")?;
+        assert!(!args.contains(TOKEN));
+        assert!(!sb.read("claude.env")?.contains(QUESTION_ENV));
+        // In a file with the token, else as an argument.
+        let server = args + &sb.read("claude.mcp")?;
+        assert!(server.contains("trellis-workbench-mcp"), "{server}");
+        assert!(!server.contains("trellis-desktop-mcp"), "{server}");
+        let given = format!(r#""env":{{"{QUESTION_ENV}":"{TOKEN}"}}"#);
+        assert_eq!(server.contains(&given), token == Some(TOKEN), "{server}");
+        assert!(!server.contains("--not-a-token"));
+        let left = std::fs::read_dir(sb.path("run/trellis")).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "the file is gone");
+    }
     Ok(())
 }
 

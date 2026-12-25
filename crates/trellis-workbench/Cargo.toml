@@ -31,4 +31,5 @@ trellis-proto.workspace = true
 trellis-sandbox.workspace = true
 
 [dev-dependencies]
+trellis-supervisor = { path = "../trellis-supervisor" }
 trellis-test-support.workspace = true

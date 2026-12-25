@@ -165,10 +165,10 @@ impl<A: Approver + Send> Gateway<A> {
             return Err(NOT_AVAILABLE.to_owned());
         }
         let call = ProposedCall::new(&self.folder, action)?;
-        let approved = match self.approver.ask(call.card()).await {
-            Decision::Approved(digest) => call.approved_by(digest),
+        let approved = match self.approver.ask(call.shown()).await {
+            Decision::Approved(approved) => call.approved_by(&approved),
             Decision::NotApproved => None,
-            Decision::Unavailable => return Err(NOT_AVAILABLE.to_owned()),
+            Decision::NotAsked(why) => return Err(why),
         };
         let action = approved.ok_or(NOT_APPROVED)?;
         if self.guard.is_clear().await {

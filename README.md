@@ -70,6 +70,7 @@ place of `Super`:
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
+    trellis-workbench-mcp \
     trellis-sandbox-exec trellis-boot-guard trellis-rescue-tui; do
     sudo install -Dm755 "target/release/$bin" "/usr/bin/$bin"
 done
@@ -198,14 +199,15 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Partial redraws (only changed parts are copied to the GPU) | Runs on hardware, just merged |
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
 | Drawer with your widgets (`Super+Shift+D`) | Tested, not yet used on hardware; new |
-| `trellis-mcp` with sandboxed MCP servers | Command line only; the AI does not use it yet |
+| Workshop chats: the AI in one project folder, with SolidCraft | Tested, SolidCraft included, not yet used with a real model; new |
+| `trellis-mcp` with other sandboxed MCP servers | Command line only; the AI does not use them |
 | `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
 **Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures, moving
 windows with the mouse, configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
-**In progress:** push-to-talk, and MCP servers in separate workshop chats. See the [roadmap](./docs/ROADMAP.md).
+**In progress:** push-to-talk, and 3D printers in workshop chats. See the [roadmap](./docs/ROADMAP.md).
 
 ## Widgets made by the AI
 
@@ -265,6 +267,13 @@ chat panel, and you choose Run (click, or Ctrl+Enter) or Cancel each time. A com
 all your rights, also over Trellis's settings and what the AI remembers. The warnings on the card
 only look at the text, and no warning does not mean it is safe: reading the command is the
 protection. The AI can look at the terminal it opens like at any other window.
+
+**Workshop chats.** `/workshop ~/Projects/my-part` in the chat panel starts a separate conversation
+about that folder; `/chat` goes back. The AI (Claude only) can read files there and make new ones.
+Overwriting or deleting one shows a card first, and so does every file that goes into or comes out
+of its SolidCraft. It has no web, screen or memory, and reaches nothing outside the folder. What it
+reads goes to Anthropic. Hidden files and names like `secrets.txt` are kept from it, but only by
+name. SolidCraft needs [an entry in `mcp.toml`](./docs/CONFIGURATION.md#mcp-servers).
 
 `gemini` is a plain chat: it gets your words only, no window list, no screenshots and no actions.
 
@@ -327,6 +336,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-ai` | Asks the AI providers, and gives them the desktop as tools (`trellis-desktop-mcp`). Also `trellis-conjure`. |
 | `trellis-speak` | The built-in voice. |
 | `trellis-workshop` | Notes and the background worker. |
+| `trellis-workbench` | The tools of a workshop chat: one project folder, and SolidCraft. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
 | `trellis-rhai-host` | The sandbox for widget scripts, and where widgets are stored. |

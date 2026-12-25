@@ -70,7 +70,7 @@ can only take tools away. `docs/mcp.example.toml` is a complete example.
 | 6 | A new file makes another program act (git hook, editor task, `CLAUDE.md`) | Names starting with a dot, and the instruction files of AI tools, cannot be written. |
 | 7 | A script in SolidCraft reads or writes the user's files | Kernel sandbox; the project folder is not granted either. |
 | 8 | SolidCraft leaves a link in its scratch folder where an export should be | The gateway reads that folder through the same confined handle. |
-| 9 | What was approved is not what happens | An approval names a digest of the tool, its exact arguments and the file's content. The gateway carries out the call it stored, with the bytes it holds. An existing file that changed meanwhile is left alone. |
+| 9 | What was approved is not what happens | An approval is for one step on one path with one content (SHA-256), and for the exact file it replaces. The gateway carries out the call it stored, with the bytes it holds. An existing file that changed meanwhile is left alone. |
 | 10 | A server adds, removes or changes tools | Only names on Trellis's list are offered. A tool whose definition differs from the one at the start is refused. |
 | 11 | Privacy Blackout, lock, Stop, closed panel | Read before each call and every second during one; the gateway then ends, and SolidCraft with it. The end of its input ends it too. |
 | 12 | A normal chat gets into a workshop chat or the other way round | Separate conversation store per folder. Claude only; no other provider is asked. |
@@ -122,7 +122,7 @@ contains it, any path with a hidden folder in it, system folders, and Trellis's 
 | `export_file` (Trellis's own: export to scratch, then → project) | confirm, new names too |
 | `conjure_mode` (changes the tool list), `pending` (only for a live window), all others | deny |
 
-**Printers** (stage 4, not built)
+**Printers** (next piece, not built; decided by the user as below)
 
 | Tool | |
 | :-- | :-- |
@@ -137,21 +137,37 @@ the network on or off, so it does not limit the server to the printer's address.
 
 ## Approval
 
-The cards are being built for `run_in_terminal` (`trellis_proto::confirm`, unmerged). The gateway
-asks through a small trait, `Approver`. Until the cards are merged its only implementation
-answers "not available", so every "confirm" above is refused. To connect it:
+The card is the one the chat panel shows for a proposed terminal command
+(`trellis_proto::confirm`), with its rules: exact text or no button, a click or Ctrl+Enter, one
+use, 60 seconds that also pass while the computer sleeps, and nothing else done by the AI
+meanwhile.
 
-1. A `Proposal` variant with the server, tool, details, facts and digest of a `ProposedCall`; its
-   card title, labels and approve word are fixed text.
-2. A propose request that **stays open until the decision**, on one connection from the gateway.
-   The supervisor answers "approved" with the digest, or one fixed "not approved" that does not
-   say whether it was declined or ran out. If the connection closes, the offer is withdrawn.
-3. `answer_offer` for this kind only answers that waiting request. The gateway, not the
-   supervisor, carries out the call, because it holds the bytes and the MCP connection.
-4. `trellis-ai` passes the panel's question token to the gateway.
+1. The panel names each question with a random token. `trellis-ai` hands it to the gateway in the
+   environment, by way of a 0600 file; it is never an argument. A workshop chat started in a
+   terminal has no token, and every "confirm" above is refused there.
+2. The gateway sends `AskUser` with a `WorkshopCall` (`trellis_proto::workshop_call`): project
+   folder, path, step, sizes, SHA-256 of the content, and a digest of all that and of the exact
+   file being replaced. Titles, labels and warnings are fixed text.
+3. The connection stays open until the decision. The supervisor answers with the call that was
+   approved, or with "no", which stands for declined, too late and withdrawn alike. If the
+   gateway hangs up, the card goes, and the question gets no other: a press meant for one card
+   must not find the next.
+4. The gateway compares the approved call with the one it kept, reads lock and blackout again,
+   and carries it out itself, because it holds the bytes. The supervisor does nothing to files.
 
-Card text is one line of printable ASCII. A file name with any other character is refused for
-"confirm" tools with a sentence saying so; it is never shown altered.
+It does not depend on `[ai.actions]`, which is about the desktop. A question gets at most three
+cards, so three exports; after that the user asks again. Card text is one line of printable
+ASCII, at most 200 characters. A file name with any other character is refused for "confirm"
+tools with a sentence saying so; it is never shown altered.
+
+The card shows sizes and the start of the checksum, not what is in a file. The user cannot see
+from it what a new version would change.
+
+### New and renamed tools
+
+A tool that a server adds or renames later is not offered and not callable, and one whose
+definition changes while a chat runs is refused. That is stricter than asking: a card for an
+unknown tool could not say what it does.
 
 ## Sources
 

@@ -185,6 +185,19 @@ pub struct FileId {
 }
 
 impl FileId {
+    /// An empty file with this inode number, for tests of what an approval covers.
+    #[cfg(test)]
+    pub(crate) const fn numbered(inode: u64) -> Self {
+        Self {
+            device: 1,
+            inode,
+            size: 0,
+            modified: (0, 0),
+            changed: (0, 0),
+            mode: 0,
+        }
+    }
+
     fn of(meta: &Metadata) -> Self {
         Self {
             device: meta.dev(),
