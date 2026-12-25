@@ -13,9 +13,12 @@
 //! - [`settings`] and [`lexicon`]: the user's voice (`~/.config/cadenzia/say.conf`) and
 //!   pronunciations (`lexicon.tsv`), the same files `trellis-say` reads. Changes are heard from
 //!   the next sentence on.
-//! - [`pieces`]: cutting a sentence so the first sound comes early and the rest is ready in time.
+//! - [`pieces`]: cutting a sentence of a reply so the first sound comes early and the rest is
+//!   ready in time. Announcements (`--say`) are not cut: they start later instead.
+//! - [`quiet`]: trimming the silence where a sentence was cut.
 //! - [`player`]: feeding audio to a player process in real time, and silencing it at once.
 //! - [`worker`]: the queue between requests, the model and the player.
+//! - [`measure`]: `--measure`, what a listener would have noticed.
 //! - [`share`]: being the session's only voice, so the panel and `trellis-say` never talk over
 //!   each other.
 //!
@@ -32,8 +35,10 @@
 //!   until they are full, which is why [`player`] keeps it fed with silence between sentences.
 
 pub mod lexicon;
+pub mod measure;
 pub mod pieces;
 pub mod player;
+pub mod quiet;
 pub mod settings;
 pub mod share;
 pub mod worker;

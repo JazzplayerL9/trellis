@@ -112,6 +112,7 @@ impl Resident {
     pub fn say(&mut self, text: &str) -> Result<(), String> {
         let line = encode(&SpeechRequest::Say {
             text: text.to_owned(),
+            announcement: false,
         });
         // It may have ended, idle, just now: then a second try starts a new one.
         let mut last = String::new();
