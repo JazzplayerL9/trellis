@@ -1,7 +1,7 @@
 //! The sandbox finds the runtime and state directories by itself, so that it depends on no other
 //! crate. If it ever looked elsewhere than the rest of Trellis, it would guard the wrong sockets.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
 
@@ -10,11 +10,11 @@ use trellis_sandbox::{HostLayout, SandboxError};
 
 const HOME: &str = "/home/someone";
 
-fn layout(runtime: Option<OsString>, state: Option<OsString>) -> Result<HostLayout, SandboxError> {
+fn layout(runtime: Option<&OsStr>, state: Option<&OsStr>) -> Result<HostLayout, SandboxError> {
     HostLayout::from_lookup(|name| match name {
         "HOME" => Some(HOME.into()),
-        "XDG_RUNTIME_DIR" => runtime.clone(),
-        "XDG_STATE_HOME" => state.clone(),
+        "XDG_RUNTIME_DIR" => runtime.map(Into::into),
+        "XDG_STATE_HOME" => state.map(Into::into),
         _ => None,
     })
 }
@@ -27,7 +27,7 @@ fn the_state_directory_is_the_one_trellis_uses() -> Result<(), Box<dyn std::erro
         let theirs = base_dir_from(BaseDir::State, state.clone(), Some(HOME.into()))
             .ok_or("no state directory")?;
         assert_eq!(
-            layout(None, state.clone())?.sandbox_root,
+            layout(None, state.as_deref())?.sandbox_root,
             theirs.join("trellis/sandboxes"),
             "{state:?}"
         );
@@ -44,7 +44,7 @@ fn the_runtime_directory_is_the_one_trellis_uses() -> Result<(), Box<dyn std::er
     let not_text = OsString::from_vec(b"/run/\xff".to_vec());
     for unusable in [None, Some("".into()), Some("  ".into()), Some(not_text)] {
         assert_eq!(
-            layout(unusable.clone(), None)?.runtime_dir,
+            layout(unusable.as_deref(), None)?.runtime_dir,
             fallback,
             "{unusable:?}"
         );
@@ -52,13 +52,13 @@ fn the_runtime_directory_is_the_one_trellis_uses() -> Result<(), Box<dyn std::er
     // Taken as it is, like `runtime_paths::runtime_base_dir` does.
     for given in ["/run/user/1000", "relative", " /run"] {
         assert_eq!(
-            layout(Some(given.into()), None)?.runtime_dir,
+            layout(Some(given.as_ref()), None)?.runtime_dir,
             PathBuf::from(given)
         );
     }
     // And the same as the real thing in whatever environment this test runs in.
     assert_eq!(
-        layout(std::env::var_os("XDG_RUNTIME_DIR"), None)?.runtime_dir,
+        layout(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), None)?.runtime_dir,
         trellis_proto::runtime_paths::runtime_base_dir()?
     );
     Ok(())
