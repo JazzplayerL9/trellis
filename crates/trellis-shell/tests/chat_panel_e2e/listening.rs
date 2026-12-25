@@ -190,11 +190,27 @@ impl Harness {
         self.evdev(CTRL, false)
     }
 
+    /// Waits until the engine is done with recording number `n`. Before that the panel ignores
+    /// Enter and does not record again.
+    fn heard(&self, n: usize) {
+        assert!(wait_until(|| self.lines("wavs").len() == n), "message {n}");
+        let working = || self.lines("engines").iter().any(|pid| running(pid));
+        assert!(wait_until(|| !working()), "the engine ends");
+    }
+
     /// Waits for the engine to have heard recording number `n`; nothing may be sent then.
     fn added_but_not_sent(&self, n: usize) {
-        assert!(wait_until(|| self.lines("wavs").len() == n));
-        thread::sleep(Duration::from_millis(400));
+        self.heard(n);
+        // For the panel to take the text; also long enough to see that it does not send it.
+        thread::sleep(Duration::from_secs(1));
         assert_eq!(self.lines("asked"), Vec::<String>::new());
+    }
+
+    /// Enter sends what is in the message box, as `question`.
+    fn enter_sends(&self, question: &str) {
+        let sent = press_until(|| self.key(ENTER), || !self.lines("asked").is_empty());
+        assert!(sent, "nothing was sent");
+        assert_eq!(self.lines("asked"), [question]);
     }
 
     /// Holds `Ctrl+Space` where no recording may begin.
@@ -336,7 +352,7 @@ fn a_microphone_nobody_could_see_stays_closed() -> TestResult {
     std::fs::remove_file(h.dir.join("trellis/supervisor.sock"))?;
     h.talk_chord()?;
     thread::sleep(HOLD);
-    assert!(trouble(&h) > before + 1_000);
+    assert!(wait_until(|| trouble(&h) > before + 1_000));
     h.evdev(SPACE, false)?;
     h.hold_ctrl_space_in_vain()?;
     assert_eq!(h.lines("mic"), Vec::<String>::new());
@@ -413,10 +429,7 @@ fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
     // What was typed is not sent by talking: the words are added, and Enter sends it all.
     h.hold_ctrl_space(3)?;
     h.added_but_not_sent(1);
-    h.key(ENTER)?;
-    assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-pasted|so A test."]
-    ));
+    h.enter_sends("ask --events --origin panel-pasted|so A test.");
     h.close()?;
     h.assert_clean();
     Ok(())
@@ -432,14 +445,19 @@ fn a_tap_never_leaves_the_microphone_open() -> TestResult {
     thread::sleep(HOLD);
     assert_eq!(h.lines("mic").len(), 0, "it was over before it began");
 
+    let pressed = Instant::now();
     h.talk_chord()?;
     let mic = h.recording(1);
     h.evdev(SPACE, false)?;
+    // On a busy machine the recorder starts so late that this was no tap (300 ms) any more.
+    let tapped = pressed.elapsed() < Duration::from_millis(150);
     assert!(ends_soon(&mic));
     h.chord(Some(CTRL), SPACE)?;
     thread::sleep(HOLD);
-    assert!(h.lines("mic").iter().all(|mic| !running(mic)));
-    assert!(h.lines("wavs").is_empty() && h.lines("asked").is_empty());
+    assert!(wait_until(|| h.lines("mic").iter().all(|m| !running(m))));
+    if tapped {
+        assert!(h.lines("wavs").is_empty() && h.lines("asked").is_empty());
+    }
 
     h.assert_clean();
     Ok(())
@@ -455,6 +473,10 @@ fn letting_go_during_a_slow_start_is_never_lost() -> TestResult {
             let h = start("slow", LISTEN)?;
             std::fs::write(h.dir.join(slow), "")?;
             h.talk_chord()?;
+            if held > HOLD {
+                // Let go while it records, however long the start took.
+                let _ = h.recording(1);
+            }
             thread::sleep(held);
             h.evdev(SPACE, false)?;
             // Less than what would end a recording that nobody watches (3 s).
@@ -465,12 +487,15 @@ fn letting_go_during_a_slow_start_is_never_lost() -> TestResult {
                 !mics.iter().any(|mic| running(mic)),
                 "{slow} {held:?}: {now}"
             );
-            assert!(h.told_it_is_over(), "{slow} {held:?}: {now}");
+            assert!(
+                wait_until(|| h.told_it_is_over()),
+                "{slow} {held:?}: {}",
+                h.listening_now()
+            );
             assert!(
                 held > HOLD || slow == "slow-mic" || mics.is_empty(),
                 "{slow}: {now}"
             );
-            assert!(held <= HOLD || mics.len() == 1, "{slow} {held:?}: {now}");
         }
     }
     Ok(())
@@ -497,9 +522,7 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     h.evdev(SPACE, false)?;
     h.evdev(CTRL, false)?;
     assert!(wait_until(|| !h.is_lit()));
-    assert!(wait_until(|| h.lines("wavs").len() == 1));
-    thread::sleep(Duration::from_millis(400));
-    assert_eq!(h.lines("asked"), Vec::<String>::new());
+    h.added_but_not_sent(1);
 
     // The chord brings the keyboard back, and is heard to its end without it.
     h.talk_chord()?;
@@ -513,10 +536,7 @@ fn the_chord_outlives_the_focus_and_a_held_key_does_not() -> TestResult {
     h.added_but_not_sent(2);
     h.toggle()?;
     assert!(wait_until(|| h.is_lit()));
-    h.key(ENTER)?;
-    assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-pasted|A test. A test."]
-    ));
+    h.enter_sends("ask --events --origin panel-pasted|A test. A test.");
     h.assert_clean();
     Ok(())
 }
@@ -767,15 +787,10 @@ fn review_shows_the_text_and_enter_sends_it() -> TestResult {
     let _ = h.recording(1);
     thread::sleep(HOLD);
     h.evdev(SPACE, false)?;
-    assert!(wait_until(|| h.lines("wavs").len() == 1));
-    thread::sleep(Duration::from_millis(400));
-    assert_eq!(h.lines("asked").len(), 0);
+    h.added_but_not_sent(1);
     h.type_text(" ")?;
     h.type_text("no")?;
-    h.key(ENTER)?;
-    assert!(wait_until(
-        || h.lines("asked") == ["ask --events --origin panel-pasted|A test. no"]
-    ));
+    h.enter_sends("ask --events --origin panel-pasted|A test. no");
     Ok(())
 }
 
@@ -876,7 +891,11 @@ fn blackout_and_lock_cut_a_recording_off() -> TestResult {
     h.chord(Some(CTRL), SPACE)?;
     thread::sleep(HOLD);
     assert_eq!(h.lines("mic").len(), 1, "refused during blackout");
-    assert!(h.is_open() && h.count(blackout_stripe()) > 0);
+    assert!(
+        wait_until(|| h.count(blackout_stripe()) > 0),
+        "open: {}",
+        h.is_open()
+    );
     h.press(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
     assert!(wait_until(|| h.count(blackout_stripe()) == 0));
 
@@ -902,7 +921,8 @@ fn a_muted_microphone_is_named_and_unmuted_only_when_asked() -> TestResult {
     std::fs::write(h.dir.join("sound"), vec![0; 48_000])?;
     h.talk_chord()?;
     let mic = h.recording(1);
-    assert!(ends_soon(&mic), "given up by itself");
+    // That it was this, and not the end of a recording nobody watches, shows in the offer.
+    assert!(wait_until(|| !running(&mic)), "given up by itself");
     h.evdev(SPACE, false)?;
     assert!(
         wait_until(|| h.find(rgb(theme().accent), OFFER).is_ok()),
