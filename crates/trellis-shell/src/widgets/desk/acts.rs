@@ -130,6 +130,9 @@ impl Desk {
         if let Ok((label, Some(back))) = &done {
             self.remember(id, back.clone(), label.clone());
         }
+        if *act == Act::Show && done.is_ok() {
+            self.away.remove(&id);
+        }
         if *act == Act::Undelete && done.is_ok() {
             self.steps
                 .retain(|s| s.id != id || s.back != Back::Undelete);
@@ -238,6 +241,21 @@ impl Desk {
                 store.set_place(id, output, *to)?;
                 let text = format!("Moved {}", named(&widget));
                 (text, Some(Back::Move(output.clone(), *from)))
+            }
+            Act::AlertSeen { at } => {
+                let Widget {
+                    title, mut storage, ..
+                } = store.get(id)?;
+                // Not another one that was set since.
+                if storage.alert().is_some_and(|a| a.at == *at) {
+                    // Removing a value breaks no bound.
+                    let _ = storage.set_alert(None);
+                    store.set_storage(id, &storage)?;
+                }
+                (
+                    format!("You have seen that \u{201c}{title}\u{201d} ended"),
+                    None,
+                )
             }
             Act::Close => {
                 let widget = store.close(&store.get(id)?.slug)?;

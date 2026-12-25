@@ -15,7 +15,7 @@ use trellis_rhai_host::{NewWidget, WidgetStore};
 use trellis_shell::ResolvedTheme;
 use trellis_shell::gallery::model::{Asking, Button, Gate, Model, Target};
 use trellis_shell::gallery::view::{View, render};
-use trellis_shell::gallery::wire::{Closed, Ready, Reply, State, Tool};
+use trellis_shell::gallery::wire::{Closed, Missed, Ready, Reply, State, Tool};
 use trellis_shell::text::TextRenderer;
 use trellis_shell::widgets::desk::Desk;
 use trellis_shell::widgets::opened::Opened;
@@ -78,10 +78,16 @@ fn reply(
             about: item.widget.description.clone(),
             kept: n % 3 != 2,
             on_screen: n % 2 == 0,
+            hidden: false,
             floats: n == 0,
             changed_by_ai: n == 3,
             hours_left: (n % 3 == 2).then_some(19),
             trouble: item.widget.error.is_some(),
+            missed: (n == 2).then(|| Missed {
+                at: 1,
+                when: "2:05 PM".to_owned(),
+                text: "Time is up. Take a break.".to_owned(),
+            }),
             seen: 1,
         });
         if n == 1 {
@@ -220,6 +226,13 @@ fn pictures_of_the_drawer() -> TestResult {
         let mut model = open(one);
         model.asking = Asking::Running("conjuring \"Tea timer\"...".to_owned());
         picture(&named("one"), &look, &mut model, &mut view())?;
+
+        let mut hidden = reply(&look, &named("hidden"), many.get(..2).unwrap_or_default())?;
+        hidden.hidden = true;
+        for tool in &mut hidden.tools {
+            tool.hidden = tool.on_screen;
+        }
+        picture(&named("hidden"), &look, &mut open(hidden), &mut view())?;
 
         let mut all = reply(&look, &named("many"), &many)?;
         all.closed = vec![Closed {

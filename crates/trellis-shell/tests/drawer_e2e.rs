@@ -20,7 +20,9 @@ use trellis_comp::headless_render::Framebuffer;
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::ai_events::{AiEvent, encode_line};
 use trellis_proto::config::{AiProvider, RgbaColor};
-use trellis_proto::{ClientRole, IpcRequest, IpcResponse, PrivacyState, TrellisConfig};
+use trellis_proto::{
+    ClientRole, IpcRequest, IpcResponse, OutputState, PrivacyState, TrellisConfig, WmState,
+};
 use trellis_rhai_host::{NewWidget, WidgetStore};
 use trellis_shell::ResolvedTheme;
 use trellis_shell::gallery::model::{Button, Gate, Model, Target};
@@ -99,7 +101,9 @@ impl Harness {
         );
         install_executable(&dir.join("shell"), drawer.as_bytes())?;
         // Stands in for `notify-send`: a test must not reach the user's own desktop.
-        let notify = format!("#!/bin/sh\nprintf '%s|' \"$@\" >> '{at}/notified'\n");
+        let notify = format!(
+            "#!/bin/sh\nif [ -e '{at}/deaf' ]; then rm '{at}/deaf'; exit 1; fi\nprintf '%s|' \"$@\" >> '{at}/notified'\n"
+        );
         install_executable(&dir.join("notify"), notify.as_bytes())?;
         let config = TrellisConfig::default();
         let mut server =
@@ -195,12 +199,17 @@ impl Harness {
         ask(&socket_path(&self.dir, DISPLAY), request)
     }
 
-    fn pixel(&self, x: i32, y: i32) -> Option<RgbaColor> {
+    fn frame(&self) -> Option<Framebuffer> {
         let mut fb = Framebuffer::new(1280, 720, EMPTY);
         let guard = self.srv.lock().ok()?;
         guard.state().composite_shm_overlays(&mut fb);
         drop(guard);
-        fb.get_pixel(u32::try_from(x).ok()?, u32::try_from(y).ok()?)
+        Some(fb)
+    }
+
+    fn pixel(&self, x: i32, y: i32) -> Option<RgbaColor> {
+        self.frame()?
+            .get_pixel(u32::try_from(x).ok()?, u32::try_from(y).ok()?)
     }
 
     fn is_open(&self) -> bool {
@@ -339,6 +348,41 @@ impl Harness {
             .runtime
             .block_on(self.broker.handle_request(ClientRole::Compositor, request));
         assert!(matches!(answer, IpcResponse::Ok), "{answer:?}");
+    }
+
+    /// Says that this is what the windows are.
+    fn windows(&self, windows: &serde_json::Value) -> TestResult {
+        let wm = WmState {
+            outputs: vec![OutputState::default()],
+            windows: serde_json::from_value(windows.clone())?,
+            ..WmState::default()
+        };
+        let request = IpcRequest::PublishWmState(wm);
+        let answer = self
+            .runtime
+            .block_on(self.broker.handle_request(ClientRole::Compositor, request));
+        assert!(matches!(answer, IpcResponse::Ok), "{answer:?}");
+        Ok(())
+    }
+
+    /// `Super+Shift+W`.
+    fn hide_or_show(&self) -> TestResult {
+        self.srv
+            .lock()
+            .map_err(|_| "compositor mutex poisoned")?
+            .simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('w'))?;
+        Ok(())
+    }
+
+    /// How many pixels anything covers, the pointer included.
+    fn covered(&self) -> usize {
+        let Some(frame) = self.frame() else {
+            return 0;
+        };
+        let spots = (0..1280).flat_map(|x| (0..720).map(move |y| (x, y)));
+        spots
+            .filter(|(x, y)| frame.get_pixel(*x, *y).is_some_and(|p| p != EMPTY))
+            .count()
     }
 
     fn lines(&self, file: &str) -> Vec<String> {
@@ -883,11 +927,127 @@ fn a_timer_set_in_the_drawer_ends_after_it_closed() -> TestResult {
     h.chord(None, ESCAPE)?;
     assert!(wait_until(|| !h.is_open()));
     assert_eq!(h.lines("notified").len(), 0);
+    // The first try fails.
+    std::fs::write(h.dir.join("deaf"), "")?;
+    assert!(wait_until(|| !h.dir.join("deaf").exists()), "it is tried");
     assert!(wait_until(|| !h.lines("notified").is_empty()), "it ends");
     let said = h.lines("notified").concat();
     assert!(
         said.contains("Widget \u{201c}Timer\u{201d}|Tea &amp; &lt;b&gt;cake&lt;/b&gt;|"),
         "{said}"
     );
+    Ok(())
+}
+
+#[test]
+fn one_key_hides_the_widgets_and_brings_the_same_ones_back() -> TestResult {
+    let mut h = Harness::start("hide")?;
+    let bare = h.covered();
+    h.add("Clock", "refresh_every(1); ui_label(format_time(\"%S\"))")?;
+    assert!(wait_until(|| h.on_screen()));
+    let before = h.store()?.find("clock")?;
+    h.hide_or_show()?;
+    assert!(wait_until(|| h.covered() == bare), "nothing is left");
+    assert_eq!(h.store()?.find("clock")?, before, "nothing else changed");
+    thread::sleep(Duration::from_millis(500));
+    let slept = h.wakeups().ok_or("no process")?;
+    thread::sleep(Duration::from_secs(4));
+    let slept = h.wakeups().ok_or("no process")? - slept;
+    assert!(slept <= 2, "{slept} wake-ups in 4 s");
+
+    // A new one appears, and leaves the hidden one its place.
+    h.add("New", "ui_label(\"new\")")?;
+    assert!(wait_until(|| h.covered() > bare));
+    assert!(!h.on_screen());
+    // A reload changes nothing about that.
+    if let Some(mut host) = h.host.take() {
+        host.kill()?;
+        host.wait()?;
+    }
+    assert!(wait_until(|| h.covered() == bare));
+    h.run()?;
+    assert!(wait_until(|| h.covered() > bare));
+    thread::sleep(Duration::from_millis(500));
+    assert!(!h.on_screen(), "still hidden");
+    h.hide_or_show()?;
+    assert!(wait_until(|| h.on_screen()), "back in its place");
+
+    // Hidden again, the drawer says so and has the way back.
+    h.hide_or_show()?;
+    assert!(wait_until(|| h.covered() == bare));
+    h.open()?;
+    thread::sleep(Duration::from_millis(1500));
+    h.press(Target::BringBack)?;
+    assert!(wait_until(|| h.on_screen()));
+    // Not behind the lock.
+    h.set_privacy(PrivacyState {
+        session_locked: true,
+        ..PrivacyState::default()
+    });
+    assert!(wait_until(|| !h.on_screen()));
+    h.hide_or_show()?;
+    thread::sleep(Duration::from_millis(500));
+    h.privacy(false);
+    assert!(wait_until(|| h.on_screen()), "the key did nothing there");
+    Ok(())
+}
+
+/// Two widgets, one floating; the drawer and the power menu are open as well.
+#[test]
+fn only_floating_widgets_make_way_for_a_full_screen_window() -> TestResult {
+    let h = Harness::start("aside")?;
+    let bare = h.covered();
+    let id = h.add("Float", "ui_label(\"float\")")?;
+    h.store()?.set_on_top(id, true)?;
+    assert!(wait_until(|| h.on_screen()));
+    let alone = h.covered();
+    h.add("Behind", "ui_label(\"behind\")")?;
+    assert!(wait_until(|| h.covered() > alone));
+    let behind = h.covered() - alone;
+    let film = serde_json::json!([{
+        "id": 1, "app_id": "x", "title": "", "output": "default", "tag_mask": 1,
+        "floating": false, "fullscreen": true, "urgent": false, "pid": null,
+        "geometry": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+    }]);
+    let none = serde_json::json!([]);
+
+    // A flash of full screen moves nothing.
+    h.windows(&film)?;
+    thread::sleep(Duration::from_millis(60));
+    h.windows(&none)?;
+    for _ in 0..20 {
+        assert!(h.on_screen(), "no flicker");
+        thread::sleep(Duration::from_millis(20));
+    }
+    h.windows(&film)?;
+    assert!(wait_until(|| !h.on_screen()), "out of the way");
+    assert_eq!(h.covered(), bare + behind, "the other one stays");
+    assert!(h.store()?.get(id)?.on_screen, "in its record too");
+    // Short breaks do not bring it back.
+    h.windows(&none)?;
+    thread::sleep(Duration::from_millis(300));
+    h.windows(&film)?;
+    for _ in 0..30 {
+        assert!(!h.on_screen(), "no flicker");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    h.open()?;
+    h.open_power_menu()?;
+    thread::sleep(Duration::from_millis(500));
+    assert!(h.power_menu_shows() && h.is_open(), "both stay over it");
+    h.chord(None, ESCAPE)?;
+    assert!(wait_until(|| !h.power_menu_shows()));
+    h.toggle()?;
+    assert!(wait_until(|| !h.is_open()));
+    h.windows(&none)?;
+    assert!(wait_until(|| h.on_screen()), "back in its place");
+
+    // Not wanted.
+    h.runtime
+        .block_on(h.broker.apply_config_toml("[conjure]\nstep_aside = false"))?;
+    h.windows(&film)?;
+    thread::sleep(Duration::from_millis(600));
+    assert!(h.on_screen());
     Ok(())
 }

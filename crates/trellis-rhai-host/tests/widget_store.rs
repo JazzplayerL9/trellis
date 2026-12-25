@@ -698,7 +698,7 @@ fn a_failure_is_remembered_until_the_script_changes() -> TestResult {
 }
 
 #[test]
-fn a_temporary_widget_stays_until_its_timer_is_over() -> TestResult {
+fn a_temporary_widget_stays_until_its_timer_was_told() -> TestResult {
     use trellis_rhai_host::storage::Alert;
     let home = Home::new()?;
     let store = home.open()?;
@@ -714,12 +714,12 @@ fn a_temporary_widget_stays_until_its_timer_is_over() -> TestResult {
         Ok(storage)
     };
     store.set_storage(made.id, &alert(now + TimeDelta::hours(30))?)?;
-    assert!(
-        store
-            .put_away_expired(now + TimeDelta::hours(25))?
-            .is_some()
-    );
-    assert_eq!(slugs(&store)?, ["tea"]);
+    // Also when it is over: until somebody has told the user.
+    for hours in [25, 31, 300] {
+        store.put_away_expired(now + TimeDelta::hours(hours))?;
+        assert_eq!(slugs(&store)?, ["tea"]);
+    }
+    store.set_storage(made.id, &WidgetStorage::default())?;
     store.put_away_expired(now + TimeDelta::hours(31))?;
     assert_eq!(slugs(&store)?, Vec::<String>::new());
 

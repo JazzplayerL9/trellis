@@ -27,8 +27,8 @@ use trellis_proto::config::RgbaColor;
 
 use crate::capture::CapturedImage;
 use crate::headless_render::Framebuffer;
-use crate::look::shaders::{LookShaders, TexturePaint, draw_plain_ring};
-use crate::look::shape::RoundedRect;
+use crate::look::shaders::{LookShaders, TexturePaint, draw_plain_ring, physical};
+use crate::look::shape::{RoundedRect, intersect};
 use crate::wayland_headless::{
     CaptureLayer, CapturedShmBuffer, HeadlessWaylandState, NodeKind, SceneNode, SurfaceContent,
     WindowCaptureScene,
@@ -215,6 +215,11 @@ fn draw_node(
     let node = &imported.node;
     if imported.surfaces.is_empty() {
         return Ok(());
+    }
+    if let Some(backing) = node.backing.and_then(|rect| intersect(rect, output)) {
+        let area = physical(backing);
+        let black = Color32F::new(0.0, 0.0, 0.0, node.alpha);
+        frame.draw_solid(area, &[Rectangle::from_size(area.size)], black)?;
     }
     if let Some(shadow) = &node.shadow {
         look.draw_shadow(frame, shadow, output)?;
@@ -492,6 +497,7 @@ pub fn render_window_capture_gles(
         node: SceneNode {
             kind: NodeKind::Tiled,
             window: None,
+            backing: None,
             shadow: None,
             surfaces: Vec::new(),
             clip: RoundedRect::new(output, 0),

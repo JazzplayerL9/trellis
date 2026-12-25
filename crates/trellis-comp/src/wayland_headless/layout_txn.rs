@@ -37,7 +37,7 @@ use smithay::wayland::compositor::{
 };
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 use smithay::wayland::viewporter::ViewportCachedState;
-use trellis_proto::WmState;
+use trellis_proto::{Rect, WmState};
 
 use super::{
     CapturedShmBuffer, CommittedDmabuf, HeadlessWaylandState, shm_physical_size_from_states,
@@ -219,10 +219,12 @@ impl HeadlessWaylandState {
                         *id == w.id && self.committed_logical_size(&root.id()) == content
                     });
                 let resized = shown_size != Some(size) && !drawn;
+                // A window on its way into or out of fullscreen changes with the others.
+                let covers = w.fullscreen || self.shown_cover == Some(w.id);
                 LayoutEntry {
                     id: w.id,
                     rect: w.geometry,
-                    tiled: !w.floating,
+                    tiled: !w.floating || covers,
                     wait: waits.get(&w.id).copied().filter(|_| resized),
                 }
             })
@@ -233,6 +235,8 @@ impl HeadlessWaylandState {
             self.finish_layout_transaction();
         } else if outcome == RelayoutOutcome::Ready {
             self.commit_layout_transaction();
+        } else if outcome == RelayoutOutcome::Applied {
+            self.shown_cover = self.core_cover();
         }
     }
 
@@ -309,7 +313,8 @@ impl HeadlessWaylandState {
         else {
             return;
         };
-        let mut snapshot = self.take_snapshot(root);
+        let shown = self.layout_txn.shown_tiled_rect(window_id).unwrap_or(rect);
+        let mut snapshot = self.take_snapshot(root, shown);
         if snapshot.surfaces.is_empty() {
             return;
         }
@@ -326,12 +331,17 @@ impl HeadlessWaylandState {
         }
     }
 
-    /// Moves the buffers `root`'s surface tree shows now into a snapshot.
-    fn take_snapshot(&mut self, root: &WlSurface) -> ClosingSnapshot {
+    /// Moves the buffers `root`'s surface tree shows now, in a window at `frame`, into a
+    /// snapshot.
+    fn take_snapshot(&mut self, root: &WlSurface, frame: Rect) -> ClosingSnapshot {
         let out_scale = self.output_scale.max(1);
         let geo_off = self.toplevels.get(&root.id()).map_or_else(
             || Point::from((0, 0)),
-            |t| super::xdg_geometry_offset(&t.surface),
+            |t| {
+                let (content, client) = (self.content_rect(frame), self.client_rect(root, frame));
+                let inset = Point::from((client.x - content.x, client.y - content.y));
+                super::xdg_geometry_offset(&t.surface) - inset
+            },
         );
         let mut layout: Vec<TreeSurface> = Vec::new();
         with_surface_tree_upward(
@@ -430,6 +440,7 @@ impl HeadlessWaylandState {
     /// Ends the transaction, frees the saved buffers and returns the closed windows' frames.
     fn show_pending_layout(&mut self) -> Vec<Ghost<ClosingSnapshot>> {
         let ghosts = self.layout_txn.commit_now();
+        self.shown_cover = self.core_cover();
         if !self.saved_buffers.is_empty() || !ghosts.is_empty() {
             self.redraw_hints.gpu = true;
         }
