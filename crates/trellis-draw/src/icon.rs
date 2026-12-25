@@ -1,4 +1,4 @@
-//! Tray icon pixels: `IconPixmap` conversion, size choice, PNG decoding, resampling, and the
+//! Icon pixels: `IconPixmap` conversion, size choice, PNG decoding, resampling, and the
 //! freedesktop icon-theme lookup for `IconName`.
 //!
 //! Everything here produces an [`IconImage`]: premultiplied `[B, G, R, A]` bytes, the layout
@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use egui::Color32;
+use ecolor::Color32;
 
 /// Largest width or height accepted from a pixmap or PNG (bigger ones are rejected).
 pub const MAX_ICON_DIM: u32 = 1024;

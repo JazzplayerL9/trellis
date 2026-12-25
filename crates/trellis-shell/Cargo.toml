@@ -32,14 +32,13 @@ chrono.workspace = true
 clap.workspace = true
 eframe = { workspace = true, optional = true }
 egui.workspace = true
-harfrust.workspace = true
-skrifa.workspace = true
 rustix = { workspace = true, features = ["event", "time"] }
 smithay-client-toolkit = { workspace = true, features = ["calloop"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+trellis-draw = { workspace = true, features = ["text"] }
 trellis-proto = { workspace = true, features = ["tokio"] }
 trellis-rhai-host = { path = "../trellis-rhai-host" }
 vello_cpu.workspace = true
@@ -52,6 +51,7 @@ notify.workspace = true
 xkbcommon = { version = "0.8", default-features = false }
 
 [dev-dependencies]
+trellis-draw = { workspace = true, features = ["testing"] }
 trellis-client.workspace = true
 rusqlite.workspace = true
 trellis-ai = { path = "../trellis-ai" }

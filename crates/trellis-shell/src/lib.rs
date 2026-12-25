@@ -20,10 +20,7 @@
 //! - [`ipc_client`]: Reconnecting asynchronous client for `trellis-supervisor` that merges
 //!   [`trellis_proto::StateDelta`] updates into shared state and triggers event-driven
 //!   repaints only when desktop state actually changes.
-//! - [`text`]: the shared font engine (fontconfig lookup, `harfrust` shaping, `skrifa` +
-//!   `vello_cpu` anti-aliased glyphs) every `wl_shm` surface draws its text with, falling
-//!   back to [`pixel_font`] when no font loads; [`canvas`] holds the bounds-checked pixel
-//!   primitives (opaque fills, blended pixels, anti-aliased rounded pills) it draws into.
+//! - [`text`], [`canvas`] and [`pixel_font`]: drawing, from the crate `trellis-draw`.
 //! - [`tray`]: the system tray (`StatusNotifierItem` watcher + host on a `zbus` thread, icon
 //!   decoding and theme lookup, dbusmenu parsing and the popup menu's layout and input);
 //!   the bar draws it and hosts the menu's overlay surface ([`layer_shell`]).
@@ -42,7 +39,6 @@
 
 pub mod bar;
 pub mod bar_loop;
-pub mod canvas;
 pub mod chat;
 pub mod controls;
 pub mod gallery;
@@ -54,15 +50,17 @@ pub mod note_popup;
 pub mod notify;
 pub mod osd;
 pub mod pam;
-pub mod pixel_font;
 pub mod power_menu;
 pub mod status_icons;
 pub mod stay_awake;
-pub mod text;
 pub mod theme;
 pub mod tray;
 pub mod wayland_connect;
 pub mod widgets;
+
+/// The drawing of every surface lives in `trellis-draw`; these are its modules under their names
+/// from before.
+pub use trellis_draw::{canvas, pixel_font, text};
 
 pub use layer_shell::{LayerShellClient, LayerShellError};
 pub use lock_screen::{

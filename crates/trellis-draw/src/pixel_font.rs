@@ -1,14 +1,13 @@
-//! Crisp 5×7 bitmap pixel font: the last-resort fallback of [`crate::text`].
+//! Crisp 5×7 bitmap pixel font: the last-resort fallback of the text renderer.
 //!
-//! Every shell surface draws text through [`crate::text::TextRenderer`]; this font is only used
-//! when no real font can be loaded (no fontconfig, no font files) and by the safe-mode locker,
+//! Surfaces draw text with `text::TextRenderer`; this font is only used when no real font can be loaded (no fontconfig, no font files) and by the safe-mode locker,
 //! so a surface never shows nothing. It is uppercase-only by design.
 //!
 //! Renders digits, uppercase ASCII, punctuation, and layout symbols directly into Wayland
 //! `Argb8888` (`[B, G, R, A]` little-endian) shared-memory buffers without external font
 //! rasterizer dependencies.
 
-use egui::Color32;
+use ecolor::Color32;
 
 /// Glyph width in logical pixels at scale 1.
 pub const GLYPH_W: u32 = 5;

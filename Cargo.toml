@@ -4,6 +4,7 @@ members = [
     "crates/trellis-proto",
     "crates/trellis-supervisor",
     "crates/trellis-comp",
+    "crates/trellis-draw",
     "crates/trellis-shell",
     "crates/trellis-boot-guard",
     "crates/trellis-rhai-host",
@@ -51,6 +52,7 @@ print_stderr = "warn"
 [workspace.dependencies]
 # Workspace crates
 trellis-proto = { path = "crates/trellis-proto" }
+trellis-draw = { path = "crates/trellis-draw", default-features = false }
 trellis-supervisor = { path = "crates/trellis-supervisor" }
 trellis-sandbox = { path = "crates/trellis-sandbox" }
 trellis-client = { path = "crates/trellis-client" }
@@ -84,6 +86,8 @@ regex = "1.13.2"
 
 # Immediate-mode GUI & Wayland stack
 egui = "0.37.0"
+# The colour type of `egui` alone; keep both at the same version
+ecolor = "0.37.0"
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
 smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop", "xwayland"] }
 smithay-client-toolkit = { version = "0.19.2", default-features = false }

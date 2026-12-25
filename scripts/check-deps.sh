@@ -17,6 +17,7 @@ import json, sys
 # programs. Nothing depends on a program.
 ALLOW = {
     # Tools: nothing of ours.
+    "trellis-draw": set(),
     "trellis-sandbox": set(),  # a security boundary, meant to be read as a whole
     "trellis-test-support": set(),
     # The common crate.
@@ -36,7 +37,7 @@ ALLOW = {
     },
     "trellis-boot-guard": {"trellis-proto"},
     "trellis-comp": {"trellis-pointer", "trellis-proto"},
-    "trellis-shell": {"trellis-proto", "trellis-rhai-host"},
+    "trellis-shell": {"trellis-draw", "trellis-proto", "trellis-rhai-host"},
     "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},
 }
@@ -47,10 +48,12 @@ ONLY = {
     "cadenzia": {"trellis-speak"},
     "eframe": {"trellis-shell"},
     "egui": {"trellis-shell"},
+    "harfrust": {"trellis-draw"},
     "landlock": {"trellis-sandbox"},
     "rhai": {"trellis-rhai-host"},
     "rusqlite": {"trellis-rhai-host"},
     "seccompiler": {"trellis-sandbox"},
+    "skrifa": {"trellis-draw"},
     "smithay": {"trellis-comp"},
     "smithay-client-toolkit": {"trellis-shell"},
 }

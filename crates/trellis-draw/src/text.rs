@@ -1,11 +1,10 @@
 //! Shared text engine for every software-rendered shell surface: font lookup, shaping,
 //! measuring, ellipsizing and anti-aliased drawing into `wl_shm` canvases.
 //!
-//! The layer-shell bar ([`crate::layer_shell`]), the `Super+N` note popup
-//! ([`crate::note_popup`]) and the lock screen ([`crate::lock_screen`]) all draw text through
-//! one [`TextRenderer`]. It shapes with real fonts (proportional advances, kerning, full Unicode
-//! case and punctuation) and rasterizes at the surface's buffer scale, so text is drawn at its
-//! final pixel size and never upscaled. If no font can be loaded it falls back to the built-in
+//! Trellis's bar, chat panel, popups and lock screen all draw text through one [`TextRenderer`].
+//! It shapes with real fonts (proportional advances, kerning, full Unicode case and punctuation)
+//! and rasterizes at the surface's buffer scale, so text is drawn at its final pixel size and
+//! never upscaled. If no font can be loaded it falls back to the built-in
 //! [`crate::pixel_font`] so a surface never shows nothing; the fallback is logged once per
 //! family.
 //!
@@ -67,7 +66,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use egui::Color32;
+use ecolor::Color32;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, HintingInstance, OutlinePen, SmoothMode, Target};
 use skrifa::{FontRef, GlyphId, MetadataProvider as _};
@@ -429,7 +428,8 @@ const fn sanitize_size(size_px: f32) -> f32 {
 }
 
 /// Rounds a non-negative pixel length up to a whole pixel count.
-pub(crate) const fn ceil_px(v: f32) -> u32 {
+#[must_use]
+pub const fn ceil_px(v: f32) -> u32 {
     let c = v.max(0.0).ceil();
     if c.is_finite() {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -825,7 +825,7 @@ impl OutlineEngine {
 
     /// Shapes `text` into placed glyphs and returns them with the total advance in pixels.
     fn layout(&self, text: &str, size_px: f32) -> (Vec<Placed>, f32) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         SHAPED.set(SHAPED.get() + text.len());
         let mut placed = Vec::new();
         let mut pen = 0.0_f32;
@@ -1090,23 +1090,23 @@ impl OutlinePen for PathPen<'_> {
     }
 }
 
-/// The bundled Noto Sans test subset (`tests/fonts/`), for unit tests across the crate.
-#[cfg(test)]
-pub(crate) const TEST_FONT: &[u8] = include_bytes!("../tests/fonts/NotoSans-TestSubset.ttf");
+/// The bundled Noto Sans test subset (`tests/fonts/`), for tests of this and other crates.
+#[cfg(any(test, feature = "testing"))]
+pub const TEST_FONT: &[u8] = include_bytes!("../tests/fonts/NotoSans-TestSubset.ttf");
 
 /// A renderer over the bundled test font, so tests never depend on host fonts.
 ///
 /// # Errors
 /// Only if the bundled font failed to parse (a broken checkout).
-#[cfg(test)]
-pub(crate) fn test_renderer() -> Result<TextRenderer, TextError> {
+#[cfg(any(test, feature = "testing"))]
+pub fn test_renderer() -> Result<TextRenderer, TextError> {
     TextRenderer::from_font_data(vec![(Arc::from(TEST_FONT), 0, "test subset".to_owned())])
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// Bytes of text this thread has shaped: the cost of laying text out, without a clock.
-    pub(crate) static SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

@@ -53,7 +53,7 @@
 //! icons and shortcuts are not drawn.
 
 pub mod host;
-pub mod icon;
+pub use trellis_draw::icon;
 pub mod item;
 pub mod menu;
 pub mod menu_ui;
