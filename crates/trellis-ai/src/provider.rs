@@ -15,10 +15,10 @@ use serde_json::Value;
 use trellis_proto::ActionGroup;
 pub use trellis_proto::config::AiProvider;
 
-use crate::mcp_config::ServerEntry;
-use crate::mcp_server::SERVER_NAME;
 use crate::action_tools;
+use crate::mcp_config::ServerEntry;
 use crate::mcp_server::READ_ONLY_TOOLS;
+use crate::mcp_server::SERVER_NAME;
 pub use crate::run::SessionStore;
 use crate::watch::Watch;
 

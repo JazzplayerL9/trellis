@@ -316,7 +316,7 @@ mod tests {
         Ask {
             prompt: prompt.to_owned(),
             new,
-                typed: true,
+            typed: true,
             workshop: None,
         }
     }
