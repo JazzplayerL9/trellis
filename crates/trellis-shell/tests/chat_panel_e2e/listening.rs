@@ -452,7 +452,8 @@ fn a_held_button_ends_with_the_focus_and_with_the_panel() -> TestResult {
     h.press(KeyModifiers::SUPER, KeySymbol::Letter('j'))?;
     assert!(ends_soon(&mic), "the window has the keyboard");
     h.button(TALK_BUTTON, ButtonState::Released)?;
-    assert!(wait_until(|| h.lines("wavs").len() == 1));
+    // Nothing new is recorded until the text of this one has arrived.
+    h.added_but_not_sent(1);
 
     h.button(TALK_BUTTON, ButtonState::Pressed)?;
     let mic = h.recording(2);
