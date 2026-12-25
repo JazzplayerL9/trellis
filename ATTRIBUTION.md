@@ -46,6 +46,7 @@ status, and credit here (and inside each individual Living App's `ATTRIBUTION.md
 | Project / Specification | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
 | **Smithay `xwayland` / `X11Wm` + `anvil` reference compositor** (`github.com/Smithay/smithay`) | MIT | Rootless `Xwayland` spawning, `X11Wm` window management, and the `XwmHandler` callback structure in `crates/trellis-comp/src/xwayland_bridge.rs` follow Smithay's documented API and `anvil` example. |
+| **`wl_pointer` protocol text** and **Smithay** (`AxisFrame` documentation, `anvil`) | MIT *(behavior reference only; no code copied)* | A touchpad scroll ends with `axis_stop` and wheel steps are passed on: `crates/trellis-comp/src/scroll.rs`. |
 | **Smithay `desktop::PopupManager`** | MIT | `xdg_popup` tracking and the popup placement rule (window position + popup offset − popup geometry origin) used when rendering and hit-testing menus. |
 | **KDE `kwin_wayland_wrapper`** (`invent.kde.org/plasma/kwin`, MR 483) and **`wl-restart`** (`github.com/ferdi265/wl-restart`) | GPL-2.0-or-later / GPL-3.0-or-later *(idea and documented behavior only; zero code copied)* | Holding the Wayland listening socket in a parent process and passing it to each compositor instance (`--wayland-fd`) so reconnect-capable clients survive a compositor restart: independent MIT implementation in `crates/trellis-comp/src/session_wrapper.rs`. |
 | **Qt Wayland compositor-restart support** (`QT_WAYLAND_RECONNECT`, Qt ≥ 6.6; D. Edmundson's write-up) | LGPL-3.0 / GPL *(environment-variable interface only)* | Qt6 apps reconnect to the new compositor after `trellis-reload`; Trellis exports the variable and skips relaunching apps whose old process reconnected. |
@@ -89,7 +90,9 @@ Surveyed 2026-12-23 per Rule #5 before writing `crates/trellis-workshop`. No cod
 | :--- | :--- | :--- |
 | **KWin / GNOME Shell application matching** | GPL-2.0-or-later (concept only) | Matching windows to applications by their process and `.desktop` metadata rather than their title. Trellis goes one step further, from process to *project*: the git repository holding the window's executable, working directory, open files or command-line paths, including those of its descendants (a terminal's shell). |
 | **VS Code, `JetBrains` IDEs, Helix** (project root detection) | MIT / Apache-2.0 / MPL-2.0 (concept only) | "The project is the nearest ancestor with `.git`", including `.git` *files* for worktrees and submodules. |
-| **Claude Code** (`--print`, `--output-format json`, `--session-id` / `--resume`, `--worktree`, `--allowedTools` / `--disallowedTools`) | Proprietary (CLI behavior only) | The worker drives Claude Code headless. Each project gets one resumable session, so context carries across remarks, and its own git worktree and branch, so the user's checkout is never touched while it runs. |
+| **Claude Code** (`--print`, `--output-format json`, `--session-id` / `--resume`, `--allowedTools` / `--disallowedTools`) | Proprietary (CLI behavior only) | The worker drives Claude Code headless. Each project gets one resumable session, so context carries across remarks, and its own branch, so the user's checkout is never touched while it runs. |
+| **Claude Code** Bash sandbox and `--restricted` (`code.claude.com/docs`: `sandboxing`, `sandbox-reference`, `settings-reference`), built on **bubblewrap** | Proprietary (CLI behavior only) / LGPL-2.0-or-later *(external program)* | The worker's limits: sandboxed commands without network, file tools confined to the clone. Its warning about git data written inside the sandbox is why the worker gets a clone. |
+| **Git** (`git(1)` "Security" and `gitsecurityboundary(7)`: reading a repository someone else wrote through `upload-pack`) | GPL-2.0-only *(external program)* | The worker's commits are fetched from its clone; no git command of Trellis runs inside it. |
 | **Claude Code** (`--add-dir`, the Read tool reading PNG images) and **GNOME Shell** (stopping screencasts when the lock screen comes up) | Proprietary (CLI behavior only) / GPL-2.0-or-later *(behavior reference only)* | Notes' pictures: the brief names each picture by path and Claude reads it with Read; the project's `images/` folder is passed with `--add-dir` because it lies outside the worktree. As GNOME re-checks at lock time instead of trusting a check made when capture started, `trellis-workshop note` asks the supervisor again after the capture and discards the picture if Privacy Blackout began. None of the surveyed desktops attaches pictures to feedback. No code was copied. |
 
 ## Architectural Inspirations & References (Milestone 7: `Super+N` Quick-Note Popup)
@@ -127,8 +130,8 @@ Surveyed 2026-12-23 per Rule #5 from the upstream sources before writing `crates
 | Project / Specification | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
 | **Model Context Protocol** (2026-07-28 *Lifecycle*, *Server → Tools*, *Transports → stdio*) | MIT (specification) | The desktop is served as an MCP server on stdio that answers both eras (`server/discover` and legacy `initialize`), annotates read-only tools with `readOnlyHint`, and reports tool failures as results with `isError` so the model can read them, keeping JSON-RPC errors for malformed requests. |
-| **Claude Code CLI** (`--print`, `--output-format stream-json` with `--verbose`, `--mcp-config`, `--strict-mcp-config`, `--allowedTools`/`--disallowedTools`, `--tools`, `--setting-sources`, `--permission-mode dontAsk`, `--resume`) | Proprietary *(used as an external program; zero code copied)* | The brain runs headless with only the desktop server's tools: built-in tools, user settings, hooks and other servers are off; its `stream-json` events (`system/init`, `assistant` content blocks, `result`) become Trellis's provider-neutral `BrainEvent` stream. |
-| **Antigravity CLI `agy`** (antigravity-cli 1.6.1: `--print`, `--input-format`/`--output-format stream-json`, `--settings`, `--conversation`, `--mode`; docs `cli/reference`, `cli/settings`, `cli/headless`, `mcp`, `permissions`) | Proprietary *(used as an external program; zero code copied)* | The Gemini provider runs `agy` headless with the prompt on stdin, in its own workspace folder whose `.agents/mcp_config.json` adds only the desktop server (`--settings` cannot carry `mcpServers`), and with per-run `permissions` that allow only the desktop's two tools and deny commands, writes, URL execution/downloads and the user's other MCP servers. Its `init` / `step_update` / `result` events map onto `BrainEvent`. |
+| **Claude Code CLI** (`--print`, `--output-format stream-json` with `--verbose`, `--mcp-config`, `--strict-mcp-config`, `--allowedTools`/`--disallowedTools`, `--tools`, `--setting-sources`, `--permission-mode dontAsk`, `--resume`) | Proprietary *(used as an external program; zero code copied)* | The brain runs headless with only the desktop server's tools: built-in tools, user settings, hooks and other servers are off; its `stream-json` events (`system/init`, `assistant` content blocks, `result`) become Trellis's provider-neutral `BrainEvent` stream. Its documented environment variables (`env-vars`, `memory`) turn off its memory, `CLAUDE.md` files and the advisor; its transcript's `api-request-shape` records (undocumented) show the tools a request really had. |
+| **Antigravity CLI `agy`** (antigravity-cli 1.6.1: `--print`, `--input-format`/`--output-format stream-json`, `--settings`, `--conversation`, `--mode`; docs `cli/reference`, `cli/settings`, `cli/headless`, `mcp`, `permissions`) | Proprietary *(used as an external program; zero code copied)* | The Gemini provider runs `agy` headless with the prompt on stdin, in its own workspace folder without MCP servers, and with per-run `permissions` that allow nothing and deny commands, writes, URL execution/downloads and the user's MCP servers. Its docs name no way to turn off its web search, so it is a plain chat without the desktop. Its `init` / `step_update` / `result` events map onto `BrainEvent`. |
 | **OpenAI Chat Completions API** (`tools`, `tool_calls`, `role: "tool"` messages, `image_url` content parts) | Proprietary specification *(protocol only)* | The local provider's agent loop: MCP tools offered as functions (their `inputSchema` as `parameters`), each tool call run against the desktop server and its result posted back, images only as user-message parts. |
 | **llama.cpp `llama-server`** (`tools/server/README.md`: `/v1/chat/completions`, `--jinja` tool calls, `GET /props` `modalities.vision`, 503 while loading) | MIT *(used over HTTP; zero code copied)* | The local provider's default endpoint and its availability rules: a refused connection or 503 means "not running yet", and screenshots go back as images only when a vision projector is loaded. |
 | **`LiteLLM` router fallbacks / `OpenRouter` provider routing** | MIT / proprietary *(behavior only)* | An ordered fallback chain that moves on when a provider errors with auth, quota or outage failures; Trellis adds that it never falls back once a reply has started, so one question never gets two answers. |
@@ -147,6 +150,19 @@ Surveyed 2026-12-23 per Rule #5 from the upstream sources before writing `crates
 | **Model Context Protocol** (*Tools*, `ToolAnnotations`) | MIT (specification) | `readOnlyHint` / `destructiveHint` / `idempotentHint` on every tool, treated as hints only: permission is decided in the supervisor and compositor. |
 | **Antigravity CLI `agy`** (docs `permissions`; bundled `docs/rules.md`) | Proprietary *(used as an external program)* | Per-tool `mcp(trellis/TOOL)` allow rules from the user's tiers, and the workspace `AGENTS.md` as the way to give it the shared system prompt. |
 | **`logrotate`** | GPL-2.0-or-later *(behavior only)* | One rotated file bounds the audit log. |
+
+## Commands the AI proposes (`trellis_proto::{confirm, terminal_command}`, `trellis-supervisor::confirm`, `trellis-shell::chat::confirm`, 2026-12-23)
+
+From general knowledge of these projects; no code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **"Trojan Source"** (CVE-2021-42574), **Unicode TR36 / TR39** | Published research / specification | Reviewed text can differ from what runs (reordering, invisible and confusable characters); only printable ASCII can be proposed. |
+| **`polkit`** (`pkexec` and its authentication agents) | LGPL-2.0-or-later *(behavior only)* | The dialog names the exact program, and the decision goes from the user's agent to the authority, never through the program that asked. |
+| **Firefox** (`security.dialog_enable_delay`) and **Chromium** permission prompts | MPL-2.0 / BSD-3-Clause *(behavior only)* | Security prompts ignore input for a moment after they appear. |
+| **POSIX Shell Command Language** (`sh -c` operands, *Quoting*, *Redirection*) | Specification | The command is one argument of a fixed script; which redirects overwrite. |
+| **Claude Code CLI reference** (`--mcp-config`) | Proprietary *(used as an external program)* | It takes a file as well as JSON, and a server's `env` is set for that server only, which keeps the question's token off the command line. |
+| **`shpool`** (`attach --cmd`) | Apache-2.0 *(used as an external program)* | A session that starts with a program of its own; its value is split by POSIX quoting. |
 
 ## Shell text rendering (`trellis-shell::text`, 2026-12-23)
 
@@ -228,6 +244,17 @@ Surveyed per Rule #5 before writing `crates/trellis-shell/src/tray/`; the full n
 | **COSMIC** (`cosmic-applet-status-area`) and **GNOME Shell AppIndicator extension** | GPL-3.0-only / GPL-2.0-or-later *(behavior reference only; zero code copied)* | Start a watcher when none exists and draw the dbusmenu in the shell's own popup instead of asking the app to. |
 | **`system-tray` crate** (ironbar, `github.com/JakeStanger/system-tray`) | MIT *(behavior reference only; zero code copied)* | A Rust + `zbus` SNI client parsing dbusmenu layouts from `zvariant` values, confirming the property names and defaults. |
 | **XDG Icon Theme Specification** and **XDG Base Directory Specification** | Spec text *(public specification)* | Theme search order and roots (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`, `pixmaps`), `hicolor` as the final fallback; the user's theme from `gtk-icon-theme-name` (GTK `settings.ini`) or `[Icons] Theme` (`kdeglobals`). |
+| **WCAG 2.2** (relative luminance and contrast ratio) and the **symbolic icons** of GTK and KDE | Spec text *(public specification)* / LGPL *(behavior reference only)* | When a dark, colourless tray icon is too close to the bar's background, and drawing it in the bar's text colour then (`tray/icon.rs`, `readable_on`). |
+
+## The bar's event loop (`trellis-shell::bar_loop`, 2026-12-25)
+
+Surveyed per Rule #5; the notes are in the `//!` docs of `bar_loop.rs`. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **`timerfd_create(2)`**, **`inotify(7)`**, **`eventfd(2)`** | Manual pages *(public API)* | One `poll` for everything the bar shows; a wall-clock timer that also fires when the clock is set or after a sleep. |
+| **Linux** (`drivers/video/backlight/backlight.c`, `sysfs-class-backlight`) | GPL-2.0 *(behavior reference only)* | Brightness changes are announced on the sysfs files, so nobody has to read them at intervals. |
+| **waybar** and **swaybar** | MIT *(behavior reference only)* | Sleeping until the clock's next change; one `poll` loop for the bar. |
 
 ## Desktop notifications and on-screen display (`trellis-shell`, 2026-12-23)
 
@@ -273,6 +300,45 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
 | **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |
 
+## AI memory (`trellis_ai::memory`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of `memory/mod.rs`, `memory/secrets.rs`, `memory/context.rs` and `memory/file.rs`. No code was copied.
+
+| Project / Publication | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **ChatGPT memory** (OpenAI, 2024) | Proprietary *(behavior reference only)* | A visible "memory updated" line and a list the user can review and delete. Not taken: the model deciding what to save. |
+| **J. Rehberger**, "ChatGPT: Hacking Memories with Prompt Injection" (May 2024), "SpAIware" (September 2024), Gemini delayed tool invocation (February 2025), `embracethered.com` | Blog posts | The attack memory is built against: content the model reads plants a lasting instruction. Hence no memory tool for the model. |
+| **Microsoft Defender Security Research**, "AI Recommendation Poisoning" (2026-02-10, `microsoft.com/security/blog/2026/02/10/ai-recommendation-poisoning/`; MITRE ATLAS AML.T0080) | Blog post | Prefilled "remember ..." prompts the user sends themselves: why pasted and non-panel text is not the user's own words. |
+| **MINJA**, Dong et al., "Memory Injection Attacks on LLM Agents via Query-Only Interaction" (arXiv 2503.03704) and **AgentPoison**, Chen et al. (arXiv 2407.12784) | Papers | Memory poisoned through ordinary interaction steers later answers; entries of outside origin are never recalled. |
+| **OWASP Top 10 for Agentic Applications 2026**, ASI06 Memory & Context Poisoning | CC-BY-SA-4.0 *(guidance)* | Provenance on every entry, separation of trusted and untrusted memory, user review. |
+| **Claude Code** memory files (`CLAUDE.md`) and **Anthropic memory tool** documentation | Documentation *(behavior reference only)* | Memory as plain files the user opens in an editor, given as context and not as system instructions. |
+| **Letta / MemGPT** (arXiv 2310.08560) and **mem0** | Apache-2.0 *(behavior reference only; zero code copied)* | Merging a new fact into an older one. Not taken: self-editing memory. |
+| **Spotlighting**, Hines et al. (arXiv 2403.14720); **CaMeL**, Debenedetti et al. (arXiv 2503.18813); S. Willison, "The lethal trifecta" (2025) | Papers / blog post | Marking memory as quoted data; putting the rule in code around the model, with labels set by code. |
+| **gitleaks**, **TruffleHog**, GitHub token format documentation | MIT; AGPL-3.0 *(behavior reference only; zero code copied)*; documentation | Well-known token prefixes and the keyword-plus-value and random-string checks of the secret detector. |
+| **openat(2)** / **open(2)** man pages (`O_NOFOLLOW`, `O_DIRECTORY`), `rename(2)`, `flock(2)` | Documentation | Opening the private folder once and working beneath it without following links; write-then-rename. |
+
+## Desktop widgets (`trellis-shell::widgets`, `trellis-rhai-host::{api,widgets,storage}`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of `trellis-shell/src/widgets/mod.rs`, `widgets/system.rs` and `trellis-rhai-host/src/widgets/mod.rs`. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **KDE Plasma** (desktop containment and applets) | LGPL-2.0-or-later / GPL-2.0-or-later *(behavior reference only)* | Widgets on the desktop under the windows; a handle with the name and actions only under the pointer; places kept per screen; each applet's own small configuration; removed widgets stay restorable. |
+| **eww** (`github.com/elkowar/eww`) | MIT *(behavior reference only; zero code copied)* | Free placement as `bottom`-layer surfaces anchored to one corner with margins. |
+| **Übersicht** and **Conky** | GPL-3.0 *(behavior reference only)* | One watched folder of scripts, reloaded on change. Unlike Conky's fixed interval, a script here runs only when what it reads may have changed. |
+| **wlr-layer-shell-unstable-v1** (v4 protocol text) | MIT *(public protocol)* | `bottom` for the desktop, `top` for floating widgets, `set_layer` between them, exclusive zone 0 to keep clear of the bar, no keyboard interactivity. |
+| **Rhai book** (*Safety and protection*, `on_progress`) | MIT / Apache-2.0 | Operation, size and depth limits, disabled symbols, and ending a script from the progress callback, used for the time limit. |
+| **Linux** `proc(5)` and hwmon documentation | Documentation | Processor, memory, load, uptime and temperature readings. |
+
+## Drawer (`trellis-shell::gallery`, 2026-12-24)
+
+Notes are in the `//!` docs of `trellis-shell/src/gallery/mod.rs`. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **KDE Plasma** (widget explorer) | LGPL-2.0-or-later / GPL-2.0-or-later *(behavior reference only)* | A panel at the screen's left edge with a picture of every widget, which also takes a widget in use off the desktop (KDE bug 397235). |
+| **Aza Raskin**, *Never Use a Warning When You Mean Undo* (alistapart.com/article/neveruseawarning, 2007) | Article | Deleting takes one click and can be undone for a day, instead of asking first. |
+
 ## Resident voice (`trellis-speak`, `chat::sentences`, `chat::resident`, 2026-12-23)
 
 | Project / Specification | Upstream License | What Inspired Trellis |
@@ -303,3 +369,41 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | **Flatpak document portal** (`github.com/flatpak/xdg-desktop-portal`) | LGPL-2.1-or-later *(behaviour only)* | A confined program is handed single files by a trusted part instead of a folder. |
 | **`openat2(2)`** (Linux man-pages) | Documentation | `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_XDEV` keep every file access inside the project folder without comparing paths. |
 | **`cap-std`** (`github.com/bytecodealliance/cap-std`) | Apache-2.0 WITH LLVM-exception / Apache-2.0 / MIT *(model only; not used)* | Reaching files only through a directory handle. |
+
+## Cheap redraws (`trellis-comp`: `perf_stats`, `wayland_headless::{shm_store, buffer_ingest, frame_pacing}`, `gles_composite::shm_upload`, `wayland_drm::wake`, 2026-12-23)
+
+Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **niri** and **cosmic-comp** (Tracy spans behind a cargo feature), **Mutter** (sysprof marks), **`KWin`** ("Show Paint") | GPL-3.0; GPL-2.0-or-later *(behavior reference only; zero code copied)* | Mature compositors measure their commit and render paths; Trellis keeps plain counters (`TRELLIS_PERF_LOG`) that a headless test can assert on. |
+| **Smithay 0.7** (`backend::renderer::utils::wayland`, `gles::import_shm_buffer`, `ImportMem::update_memory`) | MIT *(API used; behavior reference; zero code copied)* | Client damage is drained on every commit and limits what is copied and uploaded; no damage, or a new buffer size, means everything. One texture per surface, updated with `glTexSubImage2D`. |
+| **wlroots** (`types/wlr_compositor.c`) and **Weston** (`gl-renderer.c`, `gl_renderer_flush_damage`) | MIT *(behavior reference only; zero code copied)* | Damage is clipped to the buffer before use; a size, scale or transform change damages everything; rows are uploaded with `GL_UNPACK_ROW_LENGTH`. |
+| **Anvil** (Smithay's example compositor, `anvil/src/udev.rs`, `src/state.rs`) and **calloop 0.14** (`generic`, `ping`, `LoopHandle::{disable, enable}`) | MIT *(behavior reference and API use; zero code copied)* | No repaint timer: the Wayland display's poll descriptor is an event source, and the loop sleeps until a client, input, a page flip or a deadline needs it. |
+| **niri** (`src/niri.rs`) and **sway / wlroots** (`wl_event_loop`) | GPL-3.0; MIT *(behavior reference only; zero code copied)* | Redraws and client dispatch are driven by events; timers exist only for deadlines. |
+| **Smithay 0.7** (`desktop::utils::send_frames_surface_tree`), **Anvil** (`post_repaint`) and **niri** (`send_frame_callbacks`) | MIT; MIT; GPL-3.0 *(API used; behavior reference only; zero code copied)* | Frame callbacks go to what is on screen after every frame, and to everything else about once a second, so hidden clients neither drive rendering nor stall. |
+
+## Power button and power menu (`trellis-comp`: `power_button`, `power_key_lock`, `logind`, `power_losses`; `trellis-shell::power_menu`, 2026-12-24)
+
+Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **systemd** (`logind-button.c`, `logind-action.c`, `logind-inhibit.c`, `logind-dbus.c`; `logind.conf(5)`, `org.freedesktop.login1(5)`) | LGPL-2.1-or-later *(behavior reference only; zero code copied)* | The `handle-power-key` block lock as a file descriptor, which locks count for whom, and calls that neither ask for a password nor override another program's lock. |
+| **KDE `PowerDevil`** | GPL-2.0-or-later *(behavior reference only)* | Holding `handle-power-key` for the length of the session instead of changing `logind.conf`. |
+| **`org.freedesktop.login1(5)`** (`SetLockedHint`, `session/auto`), **GNOME Shell** (`js/ui/screenShield.js`) and **KDE `kscreenlocker`** | LGPL-2.1-or-later / GPL-2.0-or-later *(public D-Bus API; behavior reference only, zero code copied)* | Telling logind whether the session is locked, from the lock screen's real state: `crates/trellis-comp/src/locked_hint.rs`. |
+| **`bemenu`** | GPL-3.0-or-later / LGPL-3.0-or-later *(run by the launcher; only its look is followed)* | The menu's layout and colors, as Trellis themes the launcher. |
+| **shpool** (`SHPOOL_SESSION_NAME`) | Apache-2.0 *(run as a program)* | Finding the programs inside a kept terminal by the session name in their environment. |
+| **wlr-layer-shell-unstable-v1** | MIT *(public protocol)* | An `overlay` surface with the exclusive keyboard, above fullscreen windows. |
+
+## Fullscreen windows (`trellis-comp`: `workspace::fullscreen`, `wayland_headless::fullscreen`, 2026-12-25)
+
+Surveyed per Rule #5; notes are in the `//!` docs of the two modules. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **`dwl`** (`dwl.c`: `mapnotify`, `focustop`, `setfullscreen`) | GPL-3.0 *(behavior reference only; zero code copied)* | A new window ends fullscreen; windows belonging to the fullscreen one stay above it; the old geometry is kept; black behind the window; X11 clients may set the state before mapping. |
+| **sway** (`sway/tree/view.c`, `sway/commands/focus.c`, `sway/input/seat.c`) | MIT *(behavior reference only; zero code copied)* | Focusing a window hidden by a fullscreen one ends fullscreen first. |
+| **`KWin`** (`src/window.cpp` `isActiveFullScreen`, `src/layers.cpp`) | GPL-2.0-or-later *(behavior reference only; zero code copied)* | Only the active window may cover everything else. |
+| **niri** (`src/niri.rs`, `src/layout/scrolling.rs`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | The `top` layer goes below a fullscreen window, `overlay` stays above. |
+| **xdg-shell**, **EWMH** (`_NET_WM_STATE_FULLSCREEN`) and **wlr-layer-shell-unstable-v1** | MIT / public specifications | Every request is answered with a configure; a smaller client is centred on black; states and layers. |

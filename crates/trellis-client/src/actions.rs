@@ -35,6 +35,15 @@ pub async fn undo(socket: &Path) -> ActionResult {
     request(socket, IpcRequest::UndoAction).await
 }
 
+/// Asks the supervisor at `socket` to show the user `command`, proposed while answering
+/// `question` ([`trellis_proto::terminal_command`]). Success means shown, not approved.
+///
+/// # Errors
+/// As for [`act`].
+pub async fn propose(socket: &Path, question: String, command: String) -> ActionResult {
+    request(socket, IpcRequest::ProposeCommand { question, command }).await
+}
+
 async fn request(socket: &Path, request: IpcRequest) -> ActionResult {
     let hello = IpcRequest::Hello {
         role: ClientRole::AiActions,

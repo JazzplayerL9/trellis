@@ -31,6 +31,7 @@ impl FakeClock {
             Some(bus.address().to_owned()),
             IconSearch::new(Vec::new(), Vec::new(), None),
             Arc::new(move || Duration::from_millis(millis.load(Ordering::Acquire))),
+            || {},
         )
     }
 
@@ -190,6 +191,7 @@ async fn expiry_needs_no_help_once_armed() -> TestResult {
         Some(bus.address().to_owned()),
         IconSearch::new(Vec::new(), Vec::new(), None),
         super::monotonic_clock(),
+        || {},
     );
     wait_serving(&notify, true).await?;
     let mut app = App::connect(&bus).await?;

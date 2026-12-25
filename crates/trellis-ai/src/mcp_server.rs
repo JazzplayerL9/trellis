@@ -40,9 +40,11 @@ use trellis_mcp::jsonrpc::{
 use trellis_mcp::protocol::{LEGACY_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSION};
 
 use trellis_proto::desktop_apps::InstalledApp;
+use trellis_proto::widget_tool::WidgetReply;
 use trellis_proto::{ActionGroup, ActionResult, DesktopAction};
 
 use crate::action_tools;
+use crate::conjure_tools;
 use crate::image::{Png, scale_to_fit};
 
 /// The name this server reports, and the key Claude Code prefixes its tools with
@@ -81,6 +83,21 @@ pub trait Desktop {
     /// # Errors
     /// The refusal or failure; its message goes to the model.
     fn act(&mut self, action: DesktopAction) -> ActionResult;
+
+    /// Shows `command` to the user, who decides whether it runs. Says nothing about that.
+    ///
+    /// # Errors
+    /// Why it was not shown; the message goes to the model.
+    fn propose(&mut self, command: String) -> ActionResult;
+
+    /// Carries out one of the widget tools ([`crate::conjure_tools`]).
+    ///
+    /// # Errors
+    /// A sentence saying why it could not be tried.
+    fn conjure(&mut self, tool: &str, args: &Value) -> Result<WidgetReply, String> {
+        let _ = (tool, args);
+        Err("This desktop has no widgets.".to_owned())
+    }
 
     /// The installed applications.
     fn apps(&mut self) -> Vec<InstalledApp>;
@@ -225,7 +242,14 @@ impl McpServer {
         if self.actions.is_empty() {
             INSTRUCTIONS.to_owned()
         } else {
-            format!("{INSTRUCTIONS} {ACTION_INSTRUCTIONS}")
+            let conjure = if self.actions.contains(&ActionGroup::Conjure) {
+                conjure_tools::INSTRUCTIONS
+            } else {
+                ""
+            };
+            format!("{INSTRUCTIONS} {ACTION_INSTRUCTIONS} {conjure}")
+                .trim_end()
+                .to_owned()
         }
     }
 
@@ -280,11 +304,20 @@ fn act(tool: &str, args: &Value, desktop: &mut dyn Desktop) -> Value {
         return action_tools::listed_apps(&desktop.apps(), args)
             .map_or_else(|reason| tool_error(&reason), |apps| structured(&apps));
     }
-    match action_tools::action(tool, args) {
-        Ok(action) => match desktop.act(action) {
-            Ok(report) => json!({ "content": [{ "type": "text", "text": report.summary }] }),
-            Err(error) => tool_error(&error.message),
-        },
+    if action_tools::group_of(tool) == Some(ActionGroup::Conjure) {
+        return desktop.conjure(tool, args).map_or_else(
+            |reason| tool_error(&reason),
+            |reply| conjure_tools::result(&reply),
+        );
+    }
+    let result = if tool == "run_in_terminal" {
+        action_tools::proposed_command(args).map(|command| desktop.propose(command))
+    } else {
+        action_tools::action(tool, args).map(|action| desktop.act(action))
+    };
+    match result {
+        Ok(Ok(report)) => json!({ "content": [{ "type": "text", "text": report.summary }] }),
+        Ok(Err(error)) => tool_error(&error.message),
         Err(reason) => tool_error(&reason),
     }
 }
@@ -403,6 +436,7 @@ mod tests {
         refuse: Option<&'static str>,
         shots: Vec<ShotTarget>,
         acts: Vec<DesktopAction>,
+        proposed: Vec<String>,
     }
 
     impl Fake {
@@ -411,6 +445,7 @@ mod tests {
                 refuse: None,
                 shots: Vec::new(),
                 acts: Vec::new(),
+                proposed: Vec::new(),
             }
         }
     }
@@ -440,6 +475,14 @@ mod tests {
                     undo: None,
                 }),
             }
+        }
+
+        fn propose(&mut self, command: String) -> ActionResult {
+            self.proposed.push(command);
+            Ok(trellis_proto::ActionReport {
+                summary: "Shown.".to_owned(),
+                undo: None,
+            })
         }
 
         fn apps(&mut self) -> Vec<InstalledApp> {
@@ -631,6 +674,7 @@ mod tests {
             refuse: Some("Privacy Blackout is on."),
             shots: Vec::new(),
             acts: Vec::new(),
+            proposed: Vec::new(),
         };
         for (id, name) in [(1, "desktop_state"), (2, "screenshot")] {
             let reply = call(
@@ -717,6 +761,25 @@ mod tests {
         assert!(failed && text.contains("\"close\""), "{text}");
         assert!(tool(&mut desk, "switch_tag", json!({ "tag": 0 }))?.0);
         assert!(tool(&mut desk, "launch_app", json!({ "app_id": "/bin/sh" }))?.0);
+        assert_eq!(desk.acts.len(), 1);
+
+        // A command is only ever proposed, and not at all while its group is off.
+        let run = json!({ "command": "ls" });
+        let (failed, text) = tool(&mut desk, "run_in_terminal", run.clone())?;
+        assert!(failed && text.contains("\"terminal\""), "{text}");
+        assert_eq!(desk.proposed, Vec::<String>::new());
+        let params = json!({ "name": "run_in_terminal", "arguments": run });
+        let mut proposing = McpServer::with_actions(vec![ActionGroup::Terminal]);
+        let reply = call(
+            &mut proposing,
+            &mut desk,
+            &request(3, "tools/call", &params),
+        )?;
+        assert_eq!(
+            reply.pointer("/result/content/0/text"),
+            Some(&json!("Shown."))
+        );
+        assert_eq!(desk.proposed, ["ls"]);
         assert_eq!(desk.acts.len(), 1);
 
         desk.refuse = Some("dark");

@@ -11,7 +11,7 @@
 //! - Privacy Blackout means no picture: at the supervisor (no note at all), at the compositor
 //!   (the note is filed without one), and when blackout begins during the capture;
 //! - `assign` moves an unsorted note's picture into its project;
-//! - `attach_screenshots = false` takes no picture.
+//! - no picture is taken, or sent, for a project the user did not list in `picture_projects`.
 
 use std::io::Write as _;
 use std::os::fd::AsFd as _;
@@ -305,6 +305,41 @@ impl Harness {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
 
+    /// Writes `workshop.toml`: pictures for this project if `pictures`, then `more`.
+    fn configure(&self, pictures: bool, more: &str) -> TestResult {
+        let projects = if pictures {
+            format!(
+                "picture_projects = [{:?}]\n",
+                self.repo.display().to_string()
+            )
+        } else {
+            String::new()
+        };
+        std::fs::write(
+            self.home.join(".config/trellis/workshop.toml"),
+            format!("[worker]\n{projects}{more}"),
+        )?;
+        Ok(())
+    }
+
+    /// Installs a fake `claude` that records its arguments and brief and changes nothing.
+    /// Returns the line for [`Self::configure`] and the two files.
+    fn recording_claude(&self) -> Result<(String, PathBuf, PathBuf), BoxError> {
+        let (argv, brief) = (self.dir.join("argv.log"), self.dir.join("brief.txt"));
+        let claude = self.dir.join("claude");
+        let script = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{argv}'\ncat > '{brief}'\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"WORKSHOP: no-change - looked\",\"session_id\":\"s\"}}'\n",
+            argv = argv.display(),
+            brief = brief.display(),
+        );
+        trellis_test_support::install_executable(&claude, script.as_bytes())?;
+        let config = format!(
+            "command = {:?}\nnotify = false\ntimeout_minutes = 1\n",
+            claude.display().to_string()
+        );
+        Ok((config, argv, brief))
+    }
+
     fn store(&self) -> PathBuf {
         self.home.join(".local/state/trellis/workshop")
     }
@@ -485,6 +520,7 @@ fn lines(stdout: &str) -> Vec<&str> {
 #[tokio::test]
 async fn a_note_carries_a_picture_of_its_window_and_the_brief_names_it() -> TestResult {
     let h = Harness::start("pic")?;
+    h.configure(true, "")?;
     let _supervisor = h.serve_supervisor()?;
     let (_window, win) = h.show_window("probe-game")?;
     assert!(win.floating, "the probe must float");
@@ -526,22 +562,8 @@ async fn a_note_carries_a_picture_of_its_window_and_the_brief_names_it() -> Test
     );
 
     // The worker is told where the picture is, and may read that directory.
-    let argv_log = h.dir.join("argv.log");
-    let brief_file = h.dir.join("brief.txt");
-    let claude = h.dir.join("claude");
-    let script = format!(
-        "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{argv}'\ncat > '{brief}'\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"WORKSHOP: no-change - looked\",\"session_id\":\"s\"}}'\n",
-        argv = argv_log.display(),
-        brief = brief_file.display(),
-    );
-    trellis_test_support::install_executable(&claude, script.as_bytes())?;
-    std::fs::write(
-        h.home.join(".config/trellis/workshop.toml"),
-        format!(
-            "[worker]\ncommand = {}\nnotify = false\ntimeout_minutes = 1\n",
-            toml::Value::String(claude.display().to_string())
-        ),
-    )?;
+    let (config, argv_log, brief_file) = h.recording_claude()?;
+    h.configure(true, &config)?;
     let run = h.workshop(&["run", "--once"]).await?;
     assert!(
         run.status.success(),
@@ -585,6 +607,7 @@ async fn a_note_carries_a_picture_of_its_window_and_the_brief_names_it() -> Test
 #[tokio::test]
 async fn without_a_capture_socket_the_note_is_filed_without_a_picture() -> TestResult {
     let h = Harness::start("nosock")?;
+    h.configure(true, "")?;
     let _supervisor = h.serve_supervisor()?;
     let (_window, win) = h.show_window("probe-nosock")?;
     let missing = h.dir.join("no-such-capture.sock");
@@ -634,6 +657,7 @@ async fn without_a_capture_socket_the_note_is_filed_without_a_picture() -> TestR
 #[tokio::test]
 async fn privacy_blackout_means_no_picture() -> TestResult {
     let h = Harness::start("dark")?;
+    h.configure(true, "")?;
     let _supervisor = h.serve_supervisor()?;
     let (_window, win) = h.show_window("probe-dark")?;
     let id = win.id.to_string();
@@ -692,6 +716,7 @@ async fn privacy_blackout_means_no_picture() -> TestResult {
 #[tokio::test]
 async fn assign_moves_an_unsorted_notes_picture_into_its_project() -> TestResult {
     let h = Harness::start("assign")?;
+    h.configure(true, "")?;
     let _supervisor = h.serve_supervisor()?;
     let (_window, win) = h.show_window("probe-loose")?;
 
@@ -740,18 +765,31 @@ async fn assign_moves_an_unsorted_notes_picture_into_its_project() -> TestResult
 }
 
 #[tokio::test]
-async fn pictures_can_be_turned_off() -> TestResult {
+async fn pictures_are_off_unless_the_project_is_listed() -> TestResult {
     let h = Harness::start("off")?;
     let _supervisor = h.serve_supervisor()?;
     let (_window, win) = h.show_window("probe-off")?;
-    std::fs::write(
-        h.home.join(".config/trellis/workshop.toml"),
-        "[worker]\nattach_screenshots = false\n",
-    )?;
     let said = h.note(win.id, true, "words only please").await?;
     assert_eq!(lines(&said).len(), 1, "{said}");
     assert_eq!(image_of(&h.queued_note()?), None);
     assert!(!h.project_dir()?.join("images").exists());
+
+    // A picture taken while the project was listed is not sent once it no longer is.
+    std::fs::remove_dir_all(h.project_dir()?.join("inbox"))?;
+    let (config, argv_log, brief_file) = h.recording_claude()?;
+    h.configure(true, &config)?;
+    let said = h.note(win.id, true, "with a picture").await?;
+    assert!(said.contains("picture attached"), "{said}");
+    h.configure(false, &config)?;
+    assert!(h.workshop(&["run", "--once"]).await?.status.success());
+    let brief = std::fs::read_to_string(&brief_file)?;
+    assert!(brief.contains("> with a picture"), "{brief}");
+    assert!(
+        !brief.contains("Picture") && !brief.contains(".png"),
+        "{brief}"
+    );
+    assert!(!std::fs::read_to_string(&argv_log)?.contains("--add-dir"));
+    std::fs::create_dir_all(h.project_dir()?.join("inbox"))?;
 
     // An unreadable workshop.toml cannot say pictures are on, so none is taken.
     std::fs::write(h.home.join(".config/trellis/workshop.toml"), "[worker\n")?;

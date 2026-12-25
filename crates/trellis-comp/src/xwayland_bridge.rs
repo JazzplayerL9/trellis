@@ -6,6 +6,10 @@
 //! [`crate::CompositorCore`] tiling slots right alongside native Wayland clients, auto-floats
 //! X11 dialogs/utilities, renders override-redirect popups/menus cleanly above parent tiles,
 //! and propagates `DISPLAY=:<n>` to terminals and the `Super+R` launcher.
+//!
+//! Fullscreen: a mapped client asks with a `_NET_WM_STATE` client message, which Smithay hands
+//! over. EWMH lets a client also set the property itself before it maps (SDL games do), and
+//! Smithay 0.7 does not read that, so [`X11Reader`] does.
 
 use std::os::unix::io::OwnedFd;
 use std::process::{Command, Stdio};
@@ -13,6 +17,8 @@ use std::process::{Command, Stdio};
 use smithay::reexports::calloop::{EventLoop, RegistrationToken};
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+use smithay::reexports::x11rb::rust_connection::RustConnection;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
@@ -35,6 +41,50 @@ pub struct TrackedX11Window {
     pub surface: X11Surface,
     /// `true` for unmanaged X11 override-redirect windows (context menus, dropdowns, tooltips).
     pub override_redirect: bool,
+}
+
+/// A second connection to `Xwayland` that reads `_NET_WM_STATE` of windows about to map.
+///
+/// `Xwayland` answers it like Smithay's own property reads at the same point: at once, without
+/// waiting for the compositor.
+#[derive(Debug)]
+pub struct X11Reader {
+    connection: RustConnection,
+    net_wm_state: u32,
+    fullscreen: u32,
+}
+
+impl X11Reader {
+    /// Connects to `display`. `None` if that fails; early fullscreen requests are missed then.
+    fn connect(display: &str) -> Option<Self> {
+        let (connection, _screen) = RustConnection::connect(Some(display))
+            .map_err(|err| warn!(error = %err, "cannot read X11 window states"))
+            .ok()?;
+        let atom = |name: &[u8]| {
+            let reply = connection.intern_atom(false, name).ok()?.reply().ok()?;
+            Some(reply.atom)
+        };
+        let (net_wm_state, fullscreen) =
+            (atom(b"_NET_WM_STATE")?, atom(b"_NET_WM_STATE_FULLSCREEN")?);
+        Some(Self {
+            connection,
+            net_wm_state,
+            fullscreen,
+        })
+    }
+
+    /// Whether window `xid` has the fullscreen state in its property.
+    fn is_fullscreen(&self, xid: u32) -> bool {
+        self.connection
+            .get_property(false, xid, self.net_wm_state, AtomEnum::ATOM, 0, 64)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some_and(|reply| {
+                reply
+                    .value32()
+                    .is_some_and(|mut atoms| atoms.any(|atom| atom == self.fullscreen))
+            })
+    }
 }
 
 /// Owned `XWayland` runtime: the private `calloop` event loop that drives the rootless
@@ -68,6 +118,16 @@ impl std::fmt::Debug for XWaylandRuntime {
 }
 
 impl XWaylandRuntime {
+    /// A duplicate of this loop's poll descriptor: readable when `Xwayland` or an X11 client
+    /// has something for [`Self::dispatch`]. For waiting only.
+    ///
+    /// # Errors
+    /// Returns the OS error if the descriptor cannot be duplicated.
+    pub fn wake_fd(&self) -> std::io::Result<OwnedFd> {
+        use std::os::fd::AsFd as _;
+        self.event_loop.as_fd().try_clone_to_owned()
+    }
+
     /// Dispatches all pending `Xwayland` / `X11Wm` events without blocking, first handing off
     /// any queued Wayland→X11 clipboard paste transfers onto the `XWayland` calloop handle.
     pub fn dispatch(&mut self, state: &mut HeadlessWaylandState) {
@@ -137,6 +197,7 @@ pub fn spawn_xwayland_runtime(
                     let display_name = format!(":{display_number}");
                     info!(display = %display_name, "XWayland ready and X11Wm attached");
                     state.xwm = Some(wm);
+                    state.x11_reader = None;
                     state.x11_display = Some(display_name.clone());
                     if export_display_to_systemd {
                         export_display_to_user_systemd(&display_name);
@@ -229,6 +290,32 @@ fn client_pid(window: &X11Surface) -> Option<i32> {
     i32::try_from(pid).ok()
 }
 
+impl HeadlessWaylandState {
+    /// Whether X11 window `window`, about to map, asked to be fullscreen.
+    fn x11_asks_for_fullscreen(&mut self, window: &X11Surface) -> bool {
+        if window.is_fullscreen() {
+            return true;
+        }
+        if self.x11_reader.is_none() {
+            self.x11_reader = self.x11_display.as_deref().and_then(X11Reader::connect);
+        }
+        self.x11_reader
+            .as_ref()
+            .is_some_and(|reader| reader.is_fullscreen(window.window_id()))
+    }
+
+    /// Answers a `_NET_WM_STATE` client message about fullscreen.
+    fn x11_fullscreen_message(&mut self, window: &X11Surface, on: bool) {
+        let managed = self.x11_windows.get(&window.window_id());
+        if let Some(id) = managed.and_then(|tracked| tracked.window_id) {
+            self.request_x11_fullscreen(id, on);
+        } else {
+            // Kept in the window's state until it maps.
+            let _ = window.set_fullscreen(on);
+        }
+    }
+}
+
 impl XwmHandler for HeadlessWaylandState {
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
         // Smithay only invokes this from the event source registered by `X11Wm::start_wm`,
@@ -244,6 +331,7 @@ impl XwmHandler for HeadlessWaylandState {
     fn disconnected(&mut self, _xwm: XwmId) {
         warn!("X11Wm lost its connection to Xwayland; removing X11 windows");
         self.x11_display = None;
+        self.x11_reader = None;
         let mut any_unmapped = false;
         let dead: Vec<TrackedX11Window> = self.x11_windows.drain().map(|(_, t)| t).collect();
         for tracked in dead {
@@ -290,6 +378,7 @@ impl XwmHandler for HeadlessWaylandState {
 
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
         let xid = window.window_id();
+        let wants_fullscreen = self.x11_asks_for_fullscreen(&window);
         self.clear_placeholders_if_present();
 
         let existing_win_id = self
@@ -354,6 +443,9 @@ impl XwmHandler for HeadlessWaylandState {
                 self.release_on_demand_layer();
             }
             self.core.focus_window(Some(win_id));
+        }
+        if wants_fullscreen {
+            let _ = self.core.set_fullscreen(win_id, true);
         }
         self.push_all_toplevel_configures();
         self.sync_keyboard_focus();
@@ -437,7 +529,7 @@ impl XwmHandler for HeadlessWaylandState {
             });
 
         let target = if let Some(summary) = managed.as_ref()
-            && !summary.floating
+            && (!summary.floating || summary.fullscreen)
         {
             x11_rect(self.content_rect(summary.geometry))
         } else {
@@ -502,6 +594,14 @@ impl XwmHandler for HeadlessWaylandState {
         if changed || relayout {
             self.surface_dirty = true;
         }
+    }
+
+    fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.x11_fullscreen_message(&window, true);
+    }
+
+    fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.x11_fullscreen_message(&window, false);
     }
 
     fn resize_request(

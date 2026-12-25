@@ -14,7 +14,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use trellis_comp::{ActionOutcome, GatedProtocol, HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::{ClientRole, TrellisConfig};
@@ -845,6 +845,68 @@ fn server_locked(
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let srv = shared_srv.lock().map_err(|_| "server mutex poisoned")?;
     Ok(srv.state().is_session_locked())
+}
+
+#[test]
+fn logind_hears_about_the_lock_screen_from_its_real_state() -> Result<(), Box<dyn std::error::Error>>
+{
+    let bus = trellis_test_support::PrivateBus::start("locked-hint")?;
+    let logind = trellis_test_support::FakeLogind::start(&bus)?;
+    let hints = |wanted: &[bool]| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while logind.locked_hints() != wanted && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(logind.locked_hints(), wanted);
+    };
+    let runtime_dir = isolated_runtime_dir("locked-hint");
+    let mut server = HeadlessWaylandServer::bind_in_dir(
+        &runtime_dir,
+        "wayland-trellis-locked-hint-0",
+        six_px_gaps(),
+        640,
+        480,
+    )?;
+    server.enable_locked_hint(trellis_comp::logind::LogindBus::at(bus.address()));
+    let socket_path = server.socket_path().to_path_buf();
+    let shared_srv = Arc::new(Mutex::new(server));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (stop_bg, srv_bg) = (Arc::clone(&stop), Arc::clone(&shared_srv));
+    let bg = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok(mut guard) = srv_bg.lock() {
+                let _ = guard.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    hints(&[false]);
+
+    let (_conn, mut queue, qh, mut state) = connect_client(&socket_path)?;
+    let manager = state.lock_manager.clone().ok_or("no lock manager")?;
+    let lock = manager.lock(&qh, ());
+    queue.roundtrip(&mut state)?;
+    assert!(state.lock_confirmed);
+    hints(&[false, true]);
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut state)?;
+    hints(&[false, true, false]);
+
+    // A locker that dies without unlocking leaves the session, and the hint, locked.
+    let (conn, mut queue, qh, mut state) = connect_client(&socket_path)?;
+    let manager = state.lock_manager.clone().ok_or("no lock manager")?;
+    let lock = manager.lock(&qh, ());
+    queue.roundtrip(&mut state)?;
+    hints(&[false, true, false, true]);
+    drop((lock, manager, state, qh, queue, conn));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(server_locked(&shared_srv)?);
+    hints(&[false, true, false, true]);
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bg.join();
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    Ok(())
 }
 
 #[test]

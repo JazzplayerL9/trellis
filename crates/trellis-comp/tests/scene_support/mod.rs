@@ -28,6 +28,7 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1, ext_session_lock_v1,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 pub type Shared = Arc<Mutex<HeadlessWaylandServer>>;
@@ -63,10 +64,15 @@ pub struct Client {
     pub pending_size: HashMap<u32, (i32, i32)>,
     /// Every complete configure per window tag: `(serial, width, height)`.
     pub configures: HashMap<u32, Vec<(u32, i32, i32)>>,
+    /// `xdg_toplevel` states of the last configure per window tag, sorted.
+    pub states: HashMap<u32, Vec<u32>>,
+    pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     pub locked: bool,
     pub pointer: Option<wl_pointer::WlPointer>,
     /// The surface the pointer is on and where on it.
     pub pointer_at: Option<(wl_surface::WlSurface, f64, f64)>,
+    /// Every scroll event as text, `|` ending a frame that had any.
+    pub scrolls: Vec<String>,
 }
 
 impl Dispatch<wl_pointer::WlPointer, ()> for Client {
@@ -95,6 +101,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
                 }
             }
             wl_pointer::Event::Leave { .. } => state.pointer_at = None,
+            wl_pointer::Event::AxisSource { axis_source } => {
+                state.scrolls.push(format!("source {axis_source:?}"));
+            }
+            wl_pointer::Event::Axis { axis, value, .. } => {
+                state.scrolls.push(format!("{axis:?} {value}"));
+            }
+            wl_pointer::Event::AxisValue120 { axis, value120 } => {
+                state.scrolls.push(format!("{axis:?} step {value120}"));
+            }
+            wl_pointer::Event::AxisStop { axis, .. } => {
+                state.scrolls.push(format!("{axis:?} stop"));
+            }
+            wl_pointer::Event::Frame if state.scrolls.last().is_some_and(|last| last != "|") => {
+                state.scrolls.push("|".to_owned());
+            }
             _ => {}
         }
     }
@@ -117,10 +138,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => {
-                    let seat: wl_seat::WlSeat = registry.bind(name, 1, qh, ());
+                    let seat: wl_seat::WlSeat = registry.bind(name, 8, qh, ());
                     state.pointer = Some(seat.get_pointer(qh, ()));
                 }
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
+                "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 4, qh, ())),
                 "ext_session_lock_manager_v1" => {
                     state.lock_manager = Some(registry.bind(name, 1, qh, ()));
                 }
@@ -146,7 +168,23 @@ ignore_events!(
     wl_shm_pool::WlShmPool,
     wl_buffer::WlBuffer,
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    zwlr_layer_shell_v1::ZwlrLayerShellV1,
 );
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for Client {
+    fn event(
+        _: &mut Self,
+        layer: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+            layer.ack_configure(serial);
+        }
+    }
+}
 
 impl Dispatch<ext_session_lock_v1::ExtSessionLockV1, ()> for Client {
     fn event(
@@ -208,8 +246,21 @@ impl Dispatch<xdg_toplevel::XdgToplevel, u32> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+        if let xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = event
+        {
             state.pending_size.insert(*tag, (width, height));
+            let mut states: Vec<u32> = states
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| u32::from_ne_bytes(*word))
+                .collect();
+            states.sort_unstable();
+            state.states.insert(*tag, states);
         }
     }
 }
@@ -227,7 +278,8 @@ pub struct Scene {
     pub stop: Arc<AtomicBool>,
     pub pump: Option<std::thread::JoinHandle<()>>,
     pub dir: PathBuf,
-    pub _conn: Connection,
+    pub conn: Connection,
+    pub socket: PathBuf,
     pub queue: EventQueue<Client>,
     pub client: Client,
     pub next_tag: u32,
@@ -327,6 +379,18 @@ pub fn expect_absent(fb: &Framebuffer, argb: u32, when: &str) -> TestResult {
     )
 }
 
+/// A connection of its own with the globals bound.
+pub fn connect(
+    socket: &std::path::Path,
+) -> Result<(Connection, EventQueue<Client>, Client), Box<dyn std::error::Error>> {
+    let conn = Connection::from_socket(UnixStream::connect(socket)?)?;
+    let mut queue = conn.new_event_queue();
+    let mut client = Client::default();
+    let _registry = conn.display().get_registry(&queue.handle(), ());
+    queue.roundtrip(&mut client)?;
+    Ok((conn, queue, client))
+}
+
 impl Scene {
     pub fn start(name: &str, config: TrellisConfig) -> Result<Self, Box<dyn std::error::Error>> {
         let dir = runtime_dir(name);
@@ -345,17 +409,14 @@ impl Scene {
                 std::thread::sleep(Duration::from_millis(2));
             }
         });
-        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
-        let mut queue = conn.new_event_queue();
-        let mut client = Client::default();
-        let _registry = conn.display().get_registry(&queue.handle(), ());
-        queue.roundtrip(&mut client)?;
+        let (conn, queue, client) = connect(&socket)?;
         Ok(Self {
             srv,
             stop,
             pump: Some(pump),
             dir,
-            _conn: conn,
+            conn,
+            socket,
             queue,
             client,
             next_tag: 1,
@@ -399,6 +460,15 @@ impl Scene {
     /// Creates a toplevel and makes its initial commit (it maps and gets its first
     /// configure); it shows nothing until [`Self::answer`].
     pub fn open(&mut self, app_id: &str) -> Result<Window, Box<dyn std::error::Error>> {
+        self.open_with(app_id, |_| ())
+    }
+
+    /// [`Self::open`] with requests made before the initial commit.
+    pub fn open_with(
+        &mut self,
+        app_id: &str,
+        before: impl FnOnce(&xdg_toplevel::XdgToplevel),
+    ) -> Result<Window, Box<dyn std::error::Error>> {
         let qh = self.queue.handle();
         let tag = self.next_tag;
         self.next_tag += 1;
@@ -408,6 +478,7 @@ impl Scene {
         let xdg = wm_base.get_xdg_surface(&surface, &qh, tag);
         let toplevel = xdg.get_toplevel(&qh, tag);
         toplevel.set_app_id(app_id.to_owned());
+        before(&toplevel);
         surface.commit();
         self.roundtrip()?;
         Ok(Window {
@@ -436,6 +507,25 @@ impl Scene {
     pub fn draw_with(
         &mut self,
         win: &Window,
+        size: (i32, i32),
+        argb: impl Fn(i32, i32) -> u32,
+    ) -> TestResult {
+        self.paint(&win.surface, size, argb)
+    }
+
+    /// Commits a solid `argb` buffer of `size` to any surface.
+    pub fn fill(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        size: (i32, i32),
+        argb: u32,
+    ) -> TestResult {
+        self.paint(surface, size, |_, _| argb)
+    }
+
+    fn paint(
+        &mut self,
+        surface: &wl_surface::WlSurface,
         (w, h): (i32, i32),
         argb: impl Fn(i32, i32) -> u32,
     ) -> TestResult {
@@ -445,7 +535,7 @@ impl Scene {
             .flat_map(|y| (0..w).map(move |x| (x, y)))
             .flat_map(|(x, y)| argb(x, y).to_le_bytes())
             .collect();
-        let path = self.dir.join(format!("pool-{}", win.tag));
+        let path = self.dir.join("pool");
         std::fs::write(&path, &bytes)?;
         let file = std::fs::File::options()
             .read(true)
@@ -455,9 +545,9 @@ impl Scene {
         let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
         pool.destroy();
         let _ = std::fs::remove_file(&path);
-        win.surface.attach(Some(&buffer), 0, 0);
-        win.surface.damage_buffer(0, 0, w, h);
-        win.surface.commit();
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
         self.roundtrip()?;
         Ok(())
     }

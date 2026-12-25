@@ -9,7 +9,8 @@
 //! `trellis-comp` handles the chord and signals the resident panel process over a datagram
 //! socket, or starts it ([`trellis_proto::chat_signal`]). The panel runs `trellis-ai ask
 //! --events` for each question and shows the [`trellis_proto::ai_events`] it prints. It never
-//! talks to a model, a tool or the network itself.
+//! talks to a model, a tool or the network itself. For what the AI proposes it has a
+//! connection to the supervisor of its own ([`confirm`]).
 //!
 //! | module | owns |
 //! | :-- | :-- |
@@ -20,6 +21,7 @@
 //! | [`editor`], [`keys`], [`keyboard`] | the message box, key bindings, xkb and repeat |
 //! | [`clean`], [`markdown`], [`layout`], [`render`] | from untrusted text to pixels |
 //! | [`runner`], [`group`] | running and stopping `trellis-ai` with everything it started |
+//! | [`confirm`], `card` | what the AI proposes: the user's decision, how it is shown |
 //! | [`voice`] | speaking replies (`[ai.voice]`), with the built-in voice or a command |
 //! | [`workshop`] | `/workshop FOLDER` and `/chat`: which kind of conversation this is |
 //! | [`sentences`], [`resident`] | sentences of a reply as they complete; the `trellis-speak` process |
@@ -46,18 +48,21 @@
 //!   takes far longer than drawing this panel in software.
 
 pub mod app;
+mod card;
 pub mod clean;
+pub mod confirm;
 pub mod control;
 pub mod editor;
 pub mod fonts;
 pub mod group;
-mod handlers;
+pub(crate) mod handlers;
 pub mod input_layout;
 pub mod keyboard;
 pub mod keys;
 pub mod layout;
 pub mod markdown;
 pub mod model;
+pub mod offer;
 pub mod render;
 pub mod resident;
 pub mod runner;

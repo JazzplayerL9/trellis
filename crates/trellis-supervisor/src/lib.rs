@@ -4,10 +4,10 @@
 //! local shell UI (`trellis-shell`), and future sandboxed AI/MCP clients.
 //!
 //! ## What This Crate Owns
-//! - **Transactional Hot-Reload ([`watcher`]):** Watches `~/.config/trellis/config.toml`
-//!   and validates every candidate edit in memory via [`trellis_proto::TrellisConfig`]
-//!   *before* applying it. Broken edits never disrupt the running desktop—instead, a
-//!   structured warning is pushed into the bounded health buffer.
+//! - **Transactional Hot-Reload ([`watcher`]):** Watches `~/.config/trellis/trellis.toml`
+//!   (or `config.toml` beside it) and validates every candidate edit in memory via
+//!   [`trellis_proto::TrellisConfig`] *before* applying it. Broken edits never disrupt the
+//!   running desktop—instead, a structured warning is pushed into the bounded health buffer.
 //! - **Capability Broker & State Graph ([`broker`]):** Maintains the live desktop
 //!   snapshot (`config`, `wm`, `privacy`, `ai`, `health`) and enforces role-based access
 //!   control so only [`trellis_proto::ClientRole::Compositor`] can mutate Privacy Blackout
@@ -22,6 +22,8 @@
 //!   for casual spoofing but is not a security boundary against same-UID processes.
 //! - **AI actions ([`actions`]):** passes the AI's desktop actions to the compositor after
 //!   checking role, blackout and the user's `[ai.actions]`; keeps the audit log and undo.
+//! - **Proposals ([`confirm`]):** holds the one thing (a terminal command) the AI has proposed
+//!   until the user decides about it in the chat panel.
 //! - **Sandboxed helpers ([`helpers`]):** Starts AI/MCP helpers through
 //!   `trellis-sandbox-exec` (Landlock + seccomp) and hands each one a pre-connected socket
 //!   whose role the supervisor fixes ([`server::ConnectionBinding::Assigned`]). This, not
@@ -32,6 +34,7 @@ pub mod action_limits;
 pub mod actions;
 pub mod ai_status;
 pub mod broker;
+pub mod confirm;
 pub mod dbus;
 pub mod error;
 pub mod helpers;

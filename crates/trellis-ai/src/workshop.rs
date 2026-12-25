@@ -15,6 +15,7 @@ use serde_json::Value;
 use trellis_mcp::config::ServerConfig;
 use trellis_workbench::{Project, SERVER_NAME, Surroundings};
 
+use crate::mcp_config::ServerEntry;
 use crate::run::SessionStore;
 
 /// Longest path or name shown in an activity line, in characters.
@@ -42,6 +43,10 @@ pub struct WorkshopServer {
     pub args: Vec<String>,
     /// The names of the tools it offers.
     pub tools: Vec<String>,
+    /// The chat panel's token for the question being answered, without which the user cannot
+    /// be asked to approve anything. Handled like
+    /// [`DesktopServer::question`](crate::provider::DesktopServer::question).
+    pub question: Option<String>,
 }
 
 impl WorkshopServer {
@@ -68,6 +73,18 @@ impl WorkshopServer {
             program,
             args,
             tools: trellis_workbench::tool_names(cad),
+            question: None,
+        }
+    }
+
+    /// How Claude Code starts it.
+    #[must_use]
+    pub fn entry(&self) -> ServerEntry {
+        ServerEntry {
+            name: SERVER_NAME,
+            program: self.program.clone(),
+            args: self.args.clone(),
+            question: self.question.clone(),
         }
     }
 

@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::wayland::shell::wlr_layer::LayerSurface;
+use smithay::wayland::shell::wlr_layer::{Layer, LayerSurface};
 use tracing::{info, warn};
 use trellis_proto::PrivacyTrigger;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal, socket_path};
@@ -90,6 +90,17 @@ impl HeadlessWaylandServer {
     #[must_use]
     pub fn chat_panel_buffer(&self) -> Option<&CapturedShmBuffer> {
         self.state.shm_buffers.get(&self.open_chat_panel()?.id())
+    }
+
+    /// Whether the open panel is on the `overlay` layer, where it goes while a proposal waits
+    /// for the user (for tests and tools).
+    #[must_use]
+    pub fn chat_panel_is_in_front(&self) -> bool {
+        self.state
+            .layer_surfaces
+            .iter()
+            .filter(|ls| layer_shell::has_namespace(ls, CHAT_PANEL_NAMESPACE))
+            .any(|ls| layer_shell::cached_state(ls).layer == Layer::Overlay)
     }
 
     /// The open panel's surface.
@@ -212,6 +223,24 @@ impl HeadlessWaylandServer {
         if self.chat_panel.told.is_some() {
             let _ = self.signal_chat_panel(ChatAction::Hide);
         }
+    }
+
+    /// Whether [`Self::pump_once`] must keep running promptly for the panel's sake: it was told
+    /// to close and its close limit (500 ms) has not been acted on yet, or a panel that just
+    /// started is still being told the privacy state. For backends that slow their tick down
+    /// when nothing happens.
+    #[must_use]
+    pub fn chat_panel_needs_ticks(&self) -> bool {
+        let closing = self
+            .chat_panel
+            .closing
+            .as_ref()
+            .is_some_and(|(id, _)| self.state.overdue_layer.as_ref() != Some(id));
+        let announcing = self
+            .chat_panel
+            .announce_until
+            .is_some_and(|until| Instant::now() < until);
+        closing || announcing
     }
 
     /// Tells the panel when Privacy Blackout or the session lock changed, and takes the

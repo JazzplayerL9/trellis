@@ -8,17 +8,20 @@
 //! | provider | file |
 //! | :-- | :-- |
 //! | claude | `session` (the name it had before there were other providers) |
-//! | gemini | `gemini-session` |
+//! | gemini | `gemini-chat-session` |
 //! | local  | `local-conversation.json` (the messages themselves; see [`crate::local`]) |
 //!
 //! `trellis-ai new` forgets them all. CLI providers run with their working directory in this
 //! folder (or a subfolder), so they never load a project's `CLAUDE.md`, `.agents/` or settings
-//! by accident.
+//! by accident. Claude's memory and `CLAUDE.md` files are turned off as well (see
+//! [`trellis_proto::claude_cli`]).
 
 use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use trellis_proto::confirm::QUESTION_ENV;
 
 use crate::provider::{AiProvider, BrainEvent, Outcome, ProviderError, reads_as_unavailable};
 use crate::watch::Watch;
@@ -29,6 +32,39 @@ pub const MAX_LINE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// How much of the end of a provider's stderr is kept, in bytes.
 const MAX_STDERR_BYTES: usize = 64 * 1024;
+
+/// Replaces `file` with `bytes` through a temporary file, readable by the user alone.
+///
+/// The folder is made `0700` and the file `0600`, whatever they were and whatever the
+/// umask is. The conversations kept here can hold what memory gave them, local-only
+/// entries included (`local-conversation.json` is the whole local conversation).
+///
+/// # Errors
+/// The I/O error if the folder or file cannot be written.
+pub fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let tmp = file.with_extension("tmp");
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut out| {
+            // An older temporary file keeps its mode through `open`; make it exact.
+            out.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            out.write_all(bytes)
+        })
+        .and_then(|()| std::fs::rename(&tmp, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
 
 /// Where conversations are remembered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +90,7 @@ impl SessionStore {
     pub fn file(&self, provider: AiProvider) -> PathBuf {
         self.dir.join(match provider {
             AiProvider::Claude => "session",
-            AiProvider::Gemini => "gemini-session",
+            AiProvider::Gemini => "gemini-chat-session",
             AiProvider::Local => "local-conversation.json",
         })
     }
@@ -76,16 +112,13 @@ impl SessionStore {
         self.write_atomic(provider, format!("{id}\n").as_bytes())
     }
 
-    /// Replaces `provider`'s file with `bytes` (write to a temporary file, then rename).
+    /// Replaces `provider`'s file with `bytes` (write to a temporary file, then rename), for
+    /// the user alone: see [`write_private`].
     ///
     /// # Errors
     /// The I/O error if the folder or file cannot be written.
     pub fn write_atomic(&self, provider: AiProvider, bytes: &[u8]) -> io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        let file = self.file(provider);
-        let tmp = file.with_extension("tmp");
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(tmp, file)
+        write_private(&self.file(provider), bytes)
     }
 
     /// Forgets `provider`'s conversation.
@@ -130,6 +163,8 @@ pub struct ProcessRun<'a> {
     pub args: Vec<std::ffi::OsString>,
     /// Its working directory.
     pub cwd: &'a Path,
+    /// Environment variables set on top of the inherited ones.
+    pub env: &'a [(&'a str, &'a str)],
     /// Written to its stdin, which is then closed.
     pub stdin: &'a [u8],
 }
@@ -244,6 +279,9 @@ pub fn stream_process(
     std::fs::create_dir_all(run.cwd).map_err(|e| failed("creating the working folder", &e))?;
     let mut child = Command::new(run.program)
         .args(&run.args)
+        // Only the desktop server may have it.
+        .env_remove(QUESTION_ENV)
+        .envs(run.env.iter().copied())
         .current_dir(run.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -391,10 +429,26 @@ mod tests {
 
     #[test]
     fn the_store_keeps_one_conversation_per_provider() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("trellis-ai-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let store = SessionStore::new(dir.clone());
         assert_eq!(store.current(AiProvider::Claude), None);
+        // The folder and what is in it are for the user alone, even if they were not.
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
+        let loose = store.file(AiProvider::Local);
+        std::fs::write(&loose, "{}")?;
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::write(loose.with_extension("tmp"), "left over")?;
+        store.write_atomic(AiProvider::Local, b"{\"local only\":1}")?;
         store.save(AiProvider::Claude, "0b6e-41aa")?;
+        let mode = |path: &Path| std::fs::metadata(path).map(|m| m.permissions().mode() & 0o777);
+        assert_eq!(mode(&dir)?, 0o700);
+        assert_eq!(mode(&loose)?, 0o600);
+        assert_eq!(mode(&store.file(AiProvider::Claude))?, 0o600);
+        assert!(!loose.with_extension("tmp").exists());
+        store.forget(AiProvider::Local)?;
         store.save(AiProvider::Gemini, "96a7ef21-fbb6")?;
         assert_eq!(
             store.current(AiProvider::Claude).as_deref(),
@@ -416,7 +470,7 @@ mod tests {
             "only id-shaped text is used"
         );
         std::fs::write(
-            dir.join("gemini-session"),
+            dir.join("gemini-chat-session"),
             "--dangerously-skip-permissions\n",
         )?;
         assert_eq!(store.current(AiProvider::Gemini), None, "no flags");
@@ -460,6 +514,7 @@ mod tests {
                 program: missing,
                 args: Vec::new(),
                 cwd: &dir,
+                env: &[],
                 stdin: b"",
             },
             &crate::watch::tests::clear(),

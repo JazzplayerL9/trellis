@@ -7,9 +7,14 @@
 use std::io::{self, Read as _};
 use std::path::Path;
 
+use serde::de::DeserializeOwned;
 use trellis_proto::ActionLogEntry;
 use trellis_proto::ai_actions::{
     ACTION_LOG_FILE, ACTION_LOG_OLD_FILE, LoggedResult, REFUSAL_LOG_FILE, REFUSAL_LOG_OLD_FILE,
+};
+
+use trellis_proto::confirm::{
+    APPROVAL_LOG_FILE, APPROVAL_LOG_OLD_FILE, ConfirmEvent, ConfirmLogEntry, Proposal,
 };
 
 /// Most bytes read from one log file: well above what the supervisor lets it grow to.
@@ -20,13 +25,42 @@ const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 /// # Errors
 /// Any I/O error other than a missing file.
 pub fn last_entries(dir: &Path, count: usize) -> io::Result<Vec<ActionLogEntry>> {
-    let mut entries: Vec<ActionLogEntry> = Vec::new();
-    for name in [
-        ACTION_LOG_OLD_FILE,
-        ACTION_LOG_FILE,
-        REFUSAL_LOG_OLD_FILE,
-        REFUSAL_LOG_FILE,
-    ] {
+    let mut entries: Vec<ActionLogEntry> = read_all(
+        dir,
+        &[
+            ACTION_LOG_OLD_FILE,
+            ACTION_LOG_FILE,
+            REFUSAL_LOG_OLD_FILE,
+            REFUSAL_LOG_FILE,
+        ],
+    )?;
+    entries.sort_by_key(|entry| entry.time);
+    let skip = entries.len().saturating_sub(count);
+    Ok(entries.split_off(skip))
+}
+
+/// The last `count` lines for the terminal, oldest first: the AI's actions and the commands
+/// the user approved.
+///
+/// # Errors
+/// As for [`last_entries`].
+pub fn last_lines(dir: &Path, count: usize) -> io::Result<Vec<String>> {
+    let decisions: Vec<ConfirmLogEntry> =
+        read_all(dir, &[APPROVAL_LOG_OLD_FILE, APPROVAL_LOG_FILE])?;
+    let mut lines: Vec<_> = last_entries(dir, count)?
+        .iter()
+        .map(|entry| (entry.time, render(entry)))
+        .chain(decisions.iter().map(|d| (d.time, render_decision(d))))
+        .collect();
+    lines.sort_by_key(|(time, _)| *time);
+    let skip = lines.len().saturating_sub(count);
+    Ok(lines.split_off(skip).into_iter().map(|(_, l)| l).collect())
+}
+
+/// The entries in those of the files `names` that exist.
+fn read_all<T: DeserializeOwned>(dir: &Path, names: &[&str]) -> io::Result<Vec<T>> {
+    let mut entries = Vec::new();
+    for name in names {
         let mut bytes = Vec::new();
         match std::fs::File::open(dir.join(name)) {
             Ok(file) => file.take(MAX_READ_BYTES).read_to_end(&mut bytes)?,
@@ -39,18 +73,38 @@ pub fn last_entries(dir: &Path, count: usize) -> io::Result<Vec<ActionLogEntry>>
                 .filter_map(|line| serde_json::from_str(line).ok()),
         );
     }
-    entries.sort_by_key(|entry| entry.time);
-    let skip = entries.len().saturating_sub(count);
-    Ok(entries.split_off(skip))
+    Ok(entries)
+}
+
+fn local_time(time: chrono::DateTime<chrono::Utc>) -> impl std::fmt::Display {
+    time.with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M:%S")
+}
+
+fn printable(line: &str) -> String {
+    line.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// Something the user decided about, as one line.
+fn render_decision(entry: &ConfirmLogEntry) -> String {
+    let time = local_time(entry.time);
+    let what = match (&entry.confirm_event, &entry.approved) {
+        (_, Some(Proposal::TerminalCommand(ran))) => format!(
+            "run_in_terminal  approved by the user, in {}: {}",
+            ran.dir, ran.command
+        ),
+        (ConfirmEvent::Failed(code), None) => format!("approved, but failed: {}", code.describe()),
+        (event, None) => format!("{event:?}"),
+    };
+    printable(&format!("{time}  {what}"))
 }
 
 /// `entry` as one line for the terminal.
 #[must_use]
 pub fn render(entry: &ActionLogEntry) -> String {
-    let time = entry
-        .time
-        .with_timezone(&chrono::Local)
-        .format("%Y-%m-%d %H:%M:%S");
+    let time = local_time(entry.time);
     let call = serde_json::to_value(&entry.action).unwrap_or_default();
     let tool = call.get("tool").and_then(|t| t.as_str()).unwrap_or("?");
     let args = call.get("args").map(ToString::to_string);
@@ -60,13 +114,10 @@ pub fn render(entry: &ActionLogEntry) -> String {
         LoggedResult::Refused(code) if code.is_refusal() => ("refused", code.describe()),
         LoggedResult::Refused(code) => ("failed", code.describe()),
     };
-    format!(
+    printable(&format!(
         "{time}  {undo}{tool} {}  {mark}: {text}",
         args.unwrap_or_default()
-    )
-    .chars()
-    .map(|c| if c.is_control() { ' ' } else { c })
-    .collect()
+    ))
 }
 
 #[cfg(test)]
@@ -109,6 +160,26 @@ mod tests {
         let line = serde_json::to_string(&refused(3))?;
         std::fs::write(dir.join(REFUSAL_LOG_FILE), line)?;
         assert_eq!(last_entries(&dir, 3)?, [entry(3), refused(3), entry(4)]);
+        let ran = ConfirmLogEntry {
+            time: entry(9).time,
+            confirm_event: ConfirmEvent::Approved,
+            approved: Some(Proposal::TerminalCommand(
+                trellis_proto::terminal_command::TerminalCommand {
+                    command: "ls > \"x\"".to_owned(),
+                    dir: "/home/me".to_owned(),
+                },
+            )),
+        };
+        std::fs::write(dir.join(APPROVAL_LOG_FILE), serde_json::to_string(&ran)?)?;
+        let lines = last_lines(&dir, 2)?;
+        assert_eq!(lines.len(), 2);
+        assert!(lines.first().is_some_and(|l| l.contains("focus_window")));
+        assert!(
+            lines
+                .last()
+                .is_some_and(|l| l.ends_with("by the user, in /home/me: ls > \"x\"")),
+            "{lines:?}"
+        );
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

@@ -632,6 +632,22 @@ fn layer_surfaces_without_keyboard_interactivity_never_take_the_keyboard() -> Te
         queue.roundtrip(&mut client)?;
         assert_eq!(client.keys.last(), Some(&(Some(window.id()), 30)));
 
+        // The pointer reaches the bottom-layer surface only where the window leaves it bare,
+        // here in the gap at the screen's edge.
+        let _pointer = seat.get_pointer(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let middle = f64::from(OUT_W) / 2.0;
+        for (above_edge, over) in [(2.0, low.surface.id()), (30.0, window.id())] {
+            let y = f64::from(OUT_H) - above_edge;
+            with_server(&srv, |s| s.handle_pointer_absolute(middle, y))??;
+            queue.roundtrip(&mut client)?;
+            assert_eq!(
+                client.pointer_focus,
+                Some(over),
+                "{above_edge} above the edge"
+            );
+        }
+
         // The corner overlay is drawn in the corner, above the window.
         let fb = frame(&srv)?;
         assert_eq!(fb.get_pixel(OUT_W - 1, 0), Some(rgb(0, 255, 0)));
@@ -1118,6 +1134,131 @@ fn pointer_input_outside_an_overlays_input_region_reaches_the_window_below() -> 
         with_server(&srv, |s| s.handle_pointer_absolute(1000.0, 41.0))??;
         queue.roundtrip(&mut client)?;
         assert_eq!(client.pointer_focus, below);
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// The chat panel moves to `overlay` while a proposal waits for a decision. Whatever is made
+/// after that (a notification, a floated widget, a tooltip) must neither cover it nor take its
+/// clicks; only a menu, which takes the keyboard from it as well, may.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn nothing_covers_the_chat_panel_on_overlay_while_it_has_the_keyboard() -> TestResult {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let dir = runtime_dir();
+    let server = HeadlessWaylandServer::bind_in_dir(
+        &dir,
+        "wayland-trellis-layer-probe",
+        still(TrellisConfig::default()),
+        OUT_W,
+        OUT_H,
+    )?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let seat = client.seat.clone().ok_or("no wl_seat")?;
+        let _keyboard = seat.get_keyboard(&qh, ());
+        let _pointer = seat.get_pointer(&qh, ());
+        queue.roundtrip(&mut client)?;
+
+        let panel = create_layer(
+            &mut client,
+            &mut queue,
+            trellis_proto::chat_signal::CHAT_PANEL_NAMESPACE,
+            zwlr_layer_shell_v1::Layer::Top,
+            Anchor::Top | Anchor::Bottom | Anchor::Right,
+            (440, 0),
+            0,
+            KeyboardInteractivity::OnDemand,
+        )?;
+        let (w, h) = last_configure(&client, &panel).ok_or("no configure")?;
+        fill_layer(
+            &mut client,
+            &mut queue,
+            &dir,
+            &panel,
+            (i32::try_from(w)?, i32::try_from(h)?),
+            RED,
+        )?;
+        queue.roundtrip(&mut client)?;
+        assert_eq!(client.keyboard_focus, Some(panel.surface.id()));
+
+        let spot = (f64::from(OUT_W - 100), f64::from(OUT_H - 100));
+        let cover = |client: &mut Client,
+                     queue: &mut EventQueue<Client>,
+                     layer,
+                     keyboard|
+         -> Result<Layer, Box<dyn std::error::Error>> {
+            let above = create_layer(
+                client,
+                queue,
+                // Not a widget: those are below everything on their layer anyway.
+                "someone-else",
+                layer,
+                Anchor::Bottom | Anchor::Right,
+                (260, 300),
+                0,
+                keyboard,
+            )?;
+            fill_layer(client, queue, &dir, &above, (260, 300), GREEN)?;
+            with_server(&srv, |s| s.handle_pointer_absolute(spot.0 - 1.0, spot.1))??;
+            with_server(&srv, |s| s.handle_pointer_absolute(spot.0, spot.1))??;
+            queue.roundtrip(client)?;
+            Ok(above)
+        };
+        let seen = || -> Result<_, Box<dyn std::error::Error>> {
+            // Beside the pointer, which is drawn as well.
+            Ok(frame(&srv)?.get_pixel(OUT_W - 180, OUT_H - 200))
+        };
+        let (red, green) = (Some(rgb(255, 0, 0)), Some(rgb(0, 255, 0)));
+
+        // Without a proposal the panel is on `top` like others: the newest is in front.
+        let none = KeyboardInteractivity::None;
+        let first = cover(
+            &mut client,
+            &mut queue,
+            zwlr_layer_shell_v1::Layer::Top,
+            none,
+        )?;
+        assert_eq!(seen()?, green);
+        assert_eq!(client.pointer_focus, Some(first.surface.id()));
+
+        panel.layer.set_layer(zwlr_layer_shell_v1::Layer::Overlay);
+        panel.surface.commit();
+        queue.roundtrip(&mut client)?;
+        for layer in [
+            zwlr_layer_shell_v1::Layer::Top,
+            zwlr_layer_shell_v1::Layer::Overlay,
+        ] {
+            let _newer = cover(&mut client, &mut queue, layer, none)?;
+            assert_eq!(seen()?, red, "{layer:?}");
+            assert_eq!(client.pointer_focus, Some(panel.surface.id()), "{layer:?}");
+            assert_eq!(client.keyboard_focus, Some(panel.surface.id()), "{layer:?}");
+        }
+
+        // A menu is in front, and has the keys.
+        let menu = cover(
+            &mut client,
+            &mut queue,
+            zwlr_layer_shell_v1::Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+        )?;
+        assert_eq!(seen()?, green);
+        assert_eq!(client.pointer_focus, Some(menu.surface.id()));
+        assert_eq!(client.keyboard_focus, Some(menu.surface.id()));
         Ok(())
     })();
 

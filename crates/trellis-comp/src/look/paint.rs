@@ -145,6 +145,13 @@ fn for_each_pixel(fb: &mut Framebuffer, area: Rect, mut f: impl FnMut(&mut [u8; 
 }
 
 impl Framebuffer {
+    /// Fills `rect` with black at opacity `alpha`: what a fullscreen window lies on.
+    pub fn draw_backing(&mut self, rect: Rect, alpha: f32) {
+        for_each_pixel(self, rect, |pixel, _, _| {
+            blend(pixel, [0.0, 0.0, 0.0, 255.0 * alpha]);
+        });
+    }
+
     /// Draws a window border.
     pub fn draw_border(&mut self, b: &BorderPaint) {
         let outer = RoundedRect::new(b.rect, b.radius);

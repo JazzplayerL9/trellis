@@ -293,6 +293,17 @@ mod object {
     }
 }
 
+/// What [`run`] serves, and whom it tells.
+pub(super) struct Served<'a> {
+    pub(super) center: Shared,
+    pub(super) clock: Clock,
+    pub(super) icons: IconSearch,
+    /// Whether we have the bus name.
+    pub(super) serving: &'a std::sync::atomic::AtomicBool,
+    /// Called after the center or `serving` changed.
+    pub(super) on_change: &'a (dyn Fn() + Send + Sync),
+}
+
 /// Serves notifications on `conn` until every [`super::NotifyHandle`] is gone (`Ok`).
 ///
 /// The name is only ever taken while free, and never given up to a replacement; while another
@@ -302,14 +313,18 @@ mod object {
 /// Returns the D-Bus error that broke the connection (the caller reconnects).
 pub(super) async fn run(
     conn: Connection,
-    center: Shared,
-    clock: Clock,
-    icons: IconSearch,
+    job: Served<'_>,
     kick: tokio::sync::mpsc::WeakUnboundedSender<()>,
     kicks: &mut UnboundedReceiver<()>,
-    serving: &std::sync::atomic::AtomicBool,
 ) -> zbus::Result<()> {
     use std::sync::atomic::Ordering;
+    let Served {
+        center,
+        clock,
+        icons,
+        serving,
+        on_change,
+    } = job;
     let server = Server {
         center: Arc::clone(&center),
         clock: Arc::clone(&clock),
@@ -326,14 +341,20 @@ pub(super) async fn run(
     let emitter = SignalEmitter::new(&conn, OBJECT_PATH)?;
     serving.store(true, Ordering::Release);
     tracing::info!("serving {BUS_NAME}");
+    on_change();
+    let mut told = None;
     loop {
-        let (events, deadline) = center.lock().map_or_else(
-            |_| (Vec::new(), None),
+        let (events, deadline, generation) = center.lock().map_or_else(
+            |_| (Vec::new(), None, None),
             |mut c| {
                 c.tick(clock());
-                (c.take_events(), c.next_deadline())
+                (c.take_events(), c.next_deadline(), Some(c.generation()))
             },
         );
+        if told != generation {
+            told = generation;
+            on_change();
+        }
         for event in events {
             match event {
                 Event::Closed { id, reason } => {

@@ -107,6 +107,14 @@ impl Keyboard {
             });
     }
 
+    /// The keysym of evdev key `code` and the modifiers held, for keys that type nothing.
+    #[must_use]
+    pub fn sym(&self, code: u32) -> Option<(u32, Mods)> {
+        let state = self.state.as_ref()?;
+        let key = xkb::Keycode::new(code.saturating_add(8));
+        Some((state.key_get_one_sym(key).raw(), Mods::of(state)))
+    }
+
     /// The command of evdev key `code`, pressed (or repeating) now.
     pub fn command(&mut self, code: u32) -> Option<Command> {
         let state = self.state.as_ref()?;
@@ -136,21 +144,21 @@ impl Keyboard {
         command_for(sym.raw(), &text, mods)
     }
 
+    /// Whether `code` is a Control key, which a chord has to start with.
+    #[must_use]
+    pub fn is_control(&self, code: u32) -> bool {
+        self.state.as_ref().is_some_and(|state| {
+            let sym = state.key_get_one_sym(xkb::Keycode::new(code.saturating_add(8)));
+            matches!(sym, xkb::Keysym::Control_L | xkb::Keysym::Control_R)
+        })
+    }
+
     /// Notes that `code` went down with `command`. Returns the repeat to schedule: this
     /// press's number, the delay and the interval.
     pub fn pressed(&mut self, code: u32, command: &Command) -> Option<(u64, Duration, Duration)> {
         self.generation += 1;
         self.held = None;
-        let repeats = matches!(
-            command,
-            Command::Insert(_)
-                | Command::Move(_)
-                | Command::Delete(_)
-                | Command::Up
-                | Command::Down
-                | Command::Page(_)
-        );
-        let (delay, interval) = self.repeat.filter(|_| repeats)?;
+        let (delay, interval) = self.repeat.filter(|_| command.repeats())?;
         self.held = Some(code);
         Some((self.generation, delay, interval))
     }
@@ -209,7 +217,14 @@ mod tests {
     #[test]
     fn sending_and_closing_never_repeat_and_rate_zero_turns_it_off() {
         let mut kb = Keyboard::default();
-        for command in [Command::Send, Command::Close, Command::Stop, Command::New] {
+        // Confirm least of all: a held Ctrl+Enter must not be the second press of a share.
+        for command in [
+            Command::Confirm,
+            Command::Send,
+            Command::Close,
+            Command::Stop,
+            Command::New,
+        ] {
             assert_eq!(kb.pressed(28, &command), None);
         }
         kb.set_repeat(0, 300);

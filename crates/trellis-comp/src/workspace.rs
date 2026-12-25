@@ -11,15 +11,14 @@ use trellis_proto::{
     LayoutKind, OutputState, ProtoError, Rect, TrellisConfig, WindowSummary, WmState,
 };
 
-use crate::actions::{
-    ActionOutcome, CompositorAction, DRAWER_APP_ID, NOTE_POPUP_APP_ID, NoteTarget,
-};
+use crate::actions::{ActionOutcome, CompositorAction, NOTE_POPUP_APP_ID, NoteTarget};
 use crate::headless_render::Framebuffer;
 use crate::layout::{LayoutParams, center_rect, solve_layout};
 use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
 
+mod fullscreen;
 mod window_ops;
 
 pub use window_ops::WindowPlacement;
@@ -135,9 +134,13 @@ struct ManagedWindow {
     origin_output: String,
     tags: TagMask,
     floating: bool,
-    fullscreen: bool,
     urgent: bool,
+    /// Where it is now: the whole output while it is fullscreen.
     geometry: Rect,
+    /// Set while it is fullscreen: the slot or floating rectangle it goes back to.
+    windowed: Option<Rect>,
+    /// A floating window that got the focus over a fullscreen one, and is shown above it.
+    above_fullscreen: bool,
     scratchpad: Option<ScratchpadSlot>,
     /// If `Some(child_id)`, this terminal is currently swallowed by `child_id`.
     swallowed_by: Option<u64>,
@@ -159,20 +162,12 @@ impl ManagedWindow {
 /// floats them at map time. This late path covers clients that set (or change) their
 /// `app_id` after mapping, and callers that map with an empty `app_id` first. The `Super+N`
 /// quick-note popup is a single text line, so it gets a short strip instead of the
-/// launcher-sized default. The tools drawer is a tall, narrow panel; its toolkit
-/// goes back to the 380x620 it asked for whatever it is told, so the frame is that size plus
-/// the borders around it.
-fn late_float_size(app_id: &str, border_px: u16) -> (u32, u32) {
-    match app_id {
-        NOTE_POPUP_APP_ID => (640, 140),
-        DRAWER_APP_ID => {
-            let borders = u32::from(border_px).saturating_mul(2);
-            (
-                380_u32.saturating_add(borders),
-                620_u32.saturating_add(borders),
-            )
-        }
-        _ => (680, 440),
+/// launcher-sized default.
+fn late_float_size(app_id: &str) -> (u32, u32) {
+    if app_id == NOTE_POPUP_APP_ID {
+        (640, 140)
+    } else {
+        (680, 440)
     }
 }
 
@@ -347,18 +342,16 @@ impl CompositorCore {
             .or_else(|| self.outputs.keys().next().cloned())
             .unwrap_or_else(|| "default".to_owned());
 
-        let (selected_tags, work_area) = self.outputs.get(&output_name).map_or_else(
-            || {
-                (
-                    TagMask::TAG_ONE,
-                    Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1920,
-                        height: 1080,
-                    },
-                )
-            },
+        let (selected_tags, work_area) = self.outputs.get(&output_name).map_or(
+            (
+                TagMask::TAG_ONE,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+            ),
             |o| (o.selected_tags, self.work_area_for(o.geometry, o.insets)),
         );
 
@@ -399,9 +392,10 @@ impl CompositorCore {
             origin_output: output_name,
             tags,
             floating: decision.floating,
-            fullscreen: false,
             urgent: false,
             geometry,
+            windowed: None,
+            above_fullscreen: false,
             scratchpad: decision.scratchpad.map(|name| ScratchpadSlot {
                 name,
                 visible: true,
@@ -437,7 +431,6 @@ impl CompositorCore {
     ///
     /// Returns `true` if the geometry changed.
     pub fn center_rule_floated_window(&mut self, id: u64) -> bool {
-        let border_px = self.config.theme.border_px;
         let work = self.windows.get(&id).and_then(|win| {
             self.outputs
                 .get(&win.output)
@@ -446,10 +439,10 @@ impl CompositorCore {
         let (Some(win), Some(area)) = (self.windows.get_mut(&id), work) else {
             return false;
         };
-        if !win.floating || win.fullscreen {
+        if !win.floating || win.is_fullscreen() {
             return false;
         }
-        let (float_w, float_h) = late_float_size(&win.app_id, border_px);
+        let (float_w, float_h) = late_float_size(&win.app_id);
         let centered = center_rect(area, float_w, float_h);
         let changed = win.geometry != centered;
         win.geometry = centered;
@@ -526,7 +519,6 @@ impl CompositorCore {
             return (false, false);
         };
 
-        let border_px = self.config.theme.border_px;
         let mut needs_relayout = false;
         if app_id_changed && !was_floating {
             let outcome = self
@@ -540,8 +532,8 @@ impl CompositorCore {
                 if let Some(win) = self.windows.get_mut(&id) {
                     win.floating = true;
                     if let Some(area) = work {
-                        let (float_w, float_h) = late_float_size(&cur_app_id, border_px);
-                        win.geometry = center_rect(area, float_w, float_h);
+                        let (float_w, float_h) = late_float_size(&cur_app_id);
+                        win.set_windowed_geometry(center_rect(area, float_w, float_h));
                     }
                     needs_relayout = true;
                 }
@@ -576,6 +568,9 @@ impl CompositorCore {
             }
         } else if window_id.is_none() {
             self.focused_window = None;
+        }
+        if self.settle_fullscreen() {
+            self.relayout_all();
         }
     }
 
@@ -651,7 +646,8 @@ impl CompositorCore {
 
     /// Moves/resizes a **floating** window (e.g. an X11 app's own `ConfigureRequest`), keeping
     /// at least a 32 px corner of it on its output so it can never be lost off-screen.
-    /// Tiled windows are owned by the layout and are left unchanged. Returns the geometry the
+    /// Tiled windows are owned by the layout and are left unchanged; a fullscreen one goes there
+    /// when it stops being fullscreen. Returns the geometry the
     /// window actually has afterwards, or `None` if `id` is unknown.
     pub fn set_floating_geometry(&mut self, id: u64, requested: Rect) -> Option<Rect> {
         let out_geo = self
@@ -685,12 +681,12 @@ impl CompositorCore {
             let y_hi = out_bottom.saturating_sub(VISIBLE).max(out.y);
             y = y.min(y_hi).max(y_lo);
         }
-        win.geometry = Rect {
+        win.set_windowed_geometry(Rect {
             x,
             y,
             width,
             height,
-        };
+        });
         Some(win.geometry)
     }
 
@@ -930,6 +926,13 @@ impl CompositorCore {
                 self.set_layout(layout);
                 ActionOutcome::RelayoutRequired
             }
+            CompositorAction::ToggleFullscreen => {
+                if self.toggle_fullscreen() {
+                    ActionOutcome::RelayoutRequired
+                } else {
+                    ActionOutcome::NoOp
+                }
+            }
             CompositorAction::CloseFocused => self
                 .focused_window
                 .map_or(ActionOutcome::NoOp, ActionOutcome::CloseWindowRequested),
@@ -937,6 +940,7 @@ impl CompositorCore {
             CompositorAction::SpawnLauncher => ActionOutcome::SpawnLauncherRequested,
             CompositorAction::OpenNotePopup => self.note_popup_outcome(),
             CompositorAction::SpawnDrawer => ActionOutcome::SpawnDrawerRequested,
+            CompositorAction::ToggleWidgets => ActionOutcome::ToggleWidgetsRequested,
             CompositorAction::LockSession => ActionOutcome::LockSessionRequested,
             CompositorAction::ToggleStayAwake(level) => ActionOutcome::StayAwakeRequested(
                 trellis_proto::stay_awake::AwakeCommand::Toggle(level),
@@ -944,6 +948,7 @@ impl CompositorCore {
             CompositorAction::BlankScreens => {
                 ActionOutcome::StayAwakeRequested(trellis_proto::stay_awake::AwakeCommand::Blank)
             }
+            CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
             CompositorAction::ToggleScratchpad(name) => {
                 self.toggle_scratchpad(&name);
                 ActionOutcome::RelayoutRequired
@@ -1067,6 +1072,12 @@ impl CompositorCore {
         self.relayout_all();
     }
 
+    /// The `app_id` and tags of window `id`, also while it is swallowed or in a scratchpad.
+    pub(crate) fn window_app_and_tags(&self, id: u64) -> Option<(&str, u16)> {
+        let window = self.windows.get(&id)?;
+        Some((&window.app_id, window.tags.bits()))
+    }
+
     /// Exports the current State Graph snapshot (`wm.*`) for `trellis-supervisor` and shell UI.
     #[must_use]
     pub fn export_wm_state(&self) -> WmState {
@@ -1114,7 +1125,7 @@ impl CompositorCore {
                 output: w.output.clone(),
                 tag_mask: w.tags.bits(),
                 floating: w.floating,
-                fullscreen: w.fullscreen,
+                fullscreen: w.is_fullscreen(),
                 urgent: w.urgent,
                 geometry: w.geometry,
                 // The layout core has no Wayland clients; the server layer fills this in.
@@ -1279,6 +1290,7 @@ impl CompositorCore {
     }
 
     fn relayout_all(&mut self) {
+        let _ = self.settle_fullscreen();
         let output_snapshots: Vec<ManagedOutput> = self.outputs.values().cloned().collect();
         for out in output_snapshots {
             let work_area = self.work_area_for(out.geometry, out.insets);
@@ -1290,7 +1302,6 @@ impl CompositorCore {
                     self.windows.get(id).is_some_and(|w| {
                         w.output == out.name
                             && !w.floating
-                            && !w.fullscreen
                             && w.swallowed_by.is_none()
                             && !w.is_scratchpad_hidden()
                             && w.tags.intersects(out.selected_tags)
@@ -1312,10 +1323,11 @@ impl CompositorCore {
 
             for (id, rect) in tiled_ids.into_iter().zip(rects) {
                 if let Some(win) = self.windows.get_mut(&id) {
-                    win.geometry = rect;
+                    win.set_windowed_geometry(rect);
                 }
             }
         }
+        self.cover_outputs();
     }
 }
 
@@ -2335,13 +2347,6 @@ mod tests {
         assert!(
             !core.center_rule_floated_window(note),
             "already centered: nothing changes"
-        );
-        let drawer = core.map_window(spec(DRAWER_APP_ID));
-        assert!(core.center_rule_floated_window(drawer));
-        assert_eq!(
-            geometry_of(&core, drawer),
-            Some(center_rect(work, 384, 624)),
-            "the tools drawer fills its frame: no wallpaper beside it"
         );
         let shell = core.map_window(spec("trellis-safe-shell"));
         assert!(core.center_rule_floated_window(shell));

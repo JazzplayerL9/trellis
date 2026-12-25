@@ -24,6 +24,12 @@ pub enum Command {
     Copy,
     /// Insert the clipboard.
     Paste,
+    /// Put the last memory change back (`trellis-ai memory undo`).
+    MemoryUndo,
+    /// Approve what the AI proposed, or, when nothing is proposed, accept the waiting memory
+    /// entry on show or share the local-only one. Never plain Enter: that sends a message,
+    /// and a habit must not approve anything. It never sends one.
+    Confirm,
     /// Insert this text.
     Insert(String),
     /// Move the cursor.
@@ -38,6 +44,22 @@ pub enum Command {
     Page(bool),
     /// Scroll to the oldest message (`true`) or the newest.
     Edge(bool),
+}
+
+impl Command {
+    /// Whether it happens again while its key is held.
+    #[must_use]
+    pub const fn repeats(&self) -> bool {
+        matches!(
+            self,
+            Self::Insert(_)
+                | Self::Move(_)
+                | Self::Delete(_)
+                | Self::Up
+                | Self::Down
+                | Self::Page(_)
+        )
+    }
 }
 
 /// The modifiers held with a key.
@@ -79,6 +101,9 @@ pub fn command_for(sym: u32, text: &str, mods: Mods) -> Option<Command> {
     let command = match sym {
         k::KEY_Escape => C::Close,
         k::KEY_Return | k::KEY_KP_Enter if mods.shift => C::Insert("\n".to_owned()),
+        k::KEY_Return | k::KEY_KP_Enter if mods.ctrl => {
+            return (!mods.alt).then_some(C::Confirm);
+        }
         k::KEY_Return | k::KEY_KP_Enter => C::Send,
         k::KEY_Up | k::KEY_KP_Up => C::Up,
         k::KEY_Down | k::KEY_KP_Down => C::Down,
@@ -115,6 +140,7 @@ const fn control(sym: u32) -> Option<Command> {
         k::KEY_w | k::KEY_W => C::Delete(Motion::WordLeft),
         k::KEY_u | k::KEY_U => C::Delete(Motion::LineStart),
         k::KEY_k | k::KEY_K => C::Delete(Motion::LineEnd),
+        k::KEY_z | k::KEY_Z => C::MemoryUndo,
         _ => return None,
     })
 }
@@ -153,17 +179,40 @@ mod tests {
     }
 
     #[test]
+    fn only_ctrl_enter_confirms() {
+        let both = Mods {
+            shift: true,
+            ctrl: true,
+            ..NONE
+        };
+        for sym in [k::KEY_Return, k::KEY_KP_Enter] {
+            assert_eq!(command_for(sym, "\r", CTRL), Some(Command::Confirm));
+            assert_eq!(command_for(sym, "\r", NONE), Some(Command::Send));
+            let with_alt = Mods { alt: true, ..CTRL };
+            assert_eq!(command_for(sym, "\r", with_alt), None);
+            for mods in [SHIFT, both] {
+                let got = command_for(sym, "\r", mods);
+                assert_eq!(got, Some(Command::Insert("\n".into())), "{mods:?}");
+            }
+        }
+    }
+
+    #[test]
     fn control_chords_never_type() {
         for (sym, want) in [
+            (k::KEY_Return, Some(Command::Confirm)),
+            (k::KEY_KP_Enter, Some(Command::Confirm)),
             (k::KEY_period, Some(Command::Stop)),
             (k::KEY_n, Some(Command::New)),
+            (k::KEY_z, Some(Command::MemoryUndo)),
+            (k::KEY_Z, Some(Command::MemoryUndo)),
             (k::KEY_c, Some(Command::Copy)),
             (k::KEY_C, Some(Command::Copy)),
             (k::KEY_v, Some(Command::Paste)),
             (k::KEY_w, Some(Command::Delete(Motion::WordLeft))),
             (k::KEY_Left, Some(Command::Move(Motion::WordLeft))),
             (k::KEY_Home, Some(Command::Edge(true))),
-            (k::KEY_z, None),
+            (k::KEY_y, None),
         ] {
             assert_eq!(command_for(sym, "\u{1}", CTRL), want, "{sym:#x}");
         }

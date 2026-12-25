@@ -108,7 +108,7 @@ async fn read<R: AsyncRead + Send + Unpin>(
                 }
             }
             Ok(Incoming::Notification { method, params })
-                if method == "never" =>
+                if method == "notifications/cancelled" =>
             {
                 if let Some(id) = params
                     .get("requestId")

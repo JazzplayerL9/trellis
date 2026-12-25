@@ -19,6 +19,13 @@
 //! What the AI may do on the desktop is the user's `[ai.actions]`. `trellis-ai log` shows what
 //! it did, and `trellis-ai undo` puts the last reversible action back.
 //!
+//! `trellis-ai memory` shows and changes what the AI remembers about the user across
+//! conversations ([`trellis_ai::memory`]). `ask` reads the user's message for "remember ..."
+//! and "forget ..." before any provider runs, and gives the approved memory to whichever
+//! provider answers. `--origin` is believed only when the chat panel's own program started
+//! this one (`MessageOrigin::believed`); it is how the chat panel says that a message was typed on its
+//! keyboard; without it a "remember" waits for approval.
+//!
 //! Exit status: 0 answered, 1 failed, 3 paused (Privacy Blackout, lock), 4 no provider available.
 
 use std::io::{Read as _, Write as _};
@@ -32,6 +39,9 @@ use trellis_ai::claude::ClaudeProvider;
 use trellis_ai::events::{EventStream, outcome_event, stop_when_reader_leaves};
 use trellis_ai::gemini::GeminiProvider;
 use trellis_ai::local::LocalProvider;
+use trellis_ai::memory::cli::{CliError, MemoryCommand};
+use trellis_ai::memory::labels::{AskLedger, Labelling, Labels};
+use trellis_ai::memory::turn::{MemorySession, MessageOrigin, Route, Turn, answer_when_off};
 use trellis_ai::provider::{AiProvider, BrainEvent, DesktopServer, Provider, describe_tool};
 use trellis_ai::run::SessionStore;
 use trellis_ai::watch::{POLL, Paused, Watch, supervisor_check};
@@ -39,7 +49,8 @@ use trellis_ai::workshop::{self, WorkshopServer};
 use trellis_proto::ai_actions::ACTION_LOG_DIR;
 use trellis_proto::ai_events::{AiErrorKind, AiEvent};
 use trellis_proto::config::AiConfig;
-use trellis_proto::{ActionErrorCode, AiActionsConfig};
+use trellis_proto::confirm::{QUESTION_ENV, is_question_token};
+use trellis_proto::{ActionErrorCode, ActionGroup, AiActionsConfig};
 
 /// Exit status when Privacy Blackout refuses the request.
 const EXIT_BLACKOUT: u8 = 3;
@@ -86,6 +97,10 @@ enum Command {
         /// The compositor's capture socket (default: the one for `$WAYLAND_DISPLAY`).
         #[arg(long)]
         capture_socket: Option<PathBuf>,
+        /// How the message was entered: panel-typed, panel-pasted or other. Only a message
+        /// typed in the chat panel is taken as the user's own words by memory.
+        #[arg(long, default_value = "other")]
+        origin: MessageOrigin,
         /// What to ask.
         words: Vec<String>,
     },
@@ -100,6 +115,14 @@ enum Command {
         /// How many actions to show.
         #[arg(short = 'n', long, default_value_t = 20)]
         lines: usize,
+    },
+    /// Show or change what the AI remembers about you (default: list it).
+    Memory {
+        /// The supervisor's socket (default: the session's).
+        #[arg(long)]
+        supervisor_socket: Option<PathBuf>,
+        #[command(subcommand)]
+        command: Option<MemoryCommand>,
     },
     /// Put the AI's last reversible action back (window moves, focus, tags, layout, volume).
     Undo {
@@ -164,13 +187,13 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 
 fn show_log(lines: usize) -> Result<ExitCode, String> {
     let entries =
-        action_log::last_entries(&state_dir(ACTION_LOG_DIR)?, lines).map_err(|e| e.to_string())?;
+        action_log::last_lines(&state_dir(ACTION_LOG_DIR)?, lines).map_err(|e| e.to_string())?;
     let mut out = std::io::stdout();
     if entries.is_empty() {
         let _ = writeln!(out, "The AI has not done anything on the desktop.");
     }
     for entry in &entries {
-        let _ = writeln!(out, "{}", action_log::render(entry));
+        let _ = writeln!(out, "{entry}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -198,6 +221,31 @@ fn own_program(name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
+/// The token of the question the chat panel is showing, if it asked this one.
+fn panel_question() -> Option<String> {
+    std::env::var(QUESTION_ENV)
+        .ok()
+        .filter(|q| is_question_token(q))
+}
+
+/// The desktop server to attach. Commands can only be proposed for a question the chat panel is
+/// showing, which it names in [`QUESTION_ENV`]; without that the model is not offered it.
+fn desktop_server(supervisor: &Path, mut actions: Vec<ActionGroup>) -> DesktopServer {
+    let question = panel_question().filter(|_| actions.contains(&ActionGroup::Terminal));
+    if question.is_none() {
+        actions.retain(|group| *group != ActionGroup::Terminal);
+    }
+    DesktopServer {
+        program: own_program("trellis-desktop-mcp"),
+        args: vec![
+            "--supervisor-socket".to_owned(),
+            supervisor.display().to_string(),
+        ],
+        question,
+        actions,
+    }
+}
+
 /// The configured `[ai]` section; on a bad section, a warning and the defaults without any
 /// desktop actions, since what the user meant to allow is unknown.
 fn ai_config() -> AiConfig {
@@ -211,6 +259,7 @@ fn ai_config() -> AiConfig {
         );
         AiConfig {
             actions: AiActionsConfig { allow: Vec::new() },
+            memory: trellis_proto::ai_memory_config::AiMemoryConfig::off(),
             ..AiConfig::default()
         }
     })
@@ -243,8 +292,16 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 store = workshop::store(&store, &project);
             }
             store.forget_all().map_err(|e| e.to_string())?;
+            AskLedger::forget(store.dir()).map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Memory {
+            supervisor_socket,
+            command,
+        } => memory_command(
+            command.unwrap_or(MemoryCommand::List),
+            supervisor_path(supervisor_socket)?,
+        ),
         Command::Log { lines } => show_log(lines),
         Command::Undo { supervisor_socket } => undo(&supervisor_path(supervisor_socket)?),
         Command::Ask {
@@ -257,8 +314,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             agy,
             supervisor_socket,
             capture_socket,
+            origin,
             words,
         } => {
+            // `--origin` is believed only from the chat panel itself.
+            let origin = believed(origin);
             let prompt = question(&words)?;
             if let Some(model) = &model {
                 trellis_proto::config::validate_ai_model(model)
@@ -266,14 +326,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             let supervisor = supervisor_path(supervisor_socket)?;
             let mut config = ai_config();
-            let mut desktop = DesktopServer {
-                program: own_program("trellis-desktop-mcp"),
-                args: vec![
-                    "--supervisor-socket".to_owned(),
-                    supervisor.display().to_string(),
-                ],
-                actions: config.actions.allow.clone(),
-            };
+            let mut desktop = desktop_server(&supervisor, config.actions.allow.clone());
             if let Some(socket) =
                 capture_socket.or_else(|| trellis_shot::default_capture_socket().ok())
             {
@@ -293,6 +346,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let in_session = events && std::env::var_os("WAYLAND_DISPLAY").is_some();
             let mut providers = Providers::new(&config, &desktop, claude, agy);
             let mut store = store()?;
+            let in_workshop = workshop.is_some();
             if let Some(folder) = workshop {
                 if provider.is_some_and(|p| p != AiProvider::Claude) {
                     return Err("only claude can be asked in a workshop chat".to_owned());
@@ -302,7 +356,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 let server = own_program("trellis-workbench-mcp");
                 let cad = trellis_workbench::cad_server(None)?;
                 let cad = cad.as_ref();
-                let server = WorkshopServer::new(server, &project, cad, &supervisor, in_session);
+                let mut server =
+                    WorkshopServer::new(server, &project, cad, &supervisor, in_session);
+                server.question = panel_question();
                 if new {
                     trellis_workbench::start_afresh(&project)?;
                 }
@@ -313,18 +369,236 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 
             if new {
                 store.forget_all().map_err(|e| e.to_string())?;
+                AskLedger::forget(store.dir()).map_err(|e| e.to_string())?;
             }
+            let ledger = ledger(&store);
             let check = supervisor_check(supervisor, in_session).map_err(|e| e.to_string())?;
             let watch = Watch::new(POLL, check);
             watch.end_on_signals().map_err(|e| e.to_string())?;
             if events {
                 stop_when_reader_leaves(std::io::stdout());
-                Ok(converse_events(&chain, &store, &prompt, &watch))
-            } else {
-                Ok(converse(&chain, &store, &prompt, &watch))
             }
+            let asked = Asked {
+                chain: &chain,
+                store: &store,
+                prompt: &prompt,
+                watch: &watch,
+                ledger: &ledger,
+            };
+            if in_workshop {
+                // Without memory: nothing about the user goes in, nothing from here is kept.
+                return Ok(answer(&asked, events));
+            }
+            ask_with_memory(&config, &asked, origin, events)
         }
     }
+}
+
+/// One exchange: memory looks at the message first, then Trellis or the providers answer.
+fn ask_with_memory(
+    config: &AiConfig,
+    asked: &Asked<'_>,
+    origin: MessageOrigin,
+    events: bool,
+) -> Result<ExitCode, String> {
+    let (watch, ledger, prompt) = (asked.watch, asked.ledger, asked.prompt);
+    if watch.check().is_ok() {
+        // What is known before any provider runs: a message that was not typed in the
+        // panel is someone else's text, and may hold private text copied from elsewhere.
+        // Nothing is noted while the AI is paused.
+        ledger.add(if origin == MessageOrigin::PanelTyped {
+            Labels::NONE
+        } else {
+            Labels::OUTSIDE
+        });
+    }
+    let session = MemorySession::begin(
+        &config.memory,
+        &config.local.endpoint,
+        state_dir("memory")?,
+        ledger,
+        watch,
+    );
+    let turn = session
+        .as_ref()
+        .map(|s| s.turn(prompt, origin, chrono::Utc::now()));
+    if let Some(turn) = &turn {
+        show_memory_events(turn, events);
+    }
+    let answer = match &turn {
+        Some(Turn {
+            route: Route::Answer(text),
+            ..
+        }) => Some(text.clone()),
+        Some(_) => None,
+        // Memory is off, or the AI is paused (the chain then says so itself).
+        None => answer_when_off(prompt).filter(|_| watch.check().is_ok()),
+    };
+    if let Some(answer) = answer {
+        return Ok(answer_locally(&answer, events));
+    }
+    let wrapped: Vec<_> = match (&session, &turn) {
+        (Some(session), Some(turn)) => asked
+            .chain
+            .iter()
+            .map(|p| session.provider(*p, turn))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let chain: Vec<&dyn Provider> = if wrapped.is_empty() {
+        asked.chain.to_vec()
+    } else {
+        wrapped.iter().map(|p| p as &dyn Provider).collect()
+    };
+    let asked = Asked {
+        chain: &chain,
+        ..*asked
+    };
+    Ok(answer(&asked, events))
+}
+
+/// Has the providers answer.
+fn answer(asked: &Asked<'_>, events: bool) -> ExitCode {
+    if events {
+        converse_events(asked)
+    } else {
+        converse(asked)
+    }
+}
+
+/// The stand-in conversation ledger for this ask.
+fn ledger(store: &SessionStore) -> AskLedger {
+    let under_way = AiProvider::ALL.iter().any(|p| store.file(*p).exists());
+    AskLedger::new(store.dir(), under_way)
+}
+
+/// Shows what memory did with the message: as events, or as lines on stderr.
+fn show_memory_events(turn: &Turn, events: bool) {
+    let mut stream = EventStream::new(std::io::stdout());
+    for event in &turn.events {
+        if events {
+            stream.emit(event);
+        } else if let AiEvent::Memory { op, text, .. } = event {
+            let _ = writeln!(
+                std::io::stderr(),
+                "trellis-ai: {}",
+                trellis_ai::memory::turn::describe(*op, text)
+            );
+        }
+    }
+}
+
+/// Trellis's own answer to a memory command; no provider was asked.
+fn answer_locally(answer: &str, events: bool) -> ExitCode {
+    if events {
+        EventStream::new(std::io::stdout()).emit(&AiEvent::Done {
+            provider: None,
+            result: answer.to_owned(),
+            cost_usd: None,
+        });
+    } else {
+        let _ = writeln!(std::io::stdout(), "{answer}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Asks a yes/no question on the terminal; `None` when stdin is not one.
+fn confirm(question: &str) -> Option<bool> {
+    use std::io::IsTerminal as _;
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    let mut err = std::io::stderr();
+    let _ = write!(err, "{question}");
+    let _ = err.flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).ok()?;
+    Some(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+/// Opens `path` in `$VISUAL`, else `$EDITOR`, else `nano`; no shell is involved.
+fn edit_in_editor(path: &Path) -> Result<(), String> {
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| "nano".to_owned());
+    let mut words = editor.split_whitespace();
+    let program = words.next().ok_or("no editor is set")?;
+    let status = std::process::Command::new(program)
+        .args(words)
+        .arg(path)
+        .status()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{program} ended with {status}"))
+    }
+}
+
+/// `origin` as far as it is believed: only when the chat panel's own program started this
+/// one ([`MessageOrigin::believed`]).
+fn believed(origin: MessageOrigin) -> MessageOrigin {
+    origin.believed(
+        std::env::current_exe().ok().as_deref(),
+        std::fs::read_link(format!("/proc/{}/exe", std::os::unix::process::parent_id()))
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// The most the chat panel sends as the text it showed; no entry is near this long.
+const MAX_SHOWN_BYTES: u64 = 64 * 1024;
+
+/// For `memory accept` and `memory share`: the entry text the chat panel showed, read from
+/// stdin, and only when the chat panel started this program.
+fn panel_shown(command: &MemoryCommand) -> Option<String> {
+    if !matches!(
+        command,
+        MemoryCommand::Accept { .. } | MemoryCommand::Share { .. }
+    ) || believed(MessageOrigin::PanelTyped) != MessageOrigin::PanelTyped
+    {
+        return None;
+    }
+    let mut shown = String::new();
+    std::io::stdin()
+        .take(MAX_SHOWN_BYTES)
+        .read_to_string(&mut shown)
+        .ok()?;
+    Some(shown)
+}
+
+fn memory_command(command: MemoryCommand, supervisor: PathBuf) -> Result<ExitCode, String> {
+    let config = ai_config();
+    let store = trellis_ai::memory::turn::store_for(&config.memory, state_dir("memory")?);
+    let check = supervisor_check(supervisor, false).map_err(|e| e.to_string())?;
+    let watch = Watch::new(POLL, check);
+    let panel_shown = panel_shown(&command);
+    let mut out = std::io::stdout();
+    let mut term = trellis_ai::memory::cli::Terminal {
+        out: &mut out,
+        confirm: &mut confirm,
+        edit: &mut edit_in_editor,
+        local_here: trellis_proto::config::ai_endpoint_is_this_machine(&config.local.endpoint),
+        panel_shown,
+    };
+    match trellis_ai::memory::cli::run(command, &store, &watch, &mut term, chrono::Utc::now()) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(error @ CliError::Paused(_)) => {
+            let _ = writeln!(std::io::stderr(), "trellis-ai: {error}.");
+            Ok(ExitCode::from(EXIT_BLACKOUT))
+        }
+        Err(CliError::Failed(error)) => Err(error),
+    }
+}
+
+/// Everything one exchange needs.
+struct Asked<'a> {
+    chain: &'a [&'a dyn Provider],
+    store: &'a SessionStore,
+    prompt: &'a str,
+    watch: &'a Watch,
+    ledger: &'a AskLedger,
 }
 
 /// One of each provider, configured.
@@ -338,7 +612,8 @@ impl Providers {
     fn new(config: &AiConfig, desktop: &DesktopServer, claude: PathBuf, agy: PathBuf) -> Self {
         let mut claude = ClaudeProvider::new(claude, desktop.clone());
         claude.model.clone_from(&config.claude.model);
-        let mut gemini = GeminiProvider::new(agy, desktop.clone());
+        claude.accept_tools.clone_from(&config.claude.accept_tools);
+        let mut gemini = GeminiProvider::new(agy);
         gemini.model.clone_from(&config.gemini.model);
         let mut local = LocalProvider::new(config.local.endpoint.clone(), desktop.clone());
         local.model.clone_from(&config.local.model);
@@ -397,14 +672,18 @@ impl ChainObserver for Terminal {
 }
 
 /// `ask --events`: the same exchange as JSON lines, with the same exit statuses.
-fn converse_events(
-    chain: &[&dyn Provider],
-    store: &SessionStore,
-    prompt: &str,
-    watch: &Watch,
-) -> ExitCode {
+fn converse_events(asked: &Asked<'_>) -> ExitCode {
     let mut stream = EventStream::new(std::io::stdout());
-    let answer = ask_chain(chain, store, prompt, watch, &mut stream);
+    let answer = ask_chain(
+        asked.chain,
+        asked.store,
+        asked.prompt,
+        asked.watch,
+        &mut Labelling {
+            inner: &mut stream,
+            ledger: asked.ledger,
+        },
+    );
     let last = outcome_event(&answer);
     stream.emit(&last);
     match last {
@@ -421,15 +700,20 @@ fn converse_events(
     }
 }
 
-fn converse(
-    chain: &[&dyn Provider],
-    store: &SessionStore,
-    prompt: &str,
-    watch: &Watch,
-) -> ExitCode {
+fn converse(asked: &Asked<'_>) -> ExitCode {
     let mut terminal = Terminal { printed: false };
     let mut err = std::io::stderr();
-    match ask_chain(chain, store, prompt, watch, &mut terminal) {
+    let answer = ask_chain(
+        asked.chain,
+        asked.store,
+        asked.prompt,
+        asked.watch,
+        &mut Labelling {
+            inner: &mut terminal,
+            ledger: asked.ledger,
+        },
+    );
+    match answer {
         Ok(outcome) if outcome.is_error => {
             let _ = writeln!(
                 err,
@@ -442,7 +726,12 @@ fn converse(
             if !terminal.printed && !outcome.result.is_empty() {
                 let _ = writeln!(std::io::stdout(), "{}", outcome.result);
             }
-            let _ = writeln!(err, "trellis-ai: answered by {}", outcome.provider);
+            let limits = if outcome.provider.sees_desktop() {
+                ""
+            } else {
+                " (a plain chat: it can't see or control the desktop)"
+            };
+            let _ = writeln!(err, "trellis-ai: answered by {}{limits}", outcome.provider);
             ExitCode::SUCCESS
         }
         Err(ChainError::Paused(why @ (Paused::Blackout | Paused::Unreadable))) => {

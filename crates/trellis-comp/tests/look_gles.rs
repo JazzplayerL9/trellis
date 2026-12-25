@@ -4,12 +4,13 @@
 //! display, no window system. Skipped (with a message) where there is no software device.
 #![cfg(any(feature = "nested", feature = "drm-libseat"))]
 
+mod egl_support;
 mod scene_support;
 
 use std::time::{Duration, Instant};
 
+use egl_support::software_renderer;
 use scene_support::{BLUE, GREEN, OUT_H, OUT_W, RED, Scene, TestResult, check};
-use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::renderer::ImportMem as _;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::utils::Size;
@@ -22,21 +23,6 @@ use trellis_proto::{AiStatusState, PrivacyState, TrellisConfig};
 /// Largest difference allowed per channel: rounding in 8-bit blending, and sampling
 /// precision where a moving window is stretched.
 const TOLERANCE: u8 = 3;
-
-/// A renderer on the software EGL device, or `None` if this machine has none.
-#[allow(unsafe_code)]
-fn software_renderer() -> Result<Option<GlesRenderer>, Box<dyn std::error::Error>> {
-    let Some(device) = EGLDevice::enumerate()?.find(EGLDevice::is_software) else {
-        return Ok(None);
-    };
-    // SAFETY: the device is moved into the display, which keeps it alive; nothing else here
-    // creates a display for it.
-    let display = unsafe { EGLDisplay::new(device) }?;
-    let context = EGLContext::new(&display)?;
-    // SAFETY: the context was just created, is used by this renderer only, and is current on
-    // this thread only.
-    Ok(Some(unsafe { GlesRenderer::new(context) }?))
-}
 
 /// The same frame from both paths: `(cpu, gles)`.
 fn both(
@@ -145,6 +131,45 @@ fn gles_matches_the_cpu_at_rest_and_in_motion() -> TestResult {
 #[allow(clippy::print_stderr, reason = "a skipped test must say so")]
 fn eprintln_skip() {
     eprintln!("skipped: no software EGL device on this machine");
+}
+
+/// A fullscreen window that is smaller than the screen: black around it, above a tile, on its way
+/// there and at rest.
+#[test]
+fn gles_matches_the_cpu_for_a_fullscreen_window() -> TestResult {
+    let Some(mut renderer) = software_renderer()? else {
+        eprintln_skip();
+        return Ok(());
+    };
+    let mut cache = ShmTextureCache::new();
+    let mut scene = Scene::start("gles-fullscreen", TrellisConfig::default())?;
+    let start = Instant::now();
+    let step = |scene: &Scene, ms: u64| -> TestResult {
+        let mut server = scene.server()?;
+        let now = start + Duration::from_millis(ms);
+        server.state_mut().set_motion_clock(Some(now));
+        server.pump_once()?;
+        drop(server);
+        Ok(())
+    };
+    step(&scene, 0)?;
+    let (_left, right) = scene.two_tiled_plain()?;
+    step(&scene, 5000)?;
+    step(&scene, 6000)?;
+    right.toplevel.set_fullscreen(None);
+    scene.roundtrip()?;
+    let (serial, ..) = scene.latest_configure(&right)?;
+    right.xdg.ack_configure(serial);
+    scene.draw(&right, (640, 480), GREEN)?;
+    for ms in [6000, 6060, 9000, 10_000] {
+        step(&scene, ms)?;
+        let (cpu, gles) = both(&scene, &mut renderer, &mut cache)?;
+        compare(&cpu, &gles, &format!("fullscreen at {ms} ms"))?;
+        let corner = cpu.get_pixel(0, 0);
+        let black = Some(scene_support::argb_to_rgba(0xff00_0000));
+        check(ms < 9000 || corner == black, format!("corner {corner:?}"))?;
+    }
+    Ok(())
 }
 
 /// While locked, the GPU frame is black whatever base texture it is given.

@@ -157,7 +157,10 @@ mod tests {
     }
 
     fn say(text: &str) -> SpeechRequest {
-        SpeechRequest::Say { text: text.into() }
+        SpeechRequest::Say {
+            text: text.into(),
+            announcement: true,
+        }
     }
 
     #[test]
@@ -190,7 +193,13 @@ mod tests {
         assert!(matches!(pass_on(&dir.0, &say("More."))?, Passed::On));
         drop(own);
         assert!(!socket_path(&dir.0).exists());
-        assert!(Ownership::claim(&dir.0)?.is_some());
+        // A program that another test is starting holds a copy of the lock until its `exec`,
+        // which is also why `pass_on` tries for a while.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Ownership::claim(&dir.0)?.is_none() {
+            assert!(Instant::now() < deadline, "the lock was never let go");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(pass_on(Path::new("/nonexistent"), &say("x")).is_err());
         Ok(())
     }

@@ -1,10 +1,10 @@
 //! Declarative TOML configuration, semantic validation, and JSON Schema export.
 //!
 //! Trellis keeps all hot-reloadable user preferences in a single declarative TOML document
-//! (`~/.config/trellis/config.toml`). Before a new configuration is applied to the live
-//! desktop, [`TrellisConfig::parse_and_validate`] runs strict semantic checks (color
-//! syntax, numeric bounds, regex validity, tag bounds) so a typo by a human or an AI agent
-//! can never leave the compositor or shell in an inconsistent state.
+//! (`~/.config/trellis/trellis.toml`, or `config.toml` beside it). Before a new configuration
+//! is applied to the live desktop, [`TrellisConfig::parse_and_validate`] runs strict semantic
+//! checks (color syntax, numeric bounds, regex validity, tag bounds) so a typo by a human or
+//! an AI agent can never leave the compositor or shell in an inconsistent state.
 
 use regex::Regex;
 use schemars::JsonSchema;
@@ -128,7 +128,7 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-/// Top-level declarative configuration for Trellis Desktop (`~/.config/trellis/config.toml`).
+/// Top-level declarative configuration for Trellis Desktop (`~/.config/trellis/trellis.toml`).
 ///
 /// Every subsection implements `Default`, so an empty TOML file produces a clean,
 /// valid baseline configuration inspired by calm natural palettes and `dwl` defaults.
@@ -159,6 +159,8 @@ pub struct TrellisConfig {
     pub workshop: WorkshopConfig,
     /// The AI loop's providers and their fallback order (`[ai]`), read by `trellis-ai`.
     pub ai: AiConfig,
+    /// Desktop widgets (`[conjure]`).
+    pub conjure: crate::conjure::ConjureConfig,
     /// What `Super+R` runs (`[launcher]`): the themed bemenu launcher or a custom command.
     pub launcher: LauncherConfig,
     /// Desktop notification popups (`[notifications]`), shown by `trellis-shell`.
@@ -227,6 +229,7 @@ impl Default for TrellisConfig {
             session: SessionConfig::default(),
             workshop: WorkshopConfig::default(),
             ai: AiConfig::default(),
+            conjure: crate::conjure::ConjureConfig::default(),
             launcher: LauncherConfig::default(),
             notifications: NotificationsConfig::default(),
         }
@@ -277,6 +280,7 @@ impl TrellisConfig {
         self.session.validate()?;
         self.workshop.validate()?;
         self.ai.validate()?;
+        self.conjure.validate()?;
         self.launcher.validate()?;
         self.notifications.validate()?;
         Ok(())
@@ -652,9 +656,10 @@ pub struct TilingConfig {
     pub inner_gap_px: u16,
     /// Outer gap between tiled windows and output edges in logical pixels (`0..=128`).
     pub outer_gap_px: u16,
-    /// Focus activation policy.
+    /// Focus activation policy. Not used yet: see [`InputConfig::focus_follows_mouse`].
     pub focus_policy: FocusPolicy,
-    /// Whether keyboard focus navigation warps the pointer to the target window center.
+    /// Whether keyboard focus navigation warps the pointer to the target window center. Not used
+    /// yet.
     pub warp_pointer: bool,
     /// Whether GUI applications launched from a terminal temporarily swallow that terminal tile.
     pub enable_window_swallowing: bool,
@@ -739,7 +744,8 @@ pub enum TouchpadClickMethod {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
-    /// XKB layout string (e.g., `"us"` or `"us,de"`).
+    /// XKB layout string (e.g., `"us"` or `"us,de"`). Not used yet: the compositor takes the
+    /// layout from the `XKB_DEFAULT_*` environment variables.
     pub xkb_layout: String,
     /// Key repeat rate in keys per second (`1..=200`).
     pub repeat_rate: u16,
@@ -751,10 +757,13 @@ pub struct InputConfig {
     pub touchpad_natural_scroll: bool,
     /// Clickpad click method (`"default"`, `"button_areas"`, or `"clickfinger"`).
     pub touchpad_click_method: TouchpadClickMethod,
-    /// Enable 3-finger horizontal touchpad swipe for tag navigation.
+    /// Enable 3-finger horizontal touchpad swipe for tag navigation. Not used yet.
     pub three_finger_tag_swipe: bool,
     /// Automatically focus windows when the pointer enters them (sloppy focus-follows-mouse).
     pub focus_follows_mouse: bool,
+    /// The power button opens the power menu. `false` leaves the button to `systemd-logind`,
+    /// which normally shuts down at once.
+    pub power_button_menu: bool,
 }
 
 impl Default for InputConfig {
@@ -768,6 +777,7 @@ impl Default for InputConfig {
             touchpad_click_method: TouchpadClickMethod::Default,
             three_finger_tag_swipe: true,
             focus_follows_mouse: true,
+            power_button_menu: true,
         }
     }
 }
@@ -1159,7 +1169,8 @@ impl WorkshopConfig {
 pub enum AiProvider {
     /// Claude, through the Claude Code CLI (`claude`).
     Claude,
-    /// Gemini, through the Antigravity CLI (`agy`).
+    /// Gemini, through the Antigravity CLI (`agy`). A plain chat: it cannot see or control the
+    /// desktop ([`Self::sees_desktop`]).
     Gemini,
     /// A local model behind an OpenAI-compatible server (llama.cpp's `llama-server`).
     Local,
@@ -1176,6 +1187,17 @@ impl AiProvider {
             Self::Claude => "claude",
             Self::Gemini => "gemini",
             Self::Local => "local",
+        }
+    }
+
+    /// Whether it is given the desktop's tools (window list, screenshots, allowed actions).
+    /// Gemini is a plain chat: its CLI has a web search that cannot be turned off, which could
+    /// carry what it saw to a stranger.
+    #[must_use]
+    pub const fn sees_desktop(self) -> bool {
+        match self {
+            Self::Claude | Self::Local => true,
+            Self::Gemini => false,
         }
     }
 }
@@ -1232,7 +1254,7 @@ pub struct AiConfig {
     /// Providers in fallback order; at least one, each at most once.
     pub providers: Vec<AiProvider>,
     /// Claude Code settings (`[ai.claude]`).
-    pub claude: AiModelConfig,
+    pub claude: ClaudeAiConfig,
     /// Antigravity (`agy`) settings (`[ai.gemini]`).
     pub gemini: AiModelConfig,
     /// Local model settings (`[ai.local]`).
@@ -1241,17 +1263,20 @@ pub struct AiConfig {
     pub actions: AiActionsConfig,
     /// Speaking replies aloud (`[ai.voice]`).
     pub voice: crate::ai_voice_config::AiVoiceConfig,
+    /// What it remembers between conversations (`[ai.memory]`).
+    pub memory: crate::ai_memory_config::AiMemoryConfig,
 }
 
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
             providers: AiProvider::ALL.to_vec(),
-            claude: AiModelConfig::default(),
+            claude: ClaudeAiConfig::default(),
             gemini: AiModelConfig::default(),
             local: LocalAiConfig::default(),
             actions: AiActionsConfig::default(),
             voice: crate::ai_voice_config::AiVoiceConfig::default(),
+            memory: crate::ai_memory_config::AiMemoryConfig::default(),
         }
     }
 }
@@ -1310,12 +1335,36 @@ impl AiConfig {
                 format!("must be between 1 and {MAX_LOCAL_AI_TOOL_ROUNDS}"),
             ));
         }
+        if let Some(bad) = self
+            .claude
+            .accept_tools
+            .iter()
+            .find(|name| !crate::claude_cli::is_tool_name(name))
+        {
+            return Err(invalid(
+                "ai.claude.accept_tools",
+                format!("`{bad}` is not a tool's name"),
+            ));
+        }
         self.voice.validate()?;
+        self.memory.validate()?;
         self.actions.validate()
     }
 }
 
-/// A provider's model choice (`[ai.claude]`, `[ai.gemini]`).
+/// The Claude provider (`[ai.claude]`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClaudeAiConfig {
+    /// Model alias or id passed to `--model`; `None` keeps Claude Code's default.
+    pub model: Option<String>,
+    /// Tools a Claude Code update added that Trellis should put up with. Trellis stops a run
+    /// that has a tool it did not allow ([`crate::claude_cli::ToolCheck`]) and names it; list
+    /// it here only if you know what it does.
+    pub accept_tools: Vec<String>,
+}
+
+/// A provider's model choice (`[ai.gemini]`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiModelConfig {
@@ -1416,6 +1465,33 @@ pub fn validate_ai_endpoint(endpoint: &str) -> Result<(), String> {
     }
 }
 
+/// Whether `endpoint` (see [`validate_ai_endpoint`]) is on this machine.
+///
+/// That is: its host is in `127.0.0.0/8`, is `::1`, or is the name `localhost`. Anything
+/// else, and anything that cannot be read, is another machine: the local provider speaks
+/// plain HTTP to whatever host is configured, so "local" alone does not mean that text
+/// stays here.
+#[must_use]
+pub fn ai_endpoint_is_this_machine(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let Some((host, _)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    if let Some(inner) = host.strip_prefix('[') {
+        return inner
+            .strip_suffix(']')
+            .and_then(|ip| ip.parse::<std::net::Ipv6Addr>().ok())
+            .is_some_and(|ip| ip.is_loopback());
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Default status-bar clock format used when `bar.clock_format` is empty or invalid.
 pub const DEFAULT_CLOCK_FORMAT: &str = "%a %b %d  %H:%M";
 
@@ -1428,6 +1504,21 @@ pub const DEFAULT_CLOCK_FORMAT: &str = "%a %b %d  %H:%M";
 pub fn is_valid_clock_format(fmt: &str) -> bool {
     use chrono::format::{Item, StrftimeItems};
     StrftimeItems::new(fmt).all(|item| !matches!(item, Item::Error))
+}
+
+/// Whether the clock `fmt` counts to twelve (`%I`, `%l`, `%p`). Other times on the desktop follow
+/// it. An unusable `fmt` stands for [`DEFAULT_CLOCK_FORMAT`], as in [`format_clock`].
+#[must_use]
+pub fn is_twelve_hour_clock(fmt: &str) -> bool {
+    use chrono::format::{Fixed, Item, Numeric, StrftimeItems};
+    is_valid_clock_format(fmt)
+        && StrftimeItems::new(fmt).any(|item| {
+            matches!(
+                item,
+                Item::Numeric(Numeric::Hour12, _)
+                    | Item::Fixed(Fixed::LowerAmPm | Fixed::UpperAmPm)
+            )
+        })
 }
 
 /// Formats `time` with `fmt`, never panicking.
@@ -1455,6 +1546,23 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_clock_format_says_whether_the_user_counts_to_twelve() {
+        for twelve in ["%-I:%M %p", "%a %b %d  %l:%M%P", "%r", "%I:%M"] {
+            assert!(super::is_twelve_hour_clock(twelve), "{twelve}");
+        }
+        for not in [
+            super::DEFAULT_CLOCK_FORMAT,
+            "%T",
+            "",
+            "%A",
+            "%I %Q",
+            "at 5 pm",
+        ] {
+            assert!(!super::is_twelve_hour_clock(not), "{not}");
+        }
+    }
+
     #[test]
     fn bar_style_defaults_to_icons_and_rejects_unknown_words() -> Result<(), toml::de::Error> {
         // A config written before the key existed gets the icons.
@@ -1489,6 +1597,14 @@ mod tests {
         );
         let cfg: TrellisConfig = toml::from_str("[bar]\nmodules = [\"clock\"]\n")?;
         assert!(!cfg.bar.has_module(BarModule::Tray));
+        Ok(())
+    }
+
+    #[test]
+    fn the_power_button_opens_the_menu_unless_turned_off() -> Result<(), toml::de::Error> {
+        assert!(toml::from_str::<TrellisConfig>("")?.input.power_button_menu);
+        let off: TrellisConfig = toml::from_str("[input]\npower_button_menu = false\n")?;
+        assert!(!off.input.power_button_menu);
         Ok(())
     }
 
@@ -2087,6 +2203,37 @@ mod tests {
         }
         for bad in ["", "  ", " opus", "opus\n", "a\0b", "-m", &"m".repeat(257)] {
             assert!(validate_ai_model(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_loopback_endpoints_are_this_machine() {
+        for here in [
+            "http://127.0.0.1:8080",
+            "http://127.9.9.9:1/",
+            "http://localhost:8080",
+            "http://LocalHost:8080/",
+            "http://[::1]:9000",
+        ] {
+            assert!(ai_endpoint_is_this_machine(here), "{here}");
+        }
+        for away in [
+            "http://192.168.1.5:8080",
+            "http://10.0.0.1:8080",
+            "http://0.0.0.0:8080",
+            "http://128.0.0.1:8080",
+            "http://gpu-box:8080",
+            "http://localhost.example.com:8080",
+            "http://127.0.0.1.example.com:8080",
+            "http://[::2]:8080",
+            "http://[fe80::1]:8080",
+            "http://[::ffff:127.0.0.1]:8080",
+            "https://127.0.0.1:8080",
+            "http://127.0.0.1",
+            "127.0.0.1:8080",
+            "",
+        ] {
+            assert!(!ai_endpoint_is_this_machine(away), "{away:?}");
         }
     }
 

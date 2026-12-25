@@ -25,7 +25,8 @@
 //! - **Pointer**: a free surface on `top`/`overlay` is hit-tested first, before popups, windows
 //!   and the bar (its tag pills included), as it is drawn. Its input region is honored, so
 //!   clicks next to a notification card, or anywhere on a display-only surface such as a
-//!   tooltip, reach what is below.
+//!   tooltip, reach what is below. One on `bottom`/`background` (the desktop
+//!   widgets) comes after the windows.
 //!
 //! ## Research notes (Rule #5)
 //! - The protocol (`wlr-layer-shell-unstable-v1.xml` v4): "For the top and overlay layers, the
@@ -41,8 +42,8 @@
 //!   focused; an exclusive one still wins. Trellis differs in one point: when one maps, only
 //!   its own chat panel gets the focus, because the user asked for that with a chord. Any
 //!   other client could appear in the middle of typing.
-//! - Hyprland and `KWin` render `overlay` above fullscreen windows and `top` below them;
-//!   Trellis has no separate fullscreen layer yet, so both go above all windows.
+//! - Hyprland, `KWin` and niri render `overlay` above fullscreen windows and `top` below them.
+//!   Trellis does too, except for `top` surfaces that take the keyboard; see [`super::fullscreen`].
 
 use smithay::reexports::wayland_server::Resource as _;
 use smithay::reexports::wayland_server::backend::ObjectId;
@@ -55,7 +56,8 @@ use smithay::wayland::shell::wlr_layer::{
 };
 use smithay::wayland::viewporter::ViewportCachedState;
 use trellis_proto::Rect;
-use trellis_proto::chat_signal::CHAT_PANEL_NAMESPACE;
+use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, DRAWER_NAMESPACE};
+use trellis_proto::conjure::WIDGET_NAMESPACE;
 
 use super::{CapturedShmBuffer, FloatingShmPlacement, HeadlessWaylandState};
 use crate::layer_geometry::{
@@ -97,7 +99,7 @@ pub(super) fn has_namespace(surface: &LayerSurface, namespace: &str) -> bool {
 }
 
 /// The committed (current) layer state of `surface`.
-fn cached_state(surface: &LayerSurface) -> LayerSurfaceCachedState {
+pub(super) fn cached_state(surface: &LayerSurface) -> LayerSurfaceCachedState {
     with_states(surface.wl_surface(), |states| {
         *states
             .cached_state
@@ -161,6 +163,12 @@ fn wants_keyboard(state: &LayerSurfaceCachedState) -> bool {
 /// Whether `layer` is drawn above the windows.
 const fn above_windows(layer: Layer) -> bool {
     matches!(layer, Layer::Top | Layer::Overlay)
+}
+
+/// Whether `surface` goes below a fullscreen window: on `top`, and it takes no keyboard.
+fn yields_to_fullscreen(surface: &LayerSurface) -> bool {
+    let state = cached_state(surface);
+    state.layer == Layer::Top && state.keyboard_interactivity == KeyboardInteractivity::None
 }
 
 /// Logical size of a committed `wl_shm` buffer: its viewport destination, else buffer size
@@ -268,6 +276,15 @@ impl HeadlessWaylandState {
 
     /// Mapped free layer surfaces on the requested side of the windows, in paint order
     /// (background before bottom, top before overlay, older before newer).
+    ///
+    /// On `overlay` two surfaces come after the others, whenever those were made: the chat
+    /// panel, which moves there while a proposal waits for the user's decision, so that nothing
+    /// can cover what the user is about to approve; and above it only a surface that holds the
+    /// keyboard exclusively (a menu), because then the panel gets no keys. Both painting and
+    /// the pointer use this order. A client is known by its namespace alone, so another program
+    /// that calls itself the chat panel gets the same place.
+    ///
+    /// A widget, whose looks an AI wrote, comes before everything else on its layer.
     fn free_layers_in_paint_order(
         &self,
         above: bool,
@@ -288,9 +305,25 @@ impl HeadlessWaylandState {
             Layer::Top => 2,
             Layer::Overlay => 3,
         };
-        // Stable: surfaces on the same layer keep creation order.
-        found.sort_by_key(|(_, _, layer)| rank(*layer));
+        let menu = self.exclusive_keyboard_layer();
+        let raised = |ls: &LayerSurface, layer: Layer| match layer {
+            _ if has_namespace(ls, WIDGET_NAMESPACE) => 0_u8,
+            Layer::Overlay if menu.as_ref() == Some(ls.wl_surface()) => 3,
+            Layer::Overlay if has_namespace(ls, CHAT_PANEL_NAMESPACE) => 2,
+            _ => 1,
+        };
+        // Stable: other surfaces on the same layer keep creation order.
+        found.sort_by_key(|(ls, _, layer)| (rank(*layer), raised(ls, *layer)));
         found
+    }
+
+    /// The free layer surfaces that a fullscreen window covers although they are above the others.
+    pub(super) fn layers_under_fullscreen(&self) -> Vec<ObjectId> {
+        self.layer_surfaces
+            .iter()
+            .filter(|ls| yields_to_fullscreen(ls))
+            .map(|ls| ls.wl_surface().id())
+            .collect()
     }
 
     /// GPU-pass placements of the free layer surfaces above (`above = true`) or below the
@@ -412,14 +445,18 @@ impl HeadlessWaylandState {
         self.on_demand_layer.take().is_some()
     }
 
-    /// Focuses the chat panel when it appears (its first commit with content).
-    pub(super) fn focus_new_chat_panel(&mut self, layer: &LayerSurface) {
+    /// Focuses the chat panel or the drawer when it appears (its first commit with content).
+    pub(super) fn focus_new_panel(&mut self, layer: &LayerSurface) {
         let surface = layer.wl_surface();
-        if has_namespace(layer, CHAT_PANEL_NAMESPACE)
-            && self.seen_chat_panel.as_ref() != Some(&surface.id())
+        let name = [CHAT_PANEL_NAMESPACE, DRAWER_NAMESPACE]
+            .into_iter()
+            .find(|name| has_namespace(layer, name));
+        // One entry each: with both open, neither may take the keyboard back at every frame.
+        if let Some(name) = name
+            && self.seen_panels.get(name) != Some(&surface.id())
             && self.is_on_demand(surface)
         {
-            self.seen_chat_panel = Some(surface.id());
+            self.seen_panels.insert(name, surface.id());
             self.on_demand_layer = Some(surface.clone());
         }
     }
@@ -442,16 +479,19 @@ impl HeadlessWaylandState {
         }
     }
 
-    /// The free `top`/`overlay` layer surface under logical point `(px, py)`, topmost first,
-    /// with its surface origin.
+    /// The free layer surface above (`above = true`) or below the windows under logical point
+    /// `(px, py)`, topmost first, with its surface origin.
     pub(super) fn free_layer_under_pointer(
         &self,
         px: f64,
         py: f64,
+        above: bool,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.free_layers_in_paint_order(true)
+        let covered = above && self.fullscreen_cover().is_some();
+        self.free_layers_in_paint_order(above)
             .into_iter()
             .rev()
+            .filter(|(ls, ..)| !(covered && yields_to_fullscreen(ls)))
             .find_map(|(ls, buf, _)| {
                 let r = self.free_layer_rect(ls, buf);
                 let (x0, y0) = (f64::from(r.x), f64::from(r.y));

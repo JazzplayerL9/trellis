@@ -17,7 +17,7 @@
 //!   policy for gated protocols (screen capture and the window list are exposed; the rest
 //!   are not yet).
 //! - [`workspace`]: Multi-output [`workspace::CompositorCore`] state machine: per-tag focus
-//!   memory and layouts, dock/undock recall, scratchpads, swallowing, urgency, restore
+//!   memory and layouts, fullscreen, dock/undock recall, scratchpads, swallowing, urgency, restore
 //!   placement, and [`trellis_proto::WmState`] export.
 //! - [`transaction`]: Layout transactions: tiled windows change geometry on screen together,
 //!   once every resized client has answered or after a 200 ms timeout (sway-style).
@@ -44,9 +44,21 @@
 //! - [`ai_actions`]: carrying out the AI's desktop actions handed over by the supervisor.
 //! - [`stay_awake`]: app idle inhibitors, the manual stay-awake toggle (`trellis-awake`,
 //!   `Super+Shift+A` / `Super+Ctrl+A`) and the logind sleep block behind its `sleep` level.
+//! - [`scroll`]: touchpad and wheel events as clients need them, with the end of a scroll.
 //! - [`screen_power`]: when the displays go dark, what wakes them, and whether they wake
 //!   locked; [`awake_battery`] turns the `sleep` level off before a laptop runs flat, and
 //!   [`awake_reload`] keeps its logind lock held while the compositor reloads.
+//!
+//! - [`power_button`]: what a press of the power button does; [`power_key_lock`] keeps logind from
+//!   powering off meanwhile, [`logind`] makes the calls, [`power_losses`] names what an action
+//!   would close, and the `power_menu` submodule of [`wayland_headless`] runs the menu.
+//! - [`locked_hint`]: tells logind whether the session is locked.
+//!
+//! **Cheap redraws:** `wl_shm` commits copy and upload only their damage (the
+//! `shm_store` / `buffer_ingest` submodules of `wayland_headless`, `shm_upload` in
+//! `gles_composite`), the `--drm` loop sleeps until something needs it (`wayland_drm`'s `wake`
+//! submodule), windows that are not on screen ask for no frame (`frame_pacing`), and
+//! [`perf_stats`] counts what all of it costs (`TRELLIS_PERF_LOG=1`).
 //!
 //! **Session plumbing:** [`reload`] (checkpoint file format and safety), [`persistence`]
 //! (shpool terminals, relaunch rules), [`terminal_app`] (launcher programs in such terminals),
@@ -72,15 +84,22 @@ pub mod headless_render;
 pub mod launcher;
 pub mod layer_geometry;
 pub mod layout;
+pub mod locked_hint;
+pub mod logind;
 pub mod look;
 pub mod media_keys;
+pub mod perf_stats;
 pub mod persistence;
+pub mod power_button;
+pub mod power_key_lock;
+pub mod power_losses;
 pub mod privacy;
 pub mod reload;
 pub mod reload_guard;
 pub mod rules;
 pub mod runtime_config;
 pub mod screen_power;
+pub mod scroll;
 #[cfg(feature = "drm-libseat")]
 pub mod session_wrapper;
 pub mod stay_awake;

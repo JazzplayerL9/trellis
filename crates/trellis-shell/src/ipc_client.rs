@@ -87,11 +87,24 @@ pub fn apply_delta(snapshot: &mut StateSnapshot, delta: StateDelta) {
     }
 }
 
+/// Whether applying `delta` would change `snapshot`. The supervisor also repeats values.
+fn is_news(snapshot: &StateSnapshot, delta: &StateDelta) -> bool {
+    match delta {
+        StateDelta::ConfigUpdated(cfg) => snapshot.config != **cfg,
+        StateDelta::WmUpdated(wm) => snapshot.wm != *wm,
+        StateDelta::PrivacyUpdated(p) => snapshot.privacy != *p,
+        StateDelta::AiStatusUpdated(ai) => snapshot.ai != *ai,
+        StateDelta::AudioUpdated(audio) => snapshot.audio != *audio,
+        StateDelta::PowerUpdated(power) => snapshot.power != *power,
+        StateDelta::HealthRecorded(_) => true,
+    }
+}
+
 /// Spawns a background Tokio IPC client thread for `trellis-shell`.
 ///
 /// Connects to `socket_path` as [`ClientRole::Shell`], fetches the initial snapshot,
-/// subscribes to live deltas, and invokes `on_change` on every update so `egui` repaints
-/// strictly event-driven.
+/// subscribes to live deltas, and invokes `on_change` on every update that changes something,
+/// so surfaces repaint strictly event-driven.
 pub fn spawn_ipc_thread<F>(socket_path: PathBuf, shared: Arc<Mutex<LiveShellState>>, on_change: F)
 where
     F: Fn() + Send + Sync + 'static,
@@ -188,10 +201,16 @@ async fn run_connection<F: Fn() + Send + Sync>(
                     notify();
                 }
                 SupervisorEvent::Delta(delta) => {
-                    if let Ok(mut guard) = shared.lock() {
-                        apply_delta(&mut guard.snapshot, delta);
+                    let news = shared.lock().is_ok_and(|mut guard| {
+                        let news = is_news(&guard.snapshot, &delta);
+                        if news {
+                            apply_delta(&mut guard.snapshot, delta);
+                        }
+                        news
+                    });
+                    if news {
+                        notify();
                     }
-                    notify();
                 }
                 SupervisorEvent::Response(IpcResponse::Error { code, message }) => {
                     warn!(%code, %message, "supervisor rejected a shell request");
@@ -199,7 +218,10 @@ async fn run_connection<F: Fn() + Send + Sync>(
                 // Actions only ever go to the compositor.
                 SupervisorEvent::Response(_)
                 | SupervisorEvent::PrivacyBlackoutDisconnect
-                | SupervisorEvent::Action(_) => {}
+                | SupervisorEvent::Action(_)
+                | SupervisorEvent::RunCommand(_)
+                | SupervisorEvent::Offer(_)
+                | SupervisorEvent::OfferGone(_) => {}
             }
         }
     }
@@ -228,6 +250,32 @@ mod tests {
         // After a session that stayed up past STABLE_SESSION, start over.
         assert_eq!(backoff.next_delay(true), INITIAL_BACKOFF);
         assert_eq!(backoff.next_delay(false), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_repeated_value_is_no_news() {
+        let mut snap = StateSnapshot::default();
+        let mut wm = snap.wm.clone();
+        wm.focused_output = Some("eDP-1".to_owned());
+        let power = trellis_proto::PowerState {
+            battery_pct: Some(50),
+            ..snap.power.clone()
+        };
+        let audio = trellis_proto::AudioState {
+            sink_muted: true,
+            ..snap.audio.clone()
+        };
+        for delta in [
+            StateDelta::WmUpdated(wm),
+            StateDelta::PowerUpdated(power),
+            StateDelta::AudioUpdated(audio),
+        ] {
+            assert!(is_news(&snap, &delta), "{delta:?}");
+            apply_delta(&mut snap, delta.clone());
+            assert!(!is_news(&snap, &delta), "{delta:?}");
+        }
+        let same = StateDelta::ConfigUpdated(Box::new(snap.config.clone()));
+        assert!(!is_news(&snap, &same));
     }
 
     #[test]

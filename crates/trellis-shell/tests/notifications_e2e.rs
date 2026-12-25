@@ -18,8 +18,8 @@ use smithay::backend::input::ButtonState;
 use smithay_client_toolkit::reexports::protocols::xdg::shell::client::{
     xdg_surface, xdg_toplevel, xdg_wm_base,
 };
-use trellis_comp::HeadlessWaylandServer;
 use trellis_comp::headless_render::Framebuffer;
+use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::config::{BarStyle, NotificationPosition, RgbaColor};
 use trellis_proto::{AudioState, TrellisConfig};
 use trellis_shell::LayerShellClient;
@@ -260,7 +260,7 @@ impl Desk {
         let clock: Clock = Arc::new(move || Duration::from_millis(ticks.load(Ordering::Acquire)));
         bar.set_osd_sources(Arc::clone(&clock), dir.join("backlight"));
         let icons = IconSearch::new(Vec::new(), Vec::new(), None);
-        let notify = spawn_on(Some(bus.address().to_owned()), icons, clock);
+        let notify = spawn_on(Some(bus.address().to_owned()), icons, clock, || {});
         bar.set_notifications(Some(notify.clone()));
         let window = map_window(&socket, &dir)?;
 
@@ -508,6 +508,27 @@ fn a_card_appears_under_the_bar_and_only_the_card_takes_clicks() -> TestResult {
 }
 
 #[test]
+fn a_card_appears_and_works_over_a_fullscreen_window() -> TestResult {
+    let mut desk = Desk::start("fullscreen")?;
+    let bar = |d: &Desk| -> Result<bool, Box<dyn std::error::Error>> {
+        let frame = d.frame()?;
+        let black = frame.get_pixel(0, OUT_H / 2);
+        Ok((0..OUT_W).any(|x| frame.get_pixel(x, 10) != black))
+    };
+    assert!(bar(&desk)?, "no bar to cover");
+    desk.comp(|c| c.simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('f')))??;
+    // The window never draws again, so the change waits for the layout timeout.
+    desk.until("the window to cover the bar", |d| Ok(!bar(d)?))?;
+    let id = desk.post(&[], 0)?;
+    desk.until("the card", |d| Ok(d.find(PINK)? == Some(PICTURE)))?;
+    assert!(!bar(&desk)?, "the bar came with it");
+    desk.advance(CLICK_GUARD);
+    desk.click(PICTURE.x, PICTURE.y, RIGHT)?;
+    assert_eq!(desk.signal()?, ("NotificationClosed".to_owned(), id));
+    Ok(())
+}
+
+#[test]
 fn hovering_holds_a_card_and_leaving_lets_it_expire() -> TestResult {
     let mut desk = Desk::start("hover")?;
     let id = desk.post(&[], 2000)?;
@@ -660,4 +681,38 @@ fn volume_and_brightness_changes_show_a_centred_overlay_that_ignores_input() -> 
     // Locking hides it at once.
     desk.with_state(|s| s.snapshot.privacy.session_locked = true)?;
     desk.until("the lock to hide it", |d| Ok(centre(d)? != Some(accent)))
+}
+
+/// Widgets make way for a full-screen window; what the desktop has to say does not.
+#[test]
+fn a_full_screen_window_hides_neither_a_card_nor_the_volume_overlay() -> TestResult {
+    let mut desk = Desk::start("film")?;
+    let accent = RgbaColor {
+        r: 1,
+        g: 250,
+        b: 3,
+        a: 255,
+    };
+    let film = serde_json::from_value(serde_json::json!({
+        "id": 1, "app_id": "x", "title": "", "output": "default", "tag_mask": 1,
+        "floating": false, "fullscreen": true, "urgent": false, "pid": null,
+        "geometry": { "x": 0, "y": 0, "width": OUT_W, "height": OUT_H },
+    }))?;
+    desk.with_state(|s| {
+        s.snapshot.config.theme.accent = "#01fa03".to_owned();
+        s.snapshot.audio.default_sink_name = Some("speakers".to_owned());
+        s.snapshot.wm.outputs = vec![trellis_proto::OutputState::default()];
+        s.snapshot.wm.windows = vec![film];
+    })?;
+    desk.settle()?;
+    desk.post(&[], 0)?;
+    desk.until("the card", |d| Ok(d.find(PINK)? == Some(PICTURE)))?;
+    desk.with_state(|s| s.snapshot.audio.sink_volume_pct += 5)?;
+    desk.until("the volume overlay", |d| {
+        let (x, y) = (OUT_W / 2 - 120 + 16 + 8, OUT_H / 2 - 32 + 47);
+        Ok(d.frame()?.get_pixel(x, y) == Some(accent))
+    })?;
+    desk.settle()?;
+    assert_eq!(desk.find(PINK)?, Some(PICTURE), "the card stays");
+    Ok(())
 }

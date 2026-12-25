@@ -12,6 +12,10 @@
 //! way out, floating windows, the bar, X11 menus, `xdg_popup`s, `top`/`overlay` layer
 //! surfaces. While the session is locked the scene is the lock surface and nothing else.
 //!
+//! A fullscreen window, on black, comes after the bar and the `top` surfaces that take no
+//! keyboard; after it the floating windows that rose above it, then menus and the remaining
+//! layer surfaces (see [`super::fullscreen`]).
+//!
 //! A window that covers the whole output is drawn plain: no corners, border or shadow.
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
@@ -22,7 +26,7 @@ use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle,
 use smithay::wayland::compositor::{TraversalAction, with_surface_tree_upward};
 use smithay::wayland::viewporter::ViewportCachedState;
 use trellis_proto::config::BarEdge;
-use trellis_proto::{Rect, WmState};
+use trellis_proto::{Rect, WindowSummary, WmState};
 
 use super::layout_txn::{ClosingSnapshot, SnapshotContent};
 use super::{
@@ -48,6 +52,8 @@ pub enum NodeKind {
     Tiled,
     /// A floating window.
     Floating,
+    /// The window that is fullscreen.
+    Fullscreen,
     /// The Trellis bar.
     Bar,
     /// An X11 override-redirect menu or tooltip.
@@ -78,13 +84,15 @@ pub struct SceneSurface<'a> {
     pub dst: Rect,
 }
 
-/// One window, menu or panel, ready to draw: shadow, then surfaces, then border.
+/// One window, menu or panel, ready to draw: backing, shadow, then surfaces, then border.
 #[derive(Debug, Clone)]
 pub struct SceneNode<'a> {
     /// What it is.
     pub kind: NodeKind,
     /// Core window id, for windows in the layout.
     pub window: Option<u64>,
+    /// Black under a fullscreen window, physical pixels.
+    pub backing: Option<Rect>,
     /// Shadow under it.
     pub shadow: Option<ShadowPaint>,
     /// Its surfaces, bottom to top.
@@ -109,6 +117,8 @@ struct WindowDraw {
     floating: bool,
     /// No corners, border or shadow.
     plain: bool,
+    /// On black: it is (or was, on its way out) fullscreen.
+    backing: bool,
 }
 
 /// `rect` in physical pixels.
@@ -197,6 +207,7 @@ impl<'a> SceneNode<'a> {
         Self {
             kind,
             window: None,
+            backing: None,
             shadow: None,
             surfaces,
             clip: RoundedRect::new(clip, 0),
@@ -222,16 +233,37 @@ impl HeadlessWaylandState {
         }
         let wm = self.presented_wm_state();
         let look = WindowLook::from_theme(&self.shown_theme(), self.output_scale.max(1));
+        let cover = self.presented_cover();
+        let is_cover = |w: &WindowSummary| cover == Some(w.id);
+        let rose = |w: &WindowSummary| {
+            cover.is_some() && !is_cover(w) && self.core.is_above_fullscreen(w.id)
+        };
         let mut nodes = self.layer_nodes(false);
         self.leaving_nodes(&wm, &look, false, &mut nodes);
-        self.ghost_nodes(&wm, &look, &mut nodes);
-        self.window_nodes(&wm, &look, false, &mut nodes);
-        self.leaving_nodes(&wm, &look, true, &mut nodes);
-        self.window_nodes(&wm, &look, true, &mut nodes);
+        self.ghost_nodes(&wm, &look, |id| cover != Some(id), &mut nodes);
+        self.window_nodes(&wm, &look, |w| !w.floating && !is_cover(w), &mut nodes);
+        if cover.is_none() {
+            self.leaving_nodes(&wm, &look, true, &mut nodes);
+        }
+        let below = |w: &WindowSummary| w.floating && !is_cover(w) && !rose(w);
+        self.window_nodes(&wm, &look, below, &mut nodes);
         nodes.extend(self.bar_node());
+        let mut layers = self.layer_nodes(true);
+        if cover.is_some() {
+            let under = self.layers_under_fullscreen();
+            let (hidden, above) = layers
+                .into_iter()
+                .partition(|node| node.surfaces.iter().any(|s| under.contains(&s.id)));
+            layers = above;
+            nodes.extend::<Vec<_>>(hidden);
+            self.ghost_nodes(&wm, &look, |id| cover == Some(id), &mut nodes);
+            self.window_nodes(&wm, &look, is_cover, &mut nodes);
+            self.leaving_nodes(&wm, &look, true, &mut nodes);
+            self.window_nodes(&wm, &look, rose, &mut nodes);
+        }
         self.x11_menu_nodes(&mut nodes);
         self.popup_nodes(&look.for_popup(), &mut nodes);
-        nodes.extend(self.layer_nodes(true));
+        nodes.extend(layers);
         nodes
     }
 
@@ -372,12 +404,14 @@ impl HeadlessWaylandState {
 
     /// The surfaces of window `id`, placed for a window whose frame is `rect`.
     fn window_surfaces(&self, id: u64, rect: Rect) -> Vec<SceneSurface<'_>> {
+        if let Some(tracked) = self.toplevels.values().find(|t| t.window_id == id) {
+            let root = tracked.surface.wl_surface();
+            let client = self.client_rect(root, rect);
+            let origin = Point::<i32, Logical>::from((client.x, client.y));
+            return self.tree_surfaces(root, origin - xdg_geometry_offset(&tracked.surface));
+        }
         let rect = self.content_rect(rect);
         let origin = Point::<i32, Logical>::from((rect.x, rect.y));
-        if let Some(tracked) = self.toplevels.values().find(|t| t.window_id == id) {
-            let offset = xdg_geometry_offset(&tracked.surface);
-            return self.tree_surfaces(tracked.surface.wl_surface(), origin - offset);
-        }
         self.x11_windows
             .values()
             .find(|x| x.window_id == Some(id))
@@ -390,15 +424,16 @@ impl HeadlessWaylandState {
         &'a self,
         wm: &WmState,
         look: &WindowLook,
-        floating: bool,
+        wanted: impl Fn(&WindowSummary) -> bool,
         nodes: &mut Vec<SceneNode<'a>>,
     ) {
+        let cover = self.presented_cover();
         let tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         // Wayland windows below X11 ones, each in the core's stacking order.
         for x11 in [false, true] {
             for window in &wm.windows {
                 let is_x11 = !self.toplevels.values().any(|t| t.window_id == window.id);
-                if window.floating != floating || (window.tag_mask & tags) == 0 || is_x11 != x11 {
+                if !wanted(window) || (window.tag_mask & tags) == 0 || is_x11 != x11 {
                     continue;
                 }
                 let state = if window.urgent {
@@ -409,7 +444,9 @@ impl HeadlessWaylandState {
                     FrameState::Unfocused
                 };
                 let draw = WindowDraw {
-                    kind: if floating {
+                    kind: if cover == Some(window.id) {
+                        NodeKind::Fullscreen
+                    } else if window.floating {
                         NodeKind::Floating
                     } else {
                         NodeKind::Tiled
@@ -418,8 +455,9 @@ impl HeadlessWaylandState {
                     rect: window.geometry,
                     pose: self.motions.pose(window.id, window.geometry),
                     state,
-                    floating,
+                    floating: window.floating,
                     plain: self.covers_output(window.geometry),
+                    backing: cover == Some(window.id),
                 };
                 let surfaces = self.window_surfaces(window.id, window.geometry);
                 nodes.extend(self.window_node(look, &draw, surfaces));
@@ -435,14 +473,15 @@ impl HeadlessWaylandState {
         floating: bool,
         nodes: &mut Vec<SceneNode<'a>>,
     ) {
-        let draw = |rect: Rect, pose: Pose, plain: bool| WindowDraw {
+        let draw = |rect: Rect, pose: Pose, backing: bool| WindowDraw {
             kind: NodeKind::Leaving,
             window: None,
             rect,
             pose: Some(pose),
             state: FrameState::Unfocused,
             floating,
-            plain,
+            plain: self.covers_output(rect),
+            backing,
         };
         for (id, rect, pose) in self.motions.leaving() {
             let Some(window) = wm.windows.iter().find(|w| w.id == id) else {
@@ -450,24 +489,31 @@ impl HeadlessWaylandState {
             };
             if window.floating == floating {
                 let surfaces = self.window_surfaces(id, rect);
-                let draw = draw(rect, pose, self.covers_output(rect));
+                let draw = draw(rect, pose, window.fullscreen);
                 nodes.extend(self.window_node(look, &draw, surfaces));
             }
         }
         for (snapshot, rect, pose) in self.motions.closing() {
             if snapshot.floating == floating {
                 let surfaces = self.snapshot_surfaces(snapshot, rect);
-                let draw = draw(rect, pose, self.covers_output(rect));
+                let draw = draw(rect, pose, false);
                 nodes.extend(self.window_node(look, &draw, surfaces));
             }
         }
     }
 
     /// Closed windows still in their tiles while a layout transaction is pending.
-    fn ghost_nodes<'a>(&'a self, wm: &WmState, look: &WindowLook, nodes: &mut Vec<SceneNode<'a>>) {
+    fn ghost_nodes<'a>(
+        &'a self,
+        wm: &WmState,
+        look: &WindowLook,
+        wanted: impl Fn(u64) -> bool,
+        nodes: &mut Vec<SceneNode<'a>>,
+    ) {
+        let cover = self.presented_cover();
         let tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
         for ghost in self.layout_txn.ghosts() {
-            if (ghost.tag_mask & tags) == 0 {
+            if !wanted(ghost.id) || (ghost.tag_mask & tags) == 0 {
                 continue;
             }
             let draw = WindowDraw {
@@ -478,6 +524,7 @@ impl HeadlessWaylandState {
                 state: FrameState::Unfocused,
                 floating: false,
                 plain: self.covers_output(ghost.rect),
+                backing: cover == Some(ghost.id),
             };
             let surfaces = self.snapshot_surfaces(&ghost.snapshot, ghost.rect);
             nodes.extend(self.window_node(look, &draw, surfaces));
@@ -556,6 +603,7 @@ impl HeadlessWaylandState {
         Some(SceneNode {
             kind: draw.kind,
             window: draw.window,
+            backing: draw.backing.then_some(rect),
             shadow: (draw.floating && !draw.plain)
                 .then(|| look.shadow(rect, alpha))
                 .flatten(),
@@ -653,6 +701,9 @@ impl HeadlessWaylandState {
         for node in self.scene() {
             if !node.surfaces.iter().any(SceneSurface::is_shm) {
                 continue;
+            }
+            if let Some(backing) = node.backing {
+                fb.draw_backing(backing, node.alpha);
             }
             if let Some(shadow) = &node.shadow {
                 fb.draw_shadow(shadow);

@@ -23,6 +23,12 @@
 //! its tile. Decisions live in [`crate::transaction`]; the Wayland side (saved buffers, closed
 //! window snapshots, the presented layout every frame is drawn from) is the `layout_txn`
 //! submodule.
+//!
+//! # Client buffers and frame pacing
+//! Every commit's buffer is copied into the store by the `buffer_ingest` submodule: only the
+//! damaged rows of a `wl_shm` buffer when that is possible (`shm_store`). The `frame_pacing`
+//! submodule decides which surfaces are on screen: only their commits ask for a redraw, and
+//! only they get a frame callback per drawn frame; the others get one about once a second.
 
 use std::collections::HashMap;
 use std::os::unix::io::OwnedFd;
@@ -34,9 +40,9 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Format as DrmFormat};
-use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
+use smithay::backend::input::{ButtonState, KeyState};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
+use smithay::input::pointer::{ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
@@ -50,7 +56,6 @@ use smithay::reexports::wayland_server::backend::{ClientData, ClientId, Disconne
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
-use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
@@ -59,11 +64,11 @@ use smithay::utils::{Buffer as BufferCoord, Logical, Physical, Point, Rectangle,
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
-    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction, send_surface_state,
+    SubsurfaceCachedState, SurfaceAttributes, SurfaceData, TraversalAction,
     with_states, with_surface_tree_upward,
 };
 use smithay::wayland::dmabuf::{
-    DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
+    DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
 };
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::data_device::{
@@ -86,7 +91,7 @@ use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
     XdgShellState, XdgToplevelSurfaceData,
 };
-use smithay::wayland::shm::{ShmHandler, ShmState, with_buffer_contents};
+use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::{X11Wm, XWaylandClientData};
@@ -100,13 +105,19 @@ use tracing::{debug, info, warn};
 use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
-use crate::actions::{ActionOutcome, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, resolve_keybind};
+use crate::actions::{
+    ActionOutcome, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, WIDGETS_SHORTCUT,
+    resolve_keybind,
+};
 use crate::headless_render::hit_test_bar_tag;
+use crate::locked_hint::LockedHint;
+use crate::logind::LogindBus;
 use crate::reload::{
     ReloadCheckpoint, SavedGuiApp, SavedTerminal, resolve_client_cmdline, resolve_client_cwd,
     resolve_direct_cwd,
 };
 use crate::rules::WindowKind;
+use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
@@ -114,17 +125,25 @@ use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_r
 
 mod ai_windows;
 mod base_frame;
+mod buffer_ingest;
 mod capture_protocol;
 mod chat_panel;
+mod command_terminal;
 mod content;
 mod daylight_state;
+mod frame_pacing;
+mod fullscreen;
 mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
+mod power_menu;
+mod power_press;
 mod scene;
 mod screen_power;
+mod shm_store;
 mod terminal_apps;
+mod wake_fds;
 
 pub use base_frame::BaseFrame;
 pub use capture_protocol::{
@@ -132,7 +151,9 @@ pub use capture_protocol::{
     CaptureTarget, PendingCapture, ToplevelHandleData, WindowCaptureScene,
 };
 pub(crate) use content::x11_rect;
+pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
+pub use shm_store::{BufRect, BufferDamage};
 
 /// Default virtual output name matching Hyprland's headless convention.
 pub const DEFAULT_HEADLESS_OUTPUT: &str = "HEADLESS-0";
@@ -187,8 +208,16 @@ pub struct CapturedShmBuffer {
     pub height: u32,
     /// `wl_surface.set_buffer_scale` reported by the client (`1` by default, `2` for `HiDPI` Retina).
     pub buffer_scale: u32,
-    /// Monotonic revision stamped on every capture so GPU texture caches upload only on change.
+    /// Stamped anew on every commit that changes the frame, in place or not.
     pub revision: u64,
+    /// Identity of this stored frame: unique among all frames ever stored, and kept through
+    /// in-place (damage-limited) updates. Two frames with the same `instance` and the same
+    /// [`BufferDamage::seq`] hold the same pixels.
+    pub instance: u64,
+    /// The client's buffer was `Xrgb8888`: every alpha byte is 255.
+    pub opaque: bool,
+    /// Which rectangles the last few in-place updates changed.
+    pub damage: BufferDamage,
     /// Tightly packed RGBA8 pixel bytes (`width * height * 4`).
     pub rgba: Vec<u8>,
 }
@@ -311,6 +340,8 @@ pub struct HeadlessWaylandState {
     /// dropped and would then call `XwmHandler::xwm_state` with nothing to return.
     pub(crate) xwm: Option<X11Wm>,
     pub(crate) x11_display: Option<String>,
+    /// Our own X11 connection, for what Smithay's window manager does not read.
+    pub(crate) x11_reader: Option<crate::xwayland_bridge::X11Reader>,
     /// Bounded queue of Wayland-client paste requests targeting an X11 clipboard owner,
     /// drained on the `XWayland` calloop thread inside [`crate::XWaylandRuntime::dispatch`]
     /// so [`HeadlessWaylandState`] stays `Send`.
@@ -331,6 +362,8 @@ pub struct HeadlessWaylandState {
     pub(crate) surface_dirty: bool,
     /// Redraws that do NOT need the CPU base frame rebuilt (GPU buffer commits, cursor moves).
     redraw_hints: RedrawHints,
+    /// Frame callbacks owed although nothing will be drawn.
+    frame_callbacks: frame_pacing::FrameCallbacks,
     /// Starter placeholder window IDs removed automatically once a real Wayland client maps.
     placeholder_ids: Vec<u64>,
     /// Maps globally unique Wayland surface [`ObjectId`]s to tracked toplevels.
@@ -342,6 +375,10 @@ pub struct HeadlessWaylandState {
     /// note, the launcher) for an instant and resized every tiled neighbour twice. See
     /// [`Self::map_toplevel_on_initial_commit`].
     unmapped_toplevels: HashMap<ObjectId, ToplevelSurface>,
+    /// Unmapped toplevels that asked to be fullscreen.
+    fullscreen_on_map: std::collections::HashSet<ObjectId>,
+    /// The fullscreen window as of the last layout that reached the screen.
+    shown_cover: Option<u64>,
     /// Maps X11 window IDs to tracked `XWayland` windows (normal + override-redirect menus).
     pub(crate) x11_windows: HashMap<u32, TrackedX11Window>,
     /// Tracks active `wlr-layer-shell` surfaces for verification and exclusive-zone calculation.
@@ -351,8 +388,8 @@ pub struct HeadlessWaylandState {
     overdue_layer: Option<ObjectId>,
     /// The `on_demand` layer surface the user gave the keyboard to; see [`layer_shell`].
     on_demand_layer: Option<WlSurface>,
-    /// The last chat panel that was focused for appearing.
-    seen_chat_panel: Option<ObjectId>,
+    /// By namespace, the last chat panel and drawer that were focused for appearing.
+    seen_panels: HashMap<&'static str, ObjectId>,
     /// Tracks `xdg_popup` trees (menus, dropdowns, tooltips) and their positions.
     popups: PopupManager,
     /// Active `ext-session-lock-v1` lock surfaces while the session is locked.
@@ -378,6 +415,8 @@ pub struct HeadlessWaylandState {
     idle_lock_requests: u64,
     /// Most recently committed `wl_shm` pixel snapshots keyed by unique surface [`ObjectId`].
     shm_buffers: HashMap<ObjectId, CapturedShmBuffer>,
+    /// What the compositor spent its work on; see [`crate::perf_stats`].
+    pub(crate) perf: crate::perf_stats::PerfStats,
     /// Monotonic counter stamped onto newly captured `wl_shm` buffers for GPU texture caching.
     next_shm_revision: u64,
     /// Most recently committed GPU `dmabuf` buffers keyed by unique surface [`ObjectId`].
@@ -470,6 +509,7 @@ impl HeadlessWaylandState {
             xwayland_shell_state,
             xwm: None,
             x11_display: None,
+            x11_reader: None,
             pending_x11_selection_sends: Vec::new(),
             output,
             output_size: (logical_width, logical_height),
@@ -482,14 +522,17 @@ impl HeadlessWaylandState {
             start_time: Instant::now(),
             surface_dirty: true,
             redraw_hints: RedrawHints::default(),
+            frame_callbacks: frame_pacing::FrameCallbacks::default(),
             placeholder_ids: Vec::new(),
             toplevels: HashMap::new(),
             unmapped_toplevels: HashMap::new(),
+            fullscreen_on_map: std::collections::HashSet::new(),
+            shown_cover: None,
             x11_windows: HashMap::new(),
             layer_surfaces: Vec::new(),
             overdue_layer: None,
             on_demand_layer: None,
-            seen_chat_panel: None,
+            seen_panels: HashMap::new(),
             popups: PopupManager::default(),
             lock_surfaces: Vec::new(),
             session_locked: false,
@@ -502,6 +545,7 @@ impl HeadlessWaylandState {
             screen: crate::screen_power::ScreenPower::new(Instant::now()),
             idle_lock_requests: 0,
             shm_buffers: HashMap::new(),
+            perf: crate::perf_stats::PerfStats::default(),
             next_shm_revision: 0,
             dmabuf_buffers: HashMap::new(),
             retired_dmabuf_buffers: Vec::new(),
@@ -546,6 +590,17 @@ impl HeadlessWaylandState {
         for id in ids {
             self.core.unmap_window(id);
         }
+    }
+
+    /// The performance counters since they were last reported (see [`crate::perf_stats`]).
+    #[must_use]
+    pub const fn perf_stats(&self) -> &crate::perf_stats::PerfStats {
+        &self.perf
+    }
+
+    /// The performance counters, for backends to add to and to report.
+    pub const fn perf_stats_mut(&mut self) -> &mut crate::perf_stats::PerfStats {
+        &mut self.perf
     }
 
     /// Returns and clears whether a cheap redraw is needed (GPU buffer commit or cursor
@@ -910,25 +965,29 @@ impl HeadlessWaylandState {
     /// the logical position of each popup's *surface* origin.
     ///
     /// Same placement rule as Smithay's desktop renderer: window position + popup offset
-    /// (relative to the parent's window geometry) - the popup's own geometry origin.
+    /// (relative to the parent's window geometry) - the popup's own geometry origin. Behind a
+    /// fullscreen window there are none.
     fn visible_popups(&self) -> Vec<(WlSurface, Point<i32, Logical>)> {
         if self.session_locked || self.toplevels.is_empty() {
             return Vec::new();
         }
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let cover = self.fullscreen_cover();
         let mut out = Vec::new();
-        for want_floating in [false, true] {
+        for level in [0, 1] {
             for summary in &wm.windows {
-                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                if self.stack_level(summary, cover) != Some(level)
+                    || (summary.tag_mask & active_tags) == 0
+                {
                     continue;
                 }
                 let Some(tracked) = self.toplevels.values().find(|t| t.window_id == summary.id)
                 else {
                     continue;
                 };
-                let content = self.content_rect(summary.geometry);
-                let win_loc = Point::<i32, Logical>::from((content.x, content.y));
+                let client = self.client_rect(tracked.surface.wl_surface(), summary.geometry);
+                let win_loc = Point::<i32, Logical>::from((client.x, client.y));
                 for (popup, offset) in
                     PopupManager::popups_for_surface(tracked.surface.wl_surface())
                 {
@@ -963,7 +1022,7 @@ impl HeadlessWaylandState {
     /// `None` where a layer surface drawn above the popups takes the pointer.
     fn popup_under_pointer(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
         let (px, py) = self.pointer_pos;
-        if self.free_layer_under_pointer(px, py).is_some() {
+        if self.free_layer_under_pointer(px, py, true).is_some() {
             return None;
         }
         self.visible_popups()
@@ -1050,8 +1109,9 @@ impl HeadlessWaylandState {
                 && let Some(mask) = TagMask::from_tag(tag)
                 // An overlay drawn over the bar (a menu, a launcher) gets the click instead.
                 && self
-                    .free_layer_under_pointer(self.pointer_pos.0, self.pointer_pos.1)
+                    .free_layer_under_pointer(self.pointer_pos.0, self.pointer_pos.1, true)
                     .is_none()
+                && self.fullscreen_cover().is_none()
             {
                 self.core.view_tags(mask);
                 self.release_on_demand_layer();
@@ -1108,20 +1168,15 @@ impl HeadlessWaylandState {
     }
 
     /// Forwards a pointer scroll/axis event to the Wayland surface under the cursor.
-    pub fn handle_pointer_axis(&mut self, horiz: f64, vert: f64, source: AxisSource) {
+    pub fn handle_pointer_axis(&mut self, scroll: &Scroll) {
         let wakes = self.screens_dark();
         self.notify_input_activity();
         if wakes {
             return;
         }
-        let time = self.elapsed_ms();
-        let mut frame = AxisFrame::new(time).source(source);
-        if horiz.abs() > f64::EPSILON {
-            frame = frame.value(Axis::Horizontal, horiz);
-        }
-        if vert.abs() > f64::EPSILON {
-            frame = frame.value(Axis::Vertical, vert);
-        }
+        let Some(frame) = scroll.frame(self.elapsed_ms()) else {
+            return;
+        };
         let pointer = self.pointer.clone();
         pointer.axis(self, frame);
         pointer.frame(self);
@@ -1139,7 +1194,7 @@ impl HeadlessWaylandState {
         let (px, py) = self.pointer_pos;
         // 0. Other `top`/`overlay` layer surfaces (the `Super+R` menu) are drawn last, above
         // popups and everything else.
-        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py) {
+        if let Some((surface, origin)) = self.free_layer_under_pointer(px, py, true) {
             return Some(PointerHit::other(surface, origin));
         }
         if let Some((popup, origin)) = self.popup_under_pointer() {
@@ -1147,6 +1202,7 @@ impl HeadlessWaylandState {
         }
         let wm = self.core.export_wm_state();
         let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let cover = self.fullscreen_cover();
 
         // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.
         for x11 in self.x11_windows.values() {
@@ -1168,7 +1224,10 @@ impl HeadlessWaylandState {
 
         // 2. Top/bottom `wlr-layer-shell` status bar (`trellis-shell --layer-shell`) so
         // clickable & scrollable right-side widgets (Audio, Power, Tools) receive `wl_pointer`.
-        if let Some(ls) = self.trellis_bar_layer() {
+        // A fullscreen window covers it.
+        if cover.is_none()
+            && let Some(ls) = self.trellis_bar_layer()
+        {
             let bar_cfg = &self.core.config().bar;
             if bar_cfg.enabled {
                 let bar_h = f64::from(u32::from(bar_cfg.height_px));
@@ -1187,16 +1246,20 @@ impl HeadlessWaylandState {
             }
         }
 
-        // 3. Managed Wayland and XWayland windows (floating above tiled).
-        for want_floating in [true, false] {
+        // 3. Managed Wayland and XWayland windows (floating above tiled; or the fullscreen window
+        // and what rose above it).
+        for level in [1, 0] {
             for (tracked, summary) in self.toplevels_in_stack_order(&wm).into_iter().rev() {
-                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                if self.stack_level(summary, cover) != Some(level)
+                    || (summary.tag_mask & active_tags) == 0
+                {
                     continue;
                 }
                 if contains(summary.geometry, px, py) {
                     let geo_off = xdg_geometry_offset(&tracked.surface);
                     let root = tracked.surface.wl_surface().clone();
-                    return Some(self.window_hit(summary, root, geo_off));
+                    let client = self.client_rect(&root, summary.geometry);
+                    return Some(self.window_hit(summary.id, client, root, geo_off));
                 }
             }
             for x11 in self.x11_windows.values() {
@@ -1206,68 +1269,60 @@ impl HeadlessWaylandState {
                 let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) else {
                     continue;
                 };
-                if summary.floating != want_floating || (summary.tag_mask & active_tags) == 0 {
+                if self.stack_level(summary, cover) != Some(level)
+                    || (summary.tag_mask & active_tags) == 0
+                {
                     continue;
                 }
                 let Some(wl) = x11.surface.wl_surface() else {
                     continue;
                 };
                 if contains(summary.geometry, px, py) {
-                    return Some(self.window_hit(summary, wl, Point::from((0, 0))));
+                    let client = self.content_rect(summary.geometry);
+                    return Some(self.window_hit(summary.id, client, wl, Point::from((0, 0))));
                 }
             }
         }
-        None
+        // 4. `bottom`/`background` layer surfaces (the desktop widgets), under every window.
+        self.free_layer_under_pointer(px, py, false)
+            .map(|(surface, origin)| PointerHit::other(surface, origin))
     }
 
-    /// The hit on window `summary`, whose frame the pointer is in. On its border that is the
-    /// window but none of its surfaces: a client only hears about the pointer over its content.
+    /// Which windows to look at first: `1` for those above, `0` for those below, `None` for one
+    /// hidden behind `cover`.
+    fn stack_level(&self, window: &trellis_proto::WindowSummary, cover: Option<u64>) -> Option<u8> {
+        if cover.is_none() {
+            return Some(u8::from(window.floating));
+        }
+        if cover == Some(window.id) {
+            return Some(0);
+        }
+        self.core.is_above_fullscreen(window.id).then_some(1)
+    }
+
+    /// The hit on a window whose frame the pointer is in and whose client is at `client`. On the
+    /// border, or the black around a small fullscreen client, that is the window but none of
+    /// its surfaces: a client only hears about the pointer over its content.
     fn window_hit(
         &self,
-        summary: &trellis_proto::WindowSummary,
+        window: u64,
+        client: Rect,
         root: WlSurface,
         geometry_offset: Point<i32, Logical>,
     ) -> PointerHit {
-        let content = self.content_rect(summary.geometry);
         let (px, py) = self.pointer_pos;
-        let origin = Point::<i32, Logical>::from((content.x, content.y)) - geometry_offset;
+        let origin = Point::<i32, Logical>::from((client.x, client.y)) - geometry_offset;
         PointerHit {
-            window: Some(summary.id),
-            surface: contains(content, px, py).then(|| (root, origin.to_f64())),
-        }
-    }
-
-    /// Fires pending `wl_surface::frame` callbacks across all mapped surface trees (including
-    /// child subsurfaces) and releases any superseded GPU `dmabuf` buffers after presentation.
-    pub fn send_frame_callbacks(&mut self) {
-        let time_ms = self.elapsed_ms();
-        for tracked in self.toplevels.values() {
-            fire_surface_tree_frame_callbacks(tracked.surface.wl_surface(), time_ms);
-        }
-        for x11 in self.x11_windows.values() {
-            if let Some(wl) = x11.surface.wl_surface() {
-                fire_surface_tree_frame_callbacks(&wl, time_ms);
-            }
-        }
-        for ls in &self.layer_surfaces {
-            fire_surface_tree_frame_callbacks(ls.wl_surface(), time_ms);
-        }
-        for (popup, _) in self.visible_popups() {
-            fire_surface_tree_frame_callbacks(&popup, time_ms);
-        }
-        for lock in &self.lock_surfaces {
-            fire_surface_tree_frame_callbacks(lock.wl_surface(), time_ms);
-        }
-        for buf in self.retired_dmabuf_buffers.drain(..) {
-            buf.release();
+            window: Some(window),
+            surface: contains(client, px, py).then(|| (root, origin.to_f64())),
         }
     }
 
     /// Pushes every tiled/floating window's authoritative [`Rect`] from [`CompositorCore`]
     /// back to its Wayland `xdg_toplevel` or `XWayland` `X11Surface`.
     ///
-    /// A Wayland toplevel gets a `configure` only if its size or states (activated, tiled
-    /// edges) differ from what it was last sent, or if it has not had its first configure yet.
+    /// A Wayland toplevel gets a `configure` only if its size or states (activated, fullscreen,
+    /// tiled edges) differ from what it was last sent, or if it has not had its first configure yet.
     ///
     /// Every call also reports the layout to the layout transaction (see
     /// [`crate::transaction`]): resized tiled windows keep being drawn at their previous
@@ -1281,13 +1336,18 @@ impl HeadlessWaylandState {
                 let w = i32::try_from(content.width).unwrap_or(0);
                 let h = i32::try_from(content.height).unwrap_or(0);
                 let is_focused = wm.focused_window_id == Some(tracked.window_id);
-                let is_tiled = !summary.floating;
+                let is_tiled = !summary.floating && !summary.fullscreen;
                 tracked.surface.with_pending_state(|state| {
                     state.size = Some(Size::from((w, h)));
                     if is_focused {
                         state.states.set(xdg_toplevel::State::Activated);
                     } else {
                         state.states.unset(xdg_toplevel::State::Activated);
+                    }
+                    if summary.fullscreen {
+                        state.states.set(xdg_toplevel::State::Fullscreen);
+                    } else {
+                        state.states.unset(xdg_toplevel::State::Fullscreen);
                     }
                     for edge in [
                         xdg_toplevel::State::TiledLeft,
@@ -1348,6 +1408,9 @@ impl HeadlessWaylandState {
                             height: target.1,
                         },
                     );
+                }
+                if x11.surface.is_fullscreen() != summary.fullscreen {
+                    let _ = x11.surface.set_fullscreen(summary.fullscreen);
                 }
                 let _ = x11.surface.configure(x11_rect(content));
                 let _ = x11.surface.set_activated(is_focused);
@@ -1510,6 +1573,25 @@ impl HeadlessWaylandState {
     #[must_use]
     pub const fn has_dmabuf_global(&self) -> bool {
         self.dmabuf_global.is_some()
+    }
+
+    /// The `wl_shm` frame drawn for window `window_id`'s main surface right now (the saved
+    /// one while the window is a member of a pending layout transaction), if it has one.
+    #[must_use]
+    pub fn window_shm_buffer(&self, window_id: u64) -> Option<&CapturedShmBuffer> {
+        let surface_id = self
+            .toplevels
+            .iter()
+            .find_map(|(id, tracked)| (tracked.window_id == window_id).then(|| id.clone()))
+            .or_else(|| {
+                self.x11_windows.values().find_map(|x11| {
+                    x11.window_id
+                        .filter(|id| *id == window_id)
+                        .and_then(|_| x11.surface.wl_surface())
+                        .map(|wl| wl.id())
+                })
+            })?;
+        self.shm_for(&surface_id)
     }
 
     /// Returns `true` if `surface_id` currently owns a captured `wl_shm` buffer (used to prune
@@ -1724,98 +1806,6 @@ fn shm_physical_size_from_states(
     )
 }
 
-fn fire_surface_tree_frame_callbacks(root: &WlSurface, time_ms: u32) {
-    with_surface_tree_upward(
-        root,
-        (),
-        |_surf, _states, ()| TraversalAction::DoChildren(()),
-        |_surf, states, ()| {
-            let callbacks = {
-                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                let cbs = std::mem::take(&mut attrs.current().frame_callbacks);
-                drop(attrs);
-                cbs
-            };
-            for cb in callbacks {
-                cb.done(time_ms);
-            }
-        },
-        |_surf, _states, ()| true,
-    );
-}
-
-/// Largest accepted `wl_shm` buffer side (pixels).
-const MAX_SHM_DIMENSION: usize = 16_384;
-/// Largest accepted `wl_shm` buffer area: an 8K (7680x4320) frame with headroom.
-const MAX_SHM_PIXELS: usize = 40_000_000;
-
-fn capture_shm_buffer(buffer: &WlBuffer, buffer_scale: u32) -> Option<CapturedShmBuffer> {
-    with_buffer_contents(buffer, |ptr, pool_len, data| {
-        let width = usize::try_from(data.width).ok()?;
-        let height = usize::try_from(data.height).ok()?;
-        let stride = usize::try_from(data.stride).ok()?;
-        let offset = usize::try_from(data.offset).ok()?;
-
-        if width == 0 || height == 0 || stride < width.saturating_mul(4) {
-            return None;
-        }
-        // Each commit copies the whole buffer into compositor memory, so refuse absurd sizes
-        // (a client could otherwise make us allocate gigabytes per surface).
-        if width > MAX_SHM_DIMENSION
-            || height > MAX_SHM_DIMENSION
-            || width.saturating_mul(height) > MAX_SHM_PIXELS
-        {
-            warn!(width, height, "ignoring oversized wl_shm buffer");
-            return None;
-        }
-        let required_end = offset
-            .checked_add(stride.checked_mul(height.saturating_sub(1))?)?
-            .checked_add(width.checked_mul(4)?)?;
-        if required_end > pool_len {
-            return None;
-        }
-
-        let opaque_xrgb = match data.format {
-            wl_shm::Format::Xrgb8888 => true,
-            wl_shm::Format::Argb8888 => false,
-            _ => return None,
-        };
-
-        let mut rgba = Vec::with_capacity(width.saturating_mul(height).saturating_mul(4));
-        for row in 0..height {
-            let row_start = offset + row * stride;
-            for col in 0..width {
-                let px_off = row_start + col * 4;
-                // SAFETY: `required_end <= pool_len` was checked above, and we use volatile
-                // byte reads so concurrent client SHM mutations cannot create UB from `&[u8]`.
-                let (b, g, r, a) = unsafe {
-                    (
-                        std::ptr::read_volatile(ptr.add(px_off)),
-                        std::ptr::read_volatile(ptr.add(px_off + 1)),
-                        std::ptr::read_volatile(ptr.add(px_off + 2)),
-                        if opaque_xrgb {
-                            255
-                        } else {
-                            std::ptr::read_volatile(ptr.add(px_off + 3))
-                        },
-                    )
-                };
-                rgba.extend_from_slice(&[r, g, b, a]);
-            }
-        }
-
-        Some(CapturedShmBuffer {
-            width: u32::try_from(width).ok()?,
-            height: u32::try_from(height).ok()?,
-            buffer_scale: buffer_scale.max(1),
-            revision: 0,
-            rgba,
-        })
-    })
-    .ok()
-    .flatten()
-}
-
 impl BufferHandler for HeadlessWaylandState {
     fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
         self.dmabuf_buffers
@@ -1863,90 +1853,6 @@ impl DmabufHandler for HeadlessWaylandState {
 impl OutputHandler for HeadlessWaylandState {}
 
 impl HeadlessWaylandState {
-    fn ingest_surface_tree_buffers(&mut self, root: &WlSurface) {
-        let scale_i32 = i32::try_from(self.output_scale.max(1)).unwrap_or(1);
-        let mut updates: Vec<(ObjectId, Option<BufferAssignment>, u32)> = Vec::new();
-        with_surface_tree_upward(
-            root,
-            (),
-            |_surf, _states, ()| TraversalAction::DoChildren(()),
-            |surf, states, ()| {
-                self.output.enter(surf);
-                send_surface_state(surf, states, scale_i32, Transform::Normal);
-                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                let current = attrs.current();
-                let b_scale = u32::try_from(current.buffer_scale)
-                    .ok()
-                    .filter(|&s| s >= 1)
-                    .unwrap_or(1);
-                let assignment = current.buffer.take();
-                drop(attrs);
-                if assignment.is_some() {
-                    updates.push((surf.id(), assignment, b_scale));
-                }
-            },
-            |_surf, _states, ()| true,
-        );
-
-        // A transaction member keeps showing what it had when the transaction started.
-        let member = !updates.is_empty()
-            && self.layout_txn.is_pending()
-            && self
-                .window_id_for_surface_tree(root)
-                .is_some_and(|id| self.layout_txn.is_member(id));
-        for (surf_id, attached, buffer_scale) in updates {
-            if member {
-                self.save_member_buffer(&surf_id);
-            }
-            match attached {
-                Some(BufferAssignment::NewBuffer(buf)) => {
-                    if let Ok(dmabuf) = get_dmabuf(&buf) {
-                        let dmabuf_clone = dmabuf.clone();
-                        let _ = self.shm_buffers.remove(&surf_id);
-                        let replaced = self.dmabuf_buffers.insert(
-                            surf_id,
-                            CommittedDmabuf {
-                                dmabuf: dmabuf_clone,
-                                buffer: buf,
-                                buffer_scale,
-                            },
-                        );
-                        if let Some(old) = replaced {
-                            // A new frame of an existing GPU surface: only the GPU passes need
-                            // to run again; the CPU base frame is unchanged.
-                            self.retire_dmabuf(old.buffer);
-                            self.redraw_hints.gpu = true;
-                        } else {
-                            // First buffer of this surface: it may change what the base shows.
-                            self.surface_dirty = true;
-                        }
-                    } else {
-                        if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
-                            self.retire_dmabuf(old.buffer);
-                        }
-                        if let Some(mut captured) = capture_shm_buffer(&buf, buffer_scale) {
-                            self.next_shm_revision = self.next_shm_revision.wrapping_add(1).max(1);
-                            captured.revision = self.next_shm_revision;
-                            self.shm_buffers.insert(surf_id, captured);
-                            // Per-surface GPU SHM texture cache uploads only this surface;
-                            // the static CPU backdrop base never needs rebuilding on SHM commits.
-                            self.redraw_hints.gpu = true;
-                        }
-                        buf.release();
-                    }
-                }
-                Some(BufferAssignment::Removed) => {
-                    let _ = self.shm_buffers.remove(&surf_id);
-                    if let Some(old) = self.dmabuf_buffers.remove(&surf_id) {
-                        self.retire_dmabuf(old.buffer);
-                    }
-                    self.redraw_hints.gpu = true;
-                }
-                None => {}
-            }
-        }
-    }
-
     /// Maps a toplevel into [`CompositorCore`] at its initial commit, when its `app_id` and
     /// title are known, and sends its first configure.
     ///
@@ -2004,6 +1910,7 @@ impl HeadlessWaylandState {
             may_focus && !restored_now,
         );
         self.note_window_owner(window_id, owner);
+        let wants_fullscreen = self.fullscreen_on_map.remove(&surf_id);
         self.toplevels.insert(
             surf_id,
             TrackedToplevel {
@@ -2027,6 +1934,9 @@ impl HeadlessWaylandState {
             if may_focus {
                 self.core.focus_window(Some(window_id));
             }
+        }
+        if wants_fullscreen {
+            let _ = self.core.set_fullscreen(window_id, true);
         }
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
@@ -2249,6 +2159,7 @@ impl CompositorHandler for HeadlessWaylandState {
         }
         let _ = self.shm_buffers.remove(&id);
         let _ = self.unmapped_toplevels.remove(&id);
+        let _ = self.fullscreen_on_map.remove(&id);
         if let Some(committed) = self.dmabuf_buffers.remove(&id)
             && committed.buffer.is_alive()
         {
@@ -2296,7 +2207,7 @@ impl CompositorHandler for HeadlessWaylandState {
         {
             self.configure_free_layer(&ls);
             self.recompute_layer_insets();
-            self.focus_new_chat_panel(&ls);
+            self.focus_new_panel(&ls);
             self.refresh_exclusive_layer_focus();
             self.surface_dirty = true;
         } else if let Some(ls) = self
@@ -2362,6 +2273,22 @@ impl XdgShellHandler for HeadlessWaylandState {
         self.sync_toplevel_metadata(&surface);
     }
 
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        self.request_fullscreen(&surface, true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.request_fullscreen(&surface, false);
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.send_configure_if_mapped(&surface);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.send_configure_if_mapped(&surface);
+    }
+
     fn popup_destroyed(&mut self, surface: PopupSurface) {
         self.purge_surface_tree_buffers(surface.wl_surface());
         self.popups.cleanup();
@@ -2397,6 +2324,7 @@ impl XdgShellHandler for HeadlessWaylandState {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let surf_id = surface.wl_surface().id();
         let _ = self.unmapped_toplevels.remove(&surf_id);
+        let _ = self.fullscreen_on_map.remove(&surf_id);
         let _ = self.remove_tracked_toplevel(surface.wl_surface());
     }
 }
@@ -2888,6 +2816,11 @@ pub struct HeadlessWaylandServer {
     /// Terminal process ID -> its `shpool` session, so closing the window ends the session and
     /// a reload can reattach it.
     terminal_sessions: HashMap<u32, String>,
+    /// Terminals opened for a command the user approved. A reload treats them as terminals
+    /// whatever they call themselves: started again as applications they would run it again.
+    command_terminals: std::collections::HashSet<u32>,
+    /// The terminal and shell for those, if not the user's own (tests).
+    command_programs: Option<(String, String)>,
     /// Session terminals that have mapped a window. Only these end their session when they
     /// exit; a terminal that never came up (e.g. a failed reattach) leaves the shell alive.
     terminal_mapped: std::collections::HashSet<u32>,
@@ -2920,6 +2853,12 @@ pub struct HeadlessWaylandServer {
     /// Program run for the `Super+Space` chat panel, and the link to the running one.
     chat_panel_program: PathBuf,
     chat_panel: chat_panel::ChatPanelLink,
+    /// Program that locks the session, and the power menu's state.
+    locker_program: PathBuf,
+    power_menu: power_menu::PowerMenuLink,
+    power_press: power_press::ButtonLink,
+    /// Tells logind whether the session is locked; live backends only.
+    locked_hint: Option<LockedHint>,
 }
 
 /// A saved GUI app whose relaunch waits for the old instance (`old_pid`) to exit, or until
@@ -3035,6 +2974,8 @@ impl HeadlessWaylandServer {
             xwayland_spawned: false,
             terminal_persistence: false,
             terminal_sessions: HashMap::new(),
+            command_terminals: std::collections::HashSet::new(),
+            command_programs: None,
             terminal_mapped: std::collections::HashSet::new(),
             deferred_launches: Vec::new(),
             session_kills: Vec::new(),
@@ -3049,6 +2990,10 @@ impl HeadlessWaylandServer {
             inspected_clients: std::collections::HashSet::new(),
             shpool_program: PathBuf::from("shpool"),
             chat_panel: chat_panel::ChatPanelLink::default(),
+            locker_program: PathBuf::from("trellis-shell"),
+            power_menu: power_menu::PowerMenuLink::default(),
+            power_press: power_press::ButtonLink::default(),
+            locked_hint: None,
         })
     }
 
@@ -3265,6 +3210,9 @@ impl HeadlessWaylandServer {
                 self.hide_chat_panel();
                 self.spawn_drawer();
             }
+            ActionOutcome::ToggleWidgetsRequested => {
+                self.spawn_shell("--toggle-widgets", WIDGETS_SHORTCUT);
+            }
             ActionOutcome::LockSessionRequested => {
                 self.spawn_screen_locker();
             }
@@ -3272,6 +3220,7 @@ impl HeadlessWaylandServer {
                 self.state.apply_stay_awake(cmd);
                 self.state.surface_dirty = true;
             }
+            ActionOutcome::PowerMenuRequested => self.open_power_menu(),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("safe_mode") => {
                 self.spawn_safe_shell();
@@ -3415,8 +3364,11 @@ impl HeadlessWaylandServer {
             // A Trellis shpool session identifies a terminal regardless of its app_id.
             let owns_session =
                 u32::try_from(pid).is_ok_and(|p| self.terminal_sessions.contains_key(&p));
+            let ran_command = u32::try_from(pid).is_ok_and(|p| self.command_terminals.contains(&p));
             let in_app_scope = crate::autostart::unit::pid_in_trellis_app_scope(pid);
-            let Some(kind) = crate::reload::saved_as(&app_lower, owns_session, in_app_scope) else {
+            let Some(kind) =
+                crate::reload::saved_as(&app_lower, owns_session || ran_command, in_app_scope)
+            else {
                 continue;
             };
             if kind == crate::reload::SavedAs::Terminal {
@@ -4021,8 +3973,14 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Spawns the Rhai `UiNode` slide-out drawer (`Super+D`) via `trellis-shell --drawer`.
+    /// Opens the drawer of the user's widgets ([`DRAWER_SHORTCUT`]) with `trellis-shell --drawer`; a
+    /// drawer that is open already closes.
     pub fn spawn_drawer(&mut self) {
+        self.spawn_shell("--drawer", DRAWER_SHORTCUT);
+    }
+
+    /// Starts `trellis-shell` with `option`, because the user pressed `shortcut`.
+    fn spawn_shell(&mut self, option: &str, shortcut: &str) {
         if self.spawns_frozen {
             return;
         }
@@ -4030,8 +3988,8 @@ impl HeadlessWaylandServer {
             .socket_path
             .parent()
             .unwrap_or_else(|| Path::new("/tmp"));
-        let mut cmd = Command::new("trellis-shell");
-        cmd.arg("--drawer")
+        let mut cmd = Command::new(&self.chat_panel_program);
+        cmd.arg(option)
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_RUNTIME_DIR", runtime_dir)
             .env("XDG_SESSION_TYPE", "wayland")
@@ -4043,11 +4001,14 @@ impl HeadlessWaylandServer {
         }
         match cmd.spawn() {
             Ok(child) => {
-                info!(pid = child.id(), "spawned Super+D Trellis Rhai drawer");
+                info!(pid = child.id(), shortcut, option, "started trellis-shell");
                 self.spawned_children.push(child);
             }
             Err(err) => {
-                warn!(error = %err, "failed to launch Super+D Trellis Rhai drawer");
+                warn!(
+                    error = %err,
+                    shortcut, option, "failed to start trellis-shell"
+                );
             }
         }
     }
@@ -4061,13 +4022,14 @@ impl HeadlessWaylandServer {
         if self.spawns_frozen || self.state.is_session_locked() {
             return;
         }
-        if !self.spawn_locker_binary("trellis-shell") {
+        let locker = self.locker_program.clone();
+        if !self.spawn_locker_binary(&locker) {
             warn!("falling back to trellis-safe-shell --lock after primary locker spawn failure");
-            let _ = self.spawn_locker_binary("trellis-safe-shell");
+            let _ = self.spawn_locker_binary(Path::new("trellis-safe-shell"));
         }
     }
 
-    fn spawn_locker_binary(&mut self, bin: &str) -> bool {
+    fn spawn_locker_binary(&mut self, bin: &Path) -> bool {
         let runtime_dir = self
             .socket_path
             .parent()
@@ -4082,12 +4044,12 @@ impl HeadlessWaylandServer {
             .stderr(Stdio::null());
         match cmd.spawn() {
             Ok(child) => {
-                info!(pid = child.id(), locker = bin, "spawned session locker");
+                info!(pid = child.id(), locker = %bin.display(), "spawned session locker");
                 self.spawned_children.push(child);
                 true
             }
             Err(err) => {
-                warn!(error = %err, locker = bin, "failed to launch session locker");
+                warn!(error = %err, locker = %bin.display(), "failed to launch session locker");
                 false
             }
         }
@@ -4167,6 +4129,31 @@ impl HeadlessWaylandServer {
         self.spawn_terminal_session(cwd, None)
     }
 
+    /// `bin` with the environment of this compositor's clients and no standard streams.
+    fn terminal_command(&self, bin: &str) -> Command {
+        let runtime_dir = self
+            .socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let mut cmd = Command::new(bin);
+        cmd.env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+            .env("MOZ_ENABLE_WAYLAND", "1")
+            .env("QT_QPA_PLATFORM", "wayland;xcb")
+            .env("QT_WAYLAND_RECONNECT", "1")
+            .env("GDK_BACKEND", "wayland,x11")
+            .env("SDL_VIDEODRIVER", "wayland")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(ref disp) = self.state.x11_display {
+            cmd.env("DISPLAY", disp);
+        }
+        cmd
+    }
+
     /// Spawns a terminal, returning its PID.
     ///
     /// With terminal persistence enabled (and `shpool` installed) the terminal runs
@@ -4183,10 +4170,6 @@ impl HeadlessWaylandServer {
         let wanted_session = self
             .terminal_persistence
             .then(|| session.map_or_else(crate::persistence::new_session_name, str::to_owned));
-        let runtime_dir = self
-            .socket_path
-            .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
         let mut candidates: Vec<String> = Vec::new();
         if let Ok(term) = std::env::var("TERMINAL")
             && !term.trim().is_empty()
@@ -4205,24 +4188,9 @@ impl HeadlessWaylandServer {
                 continue;
             }
             let session_name = wanted_session.clone().filter(|_| supports);
-            let mut cmd = Command::new(&bin);
+            let mut cmd = self.terminal_command(&bin);
             if let Some(ref name) = session_name {
                 cmd.args(crate::persistence::terminal_args_for_session(&bin, name));
-            }
-            cmd.env("WAYLAND_DISPLAY", &self.socket_name)
-                .env("XDG_RUNTIME_DIR", runtime_dir)
-                .env("XDG_SESSION_TYPE", "wayland")
-                .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
-                .env("MOZ_ENABLE_WAYLAND", "1")
-                .env("QT_QPA_PLATFORM", "wayland;xcb")
-                .env("QT_WAYLAND_RECONNECT", "1")
-                .env("GDK_BACKEND", "wayland,x11")
-                .env("SDL_VIDEODRIVER", "wayland")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Some(ref disp) = self.state.x11_display {
-                cmd.env("DISPLAY", disp);
             }
             if let Some(dir) = cwd {
                 cmd.current_dir(dir);
@@ -4317,24 +4285,8 @@ impl HeadlessWaylandServer {
     ///
     /// # Errors
     /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
-    pub fn handle_pointer_axis(
-        &mut self,
-        horiz: f64,
-        vert: f64,
-        source: AxisSource,
-    ) -> Result<(), HeadlessError> {
-        self.state.handle_pointer_axis(horiz, vert, source);
-        self.display.flush_clients()?;
-        Ok(())
-    }
-
-    /// Fires pending `wl_surface::frame` callbacks and flushes clients so apps like `foot`
-    /// repaint smoothly after every frame.
-    ///
-    /// # Errors
-    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
-    pub fn send_frame_callbacks(&mut self) -> Result<(), HeadlessError> {
-        self.state.send_frame_callbacks();
+    pub fn handle_pointer_axis(&mut self, scroll: &Scroll) -> Result<(), HeadlessError> {
+        self.state.handle_pointer_axis(scroll);
         self.display.flush_clients()?;
         Ok(())
     }
@@ -4370,6 +4322,7 @@ impl HeadlessWaylandServer {
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         for pid in exited {
             let _ = self.relaunched_apps.remove(&pid);
+            let _ = self.command_terminals.remove(&pid);
             // A child that exited without mapping must not leave its restore slot behind for
             // a reused PID to fall into.
             if let Ok(pid_i32) = i32::try_from(pid) {
@@ -4414,8 +4367,12 @@ impl HeadlessWaylandServer {
         let _ = self.display.dispatch_clients(&mut self.state)?;
         self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
+        if let Some(hint) = &mut self.locked_hint {
+            hint.sync(self.state.is_session_locked(), Instant::now());
+        }
         self.state.tick_look();
         self.sync_chat_panel();
+        self.sync_power_menu();
         self.poll_stay_awake_trigger();
         self.state.refresh_idle_inhibit();
         let idle_lock = self.state.tick_idle_notifications();
@@ -4428,6 +4385,13 @@ impl HeadlessWaylandServer {
         }
         self.display.flush_clients()?;
         Ok(())
+    }
+
+    /// Keeps the `LockedHint` of the session on `bus` in step with the lock screen
+    /// ([`crate::locked_hint`]). Only `--drm` calls this with the real logind; tests pass a
+    /// stand-in's bus.
+    pub fn enable_locked_hint(&mut self, bus: LogindBus) {
+        self.locked_hint = Some(LockedHint::new(bus));
     }
 
     /// Binds the trusted capture socket next to the Wayland socket (named by

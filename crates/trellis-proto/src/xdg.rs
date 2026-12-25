@@ -1,7 +1,7 @@
 //! XDG Base Directory resolution shared by every Trellis binary.
 //!
-//! Follows the [XDG Base Directory specification]: `$XDG_CONFIG_HOME` / `$XDG_STATE_HOME` are
-//! used only when set to an **absolute** path (a relative or empty value is ignored, as the
+//! Follows the [XDG Base Directory specification]: `$XDG_CONFIG_HOME`, `$XDG_STATE_HOME`
+//! and `$XDG_DATA_HOME` are used only when set to an **absolute** path (a relative or empty value is ignored, as the
 //! specification requires), otherwise `$HOME/.config` / `$HOME/.local/state`. `HOME` must
 //! itself be absolute to be used.
 //!
@@ -21,6 +21,8 @@ pub enum BaseDir {
     /// `$XDG_STATE_HOME`, default `$HOME/.local/state`: data that persists but isn't config
     /// (queues, checkpoints, sandboxes).
     State,
+    /// `$XDG_DATA_HOME`, default `$HOME/.local/share`: the user's own data (the tool archive).
+    Data,
 }
 
 impl BaseDir {
@@ -30,6 +32,7 @@ impl BaseDir {
         match self {
             Self::Config => "XDG_CONFIG_HOME",
             Self::State => "XDG_STATE_HOME",
+            Self::Data => "XDG_DATA_HOME",
         }
     }
 
@@ -39,6 +42,7 @@ impl BaseDir {
         match self {
             Self::Config => ".config",
             Self::State => ".local/state",
+            Self::Data => ".local/share",
         }
     }
 }
@@ -97,7 +101,7 @@ mod tests {
 
     #[test]
     fn absolute_xdg_wins_and_relative_or_empty_is_ignored() {
-        for kind in [BaseDir::Config, BaseDir::State] {
+        for kind in [BaseDir::Config, BaseDir::State, BaseDir::Data] {
             let fallback = PathBuf::from("/h")
                 .join(kind.home_default())
                 .join("trellis/f.toml");

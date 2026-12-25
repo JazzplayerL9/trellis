@@ -23,15 +23,18 @@
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
 //! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
-//!   with a bounded reader; **[`ai_voice_config`]** is the `[ai.voice]` section.
+//!   with a bounded reader; **[`ai_voice_config`]** is the `[ai.voice]` section and
+//!   **[`ai_memory_config`]** the `[ai.memory]` one.
 //! - **Chat panel signals ([`chat_signal`]):** the datagrams the compositor toggles the chat
 //!   panel with, and where its socket lives.
+//! - **Claude Code runs ([`claude_cli`]):** what every headless run of the `claude` program shares.
 //! - **Voice pipe ([`speech`]):** the lines between the chat panel and `trellis-speak`.
 //! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
 //!   expander for every launcher (`Super+R`, session autostart).
 //!
 //! - **AI actions ([`ai_actions`]):** the closed list of things the desktop's AI may do, the
 //!   `[ai.actions]` permission groups, and the audit-log entry.
+//! - **Power menu ([`power_menu`]):** the lines between the compositor and its power menu.
 //! - **Installed applications ([`desktop_apps`]):** finding an application by desktop-file id.
 //!
 //! ## What This Crate Intentionally Does NOT Own
@@ -42,10 +45,15 @@
 
 pub mod ai_actions;
 pub mod ai_events;
+pub mod ai_memory_config;
 pub mod ai_voice_config;
 pub mod capture;
 pub mod chat_signal;
+pub mod claude_cli;
+pub mod clock;
 pub mod config;
+pub mod confirm;
+pub mod conjure;
 pub mod contracts;
 pub mod daylight;
 pub mod desktop_apps;
@@ -58,12 +66,15 @@ pub mod line_reader;
 pub mod look_config;
 pub mod notifications_config;
 pub mod power;
+pub mod power_menu;
 pub mod runtime_paths;
 pub mod session_config;
 pub mod speech;
 pub mod state;
 pub mod stay_awake;
+pub mod terminal_command;
 pub mod tool_lifecycle;
+pub mod widget_tool;
 pub mod xdg;
 pub mod zone_place;
 
@@ -73,7 +84,7 @@ pub use ai_actions::{
 };
 pub use config::{
     DEFAULT_CLOCK_FORMAT, DEFAULT_WORKSHOP_NOTE_COMMAND, DisplayConfig, TrellisConfig,
-    WorkshopConfig, format_clock, is_valid_clock_format,
+    WorkshopConfig, format_clock, is_twelve_hour_clock, is_valid_clock_format,
 };
 pub use contracts::{CURRENT_PROTOCOL_VERSION, CompositorBackend, ConfigStore, ProtocolVersion};
 pub use error::ProtoError;

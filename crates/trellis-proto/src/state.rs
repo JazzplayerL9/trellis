@@ -139,6 +139,20 @@ pub struct WmState {
     pub windows: Vec<WindowSummary>,
 }
 
+impl WmState {
+    /// The fullscreen window that covers `output` now, if there is one: it is on a tag shown
+    /// there. While it does, the bar and every `top` layer surface that takes no keyboard are
+    /// hidden behind it. The compositor shows at most one such window per output.
+    #[must_use]
+    pub fn fullscreen_window_on(&self, output: &str) -> Option<u64> {
+        let shown = self.outputs.iter().find(|o| o.name == output)?;
+        self.windows
+            .iter()
+            .find(|w| w.fullscreen && w.output == output && (w.tag_mask & shown.selected_tags) != 0)
+            .map(|w| w.id)
+    }
+}
+
 /// What caused Privacy Blackout Mode to be active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -167,6 +181,15 @@ pub struct PrivacyState {
     /// protocol 0.1.2; `false` from older compositors.
     #[serde(default)]
     pub session_locked: bool,
+}
+
+impl PrivacyState {
+    /// Whether what is the user's own must not be shown or changed: Privacy Blackout, or a
+    /// locked session, which need not be one.
+    #[must_use]
+    pub const fn hides_content(&self) -> bool {
+        self.active || self.session_locked
+    }
 }
 
 /// Active AI backend mode surfaced in the status bar pill (`ai.*`).

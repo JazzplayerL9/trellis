@@ -39,6 +39,18 @@
 //! only the desktop's tool was sent to the API and the login was still used. The flags are
 //! described in the CLI reference (`code.claude.com/docs/en/cli-reference`).
 //!
+//! Two things those flags leave on are turned off through the environment
+//! ([`trellis_proto::claude_cli::ISOLATION_ENV`]): Claude Code's own memory, a file any program of
+//! the user can write and which loaded into every conversation, and `CLAUDE.md` files.
+//!
+//! # When the tools are not the expected ones
+//! Every line goes through [`trellis_proto::claude_cli::ToolCheck`] before anything in it is
+//! passed on. A tool Trellis did not allow stops the run. If the model has not said anything
+//! yet, the question is asked once more with that tool denied by name, so a Claude Code update
+//! that adds a harmless tool costs a moment and not the answer. If that does not help, or the
+//! tool was used, the user is told its name, and can accept it with `[ai.claude]
+//! accept_tools`.
+//!
 //! `--max-turns` is not in `claude --help` of 2.1.357 but in the CLI reference, and that
 //! version accepts it (it asks for the missing number, where an unknown flag is an error).
 //!
@@ -47,11 +59,13 @@
 //! usage-limit message ("Invalid API key · Please run /login", "usage limit reached"), is
 //! unavailable, so the chain may try the next provider; see [`crate::chain`].
 
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+use trellis_proto::claude_cli::{ISOLATION_ENV, ToolCheck, UnexpectedTools, config_dir};
 
+use crate::mcp_config::{McpConfig, ServerEntry};
 use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
@@ -104,6 +118,8 @@ pub struct ClaudeProvider {
     pub workshop: Option<WorkshopServer>,
     /// Model alias or id, or `None` for Claude Code's default.
     pub model: Option<String>,
+    /// Tools the user puts up with although Trellis did not ask for them (`accept_tools`).
+    pub accept_tools: Vec<String>,
 }
 
 impl ClaudeProvider {
@@ -115,53 +131,47 @@ impl ClaudeProvider {
             desktop,
             workshop: None,
             model: None,
+            accept_tools: Vec::new(),
         }
     }
 
     /// `--allowedTools`: the one server's tools by name, never a wildcard.
-    fn allow_list(&self) -> String {
+    fn allow_list(&self) -> Vec<String> {
         if let Some(workshop) = &self.workshop {
-            return workshop.allow_list().join(",");
+            return workshop.allow_list();
         }
         self.desktop
             .tool_names()
             .iter()
             .map(|tool| format!("mcp__{SERVER_NAME}__{tool}"))
-            .collect::<Vec<_>>()
-            .join(",")
+            .collect()
     }
 
-    /// The `--mcp-config` with the one server of this chat, and what the model is told.
-    fn server(&self) -> (String, String) {
+    /// The one server of this chat.
+    fn server(&self) -> ServerEntry {
+        self.workshop
+            .as_ref()
+            .map_or_else(|| self.desktop.entry(), WorkshopServer::entry)
+    }
+
+    /// What the model is told.
+    fn prompt(&self) -> String {
         self.workshop.as_ref().map_or_else(
-            || {
-                (
-                    mcp_config(
-                        SERVER_NAME,
-                        &self.desktop.program,
-                        &self.desktop.command_args(),
-                    ),
-                    system_prompt(&self.desktop.actions),
-                )
-            },
-            |workshop| {
-                (
-                    mcp_config(
-                        trellis_workbench::SERVER_NAME,
-                        &workshop.program,
-                        &workshop.args,
-                    ),
-                    workshop.prompt().to_owned(),
-                )
-            },
+            || system_prompt(&self.desktop.actions),
+            |workshop| workshop.prompt().to_owned(),
         )
     }
 
     /// Arguments for `claude`. The prompt goes on stdin, so no user text is ever parsed as a
-    /// flag.
+    /// flag. `denied` are tools to refuse besides [`DISALLOWED_TOOLS`]; `mcp` is what
+    /// [`McpConfig::value`] says.
     #[must_use]
-    pub fn args(&self, resume: Option<&str>) -> Vec<OsString> {
-        let (mcp_config, prompt) = self.server();
+    pub fn args(&self, resume: Option<&str>, denied: &[String], mcp: &OsStr) -> Vec<OsString> {
+        let denied: Vec<&str> = DISALLOWED_TOOLS
+            .iter()
+            .copied()
+            .chain(denied.iter().map(String::as_str))
+            .collect();
         let mut args: Vec<OsString> = vec![
             "--print".into(),
             "--output-format".into(),
@@ -169,13 +179,13 @@ impl ClaudeProvider {
             "--verbose".into(),
             "--include-partial-messages".into(),
             "--mcp-config".into(),
-            mcp_config.into(),
+            mcp.into(),
             "--allowedTools".into(),
-            self.allow_list().into(),
+            self.allow_list().join(",").into(),
             "--disallowedTools".into(),
-            DISALLOWED_TOOLS.join(",").into(),
+            denied.join(",").into(),
             "--append-system-prompt".into(),
-            prompt.into(),
+            self.prompt().into(),
             "--max-turns".into(),
             MAX_TURNS.into(),
         ];
@@ -187,6 +197,39 @@ impl ClaudeProvider {
             args.extend(["--model".into(), model.into()]);
         }
         args
+    }
+
+    /// One run. `Ok(Err(_))` if it was stopped for having a tool Trellis did not allow.
+    fn run_once(
+        &self,
+        run: &ProcessRun<'_>,
+        watch: &Watch,
+        on_event: &mut dyn FnMut(&BrainEvent),
+    ) -> Result<Result<Outcome, UnexpectedTools>, ProviderError> {
+        let mut allowed = self.allow_list();
+        allowed.extend(self.accept_tools.iter().cloned());
+        let mut check = ToolCheck::new(allowed, config_dir(|name| std::env::var_os(name)));
+        let mut unexpected = None;
+        let mut outcome = None;
+        let ended = stream_process(run, watch, |line| {
+            let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+                return Ok(());
+            };
+            if let Err(tools) = check.line(&value) {
+                let stopped = ProviderError::Failed(tools.to_string());
+                unexpected = Some(tools);
+                return Err(stopped);
+            }
+            for event in events_in(&value) {
+                on_event(&event);
+                outcome = outcome_of(&event).or_else(|| outcome.take());
+            }
+            Ok(())
+        });
+        if let Some(tools) = unexpected {
+            return Ok(Err(tools));
+        }
+        outcome.map_or_else(|| Err(no_result("claude", &ended?)), |done| Ok(Ok(done)))
     }
 }
 
@@ -202,48 +245,46 @@ impl Provider for ClaudeProvider {
         watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
+        let mcp = McpConfig::new(&self.server()).map_err(|e| {
+            ProviderError::Failed(format!("writing the MCP server's configuration: {e}"))
+        })?;
         ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
-            let mut outcome = None;
-            let run = ProcessRun {
-                program: &self.claude,
-                args: self.args(resume),
-                cwd: store.dir(),
-                stdin: prompt.as_bytes(),
+            let ask = |denied: &[String], on_event: &mut dyn FnMut(&BrainEvent)| {
+                let run = ProcessRun {
+                    program: &self.claude,
+                    args: self.args(resume, denied, mcp.value()),
+                    cwd: store.dir(),
+                    env: &ISOLATION_ENV,
+                    stdin: prompt.as_bytes(),
+                };
+                self.run_once(&run, watch, on_event)
             };
-            let end = stream_process(&run, watch, |line| {
-                for event in parse_line(line) {
-                    on_event(&event);
-                    outcome = outcome_of(&event).or_else(|| outcome.take());
-                }
-                Ok(())
-            })?;
-            outcome.ok_or_else(|| no_result("claude", &end))
+            let mut answer = ask(&[], on_event)?;
+            if let Err(tools) = &answer
+                && tools.can_retry_without()
+                && watch.stopped().is_none()
+            {
+                tracing::warn!("{tools}; asking again without it");
+                answer = ask(&tools.names, on_event)?;
+            }
+            answer.map_err(|tools| {
+                ProviderError::Failed(format!("{tools} under [ai.claude] in trellis.toml."))
+            })
         })
     }
-}
-
-/// The `--mcp-config` JSON that loads only the server `program`, called `name`.
-#[must_use]
-pub fn mcp_config(name: &str, program: &Path, args: &[String]) -> String {
-    json!({
-        "mcpServers": {
-            name: {
-                "type": "stdio",
-                "command": program,
-                "args": args,
-            }
-        }
-    })
-    .to_string()
 }
 
 /// The events in one line of Claude Code's `stream-json` output. Lines it does not
 /// understand (hooks, tool input pieces, tool results, rate-limit notices) yield nothing.
 #[must_use]
 pub fn parse_line(line: &str) -> Vec<BrainEvent> {
-    let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
-        return Vec::new();
-    };
+    serde_json::from_str::<Value>(line.trim())
+        .map(|value| events_in(&value))
+        .unwrap_or_default()
+}
+
+/// The events in one line, already parsed.
+fn events_in(value: &Value) -> Vec<BrainEvent> {
     let str_at = |pointer: &str| {
         value
             .pointer(pointer)
@@ -319,12 +360,16 @@ fn content_event(block: &Value) -> Option<BrainEvent> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use trellis_proto::ActionGroup;
 
     fn args_of(provider: &ClaudeProvider, resume: Option<&str>) -> Vec<String> {
+        let config = McpConfig::new(&provider.desktop);
+        let mcp = config.as_ref().map(McpConfig::value).unwrap_or_default();
         provider
-            .args(resume)
+            .args(resume, &[], mcp)
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
@@ -342,6 +387,7 @@ mod tests {
             DesktopServer {
                 program: "/usr/bin/trellis-desktop-mcp".into(),
                 args: vec!["--capture-socket".into(), "/run/x".into()],
+                question: None,
                 actions: Vec::new(),
             },
         );
@@ -400,6 +446,12 @@ mod tests {
         assert_eq!(
             after(&args, "--disallowedTools"),
             Some("Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Artifact")
+        );
+        let without: Vec<OsString> = provider.args(None, &["NewThing".to_owned()], "{}".as_ref());
+        assert!(
+            without
+                .iter()
+                .any(|a| a.to_string_lossy().ends_with(",Artifact,NewThing"))
         );
         assert_eq!(after(&args, "--resume"), None);
         assert_eq!(after(&args, "--model"), None);

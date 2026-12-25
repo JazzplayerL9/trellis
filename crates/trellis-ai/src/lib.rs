@@ -3,6 +3,7 @@
 //! * [`mcp_server`]: the desktop served to the model over MCP (`trellis-desktop-mcp`);
 //! * [`desktop`]: the live desktop behind it (supervisor state, compositor captures);
 //! * [`action_tools`]: the tools that change the desktop, as far as `[ai.actions]` allows;
+//! * [`conjure_tools`], [`conjure_cli`]: desktop widgets, for the model and for `trellis-conjure`;
 //! * [`action_log`]: reading the audit log of those changes;
 //! * [`provider`]: the provider-neutral [`provider::BrainEvent`] stream and the
 //!   [`provider::Provider`] trait every caller uses;
@@ -12,8 +13,10 @@
 //! * [`events`]: the chain as versioned JSON lines (`ask --events`), for the chat panel;
 //! * [`watch`]: stops a running provider when the user locks or turns on Privacy Blackout;
 //! * [`run`]: remembered conversations, one per provider, and running CLI providers;
-//! * [`workshop`]: the separate chat about one project folder, without the desktop;
-//! * [`image`]: screenshots scaled and encoded for the model.
+//! * [`workshop`]: the separate chat about one project folder, without the desktop or memory;
+//! * [`image`]: screenshots scaled and encoded for the model;
+//! * [`memory`]: what it knows about the user across conversations, whichever provider
+//!   answers, and the rules that keep a fooled model from writing it.
 //!
 //! It owns talking to models, showing them the desktop and offering them its actions. It does
 //! not own carrying those out (the supervisor decides and logs, the compositor acts; see
@@ -26,13 +29,17 @@ pub mod action_log;
 pub mod action_tools;
 pub mod chain;
 pub mod claude;
+pub mod conjure_cli;
+pub mod conjure_tools;
 pub mod desktop;
 pub mod desktop_client;
 pub mod events;
 pub mod gemini;
 pub mod image;
 pub mod local;
+pub mod mcp_config;
 pub mod mcp_server;
+pub mod memory;
 pub mod provider;
 pub mod run;
 pub mod settings;

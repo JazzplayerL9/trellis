@@ -19,6 +19,10 @@ path = "src/bin/trellis_ai.rs"
 name = "trellis-desktop-mcp"
 path = "src/bin/trellis_desktop_mcp.rs"
 
+[[bin]]
+name = "trellis-conjure"
+path = "src/bin/trellis_conjure.rs"
+
 [dependencies]
 base64.workspace = true
 chrono.workspace = true

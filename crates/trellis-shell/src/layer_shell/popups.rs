@@ -3,11 +3,12 @@
 //!
 //! Both overlays are small layer surfaces that exist only while they show something, never take
 //! the keyboard, and set an input region: the cards for the notification stack, nothing at all
-//! for the on-screen display. [`LayerBarState::sync_popups`] runs on every pass of the shell's
-//! loop, compares state and redraws only on a change.
+//! for the on-screen display. [`LayerBarState::sync_popups`] runs on every pass of the bar's
+//! loop ([`crate::bar_loop`]), compares state and redraws only on a change.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use smithay_client_toolkit::compositor::{CompositorState, Region};
 use smithay_client_toolkit::seat::pointer::{
@@ -186,6 +187,17 @@ impl Popups {
         self.backlight = BacklightWatch::new(backlight_root);
     }
 
+    /// The brightness of a screen was set.
+    pub(super) const fn brightness_changed(&mut self) {
+        self.backlight.changed();
+    }
+
+    /// Time until the on-screen display has to go; `None` while there is none.
+    pub(super) fn time_left(&self) -> Option<Duration> {
+        self.osd_drawn.as_ref()?;
+        Some(self.osd.ends_at()?.saturating_sub((self.clock)()))
+    }
+
     /// The bell to draw in the bar: only while this shell is the notification daemon.
     pub(super) fn badge(&self) -> Option<Badge> {
         self.notify
@@ -292,7 +304,7 @@ impl LayerBarState {
             && let Some(notify) = &self.popups.notify
         {
             let _ = notify.with(|center, now| {
-                let timeout = std::time::Duration::from_secs(told.1.timeout_secs.into());
+                let timeout = Duration::from_secs(told.1.timeout_secs.into());
                 center.configure(timeout, told.1.max_visible.into());
                 center.set_locked(now, told.0);
             });
@@ -386,7 +398,8 @@ impl LayerBarState {
             place(&overlay.layer);
             overlay.resize(size);
         } else {
-            let overlay = self.create_overlay(NOTIFICATIONS_NAMESPACE, Layer::Top, size, place);
+            // Not `Layer::Top`: a fullscreen window covers that.
+            let overlay = self.create_overlay(NOTIFICATIONS_NAMESPACE, Layer::Overlay, size, place);
             self.popups.cards = Some(overlay);
         }
         self.paint_cards(style, &metrics);

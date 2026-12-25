@@ -14,9 +14,6 @@ use trellis_proto::{LayoutKind, PrivacyState};
 /// close it when Privacy Blackout engages, and skip it in reload checkpoints.
 pub const NOTE_POPUP_APP_ID: &str = "trellis-note";
 
-/// Wayland `app_id` of the tools drawer (`trellis-shell --drawer`).
-pub const DRAWER_APP_ID: &str = "trellis-drawer";
-
 /// Longest window title (in characters) passed to the note popup as its hint.
 pub const MAX_NOTE_TITLE_CHARS: usize = 256;
 
@@ -170,9 +167,10 @@ pub enum CompositorAction {
     EnterSafeModeRollback,
     /// Open or close the AI chat panel (`Super+Space`, `trellis-shell --chat`).
     ToggleAiConsole,
-    /// Start/stop Jarvis Workshop voice dialogue (`Super+Shift+Space`).
+    /// Start/stop Workshop voice dialogue (`Super+Shift+Space`). Reserved: does nothing yet.
     ToggleVoiceWorkshop,
     /// Open AI pre-scoped to the focused Living App's source/provenance (`Super+Shift+G`).
+    /// Reserved: does nothing yet.
     ModifyOrGraftFocusedApp,
     /// Cleanly exit the Trellis compositor and return to the display manager (`Super+Shift+E`).
     ExitSession,
@@ -196,6 +194,8 @@ pub enum CompositorAction {
     IncNmaster(i8),
     /// Switch the focused output's tiling layout.
     SetLayout(LayoutKind),
+    /// Make the focused window fullscreen, or end that (`Super+Shift+F`).
+    ToggleFullscreen,
     /// Request graceful close (`xdg_toplevel::close`) on the currently focused window.
     CloseFocused,
     /// Launch the user's Wayland terminal emulator (`Super+Return`).
@@ -206,8 +206,10 @@ pub enum CompositorAction {
     /// Open the quick-note popup about the focused window (`Super+N`); refused during
     /// Privacy Blackout because notes go to the AI workshop.
     OpenNotePopup,
-    /// Launch the Rhai ephemeral-tool slide-out drawer (`Super+Shift+D`).
+    /// Open or close the drawer of the user's widgets (`Super+Shift+D`).
     SpawnDrawer,
+    /// Hide every desktop widget or bring them back (`Super+Shift+W`).
+    ToggleWidgets,
     /// Lock the active Wayland session via `trellis-shell --lock` (`Super+Shift+L`).
     LockSession,
     /// Toggle a named scratchpad slot.
@@ -219,6 +221,8 @@ pub enum CompositorAction {
     /// Turn the displays off now (`Super+Shift+B`); any input wakes them. See
     /// [`crate::screen_power`].
     BlankScreens,
+    /// Open the power menu (`Super+Escape`), as the power button does.
+    OpenPowerMenu,
 }
 
 impl CompositorAction {
@@ -254,8 +258,11 @@ pub enum ActionOutcome {
     /// Request the Wayland frontend to spawn the `Super+N` quick-note popup about the given
     /// window (`None`: no window was focused). Never produced during Privacy Blackout.
     NotePopupRequested(Option<NoteTarget>),
-    /// Request the Wayland frontend to spawn the Rhai slide-out drawer (`Super+Shift+D`).
+    /// Request the Wayland frontend to open or close the drawer (`Super+Shift+D`).
     SpawnDrawerRequested,
+    /// Request the Wayland frontend to have the widgets hidden or brought back
+    /// (`Super+Shift+W`).
+    ToggleWidgetsRequested,
     /// Request the Wayland frontend to lock the session via `trellis-shell --lock`.
     LockSessionRequested,
     /// Forward an immutable shell/supervisor escape hatch signal (safe mode, AI console, etc.).
@@ -267,9 +274,17 @@ pub enum ActionOutcome {
     /// Apply this stay-awake command in the Wayland frontend (`Super+Shift+A` / `Super+Ctrl+A` /
     /// `Super+Shift+B`).
     StayAwakeRequested(AwakeCommand),
+    /// Request the Wayland frontend to open the power menu (`Super+Escape`).
+    PowerMenuRequested,
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
+
+/// The chord for [`CompositorAction::SpawnDrawer`], as log messages name it.
+pub const DRAWER_SHORTCUT: &str = "Super+Shift+D";
+
+/// The chord for [`CompositorAction::ToggleWidgets`], as log messages name it.
+pub const WIDGETS_SHORTCUT: &str = "Super+Shift+W";
 
 /// Resolves a physical or simulated `(KeyModifiers, KeySymbol)` chord into a
 /// [`CompositorAction`].
@@ -326,11 +341,13 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false, KeySymbol::Letter('f' | 'F')) => {
             Some(CompositorAction::SetLayout(LayoutKind::Floating))
         }
+        (false, true, KeySymbol::Letter('f' | 'F')) => Some(CompositorAction::ToggleFullscreen),
         (false, false | true, KeySymbol::Letter('c' | 'C'))
         | (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
         (false, false, KeySymbol::Letter('r' | 'R')) => Some(CompositorAction::SpawnLauncher),
         (false, false, KeySymbol::Letter('n' | 'N')) => Some(CompositorAction::OpenNotePopup),
         (false, true, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::SpawnDrawer),
+        (false, true, KeySymbol::Letter('w' | 'W')) => Some(CompositorAction::ToggleWidgets),
         (false, true, KeySymbol::Letter('a' | 'A')) => {
             Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Idle))
         }
@@ -338,6 +355,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
             Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Sleep))
         }
         (false, true, KeySymbol::Letter('b' | 'B')) => Some(CompositorAction::BlankScreens),
+        (false, false, KeySymbol::Escape) => Some(CompositorAction::OpenPowerMenu),
         (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
         (false, true, KeySymbol::Return) => {
             Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))
@@ -535,6 +553,25 @@ mod tests {
     }
 
     #[test]
+    fn the_logged_shortcuts_are_the_ones_that_work() -> Result<(), &'static str> {
+        for (shortcut, action) in [
+            (DRAWER_SHORTCUT, CompositorAction::SpawnDrawer),
+            (WIDGETS_SHORTCUT, CompositorAction::ToggleWidgets),
+        ] {
+            let (mods, key) = shortcut.rsplit_once('+').ok_or("no modifiers")?;
+            let mods = match mods {
+                "Super" => KeyModifiers::SUPER,
+                "Super+Shift" => KeyModifiers::SUPER_SHIFT,
+                "Super+Ctrl" => KeyModifiers::SUPER_CTRL,
+                _ => return Err("unknown modifiers"),
+            };
+            let key = key.chars().next().ok_or("no key")?.to_ascii_lowercase();
+            assert_eq!(resolve_keybind(mods, KeySymbol::Letter(key)), Some(action));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn every_default_binding_resolves_to_its_action() {
         use CompositorAction as A;
         use KeySymbol::{Letter, Return};
@@ -553,13 +590,16 @@ mod tests {
             (s, Letter('t'), A::SetLayout(LayoutKind::Tile)),
             (s, Letter('m'), A::SetLayout(LayoutKind::Monocle)),
             (s, Letter('f'), A::SetLayout(LayoutKind::Floating)),
+            (ss, Letter('f'), A::ToggleFullscreen),
             (ss, Letter('q'), A::CloseFocused),
             (s, Letter('r'), A::SpawnLauncher),
             (s, Letter('n'), A::OpenNotePopup),
             (ss, Letter('d'), A::SpawnDrawer),
+            (ss, Letter('w'), A::ToggleWidgets),
             (ss, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Idle)),
             (sc, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Sleep)),
             (ss, Letter('b'), A::BlankScreens),
+            (s, KeySymbol::Escape, A::OpenPowerMenu),
             (s, Return, A::SpawnTerminal),
             (ss, Return, A::ToggleScratchpad("terminal".to_owned())),
         ];

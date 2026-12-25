@@ -10,6 +10,8 @@
 //! - [`bar`]: Pure immediate-mode status bar renderer displaying 1–9 tags, active `dwl`
 //!   layout symbol, focused window title, Privacy Blackout badge, AI Status & Quota pill,
 //!   health alert badge, and clock.
+//! - [`bar_loop`]: the event loop of the `--layer-shell` bar; it sleeps until something it shows
+//!   changes.
 //! - [`status_icons`]: The bar's vector icons, the state tables that pick them, and the full
 //!   words for their tooltips.
 //! - [`ipc_client`]: Reconnecting asynchronous client for `trellis-supervisor` that merges
@@ -29,11 +31,18 @@
 //!   the previously focused window to `trellis-workshop`.
 //! - [`chat`]: `Super+Space` chat panel (`--chat`), a resident process that asks `trellis-ai`
 //!   and shows, and optionally speaks, its replies.
+//! - [`gallery`]: the `Super+Shift+D` drawer (`--drawer`), the home of the user's widgets.
+//! - [`controls`]: programs the bar's pills start.
+//! - [`power_menu`]: the power button's menu (`--power-menu`), started by `trellis-comp`.
+//! - [`widgets`]: desktop widgets (`--widgets`), a resident process that runs sandboxed scripts
+//!   and draws them on the desktop.
 
 pub mod bar;
+pub mod bar_loop;
 pub mod canvas;
 pub mod chat;
-pub mod drawer;
+pub mod controls;
+pub mod gallery;
 pub mod ipc_client;
 pub mod launcher;
 pub mod layer_shell;
@@ -43,11 +52,13 @@ pub mod notify;
 pub mod osd;
 pub mod pam;
 pub mod pixel_font;
+pub mod power_menu;
 pub mod status_icons;
 pub mod text;
 pub mod theme;
 pub mod tray;
 pub mod wayland_connect;
+pub mod widgets;
 
 pub use layer_shell::{LayerShellClient, LayerShellError};
 pub use lock_screen::{
