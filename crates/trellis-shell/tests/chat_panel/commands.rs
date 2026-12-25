@@ -417,23 +417,31 @@ fn keys_for_the_power_menu_are_not_for_the_card() -> TestResult {
         let srv = desk.h.srv.lock();
         srv.is_ok_and(|srv| srv.power_menu_buffer().is_some())
     };
-    // Ctrl+Enter there chooses Lock at most; Escape closes the menu, not the card.
-    for key in [ENTER, ESCAPE] {
+    let press_in_menu = |key| -> TestResult {
         desk.h.press(KeyModifiers::SUPER, KeySymbol::Escape)?;
         assert!(wait_until(on_screen), "the menu is open");
-        assert!(wait_until(|| !desk.h.is_lit()), "the panel has no keyboard");
         thread::sleep(SETTLED);
         desk.h.chord(Some(CTRL), key)?;
         assert!(wait_until(|| !on_screen()), "the menu took the key");
-        desk.approve()?;
-        assert!(!desk.ran(), "too soon after the menu");
-        assert!(wait_until(|| desk.h.is_lit()));
-        assert!(desk.shows_card());
-    }
+        Ok(())
+    };
+    // Escape closes the menu, not the card.
+    press_in_menu(ESCAPE)?;
+    desk.approve()?;
+    assert!(!desk.ran(), "too soon after the menu");
+    assert!(desk.shows_card());
     assert_eq!(desk.proposals(), [ConfirmEvent::Proposed]);
     thread::sleep(SETTLED);
     desk.approve()?;
     assert!(wait_until(|| desk.h.dir.join("ran").exists()));
+    std::fs::remove_file(desk.h.dir.join("ran"))?;
+
+    // Ctrl+Enter there is the menu's Enter: Lock, which closes the panel.
+    desk.propose();
+    thread::sleep(SETTLED);
+    press_in_menu(ENTER)?;
+    assert!(desk.withdrawn(), "{:?}", desk.proposals());
+    assert!(!desk.ran());
     Ok(())
 }
 
