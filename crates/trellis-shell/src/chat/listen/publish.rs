@@ -2,8 +2,8 @@
 //!
 //! While a recording runs the panel holds a connection to `trellis-supervisor` and publishes
 //! [`VoiceState::Listening`]; closing the connection takes it back, so a crash cannot leave the
-//! desktop believing it is still true. The supervisor refuses during Privacy Blackout, which is
-//! a second check for a panel that has not heard of the blackout yet.
+//! desktop believing it is still true. The supervisor refuses during Privacy Blackout and while
+//! locked, which is a second check for a panel that has not heard of either yet.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::Shutdown;
@@ -26,7 +26,7 @@ pub struct Listening(Slot);
 
 impl Listening {
     /// Publishes it at `socket`, on another thread. `refused` is called if Privacy Blackout is
-    /// on. Without a supervisor nothing happens.
+    /// on or the session is locked. Without a supervisor nothing happens.
     pub fn publish(socket: PathBuf, refused: impl Fn() + Send + 'static) -> Self {
         let slot: Slot = Arc::new(Mutex::new(Ok(None)));
         let shared = Arc::clone(&slot);
@@ -82,7 +82,7 @@ fn hold(
         }
         match decode_frame::<SupervisorEvent>(&line) {
             Ok(SupervisorEvent::Response(IpcResponse::Error { code, .. }))
-                if code == "privacy_blackout" =>
+                if code == "privacy_blackout" || code == "session_locked" =>
             {
                 refused();
             }

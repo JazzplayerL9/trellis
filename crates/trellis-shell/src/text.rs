@@ -818,6 +818,8 @@ impl OutlineEngine {
 
     /// Shapes `text` into placed glyphs and returns them with the total advance in pixels.
     fn layout(&self, text: &str, size_px: f32) -> (Vec<Placed>, f32) {
+        #[cfg(test)]
+        SHAPED.set(SHAPED.get() + text.len());
         let mut placed = Vec::new();
         let mut pen = 0.0_f32;
         for (face_idx, start, end) in self.runs(text) {
@@ -1092,6 +1094,12 @@ pub(crate) const TEST_FONT: &[u8] = include_bytes!("../tests/fonts/NotoSans-Test
 #[cfg(test)]
 pub(crate) fn test_renderer() -> Result<TextRenderer, TextError> {
     TextRenderer::from_font_data(vec![(Arc::from(TEST_FONT), 0, "test subset".to_owned())])
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes of text this thread has shaped: the cost of laying text out, without a clock.
+    pub(crate) static SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

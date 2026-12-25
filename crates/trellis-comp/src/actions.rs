@@ -14,6 +14,9 @@ use trellis_proto::{LayoutKind, PrivacyState};
 /// close it when Privacy Blackout engages, and skip it in reload checkpoints.
 pub const NOTE_POPUP_APP_ID: &str = "trellis-note";
 
+/// Wayland `app_id` of the tools drawer (`trellis-shell --drawer`).
+pub const DRAWER_APP_ID: &str = "trellis-drawer";
+
 /// Longest window title (in characters) passed to the note popup as its hint.
 pub const MAX_NOTE_TITLE_CHARS: usize = 256;
 
@@ -167,11 +170,12 @@ pub enum CompositorAction {
     EnterSafeModeRollback,
     /// Open or close the AI chat panel (`Super+Space`, `trellis-shell --chat`).
     ToggleAiConsole,
-    /// Start/stop Jarvis Workshop voice dialogue (`Super+Shift+Space`).
+    /// Start/stop Workshop voice dialogue (`Super+Shift+Space`). Reserved: does nothing yet.
     ToggleVoiceWorkshop,
     /// Open the AI chat panel listening, for as long as the chord is held (`Super+Ctrl+Space`).
     TalkToAi,
     /// Open AI pre-scoped to the focused Living App's source/provenance (`Super+Shift+G`).
+    /// Reserved: does nothing yet.
     ModifyOrGraftFocusedApp,
     /// Cleanly exit the Trellis compositor and return to the display manager (`Super+Shift+E`).
     ExitSession,

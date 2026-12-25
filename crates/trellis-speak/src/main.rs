@@ -3,7 +3,7 @@
 //! ```text
 //! trellis-speak                       # requests on stdin, events on stdout (trellis_proto::speech)
 //! trellis-speak --say "Build done."   # speak one text (for trellis-say)
-//! trellis-speak --measure "A reply."  # how long until the first sound, played to nobody
+//! trellis-speak --measure "A reply."  # first sound, cuts and gaps, played to nobody
 //! ```
 //!
 //! Only one of them speaks in a session; the others pass their requests on to it
@@ -15,15 +15,16 @@ use std::io::{self, BufRead as _, Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use clap::Parser;
 use trellis_proto::runtime_paths::runtime_base_dir;
 use trellis_proto::speech::{MAX_SPEECH_LINE_BYTES, SpeechEvent, SpeechRequest, encode, parse};
+use trellis_speak::measure::measure;
 use trellis_speak::player::{Output, default_player};
 use trellis_speak::settings::Watched;
 use trellis_speak::share::{Ownership, Passed, pass_on};
-use trellis_speak::worker::{Cadenzia, IDLE_EXIT, Requests, Voice};
+use trellis_speak::worker::{Cadenzia, Event, IDLE_EXIT, Requests, Voice};
 
 /// Command-line arguments.
 #[derive(Debug, Parser)]
@@ -48,9 +49,13 @@ struct Cli {
         allow_hyphen_values = true
     )]
     say: Option<String>,
-    /// Print how long loading and the first sound of this text take, without playing it.
+    /// Speak this text to nobody, each line as a sentence of a reply, and print when the first
+    /// sound came, how it was cut and what gaps there were.
     #[arg(long, value_name = "TEXT")]
     measure: Option<String>,
+    /// Measure as if --say had been used.
+    #[arg(long, requires = "measure")]
+    announcement: bool,
 }
 
 /// Prints `event`; a panel that has gone away does not matter here.
@@ -77,7 +82,13 @@ fn main() -> ExitCode {
     });
     let settings = Watched::new(folder, home);
     if let Some(text) = cli.measure {
-        return measure(settings, text);
+        return match Cadenzia::load(settings) {
+            Ok(voice) => report(&voice, &text, cli.announcement),
+            Err(why) => {
+                failed(why);
+                ExitCode::FAILURE
+            }
+        };
     }
     let requests = Arc::new(Requests::default());
     let ownership = cli.say.map_or_else(
@@ -106,7 +117,11 @@ fn main() -> ExitCode {
     );
     let output = Output::start(player, voice.sample_rate(), failed);
     tell(&SpeechEvent::Ready);
-    requests.run(&voice, &output, IDLE_EXIT, &failed);
+    requests.run(&voice, &output, IDLE_EXIT, &|event| {
+        if let Event::Failed(why) = event {
+            failed(why);
+        }
+    });
     ExitCode::SUCCESS
 }
 
@@ -127,7 +142,10 @@ fn serve(ownership: Ownership, requests: &Arc<Requests>) -> io::Result<Role> {
 
 /// `--say`: passes `text` on, or becomes the voice with it.
 fn say_or_own(requests: &Arc<Requests>, text: String) -> io::Result<Role> {
-    let request = SpeechRequest::Say { text };
+    let request = SpeechRequest::Say {
+        text,
+        announcement: true,
+    };
     match pass_on(&runtime_base_dir()?, &request)? {
         Passed::On => Ok(Role::Done),
         Passed::TakeOver(ownership) => {
@@ -189,48 +207,22 @@ fn read_request() -> Option<SpeechRequest> {
     }
 }
 
-/// `--measure`: the whole path with a player that discards the sound.
-fn measure(settings: Watched, text: String) -> ExitCode {
-    let began = Instant::now();
-    let voice = match Cadenzia::load(settings) {
-        Ok(voice) => voice,
-        Err(why) => {
-            failed(why);
-            return ExitCode::FAILURE;
-        }
-    };
-    let loaded = began.elapsed();
+/// `--measure`: each line of `text` is one request.
+fn report(voice: &Cadenzia, text: &str, announcement: bool) -> ExitCode {
     let sink = ["sh", "-c", "exec cat >/dev/null"].map(str::to_owned);
     let output = Output::start(sink.to_vec(), voice.sample_rate(), failed);
-    let requests = Arc::new(Requests::default());
-    let (waiting, out) = (Arc::clone(&requests), Arc::clone(&output));
-    let asked = Instant::now();
-    let watcher = std::thread::spawn(move || {
-        while asked.elapsed() < Duration::from_mins(1) {
-            if let Some(sound) = out.first_sound() {
-                waiting.close();
-                return Some(sound.saturating_duration_since(asked));
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        waiting.close();
-        None
+    let requests = text.lines().map(|line| SpeechRequest::Say {
+        text: line.to_owned(),
+        announcement,
     });
-    requests.say(text);
-    requests.run(&voice, &output, IDLE_EXIT, &failed);
-    let first = watcher.join().ok().flatten();
-    let shown = first.map_or_else(
-        || "never".to_owned(),
-        |t| format!("{:.2} s", t.as_secs_f32()),
-    );
-    let line = format!(
-        "loaded in {:.2} s, first sound after {shown}\n",
-        loaded.as_secs_f32()
-    );
-    let _ = std::io::stdout().write_all(line.as_bytes());
-    if first.is_some() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    match measure(voice, &output, requests.collect()) {
+        Ok(report) => {
+            let _ = io::stdout().write_all(report.as_bytes());
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            failed(why);
+            ExitCode::FAILURE
+        }
     }
 }

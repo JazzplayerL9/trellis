@@ -68,6 +68,16 @@ impl std::fmt::Debug for XWaylandRuntime {
 }
 
 impl XWaylandRuntime {
+    /// A duplicate of this loop's poll descriptor: readable when `Xwayland` or an X11 client
+    /// has something for [`Self::dispatch`]. For waiting only.
+    ///
+    /// # Errors
+    /// Returns the OS error if the descriptor cannot be duplicated.
+    pub fn wake_fd(&self) -> std::io::Result<OwnedFd> {
+        use std::os::fd::AsFd as _;
+        self.event_loop.as_fd().try_clone_to_owned()
+    }
+
     /// Dispatches all pending `Xwayland` / `X11Wm` events without blocking, first handing off
     /// any queued Wayland→X11 clipboard paste transfers onto the `XWayland` calloop handle.
     pub fn dispatch(&mut self, state: &mut HeadlessWaylandState) {

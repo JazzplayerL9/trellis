@@ -1,6 +1,30 @@
-# Trellis Desktop — Phased Roadmap
+# Trellis Desktop — Roadmap
 
-Each phase is scoped to deliver an independently useful, tested GNU/Linux milestone. Items are checked off as they compile, pass strict Clippy (`-D warnings`), pass adversarial unit/integration tests, and have complete rustdoc (`cargo doc --workspace --no-deps`).
+What comes next, then the full checklist by phase. A ticked item is in `dev` with tests and
+documentation. That does not mean it was confirmed on real hardware: [STATUS.md](../STATUS.md) says
+what was.
+
+## In progress
+
+On branches, not in `dev`:
+
+- **AI memory.** Also the first item below.
+- **Terminal commands**, each approved by the user.
+- **MCP servers for the AI** in separate workshop chats, which cannot reach the user's files, memory, calendar or the web.
+- **Two security fixes:** Gemini becomes chat only, and the Workshop worker no longer gets window titles or screenshots.
+
+## What comes next
+
+In this order:
+
+1. **Memory.** The AI remembers what matters between conversations.
+2. **Speaking up first.** It may start a conversation when something needs attention.
+3. **Long jobs.** Work that continues in the background and reports back.
+4. **Workshop: CAD and 3D printing.** The AI designs parts and prepares prints. The user approves every print.
+5. **Web, files and calendar.** Only behind the data safety plan, because a page or file could try to steer the AI or make it leak something.
+6. **Routines.** Things it does at set times or occasions.
+7. **A wake word**, recognised on this computer.
+8. **Phone.** Reaching the desktop's AI from a phone.
 
 ---
 
@@ -15,7 +39,7 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] Adversarial unit tests + 100% `cargo mutants` kill rate on `contracts.rs` & `tool_lifecycle.rs` (38 caught, 0 missed)
 
 ### 1.2 Supervisor & Hot-Reload Broker (`trellis-supervisor`)
-- [x] Load/generate default `~/.config/trellis/config.toml` and watch parent dir with `notify`
+- [x] Load `~/.config/trellis/trellis.toml` (or `config.toml`, generated when neither exists) and watch its folder with `notify`
 - [x] Validate candidate TOML in memory before applying; reject broken configs cleanly and emit structured `HealthEvent`s
 - [x] Bounded Health Ring Buffer (capped memory)
 - [x] Unix domain socket IPC broker (`$XDG_RUNTIME_DIR/trellis/supervisor.sock`) with streaming max-frame guard, SemVer handshake enforcement, and broadcast pub/sub for `StateDelta`s
@@ -37,7 +61,10 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] Smithay `--drm` bare-metal backend (DRM/KMS + GBM + EGL + `GlesRenderer` + `libseat` + `libinput` + `udev` + `Ctrl+Alt+F1..F12` VT switching + `Super+Shift+E` clean logout wired into `systemd/trellis-session`)
 - [x] Rootless XWayland (Smithay `X11Wm`): X11 apps tiled/auto-floated, override-redirect menus, crash recovery, isolated E2E test
 - [x] `xdg_popup` menus/dropdowns rendered, hit-tested and dismissed (pixel-checked E2E)
-- [ ] Lazy XWayland start, X11 clipboard bridge, live DRM output hotplug, fractional scaling
+- [x] X11 clipboard bridge and live DRM output hotplug (hotplug not yet confirmed on hardware)
+- [x] Look and motion: rounded corners, borders, shadows, animations, wallpaper by day and night; layout transactions
+- [x] Copy and upload only what changed, and sleep until something happens (`TRELLIS_PERF_LOG`)
+- [ ] Lazy XWayland start, fractional scaling, keyboard layouts from the settings, touchpad gestures, moving and resizing with the mouse, configurable keys
 - [ ] `smithay-egui` last-resort overlay
 
 ### 1.4 Immediate-Mode `egui` Status Bar & Session Entry (`trellis-shell` + `systemd/`)
@@ -60,8 +87,10 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] `ext-idle-notify-v1` + PAM/`fprintd` screen locker client + `trellis-safe-shell` fallback locker & recovery UI
 - [x] Stay awake: `zwp_idle_inhibit_manager_v1`, `trellis-awake`, `Super+Shift+A` / `Super+Ctrl+A`, logind block inhibitor for the `sleep` level, bar indicator (headless-tested; hardware check pending)
 - [x] Dark screen while awake (`privacy.screen_off_awake_secs`, `trellis-awake blank`, `Super+Shift+B`; wakes unlocked with stay-awake on, locked with it off) and the battery valve that turns the `sleep` level off (headless-tested; hardware check pending)
-- [ ] End-to-end Privacy Blackout: compositor protocol gating + AT-SPI cutoff + PipeWire mic teardown + cgroup v2 freezer + clipboard masking + lock-screen auto-blackout
-- [ ] Daily-driver shell surfaces: Unified Launcher & Running Switcher (`systemd --user` cgroup scopes), Notifications, Quick Settings, SNI System Tray, Polkit dialog, Clipboard Manager, Screenshot/Recorder, Wallpaper daemon, XDG Portals
+- [x] Privacy Blackout, what exists today: AI connections cut, running replies and Workshop batches stopped, screen capture and window list refused, note popup refused, automatic while locked
+- [ ] Privacy Blackout, the rest: PipeWire microphone teardown, cgroup v2 freezer, AT-SPI cutoff and clipboard masking (once the AI can use either)
+- [x] Launcher (`Super+R`, bemenu), system tray, notifications, volume and brightness overlay, bar icons with tooltips, startup programs in `systemd --user` scopes with a polkit agent, `trellis-shot` screenshots
+- [ ] Running-app switcher, Quick Settings, clipboard history, screen recording, XDG portals, Trellis's own polkit dialog
 - [x] In-session reload (`trellis-comp --session`): Wayland socket held across compositor restarts (Qt6 apps reconnect), `shpool`-backed terminals reattach with their shells still running, GUI apps relaunched once their old instance exits, fail-closed checkpoint, `trellis-reload` restarts only what changed
 - [x] Arch Linux packaging (`../TrellisDesktop-pkgbuilds` sibling folder: `trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s) + `systemd/trellis-session` login/logout wrapper for display managers (SDDM/GDM/greetd/Ly)
 
@@ -74,19 +103,25 @@ Each phase is scoped to deliver an independently useful, tested GNU/Linux milest
 - [x] `trellis-mcp` (part 1): `mcp.toml`, outbound MCP client over `stdio` (MCP `2026-07-28` with legacy `initialize` fallback), every server inside `trellis-sandbox`, per-tool allow/confirm/deny policy, Privacy Blackout gate, `trellis-mcp` CLI
 - [x] Screen capture ("eyes"): `ext-image-copy-capture-v1` + output/toplevel `ext-image-capture-source-v1` + `ext-foreign-toplevel-list-v1` served only on a private capture socket, refused during Privacy Blackout and while locked, and the `trellis-shot` PNG CLI (GPU readback on `--drm` not yet verified on hardware)
 - [x] `trellis-workshop` (part 1): remark capture (`note`), window → process → project discovery (no titles, no per-project config), per-project inbox, background worker running Claude Code headless on a workshop branch and worktree with resumable sessions, git-verified outcomes, Privacy Blackout stops capture and running batches
-- [x] `trellis-workshop`: a picture of the remarked window goes with each note and is sent to the worker (best-effort; never during blackout; `attach_screenshots` switch)
-- [ ] `trellis-workshop` (part 2): `Super+N` popup, voice capture, worker as a user service, merge/review flow in the shell
+- [x] `trellis-workshop`: a picture of the remarked window goes with a note and is sent to the worker, for the projects listed in `picture_projects` (off by default; best-effort; never during blackout)
+- [x] `trellis-workshop`: the worker runs caged: sandboxed commands without network, file tools limited to its own clone, commits fetched onto the workshop branch
+- [x] `trellis-workshop`: `Super+N` note popup, unsorted remarks and `assign`
+- [ ] `trellis-workshop` (part 2): voice capture, worker as a user service, merge/review flow in the shell
 - [ ] `trellis-mcp` (part 2): keyring secrets, Streamable HTTP transport, inbound policy-gated Desktop MCP Server, `mcp.<server>.*` State Graph feeds
 - [ ] Git Auto-Commit + SQLite Action Ledger (`InverseAction`) + 3-tier Grant Pills + 15s dead-man's-switch watchdog + thin Tier-2 Flatpak/distro bridge + Reboot Continuation Checkpoints (`pending_reboot.json`)
+- [x] Conjure (`trellis-conjure`), desktop widgets: `trellis-shell --widgets` shows sandboxed Rhai scripts as layer surfaces on the desktop (drag, float, keep, dismiss, forget; files of kept ones in `~/.config/trellis/sprouts/`), and the AI makes them on request through the `conjure` action group (`create_widget` and six more tools, each answering with a picture)
 - [x] Chat panel: `Super+Space` opens `trellis-shell --chat` on the right edge (streamed replies from `trellis-ai ask --events`, stop, copy/paste, optional spoken replies through `[ai.voice]`; refused during Privacy Blackout)
 - [x] `trellis-speak`: resident `cadenzia` voice for the chat panel; replies are spoken sentence by sentence while they are written, with the user's own voice settings and pronunciations
 - [x] Push to talk in the chat panel (`Super+Ctrl+Space`, or `Ctrl+Space` inside it): local `whisper.cpp` recognition, microphone open only while talking, refused during Privacy Blackout and the lock
-- [ ] `trellis-ai`: cloud providers + local `ollama`/`llama.cpp` fallback + local Markdown/SQLite memory
+- [x] `trellis-ai`: Claude (Claude Code), Gemini (`agy`) and a local OpenAI-compatible server, tried in order; the desktop as an MCP server (`trellis-desktop-mcp`)
+- [x] AI desktop actions within `[ai.actions]`, rate limits, audit log (`trellis-ai log`) and `trellis-ai undo`
+- [ ] The items under [In progress](#in-progress) and [What comes next](#what-comes-next)
 
 ---
 
 ## Phase 4 — Workshop Voice Mode, Craft & Graft Engine & Living Application Set
-- [ ] `trellis-voice`: local PipeWire wake-word + AEC/VAD/barge-in + `whisper.cpp` STT + native Rust TTS (`cadenzia` on crates.io) / Piper/Kokoro TTS wired into Workshop Mode & Privacy Blackout
+- [x] Spoken replies with `cadenzia`/Kokoro (`trellis-speak`, see Phase 3)
+- [ ] `trellis-voice`: local PipeWire wake-word + AEC/VAD/barge-in + `whisper.cpp` STT wired into Workshop Mode & Privacy Blackout
 - [ ] `trellis-app-sdk`: live theme sync, built-in `AccessKit`/`egui_mcp` endpoint, inter-app `pipe.*`, contextual Modify/Graft hotkey, `app.toml` Bubblewrap/Landlock manifest sandbox, Living Apps & MCP Manager UI
 - [ ] `trellis-craft`: REA-style inspection, `MECHANICS.md`/`mechanics.json`, SPDX license & `ATTRIBUTION.md` generator, automated `build` + headless compositor `app-screenshot` + AccessKit `mechanics` verification rounds
 - [ ] Optional `trellis-greeter` (`egui` greeter for `greetd`)

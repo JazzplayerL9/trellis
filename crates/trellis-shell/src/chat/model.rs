@@ -302,7 +302,12 @@ impl ChatModel {
         match event {
             AiEvent::Started { provider, .. } => {
                 reply.pending.clear();
-                reply.provider = Some(provider);
+                let first = reply.provider.replace(provider) != Some(provider);
+                if first && !provider.sees_desktop() {
+                    reply.push(Part::Note(format!(
+                        "{provider} is a plain chat: it can't see or control the desktop"
+                    )));
+                }
                 None
             }
             AiEvent::Delta { text } => {
@@ -561,6 +566,29 @@ mod tests {
                 new: false
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_provider_without_the_desktop_says_so_once() -> Result<(), &'static str> {
+        let started = |provider| AiEvent::Started {
+            provider,
+            session_id: "s".into(),
+        };
+        let mut m = asked("what is on my screen?");
+        m.apply(started(AiProvider::Gemini));
+        m.apply(started(AiProvider::Gemini));
+        assert_eq!(
+            reply(&m)?.parts,
+            [Part::Note(
+                "gemini is a plain chat: it can't see or control the desktop".into()
+            )]
+        );
+        for provider in [AiProvider::Claude, AiProvider::Local] {
+            let mut m = asked("hi");
+            m.apply(started(provider));
+            assert_eq!(reply(&m)?.parts, [], "{provider}");
+        }
         Ok(())
     }
 

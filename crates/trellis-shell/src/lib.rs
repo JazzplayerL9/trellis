@@ -22,10 +22,15 @@
 //! - [`tray`]: the system tray (`StatusNotifierItem` watcher + host on a `zbus` thread, icon
 //!   decoding and theme lookup, dbusmenu parsing and the popup menu's layout and input);
 //!   the bar draws it and hosts the menu's overlay surface ([`layer_shell`]).
+//! - [`notify`]: the desktop notification service (`org.freedesktop.Notifications` on its own
+//!   `zbus` thread, timers, history, do-not-disturb, popup cards); [`osd`]: the
+//!   volume/brightness overlay. [`layer_shell`] hosts both surfaces and the bar's bell.
 //! - [`note_popup`]: `Super+N` quick-note popup (`--note`) that hands a one-line remark about
 //!   the previously focused window to `trellis-workshop`.
 //! - [`chat`]: `Super+Space` chat panel (`--chat`), a resident process that asks `trellis-ai`
 //!   and shows, and optionally speaks, its replies.
+//! - [`widgets`]: desktop widgets (`--widgets`), a resident process that runs sandboxed scripts
+//!   and draws them on the desktop.
 
 pub mod bar;
 pub mod canvas;
@@ -36,6 +41,8 @@ pub mod launcher;
 pub mod layer_shell;
 pub mod lock_screen;
 pub mod note_popup;
+pub mod notify;
+pub mod osd;
 pub mod pam;
 pub mod pixel_font;
 pub mod status_icons;
@@ -43,10 +50,11 @@ pub mod text;
 pub mod theme;
 pub mod tray;
 pub mod wayland_connect;
+pub mod widgets;
 
 pub use layer_shell::{LayerShellClient, LayerShellError};
 pub use lock_screen::{
     AuthVisualState, LockScreenError, SessionLockOptions, run_default_screen_locker,
     run_session_locker,
 };
-pub use theme::ResolvedTheme;
+pub use theme::{LiveTheme, ResolvedTheme};

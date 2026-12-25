@@ -98,12 +98,12 @@ impl App {
         self.on_outcome(outcome);
     }
 
-    /// The supervisor says that Privacy Blackout is on.
+    /// The supervisor says that Privacy Blackout is on or the session locked.
     pub(super) fn on_listening_refused(&mut self) {
         if self.listener.is_recording() {
             self.cancel_talk();
             self.model
-                .set_notice("Privacy Blackout is on: not listening");
+                .set_notice("Not listening: Privacy Blackout is on, or the session is locked");
         }
     }
 

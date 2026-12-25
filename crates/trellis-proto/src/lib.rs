@@ -18,12 +18,15 @@
 //!   shared by the compositor, `trellis-awake` and the bar.
 //! - **Look limits ([`look_config`]):** bounds and checks for the `[theme]` keys behind rounded
 //!   corners, shadows, wallpaper and animations.
+//! - **Day and night ([`daylight`], [`zone_place`]):** which of the `[theme]`'s day and night
+//!   values apply now, from the sun at the time zone's city.
 //! - **Screen-capture conventions ([`capture`]):** where the trusted capture socket lives and
 //!   how window ids are encoded in `ext-foreign-toplevel-list-v1` identifiers.
 //! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
 //!   with a bounded reader; **[`ai_voice_config`]** is the `[ai.voice]` section.
 //! - **Chat panel signals ([`chat_signal`]):** the datagrams the compositor toggles the chat
 //!   panel with, and where its socket lives.
+//! - **Claude Code runs ([`claude_cli`]):** what every headless run of the `claude` program shares.
 //! - **Voice pipe ([`speech`]):** the lines between the chat panel and `trellis-speak`.
 //! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
 //!   expander for every launcher (`Super+R`, session autostart).
@@ -33,8 +36,8 @@
 //! - **Installed applications ([`desktop_apps`]):** finding an application by desktop-file id.
 //!
 //! ## What This Crate Intentionally Does NOT Own
-//! - No sockets, threads, or Wayland protocol bindings, and no I/O outside [`runtime_paths`]
-//!   and [`desktop_apps`]. Keeping `trellis-proto` pure
+//! - No sockets, threads, or Wayland protocol bindings, and no I/O outside [`runtime_paths`],
+//!   [`desktop_apps`] and [`zone_place`]. Keeping `trellis-proto` pure
 //!   and deterministic makes it trivial to unit-test, fuzz, and mutation-test with
 //!   `cargo mutants`.
 
@@ -43,8 +46,11 @@ pub mod ai_events;
 pub mod ai_voice_config;
 pub mod capture;
 pub mod chat_signal;
+pub mod claude_cli;
 pub mod config;
+pub mod conjure;
 pub mod contracts;
+pub mod daylight;
 pub mod desktop_apps;
 pub mod desktop_exec;
 pub mod error;
@@ -53,6 +59,7 @@ pub mod launcher_config;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
 pub mod look_config;
+pub mod notifications_config;
 pub mod power;
 pub mod runtime_paths;
 pub mod session_config;
@@ -60,7 +67,9 @@ pub mod speech;
 pub mod state;
 pub mod stay_awake;
 pub mod tool_lifecycle;
+pub mod widget_tool;
 pub mod xdg;
+pub mod zone_place;
 
 pub use ai_actions::{
     ActionError, ActionErrorCode, ActionGroup, ActionLogEntry, ActionReport, ActionRequest,

@@ -49,6 +49,22 @@ impl SleepLockStatus {
     }
 }
 
+/// A compositor update that says "locked, but no blackout" (`blackout_on_screen_lock = false`)
+/// while the supervisor holds its own suspend blackout only reports the lock: it must neither
+/// lift that blackout nor count as the unlock in `reconcile_sleep_lock_locked`.
+fn lock_notice_during_sleep(guard: &BrokerInner, update: PrivacyState) -> PrivacyState {
+    if update.session_locked
+        && !update.active
+        && guard.sleep_lock.phase() != SleepLockPhase::Unlocked
+    {
+        return PrivacyState {
+            session_locked: true,
+            ..guard.privacy.clone()
+        };
+    }
+    update
+}
+
 /// The answer to a request the caller's role may not make.
 fn denied(message: &str) -> IpcResponse {
     IpcResponse::Error {
@@ -200,6 +216,7 @@ impl SupervisorBroker {
                             active: true,
                             trigger: Some(PrivacyTrigger::ScreenLock),
                             clipboard_masked: true,
+                            session_locked: true,
                         };
                         privacy_update = Some(next);
                     }
@@ -211,6 +228,7 @@ impl SupervisorBroker {
                                 active: false,
                                 trigger: None,
                                 clipboard_masked: true,
+                                session_locked: false,
                             };
                             privacy_update = Some(next);
                         }
@@ -424,6 +442,7 @@ impl SupervisorBroker {
                 // guard, so a PrepareForSleep landing in between can never be overwritten by a
                 // stale compositor update.
                 let mut guard = self.inner.write().await;
+                let new_privacy = lock_notice_during_sleep(&guard, new_privacy);
                 if let Err(resp) = self.reconcile_sleep_lock_locked(&mut guard, &new_privacy) {
                     return resp;
                 }
@@ -508,6 +527,13 @@ impl SupervisorBroker {
     /// Checks `action` and has the compositor do it. The report includes how to undo it.
     async fn carry_out(&self, action: &DesktopAction) -> ActionResult {
         let restore_volume = self.check_action(action).await?;
+        if let DesktopAction::Conjure { step, .. } = action {
+            // Widgets are not the compositor's: the asking program goes on by itself.
+            return Ok(ActionReport {
+                summary: step.admitted().to_owned(),
+                undo: None,
+            });
+        }
         let mut report = self.actions.forward(action.clone()).await?;
         report.undo = report.undo.or(restore_volume);
         if matches!(action, DesktopAction::SetVolume { .. }) {
@@ -670,6 +696,10 @@ impl SupervisorBroker {
                 "privacy_blackout",
                 "no listening while Privacy Blackout is on",
             );
+        }
+        // A lock need not be a blackout (`privacy.blackout_on_screen_lock = false`).
+        if voice == VoiceState::Listening && guard.privacy.session_locked {
+            return error("session_locked", "no listening while the session is locked");
         }
         if guard.ai.voice_state != voice {
             guard.ai.voice_state = voice;

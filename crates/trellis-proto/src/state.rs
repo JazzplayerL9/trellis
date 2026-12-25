@@ -161,6 +161,12 @@ pub struct PrivacyState {
     pub trigger: Option<PrivacyTrigger>,
     /// Whether clipboard reads remain masked until the next user copy event.
     pub clipboard_masked: bool,
+    /// Whether the session is locked. Independent of `active`: with
+    /// `privacy.blackout_on_screen_lock = false` a lock does not black out, and a user blackout
+    /// can outlast a lock. The shell holds notifications back while this is set. Added in
+    /// protocol 0.1.2; `false` from older compositors.
+    #[serde(default)]
+    pub session_locked: bool,
 }
 
 /// Active AI backend mode surfaced in the status bar pill (`ai.*`).

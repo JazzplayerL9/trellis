@@ -310,6 +310,26 @@ impl HeadlessWaylandServer {
         }
     }
 
+    /// Whether [`Self::pump_once`] must keep running promptly for the panel's sake: it was told
+    /// to close and its close limit (500 ms) has not been acted on yet, or a panel that just
+    /// started is still being told the privacy state, or the start or end of
+    /// `Super+Ctrl+Space` has not arrived. For backends that slow their tick down
+    /// when nothing happens.
+    #[must_use]
+    pub fn chat_panel_needs_ticks(&self) -> bool {
+        let closing = self
+            .chat_panel
+            .closing
+            .as_ref()
+            .is_some_and(|(id, _)| self.state.overdue_layer.as_ref() != Some(id));
+        let announcing = self
+            .chat_panel
+            .announce_until
+            .is_some_and(|until| Instant::now() < until);
+        let talk_owed = matches!(self.chat_panel.talk, Talk::Down(false) | Talk::Ending);
+        closing || announcing || talk_owed
+    }
+
     /// Tells the panel when Privacy Blackout or the session lock changed, and takes the
     /// keyboard from one that hangs. Cheap when there is nothing to do; called once per pump.
     pub(super) fn sync_chat_panel(&mut self) {
@@ -328,5 +348,71 @@ impl HeadlessWaylandServer {
             self.chat_panel.told = Some(now);
             self.chat_panel.announce_until = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trellis_proto::TrellisConfig;
+
+    /// The last signal in the queue of `panel`, which is empty afterwards.
+    fn last_signal(panel: &UnixDatagram) -> Option<ChatAction> {
+        let mut last = None;
+        let mut buffer = [0; 256];
+        while let Ok(length) = panel.recv(&mut buffer) {
+            last = ChatSignal::parse(buffer.get(..length)?);
+        }
+        last.map(|signal| signal.action)
+    }
+
+    /// Fills the queue of the panel at `path`.
+    fn fill(path: &Path) -> std::io::Result<()> {
+        let other = UnixDatagram::unbound()?;
+        other.set_nonblocking(true)?;
+        while other.send_to(b"x", path).is_ok() {}
+        Ok(())
+    }
+
+    #[test]
+    fn a_busy_panel_hears_of_the_chord_and_its_end_later() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = std::env::temp_dir().join(format!("trellis-talk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let name = "wayland-talk-0";
+        let mut server =
+            HeadlessWaylandServer::bind_in_dir(&dir, name, TrellisConfig::default(), 640, 480)?;
+        let path = socket_path(&dir, name);
+        let panel = UnixDatagram::bind(&path)?;
+        panel.set_nonblocking(true)?;
+
+        fill(&path)?;
+        server.talk_to_chat_panel();
+        server.sync_chat_panel();
+        assert!(server.chat_panel_needs_ticks(), "the start is owed");
+        last_signal(&panel);
+        server.sync_chat_panel();
+        assert_eq!(last_signal(&panel), Some(ChatAction::Talk));
+        assert!(!server.chat_panel_needs_ticks());
+
+        fill(&path)?;
+        server.end_talk();
+        server.sync_chat_panel();
+        assert!(server.chat_panel_needs_ticks(), "the end is owed");
+        last_signal(&panel);
+        server.sync_chat_panel();
+        assert_eq!(last_signal(&panel), Some(ChatAction::TalkEnd));
+        assert!(!server.chat_panel_needs_ticks());
+
+        // Let go before it was heard of: never sent.
+        fill(&path)?;
+        server.talk_to_chat_panel();
+        server.end_talk();
+        last_signal(&panel);
+        server.sync_chat_panel();
+        assert_eq!(last_signal(&panel), None);
+        drop(server);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 }

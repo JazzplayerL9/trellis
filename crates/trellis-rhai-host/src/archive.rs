@@ -30,6 +30,9 @@ use crate::error::{Result, RhaiHostError};
 /// an ephemeral tool into a permanent standalone Rust + `egui` project.
 pub const DEFAULT_GRADUATION_THRESHOLD: u32 = 3;
 
+/// How long to wait for another process that is writing to the archive.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Persistent record of a live, cold-stored, or graduated Rhai tool in SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchivedTool {
@@ -123,6 +126,8 @@ impl ToolArchiveStore {
             })?;
         }
         let conn = Connection::open(db_path)?;
+        // The widget host and the AI's tools open the same archive.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         let store = Self { conn };
         store.init_schema()?;
         Ok(store)
@@ -138,6 +143,11 @@ impl ToolArchiveStore {
         let store = Self { conn };
         store.init_schema()?;
         Ok(store)
+    }
+
+    /// The database, for the modules that keep more about a tool than this one does.
+    pub(crate) const fn connection(&self) -> &Connection {
+        &self.conn
     }
 
     fn init_schema(&self) -> Result<()> {
@@ -651,6 +661,7 @@ const fn surface_to_str(mode: ToolSurfaceMode) -> &'static str {
         ToolSurfaceMode::Scratchpad => "scratchpad",
         ToolSurfaceMode::BarWidget => "bar_widget",
         ToolSurfaceMode::Window => "window",
+        ToolSurfaceMode::Desktop => "desktop",
     }
 }
 
@@ -659,6 +670,7 @@ fn str_to_surface(s: &str) -> ToolSurfaceMode {
         "scratchpad" => ToolSurfaceMode::Scratchpad,
         "bar_widget" => ToolSurfaceMode::BarWidget,
         "window" => ToolSurfaceMode::Window,
+        "desktop" => ToolSurfaceMode::Desktop,
         _ => ToolSurfaceMode::SlideOut,
     }
 }

@@ -1,0 +1,364 @@
+//! The widgets themselves, without any Wayland: loading them, running their scripts when due,
+//! and carrying out clicks.
+//!
+//! [`Desk`] is what the resident process drives and what the tests drive directly, with their
+//! own clock.
+//!
+//! # When a script runs
+//! Only when its result may differ: at its own interval if it reads the clock or the machine
+//! ([`WidgetOutput::refresh`]), shortly after the desktop state changed if it reads `state`,
+//! and after a click. Intervals end on whole multiples of wall-clock time, so ten widgets that
+//! show seconds cost one wake-up a second, not ten.
+//!
+//! A script that keeps hitting a limit is paused after [`MAX_LIMIT_HITS`] runs: it costs
+//! nothing until someone changes it or clicks it. Any other failure is tried again, ever more
+//! slowly.
+
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Local, Utc};
+use trellis_proto::StateSnapshot;
+use trellis_rhai_host::api::state::state_map;
+use trellis_rhai_host::sandbox::toggled;
+use trellis_rhai_host::widgets::brief;
+use trellis_rhai_host::{
+    RhaiHost, RhaiHostError, Widget, WidgetInput, WidgetOutput, WidgetScript, WidgetStore,
+};
+
+use super::card::Contents;
+use super::scene::Control;
+use super::system::Sampler;
+
+/// Runs that may hit the operation or time limit before the widget is paused.
+pub const MAX_LIMIT_HITS: u8 = 3;
+
+/// How long state changes are collected before widgets run again.
+const STATE_DELAY: Duration = Duration::from_millis(100);
+
+/// Shortest time between two machine samples.
+const SAMPLE_GAP: Duration = Duration::from_millis(900);
+
+/// Longest wait before a failing script is tried again.
+const MAX_RETRY: Duration = Duration::from_secs(300);
+
+/// A widget and what its script last gave.
+pub struct Item {
+    /// Its record.
+    pub widget: Widget,
+    script: Result<WidgetScript, String>,
+    /// What to show; `None` until it has run.
+    pub contents: Option<Contents>,
+    /// The width it asked for.
+    pub width: Option<u32>,
+    reads_state: bool,
+    due: Option<Instant>,
+    failures: u8,
+    limit_hits: u8,
+}
+
+impl Item {
+    fn new(host: &RhaiHost, widget: Widget, now: Instant) -> Self {
+        Self {
+            script: host.compile(&widget.script).map_err(|e| e.to_string()),
+            contents: None,
+            width: None,
+            reads_state: widget.script.contains("state"),
+            due: Some(now),
+            failures: 0,
+            limit_hits: 0,
+            widget,
+        }
+    }
+
+    fn reads_system(&self) -> bool {
+        self.script.as_ref().is_ok_and(WidgetScript::reads_system)
+    }
+
+    const fn paused(&self) -> bool {
+        self.limit_hits >= MAX_LIMIT_HITS
+    }
+}
+
+/// The widgets on the desktop.
+pub struct Desk {
+    store: WidgetStore,
+    host: RhaiHost,
+    sampler: Sampler,
+    sampled: Option<Instant>,
+    snapshot: StateSnapshot,
+    /// The widgets, oldest first.
+    items: Vec<Item>,
+    version: Option<i64>,
+}
+
+impl Desk {
+    /// The widgets in `store`. Nothing is loaded until [`Self::reload`].
+    #[must_use]
+    pub fn new(store: WidgetStore, sampler: Sampler) -> Self {
+        Self {
+            store,
+            host: RhaiHost::default(),
+            sampler,
+            sampled: None,
+            snapshot: StateSnapshot::default(),
+            items: Vec::new(),
+            version: None,
+        }
+    }
+
+    /// The widgets, oldest first.
+    #[must_use]
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// The archive.
+    #[must_use]
+    pub const fn store(&self) -> &WidgetStore {
+        &self.store
+    }
+
+    /// The desktop state scripts read.
+    #[must_use]
+    pub const fn snapshot(&self) -> &StateSnapshot {
+        &self.snapshot
+    }
+
+    /// Loads the widgets if another process changed the archive since the last time.
+    ///
+    /// # Errors
+    /// A storage error; the widgets stay as they were.
+    pub fn reload_if_changed(&mut self, now: Instant) -> trellis_rhai_host::Result<bool> {
+        if self.version == Some(self.store.data_version()?) {
+            return Ok(false);
+        }
+        self.reload(now)?;
+        Ok(true)
+    }
+
+    /// Takes over the archive's widgets: new ones run at once, unchanged ones carry on.
+    ///
+    /// # Errors
+    /// A storage error; the widgets stay as they were.
+    pub fn reload(&mut self, now: Instant) -> trellis_rhai_host::Result<()> {
+        // Read first: a change after this shows up as another version.
+        let version = self.store.data_version()?;
+        let widgets = self.store.active()?;
+        let mut old = std::mem::take(&mut self.items);
+        for widget in widgets {
+            let known = old
+                .iter()
+                .position(|i| i.widget.id == widget.id && i.widget.script == widget.script);
+            let item = match known {
+                Some(index) => {
+                    let mut item = old.swap_remove(index);
+                    if item.widget.storage != widget.storage {
+                        item.due = Some(now);
+                    }
+                    item.widget = widget;
+                    item
+                }
+                None => Item::new(&self.host, widget, now),
+            };
+            self.items.push(item);
+        }
+        self.version = Some(version);
+        Ok(())
+    }
+
+    /// Reads the folder of kept widgets, then loads what changed.
+    ///
+    /// # Errors
+    /// The folder or the archive could not be read.
+    pub fn sync_folder(&mut self, now: Instant) -> trellis_rhai_host::Result<()> {
+        self.store.sync_folder()?;
+        self.reload(now)
+    }
+
+    /// Puts away temporary widgets whose time is up. Returns how long until the next one's.
+    ///
+    /// # Errors
+    /// A storage error.
+    pub fn put_away_expired(
+        &mut self,
+        now: Instant,
+    ) -> trellis_rhai_host::Result<Option<Duration>> {
+        let wall = Utc::now();
+        let next = self.store.put_away_expired(wall)?;
+        self.reload(now)?;
+        Ok(next.map(|at| (at - wall).to_std().unwrap_or(Duration::ZERO)))
+    }
+
+    /// Takes the newest desktop state. Widgets that read it run shortly after a change.
+    pub fn set_snapshot(&mut self, snapshot: StateSnapshot, now: Instant) {
+        let same = snapshot.audio == self.snapshot.audio
+            && snapshot.power == self.snapshot.power
+            && snapshot.wm == self.snapshot.wm
+            && snapshot.privacy.active == self.snapshot.privacy.active;
+        self.snapshot = snapshot;
+        if same {
+            return;
+        }
+        for item in &mut self.items {
+            if item.reads_state && !item.paused() {
+                let soon = now + STATE_DELAY;
+                item.due = Some(item.due.map_or(soon, |due| due.min(soon)));
+            }
+        }
+    }
+
+    /// When the next script is due.
+    #[must_use]
+    pub fn next_due(&self) -> Option<Instant> {
+        self.items.iter().filter_map(|i| i.due).min()
+    }
+
+    fn input(&self, item: &Item, wall: DateTime<Local>) -> WidgetInput {
+        WidgetInput {
+            blackout: self.snapshot.privacy.active,
+            state: state_map(&self.snapshot, self.sampler.readings()),
+            now: wall,
+            storage: item.widget.storage.clone(),
+        }
+    }
+
+    /// Runs every script that is due at `now` (`wall` on the clock).
+    pub fn run_due(&mut self, now: Instant, wall: DateTime<Local>) {
+        if self.snapshot.privacy.active {
+            return;
+        }
+        let is_due = |item: &Item| item.due.is_some_and(|due| due <= now);
+        if self.items.iter().any(|i| is_due(i) && i.reads_system())
+            && self
+                .sampled
+                .is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_GAP)
+        {
+            self.sampler.sample();
+            self.sampled = Some(now);
+        }
+        for index in 0..self.items.len() {
+            if self.items.get(index).is_some_and(is_due) {
+                self.run_one(index, now, wall);
+            }
+        }
+    }
+
+    fn run_one(&mut self, index: usize, now: Instant, wall: DateTime<Local>) {
+        let Some(item) = self.items.get(index) else {
+            return;
+        };
+        let result = match &item.script {
+            Ok(script) => self
+                .host
+                .draw(script, &self.input(item, wall))
+                .map_err(|err| (err.to_string(), is_limit(&err))),
+            // It cannot get better until someone changes it.
+            Err(why) => Err((why.clone(), true)),
+        };
+        let compiled = item.script.is_ok();
+        let Some(item) = self.items.get_mut(index) else {
+            return;
+        };
+        let error = match result {
+            Ok(WidgetOutput {
+                tree,
+                refresh,
+                width,
+            }) => {
+                item.contents = Some(Contents::Tree(tree));
+                item.width = width;
+                item.failures = 0;
+                item.limit_hits = 0;
+                item.due = refresh.map(|every| now + until_next(every, wall));
+                None
+            }
+            Err((why, limit)) => {
+                let why = brief(&why);
+                item.contents = Some(Contents::Problem(why.clone()));
+                item.failures = item.failures.saturating_add(1);
+                if limit {
+                    item.limit_hits = if compiled {
+                        item.limit_hits.saturating_add(1)
+                    } else {
+                        MAX_LIMIT_HITS
+                    };
+                }
+                let wait = Duration::from_secs(5)
+                    .saturating_mul(2_u32.saturating_pow(u32::from(item.failures) - 1))
+                    .min(MAX_RETRY);
+                item.due = (!item.paused()).then(|| now + wait);
+                Some(why)
+            }
+        };
+        // Recorded for the AI's list_widgets, on a change only.
+        if item.widget.error != error {
+            if let Err(err) = self.store.set_error(item.widget.id, error.as_deref()) {
+                tracing::warn!(error = %err, "could not record a widget's state");
+            }
+            item.widget.error = error;
+        }
+    }
+
+    /// Carries out a click on one of the script's own controls and runs the script again.
+    pub fn press(&mut self, id: i64, control: &Control, now: Instant, wall: DateTime<Local>) {
+        let index = self.items.iter().position(|i| i.widget.id == id);
+        let Some(index) = index.filter(|_| !self.snapshot.privacy.active) else {
+            return;
+        };
+        let Some(item) = self.items.get(index) else {
+            return;
+        };
+        let result = match (control, &item.script) {
+            (Control::Button { action, arg }, Ok(script)) => {
+                self.host
+                    .act(script, &self.input(item, wall), action, arg.as_ref())
+            }
+            (Control::Checkbox { key, checked }, _) => toggled(&item.widget.storage, key, *checked),
+            _ => return,
+        };
+        let Some(item) = self.items.get_mut(index) else {
+            return;
+        };
+        match result {
+            Ok(storage) => {
+                if storage != item.widget.storage {
+                    if let Err(err) = self.store.set_storage(id, &storage) {
+                        tracing::warn!(error = %err, "could not save a widget's state");
+                    }
+                    item.widget.storage = storage;
+                }
+                item.limit_hits = 0;
+                self.run_one(index, now, wall);
+            }
+            Err(RhaiHostError::BlockedByPrivacyBlackout) => {}
+            Err(err) => {
+                // Shown until the next run; the stored state is untouched.
+                item.contents = Some(Contents::Problem(brief(&err.to_string())));
+                item.due = Some(now + Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+const fn is_limit(err: &RhaiHostError) -> bool {
+    matches!(
+        err,
+        RhaiHostError::OperationLimitExceeded { .. }
+            | RhaiHostError::TimeLimitExceeded { .. }
+            | RhaiHostError::TextLimitExceeded { .. }
+    )
+}
+
+/// How long until the wall clock reaches the next whole multiple of `every`.
+fn until_next(every: Duration, wall: DateTime<Local>) -> Duration {
+    // In local time, so an hourly widget turns over on the hour everywhere.
+    let since = i128::from(wall.naive_local().and_utc().timestamp_millis());
+    let every = i128::try_from(every.as_millis()).unwrap_or(1000).max(1);
+    let left = every - since.rem_euclid(every);
+    // A few milliseconds late rather than early: waking just before the second would show the
+    // old one for a whole interval.
+    Duration::from_millis(u64::try_from(left).unwrap_or(1000).saturating_add(3))
+}
+
+#[cfg(test)]
+mod tests;

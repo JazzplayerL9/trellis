@@ -2,16 +2,27 @@
 //! and a fake recogniser.
 
 use std::fmt::Write as _;
+use std::io::{BufRead as _, BufReader};
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
+
+use trellis_proto::ipc::decode_frame;
+use trellis_proto::{IpcRequest, VoiceState};
 
 use super::*;
 
 /// How long the chord or key is held in these tests: longer than a tap.
 const HOLD: Duration = Duration::from_millis(700);
 
+/// Pixels of the accent colour that the offer to unmute has and the text cursor has not.
+const OFFER: usize = 100;
+
 impl Harness {
     fn evdev(&self, code: u32, down: bool) -> TestResult {
-        let mut guard = self.srv.lock().map_err(|_| "compositor mutex poisoned")?;
-        guard.inject_evdev_key(code, down)?;
+        self.srv
+            .lock()
+            .map_err(|_| "compositor mutex poisoned")?
+            .inject_evdev_key(code, down)?;
         Ok(())
     }
 
@@ -27,17 +38,23 @@ impl Harness {
         self.lines("mic").last().cloned().unwrap_or_default()
     }
 
-    /// Where the topmost pixel of `color` in the panel is on the screen.
-    fn find(&self, color: [u8; 3]) -> Result<(f64, f64), Box<dyn std::error::Error>> {
+    /// Where the topmost pixel of `color` in the panel is on the screen, once there are more
+    /// than `least`.
+    fn find(&self, color: [u8; 3], least: usize) -> Result<(f64, f64), Box<dyn std::error::Error>> {
         let guard = self.srv.lock().map_err(|_| "compositor mutex poisoned")?;
         let panel = guard.chat_panel_buffer().ok_or("the panel is closed")?;
         let (pixels, _) = panel.rgba.as_chunks::<4>();
         // The edge at the left is lit in the accent colour.
         let inside = |at: usize| u32::try_from(at).is_ok_and(|at| at % panel.width > 8);
-        let at = (0_usize..)
+        let mut found = (0_usize..)
             .zip(pixels)
-            .position(|(at, p)| inside(at) && p.starts_with(&color));
-        let at = u32::try_from(at.ok_or("no such colour")?)?;
+            .filter(|(at, p)| inside(*at) && p.starts_with(&color))
+            .map(|(at, _)| at);
+        let first = found.next().ok_or("no such colour")?;
+        if found.count() < least {
+            return Err("too little of that colour".into());
+        }
+        let at = u32::try_from(first)?;
         let (x, y) = (at % panel.width, at / panel.width);
         let left = 1280 - panel.width;
         drop(guard);
@@ -117,6 +134,46 @@ fn the_chord_opens_the_panel_listening_and_letting_go_sends() -> TestResult {
     Ok(())
 }
 
+/// The bar shows what the supervisor is told, so it must hear of it for exactly as long.
+#[test]
+fn the_desktop_is_told_while_the_microphone_is_open() -> TestResult {
+    let h = Harness::start("told", LISTEN, REPLY)?;
+    let private = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&h.dir, private.clone())?;
+    std::fs::create_dir(h.dir.join("trellis"))?;
+    std::fs::set_permissions(h.dir.join("trellis"), private)?;
+    let supervisor = UnixListener::bind(h.dir.join("trellis/supervisor.sock"))?;
+    supervisor.set_nonblocking(true)?;
+
+    h.talk_chord()?;
+    let mic = h.recording(1);
+    let mut peer = None;
+    assert!(
+        wait_until(|| {
+            peer = supervisor.accept().ok();
+            peer.is_some()
+        }),
+        "nobody was told"
+    );
+    let (peer, _) = peer.ok_or("nobody was told")?;
+    peer.set_nonblocking(false)?;
+    peer.set_read_timeout(Some(WAIT))?;
+    let mut lines = BufReader::new(peer).lines();
+    let hello = lines.next().ok_or("no greeting")??;
+    assert!(hello.contains("\"shell\""), "{hello}");
+    let told = lines.next().ok_or("no voice state")??;
+    assert_eq!(
+        decode_frame::<IpcRequest>(&told)?,
+        IpcRequest::PublishVoiceState(VoiceState::Listening)
+    );
+    thread::sleep(HOLD);
+    assert!(running(&mic));
+    h.evdev(SPACE, false)?;
+    assert!(lines.next().is_none(), "the connection ends with it");
+    assert!(!running(&mic), "and not before it");
+    Ok(())
+}
+
 #[test]
 fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
     let h = Harness::start("held", LISTEN, REPLY)?;
@@ -138,6 +195,10 @@ fn ctrl_space_talks_after_a_draft_and_escape_takes_it_back() -> TestResult {
     std::fs::write(h.dir.join("busy"), "")?;
     h.hold_ctrl_space(2)?;
     assert!(wait_until(|| h.lines("engine-pid").len() == 1));
+    // Enter does not send the draft without the words that are still to come.
+    h.key(ENTER)?;
+    thread::sleep(Duration::from_millis(200));
+    assert!(h.lines("asked").is_empty());
     h.key(ESCAPE)?;
     h.assert_clean();
     std::fs::remove_file(h.dir.join("busy"))?;
@@ -326,13 +387,13 @@ fn a_muted_microphone_is_named_and_unmuted_only_when_asked() -> TestResult {
     assert!(wait_until(|| !running(&mic)), "given up by itself");
     h.evdev(SPACE, false)?;
     assert!(
-        wait_until(|| h.find(rgb(theme().accent)).is_ok()),
+        wait_until(|| h.find(rgb(theme().accent), OFFER).is_ok()),
         "the offer is shown"
     );
     assert!(!h.dir.join("unmuted").exists());
     assert!(h.lines("wavs").is_empty() && h.lines("asked").is_empty());
 
-    let label = h.find(rgb(theme().accent))?;
+    let label = h.find(rgb(theme().accent), OFFER)?;
     h.click(label)?;
     assert!(wait_until(|| h.lines("unmuted") == ["yes"]));
     assert_eq!(h.lines("mic").len(), 1, "it does not listen by itself");

@@ -115,7 +115,7 @@ pub(in crate::chat) mod tests {
         (0..RATE * ms / 1000)
             .map(|i| {
                 let t = i as f32 / RATE as f32;
-                let wobble = 0.55 + 0.45 * (t * 25.0).sin();
+                let wobble = 0.45_f32.mul_add((t * 25.0).sin(), 0.55);
                 ((t * 1400.0).sin() * amplitude * wobble) as i16
             })
             .collect()

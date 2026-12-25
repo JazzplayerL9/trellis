@@ -58,7 +58,7 @@ ui_column([
     ui_progress("Audio Output", vol_frac),
     ui_progress("Battery Charge", bat_frac),
     ui_separator(),
-    ui_label("Focused: " + state.wm.focused_title)
+    ui_label(`Workspace ${state.wm.workspace}`)
 ])
 "#;
 
@@ -369,8 +369,36 @@ pub fn render_ui_node(ui: &mut Ui, node: &UiNode, theme: &ResolvedTheme) {
         UiNode::Heading { text } => {
             ui.label(RichText::new(text).strong().size(16.0).color(theme.accent));
         }
-        UiNode::Label { text } => {
-            ui.label(RichText::new(text).color(theme.foreground));
+        UiNode::Label { text, tone } => {
+            ui.label(RichText::new(text).color(text_color(*tone, theme)));
+        }
+        UiNode::Big { text, tone } => {
+            let text = RichText::new(text).size(32.0);
+            ui.label(text.color(text_color(*tone, theme)));
+        }
+        UiNode::Ring {
+            fraction,
+            text,
+            label,
+            ..
+        } => {
+            // The drawer has no ring; a bar says the same.
+            ui.label(RichText::new(label).small().color(theme.muted));
+            #[allow(clippy::cast_possible_truncation)]
+            let fraction = fraction.clamp(0.0, 1.0) as f32;
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .fill(theme.accent)
+                    .text(text),
+            );
+        }
+        // Controls work on the desktop widget, which is where the script keeps its state.
+        UiNode::Button { label, .. } => {
+            ui.add_enabled(false, egui::Button::new(label));
+        }
+        UiNode::Checkbox { label, checked, .. } => {
+            let mut ticked = *checked;
+            ui.add_enabled(false, egui::Checkbox::new(&mut ticked, label));
         }
         UiNode::Metric { label, value, unit } => {
             Frame::new()
@@ -390,7 +418,9 @@ pub fn render_ui_node(ui: &mut Ui, node: &UiNode, theme: &ResolvedTheme) {
                     });
                 });
         }
-        UiNode::ProgressBar { label, fraction } => {
+        UiNode::ProgressBar {
+            label, fraction, ..
+        } => {
             #[allow(clippy::cast_possible_truncation)]
             let frac = fraction.clamp(0.0, 1.0) as f32;
             ui.label(RichText::new(label).small().color(theme.muted));
@@ -420,9 +450,20 @@ pub fn render_ui_node(ui: &mut Ui, node: &UiNode, theme: &ResolvedTheme) {
     }
 }
 
+const fn text_color(tone: BadgeTone, theme: &ResolvedTheme) -> Color32 {
+    match tone {
+        BadgeTone::Neutral => theme.foreground,
+        BadgeTone::Muted => theme.muted,
+        BadgeTone::Accent | BadgeTone::Success => theme.accent,
+        BadgeTone::Warning => theme.urgent,
+        BadgeTone::Danger => theme.privacy_indicator,
+    }
+}
+
 const fn badge_colors(tone: BadgeTone, theme: &ResolvedTheme) -> (Color32, Color32) {
     match tone {
         BadgeTone::Neutral => (theme.panel_surface(), theme.foreground),
+        BadgeTone::Muted => (theme.panel_surface(), theme.muted),
         BadgeTone::Accent | BadgeTone::Success => (theme.accent, theme.background),
         BadgeTone::Warning => (theme.urgent, theme.background),
         BadgeTone::Danger => (theme.privacy_indicator, theme.background),
@@ -512,6 +553,7 @@ mod tests {
                 active: true,
                 trigger: Some(PrivacyTrigger::UserHotkey),
                 clipboard_masked: true,
+                session_locked: false,
             },
             ..snap
         };

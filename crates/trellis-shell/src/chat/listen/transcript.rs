@@ -16,7 +16,7 @@ use super::super::clean::clean_line;
 const MAX_CHARS: usize = 6000;
 
 /// Whole transcripts that are inventions, in lower case without punctuation.
-const INVENTED: [&str; 19] = [
+const INVENTED: [&str; 20] = [
     "thank you",
     "thank you very much",
     "thank you so much",
@@ -27,6 +27,8 @@ const INVENTED: [&str; 19] = [
     "thank you bye",
     "thank you thank you",
     "you",
+    // With a word list, from noise (whisper.cpp 1.9, base.en).
+    "the",
     "bye",
     "bye bye",
     "the end",
@@ -129,6 +131,7 @@ mod tests {
         for output in [
             "Thank you.",
             " you",
+            "The\n",
             "[Music] Thanks for watching!",
             "Bye-bye.",
             "Bye bye.",

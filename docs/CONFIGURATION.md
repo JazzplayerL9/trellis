@@ -1,0 +1,423 @@
+# Configuration
+
+Trellis reads one TOML file: `$XDG_CONFIG_HOME/trellis/trellis.toml`, normally
+`~/.config/trellis/trellis.toml`. If it does not exist, `config.toml` in the same folder is
+used. The supervisor writes a `config.toml` with the defaults when it finds neither file.
+Create `trellis.toml` before you log in, or run `trellis-reload --shell` after creating it, so
+that every part of the desktop reads the same file.
+
+- **Every key is optional.** The values shown here are the defaults, except in lines that are
+  commented out; those are examples, and the key is unset by default.
+- **Most changes apply when you save.** Exceptions are named below.
+- **A file with a mistake is refused as a whole.** The last valid settings stay, and the AI may
+  not act on the desktop until the file is valid again. At startup there is no last valid file,
+  so the defaults are used. `trellis-safe-shell --check` tests the file.
+- **A list replaces the default list.** If you write your own `[bar] modules` or `[[rules]]`,
+  the default entries are gone unless you repeat them.
+- **Key bindings are not configurable.** They are listed in the [README](../README.md#key-bindings).
+
+The definitions, with every limit, are in
+[`crates/trellis-proto/src/config.rs`](../crates/trellis-proto/src/config.rs).
+
+Contents: [look](#look) · [day and night](#day-and-night) · [display](#display) ·
+[bar](#bar) · [tiling](#tiling) · [input](#input) · [window rules](#window-rules) ·
+[launcher](#launcher) · [notifications](#notifications) · [system tray](#system-tray) ·
+[lock, screen and stay-awake](#lock-screen-and-stay-awake) · [startup programs](#startup-programs) ·
+[AI](#ai) · [spoken replies](#spoken-replies) · [Workshop](#workshop) · [MCP servers](#mcp-servers) ·
+[keys without an effect](#keys-without-an-effect) · [diagnostics](#diagnostics)
+
+## Look
+
+```toml
+[theme]
+background = "#1c201d"          # bar, panels, and the start of the backdrop gradient
+foreground = "#e6ebe4"
+muted = "#8f9b8e"
+accent = "#7ea87b"
+border_focused = "#7ea87b"
+border_unfocused = "#363d37"
+urgent = "#d97757"
+privacy_indicator = "#c45c5c"   # screen border and badge during Privacy Blackout
+border_px = 2                   # 0 to 32
+corner_radius_px = 10           # 0 to 48; 0 is square
+border_gradient = true          # false: one colour
+# border_focused_end = "#c0d8bd"        # end of the gradient; default: a lighter tint
+shadow = true                   # floating windows and menus
+shadow_size_px = 28             # 0 to 96
+shadow_color = "#00000080"
+# wallpaper = "~/Pictures/day.png"      # PNG or JPEG, scaled to cover; default: a gradient
+animations = true
+animation_ms = 160              # 0 to 500
+font_family = "sans-serif"      # any fontconfig name
+font_size_pt = 13.0             # 8 to 36
+```
+
+Colours are `#RRGGBB` or `#RRGGBBAA`. Fullscreen windows have no rounded corners or border.
+
+## Day and night
+
+```toml
+[theme]
+# wallpaper_night = "~/Pictures/night.png"   # from sunset to sunrise
+# accent_night = "#f0b067"
+# border_focused_night = "#f5a855"
+
+# [theme.daylight]
+# latitude = 51.48              # your own place, north and east positive ...
+# longitude = 0.0
+# day_starts = "07:30"          # ... or fixed local times, not both
+# night_starts = "18:00"
+```
+
+Sunrise and sunset are computed on this computer, without network or location service. The
+place is the city of your time zone, which can be an hour off in a large zone; set `latitude`
+and `longitude` if that matters. If the time zone has no city (`UTC`), the day is 07:00 to 19:00.
+
+The two pictures fade into each other in the minute after sunrise or sunset, and the colours
+switch halfway through. After a resume, or on a dark or locked screen, the change is immediate.
+Two crops of the same scene with the same width or height are lined up with each other.
+
+## Display
+
+```toml
+[display]
+# scale = 2                     # whole numbers 1 to 4; default: chosen from the screen's size
+```
+
+Fractional scaling is not supported.
+
+## Bar
+
+```toml
+[bar]
+edge = "top"                    # or "bottom"
+height_px = 28                  # 16 to 128
+font_family = "sans-serif"
+font_size_pt = 11.0             # 6 to 36
+style = "icons"                 # "text" or "icons_and_text"
+modules = ["tags", "window_title", "ai_status", "tray", "clock"]
+clock_format = "%a %b %d  %H:%M"   # chrono/strftime syntax
+```
+
+`modules` turns modules on and off; it does not change their order. The battery, volume, tools
+and stay-awake widgets are always shown when there is something to show. `enabled = false` does
+not hide the bar of a running `trellis-shell` yet.
+
+## Tiling
+
+```toml
+[tiling]
+mfact = 0.55                    # width of the master area, 0.1 to 0.9
+nmaster = 1                     # windows in the master area, 1 to 16
+inner_gap_px = 8                # 0 to 128
+outer_gap_px = 10
+enable_window_swallowing = true # an app started in a terminal takes the terminal's place
+```
+
+## Input
+
+```toml
+[input]
+repeat_rate = 25                # keys per second, 1 to 200
+repeat_delay_ms = 400           # 100 to 2000
+touchpad_tap_to_click = true
+touchpad_natural_scroll = true
+touchpad_click_method = "default"   # "button_areas" or "clickfinger"
+focus_follows_mouse = true
+```
+
+## Window rules
+
+```toml
+[[rules]]
+name = "chat on tag 9"
+app_id_regex = "^discord$"      # app_id, or the class of an X11 window
+# title_regex = "..."           # one of the two is required
+tag = 9                         # 1 to 9
+# floating = true
+# sticky = true                 # on every tag
+# scratchpad = "terminal"       # Super+Shift+Enter shows and hides the slot named "terminal"
+```
+
+The default rules float picture-in-picture windows, the terminal launcher, the note popup, the
+safe shell and the password dialogs of the known polkit agents. Repeat the ones you want to keep:
+
+```toml
+[[rules]]
+name = "picture-in-picture"
+title_regex = "(?i-u)picture[- ]in[- ]picture"
+floating = true
+sticky = true
+
+[[rules]]
+name = "trellis-note"
+app_id_regex = "^trellis-note$"
+floating = true
+
+[[rules]]
+name = "trellis-safe-shell"
+app_id_regex = "^trellis-safe-shell$"
+floating = true
+
+[[rules]]
+name = "trellis-launcher"
+app_id_regex = "^trellis-launcher$"
+floating = true
+
+[[rules]]
+name = "polkit-agent"
+app_id_regex = '^(org\.kde\.polkit-kde-authentication-agent-1|polkit-gnome-authentication-agent-1|lxqt-policykit-agent|polkit-mate-authentication-agent-1)$'
+floating = true
+```
+
+## Launcher
+
+```toml
+[launcher]
+lines = 12                      # 1 to 50
+position = "center"             # "top" or "bottom"
+# command = ["fuzzel"]          # run another launcher instead; a list, no shell
+```
+
+`Super+R` opens `bemenu` with your installed applications from `j4-dmenu-desktop`, most used
+first, in the bar's font and the theme's colours. If either program is missing, it opens a
+simple launcher in the `foot` terminal instead.
+
+## Notifications
+
+```toml
+[notifications]
+enabled = true                  # false leaves the job to mako, dunst, ...
+timeout_secs = 6                # 1 to 600, for notifications that name no time
+position = "top_right"          # "top_left", "bottom_right", "bottom_left"
+max_visible = 5                 # 1 to 10
+```
+
+Click a card for its default action, and dismiss it with the X or a right click. The timers
+stop while the pointer rests on the cards. Critical notifications stay until dismissed. On the
+bell: left click shows the last 50 (kept in memory only), middle click dismisses all, right
+click turns do-not-disturb on or off. While the session is locked nothing is shown; what arrives
+appears after you unlock. Text is shown plain, links are not opened, and icons must be PNG or
+raw pixels.
+
+## System tray
+
+The `tray` module shows apps that use `StatusNotifierItem` (AppIndicator). Left click activates,
+middle click is the app's second action, right click opens its menu. NetworkManager's applet
+needs `nm-applet --indicator`. An icon that exists only as SVG is shown as the app's initial.
+Without `tray` in `modules`, the job is left to another bar.
+
+## Lock, screen and stay-awake
+
+```toml
+[privacy]
+blackout_on_screen_lock = true  # Privacy Blackout while the session is locked
+indicator_border_px = 3         # 1 to 16
+idle_lock_timeout_secs = 300    # 0: never lock by itself
+screen_off_locked_secs = 30     # on the lock screen; 0: never
+screen_off_idle_secs = 0        # unlocked; going dark this way also locks
+screen_off_awake_secs = 600     # while stay-awake is on; wakes unlocked
+awake_battery_warn_pct = 15
+awake_battery_release_pct = 10  # stay-awake lets a discharging laptop sleep again
+stay_awake_default = "off"      # "idle" or "sleep"; read at login only
+mask_clipboard_after_blackout = true
+# fingerprint_finger = "right-index-finger"   # for readers that check only one finger
+```
+
+`mask_clipboard_after_blackout` is a rule for AI clients that read the clipboard. No such client
+exists yet, so it changes nothing you can see.
+
+Stay-awake has two levels, on the keyboard or with `trellis-awake`:
+
+| Command | Key | Effect |
+| :-- | :-- | :-- |
+| `trellis-awake on` | `Super+Shift+A` | No idle lock. The screen may still go dark, and wakes unlocked. |
+| `trellis-awake sleep` | `Super+Ctrl+A` | Also blocks suspend and sleep on lid close. |
+| `trellis-awake off` | the same key again | Normal behaviour. |
+| `trellis-awake blank` | `Super+Shift+B` | Screen off now. |
+| `trellis-awake status` | | What keeps the computer awake. |
+
+## Startup programs
+
+```toml
+[session]
+xdg_autostart = true            # false: only the polkit agent and [[autostart]]
+autostart_skip = ["pam_kwallet_init"]   # desktop-file ids that are never started
+polkit_agent = "/usr/lib/polkit-kde-authentication-agent-1"   # "" for none
+keep_terminals_on_logout = false
+
+# [[autostart]]
+# name = "notes"
+# command = "foot"
+# args = ["-e", "nvim"]
+```
+
+At login Trellis starts the polkit agent (password dialogs; if the KDE one is missing it tries
+those of GNOME, LXQt and MATE), then XDG autostart entries from `~/.config/autostart/` and
+`/etc/xdg/autostart/`, then your `[[autostart]]` entries. Each runs in its own `systemd --user`
+scope.
+
+After a `trellis-reload`, programs that are still running are left alone. Programs that ended
+with the old compositor are started again, once. A program you quit stays closed until the next
+login, except the polkit agent. A program that exits within a minute three times in a row is
+given up on.
+
+`keep_terminals_on_logout = true` keeps terminals running after you log out and opens them again
+at the next login. It needs `shpool` and `loginctl enable-linger`.
+
+```sh
+trellis-session autostart --dry-run          # what would start, and why the rest is skipped
+journalctl --user -u 'app-trellis-*'         # output of the started programs
+systemctl --user list-units 'app-trellis-*'  # what is running
+```
+
+## AI
+
+```toml
+[ai]
+providers = ["claude", "gemini", "local"]    # tried in this order
+
+[ai.claude]
+# model = "opus"                # default: Claude Code's own default
+accept_tools = []               # tools added by a Claude Code update that you accept
+
+[ai.gemini]
+# model = "..."                 # see `agy models`
+
+[ai.local]
+endpoint = "http://127.0.0.1:8080"   # an OpenAI-compatible server, plain HTTP
+# model = "..."
+max_tool_rounds = 8             # 1 to 32
+
+[ai.actions]
+allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "conjure"]
+```
+
+- **Providers.** `claude` runs the Claude Code program (`claude`), `gemini` the Antigravity
+  program (`agy`), and `local` talks to a server you start yourself, such as llama.cpp's
+  `llama-server`. The next one is tried only if one is not installed, not running, signed out or
+  out of quota before it has said anything. If you want nothing sent to a cloud service, use
+  `providers = ["local"]` with an endpoint on this computer.
+- **Actions** in the list run without asking you. `allow = []` makes the AI read-only. `close`
+  (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
+  cannot see or control the desktop.
+
+What the AI can see and do is described under
+[Security and privacy](../README.md#security-and-privacy) in the README.
+
+## Widgets
+
+```toml
+[conjure]
+enabled = true                  # false hides every widget
+temporary_hours = 24            # 1 to 720: how long one you did not keep stays after its last change
+```
+
+The AI may make widgets while `"conjure"` is in `[ai.actions] allow`, at most 8 temporary ones at a
+time. It cannot keep one or float it above windows; you do that from the widget's right-click menu
+or with `trellis-conjure keep NAME`. Kept widgets are `.rhai` files in `~/.config/trellis/sprouts/`:
+edit one and it changes when you save, add one and it appears, delete one and it is dismissed.
+
+## Spoken replies
+
+```toml
+[ai.voice]
+enabled = false
+command = []                    # empty: the built-in voice; or e.g. ["espeak-ng", "--stdin"]
+```
+
+The built-in voice (`trellis-speak`) runs the Kokoro model through the `cadenzia` library on this
+computer. It needs the two model files, which Trellis does not download: `kokoro-v1.0.int8.onnx`
+and `voices-v1.0.bin`, in `$CADENZIA_MODEL_DIR` or `~/.cache/cadenzia/kokoro-v1.0`. The
+[cadenzia documentation](https://crates.io/crates/cadenzia) says where to get them. Voice and speed
+are set in `~/.config/cadenzia/say.conf`, pronunciations in `lexicon.tsv` beside it.
+
+With a `command`, that program is run for each finished reply instead. An argument that is
+exactly `{text}` is replaced by the text; without one the text goes to its standard input.
+
+### Talking to the AI
+
+Hold `Super+Ctrl+Space`, or `Ctrl+Space` in the chat panel, speak, and let go. The microphone is
+open only while the keys are down; the panel and the bar show "Listening" for that long. The sound
+is never stored and never leaves the computer: `whisper-cli` turns it into text on the processor.
+Only the text goes to the AI. Install the engine and a model once:
+
+```sh
+sudo pacman -S whisper-cpp
+trellis-voice-setup           # downloads the model (60 MB) and checks it
+trellis-voice-setup --check   # optional: read five sentences aloud and compare
+```
+
+```toml
+[ai.voice]
+listen = true                   # false: no talking at all
+engine_command = ["whisper-cli"]
+model = "~/.local/share/trellis/whisper/ggml-base.en-q5_1.bin"
+threads = 3                     # 1 to 8
+language = "en"                 # or "auto", with a model that is not ".en"
+words = ["Trellis", "btop", "conjure"]   # names to expect, spelled as they should appear
+review = false                  # true: look at the text, then press Enter
+```
+
+Another engine works if it reads a WAV file on its standard input and prints the text. If one of
+its arguments contains `{model}`, `{threads}`, `{language}` or `{words}`, the command is run as
+written; otherwise `whisper-cli`'s arguments are added.
+
+## Workshop
+
+`Super+N` hands a remark to the program named here:
+
+```toml
+[workshop]
+note_command = "trellis-workshop"   # one program name or path
+```
+
+The worker has a file of its own, `~/.config/trellis/workshop.toml`:
+
+```toml
+[worker]
+command = "claude"
+# model = "opus"
+allowed_tools = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"]
+disallowed_tools = [
+    "Bash(git push:*)",
+    "Bash(git remote:*)",
+    "Bash(git reset --hard:*)",
+    "Bash(git rebase:*)",
+    "Bash(git worktree:*)",
+    "Bash(git checkout:*)",
+    "Bash(git switch:*)",
+    "Bash(git branch -D:*)",
+    "Bash(sudo:*)",
+    "Bash(rm -rf /:*)",
+    "Bash(rm -rf ~:*)",
+]
+timeout_minutes = 45
+notify = true
+picture_projects = []           # projects whose notes are sent with a picture of the window
+read_paths = []                 # read-only folders in your home that a build needs
+accept_tools = []               # tools added by a Claude Code update that you accept
+```
+
+## MCP servers
+
+`~/.config/trellis/mcp.toml` lists MCP servers for the `trellis-mcp` command. Each runs in the
+`trellis-sandbox` with only what you grant it. The desktop's AI does not use these servers yet.
+The format is described in
+[`crates/trellis-mcp/src/config.rs`](../crates/trellis-mcp/src/config.rs).
+
+## Keys without an effect
+
+These keys are accepted, but nothing uses them yet:
+
+| Key | Today |
+| :-- | :-- |
+| `input.xkb_layout` | The keyboard layout comes from the `XKB_DEFAULT_*` environment variables, else US. Trellis's own key bindings always use US key positions. |
+| `input.three_finger_tag_swipe` | There are no touchpad gestures. |
+| `tiling.focus_policy` | Use `input.focus_follows_mouse`. |
+| `tiling.warp_pointer` | The pointer never moves by itself. |
+
+## Diagnostics
+
+Set `TRELLIS_PERF_LOG=1` in the environment of `trellis-comp --drm` to log every ten seconds how often it
+woke, how many frames it drew and how much it copied and uploaded.

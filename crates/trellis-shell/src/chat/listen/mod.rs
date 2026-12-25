@@ -457,6 +457,17 @@ mod tests {
             Ok(self.listener.on_event(number, event))
         }
 
+        /// Passes events on until the newest recording has sound; an older one may have left some.
+        fn sound(&mut self) -> TestResult {
+            loop {
+                let (number, event) = self.events.recv_timeout(WAIT)?;
+                self.listener.on_event(number, event);
+                if number == self.listener.number {
+                    return Ok(());
+                }
+            }
+        }
+
         /// Passes events on until one has an outcome.
         fn outcome(&mut self) -> Result<Outcome, Box<dyn std::error::Error>> {
             loop {
@@ -520,6 +531,7 @@ mod tests {
         assert!(rig.engine.wavs.lock().is_ok_and(|w| w.is_empty()));
 
         assert_eq!(rig.listener.press(rig.at(1000)), Outcome::Started);
+        rig.sound()?;
         rig.listener.release(rig.at(2000));
         rig.listener.release(rig.at(2010));
         assert_eq!(rig.outcome()?, heard("Hello."));
@@ -540,6 +552,7 @@ mod tests {
 
         // While recognising, and a new press then.
         rig.listener.press(rig.at(1000));
+        rig.sound()?;
         rig.listener.release(rig.at(2000));
         while rig.listener.is_recording() {
             rig.step()?;

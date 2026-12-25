@@ -11,8 +11,8 @@
 //! focused before it opened) or else the focused window.
 //!
 //! ## The picture
-//! When pictures are on ([`PictureSource::Socket`], from `[worker] attach_screenshots`), the
-//! note also carries a PNG of that window, captured with the `trellis-shot` library through the
+//! When the user turned pictures on for the project (`[worker] picture_projects`, see
+//! [`Pictures`]), the note also carries a PNG of that window, captured with the `trellis-shot` library through the
 //! compositor's trusted capture socket. Capture is best-effort and bounded by
 //! [`PICTURE_TIMEOUT`]: a missing socket, a refusal (Privacy Blackout or a locked session), a
 //! slow compositor or an oversized picture ([`crate::store::MAX_IMAGE_BYTES`]) means the note
@@ -36,6 +36,7 @@ use trellis_proto::StateSnapshot;
 use trellis_proto::state::WindowSummary;
 
 use crate::WorkshopError;
+use crate::config::WorkerConfig;
 use crate::discover::{self, Evidence, ProjectMatch};
 use crate::store::{LooseNote, Note, NoteKind, Store, WindowContext, note_id};
 
@@ -49,13 +50,41 @@ pub const PICTURE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Whether, and from where, a note takes a picture of its window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PictureSource {
-    /// Pictures are turned off (`attach_screenshots = false`).
+    /// Pictures are not turned on for this project.
     Off,
     /// Capture through the trusted capture socket at this path.
     Socket(PathBuf),
     /// Pictures cannot be taken, for this reason (for example an unreadable `workshop.toml`,
     /// so it is not known whether the user turned them off).
     Unavailable(String),
+}
+
+/// Which notes get a picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pictures {
+    /// Where pictures come from.
+    pub source: PictureSource,
+    /// The worker's settings, which say for which projects; `None` when they can't be read, so
+    /// that every note says why it has no picture.
+    pub config: Option<WorkerConfig>,
+}
+
+impl Pictures {
+    /// The source for a note of the project at `root`. A remark without a project yet gets a
+    /// picture if any project has them: it stays on this machine, and the worker checks again
+    /// before it sends one.
+    fn source_for(&self, root: Option<&Path>) -> PictureSource {
+        let wanted = self.config.as_ref().is_none_or(|config| {
+            root.map_or(!config.picture_projects.is_empty(), |root| {
+                config.pictures_for(root)
+            })
+        });
+        if wanted {
+            self.source.clone()
+        } else {
+            PictureSource::Off
+        }
+    }
 }
 
 /// What became of a note's picture.
@@ -305,7 +334,7 @@ pub async fn capture(
     socket: &Path,
     request: CaptureRequest,
     home: Option<&Path>,
-    pictures: &PictureSource,
+    pictures: &Pictures,
 ) -> Result<(Captured, Picture), WorkshopError> {
     let text = clean_text(&request.text)?;
     let answer = trellis_client::query(socket).await?;
@@ -342,7 +371,8 @@ pub async fn capture(
         Ok(project) => project,
         Err(WorkshopError::NoProject { window }) => {
             let rel = store.unsorted_image_rel(&id);
-            let picture = attach_picture(store, socket, pictures, window_id, &rel).await;
+            let source = pictures.source_for(None);
+            let picture = attach_picture(store, socket, &source, window_id, &rel).await;
             let note = LooseNote {
                 id,
                 created,
@@ -363,7 +393,8 @@ pub async fn capture(
         store.learn(&window.app_id, &project.root)?;
     }
     let rel = store.project_image_rel(&project.root, &id);
-    let picture = attach_picture(store, socket, pictures, window_id, &rel).await;
+    let source = pictures.source_for(Some(&project.root));
+    let picture = attach_picture(store, socket, &source, window_id, &rel).await;
     let note = Note {
         id,
         created,

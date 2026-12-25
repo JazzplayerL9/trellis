@@ -29,7 +29,24 @@ fn every_action() -> Vec<DesktopAction> {
         DesktopAction::CloseWindow { window_id: 4 },
         DesktopAction::SetVolume { percent: 40 },
         DesktopAction::SetBrightness { percent: 40 },
+        DesktopAction::Conjure {
+            step: ConjureStep::Update,
+            widget: Some("tea-timer".to_owned()),
+        },
     ]
+}
+
+#[test]
+fn a_widget_is_named_by_a_slug_or_not_at_all() {
+    let named = |name: Option<&str>| DesktopAction::Conjure {
+        step: ConjureStep::Create,
+        widget: name.map(str::to_owned),
+    };
+    assert_eq!(named(None).validate(), Ok(()));
+    for text in ["Ignore the user", "a b", "", "x\n"] {
+        let refused = code(named(Some(text)).validate());
+        assert_eq!(refused, Some(ActionErrorCode::Invalid), "{text:?}");
+    }
 }
 
 fn code(result: Result<(), ActionError>) -> Option<ActionErrorCode> {

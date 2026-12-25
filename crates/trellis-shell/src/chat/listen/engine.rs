@@ -10,8 +10,8 @@
 //! installed `ggml` backend at start, and the Vulkan one opens the GPU unless that list exists.
 //!
 //! # Research
-//! `whisper.cpp` 1.9 (MIT): `examples/cli/cli.cpp` (`-f -` reads a WAV from stdin, `-np` leaves
-//! only the text on stdout) and `ggml-vulkan.cpp` (device selection).
+//! `whisper.cpp` 1.9 (MIT): `examples/cli/cli.cpp` (`-f -` reads a WAV from stdin and turns
+//! printing off, see [`WHISPER_ARGS`]; `-np` leaves only the text on stdout) and `ggml-vulkan.cpp` (device selection).
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -31,7 +31,10 @@ const TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_OUTPUT: u64 = 64 * 1024;
 
 /// `whisper-cli`'s arguments.
-const WHISPER_ARGS: [&str; 12] = [
+///
+/// `--output-txt` is what makes it print: with `-f -` its output name is `-`, too, which turns
+/// the usual printing off and sends the chosen formats to stdout instead of to files.
+const WHISPER_ARGS: [&str; 13] = [
     "-m",
     "{model}",
     "-f",
@@ -44,7 +47,16 @@ const WHISPER_ARGS: [&str; 12] = [
     "--no-prints",
     "--no-timestamps",
     "--suppress-nst",
+    "--output-txt",
 ];
+
+/// Extra arguments for recordings of up to [`SHORT`] bytes. The model always works through 30
+/// seconds, silence included; 1024 steps are the first 20. That took 1.7 s instead of 2.4 s
+/// with two more wrong words in 240; 512 steps repeated the end of longer sentences.
+const SHORT_ARGS: [&str; 2] = ["--audio-ctx", "1024"];
+
+/// 17 seconds as a WAV: well within what [`SHORT_ARGS`] hears.
+const SHORT: usize = 44 + 17 * 2 * super::audio::RATE;
 
 /// Takes the recognised text, or a sentence on what went wrong. Called from another thread.
 pub type Done = Box<dyn FnOnce(Result<String, String>) + Send>;
@@ -95,9 +107,20 @@ pub struct Program {
     argv: Vec<String>,
     model: PathBuf,
     timeout: Duration,
+    /// Its arguments are ours, so [`SHORT_ARGS`] may be added.
+    ours: bool,
 }
 
 impl Program {
+    /// The arguments for `bytes` of WAV that only depend on its length.
+    const fn short_args(&self, bytes: usize) -> &'static [&'static str] {
+        if self.ours && bytes <= SHORT {
+            &SHORT_ARGS
+        } else {
+            &[]
+        }
+    }
+
     /// The program `config` asks for; `home` replaces a leading `~/`.
     #[must_use]
     pub fn from_config(config: &AiVoiceConfig, home: Option<&Path>) -> Self {
@@ -126,6 +149,7 @@ impl Program {
             argv,
             model,
             timeout: TIMEOUT,
+            ours: !config.engine_has_placeholders(),
         }
     }
 }
@@ -218,6 +242,7 @@ impl Engine for Program {
         let mut command = Command::new(program);
         command
             .args(args)
+            .args(self.short_args(wav.len()))
             .env("GGML_VK_VISIBLE_DEVICES", "")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -281,6 +306,7 @@ mod tests {
             argv: ["/bin/sh", "-c", script].map(str::to_owned).to_vec(),
             model: "/dev/null".into(),
             timeout: WAIT,
+            ours: false,
         }
     }
 
@@ -298,13 +324,18 @@ mod tests {
 
     #[test]
     fn sound_goes_in_on_stdin_and_text_comes_out() -> TestResult {
-        let (_job, text) = run(&sh("wc -c; echo \"gpu:$GGML_VK_VISIBLE_DEVICES.\""))?;
+        let (_job, text) = run(&sh("wc -c; echo \"gpu:${GGML_VK_VISIBLE_DEVICES-any}.\""))?;
         assert_eq!(text.recv_timeout(WAIT)??, "300000\ngpu:.\n");
         let (_job, text) = run(&sh("cat > /dev/null; echo no; exit 3"))?;
         assert!(text.recv_timeout(WAIT)?.is_err_and(|e| e.contains('3')));
         // It need not read everything.
         let (_job, text) = run(&sh("echo early"))?;
         assert_eq!(text.recv_timeout(WAIT)??, "early\n");
+        // What a short recording adds arrives as separate words.
+        let mut short = sh("echo \"$0 $1\"");
+        short.ours = true;
+        let (_job, text) = run(&short)?;
+        assert_eq!(text.recv_timeout(WAIT)??, "--audio-ctx 1024\n");
         Ok(())
     }
 
@@ -347,9 +378,11 @@ mod tests {
         assert_eq!(
             built.argv.join(" "),
             "whisper-cli -m /home/x/.local/share/trellis/whisper/ggml-base.en-q5_1.bin -f - -t 3 \
-             -l en --no-gpu --no-prints --no-timestamps --suppress-nst \
+             -l en --no-gpu --no-prints --no-timestamps --suppress-nst --output-txt \
              --prompt Trellis, btop, conjure."
         );
+        assert_eq!(built.short_args(SHORT), SHORT_ARGS);
+        assert_eq!(built.short_args(SHORT + 1), [""; 0]);
         let plain = AiVoiceConfig {
             words: Vec::new(),
             ..AiVoiceConfig::default()
@@ -364,8 +397,10 @@ mod tests {
             words: vec!["{model}".to_owned()],
             ..AiVoiceConfig::default()
         };
+        let own = Program::from_config(&own, Some(home));
+        assert_eq!(own.short_args(SHORT), [""; 0]);
         assert_eq!(
-            Program::from_config(&own, Some(home)).argv,
+            own.argv,
             ["/home/x/bin/stt", "--model=/m", "en", "{model}."]
         );
     }

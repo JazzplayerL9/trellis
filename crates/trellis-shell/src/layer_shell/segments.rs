@@ -13,8 +13,11 @@ use super::{
     BarFrame, BarHitRegions, BarPainter, SEGMENT_GAP, format_ai_pill, format_audio_pill,
     format_power_pill, paint_alerts,
 };
+use crate::notify::Badge;
 use crate::status_icons::raster::{draw_icon, icon_width};
-use crate::status_icons::state::{Part, ai_parts, audio_parts, awake_icon, power_parts};
+use crate::status_icons::state::{
+    Part, ai_parts, audio_parts, awake_icon, bell_parts, power_parts,
+};
 use crate::status_icons::{Icon, state};
 
 /// Gap between an icon and the text it belongs to (logical px).
@@ -118,7 +121,30 @@ fn with_label(icon: Icon, label: String, color: Color32) -> Vec<Part> {
     vec![Part::Icon(icon, color), Part::Text(label, color)]
 }
 
-/// Paints everything left of the tray in the icon styles, ending at `right` (buffer px).
+/// Paints the notification bell ending at `right` (buffer px) and returns the right edge of
+/// the next widget. The bell has no wording of its own, so it is an icon in every style.
+pub(super) fn paint_bell(
+    p: &mut BarPainter<'_, '_>,
+    snapshot: &StateSnapshot,
+    frame: &BarFrame<'_>,
+    right: u32,
+    badge: Badge,
+    regions: &mut BarHitRegions,
+) -> u32 {
+    let parts = bell_parts(badge, p.theme);
+    let icon_h = icon_px(p.size_px, p.canvas.height(), p.scale);
+    let highlight = snapshot.config.bar.style != BarStyle::Text;
+    let mut place = Placer {
+        hover: frame.hover.map(|x| p.px(x)),
+        p,
+        right,
+        icon_h,
+    };
+    regions.notify = Some(place.place(&parts, highlight));
+    place.right
+}
+
+/// Paints everything left of the bell in the icon styles, ending at `right` (buffer px).
 /// Returns the left edge of the leftmost widget; the spans go into `regions` (buffer px).
 pub(super) fn paint(
     p: &mut BarPainter<'_, '_>,

@@ -26,7 +26,7 @@ use trellis_proto::ai_events::{AiEvent, encode_line};
 use trellis_proto::config::AiProvider;
 use trellis_shell::pam::Authenticator;
 use trellis_shell::text::TextRenderer;
-use trellis_shell::{ResolvedTheme, SessionLockOptions, run_session_locker};
+use trellis_shell::{LiveTheme, ResolvedTheme, SessionLockOptions, run_session_locker};
 use trellis_test_support::install_executable;
 
 #[path = "chat_panel_e2e/listening.rs"]
@@ -63,7 +63,7 @@ fn speech() -> Vec<u8> {
     (0..24_000_i32)
         .flat_map(|i| {
             let t = f64::from(i) / 16_000.0;
-            let sample = (t * 1400.0).sin() * 6000.0 * (0.55 + 0.45 * (t * 25.0).sin());
+            let sample = (t * 1400.0).sin() * 6000.0 * 0.45_f64.mul_add((t * 25.0).sin(), 0.55);
             (sample as i16).to_le_bytes()
         })
         .collect()
@@ -770,7 +770,7 @@ fn lock(h: &Harness) -> Result<JoinHandle<Result<(), String>>, Box<dyn std::erro
         run_session_locker(SessionLockOptions {
             wayland_socket: Some(socket),
             username: "tester".into(),
-            theme: theme(),
+            theme: LiveTheme::new(TrellisConfig::default().theme),
             text,
             font_loader: None,
             authenticator: Arc::new(OneLetter),

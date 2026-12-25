@@ -55,6 +55,8 @@ pub(super) enum Target {
     Ai,
     /// Stay-awake cup.
     Awake,
+    /// The notification bell.
+    Bell,
     /// A tray icon, by item key.
     Tray(String),
 }
@@ -73,6 +75,9 @@ pub(super) fn target_at(x: f64, regions: &BarHitRegions) -> Option<(Target, (u32
         return span.map(|s| (Target::Widget(hit), s));
     }
     let inside = |span: &(u32, u32)| x >= f64::from(span.0) && x < f64::from(span.1);
+    if let Some(span) = regions.notify.filter(inside) {
+        return Some((Target::Bell, span));
+    }
     if let Some(span) = regions.ai.filter(inside) {
         return Some((Target::Ai, span));
     }
@@ -181,7 +186,8 @@ impl LayerBarState {
         let (target, span) = target_at(self.hover.x?, &self.hit_regions)?;
         let guard = self.shared.lock().ok()?;
         let snap = &guard.snapshot;
-        if snap.config.bar.style == BarStyle::Text {
+        // The bell is an icon in every style.
+        if snap.config.bar.style == BarStyle::Text && target != Target::Bell {
             return None;
         }
         let blackout = snap.privacy.active;
@@ -190,6 +196,7 @@ impl LayerBarState {
             Target::Widget(BarWidgetHit::Power) => describe::power(&snap.power),
             Target::Widget(BarWidgetHit::Tools) => describe::TOOLS.to_owned(),
             Target::Ai => describe::ai(&snap.ai, blackout),
+            Target::Bell => describe::notifications(self.popups.badge()?),
             Target::Awake => describe::awake(guard.stay_awake_label?).to_owned(),
             // An app's own words may name a document or a contact: not during blackout.
             Target::Tray(_) if blackout => return None,
@@ -331,7 +338,7 @@ impl LayerBarState {
         ) else {
             return;
         };
-        let theme = ResolvedTheme::from_config(&snapshot.config.theme);
+        let theme = ResolvedTheme::current(&snapshot.config.theme);
         let mut canvas = Canvas::new(pixels, buf_w, buf_h);
         render_tooltip(&mut canvas, &label, &theme, &text, size_px, scale);
         let surface = popup.layer.wl_surface();

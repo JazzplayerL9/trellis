@@ -158,6 +158,14 @@ impl ActionServer {
         self
     }
 
+    /// Whether an action is waiting for a system tool to finish. [`Self::tick`] must keep
+    /// being called promptly meanwhile; otherwise it only needs calling when the bridge has
+    /// handed over a new action.
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        !self.running.is_empty()
+    }
+
     /// Carries out the actions waiting on `bridge` and answers the finished ones. Call it once
     /// per frame.
     ///
@@ -445,7 +453,8 @@ fn change_windows(core: &mut CompositorCore, action: &DesktopAction) -> ActionRe
         DesktopAction::LaunchApp { .. }
         | DesktopAction::CloseWindow { .. }
         | DesktopAction::SetVolume { .. }
-        | DesktopAction::SetBrightness { .. } => Err(ActionError::new(
+        | DesktopAction::SetBrightness { .. }
+        | DesktopAction::Conjure { .. } => Err(ActionError::new(
             ActionErrorCode::Unsupported,
             "That is not a window action.",
         )),

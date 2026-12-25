@@ -67,6 +67,8 @@ pub struct Client {
     pub pointer: Option<wl_pointer::WlPointer>,
     /// The surface the pointer is on and where on it.
     pub pointer_at: Option<(wl_surface::WlSurface, f64, f64)>,
+    /// Every scroll event as text, `|` ending a frame that had any.
+    pub scrolls: Vec<String>,
 }
 
 impl Dispatch<wl_pointer::WlPointer, ()> for Client {
@@ -95,6 +97,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
                 }
             }
             wl_pointer::Event::Leave { .. } => state.pointer_at = None,
+            wl_pointer::Event::AxisSource { axis_source } => {
+                state.scrolls.push(format!("source {axis_source:?}"));
+            }
+            wl_pointer::Event::Axis { axis, value, .. } => {
+                state.scrolls.push(format!("{axis:?} {value}"));
+            }
+            wl_pointer::Event::AxisValue120 { axis, value120 } => {
+                state.scrolls.push(format!("{axis:?} step {value120}"));
+            }
+            wl_pointer::Event::AxisStop { axis, .. } => {
+                state.scrolls.push(format!("{axis:?} stop"));
+            }
+            wl_pointer::Event::Frame if state.scrolls.last().is_some_and(|last| last != "|") => {
+                state.scrolls.push("|".to_owned());
+            }
             _ => {}
         }
     }
@@ -117,7 +134,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => {
-                    let seat: wl_seat::WlSeat = registry.bind(name, 1, qh, ());
+                    let seat: wl_seat::WlSeat = registry.bind(name, 8, qh, ());
                     state.pointer = Some(seat.get_pointer(qh, ()));
                 }
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
