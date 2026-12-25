@@ -35,7 +35,7 @@ use thiserror::Error;
 use trellis_proto::ai_voice_config::AiVoiceConfig;
 use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
-use super::control::{Claim, Heard, Instance};
+use super::control::{Claim, Instance};
 use super::editor::MAX_INPUT_BYTES;
 use super::keyboard::Keyboard;
 use super::keys::Command;
@@ -764,15 +764,7 @@ pub fn run_chat_panel(
     let signals = sender.clone();
     let mut app = connect(wayland_socket, &event_loop, sender)?;
     let switch = app.listener.switch();
-    instance.listen(compositor, move |heard| {
-        let signal = match heard {
-            // First here: the event loop may be busy, and the microphone must not wait for it.
-            Heard::Compositor(signal) => {
-                switch.hear(signal);
-                signal
-            }
-            Heard::Toggle(signal) => signal,
-        };
+    instance.obey(compositor, switch, move |signal| {
         let _ = signals.send(Incoming::Signal(signal));
     })?;
     event_loop

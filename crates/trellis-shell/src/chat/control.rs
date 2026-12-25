@@ -20,6 +20,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::listen::switch::Switch;
 use rustix::net::sockopt::set_socket_passcred;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SocketAddrUnix, recvmsg};
 use rustix::process::Pid;
@@ -39,7 +40,7 @@ pub struct Instance {
 
 /// A message, by who sent it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Heard {
+enum Heard {
     /// The compositor.
     Compositor(ChatSignal),
     /// Another process, which may only ask for the panel. What it says of Privacy Blackout and
@@ -115,12 +116,35 @@ impl Instance {
         }))
     }
 
+    /// Obeys every message from now on: `switch` hears of it at once, on the thread that
+    /// receives, and `later` passes it on to the event loop, which may be busy.
+    ///
+    /// # Errors
+    /// The I/O error if the socket cannot be shared with the thread.
+    pub fn obey(
+        &self,
+        compositor: Option<Pid>,
+        switch: Switch,
+        later: impl Fn(ChatSignal) + Send + 'static,
+    ) -> io::Result<()> {
+        self.listen(compositor, move |heard| {
+            let signal = match heard {
+                Heard::Compositor(signal) => {
+                    switch.hear(signal);
+                    signal
+                }
+                Heard::Toggle(signal) => signal,
+            };
+            later(signal);
+        })
+    }
+
     /// Calls `on_signal` for every message from now on, on a thread of its own. `compositor` is
     /// the process to believe.
     ///
     /// # Errors
     /// The I/O error if the socket cannot be shared with the thread.
-    pub fn listen(
+    fn listen(
         &self,
         compositor: Option<Pid>,
         on_signal: impl Fn(Heard) + Send + 'static,
@@ -194,6 +218,8 @@ fn hand_over(path: &Path, request: ChatSignal) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::group::tests::{eventually, running};
+    use super::super::listen::recorder::{Limits, Recorder};
     use super::*;
     use std::sync::mpsc;
 
@@ -295,6 +321,44 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5))?,
             Heard::Compositor(status)
         );
+        Ok(())
+    }
+
+    /// The event loop is stuck: what is passed on to it is never looked at. The lock must
+    /// close the microphone all the same.
+    #[test]
+    fn a_lock_closes_the_microphone_while_the_event_loop_is_stuck() -> TestResult {
+        let dir = Dir::new("stuck")?;
+        let Claim::First(first) = Instance::claim(&dir.0, "wayland-t", TOGGLE)? else {
+            return Err("nobody else runs".into());
+        };
+        let switch = Switch::default();
+        let (tx, never_read) = mpsc::channel();
+        first.obey(Some(rustix::process::getpid()), switch.clone(), move |s| {
+            let _ = tx.send(s);
+        })?;
+        let file = dir.0.join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 60", file.display());
+        let command = ["/bin/sh".to_owned(), "-c".to_owned(), script];
+        switch.begin(1, false);
+        let microphone = switch.open(1, || Recorder::start(&command, Limits::default(), |_| {}))?;
+        assert!(microphone.is_some());
+        let mut pid = String::new();
+        assert!(eventually(|| {
+            pid = std::fs::read_to_string(&file).unwrap_or_default();
+            pid.ends_with('\n')
+        }));
+        assert!(running(pid.trim()));
+        let lock = ChatSignal {
+            action: ChatAction::Status,
+            blackout: Some(false),
+            locked: Some(true),
+        };
+        UnixDatagram::unbound()?
+            .send_to(lock.encode().as_bytes(), socket_path(&dir.0, "wayland-t"))?;
+        assert!(eventually(|| !running(pid.trim())));
+        assert_eq!(never_read.recv_timeout(Duration::from_secs(5))?, lock);
+        drop(microphone);
         Ok(())
     }
 

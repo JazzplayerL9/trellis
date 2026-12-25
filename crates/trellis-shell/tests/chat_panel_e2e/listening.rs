@@ -402,7 +402,8 @@ fn the_button_listens_while_it_is_pressed() -> TestResult {
     h.open()?;
     h.button(TALK_BUTTON, ButtonState::Pressed)?;
     let mic = h.recording(1);
-    thread::sleep(HOLD);
+    // Longer than a recording lasts that nobody watches (`Limits::unattended`).
+    thread::sleep(Duration::from_millis(3_600));
     assert!(running(&mic));
     h.button((600.0, 500.0), ButtonState::Released)?;
     assert!(wait_until(
@@ -520,7 +521,13 @@ fn talking_calls_off_a_share_and_spoken_words_are_a_draft() -> TestResult {
     read();
     // Armed. The chord is no key of the panel, and still calls it off.
     h.talk_chord()?;
-    let _ = h.recording(1);
+    let mic = h.recording(1);
+    // Ended so that no words come of it.
+    h.srv
+        .lock()
+        .map_err(|_| "compositor mutex poisoned")?
+        .talk_loses_input();
+    assert!(wait_until(|| !running(&mic)));
     h.evdev(SPACE, false)?;
     read();
     ctrl_enter()?;

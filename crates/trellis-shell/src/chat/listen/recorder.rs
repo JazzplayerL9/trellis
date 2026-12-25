@@ -357,8 +357,13 @@ mod tests {
 
     #[test]
     fn the_limit_ends_it() -> TestResult {
+        let started = Instant::now();
         let rig = Rig::new("limit", "exec cat /dev/zero", 5000)?;
         let (samples, full, chunks) = rig.done()?;
+        assert!(
+            started.elapsed() < Limits::default().unattended,
+            "not by the clock"
+        );
         assert_eq!((samples.len(), full), (5000, true));
         assert!(chunks > 0 && is_dead(&samples));
         assert!(!running(&rig.pid()));

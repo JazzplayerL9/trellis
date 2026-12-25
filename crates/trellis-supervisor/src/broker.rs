@@ -478,9 +478,7 @@ impl SupervisorBroker {
             IpcRequest::UndoAction => IpcResponse::Action(self.undo_action(role).await),
             IpcRequest::PublishAudioState(audio) => self.publish_audio_state(role, audio).await,
             IpcRequest::PublishPowerState(power) => self.publish_power_state(role, power).await,
-            IpcRequest::PublishVoiceState(voice) => {
-                self.publish_voice_state(role, voice, false).await
-            }
+            IpcRequest::PublishVoiceState(v) => self.publish_voice_state(role, v, false).await,
         }
     }
 
@@ -751,6 +749,7 @@ impl SupervisorBroker {
         let mut guard = self.inner.write().await;
         guard.listeners = guard.listeners.saturating_sub(1);
         self.show_voice_state(&mut guard);
+        drop(guard);
     }
 
     async fn publish_power_state(&self, role: ClientRole, power: PowerState) -> IpcResponse {
