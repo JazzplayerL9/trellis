@@ -9,8 +9,9 @@
 //! - **Replies are drained.** The supervisor answers every publish; a dedicated reader thread
 //!   per connection reads those replies so the socket buffer never fills (which would
 //!   otherwise block the supervisor and stall publishing after a few thousand updates). The
-//!   only things it keeps are [`SupervisorEvent::Action`] and [`SupervisorEvent::RunCommand`],
-//!   the AI's actions and the commands the user approved, which wait for
+//!   only things it keeps are [`SupervisorEvent::Action`], [`SupervisorEvent::Document`] and
+//!   [`SupervisorEvent::RunCommand`], what the AI does and the commands the user approved, which
+//!   wait for
 //!   [`SupervisorBridge::take_actions`] ([`crate::ai_actions`]).
 //! - **State is re-pushed on reconnect.** While disconnected the bridge retries every
 //!   [`RECONNECT_INTERVAL`] and, once connected, sends the latest snapshots even if nothing
@@ -100,8 +101,8 @@ impl SupervisorBridge {
         }
     }
 
-    /// The AI actions and approved commands ([`SupervisorEvent::Action`] and
-    /// [`SupervisorEvent::RunCommand`], nothing else) that arrived since the last call. Never
+    /// The AI's actions and documents and approved commands ([`SupervisorEvent::Action`],
+    /// [`SupervisorEvent::Document`], [`SupervisorEvent::RunCommand`], nothing else) that arrived since the last call. Never
     /// blocks.
     #[must_use]
     pub fn take_actions(&self) -> Vec<SupervisorEvent> {
@@ -164,8 +165,11 @@ fn read_supervisor(stream: UnixStream, actions: &ActionInbox) {
         }
         // An oversized frame is read in pieces, none of which decodes.
         if let Ok(text) = std::str::from_utf8(&line)
-            && let Ok(request @ (SupervisorEvent::Action(_) | SupervisorEvent::RunCommand(_))) =
-                decode_frame(text)
+            && let Ok(
+                request @ (SupervisorEvent::Action(_)
+                | SupervisorEvent::RunCommand(_)
+                | SupervisorEvent::Document(_)),
+            ) = decode_frame(text)
         {
             actions.deliver(request);
         }
@@ -421,6 +425,7 @@ mod tests {
             Ok(ActionReport {
                 summary: summary.to_owned(),
                 undo: None,
+                document: None,
             })
         };
         bridge.answer(1, report("old"));

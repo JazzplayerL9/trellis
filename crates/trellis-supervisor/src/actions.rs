@@ -17,7 +17,8 @@
 //! [`ActionLog`] appends one JSON object per line, mode 0600, and keeps at most two files of
 //! [`MAX_LOG_BYTES`] for what was done and two for what was refused, so a flood of refusals
 //! cannot push out what happened. No text the model chose gets in: windows are ids, an
-//! application or output name is kept only if it exists here ([`DesktopAction::for_log`]), and
+//! application or output name is kept only if it exists here, a document's path only if the
+//! document was opened ([`DesktopAction::for_log`]), and
 //! a refusal is a code. The folder is not the one the providers' programs run in, and a
 //! symbolic link or other special file in the log's place is refused. Refusals during a
 //! blackout are not logged: a blackout leaves no trace of what was attempted.
@@ -53,6 +54,7 @@ use trellis_proto::confirm::{
     PROPOSAL_LOG_OLD_FILE,
 };
 use trellis_proto::desktop_apps::find_app;
+use trellis_proto::documents::{DocumentRequest, DocumentStep};
 use trellis_proto::terminal_command::{CommandRequest, TerminalCommand};
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionLogEntry, ActionRequest, ActionResult, DesktopAction,
@@ -193,7 +195,8 @@ pub struct ServingLink {
 }
 
 impl ServingLink {
-    /// The next action or approved command to send to the compositor; `None` once a newer link replaced this one.
+    /// The next action, document or approved command to send to the compositor; `None` once a
+    /// newer link replaced this one.
     pub async fn next(&mut self) -> Option<SupervisorEvent> {
         self.requests.recv().await
     }
@@ -346,6 +349,15 @@ impl ActionDesk {
             .await
     }
 
+    /// Has the compositor look at a document or open it, as [`Self::forward`] does.
+    ///
+    /// # Errors
+    /// As for [`Self::forward`].
+    pub async fn forward_document(&self, step: DocumentStep) -> ActionResult {
+        self.hand_over(|id| SupervisorEvent::Document(DocumentRequest { id, step }))
+            .await
+    }
+
     async fn hand_over(&self, request: impl FnOnce(u64) -> SupervisorEvent + Send) -> ActionResult {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = oneshot::channel();
@@ -417,6 +429,7 @@ impl ActionDesk {
             action: action.for_log(
                 |id| result.is_ok() || find_app(&self.app_dirs, id).is_some(),
                 |name| outputs.iter().any(|output| output == name),
+                result.is_ok(),
             ),
             result: LoggedResult::from(result),
         };

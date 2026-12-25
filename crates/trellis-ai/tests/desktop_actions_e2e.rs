@@ -16,11 +16,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use trellis_comp::ai_actions::ActionServer;
+use trellis_comp::open_document::handler::Handlers;
 use trellis_comp::supervisor_bridge::SupervisorBridge;
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::{ActionGroup, ClientRole, TrellisConfig, WmState};
 use trellis_supervisor::SupervisorBroker;
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
+use trellis_supervisor::consent::Consent;
 use trellis_supervisor::role_verify::{RoleVerifier, exe_matches_role};
 use trellis_supervisor::server::{bind_socket, serve_with_verifier};
 use wayland_client::protocol::{wl_compositor, wl_registry, wl_surface};
@@ -33,7 +35,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 type AnyError = Box<dyn std::error::Error>;
 type TestResult = Result<(), AnyError>;
 
-const ALL_BUT_CLOSE: &str = "focus,move,tags,arrange,launch,volume,brightness";
+const ALL_BUT_CLOSE: &str = "focus,move,tags,arrange,launch,open,volume,brightness";
 
 /// Supervisor, compositor and bridge, running.
 struct Desktop {
@@ -52,9 +54,11 @@ impl Desktop {
         std::fs::create_dir_all(dir.join("data/applications"))?;
         let socket = dir.join("sup/supervisor.sock");
 
-        let broker = SupervisorBroker::new(config.clone()).with_actions(ActionDesk::with_log(
-            ActionLog::new(dir.join("state/trellis/audit")),
-        ));
+        let consent = Consent::new(dir.join("state/trellis/consent"));
+        let broker = SupervisorBroker::new(config.clone()).with_actions(
+            ActionDesk::with_log(ActionLog::new(dir.join("state/trellis/audit")))
+                .with_confirm(|desk| desk.with_consent(consent)),
+        );
         // The compositor runs inside this test; the AI's programs pass the production check.
         let me = std::env::current_exe()?;
         let verifier = RoleVerifier::with_exe_policy(move |role, exe| {
@@ -89,6 +93,10 @@ impl Desktop {
         )?;
         let mut actions = ActionServer::isolated()
             .with_app_dirs(vec![dir.join("data/applications")])
+            .with_documents(
+                dir.join("home"),
+                Handlers::new(&[], vec![dir.join("data/applications")]),
+            )
             .with_level_tools(levels.clone(), levels);
         let mut bridge = SupervisorBridge::spawn(socket.clone());
         let srv = Arc::new(Mutex::new(server));
@@ -152,6 +160,11 @@ impl Desktop {
             .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::null())
             .output()
+    }
+
+    /// The user has said yes to a first document, some time ago.
+    fn agree(&self) -> std::io::Result<()> {
+        Consent::new(self.dir.join("state/trellis/consent")).give()
     }
 
     fn undo(&self) -> std::io::Result<Output> {
@@ -544,6 +557,98 @@ fn focus_float_order_and_layout_really_change() -> TestResult {
     Ok(())
 }
 
+/// From the model's call to the application, and what the audit log keeps of it.
+#[test]
+fn a_document_opens_and_only_what_was_opened_is_logged() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let desktop = Desktop::start("open", &TrellisConfig::default())?;
+    let launched = install_app(&desktop.dir, "viewer")?;
+    std::fs::write(
+        desktop.dir.join("data/applications/mimeinfo.cache"),
+        "[MIME Cache]\ntext/markdown=viewer.desktop;\n",
+    )?;
+    let folder = desktop.dir.join("home/Projects");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::write(folder.join("plan.md"), "# Plan")?;
+    std::fs::write(folder.join("salary.sh"), "id")?;
+    let _windows = Windows::open(&desktop, &["browser"])?;
+    let mut mcp = Mcp::start(&desktop, Some(ALL_BUT_CLOSE))?;
+    connected(&mut mcp)?;
+    let reason = mcp.refusal("open_document", &json!({ "path": "~/Projects/salary.sh" }))?;
+    assert!(reason.contains("source code"), "{reason}");
+    // Nobody has agreed yet, and there is no panel to ask in.
+    let plan = json!({ "path": "~/Projects/plan.md" });
+    let reason = mcp.refusal("open_document", &plan)?;
+    assert!(reason.contains("chat panel"), "{reason}");
+    assert!(!launched.exists());
+    desktop.agree()?;
+    let told = mcp.call("open_document", &plan)??;
+    assert!(told.contains("plan.md in viewer"), "{told}");
+    eventually("it opens", || {
+        Ok(std::fs::read_to_string(&launched).is_ok_and(|t| t == "1 wayland-aiact-0\n"))
+    })?;
+    let mut logs = String::new();
+    for file in ["actions.jsonl", "refused.jsonl"] {
+        logs += &std::fs::read_to_string(desktop.dir.join("state/trellis/audit").join(file))?;
+    }
+    assert!(
+        logs.contains("plan.md") && !logs.contains("salary"),
+        "{logs}"
+    );
+    Ok(())
+}
+
+/// An application that is running already opens the document itself, in a process the AI did not
+/// start: a new window of it does not take the focus, by whichever name it goes, and while the
+/// user is in one of its windows nothing is opened.
+#[test]
+fn a_running_application_does_not_take_the_focus_with_a_document() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let desktop = Desktop::start("running", &TrellisConfig::default())?;
+    let launched = install_app(&desktop.dir, "viewer")?;
+    let apps = desktop.dir.join("data/applications");
+    let entry = std::fs::read_to_string(apps.join("viewer.desktop"))?;
+    std::fs::write(
+        apps.join("viewer.desktop"),
+        format!("{entry}StartupWMClass=View-Class\n"),
+    )?;
+    std::fs::write(
+        apps.join("mimeinfo.cache"),
+        "[MIME Cache]\ntext/plain=viewer.desktop;\n",
+    )?;
+    let folder = desktop.dir.join("home/Projects");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::write(folder.join("a.txt"), "hi")?;
+    let _running = Windows::open(&desktop, &["browser", "Viewer"])?;
+    let mut mcp = Mcp::start(&desktop, Some(ALL_BUT_CLOSE))?;
+    connected(&mut mcp)?;
+    let (browser, viewer) = (desktop.window("browser")?.id, desktop.window("Viewer")?.id);
+
+    desktop.agree()?;
+
+    // The user is in it.
+    assert_eq!(desktop.wm()?.focused_window_id, Some(viewer));
+    let open = json!({ "path": "~/Projects/a.txt" });
+    let reason = mcp.refusal("open_document", &open)?;
+    assert!(reason.contains("working in the application"), "{reason}");
+    assert!(!launched.exists());
+
+    mcp.call("focus_window", &json!({ "window_id": browser }))??;
+    mcp.call("open_document", &open)??;
+    for name in ["viewer", "view-class", "viewer-program"] {
+        let _new = Windows::open(&desktop, &[name])?;
+        assert!(desktop.window(name).is_ok(), "{name}");
+        assert_eq!(desktop.wm()?.focused_window_id, Some(browser), "{name}");
+    }
+    // The user's own new window still does.
+    let _own = Windows::open(&desktop, &["other"])?;
+    let other = desktop.window("other")?.id;
+    assert_eq!(desktop.wm()?.focused_window_id, Some(other));
+    Ok(())
+}
+
 #[test]
 fn hostile_calls_change_nothing() -> TestResult {
     let desktop = Desktop::start("hostile", &TrellisConfig::default())?;
@@ -615,6 +720,7 @@ fn blackout_and_the_lock_refuse_everything() -> TestResult {
         ("switch_tag", json!({ "tag": 2 })),
         ("move_window", json!({ "window_id": browser, "tag": 2 })),
         ("launch_app", json!({ "app_id": "term" })),
+        ("open_document", json!({ "path": "~/Projects/a.md" })),
         ("set_volume", json!({ "percent": 5 })),
     ];
 

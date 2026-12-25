@@ -101,7 +101,7 @@ impl ActionLimits {
             .take(now)
             .map_err(|wait| ("actions", wait))
             .and_then(|()| match action {
-                Some(DesktopAction::LaunchApp { .. }) => self
+                Some(DesktopAction::LaunchApp { .. } | DesktopAction::OpenDocument { .. }) => self
                     .launches
                     .take(now)
                     .map_err(|wait| ("application launches", wait)),
@@ -166,6 +166,11 @@ mod tests {
         assert_eq!(admitted(&mut limits, Some(&FOCUS), start, 50), 10);
         let later = start + Duration::from_secs(11);
         assert_eq!(admitted(&mut limits, Some(&launch), later, 10), 1);
+        // Opening documents starts applications too.
+        let open = DesktopAction::OpenDocument {
+            path: "~/Projects/a.txt".to_owned(),
+        };
+        assert_eq!(admitted(&mut limits, Some(&open), later, 10), 0);
     }
 
     #[test]

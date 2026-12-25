@@ -3,7 +3,7 @@
 
 use super::*;
 
-const OFF: &str = "[ai.voice]\nenabled = false\n";
+const OFF: &str = "[ai.actions]\nallow = []\n[ai.voice]\nenabled = false\n";
 const BROKEN: &str = "[ai.actions]\nallow = [\"terminal\"\n";
 
 impl Desk {

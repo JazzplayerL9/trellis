@@ -32,6 +32,7 @@ drm-libseat = [
 ]
 
 [dependencies]
+rustix.workspace = true
 chrono.workspace = true
 clap.workspace = true
 png.workspace = true

@@ -8,10 +8,11 @@ use tracing_subscriber::EnvFilter;
 use trellis_proto::TrellisConfig;
 use trellis_proto::ai_actions::ACTION_LOG_DIR;
 use trellis_proto::desktop_apps::application_dirs;
-use trellis_proto::xdg::BaseDir;
+use trellis_proto::xdg::{BaseDir, trellis_path};
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
 use trellis_supervisor::ai_status::spawn_ai_status;
 use trellis_supervisor::broker::SupervisorBroker;
+use trellis_supervisor::consent::{CONSENT_DIR, Consent};
 use trellis_supervisor::dbus::spawn_system_bus_bridge;
 use trellis_supervisor::pipewire::spawn_pipewire_bridge;
 use trellis_supervisor::server::{bind_socket, serve};
@@ -79,11 +80,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Commands the user approves run in their home folder.
     let home = std::env::var("HOME").ok();
     let mut broker = SupervisorBroker::new(initial_config);
-    if let Some(dir) = trellis_proto::xdg::trellis_path(BaseDir::State, ACTION_LOG_DIR) {
+    if let Some(dir) = trellis_path(BaseDir::State, ACTION_LOG_DIR) {
         broker = broker.with_actions(
             ActionDesk::with_log(ActionLog::new(dir))
                 .with_app_dirs(application_dirs())
-                .with_confirm(|desk| desk.with_dir(home)),
+                .with_confirm(|desk| {
+                    let consent = trellis_path(BaseDir::State, CONSENT_DIR);
+                    let consent = consent.map_or_else(Consent::default, Consent::new);
+                    desk.with_dir(home).with_consent(consent)
+                }),
         );
     } else {
         warn!("no state folder ($HOME is unset): AI actions will not be logged");

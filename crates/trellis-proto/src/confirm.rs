@@ -13,9 +13,10 @@
 //! card says about it is Trellis's own text.
 //!
 //! # More kinds, more origins
-//! A terminal command is the only kind so far. Another is a [`Proposal`] variant: its exact
-//! content, its check in [`Proposal::validate`], its [`CardText`], its log line and what
-//! carries it out. The panel draws every kind from its [`CardText`] alone. The matches on it have no catch-all, so the compiler asks for each.
+//! Kinds so far: a terminal command, and a document to open ([`crate::documents`]). Another is a
+//! [`Proposal`] variant: its exact content, its check in [`Proposal::validate`], its
+//! [`CardText`], its log line and what carries it out. The panel draws every kind from its
+//! [`CardText`] alone. The matches on it have no catch-all, so the compiler asks for each.
 //! An offer that does not belong to a question on screen (from a background job, say) needs an
 //! [`Origin`] of its own and a list of its own: the panel shows nothing next to a question
 //! that is not from that question. A peer that does not know a kind or an origin cannot decode
@@ -30,7 +31,8 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ai_actions::{ActionError, ActionErrorCode};
+use crate::ai_actions::{ActionError, ActionErrorCode, ActionGroup};
+use crate::documents::DocumentOffer;
 use crate::terminal_command::{CommandWarning, TerminalCommand, warnings};
 
 /// How long a proposal can be approved.
@@ -72,6 +74,8 @@ pub fn random_question_token() -> std::io::Result<String> {
 pub enum Proposal {
     /// Run this command in a new terminal.
     TerminalCommand(TerminalCommand),
+    /// Open this document, and perhaps later ones without asking.
+    OpenDocument(DocumentOffer),
 }
 
 impl Proposal {
@@ -82,6 +86,16 @@ impl Proposal {
     pub fn validate(&self) -> Result<(), ActionError> {
         match self {
             Self::TerminalCommand(what) => what.validate(),
+            Self::OpenDocument(offer) => offer.validate(),
+        }
+    }
+
+    /// The group of actions the user has to allow for the AI to propose it.
+    #[must_use]
+    pub const fn group(&self) -> ActionGroup {
+        match self {
+            Self::TerminalCommand(_) => ActionGroup::Terminal,
+            Self::OpenDocument(_) => ActionGroup::Open,
         }
     }
 
@@ -99,12 +113,13 @@ impl Proposal {
                     .collect(),
                 approve: "Run",
             },
+            Self::OpenDocument(offer) => offer.card_text(),
         }
     }
 }
 
 /// What the card for a [`Proposal`] says, the same for every kind. Approving is good for this
-/// one time only.
+/// one time only, unless the card says otherwise.
 ///
 /// The `&'static str` parts are Trellis's own words. Whatever the model, a server or a file
 /// had a say in belongs in [`Self::details`] or [`Self::facts`], which are drawn character by

@@ -1,5 +1,5 @@
 //! The panel's side of what the AI proposes: its line to the supervisor ([`Link`]) and the
-//! rules for the user's decision ([`Card`]). A terminal command is the only kind so far.
+//! rules for the user's decision ([`Card`]).
 //!
 //! A proposal comes from the supervisor over a connection the panel opened for the question on
 //! screen, never out of the reply: nothing the model writes, however much it looks like one,
@@ -34,7 +34,8 @@
 //! stands takes clicks only, for as long as it is there: the user was just told to press
 //! Ctrl+Enter, for something else. A held key does not repeat the chord,
 //! and time asleep counts against the card ([`Clock`]).
-//! There is no way to approve anything in advance.
+//! The only thing that can be approved in advance is opening plain documents, and that card
+//! says so ([`trellis_proto::documents`]).
 //!
 //! No spoken word decides: what is recognised only ever goes into the message box, and is not
 //! even sent as a question while a card waits or if one came up meanwhile. Nor do the keys held
@@ -81,6 +82,8 @@ pub enum ConfirmMessage {
     Offer(Offer),
     /// The offer with this id can no longer be answered.
     Gone(u64),
+    /// The AI opened the document with this name.
+    Opened(String),
     /// What came of the user's decision.
     Answered(ActionResult),
     /// The connection is over; nothing can be answered.
@@ -192,6 +195,9 @@ fn listen(
         match decode_frame::<SupervisorEvent>(&line) {
             Ok(SupervisorEvent::Offer(offer)) => report(ConfirmMessage::Offer(offer)),
             Ok(SupervisorEvent::OfferGone(id)) => report(ConfirmMessage::Gone(id)),
+            Ok(SupervisorEvent::DocumentOpened { name }) => {
+                report(ConfirmMessage::Opened(name));
+            }
             Ok(SupervisorEvent::Response(IpcResponse::Action(result))) => {
                 report(ConfirmMessage::Answered(result));
             }
@@ -485,6 +491,7 @@ mod tests {
         let done: ActionResult = Ok(ActionReport {
             summary: "Running.".to_owned(),
             undo: None,
+            document: None,
         });
         say(&SupervisorEvent::Response(IpcResponse::Action(
             done.clone(),

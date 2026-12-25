@@ -319,7 +319,7 @@ endpoint = "http://127.0.0.1:8080"   # an OpenAI-compatible server, plain HTTP
 max_tool_rounds = 8             # 1 to 32
 
 [ai.actions]
-allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "conjure"]
+allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "brightness", "conjure"]
 ```
 
 - **Providers.** `claude` runs the Claude Code program (`claude`), `gemini` the Antigravity
@@ -330,6 +330,33 @@ allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "
 - **Actions** in the list run without asking you. `allow = []` makes the AI read-only. `close`
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
+- **Documents.** `open` lets the AI open a document of yours in its default application, only from
+  `~/Projects` and `~/TrellisWorkspace` (made the first time it is needed). It asks with a card in
+  the chat panel:
+  - **once, before the first document of all.** If you agree, plain text, Markdown, CSV, PDF and
+    pictures open without asking from then on, also after a restart. If you cancel, or let
+    the card expire, nothing opens, and until you log in again (or Trellis's supervisor restarts)
+    each card is for its one document only;
+  - **every time, before an office file** (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`,
+    `.doc`, `.xls`, `.ppt`), before a table with formulas, and before a text that may load
+    pictures from the internet when shown: a picture's address can carry information out.
+
+  Office files made for macros (`.docm`, `.xlsm`, `.pptm`, `.xlsb` and so on), and others in which
+  Trellis finds macros, are never opened by the AI. Nor are programs, scripts, source code, web
+  pages, hidden files, links that lead out of those folders, text files with HTML that could run
+  (even if a log only quotes it), text files over 1 MiB, anything over 50 MiB, and anything
+  elsewhere. Nothing is opened while you are typing in a window of the application it would open
+  in. The chat panel says what was opened.
+  - **To take your yes back**, delete `~/.local/state/trellis/consent/open-documents.json`. It
+    counts at once: the next document asks again.
+  - **To switch it off**, write the `allow` list above without `"open"`. Without any list of your
+    own, the AI may ask.
+  - **The AI can read what it opens.** It can look at the window, and what it sees goes to its
+    provider (Anthropic, for `claude`).
+  - **Only names starting with a dot are kept from it.** A file called `passwords.txt` in one of
+    the two folders can be opened like any other.
+  - **Synced folders are recognized by name only**: "Google Drive" and "My Drive". A folder that
+    syncs under another name inside the two is treated as local.
 - **Commands.** `terminal`, also off by default, lets the AI propose a command in the chat panel.
   Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it;
   if a note about memory was waiting for Ctrl+Enter just then, only the click runs it), in a new

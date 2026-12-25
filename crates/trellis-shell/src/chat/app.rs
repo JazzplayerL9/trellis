@@ -497,11 +497,14 @@ impl App {
                 {
                     // It may be the settings that took it away.
                     self.read_settings();
-                    let why = self.settings.why_gone(card.expired(Clock::now()));
+                    let why = self
+                        .settings
+                        .why_gone(card.what().group(), card.expired(Clock::now()));
                     self.model.set_notice(why);
                 }
                 self.end_question_if_done();
             }
+            ConfirmMessage::Opened(name) => self.model.note_opened(&name),
             ConfirmMessage::Answered(result) => {
                 match result {
                     Ok(report) => self.model.set_notice(&report.summary),
@@ -641,9 +644,10 @@ impl App {
         }
     }
 
-    /// The line for commands proposed in the run that starts now, if the user allows any.
+    /// The line for what the AI asks the user, and the documents it opens, in the run that starts
+    /// now, if the user allows commands or documents.
     fn open_link(&self) -> Option<Link> {
-        if !self.settings.commands {
+        if !self.settings.asks() {
             return None;
         }
         let socket = trellis_proto::runtime_paths::default_supervisor_socket_path().ok()?;

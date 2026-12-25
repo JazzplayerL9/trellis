@@ -1,5 +1,5 @@
-//! The user's settings that decide what the panel may do: whether the AI may propose commands,
-//! and `[ai.voice]`.
+//! The user's settings that decide what the panel may do: what the AI may ask the user about
+//! (`[ai.actions]`), and `[ai.voice]`.
 //!
 //! They are read when the panel opens, for each question and each time the user starts to talk,
 //! so that a change in the file counts at once, as it does for `trellis-ai`, which reads the
@@ -14,15 +14,15 @@
 use std::io;
 
 use trellis_proto::ai_voice_config::AiVoiceConfig;
-use trellis_proto::{ActionGroup, TrellisConfig};
+use trellis_proto::{ActionGroup, AiActionsConfig, TrellisConfig};
 
 use super::app::App;
 
 /// See the [module docs](self). The default allows nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Settings {
-    /// The AI may propose commands.
-    pub(super) commands: bool,
+    /// `[ai.actions]`.
+    actions: AiActionsConfig,
     /// `[ai.voice]`.
     pub(super) voice: AiVoiceConfig,
     /// The file could not be used.
@@ -32,7 +32,7 @@ pub(super) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            commands: false,
+            actions: AiActionsConfig { allow: Vec::new() },
             voice: AiVoiceConfig {
                 enabled: false,
                 listen: false,
@@ -67,10 +67,15 @@ impl Settings {
             Err(_) => None,
         };
         config.map_or_else(Self::default, |config| Self {
-            commands: config.ai.actions.allows(ActionGroup::Terminal),
+            actions: config.ai.actions,
             voice: config.ai.voice,
             broken: false,
         })
+    }
+
+    /// Whether the AI may ask the user about something: a command or a document.
+    pub(super) fn asks(&self) -> bool {
+        self.actions.allows(ActionGroup::Terminal) || self.actions.allows(ActionGroup::Open)
     }
 
     /// Why the user cannot talk, if so.
@@ -84,14 +89,14 @@ impl Settings {
         }
     }
 
-    /// What to say of a command that went away; `expired` if its time was over.
-    pub(super) const fn why_gone(&self, expired: bool) -> &'static str {
+    /// What to say of a proposal from `group` that went away; `expired` if its time was over.
+    pub(super) fn why_gone(&self, group: ActionGroup, expired: bool) -> &'static str {
         if expired {
             "The proposal has expired"
-        } else if self.commands {
-            "The command was withdrawn"
+        } else if self.actions.allows(group) {
+            "The proposal was withdrawn"
         } else {
-            "The command was withdrawn: the settings no longer allow any ([ai.actions])"
+            "The proposal was withdrawn: the settings no longer allow it ([ai.actions])"
         }
     }
 }
@@ -121,7 +126,7 @@ mod tests {
     fn a_file_that_cannot_be_used_allows_nothing() {
         const NONE: Result<&str, io::ErrorKind> = Err(io::ErrorKind::NotFound);
         for on in [from(Ok(ON), NONE), from(NONE, Ok(ON))] {
-            assert!(on.commands && on.voice.enabled && on.voice.listen && !on.broken);
+            assert!(on.asks() && on.voice.enabled && on.voice.listen && !on.broken);
             assert_eq!(on.why_deaf(), None);
         }
         // The second file is not asked when the first is there and bad.
@@ -136,7 +141,7 @@ mod tests {
             from(NONE, Err(io::ErrorKind::PermissionDenied)),
         ] {
             assert_eq!(bad, Settings::default());
-            assert!(!bad.commands && !bad.voice.enabled && !bad.voice.listen);
+            assert!(!bad.asks() && !bad.voice.enabled && !bad.voice.listen);
             assert!(bad.why_deaf().is_some_and(|why| why.contains("mistake")));
         }
     }
@@ -145,21 +150,29 @@ mod tests {
     fn no_file_means_the_defaults() {
         let none = || Err(io::ErrorKind::NotFound);
         let fresh = from(none(), none());
-        assert!(!fresh.commands && !fresh.broken);
+        assert!(!fresh.broken && fresh.asks(), "about documents");
+        for (allow, asks) in [("focus", false), ("open", true), ("terminal", true)] {
+            let config = format!("[ai.actions]\nallow = [\"{allow}\"]\n");
+            assert_eq!(from(Ok(&config), none()).asks(), asks, "{allow}");
+        }
         assert_eq!(fresh.voice, AiVoiceConfig::default());
         let off = from(Ok("[ai.voice]\nlisten = false\n"), none());
         assert!(off.why_deaf().is_some_and(|why| why.contains("turned off")));
     }
 
     #[test]
-    fn a_command_that_went_away_has_a_reason() {
+    fn a_proposal_that_went_away_has_a_reason() {
         let off = Settings::default();
         let on = Settings {
-            commands: true,
+            actions: AiActionsConfig {
+                allow: vec![ActionGroup::Terminal],
+            },
             ..Settings::default()
         };
-        assert!(off.why_gone(true).contains("expired"));
-        assert!(off.why_gone(false).contains("[ai.actions]"));
-        assert!(!on.why_gone(false).contains("[ai.actions]"));
+        let (terminal, open) = (ActionGroup::Terminal, ActionGroup::Open);
+        assert!(off.why_gone(terminal, true).contains("expired"));
+        assert!(off.why_gone(terminal, false).contains("[ai.actions]"));
+        assert!(!on.why_gone(terminal, false).contains("[ai.actions]"));
+        assert!(on.why_gone(open, false).contains("[ai.actions]"));
     }
 }

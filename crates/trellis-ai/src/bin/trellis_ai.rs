@@ -210,12 +210,16 @@ fn desktop_mcp_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("trellis-desktop-mcp"))
 }
 
-/// The desktop server to attach. Commands can only be proposed for a question the chat panel is
-/// showing, which it names in [`QUESTION_ENV`]; without that the model is not offered it.
+/// The desktop server to attach. The user can only be asked (about a command, or a document) for
+/// a question the chat panel is showing, which it names in [`QUESTION_ENV`]. Without that the
+/// model is not offered commands.
 fn desktop_server(supervisor: &Path, mut actions: Vec<ActionGroup>) -> DesktopServer {
     let question = std::env::var(QUESTION_ENV)
         .ok()
-        .filter(|q| is_question_token(q) && actions.contains(&ActionGroup::Terminal));
+        .filter(|q| is_question_token(q))
+        .filter(|_| {
+            actions.contains(&ActionGroup::Terminal) || actions.contains(&ActionGroup::Open)
+        });
     if question.is_none() {
         actions.retain(|group| *group != ActionGroup::Terminal);
     }

@@ -295,6 +295,7 @@ pub fn describe_tool(name: &str, input: &Value) -> String {
         ("arrange", _) => "arranging windows".to_owned(),
         ("list_apps", _) => "looking for an app".to_owned(),
         ("launch_app", _) => "launching an app".to_owned(),
+        ("open_document", _) => "trying to open a document".to_owned(),
         ("set_volume", _) => "setting the volume".to_owned(),
         ("run_in_terminal", _) => "proposing a command".to_owned(),
         ("set_brightness", _) => "setting the brightness".to_owned(),

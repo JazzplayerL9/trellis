@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::ai_actions::{ActionRequest, ActionResult, DesktopAction};
 use crate::confirm::{Offer, Proposal};
 use crate::contracts::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
+use crate::documents::DocumentRequest;
 use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
 use crate::state::{PrivacyState, StateDelta, StateSnapshot, VoiceState, WmState};
@@ -138,6 +139,16 @@ pub enum IpcRequest {
         /// The command line.
         command: String,
     },
+    /// Open a document ([`ClientRole::AiActions`] only); answered with [`IpcResponse::Action`]
+    /// once it is open, refused, or the user is asked, not when they decide. See
+    /// [`crate::documents`].
+    OpenDocument {
+        /// The token of the question this belongs to; empty outside the chat panel, where the
+        /// user cannot be asked.
+        question: String,
+        /// Its path, as for [`DesktopAction::OpenDocument`].
+        path: String,
+    },
     /// Show what is proposed for this question on this connection, until it closes
     /// ([`ClientRole::Shell`] only: the chat panel).
     ShowOffers {
@@ -203,11 +214,19 @@ pub enum SupervisorEvent {
     /// A command the user approved, for the compositor to run in a new terminal and answer like
     /// an action. Sent like [`Self::Action`].
     RunCommand(CommandRequest),
+    /// Look at a document or open it. Sent and answered like [`Self::Action`].
+    Document(DocumentRequest),
     /// Something for the user to decide. Sent only to a connection that sent
     /// [`IpcRequest::ShowOffers`].
     Offer(Offer),
     /// The offer with this id can no longer be answered: stop showing it.
     OfferGone(u64),
+    /// The AI opened the document with this name. Sent like [`Self::Offer`], to the panel that
+    /// shows a question at that moment, whichever AI it was.
+    DocumentOpened {
+        /// The file's name, without its folder.
+        name: String,
+    },
     /// Notice sent immediately before the supervisor disconnects a client due to Privacy Blackout.
     PrivacyBlackoutDisconnect,
 }
