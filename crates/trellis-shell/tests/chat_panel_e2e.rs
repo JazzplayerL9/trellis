@@ -4,7 +4,7 @@
 //! through the compositor's real keybind path, which starts the freshly built `trellis-shell
 //! --chat` with a cleared environment. `trellis-ai` is a shell script that records what it was
 //! asked and answers with `ask --events` lines (first those in the file `memory-events`, if a
-//! test wrote one). The window that had the keyboard before is the
+//! test wrote one; a slow question gives those in `early-events` while it waits). The window that had the keyboard before is the
 //! real `Super+N` note popup, so "focus goes back" is proved by typing into it. Nothing touches
 //! the host session, the network or a real model (Rule #7).
 //!
@@ -30,6 +30,9 @@ use trellis_shell::text::TextRenderer;
 use trellis_shell::{LiveTheme, ResolvedTheme, SessionLockOptions, run_session_locker};
 use trellis_test_support::install_executable;
 
+#[path = "chat_panel/commands.rs"]
+mod commands;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Shared = Arc<Mutex<HeadlessWaylandServer>>;
 
@@ -37,6 +40,7 @@ const ESCAPE: u32 = 1;
 const ENTER: u32 = 28;
 const BACKSPACE: u32 = 14;
 const CTRL: u32 = 29;
+const PERIOD: u32 = 52;
 const KEY_C: u32 = 46;
 const KEY_V: u32 = 47;
 const WAIT: Duration = Duration::from_secs(10);
@@ -94,9 +98,9 @@ impl Harness {
         script(
             "trellis-ai",
             &format!(
-                "cd '{at}'\nq=$(cat)\nprintf '%s|%s\\n' \"$*\" \"$(printf %s \"$q\" | tr '\\n' '/')\" >> asked\n\
+                "cd '{at}'\nq=$(cat)\nprintf '%s|%s\\n' \"$*\" \"$(printf %s \"$q\" | tr '\\n' '/')\" >> asked\nprintf %s \"$TRELLIS_QUESTION\" > token\n\
                  case \"$q\" in *slow*) sleep 60 & echo $! > provider\n\
-                 while [ ! -e go ]; do sleep 0.02; done; kill $!;; \
+                 while [ ! -e go ]; do cat early-events 2>/dev/null && rm early-events; sleep 0.02; done; kill $!;; \
                  stream*) printf '%s' '{delta}'; while [ ! -e go ]; do sleep 0.02; done;; esac\n\
                  cat memory-events 2>/dev/null\ncat <<'E'\n{text}{done}E"
             ),
@@ -348,6 +352,7 @@ const fn evdev(ch: char) -> Option<u32> {
         's' => 31,
         't' => 20,
         'w' => 17,
+        'x' => 45,
         ' ' => 57,
         _ => return None,
     })

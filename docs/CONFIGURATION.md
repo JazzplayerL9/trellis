@@ -324,6 +324,15 @@ allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "
 - **Actions** in the list run without asking you. `allow = []` makes the AI read-only. `close`
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
+- **Commands.** `terminal`, also off by default, lets the AI propose a command in the chat panel.
+  Each one runs only if you click Run or press Ctrl+Enter (Enter alone never runs it;
+  if a note about memory was waiting for Ctrl+Enter just then, only the click runs it), in a new
+  terminal, **with all your rights and no sandbox**. Read it first: the warnings on the card, and
+  the refusal of commands that name Trellis's own AI programs or folders, only look at the text and
+  protect against nothing deliberate, and a card without a warning is not a safe one. An approved
+  command can change your settings and what the AI remembers (what it adds with `trellis-ai memory`
+  waits for your review, but it could edit the file itself). The AI is not told what the command
+  printed, but it can look at the new window like at any other.
 
 What the AI can see and do is described under
 [Security and privacy](../README.md#security-and-privacy) in the README.
@@ -369,7 +378,8 @@ prompt_chars = 2000     # 200 to 8000; the most memory added to one message
 - **When `Ctrl+Enter` works.** Only for the note the last answer showed, a moment after it
   appeared and for two minutes (time asleep counts), while that note is on screen and the message
   box is empty; not after the panel was closed or the
-  screen locked. It never sends a message. If `TRELLIS_AI_CMD` points the panel at a wrapper
+  screen locked, and not after the AI proposed a terminal command, which `Ctrl+Enter` is for
+  then (the note stays on the review list). It never sends a message. If `TRELLIS_AI_CMD` points the panel at a wrapper
   script, `Ctrl+Enter` (and "typed in the panel") is refused, because `trellis-ai` checks that
   the panel itself started it. That check shows that the panel's program started the command,
   not that a key was pressed.

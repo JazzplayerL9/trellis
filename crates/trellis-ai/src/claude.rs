@@ -56,12 +56,13 @@
 //! usage-limit message ("Invalid API key · Please run /login", "usage limit reached"), is
 //! unavailable, so the chain may try the next provider; see [`crate::chain`].
 
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use trellis_proto::claude_cli::{ISOLATION_ENV, ToolCheck, UnexpectedTools, config_dir};
 
+use crate::mcp_config::McpConfig;
 use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
@@ -137,9 +138,10 @@ impl ClaudeProvider {
     }
 
     /// Arguments for `claude`. The prompt goes on stdin, so no user text is ever parsed as a
-    /// flag. `denied` are tools to refuse besides [`DISALLOWED_TOOLS`].
+    /// flag. `denied` are tools to refuse besides [`DISALLOWED_TOOLS`]; `mcp` is what
+    /// [`McpConfig::value`] says.
     #[must_use]
-    pub fn args(&self, resume: Option<&str>, denied: &[String]) -> Vec<OsString> {
+    pub fn args(&self, resume: Option<&str>, denied: &[String], mcp: &OsStr) -> Vec<OsString> {
         let denied: Vec<&str> = DISALLOWED_TOOLS
             .iter()
             .copied()
@@ -152,7 +154,7 @@ impl ClaudeProvider {
             "--verbose".into(),
             "--include-partial-messages".into(),
             "--mcp-config".into(),
-            mcp_config(&self.desktop.program, &self.desktop.command_args()).into(),
+            mcp.into(),
             "--allowedTools".into(),
             self.allow_list().join(",").into(),
             "--disallowedTools".into(),
@@ -218,11 +220,14 @@ impl Provider for ClaudeProvider {
         watch: &Watch,
         on_event: &mut dyn FnMut(&BrainEvent),
     ) -> Result<Outcome, ProviderError> {
+        let mcp = McpConfig::new(&self.desktop).map_err(|e| {
+            ProviderError::Failed(format!("writing the desktop server's configuration: {e}"))
+        })?;
         ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
             let ask = |denied: &[String], on_event: &mut dyn FnMut(&BrainEvent)| {
                 let run = ProcessRun {
                     program: &self.claude,
-                    args: self.args(resume, denied),
+                    args: self.args(resume, denied, mcp.value()),
                     cwd: store.dir(),
                     env: &ISOLATION_ENV,
                     stdin: prompt.as_bytes(),
@@ -242,21 +247,6 @@ impl Provider for ClaudeProvider {
             })
         })
     }
-}
-
-/// The `--mcp-config` JSON that loads only the desktop server.
-#[must_use]
-pub fn mcp_config(desktop_mcp: &Path, args: &[String]) -> String {
-    json!({
-        "mcpServers": {
-            SERVER_NAME: {
-                "type": "stdio",
-                "command": desktop_mcp,
-                "args": args,
-            }
-        }
-    })
-    .to_string()
 }
 
 /// The events in one line of Claude Code's `stream-json` output. Lines it does not
@@ -345,12 +335,16 @@ fn content_event(block: &Value) -> Option<BrainEvent> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use trellis_proto::ActionGroup;
 
     fn args_of(provider: &ClaudeProvider, resume: Option<&str>) -> Vec<String> {
+        let config = McpConfig::new(&provider.desktop);
+        let mcp = config.as_ref().map(McpConfig::value).unwrap_or_default();
         provider
-            .args(resume, &[])
+            .args(resume, &[], mcp)
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
@@ -368,6 +362,7 @@ mod tests {
             DesktopServer {
                 program: "/usr/bin/trellis-desktop-mcp".into(),
                 args: vec!["--capture-socket".into(), "/run/x".into()],
+                question: None,
                 actions: Vec::new(),
             },
         );
@@ -427,7 +422,7 @@ mod tests {
             after(&args, "--disallowedTools"),
             Some("Bash,Edit,Write,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Artifact")
         );
-        let without: Vec<OsString> = provider.args(None, &["NewThing".to_owned()]);
+        let without: Vec<OsString> = provider.args(None, &["NewThing".to_owned()], "{}".as_ref());
         assert!(
             without
                 .iter()

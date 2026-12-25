@@ -17,6 +17,8 @@
 //! Windows are named by the id `desktop_state` reports, never by "the focused window": focus
 //! can change between two requests (niri's IPC documentation warns about exactly this).
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,16 @@ use serde::{Deserialize, Serialize};
 use crate::conjure::ConjureStep;
 use crate::error::ProtoError;
 use crate::state::Rect;
+
+/// How long the supervisor waits for the compositor's answer.
+///
+/// Longer than an action may wait there ([`MAX_ACTION_AGE`]) and the compositor's own limit
+/// for `wpctl` and `brightnessctl` together, so that what is reported as failed is not still
+/// going to happen.
+pub const ACTION_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The compositor drops an action that waited this long for its frame loop.
+pub const MAX_ACTION_AGE: Duration = Duration::from_millis(750);
 
 /// All nine tags, as a mask.
 pub const ALL_TAGS_MASK: u16 = 0b1_1111_1111;
@@ -66,11 +78,14 @@ pub enum ActionGroup {
     /// Ask a window to close (off by default: an app may discard unsaved work).
     #[serde(alias = "close_window")]
     Close,
+    /// Propose a command for a new terminal ([`crate::terminal_command`]). Off by default. Each
+    /// one still needs the user's own Run in the chat panel; no [`DesktopAction`] belongs here.
+    Terminal,
 }
 
 impl ActionGroup {
     /// Every group.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Focus,
         Self::Move,
         Self::Tags,
@@ -80,9 +95,11 @@ impl ActionGroup {
         Self::Brightness,
         Self::Conjure,
         Self::Close,
+        Self::Terminal,
     ];
 
-    /// The groups allowed when the user's config says nothing: everything but [`Self::Close`].
+    /// The groups allowed when the user's config says nothing: everything but [`Self::Close`]
+    /// and [`Self::Terminal`].
     pub const DEFAULT: [Self; 8] = [
         Self::Focus,
         Self::Move,
@@ -107,6 +124,7 @@ impl ActionGroup {
             Self::Brightness => "brightness",
             Self::Conjure => "conjure",
             Self::Close => "close",
+            Self::Terminal => "terminal",
         }
     }
 }
@@ -138,7 +156,8 @@ impl std::str::FromStr for ActionGroup {
 /// allow = ["focus", "move", "tags", "arrange", "launch", "volume", "brightness", "conjure"]
 /// ```
 ///
-/// `allow = []` makes the AI read-only again.
+/// `allow = []` makes the AI read-only again. `close` and `terminal` are the groups that
+/// have to be added; `terminal` only lets it propose commands, which the user decides about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiActionsConfig {
@@ -183,7 +202,14 @@ impl AiActionsConfig {
     /// The [`ActionError`] to answer with.
     pub fn check(&self, action: &DesktopAction) -> Result<(), ActionError> {
         action.validate()?;
-        let group = action.group();
+        self.require(action.group())
+    }
+
+    /// Checks that `group` is allowed.
+    ///
+    /// # Errors
+    /// [`ActionErrorCode::NotAllowed`], with a sentence for the model.
+    pub fn require(&self, group: ActionGroup) -> Result<(), ActionError> {
         if self.allows(group) {
             Ok(())
         } else {

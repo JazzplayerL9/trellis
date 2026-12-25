@@ -7,7 +7,8 @@
 //!
 //! * only for an entry whose text the panel shows whole and unaltered;
 //! * only while its note is on screen, the panel is open and the message box is empty;
-//! * for two minutes ([`OFFER_LASTS`]), and not past the next message, a new
+//! * for two minutes ([`OFFER_LASTS`]), and not past the next message, a command
+//!   the AI proposes (Ctrl+Enter is for that alone then, see [`super::confirm`]), a new
 //!   conversation, closing the panel, the lock screen or Privacy Blackout;
 //! * sharing takes two separate presses: the first rewrites the note to say that the
 //!   text will go to cloud providers, and any other key, a click, losing the keyboard or
@@ -21,9 +22,10 @@
 //! entry's text is in another note, so stored text cannot pass for the instruction. When
 //! the offer is over the note is rewritten and no longer names the chord.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use trellis_proto::ai_events::MemoryOp;
+pub use trellis_proto::clock::Clock;
 
 use super::clean::clean_line;
 
@@ -35,39 +37,6 @@ pub const SHARE_WAITS: Duration = Duration::from_secs(10);
 
 /// How long a note must have been on screen before Ctrl+Enter answers it.
 pub const SEEN_FOR: Duration = Duration::from_millis(700);
-
-/// A moment on both clocks. The steady clock does not count time asleep, and the wall
-/// clock can be set; an offer's limits hold on whichever says more time has passed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Clock {
-    /// The steady clock.
-    pub steady: Instant,
-    /// The wall clock.
-    pub wall: SystemTime,
-}
-
-impl Clock {
-    /// Now.
-    #[must_use]
-    pub fn now() -> Self {
-        Self {
-            steady: Instant::now(),
-            wall: SystemTime::now(),
-        }
-    }
-
-    /// How long ago `since` was: the larger of what the two clocks say, and a wall clock
-    /// that went backwards counts by how far it went.
-    #[must_use]
-    pub fn passed(self, since: Self) -> Duration {
-        let steady = self.steady.saturating_duration_since(since.steady);
-        let wall = match self.wall.duration_since(since.wall) {
-            Ok(forward) => forward,
-            Err(back) => back.duration(),
-        };
-        steady.max(wall)
-    }
-}
 
 /// Most characters of an entry shown in a note; longer text is cut and not offered.
 pub(super) const MAX_SHOWN_CHARS: usize = 300;

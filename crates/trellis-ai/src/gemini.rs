@@ -506,11 +506,14 @@ mod tests {
             Ok(Vec::new()),
             "no global config"
         );
-        std::fs::write(&path, r#"{"mcpServers":{"x":{}},}"#).map_err(|e| e.to_string())?;
-        assert!(matches!(
-            provider.global_servers(),
-            Err(ProviderError::Unavailable(_))
-        ));
+        // Not plain JSON, and not even text.
+        for bad in [&br#"{"mcpServers":{"x":{}},}"#[..], b"\xff\xfe"] {
+            std::fs::write(&path, bad).map_err(|e| e.to_string())?;
+            assert!(matches!(
+                provider.global_servers(),
+                Err(ProviderError::Unavailable(_))
+            ));
+        }
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())
     }
 

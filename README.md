@@ -253,8 +253,14 @@ one on a tag you are not looking at. You do not confirm each look; the panel sho
 **What it can do.** Focus, move and arrange windows, switch tags, start installed apps, and set
 volume and brightness, and put widgets on the desktop, change them and take them off the screen. These run without
 asking. Closing windows is off by default. It has no way
-to type, click, run commands, or read files. `[ai.actions] allow = []` makes it read-only.
+to type, click, or read files. `[ai.actions] allow = []` makes it read-only.
 Actions are rate-limited and logged on your computer without window titles.
+
+It cannot run commands. If you add `"terminal"` to `[ai.actions] allow`, it can propose one in the
+chat panel, and you choose Run (click, or Ctrl+Enter) or Cancel each time. A command you run is **not sandboxed**: it has
+all your rights, also over Trellis's settings and what the AI remembers. The warnings on the card
+only look at the text, and no warning does not mean it is safe: reading the command is the
+protection. The AI can look at the terminal it opens like at any other window.
 
 `gemini` is a plain chat: it gets your words only, no window list, no screenshots and no actions.
 
@@ -272,7 +278,7 @@ over plain HTTP. If the first provider is unavailable, the next in
 your list is asked, so remove those you do not want: `providers = ["claude"]`. Spoken replies are
 made on your computer. Trellis itself sends no usage data.
 
-`claude` gets no other tools: no files, no web, no commands, none of your Claude Code settings.
+`claude` gets no other tools: no files, no web, no commands of its own, none of your Claude Code settings.
 If a Claude Code update adds a tool Trellis does not know, Trellis stops that run. The web search
 of `gemini` cannot be turned off, which is why it is not shown the desktop.
 

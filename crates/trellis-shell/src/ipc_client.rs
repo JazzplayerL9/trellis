@@ -218,7 +218,10 @@ async fn run_connection<F: Fn() + Send + Sync>(
                 // Actions only ever go to the compositor.
                 SupervisorEvent::Response(_)
                 | SupervisorEvent::PrivacyBlackoutDisconnect
-                | SupervisorEvent::Action(_) => {}
+                | SupervisorEvent::Action(_)
+                | SupervisorEvent::RunCommand(_)
+                | SupervisorEvent::Offer(_)
+                | SupervisorEvent::OfferGone(_) => {}
             }
         }
     }

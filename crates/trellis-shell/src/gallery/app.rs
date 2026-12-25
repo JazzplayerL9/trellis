@@ -347,7 +347,7 @@ impl App {
             // The prompt around the wish is not the user's words, so memory takes none of it.
             typed: false,
         };
-        let started = Run::start(&self.ai, self.runs, &ask, move |id, message| {
+        let started = Run::start(&self.ai, self.runs, &ask, None, move |id, message| {
             let _ = sender.send(Incoming::Run(id, message));
         });
         match started {

@@ -680,6 +680,7 @@ mod tests {
             DesktopServer {
                 program: "x".into(),
                 args: Vec::new(),
+                question: None,
                 actions: Vec::new(),
             },
         );

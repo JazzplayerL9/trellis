@@ -16,7 +16,7 @@ use trellis_client::Answer;
 use trellis_proto::desktop_apps::{InstalledApp, application_dirs, list_apps};
 use trellis_proto::state::{OutputState, StateSnapshot, WindowSummary};
 use trellis_proto::widget_tool::{WidgetReply, WidgetRequest};
-use trellis_proto::{ActionGroup, ActionResult, DesktopAction};
+use trellis_proto::{ActionError, ActionErrorCode, ActionGroup, ActionResult, DesktopAction};
 
 use crate::conjure_tools;
 use crate::image::Rgba;
@@ -41,6 +41,7 @@ pub struct LiveDesktop {
     supervisor_socket: PathBuf,
     capture_socket: Option<PathBuf>,
     capture_timeout: Duration,
+    question: Option<String>,
     widget_program: PathBuf,
     runtime: tokio::runtime::Runtime,
 }
@@ -62,6 +63,7 @@ impl LiveDesktop {
             supervisor_socket,
             capture_socket,
             capture_timeout: CAPTURE_TIMEOUT,
+            question: None,
             widget_program: conjure_tools::default_program(),
             runtime,
         })
@@ -71,6 +73,14 @@ impl LiveDesktop {
     #[must_use]
     pub const fn with_capture_timeout(mut self, timeout: Duration) -> Self {
         self.capture_timeout = timeout;
+        self
+    }
+
+    /// The same desktop, answering the question with this token in the chat panel, which is
+    /// where commands can be proposed.
+    #[must_use]
+    pub fn with_question(mut self, question: Option<String>) -> Self {
+        self.question = question;
         self
     }
 
@@ -151,6 +161,21 @@ impl Desktop for LiveDesktop {
     fn act(&mut self, action: DesktopAction) -> ActionResult {
         self.runtime
             .block_on(trellis_client::act(&self.supervisor_socket, action))
+    }
+
+    fn propose(&mut self, command: String) -> ActionResult {
+        let Some(question) = self.question.clone() else {
+            return Err(ActionError::new(
+                ActionErrorCode::Unsupported,
+                "Commands can only be proposed in the Trellis chat panel. Tell the user the \
+                 command instead.",
+            ));
+        };
+        self.runtime.block_on(trellis_client::propose(
+            &self.supervisor_socket,
+            question,
+            command,
+        ))
     }
 
     fn conjure(&mut self, tool: &str, args: &Value) -> Result<WidgetReply, String> {

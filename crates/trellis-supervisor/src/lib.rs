@@ -22,6 +22,8 @@
 //!   for casual spoofing but is not a security boundary against same-UID processes.
 //! - **AI actions ([`actions`]):** passes the AI's desktop actions to the compositor after
 //!   checking role, blackout and the user's `[ai.actions]`; keeps the audit log and undo.
+//! - **Proposals ([`confirm`]):** holds the one thing (a terminal command) the AI has proposed
+//!   until the user decides about it in the chat panel.
 //! - **Sandboxed helpers ([`helpers`]):** Starts AI/MCP helpers through
 //!   `trellis-sandbox-exec` (Landlock + seccomp) and hands each one a pre-connected socket
 //!   whose role the supervisor fixes ([`server::ConnectionBinding::Assigned`]). This, not
@@ -32,6 +34,7 @@ pub mod action_limits;
 pub mod actions;
 pub mod ai_status;
 pub mod broker;
+pub mod confirm;
 pub mod dbus;
 pub mod error;
 pub mod helpers;
