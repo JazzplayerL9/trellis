@@ -17,5 +17,5 @@ workshop = "solidcraft"
 # [servers.solidcraft.tools]
 # run_script = "deny"
 
-# The 3D printers are not supported yet. Do not add them here: a server without
+# 3D printers are not set up here but in printers.toml, see printers.example.toml. A server without
 # workshop = "..." is not used in a workshop chat.

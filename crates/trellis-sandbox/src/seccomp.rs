@@ -41,6 +41,15 @@ pub const AF_INET: u64 = 2;
 /// `AF_INET6` from `<sys/socket.h>`.
 pub const AF_INET6: u64 = 10;
 
+/// `AF_PACKET` from `<sys/socket.h>`.
+const AF_PACKET: u64 = 17;
+/// `SOCK_STREAM` from `<sys/socket.h>`.
+const SOCK_STREAM: u64 = 1;
+/// `IPPROTO_TCP` from `<netinet/in.h>`.
+const IPPROTO_TCP: u64 = 6;
+/// `MSG_FASTOPEN` from `<sys/socket.h>`.
+const MSG_FASTOPEN: u64 = 0x2000_0000;
+
 /// `EPERM`, returned for every denied call.
 const EPERM: u32 = 1;
 
@@ -68,6 +77,13 @@ const BPF_RET_K: u16 = 0x06;
 #[cfg(target_arch = "x86_64")]
 mod nr {
     pub const SOCKET: i64 = 41;
+    pub const CONNECT: i64 = 42;
+    pub const ACCEPT: i64 = 43;
+    pub const SENDTO: i64 = 44;
+    pub const SENDMSG: i64 = 46;
+    pub const LISTEN: i64 = 50;
+    pub const ACCEPT4: i64 = 288;
+    pub const SENDMMSG: i64 = 307;
     pub const PTRACE: i64 = 101;
     pub const PROCESS_VM_READV: i64 = 310;
     pub const PROCESS_VM_WRITEV: i64 = 311;
@@ -104,6 +120,88 @@ pub fn build_filter(network: NetworkAccess) -> Result<BpfProgram, SandboxError> 
 
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     rules.insert(nr::SOCKET, socket_rules);
+    compile(rules)
+}
+
+/// Compiles the filter for a process that keeps the sockets it has and gets no others.
+///
+/// On top of what every filter here denies: no `socket(2)` of any kind, and nothing that gives a socket
+/// another end. That is `connect(2)`, which can dissolve a TCP connection and make another one,
+/// the calls that can carry an address (`MSG_FASTOPEN` connects with one), and listening.
+/// `send(2)` and `write(2)` on a connected socket stay.
+///
+/// # Errors
+/// As [`build_filter`].
+#[cfg(target_arch = "x86_64")]
+pub fn build_sealed_filter() -> Result<BpfProgram, SandboxError> {
+    let err = |e: &dyn std::fmt::Display| SandboxError::Seccomp(format!("sendto rule: {e}"));
+    // `send(2)` is `sendto(2)` without an address, the fifth argument.
+    let with_address = SeccompCondition::new(4, SeccompCmpArgLen::Qword, SeccompCmpOp::Ne, 0)
+        .and_then(|condition| SeccompRule::new(vec![condition]))
+        .map_err(|e| err(&e))?;
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    rules.insert(nr::SENDTO, vec![with_address]);
+    for unconditional in [
+        nr::SOCKET,
+        nr::CONNECT,
+        nr::LISTEN,
+        nr::ACCEPT,
+        nr::ACCEPT4,
+        nr::SENDMSG,
+        nr::SENDMMSG,
+    ] {
+        rules.insert(unconditional, Vec::new());
+    }
+    compile(rules)
+}
+
+/// Compiles the filter for a process that makes its own TCP connections and has no other use
+/// for the internet ([`crate::dialing`]).
+///
+/// Internet sockets can only be TCP streams: every other type (UDP, raw) and every other
+/// protocol that is a stream too (MPTCP, SCTP) is refused, because Landlock's port rules do not
+/// see them. So are packet sockets, and `MSG_FASTOPEN`, which connects without `connect(2)`.
+///
+/// # Errors
+/// As [`build_filter`].
+#[cfg(target_arch = "x86_64")]
+pub fn build_dialing_filter() -> Result<BpfProgram, SandboxError> {
+    let err = |e: &dyn std::fmt::Display| SandboxError::Seccomp(format!("dialing rule: {e}"));
+    let when = |argument: u8, operator: SeccompCmpOp, value: u64| {
+        SeccompCondition::new(argument, SeccompCmpArgLen::Dword, operator, value)
+            .map_err(|e| err(&e))
+    };
+    let rule = |conditions| SeccompRule::new(conditions).map_err(|e| err(&e));
+    let mut sockets = vec![rule(vec![when(0, SeccompCmpOp::Eq, AF_PACKET)?])?];
+    for domain in [AF_INET, AF_INET6] {
+        let domain = || when(0, SeccompCmpOp::Eq, domain);
+        // The type has flags above its lowest four bits.
+        for kind in (0..=0xf).filter(|kind| *kind != SOCK_STREAM) {
+            let kind = when(1, SeccompCmpOp::MaskedEq(0xf), kind)?;
+            sockets.push(rule(vec![domain()?, kind])?);
+        }
+        sockets.push(rule(vec![
+            domain()?,
+            when(2, SeccompCmpOp::Ne, 0)?,
+            when(2, SeccompCmpOp::Ne, IPPROTO_TCP)?,
+        ])?);
+    }
+    let fast = |argument| -> Result<Vec<SeccompRule>, SandboxError> {
+        let flag = SeccompCmpOp::MaskedEq(MSG_FASTOPEN);
+        Ok(vec![rule(vec![when(argument, flag, MSG_FASTOPEN)?])?])
+    };
+    compile(BTreeMap::from([
+        (nr::SOCKET, sockets),
+        (nr::SENDTO, fast(3)?),
+        (nr::SENDMSG, fast(2)?),
+        (nr::SENDMMSG, fast(3)?),
+    ]))
+}
+
+/// Compiles `rules` together with what every filter denies.
+#[cfg(target_arch = "x86_64")]
+fn compile(mut rules: BTreeMap<i64, Vec<SeccompRule>>) -> Result<BpfProgram, SandboxError> {
+    let err = |what: &str, e: &dyn std::fmt::Display| SandboxError::Seccomp(format!("{what}: {e}"));
     // An empty rule list matches the syscall unconditionally.
     for unconditional in [
         nr::PTRACE,
@@ -125,6 +223,25 @@ pub fn build_filter(network: NetworkAccess) -> Result<BpfProgram, SandboxError> 
     .map_err(|e| err("filter", &e))?;
     let program: BpfProgram = filter.try_into().map_err(|e| err("compile", &e))?;
     splice_x32_guard(program)
+}
+
+/// Builds the filter on architectures this crate does not support: always an error, so the
+/// launcher refuses to run a helper unsandboxed.
+///
+/// # Errors
+/// Always returns [`SandboxError::Seccomp`].
+#[cfg(not(target_arch = "x86_64"))]
+pub fn build_sealed_filter() -> Result<BpfProgram, SandboxError> {
+    build_filter(NetworkAccess::Denied)
+}
+
+/// Builds the filter on architectures this crate does not support: always an error.
+///
+/// # Errors
+/// Always returns [`SandboxError::Seccomp`].
+#[cfg(not(target_arch = "x86_64"))]
+pub fn build_dialing_filter() -> Result<BpfProgram, SandboxError> {
+    build_filter(NetworkAccess::Denied)
 }
 
 /// Builds the filter on architectures this crate does not support: always an error, so the

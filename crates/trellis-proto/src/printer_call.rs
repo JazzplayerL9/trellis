@@ -1,0 +1,615 @@
+//! What a workshop chat wants a 3D printer to do, and a person decides about.
+//!
+//! Every one of these acts on the real world: something heats up, moves, or a print is started
+//! or lost. So each needs its own yes, and the card says in plain words what will happen, with
+//! the numbers. There is no act for a line of G-code or a macro: nobody could tell from a card
+//! what those do.
+//!
+//! The printer is named as the user named it in `printers.toml`. Its address and key are on no
+//! card and in no log. Names that come from the printer (files, commands) are shown only if they
+//! are plain ASCII; otherwise the call is refused or, where the name is only for information,
+//! the card says that it cannot be shown.
+//!
+//! What a card says about a print file is what Trellis found by reading it, with the bounds of
+//! that: the file asks for a temperature, a macro of the printer can ask for more. What only a
+//! comment in the file says is marked as that.
+//!
+//! # Research
+//! See `docs/research/workshop-printers.md`.
+
+use std::fmt::Write as _;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::confirm::CardText;
+use crate::workshop_call::{FileContent, is_exact, is_inside, is_sha256};
+
+/// Most commands of the printer's own in one file, and the longest name of one.
+pub const MAX_OWN_COMMANDS: usize = 12;
+/// Longest name of one of them.
+pub const MAX_COMMAND_NAME: usize = 40;
+
+/// What a print file does, as far as reading it tells.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrintFile {
+    /// Highest nozzle temperature it asks for, in degrees Celsius.
+    pub nozzle: Option<u16>,
+    /// Highest bed temperature.
+    pub bed: Option<u16>,
+    /// Macros of the printer in it.
+    pub own_commands: Vec<String>,
+    /// The printer could not be asked whether it has these macros.
+    #[serde(default)]
+    pub unchecked: bool,
+}
+
+/// A part of a printer that heats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Heater {
+    /// Where the plastic comes out.
+    Nozzle,
+    /// The plate.
+    Bed,
+}
+
+/// Whether `name` can be used and shown as a file on a printer: exact, inside its folder, and
+/// nothing that ends a quoted text, because Moonraker puts it into a command in quotes.
+#[must_use]
+pub fn is_file_name(name: &str) -> bool {
+    is_exact(name) && is_inside(name) && !name.contains(['"', '\'', '\\'])
+}
+
+/// A direction and an axis: tenths of a millimetre on X, Y and Z.
+pub type Tenths = [i32; 3];
+
+/// What the printer would do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum PrinterAct {
+    /// Store a file of the project. Starts nothing.
+    Upload {
+        /// The file.
+        content: FileContent,
+        /// Its name on the printer.
+        to: String,
+        /// The size of the file with that name on the printer, if there is one.
+        replaces: Option<u64>,
+        /// What it would do when printed.
+        does: PrintFile,
+        /// Whether the AI wrote it, if that is known.
+        by_ai: Option<bool>,
+    },
+    /// Print a file that is on the printer.
+    Print {
+        /// Its name there.
+        file: String,
+        /// The file, as it was read from the printer.
+        content: FileContent,
+        /// What it does.
+        does: PrintFile,
+        /// Whether the AI wrote it, if that is known.
+        by_ai: Option<bool>,
+        /// How long it takes, as a comment in it says.
+        minutes: Option<u32>,
+    },
+    /// Pause the print.
+    Pause {
+        /// What is printing, if the name can be shown.
+        job: Option<String>,
+    },
+    /// Go on with a paused print.
+    Resume {
+        /// What was printing.
+        job: Option<String>,
+    },
+    /// End the print for good.
+    Cancel {
+        /// What is printing.
+        job: Option<String>,
+    },
+    /// Heat something, or let it cool with 0.
+    Heat {
+        /// What.
+        heater: Heater,
+        /// To how many degrees Celsius.
+        celsius: u16,
+        /// How warm it is now.
+        now: u16,
+    },
+    /// Move the print head.
+    Move {
+        /// How far.
+        by: Tenths,
+        /// Where it is then.
+        to: Tenths,
+    },
+    /// Move to the ends of these axes to find out where they are.
+    Home {
+        /// X, Y and Z.
+        axes: [bool; 3],
+    },
+    /// Stop at once, once more. The first time nobody is asked.
+    Stop,
+    /// Restart the printer's firmware, after an emergency stop for example.
+    Restart,
+}
+
+/// One act of one printer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrinterCall {
+    /// The name the user gave it.
+    pub printer: String,
+    /// What it would do.
+    pub act: PrinterAct,
+}
+
+const AXES: [&str; 3] = ["X", "Y", "Z"];
+
+/// `tenths` of a millimetre as millimetres.
+fn millimetres(tenths: i32) -> String {
+    let sign = if tenths < 0 { "-" } else { "" };
+    let size = tenths.unsigned_abs();
+    match (size / 10, size % 10) {
+        (whole, 0) => format!("{sign}{whole} mm"),
+        (whole, part) => format!("{sign}{whole}.{part} mm"),
+    }
+}
+
+impl PrintFile {
+    fn is_valid(&self) -> bool {
+        self.own_commands.len() <= MAX_OWN_COMMANDS
+            && self.own_commands.iter().all(|name| {
+                (1..=MAX_COMMAND_NAME).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            })
+    }
+
+    fn describe(&self, by_ai: Option<bool>, card: &mut CardText) {
+        let by = match by_ai {
+            Some(true) => "the AI, in this project",
+            Some(false) => "not the AI",
+            None => "not known; it could be the AI",
+        };
+        card.facts.push(("Written by", by.to_owned()));
+        let degrees = |most: Option<u16>| most.map_or_else(|| "?".to_owned(), |c| format!("{c} C"));
+        let mut heat = match (self.nozzle, self.bed) {
+            (None, None) => "not said in the file".to_owned(),
+            (nozzle, bed) => format!("nozzle {}, bed {}", degrees(nozzle), degrees(bed)),
+        };
+        if !self.own_commands.is_empty() {
+            heat.push_str("; macros may heat further");
+        }
+        card.facts.push(("The file itself asks for at most", heat));
+        if !self.own_commands.is_empty() {
+            let names = self.own_commands.join(", ");
+            let label = if self.unchecked {
+                "Runs these, unchecked: the printer's firmware is off"
+            } else {
+                "Runs these macros of the printer"
+            };
+            card.facts.push((label, names));
+        }
+    }
+}
+
+impl PrinterCall {
+    /// The project file it takes, if it takes one.
+    #[must_use]
+    pub const fn takes_file(&self) -> bool {
+        matches!(self.act, PrinterAct::Upload { .. })
+    }
+
+    /// Checks that it can be shown as exactly what it is.
+    ///
+    /// # Errors
+    /// A sentence for the model.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        const NAME: &str = "The card can only show names of plain letters, digits and signs \
+                            (ASCII), up to 200, so this was refused. The user can do it on the \
+                            printer's own page.";
+        if !is_exact(&self.printer) {
+            return Err(NAME);
+        }
+        let (name, content, does) = match &self.act {
+            PrinterAct::Upload {
+                content, to, does, ..
+            } => (Some(to), Some(content), Some(does)),
+            PrinterAct::Print {
+                file,
+                content,
+                does,
+                ..
+            } => (Some(file), Some(content), Some(does)),
+            PrinterAct::Pause { job } | PrinterAct::Resume { job } | PrinterAct::Cancel { job } => {
+                (job.as_ref(), None, None)
+            }
+            PrinterAct::Move { by, .. } if *by == [0; 3] => return Err("That moves nothing."),
+            PrinterAct::Home { axes } if *axes == [false; 3] => return Err("Name an axis."),
+            _ => (None, None, None),
+        };
+        if name.is_some_and(|name| !is_file_name(name)) {
+            return Err(NAME);
+        }
+        if content.is_some_and(|content| !is_sha256(&content.sha256)) {
+            return Err("A checksum is missing.");
+        }
+        if does.is_some_and(|does| !does.is_valid()) {
+            return Err("What the file does cannot be shown.");
+        }
+        if matches!(&self.act, PrinterAct::Print { does, .. } if does.unchecked) {
+            return Err("The printer could not be asked for its macros.");
+        }
+        Ok(())
+    }
+
+    /// The question and the word on the button.
+    pub(crate) const fn question(&self) -> (&'static str, &'static str) {
+        match &self.act {
+            PrinterAct::Upload { .. } => ("Copy this file to a printer?", "Copy"),
+            PrinterAct::Print { .. } => ("Start this print now?", "Print"),
+            PrinterAct::Pause { .. } => ("Pause the print?", "Pause"),
+            PrinterAct::Resume { .. } => ("Go on with the paused print?", "Resume"),
+            PrinterAct::Cancel { .. } => ("End this print for good?", "End print"),
+            PrinterAct::Heat {
+                heater: Heater::Nozzle,
+                celsius: 1..,
+                ..
+            } => ("Heat the nozzle of this printer?", "Heat"),
+            PrinterAct::Heat {
+                heater: Heater::Bed,
+                celsius: 1..,
+                ..
+            } => ("Heat the bed of this printer?", "Heat"),
+            PrinterAct::Heat {
+                heater: Heater::Nozzle,
+                ..
+            } => ("Turn the nozzle's heater off?", "Turn off"),
+            PrinterAct::Heat {
+                heater: Heater::Bed,
+                ..
+            } => ("Turn the bed's heater off?", "Turn off"),
+            PrinterAct::Move { .. } => ("Move this printer?", "Move"),
+            PrinterAct::Home { .. } => ("Home this printer?", "Home"),
+            PrinterAct::Stop => ("Stop this printer at once?", "Stop"),
+            PrinterAct::Restart => ("Restart this printer's firmware?", "Restart"),
+        }
+    }
+
+    /// Adds what will happen to `card`, whose details are the project file for an upload.
+    pub(crate) fn describe(&self, card: &mut CardText) {
+        match &self.act {
+            PrinterAct::Upload { .. } => {}
+            PrinterAct::Print { file, .. } => card.details.clone_from(file),
+            _ => card.details.clone_from(&self.printer),
+        }
+        card.facts.push(("Printer", self.printer.clone()));
+        match &self.act {
+            PrinterAct::Upload {
+                content,
+                to,
+                replaces,
+                does,
+                by_ai,
+            } => {
+                card.facts.push(("Name on the printer", to.clone()));
+                card.facts.push(("Content", content.describe()));
+                if let Some(old) = replaces {
+                    let old = format!("a file of {old} bytes, which is lost");
+                    card.facts.push(("Replaces there", old));
+                }
+                does.describe(*by_ai, card);
+                card.warnings
+                    .push("This only stores the file. Printing it asks again.");
+            }
+            PrinterAct::Print {
+                does,
+                minutes,
+                by_ai,
+                ..
+            } => {
+                if let Some(minutes) = minutes {
+                    let time = format!("about {} h {} min", minutes / 60, minutes % 60);
+                    card.facts.push(("Takes, says a comment in the file", time));
+                }
+                does.describe(*by_ai, card);
+                card.warnings.push(
+                    "It heats and moves by itself until it is done. Look that the bed is empty, \
+                     and stay near. Trellis checked the temperatures in the file, not its moves \
+                     or the printer's macros.",
+                );
+            }
+            PrinterAct::Pause { job } => {
+                describe_job(job.as_deref(), card);
+                card.warnings
+                    .push("The head moves aside, and heaters may stay on.");
+            }
+            PrinterAct::Resume { job } => {
+                describe_job(job.as_deref(), card);
+                card.warnings
+                    .push("The printer heats up again if it cooled, and moves by itself.");
+            }
+            PrinterAct::Cancel { job } => {
+                describe_job(job.as_deref(), card);
+                card.warnings
+                    .push("The print cannot be continued afterwards. The head moves aside.");
+            }
+            PrinterAct::Heat { celsius, now, .. } => {
+                card.facts.push(("Now", format!("{now} C")));
+                card.facts.push(("Then", format!("{celsius} C")));
+                if *celsius > 0 {
+                    card.warnings.push(
+                        "It is hot enough to burn, and stays so until it is turned off or the \
+                         printer does that itself after a while.",
+                    );
+                }
+            }
+            PrinterAct::Move { by, to } => describe_move(by, to, card),
+            PrinterAct::Home { axes } => {
+                let names = AXES.iter().zip(axes).filter(|(_, wanted)| **wanted);
+                let names: Vec<&str> = names.map(|(name, _)| *name).collect();
+                card.facts.push(("Axes", names.join(", ")));
+                card.warnings.push(
+                    "The head moves to the ends of these axes, across the whole printer. Look \
+                     that nothing is in the way.",
+                );
+            }
+            PrinterAct::Stop => card.warnings.push(
+                "The AI stopped it once already since your last message. Motors and heaters go off \
+                 at once, and a print is lost.",
+            ),
+            PrinterAct::Restart => card
+                .warnings
+                .push("The printer can heat and move again afterwards. Look first why it stopped."),
+        }
+    }
+}
+
+fn describe_job(job: Option<&str>, card: &mut CardText) {
+    let job = job.unwrap_or("a file whose name cannot be shown here");
+    card.facts.push(("Print", job.to_owned()));
+}
+
+fn describe_move(by: &Tenths, to: &Tenths, card: &mut CardText) {
+    const LABELS: [&str; 3] = [
+        "Left or right (X)",
+        "Front or back (Y)",
+        "Nozzle and bed (Z)",
+    ];
+    for (axis, ((label, by), to)) in LABELS.iter().zip(by).zip(to).enumerate() {
+        if *by == 0 {
+            continue;
+        }
+        let size = millimetres(by.abs());
+        let mut text = match (axis, *by > 0) {
+            (2, true) => format!("{size} further apart"),
+            (2, false) => format!("{size} closer together"),
+            (_, true) => format!("{size} towards higher numbers"),
+            (_, false) => format!("{size} towards lower numbers"),
+        };
+        let _ = write!(text, ", to {}", millimetres(*to));
+        card.facts.push((label, text));
+    }
+    card.warnings
+        .push("Look that nothing is in the way of the head.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workshop_call::{WorkshopCall, WorkshopStep};
+
+    fn content() -> FileContent {
+        FileContent {
+            bytes: 9,
+            sha256: "ab".repeat(32),
+        }
+    }
+
+    fn call(act: PrinterAct) -> WorkshopCall {
+        let printer = PrinterCall {
+            printer: "voron-a".to_owned(),
+            act,
+        };
+        WorkshopCall {
+            project: "/home/me/lamp".to_owned(),
+            path: if printer.takes_file() { "a.gcode" } else { "" }.to_owned(),
+            step: WorkshopStep::Printer(printer),
+            digest: "0".repeat(64),
+        }
+    }
+
+    fn print(file: &str, own: &[&str]) -> PrinterAct {
+        PrinterAct::Print {
+            file: file.to_owned(),
+            content: content(),
+            does: PrintFile {
+                nozzle: Some(245),
+                bed: None,
+                own_commands: own.iter().map(|&name| name.to_owned()).collect(),
+                unchecked: false,
+            },
+            by_ai: Some(true),
+            minutes: Some(135),
+        }
+    }
+
+    #[test]
+    fn each_card_names_the_printer_and_says_what_happens() {
+        let job = || Some("lamp.gcode".to_owned());
+        let heat = |heater, celsius| PrinterAct::Heat {
+            heater,
+            celsius,
+            now: 21,
+        };
+        let upload = PrinterAct::Upload {
+            content: content(),
+            to: "trellis/a.gcode".to_owned(),
+            replaces: Some(7),
+            does: PrintFile::default(),
+            by_ai: None,
+        };
+        for (act, title, said) in [
+            (
+                upload,
+                "Copy this file to a printer?",
+                "a file of 7 bytes, which is lost",
+            ),
+            (PrinterAct::Stop, "Stop this printer at once?", "voron-a"),
+            (
+                PrinterAct::Pause { job: job() },
+                "Pause the print?",
+                "lamp.gcode",
+            ),
+            (
+                PrinterAct::Resume { job: job() },
+                "Go on with the paused print?",
+                "lamp.gcode",
+            ),
+            (
+                PrinterAct::Cancel { job: None },
+                "End this print for good?",
+                "a file whose name cannot be shown here",
+            ),
+            (
+                heat(Heater::Nozzle, 200),
+                "Heat the nozzle of this printer?",
+                "200 C",
+            ),
+            (
+                heat(Heater::Bed, 60),
+                "Heat the bed of this printer?",
+                "60 C",
+            ),
+            (
+                heat(Heater::Nozzle, 0),
+                "Turn the nozzle's heater off?",
+                "0 C",
+            ),
+            (heat(Heater::Bed, 0), "Turn the bed's heater off?", "0 C"),
+            (
+                PrinterAct::Move {
+                    by: [0, 0, -15],
+                    to: [0, 0, 185],
+                },
+                "Move this printer?",
+                "1.5 mm closer together, to 18.5 mm",
+            ),
+            (
+                PrinterAct::Move {
+                    by: [100, 0, 0],
+                    to: [600, 0, 185],
+                },
+                "Move this printer?",
+                "10 mm towards higher numbers, to 60 mm",
+            ),
+            (
+                PrinterAct::Home {
+                    axes: [true, true, false],
+                },
+                "Home this printer?",
+                "X, Y",
+            ),
+            (
+                PrinterAct::Restart,
+                "Restart this printer's firmware?",
+                "voron-a",
+            ),
+        ] {
+            let call = call(act);
+            assert_eq!(call.validate(), Ok(()));
+            let card = call.card_text();
+            assert_eq!(card.title, title);
+            assert!(card.is_plain(), "{card:?}");
+            assert_eq!(card.chat, None, "there is no standing yes for a printer");
+            let has = |text: &str| card.facts.iter().any(|(_, fact)| fact == text);
+            assert!(has("voron-a") && has(said), "{title}: {card:?}");
+        }
+    }
+
+    #[test]
+    fn a_print_card_says_what_is_known_and_how() {
+        for (own, wanted) in [
+            (
+                ["PRINT_START"].as_slice(),
+                "nozzle 245 C, bed ?; macros may heat further",
+            ),
+            (&[], "nozzle 245 C, bed ?"),
+            (&[], "about 2 h 15 min"),
+            (&[], "the AI, in this project"),
+        ] {
+            let card = call(print("lamp.gcode", own)).card_text();
+            assert_eq!(card.title, "Start this print now?");
+            let said = card.facts.iter().any(|(_, fact)| fact == wanted);
+            assert!(said, "{wanted}: {card:?}");
+        }
+    }
+
+    #[test]
+    fn heating_and_printing_warn_and_turning_off_does_not() {
+        let warnings = |act| call(act).card_text().warnings;
+        let heat = |celsius| PrinterAct::Heat {
+            heater: Heater::Bed,
+            celsius,
+            now: 21,
+        };
+        assert!(warnings(heat(60)).concat().contains("burn"));
+        assert_eq!(warnings(heat(0)), Vec::<&str>::new());
+        assert!(warnings(print("a", &[])).concat().contains("not its moves"));
+    }
+
+    #[test]
+    fn what_cannot_be_shown_is_refused() {
+        assert_eq!(
+            call(print("cube v2.gcode", &["PRINT_START"])).validate(),
+            Ok(())
+        );
+        for file in [
+            "",
+            "../a",
+            "/a",
+            "gr\u{fc}n.gcode",
+            "a\u{202e}b",
+            "a\nb",
+            "a     b",
+            "a\" X=1.gcode",
+            "it's.gcode",
+            "a\\b",
+        ] {
+            assert!(call(print(file, &[])).validate().is_err(), "{file:?}");
+        }
+        for own in ["", "print_start", "A B", &"A".repeat(MAX_COMMAND_NAME + 1)] {
+            assert!(call(print("a", &[own])).validate().is_err(), "{own:?}");
+        }
+        assert!(
+            call(print("a", &["A"; MAX_OWN_COMMANDS + 1]))
+                .validate()
+                .is_err()
+        );
+        // Printing needs the printer's word about the macros, storing does not.
+        let mut unchecked = print("a", &["PRINT_START"]);
+        if let PrinterAct::Print { does, .. } = &mut unchecked {
+            does.unchecked = true;
+        }
+        assert!(call(unchecked).validate().is_err());
+        let still = PrinterAct::Move {
+            by: [0; 3],
+            to: [0; 3],
+        };
+        assert!(call(still).validate().is_err());
+        assert!(
+            call(PrinterAct::Home { axes: [false; 3] })
+                .validate()
+                .is_err()
+        );
+        // An upload has a project file, everything else none.
+        let mut with_file = call(PrinterAct::Restart);
+        with_file.path = "a".to_owned();
+        assert!(with_file.validate().is_err());
+    }
+}
