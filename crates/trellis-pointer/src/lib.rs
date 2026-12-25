@@ -8,6 +8,7 @@
 //! - [`drag`]: the rectangle of a window being moved or resized, with [`SizeLimits`], and the
 //!   ratio of a split being dragged.
 //! - [`snap`]: sticking to the edges of an area.
+//! - [`region`]: keeping the pointer inside a region, for games and drawing programs.
 //!
 //! `cargo run -p trellis-pointer --example drag` shows a move and a resize as text.
 //!
@@ -29,14 +30,17 @@
 //! `seatop_move_floating.c`, `seatop_resize_floating.c`) computes a resize from the values at its
 //! start, limits the size first and then derives the position, so the opposite edge never
 //! moves. **anvil** (Smithay's example, MIT) does the same with limits of `0` meaning none.
+//! **wlroots** (`wlr_region_confine`, MIT) stops a confined pointer at the border and lets it slide.
 //! **dwl** (GPL, behaviour only) snaps a moved window to the edges of the usable area.
 
 pub mod drag;
 pub mod edges;
+pub mod region;
 pub mod snap;
 
 pub use drag::{Move, Resize, SizeLimits, split_ratio};
 pub use edges::Edges;
+pub use region::{Region, confine};
 pub use snap::snap_to_area;
 
 /// Rounds to whole pixels; anything not a number is 0, and huge values stop at the ends.

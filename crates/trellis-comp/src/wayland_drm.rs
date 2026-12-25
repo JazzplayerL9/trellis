@@ -60,6 +60,7 @@ use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::scroll::Scroll;
 use crate::supervisor_bridge::SupervisorBridge;
+use crate::wayland_headless::PointerMotion;
 use crate::wayland_headless::{
     BaseFrame, CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError,
     HeadlessWaylandServer, HeadlessWaylandState,
@@ -1206,9 +1207,11 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             let _ = state.server.forward_key_event(xkb_keycode, key_state);
         }
         InputEvent::PointerMotion { event } => {
-            let _ = state
-                .server
-                .handle_pointer_delta(event.delta_x(), event.delta_y());
+            let _ = state.server.handle_pointer_motion(&PointerMotion {
+                delta: (event.delta_x(), event.delta_y()),
+                unaccelerated: (event.delta_x_unaccel(), event.delta_y_unaccel()),
+                utime: event.time(),
+            });
             state.dirty = true;
         }
         InputEvent::PointerMotionAbsolute { event } => {

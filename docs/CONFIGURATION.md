@@ -146,6 +146,18 @@ Hold `Super` and drag anywhere in a window.
 A tiled window stays tiled. In the one-window layout, and for a fullscreen window, dragging does
 nothing. Programs that draw their own title bar can be moved by it while they float.
 
+### Windows that want attention
+
+A program can ask for the focus, for example a browser when you click a link in the terminal. It
+gets it only if you pressed or clicked something for it just before and nothing since. Otherwise its
+frame and its tag in the bar change to the `urgent` colour, and you stay where you are.
+
+### Games that hold the mouse
+
+A game or 3D program can keep the pointer in its window or in place. Press `Super` to get it back;
+click in the window to return it. The lock screen, a menu, the chat panel and switching windows free
+it too.
+
 ### Power button
 
 A press opens the power menu; `Super+Escape` opens it too, whatever `power_button_menu` says. On

@@ -187,10 +187,8 @@ struct Running {
 impl Desktop {
     fn start(name: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "trellis-wl-{name}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("trellis-wl-{name}-{}-{nanos}", std::process::id()));
         let config = TrellisConfig::default();
         let server = HeadlessWaylandServer::bind_in_dir(&dir, "wayland-prim", config, 1280, 720)?;
         Ok(Self { server, dir })
@@ -225,9 +223,10 @@ impl Desktop {
         self.settle(&mut run)?;
         let app = &run.app;
         let (seat, manager) = (app.seat.as_ref(), app.manager.as_ref());
-        let device = manager
-            .ok_or("no primary selection")?
-            .get_device(seat.ok_or("no seat")?, &qh, ());
+        let device =
+            manager
+                .ok_or("no primary selection")?
+                .get_device(seat.ok_or("no seat")?, &qh, ());
         let surface = app
             .compositor
             .as_ref()
@@ -320,7 +319,10 @@ fn a_locked_session_offers_nobody_the_selection() -> TestResult {
     desktop.settle(&mut writer)?;
     desktop.settle(&mut locker)?;
     check(writer.app.offered.is_none(), "the desktop is offered it")?;
-    check(locker.app.offered.is_none(), "another program is offered it")?;
+    check(
+        locker.app.offered.is_none(),
+        "another program is offered it",
+    )?;
     lock.unlock_and_destroy();
     desktop.settle(&mut locker)?;
     check(!desktop.server.state().is_session_locked(), "still locked")?;

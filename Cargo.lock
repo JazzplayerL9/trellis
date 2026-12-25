@@ -4050,6 +4050,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "trellis-pointer",
  "trellis-proto",
  "trellis-shot",
  "trellis-test-support",

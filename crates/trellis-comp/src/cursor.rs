@@ -1,14 +1,14 @@
 //! The pointer images: small bitmaps drawn by the compositor itself.
 //!
 //! They need no cursor theme and look the same on the GPU, in software and in captures. A
-//! client that draws its own pointer is not honoured yet; it gets the arrow.
+//! client may name a shape or hide the pointer. One that draws its own is not honoured yet; it gets the arrow.
 //!
 //! # Research
 //! The names and meanings follow the CSS cursor names used by `wp_cursor_shape_v1` and the
 //! freedesktop cursor naming specification. The images are our own.
 
-use trellis_proto::config::RgbaColor;
 use trellis_pointer::Edges;
+use trellis_proto::config::RgbaColor;
 
 use crate::headless_render::Framebuffer;
 
@@ -18,6 +18,18 @@ pub enum CursorShape {
     /// The usual arrow.
     #[default]
     Arrow,
+    /// None at all.
+    Hidden,
+    /// Text can be selected.
+    Text,
+    /// Something can be clicked, such as a link.
+    Hand,
+    /// A point or an area can be picked.
+    Crosshair,
+    /// What is dragged cannot be dropped here.
+    NotAllowed,
+    /// The program is busy.
+    Wait,
     /// Something is being moved.
     Move,
     /// A left or right edge is being moved.
@@ -48,6 +60,95 @@ const ARROW: &[&str] = &[
     "##..#WW#....",
     "#....#WW#...",
     "......##....",
+];
+const TEXT: &[&str] = &[
+    ".#######.",
+    ".#WW#WW#.",
+    ".###W###.",
+    "...#W#...",
+    "...#W#...",
+    "...#W#...",
+    "...#W#...",
+    "...#W#...",
+    "...#W#...",
+    "...#W#...",
+    "...#W#...",
+    "...#W#...",
+    "...#W#...",
+    ".###W###.",
+    ".#WW#WW#.",
+    ".#######.",
+];
+const HAND: &[&str] = &[
+    "....##.......",
+    "...#WW#......",
+    "...#WW#......",
+    "...#WW#......",
+    "...#WW###....",
+    "...#WW#WW##..",
+    "...#WW#WW#W#.",
+    ".###WW#WW#WW#",
+    "#WW#WWWWWWWW#",
+    "#WWWWWWWWWWW#",
+    ".#WWWWWWWWWW#",
+    "..#WWWWWWWWW#",
+    "..#WWWWWWWW#.",
+    "...#WWWWWWW#.",
+    "...#WWWWWWW#.",
+    "...#########.",
+];
+const CROSSHAIR: &[&str] = &[
+    "......###......",
+    "......#W#......",
+    "......#W#......",
+    "......#W#......",
+    "......#W#......",
+    "......#W#......",
+    "#######W#######",
+    "#WWWWWW#WWWWWW#",
+    "#######W#######",
+    "......#W#......",
+    "......#W#......",
+    "......#W#......",
+    "......#W#......",
+    "......#W#......",
+    "......###......",
+];
+const NOT_ALLOWED: &[&str] = &[
+    ".....#######.....",
+    "...###WWWWW###...",
+    "..##WWWWWWWWW##..",
+    ".##WWWW###WWWW##.",
+    ".#WWWW##.###WWW#.",
+    "##WW#WW##..##WW##",
+    "#WWW##WW##..#WWW#",
+    "#WW####WW##.##WW#",
+    "#WW#..##WW##.#WW#",
+    "#WW##..##WW###WW#",
+    "#WWW#...##WW#WWW#",
+    "##WW##...##WWWW##",
+    ".#WWW###.###WWW#.",
+    ".##WWWW###WWWW##.",
+    "..##WWWWWWWWW##..",
+    "...###WWWWW###...",
+    ".....#######.....",
+];
+const WAIT: &[&str] = &[
+    ".###########.",
+    ".#WWWWWWWWW#.",
+    ".#WWWWWWWWW#.",
+    ".#WWWWWWWWW#.",
+    ".##WWWWWWW##.",
+    "..##WWWWW##..",
+    "...##WWW##...",
+    "....##W##....",
+    "...##WWW##...",
+    "..##WWWWW##..",
+    ".##WWWWWWW##.",
+    ".#WWWWWWWWW#.",
+    ".#WWWWWWWWW#.",
+    ".#WWWWWWWWW#.",
+    ".###########.",
 ];
 const MOVE: &[&str] = &[
     ".......###.......",
@@ -144,6 +245,12 @@ impl CursorShape {
     const fn image(self) -> (&'static [&'static str], (u32, u32)) {
         match self {
             Self::Arrow => (ARROW, (0, 0)),
+            Self::Hidden => (&[], (0, 0)),
+            Self::Text => (TEXT, (4, 8)),
+            Self::Hand => (HAND, (4, 0)),
+            Self::Crosshair => (CROSSHAIR, (7, 7)),
+            Self::NotAllowed => (NOT_ALLOWED, (8, 8)),
+            Self::Wait => (WAIT, (6, 7)),
             Self::Move => (MOVE, (8, 8)),
             Self::ResizeEw => (RESIZE_EW, (7, 4)),
             Self::ResizeNs => (RESIZE_NS, (4, 7)),
@@ -213,6 +320,11 @@ mod tests {
 
     const ALL: &[CursorShape] = &[
         CursorShape::Arrow,
+        CursorShape::Text,
+        CursorShape::Hand,
+        CursorShape::Crosshair,
+        CursorShape::NotAllowed,
+        CursorShape::Wait,
         CursorShape::Move,
         CursorShape::ResizeEw,
         CursorShape::ResizeNs,

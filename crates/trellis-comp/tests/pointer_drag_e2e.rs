@@ -130,7 +130,10 @@ fn super_and_left_moves_a_floating_window_and_its_client_hears_nothing() -> Test
     super_press(&mut scene, at(rect, 50, 60), LEFT)?;
     check(dragging(&scene)?, "no drag")?;
     check(cursor(&scene)? == CursorShape::Move, "the move cursor")?;
-    check(scene.client.pointer_at.is_none(), "it still has the pointer")?;
+    check(
+        scene.client.pointer_at.is_none(),
+        "it still has the pointer",
+    )?;
     let before = configures(&scene, &win);
     point(&mut scene, at(rect, 80, 100))?;
     expect_at(&scene, "float", moved(rect, 30, 40), "while moving")?;
@@ -147,11 +150,18 @@ fn super_and_left_moves_a_floating_window_and_its_client_hears_nothing() -> Test
         format!("the client saw {:?}", scene.client.buttons),
     )?;
     check(
-        scene.client.pointer_at.as_ref().map(|(s, x, y)| (s == &win.surface, *x, *y))
+        scene
+            .client
+            .pointer_at
+            .as_ref()
+            .map(|(s, x, y)| (s == &win.surface, *x, *y))
             == Some((true, 48.0, 58.0)),
         format!("pointer at {:?}", scene.client.pointer_at),
     )?;
-    check(configures(&scene, &win) == before, "a move needs no configure")?;
+    check(
+        configures(&scene, &win) == before,
+        "a move needs no configure",
+    )?;
     // Afterwards the pointer moves alone, and clicks are the client's again.
     point(&mut scene, at(rect, 90, 110))?;
     expect_at(&scene, "float", moved(rect, 30, 40), "afterwards")?;
@@ -166,7 +176,10 @@ fn a_moved_window_sticks_to_the_edges_and_stays_reachable() -> TestResult {
     super_press(&mut scene, at(rect, 50, 60), LEFT)?;
     point(&mut scene, (50.0 + 7.0, 60.0 + 35.0))?;
     let got = scene.geometry("float")?;
-    check((got.x, got.y) == (0, 28), format!("not at the corner: {got:?}"))?;
+    check(
+        (got.x, got.y) == (0, 28),
+        format!("not at the corner: {got:?}"),
+    )?;
     point(&mut scene, (50.0 + 15.0, 60.0 + 45.0))?;
     let got = scene.geometry("float")?;
     check((got.x, got.y) == (15, 45), format!("still stuck: {got:?}"))?;
@@ -194,7 +207,10 @@ fn a_client_moves_its_window_only_with_a_press_it_holds() -> TestResult {
     win.toplevel._move(&seat, serial);
     scene.roundtrip()?;
     check(dragging(&scene)?, "no drag")?;
-    check(scene.client.pointer_at.is_none(), "it still has the pointer")?;
+    check(
+        scene.client.pointer_at.is_none(),
+        "it still has the pointer",
+    )?;
     point(&mut scene, at(rect, 20, 90))?;
     expect_at(&scene, "float", moved(rect, -30, 30), "while moving")?;
     release(&mut scene, LEFT)?;
@@ -206,7 +222,12 @@ fn a_client_moves_its_window_only_with_a_press_it_holds() -> TestResult {
     scene.client.buttons.clear();
     press(&mut scene, LEFT)?;
     release(&mut scene, LEFT)?;
-    let seen: Vec<bool> = scene.client.buttons.iter().map(|(_, _, down)| *down).collect();
+    let seen: Vec<bool> = scene
+        .client
+        .buttons
+        .iter()
+        .map(|(_, _, down)| *down)
+        .collect();
     check(seen == [true, false], format!("the next click: {seen:?}"))
 }
 
@@ -214,7 +235,10 @@ fn a_client_moves_its_window_only_with_a_press_it_holds() -> TestResult {
 fn resizing_from_the_top_left_follows_what_the_client_draws() -> TestResult {
     let (mut scene, win, rect) = floating("drag-resize")?;
     super_press(&mut scene, at(rect, 10, 10), RIGHT)?;
-    check(cursor(&scene)? == CursorShape::ResizeNwse, "the corner cursor")?;
+    check(
+        cursor(&scene)? == CursorShape::ResizeNwse,
+        "the corner cursor",
+    )?;
     check(is_told_resizing(&scene, &win), "no resizing state")?;
     scene.answer(&win, GREEN)?;
     let before = configures(&scene, &win);
@@ -225,7 +249,10 @@ fn resizing_from_the_top_left_follows_what_the_client_draws() -> TestResult {
     expect_at(&scene, "float", rect, "before the client drew")?;
     expect_fill(&scene.frame()?, rect, GREEN, "before the client drew")?;
     point(&mut scene, at(rect, -40, -40))?;
-    check(configures(&scene, &win) == before + 1, "asked twice at once")?;
+    check(
+        configures(&scene, &win) == before + 1,
+        "asked twice at once",
+    )?;
     scene.answer(&win, BLUE)?;
     let grown = Rect {
         x: rect.x - 40,
@@ -326,10 +353,16 @@ fn a_client_resizes_itself_within_its_limits() -> TestResult {
         check(dragging(&scene)?, "no drag")?;
         point(&mut scene, to)?;
         release(&mut scene, LEFT)?;
-        check(asked(&scene, &win)? == want, format!("asked {:?}", asked(&scene, &win)?))?;
+        check(
+            asked(&scene, &win)? == want,
+            format!("asked {:?}", asked(&scene, &win)?),
+        )?;
         scene.answer(&win, GREEN)?;
         let got = scene.geometry("float")?;
-        check((got.x, got.y) == (rect.x, rect.y), format!("it moved: {got:?}"))?;
+        check(
+            (got.x, got.y) == (rect.x, rect.y),
+            format!("it moved: {got:?}"),
+        )?;
     }
     Ok(())
 }
@@ -372,7 +405,10 @@ fn super_and_right_on_a_tile_shares_the_width() -> TestResult {
     let (l, r) = (scene.geometry("left")?, scene.geometry("right")?);
     // From the stack as from the master area: the divider goes where the pointer goes.
     super_press(&mut scene, at(r, 50, 50), RIGHT)?;
-    check(cursor(&scene)? == CursorShape::ResizeEw, "the divider cursor")?;
+    check(
+        cursor(&scene)? == CursorShape::ResizeEw,
+        "the divider cursor",
+    )?;
     point(&mut scene, at(r, 178, 300))?;
     let wider = scene.geometry("left")?;
     let by = i64::from(wider.width) - i64::from(l.width);
@@ -476,15 +512,24 @@ fn a_drag_ends_with_what_it_needs() -> TestResult {
             check(dragging(&scene)?, format!("{what}: no drag"))?;
             end(&mut scene, &win)?;
             check(!dragging(&scene)?, format!("{what} did not end it"))?;
-            check(!is_told_resizing(&scene, &win) || what == "close" || {
-                scene.roundtrip()?;
-                !is_told_resizing(&scene, &win)
-            }, format!("{what}: still told it is resizing"))?;
-            check(cursor(&scene)? == CursorShape::Arrow, format!("{what}: the cursor"))?;
+            check(
+                !is_told_resizing(&scene, &win) || what == "close" || {
+                    scene.roundtrip()?;
+                    !is_told_resizing(&scene, &win)
+                },
+                format!("{what}: still told it is resizing"),
+            )?;
+            check(
+                cursor(&scene)? == CursorShape::Arrow,
+                format!("{what}: the cursor"),
+            )?;
             // The button is still down and does nothing any more.
             let place = scene.geometry("float").ok();
             point(&mut scene, at(rect, 60, 60))?;
-            check(scene.geometry("float").ok() == place, format!("{what}: it still moves"))?;
+            check(
+                scene.geometry("float").ok() == place,
+                format!("{what}: it still moves"),
+            )?;
             release(&mut scene, code)?;
             check(!dragging(&scene)?, format!("{what}: dragging again"))?;
         }
@@ -514,7 +559,10 @@ fn other_modifiers_and_a_held_button_leave_the_click_to_the_client() -> TestResu
     // The client's own click is still going on.
     super_press(&mut scene, at(rect, 50, 60), RIGHT)?;
     check(!dragging(&scene)?, "in the middle of a click")?;
-    check(scene.client.buttons.len() == 2, "the second press is missing")
+    check(
+        scene.client.buttons.len() == 2,
+        "the second press is missing",
+    )
 }
 
 #[test]
@@ -536,13 +584,19 @@ fn a_dragged_window_does_not_lag_behind_in_an_animation() -> TestResult {
     scene.answer(&win, GREEN)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     while scene.server()?.state().motion_active() {
-        check(Instant::now() < deadline, "the opening animation never ends")?;
+        check(
+            Instant::now() < deadline,
+            "the opening animation never ends",
+        )?;
         scene.roundtrip()?;
     }
     let rect = scene.geometry("float")?;
     super_press(&mut scene, at(rect, 10, 10), LEFT)?;
     point(&mut scene, at(rect, 40, 40))?;
-    check(!scene.server()?.state().motion_active(), "a move is animated")?;
+    check(
+        !scene.server()?.state().motion_active(),
+        "a move is animated",
+    )?;
     release(&mut scene, LEFT)?;
     let rect = scene.geometry("float")?;
     super_press(&mut scene, at(rect, 10, 10), RIGHT)?;
@@ -551,5 +605,8 @@ fn a_dragged_window_does_not_lag_behind_in_an_animation() -> TestResult {
     release(&mut scene, RIGHT)?;
     scene.answer(&win, GREEN)?;
     check(scene.geometry("float")? != rect, "not resized")?;
-    check(!scene.server()?.state().motion_active(), "a resize is animated")
+    check(
+        !scene.server()?.state().motion_active(),
+        "a resize is animated",
+    )
 }

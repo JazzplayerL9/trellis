@@ -458,3 +458,21 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules. No code was co
 | :--- | :--- | :--- |
 | **primary-selection-unstable-v1**, **ICCCM** (`PRIMARY`) | MIT / public specifications | The selection pasted with the middle button, and who may read it when. |
 | **Smithay 0.7** and **Anvil** | MIT *(API used; behavior reference only)* | Both selections wired alike, `XWayland` included. |
+
+## Holding the pointer (`trellis-pointer::region`; `trellis-comp`: `wayland_headless::{pointer_constraint, client_cursor}`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **pointer-constraints-unstable-v1**, **relative-pointer-unstable-v1** | MIT *(public protocols)* | Locking and confining, regions within the input region, position hints, unaccelerated motion. |
+| **sway** (`sway/input/cursor.c`) and **wlroots** (`wlr_region_confine`) | MIT *(behavior reference only; zero code copied)* | The pointer slides along the border and goes to the hint afterwards; relative motion from absolute devices too. |
+| **cosmic-comp** | GPL-3.0 *(behavior reference only; zero code copied)* | Keyboard focus is needed as well; no jump to the hint when the pointer had to leave. |
+| **Smithay 0.7** | MIT *(API used)* | Both protocols. |
+
+## Asking for the focus and pointer shapes (`trellis-comp`: `wayland_headless::{activation, client_cursor}`, `cursor`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **xdg-activation-v1**, **cursor-shape-v1** | MIT *(public protocols)* | Tokens with the serial of a user action; shapes by their CSS names. |
+| **sway** (`sway/xdg_activation_v1.c`) | MIT *(behavior reference only; zero code copied)* | Marking a window as urgent instead of focusing it. |
+| **niri** and **cosmic-comp** | GPL-3.0 *(behavior reference only; zero code copied)* | A token without a serial means urgency at most; the serial has to be recent. |
+| **Smithay 0.7** | MIT *(API used)* | Both protocols. |

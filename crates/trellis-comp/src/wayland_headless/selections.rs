@@ -100,7 +100,12 @@ impl HeadlessWaylandState {
     }
 
     /// Streams the active native Wayland client's selection into an X11 requester's `fd`.
-    pub(crate) fn on_x11_send_selection(&self, ty: SelectionTarget, mime_type: String, fd: OwnedFd) {
+    pub(crate) fn on_x11_send_selection(
+        &self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+    ) {
         if !self.is_focused_window_x11() {
             return;
         }

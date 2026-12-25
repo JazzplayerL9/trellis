@@ -25,8 +25,8 @@ use tracing::warn;
 use trellis_proto::Rect;
 use trellis_proto::config::RgbaColor;
 
-use crate::cursor::CursorShape;
 use crate::capture::CapturedImage;
+use crate::cursor::CursorShape;
 use crate::headless_render::Framebuffer;
 use crate::look::shaders::{LookShaders, TexturePaint, draw_plain_ring, physical};
 use crate::look::shape::{RoundedRect, intersect};

@@ -131,6 +131,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super` + left mouse button | Move a floating window; swap a tiled one with the tile you drag it onto |
 | `Super` + right mouse button | Resize a floating window at the nearest corner or side; between tiles, move the divider |
+| `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
 | **Tags** | |
 | `Super+1` … `9` | Show a tag |
 | `Super+Ctrl+1` … `9` | Add a tag to the view, or remove it |
