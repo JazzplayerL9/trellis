@@ -1061,6 +1061,24 @@ mod tests {
     }
 
     #[test]
+    fn a_web_lookup_is_shown_in_the_reply_or_after_it() {
+        let mut m = asked("hi");
+        let opening = |page: &str| WebEvent::Opening {
+            url: format!("https://example.com/{page}"),
+        };
+        m.note_web(&opening("one"));
+        let shown = m.messages().iter().any(|message| {
+            matches!(&message.body, Body::Reply(reply) if reply.parts.iter().any(|part| {
+                matches!(part, Part::Note(note) if note.contains("example.com/one"))
+            }))
+        });
+        assert!(shown);
+        m.run_ended("x");
+        m.note_web(&opening("two"));
+        assert!(m.notice().is_some_and(|n| n.contains("example.com/two")));
+    }
+
+    #[test]
     fn nothing_is_sent_during_blackout_and_the_draft_stays() {
         let mut m = ChatModel::default();
         m.editor.insert("secret");
@@ -1091,8 +1109,9 @@ mod tests {
         assert!(m.messages().is_empty() && m.editor.text().is_empty());
         assert!(!m.is_fresh(), "that was meant for the normal conversation");
         m.editor.insert("a");
-        let ask = m.submit();
-        assert_eq!(ask.and_then(|a| a.workshop), Some(PathBuf::from("/p")));
+        let ask = m.submit().map(|a| (a.workshop, a.lookup));
+        let expected = (Some(PathBuf::from("/p")), Vec::new());
+        assert_eq!(ask, Some(expected), "no web lookups there");
         m.run_ended("x");
         m.new_conversation();
         assert_eq!(m.workshop(), Some(Path::new("/p")), "New stays in it");

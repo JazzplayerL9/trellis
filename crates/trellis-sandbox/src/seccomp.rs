@@ -303,6 +303,19 @@ mod tests {
         ));
     }
 
+    /// Newer kernels refuse this through Landlock as well, so trying it out proves nothing there.
+    #[test]
+    fn with_one_port_nothing_connects_by_sending() -> Result<(), SandboxError> {
+        let looks = |network| -> Result<usize, SandboxError> {
+            let program = build_filter(network)?;
+            let flags = program.iter().filter(|i| u64::from(i.k) == MSG_FASTOPEN);
+            Ok(flags.count())
+        };
+        assert!(looks(NetworkAccess::ConnectTo(443))? >= SENDING.len());
+        assert_eq!(looks(NetworkAccess::Denied)?, 0);
+        Ok(())
+    }
+
     #[test]
     fn network_policy_changes_the_compiled_program() -> Result<(), Box<dyn std::error::Error>> {
         let denied = build_filter(NetworkAccess::Denied)?;
