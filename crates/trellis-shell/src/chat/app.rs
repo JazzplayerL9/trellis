@@ -41,6 +41,7 @@ use super::keyboard::Keyboard;
 use super::keys::Command;
 use super::layout::Fonts;
 use super::model::{ChatModel, Phase};
+use super::offer::Clock;
 use super::render::{Hit, HitArea, View, render};
 use super::resident::SPEAK_COMMAND_ENV;
 use super::runner::{Run, RunMessage, ai_program, own_program};
@@ -246,6 +247,10 @@ impl App {
     pub(super) fn set_focused(&mut self, focused: bool) {
         if !focused {
             self.keyboard.release_all();
+            // The user turned to something else: a share does not stay one press away.
+            if self.model.disarm() {
+                self.dirty = true;
+            }
         }
         if self.view.set_focused(focused) {
             self.dirty = true;
@@ -374,7 +379,7 @@ impl App {
                 .model
                 .offer_message()
                 .is_some_and(|id| self.view.shows(id));
-        if let Some(review) = self.model.confirm(Instant::now(), visible) {
+        if let Some(review) = self.model.confirm(Clock::now(), visible) {
             let command = if review.share { "share" } else { "accept" };
             let args = vec![command.to_owned(), review.id.to_string()];
             self.memory(args, Some(review.text));
@@ -383,12 +388,16 @@ impl App {
 
     /// Lets the offer's time pass, and says when to look again.
     fn offer_wait(&mut self) -> Option<Duration> {
-        let now = Instant::now();
+        let now = Clock::now();
         if self.model.tick(now) {
             self.dirty = true;
         }
-        let left = self.model.offer_deadline()?.saturating_duration_since(now);
-        Some(left + Duration::from_millis(5))
+        let left = self
+            .model
+            .offer_deadline()?
+            .saturating_duration_since(now.steady);
+        // The wall clock is looked at again at least this often, for a jump after sleep.
+        Some((left + Duration::from_millis(5)).min(Duration::from_secs(5)))
     }
 
     /// Runs `trellis-ai memory ARGS` on a thread; what it says becomes the notice. `shown`
@@ -496,6 +505,10 @@ impl App {
     /// A pointer button went down at surface position `(x, y)`.
     pub(super) fn pointer_pressed(&mut self, (x, y): (f64, f64)) {
         let scale = f64::from(self.scale);
+        // Any click in the panel calls off a share that waits for its second press.
+        if self.model.disarm() {
+            self.dirty = true;
+        }
         if let Some(hit) = super::render::hit_test(&self.areas, x * scale, y * scale) {
             self.model.clear_notice();
             self.click(hit);
@@ -626,7 +639,10 @@ impl App {
         surface.frame(&self.qh, surface.clone());
         buffer.attach_to(surface).map_err(|e| e.to_string())?;
         panel.layer.commit();
-        panel.waiting_since = Some(Instant::now());
+        let now = Instant::now();
+        panel.waiting_since = Some(now);
+        // From here the offer's note, as it reads now, is on its way to the screen.
+        self.model.offer_painted(now);
         Ok(())
     }
 }

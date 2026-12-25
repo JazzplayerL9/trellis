@@ -366,8 +366,9 @@ prompt_chars = 2000     # 200 to 8000; the most memory added to one message
   stays marked as not typed (`trellis-ai memory` shows `[accepted in the panel, not typed]`).
   In a terminal, `trellis-ai memory` lists what waits and `trellis-ai memory approve N` asks
   about one that came from `trellis-ai memory add`.
-- **When `Ctrl+Enter` works.** Only for the note the last answer showed, for two minutes, while
-  that note is on screen and the message box is empty; not after the panel was closed or the
+- **When `Ctrl+Enter` works.** Only for the note the last answer showed, a moment after it
+  appeared and for two minutes (time asleep counts), while that note is on screen and the message
+  box is empty; not after the panel was closed or the
   screen locked. It never sends a message. If `TRELLIS_AI_CMD` points the panel at a wrapper
   script, `Ctrl+Enter` (and "typed in the panel") is refused, because `trellis-ai` checks that
   the panel itself started it. That check shows that the panel's program started the command,
@@ -380,6 +381,9 @@ prompt_chars = 2000     # 200 to 8000; the most memory added to one message
   that` (the note just saved) in the panel, or run `trellis-ai memory forget 3`.
   `trellis-ai memory forget --all` erases everything and cannot be undone. A pasted "forget"
   removes nothing.
+
+A `trellis-ai` older than the one that records acceptance does not know the `accepted` field: it
+refuses a `memory.toml` that has one and works without memory until it is updated. Nothing is lost.
 
 The file is `~/.local/state/trellis/memory/memory.toml`, readable only by you. Any program
 running as you can read or change it, so the waiting list is a hurdle and a visible trace, not

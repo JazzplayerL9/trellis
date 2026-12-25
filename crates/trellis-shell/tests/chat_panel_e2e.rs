@@ -749,10 +749,18 @@ fn ctrl_enter_changes_memory_only_when_it_is_meant() -> TestResult {
         Ok(())
     };
 
-    // A local-only entry was just saved: Ctrl+Enter is offered for sharing it.
+    // Long enough for a note that was just painted to count as read.
+    let read = || thread::sleep(Duration::from_millis(900));
+
+    // A window to turn to, and a local-only entry that was just saved: Ctrl+Enter is
+    // offered for sharing it.
+    h.press(KeyModifiers::SUPER, KeySymbol::Letter('n'))?;
+    assert!(wait_until(|| h.note_focused()));
+    thread::sleep(Duration::from_millis(250));
     offer(MemoryOp::Saved, 5, "tea", true)?;
     h.open()?;
     ask(1)?;
+    read();
     // With a draft in the box it does nothing, however often: no share, and no send.
     h.type_text("a")?;
     ctrl_enter()?;
@@ -760,14 +768,38 @@ fn ctrl_enter_changes_memory_only_when_it_is_meant() -> TestResult {
     settle();
     assert_eq!(asked().len(), 1, "{:?}", asked());
     h.key(BACKSPACE)?;
-    // One press only asks; another key in between starts over.
+    // One press only asks, and a second one before the warning could be read is not one.
     ctrl_enter()?;
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 1, "too quick to have been read");
+    // Another key in between starts over.
     h.type_text("a")?;
     h.key(BACKSPACE)?;
+    read();
     ctrl_enter()?;
     settle();
     assert_eq!(asked().len(), 1, "two first presses share nothing");
-    // The second press shares, and the text that was shown goes along.
+    // So does a click in the panel.
+    read();
+    h.click((1_100.0, 300.0))?;
+    read();
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 1, "the click called it off");
+    // And so does the keyboard going to a window and coming back.
+    read();
+    h.press(KeyModifiers::SUPER, KeySymbol::Letter('j'))?;
+    assert!(wait_until(|| !h.is_lit()));
+    h.toggle()?;
+    assert!(wait_until(|| h.is_lit()));
+    read();
+    ctrl_enter()?;
+    settle();
+    assert_eq!(asked().len(), 1, "losing the keyboard called it off");
+    // The second press, after the warning stood a moment, shares; the text that was
+    // shown goes along.
+    read();
     ctrl_enter()?;
     assert!(wait_until(|| asked().len() == 2), "{:?}", asked());
     assert_eq!(
@@ -784,17 +816,47 @@ fn ctrl_enter_changes_memory_only_when_it_is_meant() -> TestResult {
     ask(3)?;
     h.close()?;
     h.open()?;
+    read();
     ctrl_enter()?;
     settle();
     assert_eq!(asked().len(), 3, "{:?}", asked());
     // While it stands and the box is empty, one press accepts it.
     ask(4)?;
+    read();
     ctrl_enter()?;
     assert!(wait_until(|| asked().len() == 5), "{:?}", asked());
     assert_eq!(
         asked().last().map(String::as_str),
         Some("memory accept 4|pasted words")
     );
+    Ok(())
+}
+
+/// An entry that was put on the review list while the panel was closed is shown when it
+/// opens again, but nobody saw the note appear: Ctrl+Enter is not offered for it.
+#[test]
+fn ctrl_enter_is_not_offered_for_what_arrived_while_the_panel_was_closed() -> TestResult {
+    let h = Harness::start("confirm-closed", "", REPLY)?;
+    let event = AiEvent::Memory {
+        op: MemoryOp::Pending,
+        id: Some(4),
+        text: "pasted words".into(),
+        local_only: false,
+        undo: false,
+    };
+    std::fs::write(h.dir.join("memory-events"), encode_line(&event))?;
+    h.open()?;
+    let provider = h.ask_slowly()?;
+    h.close()?;
+    std::fs::write(h.dir.join("go"), "")?;
+    assert!(wait_until(|| !running(&provider)));
+    thread::sleep(Duration::from_millis(300));
+    h.open()?;
+    assert!(wait_until(|| h.shows_reply()));
+    thread::sleep(Duration::from_millis(900));
+    h.chord(Some(CTRL), ENTER)?;
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(h.lines("asked").len(), 1, "{:?}", h.lines("asked"));
     Ok(())
 }
 

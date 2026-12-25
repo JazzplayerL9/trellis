@@ -10,14 +10,18 @@
 //! * for two minutes ([`OFFER_LASTS`]), and not past the next message, a new
 //!   conversation, closing the panel, the lock screen or Privacy Blackout;
 //! * sharing takes two separate presses: the first rewrites the note to say that the
-//!   text will go to cloud providers, and any other key or ten seconds
-//!   ([`SHARE_WAITS`]) cancels. Ctrl+Enter never repeats while held.
+//!   text will go to cloud providers, and any other key, a click, losing the keyboard or
+//!   ten seconds ([`SHARE_WAITS`]) cancels. Ctrl+Enter never repeats while held;
+//! * a press counts only once the note it answers has been painted and has stood for a
+//!   moment ([`SEEN_FOR`]), so nothing is accepted or sent that nobody could have read;
+//! * the limits are counted on two clocks ([`Clock`]): the steady one stands still while
+//!   the laptop sleeps, so a jump of the wall clock past a limit ends the offer too.
 //!
 //! The instruction is a note of its own that holds nothing but Trellis's words, and the
 //! entry's text is in another note, so stored text cannot pass for the instruction. When
 //! the offer is over the note is rewritten and no longer names the chord.
 
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use trellis_proto::ai_events::MemoryOp;
 
@@ -28,6 +32,42 @@ pub const OFFER_LASTS: Duration = Duration::from_secs(120);
 
 /// How long the second Ctrl+Enter of a share may take.
 pub const SHARE_WAITS: Duration = Duration::from_secs(10);
+
+/// How long a note must have been on screen before Ctrl+Enter answers it.
+pub const SEEN_FOR: Duration = Duration::from_millis(700);
+
+/// A moment on both clocks. The steady clock does not count time asleep, and the wall
+/// clock can be set; an offer's limits hold on whichever says more time has passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clock {
+    /// The steady clock.
+    pub steady: Instant,
+    /// The wall clock.
+    pub wall: SystemTime,
+}
+
+impl Clock {
+    /// Now.
+    #[must_use]
+    pub fn now() -> Self {
+        Self {
+            steady: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// How long ago `since` was: the larger of what the two clocks say, and a wall clock
+    /// that went backwards counts by how far it went.
+    #[must_use]
+    pub fn passed(self, since: Self) -> Duration {
+        let steady = self.steady.saturating_duration_since(since.steady);
+        let wall = match self.wall.duration_since(since.wall) {
+            Ok(forward) => forward,
+            Err(back) => back.duration(),
+        };
+        steady.max(wall)
+    }
+}
 
 /// Most characters of an entry shown in a note; longer text is cut and not offered.
 pub(super) const MAX_SHOWN_CHARS: usize = 300;

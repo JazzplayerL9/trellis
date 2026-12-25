@@ -78,8 +78,8 @@
 //!   ([`turn::MessageOrigin::believed`]). That check proves that some process of the
 //!   installed `trellis-shell` started `trellis-ai`, not that a key was pressed. It is not
 //!   a boundary: such a program can fake a terminal, run a copy of `trellis-ai` beside its
-//!   own `trellis-shell`, or write the file. Keeping the folder out of reach belongs to the terminal tool's sandbox.
-//!   Accepting and sharing are to move into the chat panel (not built).
+//!   own `trellis-shell`, or write the file. Keeping the folder out of reach belongs to the
+//!   terminal tool's sandbox.
 //! * The stand-in ledger ([`labels::AskLedger`]) and the panel's "typed, not pasted" word
 //!   are honest records, not boundaries: another program running as the user can forge
 //!   both, and can edit the file itself. Same-user programs are outside what memory
