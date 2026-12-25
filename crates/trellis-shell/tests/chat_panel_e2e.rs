@@ -138,10 +138,12 @@ impl Harness {
             "speak",
             &format!("echo $$ > '{at}/speaker'; exec 3>&1; exec cat >> '{at}/spoken'"),
         )?;
-        // The microphone: plays `sound` and stays open. The engine: says what `heard` holds.
+        // The microphone: plays `sound` (after a second if `slow-mic` exists) and stays open. The engine: says what `heard` holds.
         script(
             "record",
-            &format!("echo $$ >> '{at}/mic'; cat '{at}/sound'; exec sleep 60"),
+            &format!(
+                "echo $$ >> '{at}/mic'; [ -e '{at}/slow-mic' ] && sleep 1; cat '{at}/sound'; exec sleep 60"
+            ),
         )?;
         script(
             "engine",
@@ -160,7 +162,7 @@ impl Harness {
         script(
             "panel",
             &format!(
-                "echo $$ > '{at}/panel.pid'\nexec env -i PATH=/usr/bin:/bin HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
+                "[ -e '{at}/slow-start' ] && sleep 1\necho $$ > '{at}/panel.pid'\nexec env -i PATH=/usr/bin:/bin HOME='{at}' XDG_CONFIG_HOME='{at}/config' \
                  TRELLIS_AI_CMD='{at}/trellis-ai' TRELLIS_SPEAK_CMD='{at}/speak' \
                  TRELLIS_RECORD_CMD='{at}/record' TRELLIS_UNMUTE_CMD='{at}/unmute' XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\" \
                  WAYLAND_DISPLAY=\"$WAYLAND_DISPLAY\" '{}' \"$@\"",
@@ -592,10 +594,13 @@ fn a_hung_panel_loses_the_keyboard() -> TestResult {
     );
     // Awake again, it closes and reopens as it was told, and the new window works.
     drop(hang);
-    thread::sleep(Duration::from_millis(500));
-    assert!(h.is_open());
-    h.type_text("a")?;
-    h.key(ENTER)?;
+    // Nobody can see from outside which of its two windows this is, so keys are pressed until
+    // the new one has the keyboard. The old one never gets it back, and Enter alone sends nothing.
+    assert!(wait_until(|| {
+        let pressed = h.type_text("a").and_then(|()| h.key(ENTER));
+        thread::sleep(Duration::from_millis(100));
+        pressed.is_ok() && !h.lines("asked").is_empty()
+    }));
     assert!(wait_until(
         || h.lines("asked") == ["ask --events --origin panel-typed|a"]
     ));

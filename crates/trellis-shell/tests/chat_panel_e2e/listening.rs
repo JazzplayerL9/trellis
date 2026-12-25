@@ -16,6 +16,9 @@ use trellis_comp::PointerLoss;
 /// How long the chord or key is held in these tests: longer than a tap.
 const HOLD: Duration = Duration::from_millis(700);
 
+/// How long something slow takes: longer than [`HOLD`].
+const SLOW: Duration = Duration::from_secs(1);
+
 /// Pixels of the accent colour that the offer to unmute has and the text cursor has not.
 const OFFER: usize = 100;
 
@@ -31,7 +34,8 @@ fn start(label: &str, config: &str) -> Result<Harness, Box<dyn std::error::Error
 }
 
 /// A stand-in for the supervisor: notes in `told` what it is asked and when a connection ends,
-/// and refuses to publish while the file `refuse` exists. Its threads end with the test.
+/// each line behind the number of its connection, and refuses to publish while the file `refuse`
+/// exists. With the file `slow-tell` it takes a second to answer. Its threads end with the test.
 fn supervise(h: &Harness) -> TestResult {
     let private = || std::fs::Permissions::from_mode(0o700);
     std::fs::set_permissions(&h.dir, private())?;
@@ -41,26 +45,34 @@ fn supervise(h: &Harness) -> TestResult {
     let listener = UnixListener::bind(folder.join("supervisor.sock"))?;
     let dir = h.dir.clone();
     thread::spawn(move || {
-        for peer in listener.incoming().flatten() {
+        for (number, peer) in (1..).zip(listener.incoming().flatten()) {
             let dir = dir.clone();
-            thread::spawn(move || answer(&peer, &dir));
+            thread::spawn(move || answer(&peer, number, &dir));
         }
     });
     Ok(())
 }
 
-fn answer(mut peer: &UnixStream, dir: &Path) -> std::io::Result<()> {
+fn answer(mut peer: &UnixStream, number: usize, dir: &Path) -> std::io::Result<()> {
     let note = |line: &str| {
         let mut told = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(dir.join("told"))?;
-        writeln!(told, "{line}")
+        // In one piece: other connections write there, too.
+        told.write_all(format!("{number} {line}\n").as_bytes())
     };
     for line in BufReader::new(peer).lines() {
-        let line = line?;
+        let line = match line {
+            Ok(line) => line,
+            // Also an end, and one that a test must not wait for in vain.
+            Err(e) => return note(&format!("closed: {e}")),
+        };
         let publish = line.contains("publish_voice_state");
         note(line.trim())?;
+        if publish && dir.join("slow-tell").exists() {
+            thread::sleep(SLOW);
+        }
         let response = if publish && dir.join("refuse").exists() {
             IpcResponse::Error {
                 code: "session_locked".to_owned(),
@@ -71,7 +83,9 @@ fn answer(mut peer: &UnixStream, dir: &Path) -> std::io::Result<()> {
         };
         let frame =
             encode_frame(&SupervisorEvent::Response(response)).map_err(std::io::Error::other)?;
-        peer.write_all(frame.as_bytes())?;
+        if let Err(e) = peer.write_all(frame.as_bytes()) {
+            return note(&format!("closed: {e}"));
+        }
     }
     note("closed")
 }
@@ -89,6 +103,35 @@ impl Harness {
     pub(super) fn talk_chord(&self) -> TestResult {
         self.press(KeyModifiers::SUPER_CTRL, KeySymbol::Space)?;
         Ok(())
+    }
+
+    /// What the supervisor was told on each connection about the microphone. A question the AI
+    /// is asked has a connection of its own, for what it may propose.
+    fn voice(&self) -> Vec<Vec<String>> {
+        let told = self.lines("told");
+        let lines: Vec<_> = told.iter().filter_map(|l| l.split_once(' ')).collect();
+        lines
+            .iter()
+            .filter(|(_, line)| line.contains("publish_voice_state"))
+            .map(|(number, _)| {
+                let same = lines.iter().filter(|(n, _)| n == number);
+                same.map(|(_, line)| (*line).to_owned()).collect()
+            })
+            .collect()
+    }
+
+    /// Whether the desktop was told that every recording is over.
+    fn told_it_is_over(&self) -> bool {
+        self.voice()
+            .iter()
+            .all(|told| told.last().is_some_and(|last| last.starts_with("closed")))
+    }
+
+    /// What there is to know when the end of a recording is missed.
+    fn listening_now(&self) -> String {
+        let mics = self.lines("mic");
+        let mics: Vec<_> = mics.iter().map(|pid| (pid, running(pid))).collect();
+        format!("recorders {mics:?}, told {:#?}", self.lines("told"))
     }
 
     /// Waits for recording number `n` and returns the "microphone"'s pid.
@@ -241,9 +284,9 @@ fn the_desktop_is_told_while_the_microphone_is_open() -> TestResult {
     let h = start("told", LISTEN)?;
     h.talk_chord()?;
     let mic = h.recording(1);
-    let told = h.lines("told");
+    let told = h.voice().concat();
     let [hello, publish] = told.as_slice() else {
-        return Err(format!("told {told:?}").into());
+        return Err(h.listening_now().into());
     };
     assert!(hello.contains("\"shell\""), "{hello}");
     assert_eq!(
@@ -257,8 +300,11 @@ fn the_desktop_is_told_while_the_microphone_is_open() -> TestResult {
     thread::sleep(HOLD);
     assert!(running(&mic));
     h.evdev(SPACE, false)?;
-    assert!(wait_until(|| h.lines("told").len() == 3), "it is over");
-    assert!(!running(&mic), "and was not before the microphone closed");
+    let over = wait_until(|| h.told_it_is_over());
+    let recording = running(&mic);
+    assert!(over, "it is over: {}", h.listening_now());
+    assert!(!recording, "and was not before the microphone closed");
+    assert_eq!(h.voice().concat().len(), 3, "{}", h.listening_now());
     assert!(wait_until(|| h.lines("asked").len() == 1));
     assert!(
         wait_until(|| exe().is_ok()),
@@ -396,6 +442,37 @@ fn a_tap_never_leaves_the_microphone_open() -> TestResult {
     assert!(h.lines("wavs").is_empty() && h.lines("asked").is_empty());
 
     h.assert_clean();
+    Ok(())
+}
+
+/// However slow the start is, letting go ends it: before the panel runs, while the desktop is
+/// being told, and before the recorder has sent anything. Whether the panel has the keyboard
+/// does not matter; the compositor watches the key.
+#[test]
+fn letting_go_during_a_slow_start_is_never_lost() -> TestResult {
+    for slow in ["slow-start", "slow-tell", "slow-mic"] {
+        for held in [Duration::from_millis(100), HOLD, SLOW + HOLD] {
+            let h = start("slow", LISTEN)?;
+            std::fs::write(h.dir.join(slow), "")?;
+            h.talk_chord()?;
+            thread::sleep(held);
+            h.evdev(SPACE, false)?;
+            // Less than what would end a recording that nobody watches (3 s).
+            thread::sleep(SLOW + HOLD);
+            let mics = h.lines("mic");
+            let now = h.listening_now();
+            assert!(
+                !mics.iter().any(|mic| running(mic)),
+                "{slow} {held:?}: {now}"
+            );
+            assert!(h.told_it_is_over(), "{slow} {held:?}: {now}");
+            assert!(
+                held > HOLD || slow == "slow-mic" || mics.is_empty(),
+                "{slow}: {now}"
+            );
+            assert!(held <= HOLD || mics.len() == 1, "{slow} {held:?}: {now}");
+        }
+    }
     Ok(())
 }
 
