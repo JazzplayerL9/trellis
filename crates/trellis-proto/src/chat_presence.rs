@@ -63,7 +63,7 @@ pub fn caption(text: &str) -> Option<String> {
 }
 
 /// Characters that show nothing, or change how others are shown.
-const fn is_invisible(c: char) -> bool {
+fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}' | '\u{feff}')

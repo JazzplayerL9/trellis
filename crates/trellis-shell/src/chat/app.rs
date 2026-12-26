@@ -757,7 +757,7 @@ impl App {
         });
     }
 
-    fn stop_run(&mut self) {
+    pub(super) fn stop_run(&mut self) {
         self.end_question();
         if self.model.stop()
             && let Some(run) = &self.run

@@ -512,7 +512,8 @@ mod tests {
         assert_eq!(t.next(), Next::Newer { back: false });
         assert!(t.switch(now).is_err(), "that would be yet another one");
         t.look(with(3, Some(2)), HALF, at(start, 30));
-        assert_eq!(t.next(), OLD);
+        let gone = Next::Fresh { back: false };
+        assert_eq!(t.next(), gone, "the one on show is not there any more");
     }
 
     /// The user looks at 1 and chose about 1; a terminal puts it away and starts 2.

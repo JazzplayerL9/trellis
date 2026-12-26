@@ -395,7 +395,7 @@ async fn respond(
             resp
         }
         (IpcRequest::PublishChatPresence(chat), role) => {
-            let owner = *session.chat.get_or_insert_with(Owner::new);
+            let owner = *session.chat.get_or_insert_with(Owner::unique);
             broker.publish_chat_presence(role, chat, owner).await
         }
         (IpcRequest::ShowOffers { question, chat }, ClientRole::Shell) => {
