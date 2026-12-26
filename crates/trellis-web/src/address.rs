@@ -8,7 +8,7 @@
 //!
 //! # Research
 //! - **RFC 3986** (generic syntax, relative references §5.2), **RFC 1123 §2.1** (host names).
-//! - **IANA "Special-Use Domain Names"** and RFC 6762, 8375, 9476: the suffixes in [`PRIVATE`].
+//! - **IANA "Special-Use Domain Names"** and RFC 6762, 8375, 9476: the suffixes in `PRIVATE`.
 //! - **WHATWG URL Standard**, behaviour only: browsers accept `0x7f.1` and `127.1` as IPv4
 //!   addresses, because the last label is a number. A last label has to be alphabetic here.
 
