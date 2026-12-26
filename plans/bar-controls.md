@@ -36,6 +36,21 @@ State: agreed as a to-do on 2026-12-26, not started. Nothing here is built.
 7. **Media:** title, play, pause, next.
 8. **Clock:** a month view on click; do not disturb. The calendar has its own row in the tracker.
 
+## Bar plugins
+Agreed as a goal on 2026-12-26: anyone can add something to the bar, for example a music plugin. Use the widgets that exist
+instead of a second system.
+- **A widget can also live in the bar.** A script gets a small bar view (icon, short text, a value) and may open its normal view
+  as the panel on a click. "On the desktop", "in the tools" and "in the bar" are independent. In "Configure status bar" it is an
+  icon like any other: show, hide, reorder. One file in the widgets folder, made by hand or by the AI, shared by copying it.
+- **Same limits as today:** its own sealed process, no network, no files, no commands, a cap on time and size. A plugin that
+  hangs or crashes shows a mark in its place and never holds up the bar.
+- **Music needs new data:** title, artist, cover, position, and play, pause, next through MPRIS. Trellis talks to the player; the
+  script sees only values and named buttons. The first use asks once per widget ("may see and control what is playing").
+  Titles are private data: hidden during Privacy Blackout and on the lock screen, and text from a player is never an instruction.
+- **Bigger programs** use the tray standard (StatusNotifierItem), which works today in any language.
+- **Built-in icons use the same interface where it fits.** The music control is the first example, with its source as a template.
+- Order: after steps 1 to 4; the music part is step 7. The new data and controls need a security review.
+
 The menu for the AI icon (own row in the tracker) uses the same piece.
 
 ## Checks
