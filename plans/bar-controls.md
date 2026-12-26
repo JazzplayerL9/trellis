@@ -38,6 +38,8 @@ State: agreed as a to-do on 2026-12-26, not started. Nothing here is built.
    Works with every player that speaks MPRIS, the standard behind the media keys; nothing to link or set up. With several
    players: the one playing, else the last one used, and the media keys act on the same one. No player: no icon.
    Long titles are cut, not scrolled.
+   It follows the player's own change signals, not polling and not our own clicks: a media key, a headset button or the player's
+   window updates it at once. Test: a stand-in player changed from outside shows in the bar without a click.
 8. **Clock:** a month view on click; do not disturb. The calendar has its own row in the tracker.
 
 ## Bar plugins
