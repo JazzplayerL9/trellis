@@ -80,7 +80,8 @@ impl Sandbox {
     }
 
     /// Everything `child` still says, and its exit status. A question that is asked at all first
-    /// names its conversation, once; that is checked here and left out.
+    /// names its conversation, once; that is checked here and left out. A blank or a forbidden one
+    /// never gets that far.
     fn read(child: Child) -> Result<(Vec<AiEvent>, i32), Box<dyn std::error::Error>> {
         let out = child.wait_with_output()?;
         let mut events = Vec::new();
@@ -94,7 +95,8 @@ impl Sandbox {
         let asked = !matches!(
             events.as_slice(),
             [AiEvent::Error {
-                kind: AiErrorKind::Blackout,
+                kind: AiErrorKind::Blackout | AiErrorKind::Failed,
+                provider: None,
                 ..
             }]
         );
@@ -391,6 +393,26 @@ fn terminating_trellis_ai_ends_the_provider_and_its_children() -> TestResult {
     let status = child.wait_with_output()?.status;
     assert!(!status.success(), "{status}");
     assert!(eventually(|| !pids.iter().any(|pid| running(pid))));
+    Ok(())
+}
+
+#[test]
+fn killing_trellis_ai_outright_ends_the_provider_and_its_children() -> TestResult {
+    let sb = Sandbox::new("killed")?;
+    sb.supervisor()?;
+    // It ignores SIGTERM, and says nothing more that could fail for want of a reader.
+    sb.endless_claude()?;
+    let mut child = sb.ask("hi")?;
+    let started = eventually(|| sb.pids().len() == 2);
+    child.kill()?;
+    child.wait()?;
+    let pids = sb.pids();
+    let ended = eventually(|| !pids.iter().any(|pid| running(pid)));
+    for pid in pids.iter().filter(|pid| running(pid)) {
+        let _ = Command::new("kill").args(["-KILL", pid]).status();
+    }
+    assert!(started, "the provider runs");
+    assert!(ended, "nobody is left to answer to");
     Ok(())
 }
 

@@ -221,7 +221,7 @@ fn hover_highlights_only_the_clickable_widget_under_the_pointer() -> TestResult 
     let shot = |hover| shoot(&snap, &text, (1280, 2), Some("Awake"), &[], hover);
     let plain = shot(None);
     let [awake, ai, tools, audio, power] = spans(&plain.regions)?;
-    for span in [tools, audio, power] {
+    for span in [ai, tools, audio, power] {
         let lit = shot(Some(u32::midpoint(span.0, span.1)));
         assert_eq!(lit.regions, plain.regions, "hovering never moves anything");
         let changed = plain.changed_columns(&lit);
@@ -231,7 +231,7 @@ fn hover_highlights_only_the_clickable_widget_under_the_pointer() -> TestResult 
             "the highlight stays inside its widget"
         );
     }
-    for span in [awake, ai, (2, 4)] {
+    for span in [awake, (2, 4)] {
         let same = shot(Some(u32::midpoint(span.0, span.1)));
         assert!(plain.changed_columns(&same).is_empty(), "not clickable");
     }
@@ -251,7 +251,11 @@ fn styles_differ_and_text_ignores_hover() -> TestResult {
     let over = words.regions.audio.map(|s| s.0 + 3);
     let hovered = shoot(&snap, &text, (1280, 1), Some("Awake"), &[], over);
     assert_eq!(words.changed_columns(&hovered), Vec::<u32>::new());
-    assert_eq!((words.regions.ai, words.regions.awake), (None, None));
+    assert!(
+        words.regions.ai.is_some(),
+        "the chat opens from its words, too"
+    );
+    assert_eq!(words.regions.awake, None);
     assert!(width(&icons.regions) < width(&words.regions));
     assert!(width(&both.regions) > width(&words.regions));
     Ok(())

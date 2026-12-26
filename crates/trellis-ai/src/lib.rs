@@ -37,6 +37,7 @@ pub mod desktop_client;
 pub mod events;
 pub mod folder_consent;
 pub mod gemini;
+pub mod guard;
 pub mod image;
 pub mod local;
 pub mod mcp_config;

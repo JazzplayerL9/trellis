@@ -1139,6 +1139,13 @@ pub fn run_chat_panel(
         })
         .map_err(|e| ChatError::Loop(e.to_string()))?;
     app.on_signal(request);
+    // With a window, it comes even if the keys are up again before there was anybody to tell.
+    if talk {
+        app.read_settings();
+        if app.settings.workflow.chord().window {
+            app.open();
+        }
+    }
     app.forget_threads_hourly();
 
     let result = loop {
