@@ -36,7 +36,7 @@ use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
 use trellis_proto::confirm::{Decision, Offer, random_question_token};
 
-use super::confirm::{Card, ConfirmMessage, Link, is_late};
+use super::confirm::{Asked, Card, ConfirmMessage, Link, is_late};
 use super::control::{Claim, Heard, Instance};
 use super::editor::MAX_INPUT_BYTES;
 use super::hold::{Hold, why_no_click};
@@ -46,7 +46,7 @@ use super::layout::Fonts;
 use super::listen::publish::Listening;
 use super::listen::{Event, Listener};
 use super::listening::{Held, Talk, Undumpable, listener};
-use super::model::{ChatModel, Phase};
+use super::model::{Ask, ChatModel, Phase};
 use super::offer::Clock;
 use super::render::{Hit, HitArea, View, render};
 use super::resident::SPEAK_COMMAND_ENV;
@@ -487,6 +487,9 @@ impl App {
             return;
         }
         self.model.set_reply_hidden(true);
+        if let Some(card) = &self.card {
+            self.model.saw_card(&card.what().card_text());
+        }
         // From now on Ctrl+Enter is for the proposal alone, also after it went away again.
         self.model.end_offer();
         // What it goes on to say could talk the user into it.
@@ -515,6 +518,7 @@ impl App {
                 self.end_question_if_done();
             }
             ConfirmMessage::Opened(name) => self.model.note_opened(&name),
+            ConfirmMessage::Web(event) => self.model.note_web(&event),
             ConfirmMessage::Answered(result) => {
                 match result {
                     Ok(report) => self.model.set_notice(&report.summary),
@@ -658,7 +662,7 @@ impl App {
         self.view.scroll_to_end();
         self.runs += 1;
         self.follow_conversation();
-        self.link = self.open_link(ask.workshop.is_some());
+        self.link = self.open_link(&ask);
         let sender = self.sender.clone();
         let question = self.link.as_ref().map(Link::token);
         let started = Run::start(&self.ai, self.runs, &ask, question, move |id, message| {
@@ -683,15 +687,24 @@ impl App {
     }
 
     /// The line for what the AI asks the user, and the documents it opens, in the run that starts
-    /// now: if the user allows commands or documents, and always in a workshop chat, whose steps
+    /// now: if the user allows commands, documents or web lookups, and always in a workshop chat, whose steps
     /// need approval.
-    fn open_link(&self, in_workshop: bool) -> Option<Link> {
+    fn open_link(&self, ask: &Ask) -> Option<Link> {
+        let in_workshop = ask.workshop.is_some();
         if !self.settings.asks() && !in_workshop {
             return None;
         }
         let socket = trellis_proto::runtime_paths::default_supervisor_socket_path().ok()?;
         let (sender, id) = (self.sender.clone(), self.runs);
-        Link::open(socket, self.chat.1.clone(), move |message| {
+        let asked = Asked {
+            chat: self.chat.1.clone(),
+            typed: if self.settings.web && !in_workshop {
+                ask.lookup.clone()
+            } else {
+                Vec::new()
+            },
+        };
+        Link::open(socket, asked, move |message| {
             let _ = sender.send(Incoming::Confirm(id, message));
         })
     }

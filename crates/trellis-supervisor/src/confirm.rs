@@ -50,13 +50,18 @@
 //! itself, and on blackout. Blackout and lock (which need not black out) also end it from this
 //! side, and so does a configuration that no longer lets the AI propose it, or cannot be read.
 //!
+//! # The web
+//! A question brings along what of the user's typing a web lookup may use, and a lookup lives as
+//! long as its question: see [`Lookup`] and [`crate::web`].
+//!
 //! # Audit log
 //! [`ConfirmEvent`] for every step, but the content only once a person has approved it.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::warn;
 use trellis_proto::clock::Clock;
 use trellis_proto::confirm::{
@@ -64,10 +69,16 @@ use trellis_proto::confirm::{
 };
 use trellis_proto::documents::{ChatScope, Document};
 use trellis_proto::terminal_command::TerminalCommand;
+use trellis_proto::web::Lane;
 use trellis_proto::{ActionError, ActionErrorCode, SupervisorEvent};
 
 use crate::actions::ActionLog;
 use crate::consent::Consent;
+
+mod web;
+
+use web::WebRead;
+pub use web::{Lookup, MAX_ACTIONS_AFTER_WEB, MAX_LOOKUPS, WEB_READ_FILE};
 
 /// How often the wall clock is looked at while a proposal waits: timers stand still during
 /// sleep. Longer than a decision after waking may take, which is why [`ConfirmDesk::decide`]
@@ -155,6 +166,24 @@ struct Question {
     /// Why nothing more is offered for it, for the model.
     shut: Option<&'static str>,
     pending: Option<Pending>,
+    /// What a web lookup may use; `None` if the question was not typed.
+    lane: Option<Lane>,
+    lookups: u32,
+    /// A lookup is under way.
+    looking: bool,
+    /// Lookups end when this is dropped.
+    alive: watch::Sender<()>,
+}
+
+/// A question as the panel shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShownQuestion {
+    /// Names it.
+    pub token: String,
+    /// Names the conversation it is part of.
+    pub chat: Option<String>,
+    /// The typed messages a web lookup may use, itself first.
+    pub typed: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -165,6 +194,10 @@ struct State {
     last_chat: u64,
     /// The user did not agree to have documents opened without asking.
     standing_declined: bool,
+    /// The conversations that hold text from the web.
+    web_read: WebRead,
+    /// What the AI did on the desktop for the newest question.
+    actions: u32,
 }
 
 /// Holds what is pending; see the [module docs](self).
@@ -175,6 +208,10 @@ pub struct ConfirmDesk {
     log: Option<ActionLog>,
     dir: Option<String>,
     consent: Consent,
+    /// Where the conversations that have read from the web are kept; they outlive this program.
+    web_mark: Option<PathBuf>,
+    /// Where `trellis-ai` keeps the conversations.
+    conversations: Option<PathBuf>,
 }
 
 impl Default for ConfirmDesk {
@@ -185,6 +222,8 @@ impl Default for ConfirmDesk {
             log: None,
             dir: None,
             consent: Consent::default(),
+            web_mark: None,
+            conversations: None,
         }
     }
 }
@@ -359,6 +398,17 @@ impl ConfirmDesk {
     /// earlier one is over. So is what was allowed for any other conversation.
     #[must_use]
     pub fn open(&self, token: String, chat: Option<String>) -> ConfirmingPanel {
+        self.open_question(ShownQuestion {
+            token,
+            chat,
+            ..ShownQuestion::default()
+        })
+    }
+
+    /// [`Self::open`], with everything the panel says about the question.
+    #[must_use]
+    pub fn open_question(&self, shown: ShownQuestion) -> ConfirmingPanel {
+        let ShownQuestion { token, chat, typed } = shown;
         self.end(None);
         let (tx, events) = mpsc::unbounded_channel();
         let mut state = self.state();
@@ -380,7 +430,12 @@ impl ConfirmDesk {
             offers: 0,
             shut: None,
             pending: None,
+            lane: Lane::new(&typed),
+            lookups: 0,
+            looking: false,
+            alive: watch::channel(()).0,
         });
+        state.actions = 0;
         drop(state);
         ConfirmingPanel {
             desk: self.clone(),
@@ -556,6 +611,13 @@ impl ConfirmDesk {
         }
         if let Some(why) = question.shut {
             return Err(ActionError::new(ActionErrorCode::RateLimited, why));
+        }
+        // Titles from the web would appear next to the card.
+        if question.looking {
+            return Err(ActionError::new(
+                ActionErrorCode::RateLimited,
+                "Wait for the web lookup to end first.",
+            ));
         }
         if question.offers >= MAX_OFFERS {
             return Err(ActionError::new(
@@ -745,6 +807,7 @@ mod tests {
         use trellis_proto::documents::{DocumentOffer, DocumentPlace, DocumentRisk, OpenAs};
         let desk = ConfirmDesk::default();
         let what = Proposal::OpenDocument(DocumentOffer {
+            after_web: false,
             document: Document {
                 path: "/home/me/Projects/a.md".to_owned(),
                 app: "viewer".to_owned(),

@@ -11,7 +11,7 @@ use trellis_proto::{
 };
 
 use super::SupervisorBroker;
-use crate::confirm::{Approved, Asking, ConfirmingPanel};
+use crate::confirm::{Approved, Asking, ConfirmingPanel, ShownQuestion};
 
 /// Refuses during blackout, and while the session is locked: a lock need not black out
 /// (`blackout_on_screen_lock = false`), but nobody is there to decide.
@@ -110,21 +110,21 @@ impl SupervisorBroker {
         result
     }
 
-    /// The chat panel shows question `token` of conversation `chat` on a connection. Refused during blackout
-    /// and while locked.
+    /// The chat panel shows a question on a connection. Refused during blackout and while
+    /// locked.
     pub(crate) async fn show_offers(
         &self,
-        token: String,
-        chat: Option<String>,
+        shown: ShownQuestion,
     ) -> Result<ConfirmingPanel, &'static str> {
-        if !is_question_token(&token) || chat.as_deref().is_some_and(|c| !is_question_token(c)) {
+        let chat = shown.chat.as_deref();
+        if !is_question_token(&shown.token) || chat.is_some_and(|c| !is_question_token(c)) {
             return Err("that is not a question token");
         }
         let guard = self.inner.read().await;
         if user_can_decide(&guard.privacy).is_err() {
             return Err("the session is locked or Privacy Blackout is on");
         }
-        let panel = self.actions.confirm().open(token, chat);
+        let panel = self.actions.confirm().open_question(shown);
         drop(guard);
         Ok(panel)
     }
@@ -171,13 +171,17 @@ impl SupervisorBroker {
     }
 
     /// Takes back a proposal that waits if `config`, which applies from now on, does not let the
-    /// AI make it, and what it was allowed for the chat if it may open nothing. Call it with the
+    /// AI make it, and what it was allowed for the chat if it may open nothing. Ends a web lookup
+    /// if those are off. Call it with the
     /// state locked: a proposal is checked under that lock, so none slips in behind this. A step
     /// of a workshop chat needs no group and stays.
     pub(super) fn withdraw_what_is_off(&self, config: &TrellisConfig) {
         let desk = self.actions.confirm();
         if !config.ai.actions.allows(ActionGroup::Open) {
             desk.forget_chat();
+        }
+        if !config.ai.web.is_on() {
+            desk.end_lookups();
         }
         desk.end_waiting(|what| {
             what.group()
@@ -234,6 +238,7 @@ mod tests {
         };
         let broker = SupervisorBroker::new(TrellisConfig::default());
         let offer = DocumentOffer {
+            after_web: false,
             document: Document {
                 path: "/home/me/Projects/a.md".to_owned(),
                 app: "viewer".to_owned(),

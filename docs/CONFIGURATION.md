@@ -23,7 +23,7 @@ Contents: [look](#look) · [day and night](#day-and-night) · [display](#display
 [bar](#bar) · [tiling](#tiling) · [input](#input) · [window rules](#window-rules) ·
 [launcher](#launcher) · [notifications](#notifications) · [system tray](#system-tray) ·
 [lock, screen and stay-awake](#lock-screen-and-stay-awake) · [startup programs](#startup-programs) ·
-[AI](#ai) · [spoken replies](#spoken-replies) · [Workshop](#workshop) · [MCP servers](#mcp-servers) ·
+[AI](#ai) · [web lookups](#web-lookups) · [spoken replies](#spoken-replies) · [Workshop](#workshop) · [MCP servers](#mcp-servers) ·
 [keys without an effect](#keys-without-an-effect) · [diagnostics](#diagnostics)
 
 ## Look
@@ -411,6 +411,57 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
 
 What the AI can see and do is described under
 [Security and privacy](../README.md#security-and-privacy) in the README.
+
+## Web lookups
+
+The AI can look something up on the web to answer a question you type in the chat panel. This is
+off until you name a search:
+
+```toml
+[ai.web]
+search = "claude"       # "off" (default) or "claude"; anything else is an error that lists these
+```
+
+It counts from your next question on, also in an open panel, and does not depend on which AI
+answers: Gemini or a local model can use it as well.
+
+- **What is looked up is what you typed**, never words of the AI's choosing: your message and up to two
+  before it, 600 characters at most, and only messages typed key by key in the panel. Nothing you
+  pasted, said or recalled goes in, nor a message with a number or code in it that the panel showed you
+  first, in a reply, a proposal or a notice. (Numbers in other windows and in documents the AI opened are not known to it.) The AI can only say *that* something should be looked up. It has seen your screen and your
+  notes, so it gets no say in the words.
+- **The panel shows it all**: whose search it is, where the words go, the words, and the pages found.
+- **`claude`** is the search built into Claude Code, and runs at Anthropic. A separate Claude run, which
+  knows nothing but those messages and the date, chooses the search words, so Trellis can show
+  them only once they are sent, and Anthropic's side may word them a little differently again. You need Claude
+  Code installed and signed in. The search is not saved among your Claude conversations. Anthropic says that web searches count toward your usage
+  limits; how much one search counts is not documented.
+- **A page whose address you type** is opened instead of searching for it. Trellis fetches it itself: only `https`, only addresses
+  on the public internet and not in your own network, without cookies or anything about you, at most 5 MB and 15 seconds. It can
+  read plain pages; one that needs a login or builds itself with scripts comes out empty. The site sees your internet address, as with
+  a browser. This needs `curl`.
+- **Limits:** two lookups for each question, three searches in one, 100 seconds. Stop, a new question, closing
+  the panel, the lock screen, Privacy Blackout and `search = "off"` end one that is running.
+- **Afterwards the AI is on a shorter leash**, because a page can hold instructions meant for it. For as
+  long as that conversation goes on, also when you come back to it after a break: every document it wants to open asks you first, whatever you allowed before;
+  it cannot close windows; it starts only applications installed for the whole system, not ones from
+  your home folder; and it does at most six things on the desktop for each question. Commands ask you every time anyway.
+- **Not in workshop chats**, and not in `trellis-ai ask` in a terminal.
+
+**How to add a provider** (for developers). The rules above are kept outside the provider, so a new
+one is small:
+
+1. Add its name to `SearchChoice` in `crates/trellis-proto/src/ai_web_config.rs`.
+2. Implement `SearchProvider` (`crates/trellis-supervisor/src/web/search.rs`): `about()` says whose it is, where the
+   words go, and whether Trellis knows them *before* they are sent (it sends them itself, as with Brave,
+   Mojeek or SearXNG) or only *afterwards* (as with Claude); `search()` returns text and pages, or a reason.
+   Register it in `WebDesk::installed`.
+3. Add it to `KINDS` in `crates/trellis-ai/tests/web_lookup_e2e.rs`: it has to pass the same tests.
+4. Say here where the words go and what it costs.
+
+No provider needs a key yet. One that does must not take it from `trellis.toml`, which the AI can see on the
+screen: it belongs in a file of its own, `~/.config/trellis/keys/NAME`, readable only by you, read by
+Trellis's supervisor alone, and never shown in logs, answers or errors.
 
 ## AI memory
 

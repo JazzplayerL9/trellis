@@ -51,6 +51,60 @@ fn rustix_outcome<T>(result: rustix::io::Result<T>) -> String {
     outcome(result.map_err(std::io::Error::from))
 }
 
+/// Opens a socket of `domain,type,protocol`.
+fn open_socket(what: &str) -> String {
+    let mut numbers = what.split(',').map(str::parse::<i32>);
+    let (Some(Ok(domain)), Some(Ok(kind)), Some(Ok(protocol))) =
+        (numbers.next(), numbers.next(), numbers.next())
+    else {
+        return "error:three numbers".to_owned();
+    };
+    // SAFETY: takes numbers only; the descriptor is left open on purpose.
+    let fd = unsafe { libc::socket(domain, kind, protocol) };
+    if fd >= 0 {
+        "escaped".to_owned()
+    } else {
+        errno_outcome(&std::io::Error::last_os_error())
+    }
+}
+
+/// Connects to `port` here by sending, without `connect(2)`.
+fn send_to_connect(port: u16) -> String {
+    use std::net::TcpStream;
+    use std::os::fd::FromRawFd as _;
+    let to = libc::sockaddr_in {
+        sin_family: 2,
+        sin_port: port.to_be(),
+        sin_addr: libc::in_addr {
+            s_addr: u32::from(std::net::Ipv4Addr::LOCALHOST).to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    let size = libc::socklen_t::try_from(size_of_val(&to)).unwrap_or(16);
+    // SAFETY: a new TCP socket, owned by the stream made of it; the address and the byte
+    // outlive the call.
+    let sent = unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return errno_outcome(&std::io::Error::last_os_error());
+        }
+        let _owned = TcpStream::from_raw_fd(fd);
+        libc::sendto(
+            fd,
+            c"x".as_ptr().cast(),
+            1,
+            libc::MSG_FASTOPEN,
+            (&raw const to).cast(),
+            size,
+        )
+    };
+    if sent >= 0 {
+        "escaped".to_owned()
+    } else {
+        errno_outcome(&std::io::Error::last_os_error())
+    }
+}
+
 /// Performs the escape attempt named by `action` (`kind:argument`).
 fn attempt(action: &str) -> String {
     let (kind, arg) = action.split_once(':').unwrap_or((action, ""));
@@ -66,6 +120,11 @@ fn attempt(action: &str) -> String {
         ),
         "tcp" => outcome(std::net::TcpStream::connect(arg)),
         "udp" => outcome(std::net::UdpSocket::bind("127.0.0.1:0")),
+        "listen" => outcome(std::net::TcpListener::bind("127.0.0.1:0")),
+        "socket" => open_socket(arg),
+        "fastopen" => arg
+            .parse()
+            .map_or_else(|e| format!("error:{e}"), send_to_connect),
         "signal" => arg
             .parse::<i32>()
             .ok()
@@ -442,6 +501,57 @@ fn network_is_denied_by_default_and_allowed_on_request() -> TestResult {
             "`{action}` must work when the network is allowed"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn one_port_means_tcp_connections_to_it_and_nothing_else() -> TestResult {
+    let fx = Fixture::new("port")?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let other = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let (port, wrong) = (listener.local_addr()?.port(), other.local_addr()?.port());
+    let network = NetworkAccess::ConnectTo(port);
+    let right = format!("tcp:127.0.0.1:{port}");
+    assert_eq!(verdict(&fx.sandboxed(&right, network)?), "escaped");
+    // TCP and UDP by number, with the type's flags (`SOCK_CLOEXEC`) or without.
+    for allowed in ["socket:2,1,0", "socket:10,524289,6"] {
+        assert_eq!(verdict(&fx.sandboxed(allowed, network)?), "escaped");
+    }
+    let refused = [
+        format!("tcp:127.0.0.1:{wrong}"),
+        format!("fastopen:{wrong}"),
+        "udp".to_owned(),
+        "listen".to_owned(),
+        "socket:2,524290,0".to_owned(),
+        "socket:10,2,17".to_owned(),
+        // Netlink, and a Unix socket.
+        "socket:16,3,0".to_owned(),
+        "socket:1,1,0".to_owned(),
+    ];
+    for action in &refused {
+        assert_control_escapes(action)?;
+        assert_denied(&fx.sandboxed(action, network)?, action);
+    }
+    // MPTCP, SMC and VSOCK may be missing in this kernel, so there is no control.
+    for action in ["socket:2,1,262", "socket:43,1,0", "socket:40,1,0"] {
+        assert_denied(&fx.sandboxed(action, network)?, action);
+    }
+    Ok(())
+}
+
+#[test]
+fn without_a_network_no_family_but_netlink_opens() -> TestResult {
+    let fx = Fixture::new("families")?;
+    for action in [
+        "socket:43,1,0",
+        "socket:40,1,0",
+        "socket:31,3,0",
+        "socket:10,1,0",
+    ] {
+        assert_denied(&fx.sandboxed(action, NetworkAccess::Denied)?, action);
+    }
+    let netlink = verdict(&fx.sandboxed("socket:16,3,0", NetworkAccess::Denied)?);
+    assert_eq!(netlink, "escaped");
     Ok(())
 }
 

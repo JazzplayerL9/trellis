@@ -16,6 +16,8 @@ use std::time::Instant;
 
 use trellis_proto::ai_events::{AiErrorKind, AiEvent, MemoryOp};
 use trellis_proto::config::AiProvider;
+use trellis_proto::confirm::CardText;
+use trellis_proto::web::{MAX_WORDS_CHARS, WebEvent};
 
 use super::clean::{clean_line, clean_text};
 use super::editor::Editor;
@@ -23,6 +25,7 @@ use super::offer::{
     Clock, MemoryNotes, OFFER_LASTS, Review, SEEN_FOR, SHARE_WAITS, Stage, memory_notes,
 };
 use super::thread::{Next, Thread};
+use super::typed::TypedTurns;
 use super::workshop::Switch;
 
 /// Most messages kept; the oldest go first.
@@ -36,6 +39,9 @@ pub const MAX_REPLY_PARTS: usize = 400;
 
 /// Longest one-line label (tool activity, errors), in characters.
 const MAX_LABEL_CHARS: usize = 300;
+
+/// Longest line about a web lookup, in characters: the words are never cut.
+const MAX_WEB_CHARS: usize = MAX_WORDS_CHARS + 100;
 
 /// What the panel says instead of the conversation during Privacy Blackout.
 pub const BLACKOUT_TEXT: &str =
@@ -210,6 +216,8 @@ pub struct Ask {
     pub workshop: Option<PathBuf>,
     /// Whether all of it was typed on the panel's keyboard (nothing pasted or recalled).
     pub typed: bool,
+    /// What a web lookup for it may use: typed messages, this one first ([`super::typed`]).
+    pub lookup: Vec<String>,
 }
 
 /// An offer that stands: what Ctrl+Enter would do, and where its note is.
@@ -261,6 +269,9 @@ pub struct ChatModel {
     next_id: u64,
     /// What Ctrl+Enter acts on ([`super::offer`]).
     offer: Option<Offer>,
+    /// What the user typed, and which messages it has looked at.
+    turns: TypedTurns,
+    looked_at: u64,
 }
 
 impl ChatModel {
@@ -290,7 +301,9 @@ impl ChatModel {
 
     /// Shows `notice` in the footer.
     pub fn set_notice(&mut self, notice: &str) {
-        self.notice = Some(clean_line(notice, MAX_LABEL_CHARS));
+        let notice = clean_line(notice, MAX_LABEL_CHARS);
+        self.turns.saw(&notice);
+        self.notice = Some(notice);
     }
 
     /// Removes the footer remark. Returns whether there was one.
@@ -468,9 +481,12 @@ impl ChatModel {
         let next = if new { Next::Same } else { self.thread.next() };
         self.thread.sent();
         if !matches!(next, Next::Same | Next::Continue) {
-            // Another conversation from here on: nothing allowed "for this chat" goes along.
+            // Another conversation from here on: nothing allowed "for this chat" goes along, and
+            // nothing typed before goes into a web lookup.
             self.conversation = self.conversation.wrapping_add(1);
+            self.turns.new_conversation();
         }
+        let lookup = self.typed_turns(&prompt, typed);
         if let Some(mark) = next.mark()
             && (next == Next::Previous || !self.messages.is_empty())
         {
@@ -485,7 +501,43 @@ impl ChatModel {
             next: (!new && self.workshop.is_none()).then_some(next),
             workshop: self.workshop.clone(),
             typed,
+            lookup,
         })
+    }
+
+    /// Notes what was shown since the last question, then the new one. Returns what a web lookup
+    /// for it may use; nothing in a workshop chat, which has none.
+    fn typed_turns(&mut self, prompt: &str, typed: bool) -> Vec<String> {
+        self.look_at_replies();
+        let lookup = self.turns.sent(prompt, typed);
+        if self.workshop.is_some() {
+            return Vec::new();
+        }
+        lookup
+    }
+
+    /// Notes what a proposal shows: a number in it is not the user's own either.
+    pub fn saw_card(&mut self, text: &CardText) {
+        self.turns.saw(&text.details);
+        for (_, fact) in &text.facts {
+            self.turns.saw(fact);
+        }
+        for line in &text.excerpt {
+            self.turns.saw(&line.text);
+        }
+    }
+
+    /// Notes what the replies since the last time showed.
+    fn look_at_replies(&mut self) {
+        for message in self.messages.iter().filter(|m| m.id > self.looked_at) {
+            if let Body::Reply(reply) = &message.body {
+                for part in &reply.parts {
+                    let (Part::Text(text) | Part::Note(text)) = part;
+                    self.turns.saw(text);
+                }
+            }
+        }
+        self.looked_at = self.next_id;
     }
 
     /// Shows a `memory` event as notes, which are never spoken and which no model is
@@ -651,6 +703,19 @@ impl ChatModel {
         }
     }
 
+    /// Shows what a web lookup does: in the reply, or below it if that was stopped meanwhile.
+    pub fn note_web(&mut self, event: &WebEvent) {
+        for line in super::web_notes::lines(event) {
+            let note = clean_line(&line, MAX_WEB_CHARS);
+            if let Some(reply) = self.running_reply() {
+                reply.keep_pending();
+                reply.push(Part::Note(note));
+            } else {
+                self.set_notice(&note);
+            }
+        }
+    }
+
     /// Ends the running reply with `reason`.
     pub fn fail(&mut self, reason: &str) {
         if let Some(reply) = self.running_reply() {
@@ -691,7 +756,9 @@ impl ChatModel {
     /// Forgets the conversation shown; the next question starts a new one. The caller stops a
     /// running reply first ([`Self::stop`]).
     pub fn new_conversation(&mut self) {
+        self.look_at_replies();
         self.messages.clear();
+        self.turns.new_conversation();
         self.fresh = true;
         self.thread.reset();
         self.conversation = self.conversation.wrapping_add(1);
@@ -737,7 +804,9 @@ impl ChatModel {
         self.notice = None;
         if self.workshop != to {
             self.end_offer();
+            self.look_at_replies();
             self.messages.clear();
+            self.turns.new_conversation();
             self.fresh = false;
             self.thread.reset();
             self.workshop = to;
@@ -879,8 +948,9 @@ mod tests {
             m.editor.insert("more");
             assert_eq!((m.editor.text(), m.messages().len()), ("more", shown));
             assert_eq!(
-                m.submit().map(|ask| (ask.new, ask.next)),
-                Some((false, Some(next)))
+                m.submit().map(|ask| (ask.new, ask.next, ask.lookup.len())),
+                Some((false, Some(next), if mark.is_some() { 1 } else { 2 })),
+                "what was typed in another conversation is not looked up in this one"
             );
             assert_eq!(
                 m.conversation() != before,
@@ -1034,6 +1104,7 @@ mod tests {
                 new: false,
                 typed: true,
                 workshop: None,
+                lookup: vec!["next".into(), "hi".into()],
             })
         );
         Ok(())
@@ -1103,6 +1174,59 @@ mod tests {
     }
 
     #[test]
+    fn a_number_shown_anywhere_in_the_panel_is_not_the_users_own() {
+        let counts = |m: &mut ChatModel, message: &str| {
+            m.editor.insert(message);
+            let counts = m.submit().is_some_and(|ask| !ask.lookup.is_empty());
+            m.run_ended("x");
+            counts
+        };
+        let mut m = asked("hi");
+        m.apply(text("Type 0011223344 next."));
+        m.run_ended("x");
+        // Its messages are gone, but were seen.
+        m.new_conversation();
+        assert!(!counts(&mut m, "what is 0011223344"));
+        m.set_notice("Error 5566778899");
+        assert!(!counts(&mut m, "what is 5566778899"));
+        let line = |text: &str| trellis_proto::confirm::ExcerptLine {
+            added: true,
+            text: text.to_owned(),
+        };
+        m.saw_card(&CardText {
+            title: "Run?",
+            details: "echo 1000000001".to_owned(),
+            facts: vec![("In", "/tmp/2000000002".to_owned())],
+            warnings: Vec::new(),
+            excerpt: vec![line("+ 3000000003")],
+            approve: "Run",
+            chat: None,
+        });
+        for number in ["1000000001", "2000000002", "3000000003"] {
+            assert!(!counts(&mut m, number), "{number}");
+        }
+        assert!(counts(&mut m, "4000000004"));
+    }
+
+    #[test]
+    fn a_web_lookup_is_shown_in_the_reply_or_after_it() {
+        let mut m = asked("hi");
+        let opening = |page: &str| WebEvent::Opening {
+            url: format!("https://example.com/{page}"),
+        };
+        m.note_web(&opening("one"));
+        let shown = m.messages().iter().any(|message| {
+            matches!(&message.body, Body::Reply(reply) if reply.parts.iter().any(|part| {
+                matches!(part, Part::Note(note) if note.contains("example.com/one"))
+            }))
+        });
+        assert!(shown);
+        m.run_ended("x");
+        m.note_web(&opening("two"));
+        assert!(m.notice().is_some_and(|n| n.contains("example.com/two")));
+    }
+
+    #[test]
     fn nothing_is_sent_during_blackout_and_the_draft_stays() {
         let mut m = ChatModel::default();
         m.editor.insert("secret");
@@ -1133,8 +1257,9 @@ mod tests {
         assert!(m.messages().is_empty() && m.editor.text().is_empty());
         assert!(!m.is_fresh(), "that was meant for the normal conversation");
         m.editor.insert("a");
-        let ask = m.submit();
-        assert_eq!(ask.and_then(|a| a.workshop), Some(PathBuf::from("/p")));
+        let ask = m.submit().map(|a| (a.workshop, a.lookup));
+        let expected = (Some(PathBuf::from("/p")), Vec::new());
+        assert_eq!(ask, Some(expected), "no web lookups there");
         m.run_ended("x");
         m.new_conversation();
         assert_eq!(m.workshop(), Some(Path::new("/p")), "New stays in it");

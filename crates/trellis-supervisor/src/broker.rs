@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use tokio::sync::{RwLock, broadcast, watch};
+use trellis_proto::ai_web_config::AiWebConfig;
 use trellis_proto::documents::OpenRequest;
 use trellis_proto::{
     ActionError, ActionErrorCode, ActionReport, ActionResult, AiStatusState, AudioState,
@@ -13,9 +14,11 @@ use trellis_proto::{
 };
 
 use crate::actions::ActionDesk;
+use crate::web::WebDesk;
 
 mod confirm;
 mod documents;
+mod web;
 
 /// Capacity of the broadcast channel used to fan out [`StateDelta`] updates.
 const BROADCAST_CAPACITY: usize = 256;
@@ -82,6 +85,17 @@ fn lock_notice_during_sleep(guard: &BrokerInner, update: PrivacyState) -> Privac
     update
 }
 
+/// The answer to [`IpcRequest::GetConfigSchema`].
+fn config_schema() -> IpcResponse {
+    match serde_json::to_string(&TrellisConfig::json_schema()) {
+        Ok(schema) => IpcResponse::ConfigSchema(schema),
+        Err(err) => IpcResponse::Error {
+            code: "schema_error".to_owned(),
+            message: format!("failed to serialize config schema: {err}"),
+        },
+    }
+}
+
 /// The answer to a request the caller's role may not make.
 pub(crate) fn denied(message: &str) -> IpcResponse {
     IpcResponse::Error {
@@ -101,6 +115,7 @@ pub struct SupervisorBroker {
     privacy_active_tx: watch::Sender<u64>,
     sleep_lock_tx: watch::Sender<SleepLockStatus>,
     actions: ActionDesk,
+    web: WebDesk,
 }
 
 impl SupervisorBroker {
@@ -138,7 +153,15 @@ impl SupervisorBroker {
             privacy_active_tx,
             sleep_lock_tx,
             actions: ActionDesk::default(),
+            web: WebDesk::installed(),
         }
+    }
+
+    /// Looks things up with `web` instead of the installed programs.
+    #[must_use]
+    pub fn with_web(mut self, web: WebDesk) -> Self {
+        self.web = web;
+        self
     }
 
     /// Uses `actions` as the desk for AI actions (the default one keeps no log).
@@ -354,15 +377,17 @@ impl SupervisorBroker {
         }
     }
 
-    /// Empties `[ai.actions] allow` until a valid configuration is applied. For a file that
-    /// cannot be read: it may ask for less than the list in force, and nobody can tell.
+    /// Empties `[ai.actions] allow` and turns web lookups off until a valid configuration is
+    /// applied. For a file that cannot be read: it may ask for less than the list in force, and nobody can tell.
     pub async fn suspend_ai_actions(&self) {
         let config = {
             let mut guard = self.inner.write().await;
-            if guard.config.ai.actions.allow.is_empty() {
+            let ai = &mut guard.config.ai;
+            if ai.actions.allow.is_empty() && !ai.web.is_on() {
                 return;
             }
-            guard.config.ai.actions.allow.clear();
+            ai.actions.allow.clear();
+            ai.web = AiWebConfig::default();
             self.withdraw_what_is_off(&guard.config);
             guard.config.clone()
         };
@@ -418,15 +443,7 @@ impl SupervisorBroker {
                 drop(guard);
                 IpcResponse::Snapshot(Box::new(snapshot))
             }
-            IpcRequest::GetConfigSchema => {
-                match serde_json::to_string(&TrellisConfig::json_schema()) {
-                    Ok(schema) => IpcResponse::ConfigSchema(schema),
-                    Err(err) => IpcResponse::Error {
-                        code: "schema_error".to_owned(),
-                        message: format!("failed to serialize config schema: {err}"),
-                    },
-                }
-            }
+            IpcRequest::GetConfigSchema => config_schema(),
             IpcRequest::ValidateConfigToml { toml } => {
                 match TrellisConfig::parse_and_validate(&toml) {
                     Ok(_) => IpcResponse::Ok,
@@ -479,6 +496,9 @@ impl SupervisorBroker {
             | IpcRequest::AnswerOffer { .. } => denied("only the chat panel may confirm proposals"),
             IpcRequest::OpenDocument { question, what } => {
                 IpcResponse::Action(self.open_document(role, &question, what).await)
+            }
+            IpcRequest::WebLookup { question } => {
+                IpcResponse::Action(self.web_lookup(role, &question).await)
             }
             IpcRequest::PerformAction(action) => {
                 IpcResponse::Action(self.perform_action(role, action).await)
@@ -559,12 +579,13 @@ impl SupervisorBroker {
     }
 
     /// Checks `action` and has the compositor do it. The report includes how to undo it.
-    async fn carry_out(&self, action: &DesktopAction) -> ActionResult {
+    async fn carry_out(&self, action: &DesktopAction, undo: bool) -> ActionResult {
         let restore_volume = self.check_action(action).await?;
         // The caller has the turn, so nothing can be proposed until the action is done.
         self.actions
             .confirm()
             .admit_action(matches!(action, DesktopAction::Conjure { .. }))?;
+        self.check_after_web(action, undo)?;
         if let DesktopAction::Conjure { step, .. } = action {
             // Widgets are not the compositor's: the asking program goes on by itself.
             return Ok(ActionReport {
@@ -596,7 +617,7 @@ impl SupervisorBroker {
         self.admit(Some(&action)).await?;
         let _turn = self.actions.take_turn().await;
         let mut result = match action.check_requested() {
-            Ok(()) => self.carry_out(&action).await,
+            Ok(()) => self.carry_out(&action, false).await,
             Err(error) => Err(error),
         };
         if let Ok(report) = &mut result
@@ -619,10 +640,13 @@ impl SupervisorBroker {
                 "There is no AI action left to undo.",
             ));
         };
-        let result = self.carry_out(&action).await.map(|report| ActionReport {
-            undo: None,
-            ..report
-        });
+        let result = self
+            .carry_out(&action, true)
+            .await
+            .map(|report| ActionReport {
+                undo: None,
+                ..report
+            });
         // A refusal that can pass keeps the step; anything else would fail again.
         let retry = result.as_ref().is_err_and(|e| {
             matches!(
