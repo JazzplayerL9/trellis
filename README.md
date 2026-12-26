@@ -12,6 +12,8 @@ This branch (`handoff`) holds the tracker, builders' notes, plans and release sc
 5. Nothing here needs a particular AI. Trellis' own assistant works with several providers, see `docs/CONFIGURATION.md`.
 
 ## Goal
+A complete, configurable Linux desktop that tiles windows by default, with an assistant built in that can set it up for you (agreed 2026-12-26). Not true yet; bar controls, screenshots and easy installation come before new AI features.
+
 A desktop with a capable assistant at its centre: it sees what it's allowed to see, speaks and listens, builds small tools, helps in the workshop, and asks before anything that matters. Beside it, everything a daily desktop needs.
 
 ## To-do, in order of priority
@@ -37,7 +39,8 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 3 | Animated demo for the README | done, in dev (f08bb11, all checks passed) | dev | visible on the front page after the next merge to main |
 | 3 | Easy by default: first start that sets itself up, one-command install, keyboard layout from the system, key sheet, Wi-Fi and Bluetooth, step counts in tests | audited | plans/easy-audit.md | - |
 | 3 | Calendar (local synced copy) | not started | plans/ai-data-safety.md | security review |
-| 4 | Screen sharing (portal), changeable shortcuts, keyboard layouts, touch and gestures, fractional scaling | not started | - | - |
+| 2 | Changeable shortcuts, another main key than Super (Alt, Caps Lock, Ctrl+Alt), keyboard layouts | planned, not started | plans/shortcuts.md | no setting may lock the user out |
+| 4 | Screen sharing (portal), touch and gestures, fractional scaling | not started | - | - |
 | 4 | More settings pages, own routines, automatic profiles, wake word, phone | not started | - | - |
 
 Known bugs and small items: `STATUS.md`, "Open problems". New since: `input.xkb_layout` is accepted but does nothing; `Super+Shift+E` logs out without asking; the default provider list falls through to the next provider without asking; `trellis-comp --headless` sends no frame callbacks; tray programs started by hand are lost on reload; the AI says a new widget is covered by windows even when it isn't (being fixed).
