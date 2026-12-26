@@ -18,8 +18,8 @@
 //! does take the focus with such a window.
 //!
 //! # Windows that are there already
-//! No window can raise itself or ask for the focus: Trellis has no `xdg-activation-v1`, and
-//! `_NET_ACTIVE_WINDOW` requests of X11 programs are ignored. (Among X11 windows alone, a
+//! No window can raise itself: one that asks for the focus gets it only for a key press or
+//! click of the user just before ([`super::activation`]), and `_NET_ACTIVE_WINDOW` requests of X11 programs are ignored. (Among X11 windows alone, a
 //! program can still move X's own input focus while one of them has the keyboard.) But an
 //! application may show a new document in the window the user is in. The AI opens none while
 //! the keyboard is in a window of the same application ([`HeadlessWaylandState::user_is_in`]).
@@ -29,8 +29,8 @@
 //!   and **`KWin`'s** focus stealing prevention levels: a window opened without a recent user
 //!   action does not take the focus from the active one, but does within its own application.
 //!   The same rule here, decided by who started the program.
-//! - **`xdg-activation-v1`**: tokens would let the launch carry that information; Trellis does
-//!   not implement it, and most applications would not pass one back.
+//! - **`xdg-activation-v1`**: tokens could let the launch carry that information, but most
+//!   applications would not pass one back.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};

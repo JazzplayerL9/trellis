@@ -691,7 +691,8 @@ impl HeadlessWaylandState {
         self.composite_shm_windows_only(fb);
         if !self.session_locked {
             let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
-            fb.draw_cursor(cursor_x, cursor_y, cursor_scale);
+            self.cursor_shape()
+                .draw(fb, cursor_x, cursor_y, cursor_scale);
         }
     }
 

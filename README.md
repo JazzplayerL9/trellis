@@ -131,6 +131,9 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+I` / `Super+D` | One more / one fewer window in the master area |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
+| `Super` + left mouse button | Move a floating window; swap a tiled one with the tile you drag it onto |
+| `Super` + right mouse button | Resize a floating window at the nearest corner or side; between tiles, move the divider |
+| `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
 | **Tags** | |
 | `Super+1` … `9` | Show a tag |
 | `Super+Ctrl+1` … `9` | Add a tag to the view, or remove it |
@@ -209,8 +212,8 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | `trellis-mcp` with other sandboxed MCP servers | Command line only; the AI does not use them |
 | `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
-**Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures, moving
-windows with the mouse, configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
+**Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures,
+configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
 **In progress:** 3D printers in workshop chats. See the [roadmap](./docs/ROADMAP.md).
@@ -351,6 +354,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-workbench` | The tools of a workshop chat: one project folder, and SolidCraft. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
+| `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |
 | `trellis-rhai-host` | The sandbox for widget scripts, and where widgets are stored. |
 | `trellis-boot-guard` | Boot fallback and the rescue console `trellis-rescue-tui`. |
 | `trellis-proto`, `trellis-client`, `trellis-test-support` | Shared types and settings, a small client, test helpers. |
