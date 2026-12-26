@@ -9,7 +9,7 @@
 //! - unlit parts (volume waves, the rest of the gauge) stay visible at [`DIM`] opacity.
 
 use trellis_proto::PowerProfile;
-use vello_cpu::kurbo::{Arc, BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
+use vello_cpu::kurbo::{Affine, Arc, BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
 
 use super::{AiIcon, AwakeIcon, BellIcon, GRID, Icon, PowerMark, VolumeLevel};
 
@@ -236,6 +236,12 @@ fn cup(state: AwakeIcon) -> Vec<Layer> {
         stroked(body.clone(), 1.0),
         line("M11.25 7.25h1.5a2.25 2.25 0 0 1 0 4.5h-1.75"),
     ];
+    if state == AwakeIcon::Off {
+        // Without steam the cup alone takes the middle. A whole unit keeps its edges sharp.
+        for layer in &mut out {
+            layer.path.apply_affine(Affine::translate((0.0, -2.0)));
+        }
+    }
     if state == AwakeIcon::NoSleep {
         out.push(filled(body));
     }

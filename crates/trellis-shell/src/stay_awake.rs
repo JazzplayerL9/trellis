@@ -61,7 +61,7 @@ pub fn boot_secs() -> u64 {
 
 /// The cup for `status` (`None`: no compositor reports one).
 #[must_use]
-pub fn icon(status: Option<&AwakeStatus>) -> AwakeIcon {
+pub const fn icon(status: Option<&AwakeStatus>) -> AwakeIcon {
     let Some(s) = status else {
         return AwakeIcon::Off;
     };

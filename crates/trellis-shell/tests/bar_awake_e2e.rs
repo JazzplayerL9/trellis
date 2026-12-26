@@ -304,6 +304,7 @@ fn clicks_go_round_and_the_cup_follows() -> TestResult {
     desk.until_level(StayAwakeLevel::Sleep)?;
     desk.until("the full cup", |d| Ok(d.cup_picture()? != idle))?;
     assert!(desk.status()?.sleep_inhibitor_held);
+    let full = desk.cup_picture()?;
     desk.click(LEFT)?;
     desk.until_level(StayAwakeLevel::Off)?;
     desk.until_ink("the quiet cup again", theme.muted)?;
@@ -312,6 +313,7 @@ fn clicks_go_round_and_the_cup_follows() -> TestResult {
     desk.click(LEFT)?;
     desk.click(LEFT)?;
     desk.until_level(StayAwakeLevel::Sleep)?;
+    desk.until("the full cup again", |d| Ok(d.cup_picture()? == full))?;
 
     // The bar follows what others do: here the keyboard.
     desk.comp(|c| {

@@ -25,20 +25,30 @@ const ANSWER_DUE: Duration = Duration::from_secs(1);
 pub(super) struct Cup {
     /// Where requests go; `None`: clicks do nothing.
     trigger: Option<PathBuf>,
-    /// The last request for a level, and when.
+    /// The last request for a level, and when, until the compositor has carried it out.
     asked: Option<(AwakeCommand, Instant)>,
     /// Serial of the newest menu.
     serial: u64,
+}
+
+impl Cup {
+    /// The compositor reports `status`: a request it has carried out is history, so the next
+    /// click builds on what is on then, also after a key or an app changed it.
+    pub(super) fn heard(&mut self, status: Option<&AwakeStatus>) {
+        let done = |(asked, _): &(AwakeCommand, Instant)| {
+            status.is_some_and(|s| {
+                asked.apply(s.level) == s.level && asked.ends_at() == s.until_boot_secs
+            })
+        };
+        self.asked = self.asked.take().filter(|asked| !done(asked));
+    }
 }
 
 impl LayerShellClient {
     /// Lets the cup send requests to the compositor that writes `status`
     /// ([`trellis_proto::stay_awake::status_path`]). Without this its clicks do nothing.
     pub fn set_stay_awake_status(&mut self, status: &Path) {
-        self.state.cup.trigger = status
-            .parent()
-            .and_then(Path::parent)
-            .map(|runtime_dir| trigger_path(runtime_dir));
+        self.state.cup.trigger = status.parent().and_then(Path::parent).map(trigger_path);
     }
 }
 

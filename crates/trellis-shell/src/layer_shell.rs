@@ -286,6 +286,7 @@ impl LayerBarState {
             |_| (StateSnapshot::default(), None),
             |g| (g.snapshot.clone(), g.stay_awake.clone()),
         );
+        self.cup.heard(stay_awake.as_ref());
         let theme = ResolvedTheme::current(&snapshot.config.theme);
         let text = match &self.text {
             TextSource::System => TextRenderer::system(&snapshot.config.bar.font_family),
@@ -1731,8 +1732,9 @@ mod tests {
                 f.regions.awake.ok_or("cup")?,
             );
             let audio = f.regions.audio.ok_or("audio")?;
-            assert!(tools.1 <= cup.0 && cup.0 < cup.1 && cup.1 <= audio.0);
-            assert_eq!(audio, on.regions.audio, "nothing right of it moves");
+            assert!(tools.1 <= cup.0, "right of the tools");
+            assert!(cup.1 <= audio.0, "left of the volume");
+            assert_eq!(Some(audio), on.regions.audio, "nothing right of it moves");
         }
         Ok(())
     }
