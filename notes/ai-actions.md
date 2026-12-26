@@ -1,4 +1,5 @@
 # STATE NOW: `web-lookup-dev` (merge of dev c51d9b0 into web-lookup 69824de, which stays as it is for the review)
+> State: web-lookup-dev at 7522337, lints clean, 1188 tests ok; 3 timing-dependent ones failed under load, pass alone twice. Running: turn34.sh (22 breaks, then verify.sh -> verify_web.log). Next: hand back, then STOP.
 - **PAUSED by the coordinator (weekly usage): finish web-lookup-dev, hand back, STOP. `ai-settings` only when told; nothing of it exists but the design below. First step then: branch `ai-settings` from web-lookup-dev, take settings_field.rs from `voice-profiles`, build crate `trellis-configure`.**
 - Done in the tree: conflicts resolved. The "has read the web" mark is now per conversation: the supervisor reads the number
   of the conversation under way from trellis-ai's folder (`ai_conversation::id`) and keeps the numbers that read the web in

@@ -24,13 +24,16 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 2 | Spoken questions may search the web: words shown or read back, a key press confirms, never by voice or time-out | after the two above | - | security review |
 | 2 | Stay-awake cup always in the bar; click cycles, right click has levels and timers | installed (c5e219a, all checks passed) | dev | try on hardware |
 | 2 | Voice profiles, settings program with a voice page and a test box | samples made, now building | wip/voice-profiles | owner chooses the lab computer's version |
+| 1 | Moving and resizing with the mouse does nothing in the floating layout (`Super+F`): its windows aren't marked as floating | fixed and installed (9675c62, all checks passed) | dev | try with a touchpad |
+| 2 | A menu for the AI in the bar: left click opens or closes the chat; right click: mute the voice, profile (quiet, standard, silent), stop talking, new conversation, who answers now, voice and AI settings. Built on the stay-awake cup's menu. Granting the AI more permissions doesn't belong in it | planned, after talking without a window (it brings the profiles) and the settings program | - | merge |
+| 2 | Smooth resizing with slow programs such as Firefox: frames follow the pointer, the picture catches up | to be designed | notes/daily-input.md | - |
 | 2 | Mouse move and resize, middle-click paste, pointer lock, activation | installed (c5e219a, all checks passed) | dev | try on hardware (STATUS.md) |
 | 3 | Lists of workspaces and windows for other shells (ext-workspace), data-control | paused | notes/daily-input.md | - |
 | 2 | Screenshots with an area picker | after talking without a window | - | merge |
 | 2 | 3D printers in workshop chats: fix review findings, then guided set-up | fixing | wip/workshop-printers | re-review; first real contact only with the owner beside the printer |
 | 2 | Slicing with the user's own OrcaSlicer profiles | after printers | plans in notes/workshop-printers.md | security review |
 | 3 | Trellis usable in pieces | building | wip/pieces, plans/pieces.md | merge in steps |
-| 3 | Animated demo for the README | replies in a terminal wrap at words, then a new take | wip/readme-demo | owner's OK |
+| 3 | Animated demo for the README | done, in dev (f08bb11, all checks passed) | dev | visible on the front page after the next merge to main |
 | 3 | Easy by default: first start that sets itself up, one-command install, keyboard layout from the system, key sheet, Wi-Fi and Bluetooth, step counts in tests | audited | plans/easy-audit.md | - |
 | 3 | Calendar (local synced copy) | not started | plans/ai-data-safety.md | security review |
 | 4 | Screen sharing (portal), changeable shortcuts, keyboard layouts, touch and gestures, fractional scaling | not started | - | - |

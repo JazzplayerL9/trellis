@@ -50,3 +50,6 @@ private in the picture. Heavy builds only through ~/.local/bin/trellis-heavy.
 Then merge dev c51d9b0, docs, one full verify.sh, hand back.
 State: wrapping = crates/trellis-ai/src/terminal.rs + tests/terminal_e2e.rs, overlap = widgets/{place,tool}.rs, both written,
 uncommitted, waiting in the build queue (logs ai.log, t.log here). Next: fix, break on purpose, two commits, merge dev, take 3.
+Commits done on readme-demo (merge, fix(ai), fix(widgets)); rehearsal fine. Take 3 (REAL, requests 7-9) recorded to target/take3, started 19:57.
+Take 3 done (23.6 s), committed. Left: full verify.sh (log verify.log here), hand back. No push.
+ALL DONE: verify.sh passed on 0f33cd3. Not pushed.

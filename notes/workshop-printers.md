@@ -7,7 +7,7 @@ Updated 2026-12-25, after the security review of `18982f8`.
 (3) slicing on `workshop-slicing` (branch exists at `18982f8`, no changes; bring the fixes in first).
 Mock only throughout: no request to the real network, not even discovery.
 
-**Commits:** `18982f8` = piece 2 as reviewed. On top: a WIP commit with all of F1-F9.
+**Commits:** `18982f8` = piece 2 as reviewed. `557dfeb` = with F1-F9 and dev, handed back.
 
 **Done in code:** F1 allow list (`printers/known.rs`, `gcode.rs`, macros read from `/printer/objects/list`);
 F2 plain numbers only; F3 card wording, `written.rs` (who wrote the file, by checksum), negative Z refused,
@@ -20,9 +20,29 @@ F8 `is_file_name`; F9 link not dumpable, zeroize, no Debug of the key, `file` cu
 
 **Proved:** clippy clean; workbench, sandbox, proto, ai-workshop and card tests pass; all breaks for F1-F9 and the
 seal caught; older printer breaks caught except p-listen (a second layer covers it); the real SolidCraft, isolated and
-behind the seal, designs, exports and reopens. **Running:** full verify.sh on the branch with `dev` merged.
+behind the seal, designs, exports and reopens. Full verify.sh on `557dfeb`: passed, 2006 tests, 0 failed (two
+earlier runs each stopped at one timing test of trellis-shell under load; both pass alone).
 
-**Next step:** result in `workshop-chat/verify.txt`; hand back; after the review the guided set-up, then slicing.
+**Round after the re-review of `557dfeb` (N1, N2, items 3-6), in work / see git log:** card says "written by the AI" or "no record
+that the AI wrote it", never "not by"; a call of each macro on the card (8 macros at most, was 12), warning about what macros
+can do; letter arguments of classic macro names and TARGET checked; control characters in comments refused; first emergency
+stop sent before any look, look afterwards if not confirmed; one notice per printer and question (another only if more
+happened); SIGTERM ends the gateway in order, `--notifier PROGRAM` for tests; seal allows only UNIX, NETLINK, INET, INET6.
+Breaks: `breaks.py round`. No full verify.sh for this round (coordinator's order): it runs once after dev with web-lookup is merged.
+
+**To try before the first install (nobody has):**
+- SolidCraft starts under no-new-privileges with the REAL systemd scope (only the pass-through scope was tested);
+- whether SolidCraft needs any local TCP port: the seal would refuse it, also on 127.0.0.1;
+- whether `notify-send` reaches the session bus from the gateway's environment (what Claude Code passes on to MCP servers).
+
+**Known limits of the seal:** ports, not addresses; it does not keep SolidCraft scripts away from the printer's port; names
+resolve through systemd-resolved's socket; the session bus can be reached.
+**Idea, not built:** `print_macros` list in printers.toml with the macros a print file may use.
+
+**Handed back at `557dfeb`** for the re-review of F1-F5. `dev` has moved since (daily-input, bar-awake).
+**Next step:** findings of the re-review; `web-lookup-dev` goes into dev first, then merge dev: `seccomp.rs` needs web's
+socket rules AND `build_sealed_filter` + `build_dialing_filter`; run `tests/escapes.rs` and `tests/printer_lock.rs`.
+Then the guided set-up, then slicing. `target/` is kept because work goes on.
 
 
 ---
