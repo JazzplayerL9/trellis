@@ -4,7 +4,7 @@
 //! moving and heating they can switch pins, change the printer's config, put a button in its
 //! web page or, with a common extension, run programs on the printer's computer. So this is an
 //! allow list. A line may be
-//! * a command in [`known`](super::known), with the arguments and values it has there: what a
+//! * a command in [`known`], with the arguments and values it has there: what a
 //!   slicer writes for Klipper; or
 //! * a macro that the printer itself says it has, whose name is shown on the card.
 //!

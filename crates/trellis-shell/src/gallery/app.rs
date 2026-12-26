@@ -714,6 +714,7 @@ pub fn run_drawer(
         action: ChatAction::Toggle,
         blackout: None,
         locked: None,
+        held_ms: None,
     };
     let display = wayland_socket.map_or_else(
         || std::env::var("WAYLAND_DISPLAY").unwrap_or_default(),

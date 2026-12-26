@@ -162,6 +162,30 @@ fn a_conversation_started_elsewhere_is_announced() -> TestResult {
     Ok(())
 }
 
+/// A terminal starts another one while the answer comes: the panel knows its own by the number
+/// `trellis-ai` said, not by what is in the folder when the answer is over.
+#[test]
+fn a_conversation_started_during_the_answer_is_not_taken_for_its_own() -> TestResult {
+    let h = Harness::start("idle-during", "", REPLY)?;
+    let dir = h.dir.join(".local/state/trellis/ai");
+    h.used("", 0)?;
+    std::fs::write(dir.join(LAST_USED_FILE), stamp(SystemTime::now(), 1))?;
+    h.open()?;
+    h.type_text("slow")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.dir.join("provider").exists()));
+    // For the panel to read the number.
+    thread::sleep(Duration::from_secs(1));
+    // A terminal puts it away and starts another one.
+    h.used(PREVIOUS_DIR, 0)?;
+    let away = dir.join(PREVIOUS_DIR).join(LAST_USED_FILE);
+    std::fs::write(away, stamp(SystemTime::now(), 1))?;
+    std::fs::write(dir.join(LAST_USED_FILE), stamp(SystemTime::now(), 2))?;
+    std::fs::write(h.dir.join("go"), "")?;
+    assert!(h.says_so(), "a newer one");
+    Ok(())
+}
+
 /// A workshop chat is one conversation per folder, however long ago it was used.
 #[test]
 fn a_workshop_chat_does_not_end_by_itself() -> TestResult {
