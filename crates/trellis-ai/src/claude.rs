@@ -69,7 +69,7 @@ use crate::mcp_config::{McpConfig, ServerEntry};
 use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
-    system_prompt,
+    system_prompt, with_tone,
 };
 use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
 use crate::watch::Watch;
@@ -120,6 +120,8 @@ pub struct ClaudeProvider {
     pub model: Option<String>,
     /// Tools the user puts up with although Trellis did not ask for them (`accept_tools`).
     pub accept_tools: Vec<String>,
+    /// The tone the user chose for replies, with its limits. A workshop chat does not have it.
+    pub tone: Option<String>,
 }
 
 impl ClaudeProvider {
@@ -132,6 +134,7 @@ impl ClaudeProvider {
             workshop: None,
             model: None,
             accept_tools: Vec::new(),
+            tone: None,
         }
     }
 
@@ -157,7 +160,7 @@ impl ClaudeProvider {
     /// What the model is told.
     fn prompt(&self) -> String {
         self.workshop.as_ref().map_or_else(
-            || system_prompt(&self.desktop.actions),
+            || with_tone(system_prompt(&self.desktop.actions), self.tone.as_deref()),
             |workshop| workshop.prompt().to_owned(),
         )
     }
@@ -461,6 +464,27 @@ mod tests {
         assert_eq!(after(&args, "--resume"), Some("abc"));
         assert_eq!(after(&args, "--model"), Some("opus"));
         Ok(())
+    }
+
+    #[test]
+    fn a_tone_comes_after_the_rules_and_not_in_a_workshop_chat() {
+        let desktop = DesktopServer {
+            program: "x".into(),
+            args: Vec::new(),
+            question: None,
+            actions: Vec::new(),
+        };
+        let mut provider = ClaudeProvider::new("claude".into(), desktop);
+        let plain = provider.prompt();
+        provider.tone = Some("Dry.".to_owned());
+        assert_eq!(provider.prompt(), format!("{plain}\n\nDry."));
+        provider.workshop = Some(WorkshopServer {
+            program: "x".into(),
+            args: Vec::new(),
+            tools: Vec::new(),
+            question: None,
+        });
+        assert!(!provider.prompt().contains("Dry."));
     }
 
     #[test]

@@ -195,6 +195,13 @@ fn show(voice: &Voice) -> String {
         }
         let _ = write!(out, "\n          {}{}\n", field.about, limits(field));
     }
+    if !voice.style.is_empty() {
+        let _ = write!(
+            out,
+            "\nWay of talking, for the AI if you switch that on in trellis-settings:\n          {}\n",
+            voice.style
+        );
+    }
     out
 }
 
@@ -241,10 +248,6 @@ mod tests {
     use crate::testing::Dir;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    fn owned(name: &str) -> Option<String> {
-        Some(name.to_owned())
-    }
 
     #[test]
     fn a_voice_is_chosen_changed_and_put_back() -> TestResult {
@@ -296,8 +299,8 @@ mod tests {
             new: "Night".into(),
         })?;
         say(VoiceCommand::Reset {
-            voice: owned("night"),
-            key: owned("speed"),
+            voice: Some("night".to_owned()),
+            key: Some("speed".to_owned()),
         })?;
         assert_eq!(store.voices()?.active().changed, ["mix"]);
         assert_eq!(
@@ -320,7 +323,7 @@ mod tests {
             run(
                 &store,
                 VoiceCommand::Sample {
-                    name: owned("doll"),
+                    name: Some("doll".to_owned()),
                     text,
                 },
             )
@@ -330,7 +333,7 @@ mod tests {
         };
         assert_eq!(profile.voice, "af_jessica");
         assert!(text.starts_with("Hi, best friend!"));
-        let Outcome::Sample(_, text) = sample(owned("Hello."))? else {
+        let Outcome::Sample(_, text) = sample(Some("Hello.".to_owned()))? else {
             return Err("a sample".into());
         };
         assert_eq!(text, "Hello.");

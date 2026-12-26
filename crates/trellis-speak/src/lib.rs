@@ -14,6 +14,7 @@
 //! - [`profile`], [`built_in`], [`cast`]: what makes a voice, those that come with the program, and
 //!   the model's own.
 //! - [`voices`], [`store`]: the user's choice and changes, their file (`voices.toml`) and undo.
+//! - [`style`]: a voice's way of talking, for the AI, if the user switched that on.
 //! - [`command`]: `trellis-speak list`, `use`, `set`, `sample` and the rest.
 //! - [`effect`], [`pitch`]: the robot effect. It needs only samples.
 //! - [`settings`] and [`lexicon`]: what a running voice goes by: the chosen voice, or that of
@@ -64,6 +65,7 @@ pub mod quiet;
 pub mod settings;
 pub mod share;
 pub mod store;
+pub mod style;
 #[cfg(test)]
 mod testing;
 pub mod units;

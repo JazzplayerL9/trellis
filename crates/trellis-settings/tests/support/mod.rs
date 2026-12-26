@@ -120,6 +120,19 @@ impl Window {
         self.words().iter().any(|word| word.contains(text))
     }
 
+    /// Everything with a name or a value, and where it is.
+    pub fn places(&self) -> Vec<(String, Rect)> {
+        let named = |node: &Node| {
+            // The text inside a box may be longer than the box.
+            if node.role() == Role::TextRun {
+                return None;
+            }
+            let name = node.label().or_else(|| node.value())?.to_owned();
+            Some((name, rect(node.bounds()?)))
+        };
+        self.nodes.iter().filter_map(named).collect()
+    }
+
     /// Where the control called `label` is.
     pub fn find(&self, label: &str) -> Result<Rect, String> {
         let is = |node: &&Node| {
@@ -130,12 +143,7 @@ impl Window {
         let bounds = node
             .and_then(Node::bounds)
             .ok_or_else(|| format!("no \"{label}\" among {:?}", self.words()))?;
-        #[allow(clippy::cast_possible_truncation)]
-        let at = |x: f64, y: f64| pos2(x as f32, y as f32);
-        Ok(Rect::from_min_max(
-            at(bounds.x0, bounds.y0),
-            at(bounds.x1, bounds.y1),
-        ))
+        Ok(rect(bounds))
     }
 
     fn button(&mut self, at: Pos2, pressed: bool) {
@@ -170,17 +178,40 @@ impl Window {
     ) -> Result<(), String> {
         let slider = self.find(label)?;
         self.steps += 1;
-        let at = |part: f32| pos2(slider.left() + slider.width() * part, slider.center().y);
+        let at = |part: f32| {
+            pos2(
+                slider.width().mul_add(part, slider.left()),
+                slider.center().y,
+            )
+        };
         self.frame(vec![Event::PointerMoved(at(0.5))]);
         self.button(at(0.5), true);
         for step in [0.3, 0.7, 1.0] {
             let along = (part - 0.5).mul_add(step, 0.5);
             self.frame(vec![Event::PointerMoved(at(along))]);
+            self.trace(label);
         }
         between(self);
         self.button(at(part), false);
+        self.trace(label);
         self.settle();
         Ok(())
+    }
+
+    fn trace(&self, label: &str) {
+        for node in &self.nodes {
+            if node.label() == Some(label) || node.role() == Role::SpinButton {
+                eprintln!(
+                    "TRACE {:?} {:?} {:?} {:?} {:?}",
+                    node.role(),
+                    node.label(),
+                    node.value(),
+                    node.numeric_value(),
+                    node.bounds()
+                );
+            }
+        }
+        eprintln!("TRACE --");
     }
 
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
@@ -247,12 +278,21 @@ impl Window {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]
+const fn rect(bounds: egui::accesskit::Rect) -> Rect {
+    Rect {
+        min: pos2(bounds.x0 as f32, bounds.y0 as f32),
+        max: pos2(bounds.x1 as f32, bounds.y1 as f32),
+    }
+}
+
 /// Draws one triangle with the texture and the colours of its corners.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
+#[allow(clippy::many_single_char_names)] // corners, and places in a texture
 fn triangle(canvas: &mut Picture, texture: &Picture, clip: Rect, corners: [Vertex; 3]) {
     let [a, b, c] = corners;
     let side =

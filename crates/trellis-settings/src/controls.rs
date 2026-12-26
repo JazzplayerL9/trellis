@@ -5,7 +5,7 @@ use serde_json::Value;
 use trellis_proto::settings_field::{Field, Kind};
 
 /// What the user did to a control.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Edit {
     /// Moving it still: show this, but do not save it yet.
     Moving(Value),

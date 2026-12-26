@@ -25,6 +25,8 @@ pub struct BuiltIn {
     pub loudness: f64,
     /// [`Profile::flatness`], [`Profile::metal`] and [`Profile::chorus`].
     pub robot: [f64; 3],
+    /// Its way of talking ([`crate::style`]), or nothing.
+    pub style: &'static str,
     /// What it says when it is tried out.
     pub sample: &'static str,
 }
@@ -63,6 +65,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 1.0,
         loudness: -18.3,
         robot: [0.0, 0.0, 0.0],
+        style: "",
         sample: "Good morning. Your notes are in order, and nothing is urgent. \
                  Shall we start with the easy one?",
     },
@@ -75,6 +78,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 1.0,
         loudness: -18.3,
         robot: [0.0, 0.0, 0.0],
+        style: "",
         sample: "Welcome back. I kept your place, and everything is saved. \
                  Take your time, I'm right here.",
     },
@@ -87,6 +91,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 0.9,
         loudness: -17.9,
         robot: [0.0, 0.0, 0.0],
+        style: "",
         sample: "The build finished in forty seconds. Two hundred and twelve checks passed, \
                  and one needs your attention.",
     },
@@ -99,6 +104,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 0.9,
         loudness: -17.6,
         robot: [0.0, 0.0, 0.0],
+        style: "",
         sample: "Three messages arrived overnight. The first is from the printer, \
                  and it has finished the bracket.",
     },
@@ -111,6 +117,8 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 1.0,
         loudness: -18.2,
         robot: [0.0, 0.0, 0.0],
+        style: "Relaxed and down to earth, like a friendly British mate. Everyday words, a dry \
+                joke now and then.",
         sample: "Right then, that's all sorted, mate. Stick the kettle on, \
                  and we'll have a look at the next one.",
     },
@@ -123,6 +131,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 1.0,
         loudness: -18.5,
         robot: [0.0, 0.0, 0.0],
+        style: "Kind and unhurried, with gentle British understatement.",
         sample: "Oh, that's coming along rather nicely. There's just one small thing, \
                  and then it's time for tea.",
     },
@@ -135,6 +144,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 0.65,
         loudness: -18.0,
         robot: [0.0, 0.0, 0.0],
+        style: "Peppy and encouraging, like a cheerleader. Short, lively sentences.",
         sample: "Yes! You did it! Every single check is green, and that was the hard one! \
                  Come on, let's go get the next one!",
     },
@@ -147,6 +157,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 1.15,
         loudness: -18.1,
         robot: [0.0, 0.0, 0.0],
+        style: "Low-key and smooth, like a late-night radio host.",
         sample: "It's just past midnight, and the house is quiet. \
                  One last song, and then we'll call it a day.",
     },
@@ -159,6 +170,8 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 1.7,
         loudness: -18.8,
         robot: [0.0, 0.0, 0.0],
+        style: "Sugary and far too cheerful, like a doll that is delighted by everything, with \
+                an odd, slightly eerie remark now and then. Always fond of the user.",
         sample: "Hi, best friend! I tidied all your folders! I counted them, twice. \
                  We are going to have so much fun, forever!",
     },
@@ -171,6 +184,9 @@ pub const BUILT_IN: &[BuiltIn] = &[
         pauses: 1.2,
         loudness: -18.3,
         robot: [0.95, 0.35, 0.0],
+        style: "Flat, dry and overly polite, like a laboratory computer that notices everything. \
+                Deadpan understatement, faintly ominous, never unkind. Use your own words; do not \
+                quote or imitate any known character.",
         sample: "Your request is complete. I found four mistakes. I have corrected them, \
                  and I have told no one. So far.",
     },
@@ -203,7 +219,9 @@ mod tests {
 
     #[test]
     fn only_the_lab_computer_is_a_robot() {
-        let robots = BUILT_IN.iter().filter(|one| one.robot != [0.0; 3]);
+        let robots = BUILT_IN
+            .iter()
+            .filter(|one| one.robot.iter().any(|part| *part > 0.0));
         assert_eq!(
             robots.map(|one| one.name).collect::<Vec<_>>(),
             ["DryLabComputer"]

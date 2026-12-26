@@ -70,12 +70,20 @@ impl Pages {
                 }
             });
         }
-        let frame = Frame::central_panel(ui.style()).inner_margin(Margin::same(20));
+        let frame = Frame::central_panel(ui.style()).inner_margin(Margin {
+            right: 4,
+            ..Margin::same(20)
+        });
+        // Room for the scroll bar, so that it covers nothing.
+        let beside = Frame::NONE.inner_margin(Margin {
+            right: 16,
+            ..Margin::ZERO
+        });
         CentralPanel::default().frame(frame).show(ui, |ui| {
             if let Some(page) = self.pages.get_mut(self.open) {
                 ScrollArea::vertical()
                     .auto_shrink(false)
-                    .show(ui, |ui| page.show(ui));
+                    .show(ui, |ui| beside.show(ui, |ui| page.show(ui)));
             }
         });
     }

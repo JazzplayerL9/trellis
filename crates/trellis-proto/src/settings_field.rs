@@ -294,15 +294,18 @@ mod tests {
                 Kind::Other
             );
         }
-        assert!(fields_of(&schema, &["ai", "nothing"]).is_empty());
-        assert!(fields_of(&schema, &["ai", "voice", "threads"]).is_empty());
+        assert_eq!(fields_of(&schema, &["ai", "nothing"]), [] as [Field; 0]);
+        assert_eq!(
+            fields_of(&schema, &["ai", "voice", "threads"]),
+            [] as [Field; 0]
+        );
         Ok(())
     }
 
     #[test]
     fn a_schema_that_refers_to_itself_ends() {
         let schema = serde_json::json!({ "$ref": "#" });
-        assert!(fields_of(&schema, &[]).is_empty());
-        assert!(fields_of(&Value::Null, &["a"]).is_empty());
+        assert_eq!(fields_of(&schema, &[]), [] as [Field; 0]);
+        assert_eq!(fields_of(&Value::Null, &["a"]), [] as [Field; 0]);
     }
 }

@@ -572,6 +572,15 @@ mix = [{ voice = "am_michael", amount = 0.3 }]
 | `accent` | `own`, `american`, `british` | How words are pronounced |
 | `flatness`, `metal`, `chorus` | 0 to 1 | The robot effect: no melody, a metal box, several voices. All 0 is off, and leaves the sound untouched |
 
+**Way of talking.** Most voices also have a short note about tone, such as "Low-key and smooth, like a
+late-night radio host". It is only shown until you switch on "The AI talks this way, too"; then it is
+added to the AI's instructions, for Claude, Gemini and a local model, from your next message on. The
+page shows the exact words, and you can write your own (300 characters, one line). The AI is told that
+the note is about tone only, and that facts, numbers, warnings, errors, approvals and safety are said
+plainly. An AI may not always keep to that; approval cards and permissions do not depend on it.
+Workshop chats and Conjure never get the note. No command sets the note or the switch; only `undo` can bring back what you had before. In the file
+they are `style` in a voice and `ai_talks_this_way` at the top.
+
 If you have a `~/.config/cadenzia/say.conf` (arguments of cadenzia's `speak`, one per line), its voice
 goes on speaking until you choose another, and is in the list as "My voice". Trellis never writes to
 that file. Its `--model`, `--voices` and `--threads` count whichever voice is chosen. Pronunciations

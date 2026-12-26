@@ -314,6 +314,13 @@ fn ai_config() -> AiConfig {
     })
 }
 
+/// The tone the user switched on for replies in the voice settings, with its limits. A voices
+/// file with a mistake in it means none.
+fn tone() -> Option<String> {
+    let store = trellis_speak::store::Store::new(trellis_speak::store::Places::standard());
+    trellis_speak::style::for_ai(&store.voices().ok()?)
+}
+
 /// The question: `words`, or stdin if there are none or only `-`.
 fn question(words: &[String]) -> Result<String, String> {
     let prompt = if words.is_empty() || words == ["-"] {
@@ -752,6 +759,10 @@ impl Providers {
         let mut local = LocalProvider::new(config.local.endpoint.clone(), desktop.clone());
         local.model.clone_from(&config.local.model);
         local.max_tool_rounds = config.local.max_tool_rounds;
+        let tone = tone();
+        claude.tone.clone_from(&tone);
+        gemini.tone.clone_from(&tone);
+        local.tone = tone;
         Self {
             claude,
             gemini,

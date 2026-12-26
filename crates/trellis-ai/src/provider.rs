@@ -78,6 +78,16 @@ pub fn system_prompt(actions: &[ActionGroup]) -> String {
     prompt
 }
 
+/// `prompt`, followed by the `tone` the user chose for replies, if any. It comes last and brings
+/// its own limits ([`trellis_speak::style`]); it is nowhere else among the instructions.
+#[must_use]
+pub fn with_tone(prompt: String, tone: Option<&str>) -> String {
+    match tone {
+        Some(tone) => format!("{prompt}\n\n{tone}"),
+        None => prompt,
+    }
+}
+
 /// Something the brain did, in order. Provider-neutral: every provider maps its own stream
 /// onto these.
 #[derive(Debug, Clone, PartialEq)]

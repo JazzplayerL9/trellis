@@ -47,13 +47,14 @@ impl eframe::App for App {
 /// for tests and development.
 fn own_program(name: &str, variable: &str) -> PathBuf {
     let named = std::env::var_os(variable).filter(|path| !path.is_empty());
-    named.map(PathBuf::from).unwrap_or_else(|| {
-        std::env::current_exe()
-            .ok()
-            .map(|exe| exe.with_file_name(name))
-            .filter(|path| path.is_file())
-            .unwrap_or_else(|| PathBuf::from(name))
-    })
+    if let Some(named) = named {
+        return named.into();
+    }
+    let beside = std::env::current_exe().map(|exe| exe.with_file_name(name));
+    beside
+        .ok()
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| name.into())
 }
 
 fn voice_page(ctx: &egui::Context) -> VoicePage {
@@ -80,7 +81,7 @@ fn main() -> ExitCode {
             .with_title("Settings")
             .with_app_id("trellis-settings")
             .with_inner_size([860.0, 700.0])
-            .with_min_inner_size([560.0, 360.0]),
+            .with_min_inner_size([480.0, 360.0]),
         ..eframe::NativeOptions::default()
     };
     let shown = eframe::run_native(

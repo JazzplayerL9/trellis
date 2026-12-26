@@ -22,6 +22,9 @@ use trellis_speak::store::{Places, Store};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// No samples at all.
+const SILENCE: [(String, f64); 0] = [];
+
 /// A private folder, removed even when the test fails.
 struct Dir(PathBuf);
 
@@ -51,6 +54,13 @@ impl Speaker for Heard {
 }
 
 impl Heard {
+    fn first(&self) -> Result<(String, f64), String> {
+        self.samples()
+            .into_iter()
+            .next()
+            .ok_or_else(|| "silence".to_owned())
+    }
+
     /// Texts and speeds of all samples; a stop is an empty text.
     fn samples(&self) -> Vec<(String, f64)> {
         let asked = self.asked.borrow();
@@ -88,6 +98,10 @@ impl Rig {
     }
 
     fn open_with(&self, setup: &str, theme: &ThemeConfig) -> Window {
+        self.open_sized(setup, theme, vec2(860.0, 700.0))
+    }
+
+    fn open_sized(&self, setup: &str, theme: &ThemeConfig, size: egui::Vec2) -> Window {
         let have = Rc::clone(&self.have);
         let outside = Outside {
             speaker: Box::new(self.heard.clone()),
@@ -95,7 +109,7 @@ impl Rig {
             have_files: Box::new(move || have.get()),
         };
         let page = VoicePage::new(self.store(), outside);
-        Window::new(Pages::new(vec![Box::new(page)]), vec2(860.0, 700.0), theme)
+        Window::new(Pages::new(vec![Box::new(page)]), size, theme)
     }
 
     fn open(&self) -> Window {
@@ -164,8 +178,8 @@ fn a_value_is_dragged_heard_once_and_set_back() -> TestResult {
     let mut window = rig.open();
     window.click("Advanced")?;
     window.shot("4-advanced")?;
-    window.drag("Speed", 0.8, |_| {
-        assert!(rig.heard.samples().is_empty(), "not while it moves");
+    window.drag("Speed", 0.6, |_| {
+        assert_eq!(rig.heard.samples(), SILENCE, "not while it moves");
         let saved = rig.store().voices().map(|v| v.active().changed);
         assert_eq!(saved, Ok(Vec::new()));
     })?;
@@ -173,13 +187,52 @@ fn a_value_is_dragged_heard_once_and_set_back() -> TestResult {
     let speed = rig.store().voices()?.active().profile.speed;
     assert!(speed > 1.4 && speed < 1.9, "{speed}");
     assert_eq!(rig.heard.samples().len(), 1);
-    assert!((rig.heard.samples()[0].1 - speed).abs() < 1e-9);
+    assert!((rig.heard.first()?.1 - speed).abs() < 1e-9);
     window.shot("5-changed")?;
     window.click("Reset Speed")?;
-    assert!(rig.store().voices()?.active().changed.is_empty());
+    assert_eq!(rig.store().voices()?.active().changed, [] as [String; 0]);
     assert!(window.find("Reset Speed").is_err());
     window.click("Undo")?;
     assert!((rig.store().voices()?.active().profile.speed - speed).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn the_ai_talks_like_the_voice_only_when_that_is_switched_on() -> TestResult {
+    let rig = Rig::new("tone")?;
+    let size = vec2(860.0, 1000.0);
+    let mut window = rig.open_sized("/nonexistent/setup", &ThemeConfig::default(), size);
+    let told = || {
+        rig.store()
+            .voices()
+            .map(|v| trellis_speak::style::for_ai(&v))
+    };
+    window.click("British Mate")?;
+    assert_eq!(told()?, None);
+    assert!(
+        window.reads("The AI would be told: \u{201c}Relaxed"),
+        "read before it is switched on"
+    );
+    window.click("The AI talks this way, too")?;
+    assert!(told()?.is_some_and(|t| t.contains("Relaxed")));
+    assert!(window.reads("The AI is told: \u{201c}Relaxed"));
+    window.shot("13-the-ai-too")?;
+    // Words of one's own, kept when another voice is clicked, and with the right voice.
+    window.click("Advanced")?;
+    let note = rig.store().voices()?.active().style;
+    window.click(&note)?;
+    window.key(Key::A, Modifiers::COMMAND);
+    window.write("Brief and \"dry\".");
+    window.shot("14-own-words")?;
+    window.click("Teatime Brit")?;
+    let voices = rig.store().voices()?;
+    assert_eq!(
+        voices.get("BritishMate").map(|v| v.style).as_deref(),
+        Some("Brief and 'dry'.")
+    );
+    assert!(told()?.is_some_and(|t| t.contains("understatement")));
+    window.click("The AI talks this way, too")?;
+    assert_eq!(told()?, None);
     Ok(())
 }
 
@@ -237,7 +290,7 @@ fn missing_files_are_one_click_away_and_said_beforehand() -> TestResult {
     );
     window.shot("9-no-files")?;
     window.click("Sugar Doll")?;
-    assert!(rig.heard.samples().is_empty());
+    assert_eq!(rig.heard.samples(), SILENCE);
     window.click("Get the voice")?;
     assert!(window.reads("Getting the voice") && window.find("Get the voice").is_err());
     window.shot("10-getting")?;
@@ -249,7 +302,7 @@ fn missing_files_are_one_click_away_and_said_beforehand() -> TestResult {
         window.settle();
     }
     assert!(
-        rig.heard.samples()[0].0.starts_with("Hi, best friend!"),
+        rig.heard.first()?.0.starts_with("Hi, best friend!"),
         "it is heard by itself"
     );
     assert!(!window.reads("120 MB"));
@@ -289,5 +342,27 @@ fn it_can_be_read_in_a_light_theme_too() -> TestResult {
     let mut window = rig.open_with("/nonexistent/setup", &theme);
     window.click("Advanced")?;
     assert!(window.shot("12-light")? > 50);
+    Ok(())
+}
+
+#[test]
+fn everything_fits_into_a_narrow_window_and_a_wide_one() -> TestResult {
+    for (width, shot) in [
+        (480.0, "15-narrow"),
+        (860.0, "16-wide"),
+        (1600.0, "17-wider"),
+    ] {
+        let rig = Rig::new(shot)?;
+        let size = vec2(width, 1000.0);
+        let mut window = rig.open_sized("/nonexistent/setup", &ThemeConfig::default(), size);
+        window.click("Advanced")?;
+        window.shot(shot)?;
+        for (word, place) in window.places() {
+            assert!(
+                place.left() >= 0.0 && place.right() <= width,
+                "{width}: {word} {place}"
+            );
+        }
+    }
     Ok(())
 }

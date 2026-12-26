@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(other.voices()?.active().changed, ["speed"]);
         assert_eq!(other.last_change().as_deref(), Some("the speed"));
         assert_eq!(other.undo()?, "the speed");
-        assert!(store.voices()?.active().changed.is_empty());
+        assert_eq!(store.voices()?.active().changed, [] as [String; 0]);
         assert_eq!(store.undo()?, "the voice");
         assert!(
             !store.places().voices.exists(),
@@ -363,10 +363,8 @@ mod tests {
             std::fs::read_to_string(&store.places().voices)?,
             "active = 5\n"
         );
-        let (first, _) = (
-            store.set_aside()?,
-            std::fs::write(&store.places().voices, "[")?,
-        );
+        let first = store.set_aside()?;
+        std::fs::write(&store.places().voices, "[")?;
         let second = store.set_aside()?;
         assert_ne!(first, second);
         assert_eq!(std::fs::read_to_string(first)?, "active = 5\n");

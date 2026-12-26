@@ -23,10 +23,8 @@ pub type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 #[must_use]
 pub fn found(places: &Places, env: Env<'_>) -> bool {
     let (model, voices) = named_files(places);
-    let elsewhere = search(env);
-    [model, voices]
-        .into_iter()
-        .all(|named| named.is_some_and(|file| file.is_file()) || elsewhere)
+    let is_there = |named: Option<PathBuf>| named.is_some_and(|file| file.is_file());
+    (is_there(model) && is_there(voices)) || search(env)
 }
 
 fn search(env: Env<'_>) -> bool {

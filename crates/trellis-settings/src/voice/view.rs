@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use trellis_proto::settings_field::{Field, Kind};
 use trellis_speak::cast::label;
 use trellis_speak::profile::{MOST_MIXED, Mix, Profile, fields};
+use trellis_speak::style::clean;
 use trellis_speak::voices::{Origin, Voice};
 
 use super::{Naming, VoicePage};
@@ -15,6 +16,9 @@ use crate::controls::{Edit, name, pick, reset_button, row, slide};
 
 /// How wide the list of voices is.
 const LIST: f32 = 290.0;
+
+/// In a window narrower than this, the voice is below the list instead of beside it.
+const BESIDE: f32 = 720.0;
 
 /// Draws the page.
 pub fn show(page: &mut VoicePage, ui: &mut Ui) {
@@ -40,8 +44,15 @@ pub fn show(page: &mut VoicePage, ui: &mut Ui) {
     }
     ui.add_space(4.0);
     let all = ui.available_rect_before_wrap();
+    if all.width() < BESIDE {
+        // What was chosen comes first: the list is long.
+        details(page, ui);
+        ui.add_space(12.0);
+        list(page, ui);
+        return;
+    }
     let mut left = all;
-    left.set_width(LIST.min(all.width() * 0.45));
+    left.set_width(LIST);
     let mut right = all;
     right.min.x = left.max.x + 24.0;
     let mut end = all.min.y;
@@ -167,6 +178,8 @@ fn details(page: &mut VoicePage, ui: &mut Ui) {
     ui.add_space(6.0);
     keep(page, ui);
     ui.add_space(6.0);
+    talking(page, ui);
+    ui.add_space(6.0);
     CollapsingHeader::new("Advanced")
         .default_open(false)
         .show_unindented(ui, |ui| advanced(page, ui));
@@ -191,7 +204,11 @@ fn test_box(page: &mut VoicePage, ui: &mut Ui) {
             response.request_focus();
         }
         let label = if page.is_speaking() { "Stop" } else { "Test" };
-        let pressed = ui.add_sized([button, 32.0], Button::new(label)).clicked();
+        let pressed = ui
+            .add_enabled_ui(page.have_files, |ui| {
+                ui.add_sized([button, 32.0], Button::new(label)).clicked()
+            })
+            .inner;
         if pressed && page.is_speaking() {
             page.stop();
         } else if pressed || enter {
@@ -237,7 +254,7 @@ fn keep(page: &mut VoicePage, ui: &mut Ui) {
                 page.delete();
             }
         }
-        if !page.active.changed.is_empty()
+        if (!page.active.changed.is_empty() || page.active.style_changed)
             && page.active.origin != Origin::Own
             && ui
                 .button("Reset all")
@@ -245,6 +262,55 @@ fn keep(page: &mut VoicePage, ui: &mut Ui) {
                 .clicked()
         {
             page.reset(None);
+        }
+    });
+}
+
+/// The switch that lets the AI talk like the voice, with the very words it is told.
+fn talking(page: &mut VoicePage, ui: &mut Ui) {
+    let mut on = page.voices.ai_talks_this_way();
+    if ui.checkbox(&mut on, "The AI talks this way, too").changed() {
+        page.let_ai_talk(on);
+    }
+    let note = &page.active.style;
+    let says = match (note.is_empty(), on) {
+        (true, _) => "This voice has no way of talking. You can write one under Advanced.".into(),
+        (false, true) => format!("The AI is told: \u{201c}{note}\u{201d}"),
+        (false, false) => format!("The AI would be told: \u{201c}{note}\u{201d}"),
+    };
+    ui.small(says);
+    ui.small(
+        "Tone only. Facts, warnings and approvals stay plain. It counts from your next message.",
+    );
+}
+
+/// The way of talking as text to change.
+fn note(page: &mut VoicePage, ui: &mut Ui) {
+    ui.add_space(6.0);
+    ui.label("Way of talking").on_hover_text(
+        "What the AI is told about its tone, if you let it talk this way. It changes nothing \
+         about the sound.",
+    );
+    let name = page.active.name.clone();
+    let typed = page.note.as_ref().filter(|(of, _)| *of == name);
+    let mut text = typed.map_or_else(|| page.active.style.clone(), |(_, text)| text.clone());
+    let edit = TextEdit::multiline(&mut text)
+        .hint_text("For example: Calm and brief, with a dry joke now and then.")
+        .desired_rows(2)
+        .return_key(None)
+        .desired_width(f32::INFINITY);
+    let response = ui.add(edit);
+    if response.changed() {
+        page.note = Some((name, clean(&text)));
+    }
+    ui.horizontal(|ui| {
+        let waiting = page.note.is_some();
+        let save = ui.add_enabled(waiting, Button::new("Save way of talking"));
+        if save.clicked() || (waiting && response.lost_focus()) {
+            page.save_note();
+        }
+        if page.active.style_changed && reset_button(ui, "Way of talking") {
+            page.reset_note();
         }
     });
 }
@@ -277,6 +343,7 @@ fn advanced(page: &mut VoicePage, ui: &mut Ui) {
         Some((key, Edit::Reset)) => page.reset(Some(key)),
         None => {}
     }
+    note(page, ui);
 }
 
 /// The voices mixed in: who and how much, and an empty place for one more.
@@ -289,7 +356,7 @@ fn mix(ui: &mut Ui, field: &Field, profile: &Profile, changed: bool) -> Option<E
         let places = profile.mix.len().saturating_add(1).min(MOST_MIXED);
         for n in 0..places.max(profile.mix.len()) {
             let here = profile.mix.get(n);
-            ui.horizontal(|ui| {
+            ui.vertical(|ui| {
                 let mut choices = vec![nobody.clone()];
                 choices.extend(
                     all.iter()

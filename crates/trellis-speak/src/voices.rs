@@ -11,6 +11,9 @@
 //! pauses = 1.4
 //! ```
 //!
+//! A voice can also have a `style`, a way of talking, and `ai_talks_this_way = true` lets the AI
+//! have it; see [`crate::style`]. Both are changed in the settings window only.
+//!
 //! Only differences are written down. So every value can be set back by leaving it out, and a
 //! voice that comes with the program goes on improving with it. Without an `active` voice the one
 //! from `say.conf` speaks ([`MY_VOICE`]), as it did before there were profiles, or else the first
@@ -25,6 +28,7 @@ use serde_json::Value;
 
 use crate::built_in::BUILT_IN;
 use crate::profile::{Profile, check, field};
+use crate::style::check_note;
 
 /// What the voice from `say.conf` is called.
 pub const MY_VOICE: &str = "My voice";
@@ -45,6 +49,9 @@ struct Entry {
     /// The voice that comes with the program it started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     based_on: Option<String>,
+    /// Its way of talking, if that is not the original one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    style: Option<String>,
     /// The values that differ, by their key in [`Profile`].
     #[serde(flatten)]
     values: BTreeMap<String, Value>,
@@ -56,6 +63,9 @@ struct Entry {
 struct Contents {
     #[serde(skip_serializing_if = "Option::is_none")]
     active: Option<String>,
+    /// Whether the AI talks in the way of the active voice.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ai_talks_this_way: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     voices: BTreeMap<String, Entry>,
 }
@@ -86,6 +96,10 @@ pub struct Voice {
     pub original: Profile,
     /// The keys of the values that differ from that.
     pub changed: Vec<String>,
+    /// Its way of talking, or nothing; see [`crate::style`].
+    pub style: String,
+    /// Whether the user changed that.
+    pub style_changed: bool,
     /// What it says when it is tried out.
     pub sample: String,
 }
@@ -157,6 +171,7 @@ impl Voices {
                     "there is no \"{base}\" it could be based on."
                 )));
             }
+            check_note(entry.style.as_deref().unwrap_or_default()).map_err(inside)?;
             let original = voices.original(name).unwrap_or_default();
             merge(&original, &entry.values).map_err(inside)?;
         }
@@ -217,6 +232,10 @@ impl Voices {
             profile: merge(&original, &values).unwrap_or_else(|_| original.clone()),
             original,
             changed: values.into_keys().collect(),
+            style: entry
+                .and_then(|e| e.style.clone())
+                .unwrap_or_else(|| built_in.map_or("", |one| one.style).to_owned()),
+            style_changed: entry.is_some_and(|e| e.style.is_some()),
             sample: built_in
                 .map_or(MY_VOICE_SAMPLE, |one| one.sample)
                 .to_owned(),
@@ -252,6 +271,8 @@ impl Voices {
             profile: Profile::default(),
             original: Profile::default(),
             changed: Vec::new(),
+            style: String::new(),
+            style_changed: false,
             sample: MY_VOICE_SAMPLE.to_owned(),
         })
     }
@@ -344,6 +365,8 @@ impl Voices {
             values.remove(&field(key)?.key);
         } else if let Some(key) = key {
             field(key)?;
+        } else if let Some(entry) = self.contents.voices.get_mut(name) {
+            entry.style = None;
         }
         self.put(name, values);
         Ok(())
@@ -351,15 +374,58 @@ impl Voices {
 
     /// Writes down the differences of `name`; none are no entry, except for the user's own.
     fn put(&mut self, name: &str, values: BTreeMap<String, Value>) {
-        if values.is_empty() && (name == MY_VOICE || is_built_in(name)) {
+        let entry = self.contents.voices.entry(name.to_owned()).or_default();
+        entry.values = values;
+        self.tidy(name);
+    }
+
+    /// Leaves out an entry that says nothing.
+    fn tidy(&mut self, name: &str) {
+        let empty = |entry: &Entry| entry.values.is_empty() && entry.style.is_none();
+        if (name == MY_VOICE || is_built_in(name))
+            && self.contents.voices.get(name).is_some_and(empty)
+        {
             self.contents.voices.remove(name);
-        } else {
-            self.contents
-                .voices
-                .entry(name.to_owned())
-                .or_default()
-                .values = values;
         }
+    }
+
+    /// Whether the user lets the AI talk in the way of the voice that speaks.
+    #[must_use]
+    pub const fn ai_talks_this_way(&self) -> bool {
+        self.contents.ai_talks_this_way
+    }
+
+    /// Lets the AI talk in the way of the voice that speaks, or no longer.
+    pub const fn let_ai_talk(&mut self, on: bool) {
+        self.contents.ai_talks_this_way = on;
+    }
+
+    /// Gives `name` a way of talking the user typed; empty is none.
+    ///
+    /// # Errors
+    /// A sentence if there is no such voice, or the note cannot be used.
+    pub fn set_style(&mut self, name: &str, note: &str) -> Result<(), String> {
+        self.known(name)?;
+        check_note(note)?;
+        self.reset_style(name)?;
+        if self.known(name)?.style != note {
+            let entry = self.contents.voices.entry(name.to_owned()).or_default();
+            entry.style = Some(note.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Gives `name` its original way of talking back.
+    ///
+    /// # Errors
+    /// A sentence if there is no such voice.
+    pub fn reset_style(&mut self, name: &str) -> Result<(), String> {
+        self.known(name)?;
+        if let Some(entry) = self.contents.voices.get_mut(name) {
+            entry.style = None;
+        }
+        self.tidy(name);
+        Ok(())
     }
 
     /// Keeps `from` under a new name, and chooses it. Changes to a voice that comes with the
@@ -392,6 +458,7 @@ impl Voices {
                 merge(&Profile::default(), &values)?;
                 Entry {
                     based_on: None,
+                    style: kept.style,
                     values,
                 }
             }
@@ -641,6 +708,29 @@ mod tests {
         );
         assert!(voices.rename("SugarDoll", "Doll").is_err());
         assert_eq!(read(&voices.to_text()?)?, voices);
+        Ok(())
+    }
+
+    #[test]
+    fn a_way_of_talking_is_kept_with_its_voice() -> Result<(), String> {
+        let mut voices = read("")?;
+        let came = voices.get("SugarDoll").ok_or("gone")?.style;
+        voices.set_style("SugarDoll", "Calm.")?;
+        assert_eq!(voices.to_text()?, "[voices.SugarDoll]\nstyle = \"Calm.\"\n");
+        // Changing a value leaves it alone, and so does setting that back.
+        voices.set("SugarDoll", "speed", 1.5.into())?;
+        voices.reset("SugarDoll", Some("speed"))?;
+        voices.save_as("SugarDoll", "Mine")?;
+        assert_eq!(voices.active().style, "Calm.");
+        assert_eq!(voices.get("SugarDoll").ok_or("gone")?.style, came);
+        voices.reset("Mine", None)?;
+        assert_eq!(voices.active().style, came);
+        voices.set_style("SugarDoll", &came)?;
+        assert!(!voices.get("SugarDoll").ok_or("gone")?.style_changed);
+        assert!(voices.set_style("SugarDoll", "a\nb").is_err());
+        // The switch belongs to no voice.
+        voices.let_ai_talk(true);
+        assert!(read(&voices.to_text()?)?.ai_talks_this_way());
         Ok(())
     }
 
