@@ -26,6 +26,7 @@ ALLOW = {
     "trellis-notify": {"trellis-draw"},
     "trellis-tray": {"trellis-draw"},
     "trellis-client": {"trellis-proto"},
+    "trellis-pointer": {"trellis-proto"},
     "trellis-mcp": {"trellis-client", "trellis-proto", "trellis-sandbox"},
     "trellis-rhai-host": {"trellis-proto"},
     "trellis-shot": {"trellis-client", "trellis-proto"},
@@ -37,7 +38,7 @@ ALLOW = {
         "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot", "trellis-workbench",
     },
     "trellis-boot-guard": {"trellis-proto"},
-    "trellis-comp": {"trellis-proto"},
+    "trellis-comp": {"trellis-pointer", "trellis-proto"},
     "trellis-shell": {
         "trellis-draw", "trellis-lock", "trellis-notify", "trellis-proto", "trellis-rhai-host",
         "trellis-tray",

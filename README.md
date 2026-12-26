@@ -15,6 +15,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 [Security and privacy](#security-and-privacy) · [Configuration](./docs/CONFIGURATION.md) ·
 [Status](./STATUS.md) · [Roadmap](./docs/ROADMAP.md)
 
+**Continuing the work?** Status, priorities and unfinished pieces are in the [tracker](https://github.com/JazzplayerL9/trellis/tree/handoff).
+
 ## What you can do with it
 
 - **Tile windows without a mouse.** Nine tags (workspaces) per screen, master-stack, one-window
@@ -129,6 +131,10 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+I` / `Super+D` | One more / one fewer window in the master area |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
+| `Super+Shift+Space` | Float this window, or put it back into the tiling |
+| `Super` + left mouse button | Move a floating window; swap a tiled one with the tile you drag it onto |
+| `Super` + right mouse button | Resize a floating window at the nearest corner or side; between tiles, move the divider |
+| `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
 | **Tags** | |
 | `Super+1` … `9` | Show a tag |
 | `Super+Ctrl+1` … `9` | Add a tag to the view, or remove it |
@@ -154,6 +160,9 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+E` | Log out, at once and without asking |
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
 | Volume, mute, microphone mute, brightness, play, next, previous, stop | What the key says, also while locked |
+| **On the cup in the bar** | |
+| Click | Stay awake: no idle lock, then no sleep either, then off |
+| Right-click | Its menu: for 30 minutes, 1 hour, 2 hours or no end; screen off; lock |
 | **On a widget** | |
 | Drag / right-click | Move it / its menu: keep in your tools, float, take off the screen |
 | **In the drawer** | |
@@ -172,7 +181,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Page Up` / `Page Down` | Scroll |
 | `Escape` | Close the panel |
 
-`Super+Shift+Space` (voice) and `Super+Shift+G` (change this app) are reserved and do nothing yet.
+`Super+Shift+G` (change this app) is reserved and does nothing yet.
 
 ## What works, and what is experimental
 
@@ -185,7 +194,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Bar, launcher, live settings, volume and brightness keys | Used daily |
 | `trellis-reload`, terminals that survive it | Used daily |
 | Lock screen with password and fingerprint, idle lock | Used daily |
-| Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit is only tested |
+| Stay-awake (sleep block, dark screen) | Seen working on hardware; its battery limit, times and the cup's clicks are only tested |
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
@@ -207,8 +216,8 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | `trellis-mcp` with other sandboxed MCP servers | Command line only; the AI does not use them |
 | `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
-**Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures, moving
-windows with the mouse, configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
+**Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures,
+configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
 **In progress:** 3D printers in workshop chats. See the [roadmap](./docs/ROADMAP.md).
@@ -349,6 +358,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-workbench` | The tools of a workshop chat: one project folder, and SolidCraft. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
+| `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |
 | `trellis-rhai-host` | The sandbox for widget scripts, and where widgets are stored. |
 | `trellis-boot-guard` | Boot fallback and the rescue console `trellis-rescue-tui`. |
 | `trellis-proto`, `trellis-client`, `trellis-test-support` | Shared types and settings, a small client, test helpers. |

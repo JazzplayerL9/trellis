@@ -3,9 +3,10 @@
 
 use std::error::Error;
 
+use trellis_proto::stay_awake::{AwakeStatus, StayAwakeLevel};
 use trellis_proto::{AiProviderMode, BatteryStatus, PowerProfile, VoiceState};
 
-use super::super::tooltip::{Target, left_edge, render_tooltip, target_at};
+use super::super::tooltip::{Target, left_edge, render_tooltip, target_at, tooltip_size};
 use super::super::{BarWidgetHit, hit_test_bar_widgets, render_bar_bgra};
 use super::*;
 use crate::canvas::Canvas;
@@ -35,6 +36,14 @@ fn snapshot() -> StateSnapshot {
     snap
 }
 
+fn awake(level: StayAwakeLevel) -> AwakeStatus {
+    AwakeStatus {
+        level,
+        sleep_inhibitor_held: level == StayAwakeLevel::Sleep,
+        ..AwakeStatus::default()
+    }
+}
+
 struct Shot {
     pixels: Vec<u8>,
     width: u32,
@@ -60,7 +69,7 @@ fn shoot(
     snap: &StateSnapshot,
     text: &TextRenderer,
     size: (u32, u32),
-    stay_awake: Option<&'static str>,
+    stay_awake: Option<&AwakeStatus>,
     tray: &[TrayItemView],
     hover: Option<u32>,
 ) -> Shot {
@@ -71,7 +80,7 @@ fn shoot_with_bell(
     snap: &StateSnapshot,
     text: &TextRenderer,
     (logical_w, scale): (u32, u32),
-    stay_awake: Option<&'static str>,
+    stay_awake: Option<&AwakeStatus>,
     tray: &[TrayItemView],
     hover: Option<u32>,
     notify: Option<Badge>,
@@ -102,9 +111,9 @@ fn shoot_with_bell(
 
 fn spans(r: &BarHitRegions) -> Result<[Span; 5], Box<dyn Error>> {
     Ok([
-        r.awake.ok_or("awake")?,
         r.ai.ok_or("ai")?,
         r.tools.ok_or("tools")?,
+        r.awake.ok_or("awake")?,
         r.audio.ok_or("audio")?,
         r.power.ok_or("power")?,
     ])
@@ -114,7 +123,17 @@ fn spans(r: &BarHitRegions) -> Result<[Span; 5], Box<dyn Error>> {
 fn hit_spans_touch_and_keep_their_place_at_every_scale() -> TestResult {
     let text = test_renderer()?;
     let snap = snapshot();
-    let at = |scale| shoot(&snap, &text, (1280, scale), Some("Awake"), &[], None).regions;
+    let at = |scale| {
+        shoot(
+            &snap,
+            &text,
+            (1280, scale),
+            Some(&awake(StayAwakeLevel::Idle)),
+            &[],
+            None,
+        )
+        .regions
+    };
     let one = spans(&at(1))?;
     for scale in [1, 2, 3] {
         let all = spans(&at(scale))?;
@@ -129,7 +148,7 @@ fn hit_spans_touch_and_keep_their_place_at_every_scale() -> TestResult {
                 "{a:?} {b:?}"
             );
         }
-        let [awake, ai, tools, audio, power] = all;
+        let [ai, tools, cup, audio, power] = all;
         assert!(tools.1 - tools.0 >= 32, "the icon-only target stays wide");
         let mid = |s: Span| f64::from(u32::midpoint(s.0, s.1));
         let regions = at(scale);
@@ -138,15 +157,12 @@ fn hit_spans_touch_and_keep_their_place_at_every_scale() -> TestResult {
             (audio, Some(BarWidgetHit::Audio)),
             (power, Some(BarWidgetHit::Power)),
             (ai, None),
-            (awake, None),
+            (cup, None),
         ] {
             assert_eq!(hit_test_bar_widgets(mid(span), &regions), hit);
         }
         assert_eq!(target_at(mid(ai), &regions), Some((Target::Ai, ai)));
-        assert_eq!(
-            target_at(mid(awake), &regions),
-            Some((Target::Awake, awake))
-        );
+        assert_eq!(target_at(mid(cup), &regions), Some((Target::Awake, cup)));
         assert_eq!(target_at(2.0, &regions), None);
         assert_eq!(target_at(f64::NAN, &regions), None);
     }
@@ -176,10 +192,19 @@ fn muting_does_not_move_the_volume_widget() -> TestResult {
 fn hover_highlights_only_the_clickable_widget_under_the_pointer() -> TestResult {
     let text = test_renderer()?;
     let snap = snapshot();
-    let shot = |hover| shoot(&snap, &text, (1280, 2), Some("Awake"), &[], hover);
+    let shot = |hover| {
+        shoot(
+            &snap,
+            &text,
+            (1280, 2),
+            Some(&awake(StayAwakeLevel::Idle)),
+            &[],
+            hover,
+        )
+    };
     let plain = shot(None);
-    let [awake, ai, tools, audio, power] = spans(&plain.regions)?;
-    for span in [tools, audio, power] {
+    let [ai, tools, cup, audio, power] = spans(&plain.regions)?;
+    for span in [tools, cup, audio, power] {
         let lit = shot(Some(u32::midpoint(span.0, span.1)));
         assert_eq!(lit.regions, plain.regions, "hovering never moves anything");
         let changed = plain.changed_columns(&lit);
@@ -189,7 +214,7 @@ fn hover_highlights_only_the_clickable_widget_under_the_pointer() -> TestResult 
             "the highlight stays inside its widget"
         );
     }
-    for span in [awake, ai, (2, 4)] {
+    for span in [ai, (2, 4)] {
         let same = shot(Some(u32::midpoint(span.0, span.1)));
         assert!(plain.changed_columns(&same).is_empty(), "not clickable");
     }
@@ -201,15 +226,43 @@ fn styles_differ_and_text_ignores_hover() -> TestResult {
     let text = test_renderer()?;
     let mut snap = snapshot();
     let width = |r: &BarHitRegions| r.audio.map_or(0, |s| s.1 - s.0);
-    let icons = shoot(&snap, &text, (1280, 1), Some("Awake"), &[], None);
+    let icons = shoot(
+        &snap,
+        &text,
+        (1280, 1),
+        Some(&awake(StayAwakeLevel::Idle)),
+        &[],
+        None,
+    );
     snap.config.bar.style = BarStyle::IconsAndText;
-    let both = shoot(&snap, &text, (1280, 1), Some("Awake"), &[], None);
+    let both = shoot(
+        &snap,
+        &text,
+        (1280, 1),
+        Some(&awake(StayAwakeLevel::Idle)),
+        &[],
+        None,
+    );
     snap.config.bar.style = BarStyle::Text;
-    let words = shoot(&snap, &text, (1280, 1), Some("Awake"), &[], None);
+    let words = shoot(
+        &snap,
+        &text,
+        (1280, 1),
+        Some(&awake(StayAwakeLevel::Idle)),
+        &[],
+        None,
+    );
     let over = words.regions.audio.map(|s| s.0 + 3);
-    let hovered = shoot(&snap, &text, (1280, 1), Some("Awake"), &[], over);
+    let hovered = shoot(
+        &snap,
+        &text,
+        (1280, 1),
+        Some(&awake(StayAwakeLevel::Idle)),
+        &[],
+        over,
+    );
     assert_eq!(words.changed_columns(&hovered), Vec::<u32>::new());
-    assert_eq!((words.regions.ai, words.regions.awake), (None, None));
+    assert_eq!(words.regions.ai, None);
     assert!(width(&icons.regions) < width(&words.regions));
     assert!(width(&both.regions) > width(&words.regions));
     Ok(())
@@ -279,6 +332,35 @@ fn tooltips_are_centred_and_kept_on_screen() {
     assert_eq!(left_edge((10, 20), 500, 300), 4, "wider than the screen");
 }
 
+#[test]
+fn a_tooltip_gives_every_line_its_row() -> TestResult {
+    let text = test_renderer()?;
+    let theme = ResolvedTheme::from_config(&trellis_proto::config::ThemeConfig::default());
+    for scale in [1, 2] {
+        let size = font_px(11.0, scale);
+        let row_h = text.metrics(size).height();
+        let one = tooltip_size(&["Hello".to_owned()], &text, size, scale);
+        let lines = ["Hello".to_owned(), "Hello there".to_owned()];
+        let (w, h) = tooltip_size(&lines, &text, size, scale);
+        assert!(w > one.0, "as wide as the widest line");
+        assert!((h - one.1).abs_diff(row_h.div_ceil(scale)) <= 1);
+        let (w, h) = (w * scale, h * scale);
+        let mut pixels = vec![0_u8; usize::try_from(w * h * 4)?];
+        let mut canvas = Canvas::new(&mut pixels, w, h);
+        render_tooltip(&mut canvas, &lines, &theme, &text, size, scale);
+        let fg = theme.foreground;
+        let ink = |from: u32, to: u32| {
+            (from..to)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .filter(|(x, y)| canvas.pixel(*x, *y) == Some([fg.b(), fg.g(), fg.r(), 255]))
+                .count()
+        };
+        let (upper, lower) = (ink(0, h / 2), ink(h / 2, h));
+        assert!(upper > 0 && lower > upper, "{upper} {lower}");
+    }
+    Ok(())
+}
+
 fn tray_letter(key: &str) -> TrayItemView {
     TrayItemView {
         key: key.to_owned(),
@@ -294,7 +376,7 @@ fn tray_letter(key: &str) -> TrayItemView {
 }
 
 /// The states shown in the screenshot, one bar each.
-fn gallery() -> Vec<(StateSnapshot, Option<&'static str>)> {
+fn gallery() -> Vec<(StateSnapshot, AwakeStatus)> {
     let base = snapshot();
     let mut full = base.clone();
     full.power.battery_pct = Some(100);
@@ -314,15 +396,33 @@ fn gallery() -> Vec<(StateSnapshot, Option<&'static str>)> {
     call.audio.sink_muted = true;
     call.audio.active_capture_streams = 1;
     call.power.battery_status = BatteryStatus::NotCharging;
+    let app = AwakeStatus {
+        client_inhibitor_active: true,
+        ..AwakeStatus::default()
+    };
     let mut blackout = base;
     blackout.privacy.active = true;
     vec![
-        (full, Some("Awake: no sleep")),
-        (charging, Some("Awake")),
-        (low, Some("Awake (app)")),
-        (call, None),
-        (blackout, None),
+        (full, awake(StayAwakeLevel::Sleep)),
+        (charging, awake(StayAwakeLevel::Idle)),
+        (low, app),
+        (call, awake(StayAwakeLevel::Off)),
+        (blackout, awake(StayAwakeLevel::Off)),
     ]
+}
+
+fn write_png(path: &std::path::Path, width: u32, height: u32, bgra: &[u8]) -> TestResult {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let rgba: Vec<u8> = bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|[b, g, r, a]| [*r, *g, *b, *a])
+        .collect();
+    encoder.write_header()?.write_image_data(&rgba)?;
+    Ok(())
 }
 
 /// Writes `docs/screenshots/trellis-bar-icons.png` (or `$TRELLIS_BAR_SHOT`):
@@ -346,20 +446,22 @@ fn bar_icons_screenshot() -> TestResult {
     for (i, (snap, awake)) in (0_u32..).zip(&rows) {
         // The last bar shows the hover highlight and a tooltip.
         let row = if i == 0 { count - 1 } else { i - 1 };
-        let probe = shoot(snap, &text, (W, SCALE), *awake, &tray, None);
+        let probe = shoot(snap, &text, (W, SCALE), Some(awake), &tray, None);
         let span = probe.regions.power.ok_or("power")?;
         let hover = (i == 0).then(|| u32::midpoint(span.0, span.1));
-        let bar = shoot(snap, &text, (W, SCALE), *awake, &tray, hover);
+        let bar = shoot(snap, &text, (W, SCALE), Some(awake), &tray, hover);
         let y = row * ROW * SCALE;
         canvas.blit_premultiplied(0, y, bar.width, bar.height, &bar.pixels);
         if hover.is_some() {
             let label = crate::status_icons::describe::power(&snap.power);
             let size = font_px(11.0, SCALE);
-            let (tw, th) = (text.measure(&label, size) + 18 * SCALE, 30 * SCALE);
+            let lines = [label];
+            let (tw, th) = tooltip_size(&lines, &text, size, SCALE);
+            let (tw, th) = (tw * SCALE, th * SCALE);
             let mut tip = vec![0_u8; usize::try_from(tw * th * 4)?];
             render_tooltip(
                 &mut Canvas::new(&mut tip, tw, th),
-                &label,
+                &lines,
                 &theme,
                 &text,
                 size,
@@ -376,17 +478,7 @@ fn bar_icons_screenshot() -> TestResult {
         )
         .to_owned()
     });
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut encoder = png::Encoder::new(file, W * SCALE, height);
-    encoder.set_color(png::ColorType::Rgba);
-    let rgba: Vec<u8> = pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|[b, g, r, a]| [*r, *g, *b, *a])
-        .collect();
-    encoder.write_header()?.write_image_data(&rgba)?;
-    Ok(())
+    write_png(std::path::Path::new(&path), W * SCALE, height, &pixels)
 }
 
 #[test]
@@ -423,6 +515,126 @@ fn the_bell_stands_between_clock_and_power_in_every_style() -> TestResult {
             let hovered = shoot_with_bell(&snap, &text, size, None, &[], x, bell(3));
             let lit = !hovered.changed_columns(&unread).is_empty();
             assert_eq!(lit, style != BarStyle::Text, "{style:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_cup_is_always_right_of_the_tools_and_left_of_the_volume() -> TestResult {
+    let text = test_renderer()?;
+    let app = AwakeStatus {
+        client_inhibitor_active: true,
+        ..AwakeStatus::default()
+    };
+    let [off, idle, sleep] = [
+        StayAwakeLevel::Off,
+        StayAwakeLevel::Idle,
+        StayAwakeLevel::Sleep,
+    ]
+    .map(awake);
+    for style in [BarStyle::Icons, BarStyle::IconsAndText, BarStyle::Text] {
+        for scale in [1, 2] {
+            let mut snap = snapshot();
+            snap.config.bar.style = style;
+            let mut shots = Vec::new();
+            for status in [None, Some(&off), Some(&idle), Some(&sleep), Some(&app)] {
+                let shot = shoot(&snap, &text, (1280, scale), status, &[], None);
+                let r = &shot.regions;
+                let (tools, cup) = (r.tools.ok_or("tools")?, r.awake.ok_or("cup")?);
+                let audio = r.audio.ok_or("audio")?;
+                assert!(cup.1 - cup.0 >= 24, "{style:?}: big enough to hit");
+                assert!(tools.1 <= cup.0 + 1 && cup.1 <= audio.0 + 1, "{style:?}");
+                let x = u32::midpoint(cup.0, cup.1);
+                assert_eq!(target_at(f64::from(x), r), Some((Target::Awake, cup)));
+                shots.push(shot);
+            }
+            // In the plain icon style it never moves anything, whatever is on.
+            if style == BarStyle::Icons {
+                let first = shots.first().ok_or("no shot")?;
+                assert!(shots.iter().all(|s| s.regions == first.regions));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes pictures of the cup in every state and style, with its tooltip and menu, at scales 1
+/// and 2 into `$TRELLIS_AWAKE_SHOTS`:
+/// `cargo test -p trellis-shell --lib -- --ignored awake_pictures`.
+#[test]
+#[ignore = "writes pictures to look at, using this machine's fonts"]
+fn awake_pictures() -> TestResult {
+    use crate::stay_awake::{menu, tooltip};
+    use crate::tray::menu_ui::{MenuPlacement, MenuUi};
+
+    const W: u32 = 1000;
+    let dir = std::path::PathBuf::from(std::env::var("TRELLIS_AWAKE_SHOTS")?);
+    let text = TextRenderer::system("sans-serif");
+    let theme = ResolvedTheme::from_config(&trellis_proto::config::ThemeConfig::default());
+    let mut timed = awake(StayAwakeLevel::Idle);
+    timed.until_boot_secs = Some(48 * 60);
+    let mut refused = awake(StayAwakeLevel::Sleep);
+    refused.sleep_inhibitor_held = false;
+    refused.sleep_inhibitor_error = Some("Access denied".to_owned());
+    let mut app = awake(StayAwakeLevel::Off);
+    app.client_inhibitor_active = true;
+    app.client_app_ids = vec!["Firefox".to_owned()];
+    let states = [
+        ("off", awake(StayAwakeLevel::Off)),
+        ("idle", timed),
+        ("sleep", awake(StayAwakeLevel::Sleep)),
+        ("refused", refused),
+        ("app", app),
+    ];
+    for scale in [1, 2] {
+        let size = font_px(11.0, scale);
+        for style in [BarStyle::Icons, BarStyle::IconsAndText, BarStyle::Text] {
+            let mut snap = snapshot();
+            snap.config.bar.style = style;
+            let row = 90 * scale;
+            let height = row * u32::try_from(states.len())?;
+            let mut pixels = vec![0_u8; usize::try_from(W * scale * height * 4)?];
+            let mut canvas = Canvas::new(&mut pixels, W * scale, height);
+            for (i, (_, status)) in (0_u32..).zip(&states) {
+                let shot = |hover| shoot(&snap, &text, (W, scale), Some(status), &[], hover);
+                let span = shot(None).regions.awake.ok_or("cup")?;
+                // Every other one as under the pointer.
+                let bar = shot((i % 2 == 1).then(|| u32::midpoint(span.0, span.1)));
+                canvas.blit_premultiplied(0, i * row, bar.width, bar.height, &bar.pixels);
+                let words = tooltip(Some(status), false, 0);
+                let lines: Vec<String> = words.lines().map(str::to_owned).collect();
+                let (tw, th) = tooltip_size(&lines, &text, size, scale);
+                let mut tip = vec![0_u8; usize::try_from(tw * th * scale * scale * 4)?];
+                let mut tip_canvas = Canvas::new(&mut tip, tw * scale, th * scale);
+                render_tooltip(&mut tip_canvas, &lines, &theme, &text, size, scale);
+                let x = left_edge(span, tw, W) * scale;
+                canvas.blit_premultiplied(x, i * row + 32 * scale, tw * scale, th * scale, &tip);
+            }
+            let path = dir.join(format!("bar-{style:?}-x{scale}.png"));
+            write_png(&path, W * scale, height, &pixels)?;
+        }
+        for (name, status) in &states {
+            let place = MenuPlacement {
+                output_w: 360,
+                output_h: 400,
+                edge: trellis_proto::config::BarEdge::Top,
+                bar_h: 28,
+                scale,
+            };
+            let mut ui = MenuUi::new(&menu(status, false, 0, 180, 1));
+            let _ = ui.key(crate::tray::menu_ui::MenuKey::Down);
+            let (w, h) = (place.output_w * scale, place.output_h * scale);
+            let mut pixels = vec![0_u8; usize::try_from(w * h * 4)?];
+            let panels = ui.layout(place, &|label| text.measure(label, size));
+            let mut canvas = Canvas::new(&mut pixels, w, h);
+            ui.render(&mut canvas, &panels, &theme, &text, size, scale);
+            write_png(
+                &dir.join(format!("menu-{name}-x{scale}.png")),
+                w,
+                h,
+                &pixels,
+            )?;
         }
     }
     Ok(())

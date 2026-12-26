@@ -80,7 +80,7 @@ impl CompositorCore {
     pub fn is_above_fullscreen(&self, id: u64) -> bool {
         self.windows
             .get(&id)
-            .is_some_and(|w| w.floating && w.above_fullscreen)
+            .is_some_and(|w| w.above_fullscreen && self.is_floating(w))
     }
 
     /// Makes window `id` fullscreen or ends that, and returns whether it is fullscreen now.
@@ -130,7 +130,7 @@ impl CompositorCore {
         if let Some(win) = self.windows.get_mut(&id) {
             win.geometry = rect;
         }
-        let _ = self.set_floating_geometry(id, rect);
+        self.keep_in_reach(id);
     }
 
     /// Applies the rule in the module docs to every output after focus, tags or windows
@@ -156,8 +156,10 @@ impl CompositorCore {
                 if covering.contains(&id) {
                     return Some(id);
                 }
-                let win = self.windows.get_mut(&id).filter(|win| win.floating)?;
-                win.above_fullscreen = true;
+                if !self.floats(id) {
+                    return None;
+                }
+                self.windows.get_mut(&id)?.above_fullscreen = true;
                 let recent = self.focus_history.iter().rev().copied();
                 recent
                     .chain(covering.iter().copied())

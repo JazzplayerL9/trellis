@@ -8,6 +8,7 @@
 //!
 //! | `event` | fields | meaning |
 //! | :-- | :-- | :-- |
+//! | `conversation` | `id` | which conversation the question went to, before anything is asked ([`crate::ai_conversation::id`]); none in a workshop chat |
 //! | `started` | `provider`, `session_id` | this provider began (or resumed) a conversation |
 //! | `delta` | `text` | a piece of reply text, as it is generated |
 //! | `text` | `text` | a complete block of reply text; it **replaces** the `delta`s since the last `text`, `tool` or `started` |
@@ -84,6 +85,11 @@ pub enum MemoryOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum AiEvent {
+    /// The question went to this conversation.
+    Conversation {
+        /// Its number. More digits than a JavaScript number holds; only ever compare it.
+        id: u64,
+    },
     /// A provider began.
     Started {
         /// Which one.
@@ -160,7 +166,8 @@ pub enum AiEvent {
 }
 
 /// The event names of version 1.
-const KNOWN_EVENTS: [&str; 9] = [
+const KNOWN_EVENTS: [&str; 10] = [
+    "conversation",
     "started",
     "delta",
     "text",
@@ -201,7 +208,7 @@ pub fn encode_line(event: &AiEvent) -> String {
         | AiEvent::Memory { text, .. }
         | AiEvent::Done { result: text, .. }
         | AiEvent::Error { message: text, .. } => cut(text, MAX_AI_EVENT_TEXT_BYTES),
-        AiEvent::NewConversation { .. } => {}
+        AiEvent::Conversation { .. } | AiEvent::NewConversation { .. } => {}
         AiEvent::Tool { name, label } => {
             cut(name, 1024);
             cut(label, 1024);
@@ -316,6 +323,9 @@ mod tests {
 
     fn every_event() -> Vec<AiEvent> {
         vec![
+            AiEvent::Conversation {
+                id: 1_798_000_000_123_456_789,
+            },
             AiEvent::Started {
                 provider: AiProvider::Claude,
                 session_id: "c-1".into(),

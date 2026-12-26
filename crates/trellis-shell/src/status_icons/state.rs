@@ -5,7 +5,7 @@ use trellis_proto::{
     AiProviderMode, AiStatusState, AudioState, BatteryStatus, PowerState, VoiceState,
 };
 
-use super::{AiIcon, AwakeIcon, BellIcon, Icon, PowerMark, VolumeLevel};
+use super::{AiIcon, BellIcon, Icon, PowerMark, VolumeLevel};
 use crate::notify::Badge;
 use crate::theme::ResolvedTheme;
 
@@ -95,17 +95,6 @@ pub fn ai_name(ai: &AiStatusState, blackout: bool) -> Option<&'static str> {
         }),
         AiIcon::Local => Some("Local"),
         AiIcon::Offline | AiIcon::Off => None,
-    }
-}
-
-/// The cup for a stay-awake label ([`trellis_proto::stay_awake::AwakeStatus::bar_label`]).
-/// An unknown label still means something keeps the machine awake: the plain cup.
-#[must_use]
-pub fn awake_icon(label: &str) -> AwakeIcon {
-    match label {
-        "Awake: no sleep" => AwakeIcon::NoSleep,
-        "Awake (app)" => AwakeIcon::App,
-        _ => AwakeIcon::Idle,
     }
 }
 

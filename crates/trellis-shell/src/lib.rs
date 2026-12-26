@@ -54,6 +54,7 @@ pub mod notify;
 pub mod osd;
 pub mod power_menu;
 pub mod status_icons;
+pub mod stay_awake;
 pub mod theme;
 pub mod tray;
 pub mod widgets;
