@@ -1,12 +1,51 @@
 #!/bin/sh
-# Gets a speech recognition model for talking to the AI, or tries it out.
+# Gets the voice models: one for listening (talking to the AI), one for speaking.
 #
-#   trellis-voice-setup [MODEL]          download and check MODEL (default base.en-q5_1)
+#   trellis-voice-setup [MODEL]          download and check a listening MODEL (default base.en-q5_1)
 #   trellis-voice-setup --check [MODEL]  read five sentences aloud and compare what comes out
+#   trellis-voice-setup --speak          download and check the speaking voice (120 MB)
+#   trellis-voice-setup --speak --have   say nothing; succeed if the speaking voice is there
 #
-# MODEL is tiny.en-q5_1, base.en-q5_1, base.en or small.en-q5_1. The models are OpenAI's Whisper
-# (MIT) converted by whisper.cpp's author. Recognition runs on this computer, on the CPU.
+# MODEL is tiny.en-q5_1, base.en-q5_1, base.en or small.en-q5_1: OpenAI's Whisper (MIT) converted
+# by whisper.cpp's author. The speaking voice is Kokoro v1.0 (Apache-2.0) as packed by the
+# kokoro-onnx project. Everything runs on this computer, on the CPU.
 set -eu
+
+# matches FILE SUM: whether FILE is there and is the right one.
+matches() {
+    printf '%s  %s\n' "$2" "$1" | sha256sum --check --status 2>/dev/null
+}
+
+# fetch URL FILE SUM: puts the checked download at FILE; nothing is left behind if it fails.
+fetch() {
+    matches "$2" "$3" && return 0
+    mkdir -p "$(dirname "$2")"
+    part="$2.part"
+    trap 'rm -f "$part"' EXIT
+    trap 'exit 1' INT TERM HUP
+    curl --fail --location --proto '=https' --output "$part" "$1"
+    if ! matches "$part" "$3"; then
+        echo "The download does not match its checksum and was deleted." >&2
+        exit 1
+    fi
+    mv "$part" "$2"
+}
+
+if [ "${1:-}" = "--speak" ]; then
+    # Where the voice looks by itself, so nothing has to be set afterwards.
+    speak="${CADENZIA_MODEL_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cadenzia/kokoro-v1.0}"
+    from="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+    if [ "${2:-}" = "--have" ]; then
+        [ -f "$speak/kokoro-v1.0.int8.onnx" ] && [ -f "$speak/voices-v1.0.bin" ]
+        exit
+    fi
+    fetch "$from/voices-v1.0.bin" "$speak/voices-v1.0.bin" \
+        bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
+    fetch "$from/kokoro-v1.0.int8.onnx" "$speak/kokoro-v1.0.int8.onnx" \
+        6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb
+    echo "Ready: $speak"
+    exit 0
+fi
 
 folder="${XDG_DATA_HOME:-$HOME/.local/share}/trellis/whisper"
 check=0
@@ -21,25 +60,15 @@ base.en-q5_1) sum=4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd
 base.en) sum=a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002 ;;
 small.en-q5_1) sum=bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30 ;;
 *)
-    sed -n '2,8s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,11s/^# \{0,1\}//p' "$0" >&2
     exit 2
     ;;
 esac
 model="$folder/ggml-$name.bin"
 
 if [ "$check" = 0 ]; then
-    mkdir -p "$folder"
-    if ! printf '%s  %s\n' "$sum" "$model" | sha256sum --check --status 2>/dev/null; then
-        part="$model.part"
-        trap 'rm -f "$part"' EXIT
-        curl --fail --location --proto '=https' --output "$part" \
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$name.bin"
-        if ! printf '%s  %s\n' "$sum" "$part" | sha256sum --check --status; then
-            echo "The download does not match its checksum and was deleted." >&2
-            exit 1
-        fi
-        mv "$part" "$model"
-    fi
+    fetch "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$name.bin" \
+        "$model" "$sum"
     echo "Ready: $model"
     command -v whisper-cli >/dev/null || echo "Still missing: sudo pacman -S whisper-cpp"
     if [ "$name" != base.en-q5_1 ] || [ "$folder" != "$HOME/.local/share/trellis/whisper" ]; then

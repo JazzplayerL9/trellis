@@ -212,7 +212,8 @@ Built on **`egui` + `wgpu` + `smithay-client-toolkit`** with **event-driven repa
     review = false       # true: Enter sends the recognised text
     ```
   * **Spoken replies (off by default):** with `[ai.voice] enabled = true` the panel speaks each sentence as soon as the reply contains it, while the rest is still being written. The text is plain (no Markdown, code, tables or addresses) and at most 600 characters per reply. A new message, a stop, closing the panel, blackout or the lock ends it at once.
-    * **Built-in voice (`trellis-speak`):** a process that keeps the `cadenzia` (Kokoro) model loaded, cuts long sentences at commas and joining words into as few pieces as the machine's speed allows, and streams them to `pw-cat`. Announcements (`--say`) are cut only at sentence ends and start late enough to be spoken without a gap. The panel starts it when it opens; it ends with the panel's process or after five idle minutes. Voice and pronunciations come from `~/.config/cadenzia/say.conf` (one argument per line: `--voice`, `--blend`, `--speed`, `--pause-scale`, `--threads`, `--model`, `--voices`) and `lexicon.tsv` (`word<TAB>IPA`, whole words in any case); changes apply from the next sentence on.
+    * **Built-in voice (`trellis-speak`):** a process that keeps the `cadenzia` (Kokoro) model loaded, cuts long sentences at commas and joining words into as few pieces as the machine's speed allows, and streams them to `pw-cat`. Announcements (`--say`) are cut only at sentence ends and start late enough to be spoken without a gap. The panel starts it when it opens; it ends with the panel's process or after five idle minutes. Which voice speaks is in `~/.config/trellis/voices.toml`, written by `trellis-settings` and `trellis-speak use`/`set`/...; until one is chosen it is that of `~/.config/cadenzia/say.conf` (one argument per line: `--voice`, `--blend`, `--speed`, `--pause-scale`, `--threads`, `--model`, `--voices`), listed as "My voice". Pronunciations come from `lexicon.tsv` (`word<TAB>IPA`, whole words in any case). Changes apply from the next sentence on.
+    * **Trying a voice:** a `sample` request carries the whole profile, so the settings page can let unsaved values be heard. It takes the place of what is being said; `end_sample` stops only a sample. The voice answers over the socket when it is over.
     * **One voice per session:** the first `trellis-speak` holds `$XDG_RUNTIME_DIR/trellis-speak.lock` and listens on `trellis-speak.sock`; later ones pass their requests on. `trellis-speak --say TEXT` lets scripts share that voice, so nothing talks over anything else.
     * **Own command:** with a `command` the panel runs that for each finished reply instead. An argument that is exactly `{text}` is replaced by the text; without one it goes to stdin. No shell is involved.
 
@@ -353,7 +354,7 @@ Triggered via hardcoded compositor hotkey or automatically upon screen lock (`ex
 ## 4. Proposed Rust Workspace Layout
 
 This is the target. Today's crates are listed in the [README](../README.md#how-it-is-built):
-`trellis-client`, `trellis-pointer`, `trellis-sandbox`, `trellis-shot`, `trellis-speak`, `trellis-workshop` and
+`trellis-client`, `trellis-pointer`, `trellis-sandbox`, `trellis-shot`, `trellis-speak`, `trellis-settings`, `trellis-workshop` and
 `trellis-test-support` have been added; `trellis-rescue-tui` and `trellis-safe-shell` are programs
 inside `trellis-boot-guard` and `trellis-shell`; and `trellis-craft`, `trellis-app-sdk`,
 `trellis-voice` and `trellis-greeter` do not exist yet.

@@ -570,12 +570,59 @@ enabled = false
 command = []                    # empty: the built-in voice; or e.g. ["espeak-ng", "--stdin"]
 ```
 
-The built-in voice (`trellis-speak`) runs the Kokoro model through the `cadenzia` library on this
-computer. It needs the two model files, which Trellis does not download: `kokoro-v1.0.int8.onnx`
-and `voices-v1.0.bin`, in `$CADENZIA_MODEL_DIR` or `~/.cache/cadenzia/kokoro-v1.0`. The
-[cadenzia documentation](https://crates.io/crates/cadenzia) says where to get them. Voice and speed
-are set in `~/.config/cadenzia/say.conf`, pronunciations in `lexicon.tsv` beside it. Units after a
-number are spelled out by themselves: `0.4mm` as "0.4 millimeters", `0.005 in` as "5 thou".
+The built-in voice (`trellis-speak`) runs the Kokoro model on this computer, through the `cadenzia`
+library.
+
+**Choose a voice:** open "Trellis Settings" (`trellis-settings`) and click one. It is chosen, saved
+and heard. If the voice's files are missing, the page has a button that downloads them (120 MB, once,
+from github.com) and checks them; `trellis-voice-setup --speak` does the same in a terminal. Type a
+sentence of your own in the box and press Enter to hear it; Enter again, "Stop" or Esc ends it.
+"Advanced" has every value. Each change is saved at once and heard, "Undo" takes back one after the
+other, and "Reset" sets a value back to how it came.
+
+The same in a terminal, without the rest of Trellis:
+
+```sh
+trellis-speak list                       # the voices; a star marks the one that speaks
+trellis-speak sample cheerleader         # hear one; part of the name is enough
+trellis-speak sample radio "Good night." # with a sentence of your own
+trellis-speak use cheerleader            # speak with it from now on
+trellis-speak show                       # its values, what they do and their limits
+trellis-speak set speed 1.1              # change one; "reset speed" or "reset" takes it back
+trellis-speak save "Evening"             # keep it under a name of your own; also rename, delete
+trellis-speak undo
+```
+
+A running voice follows from its next sentence on. All of this is kept in
+`~/.config/trellis/voices.toml`, which can be edited too. It holds only what differs from the voices
+that come with Trellis, and a file with a mistake in it changes nothing:
+
+```toml
+active = "Evening"
+
+[voices.PeppyCheerleader]                # one that comes with Trellis, changed
+speed = 1.1
+
+[voices.Evening]                         # one of your own
+based_on = "LateNightRadio"
+mix = [{ voice = "am_michael", amount = 0.3 }]
+```
+
+| Value | From, to | What it does |
+| :-- | :-- | :-- |
+| `voice` | | Who speaks, one of the model's 54 voices, such as `af_bella` |
+| `mix` | up to 3, each 0 to 1 | Other voices blended in |
+| `speed` | 0.5 to 2 | 1 is natural |
+| `pauses` | 0 to 3 | Length of the pauses; 1 is usual |
+| `loudness` | -30 to -12 | Volume in dB; -14 is louder than -20 |
+| `accent` | `own`, `american`, `british` | How words are pronounced |
+| `flatness`, `metal`, `chorus` | 0 to 1 | The robot effect: no melody, a metal box, several voices. All 0 is off, and leaves the sound untouched |
+
+If you have a `~/.config/cadenzia/say.conf` (arguments of cadenzia's `speak`, one per line), its voice
+goes on speaking until you choose another, and is in the list as "My voice". Trellis never writes to
+that file. Its `--model`, `--voices` and `--threads` count whichever voice is chosen. Pronunciations
+are in `lexicon.tsv` beside it. Units after a number are spelled out by themselves: `0.4mm` as "0.4
+millimeters", `0.005 in` as "5 thou".
 
 With a `command`, that program is run for each finished reply instead. An argument that is
 exactly `{text}` is replaced by the text; without one the text goes to its standard input.

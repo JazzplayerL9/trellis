@@ -11,13 +11,24 @@ authors.workspace = true
 [[bin]]
 name = "trellis-speak"
 path = "src/main.rs"
+required-features = ["engine"]
+
+[features]
+default = ["engine"]
+# The speech model and the voice process. Without it there are the voices, their settings and the
+# robot effect, for programs that only choose a voice or ask for one to speak.
+engine = ["dep:cadenzia"]
 
 [lints]
 workspace = true
 
 [dependencies]
-cadenzia.workspace = true
+cadenzia = { workspace = true, optional = true }
 clap.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
 trellis-proto.workspace = true
 
 [dev-dependencies]

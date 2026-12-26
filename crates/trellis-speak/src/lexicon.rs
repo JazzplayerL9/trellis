@@ -94,7 +94,7 @@ mod tests {
 
     fn list() -> Lexicon {
         Lexicon::parse(
-            "# notes\nbemenu\tB\nzach\t/Z/\nfoot client\tF\nA+\tP\nbroken\n\tx\ny\t\na\tb\tc\n",
+            "# notes\nbemenu\tB\nfern\t/Z/\nfoot client\tF\nA+\tP\nbroken\n\tx\ny\t\na\tb\tc\n",
         )
     }
 
@@ -103,19 +103,19 @@ mod tests {
         let l = list();
         assert_eq!(l.len(), 4);
         for (text, want) in [
-            ("Zach, look.", "[Zach](/Z/), look."),
-            ("Hi zach", "Hi [zach](/Z/)"),
-            ("(ZACH)", "([ZACH](/Z/))"),
-            ("Is it Zach's bemenu?", "Is it [Zach](/Z/)'s [bemenu](/B/)?"),
+            ("Fern, look.", "[Fern](/Z/), look."),
+            ("Hi fern", "Hi [fern](/Z/)"),
+            ("(FERN)", "([FERN](/Z/))"),
+            ("Is it Fern's bemenu?", "Is it [Fern](/Z/)'s [bemenu](/B/)?"),
             (
-                "Zachary's rezach zach_1 bemenu2",
-                "Zachary's rezach zach_1 bemenu2",
+                "Fernary's refern fern_1 bemenu2",
+                "Fernary's refern fern_1 bemenu2",
             ),
             ("a Foot Client.", "a [Foot Client](/F/)."),
             ("foot clients", "foot clients"),
             ("An A+!", "An [A+](/P/)!"),
-            ("zach-bemenu", "[zach](/Z/)-[bemenu](/B/)"),
-            ("é zach é", "é [zach](/Z/) é"),
+            ("fern-bemenu", "[fern](/Z/)-[bemenu](/B/)"),
+            ("é fern é", "é [fern](/Z/) é"),
             ("", ""),
         ] {
             assert_eq!(l.apply(text), want);
@@ -125,9 +125,9 @@ mod tests {
     #[test]
     fn marked_words_are_left_alone() {
         let l = list();
-        assert_eq!(l.apply("[Zach](/own/) ok"), "[Zach](/own/) ok");
-        assert_eq!(l.apply(&l.apply("Zach.")), "[Zach](/Z/).");
+        assert_eq!(l.apply("[Fern](/own/) ok"), "[Fern](/own/) ok");
+        assert_eq!(l.apply(&l.apply("Fern.")), "[Fern](/Z/).");
         assert!(Lexicon::parse("nothing useful").is_empty());
-        assert_eq!(Lexicon::default().apply("Zach"), "Zach");
+        assert_eq!(Lexicon::default().apply("Fern"), "Fern");
     }
 }

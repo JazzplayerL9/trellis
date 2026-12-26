@@ -10,14 +10,20 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use cadenzia::text::chunk_text;
-use cadenzia::{CadenziaError, PauseKind, TtsEngine, VoiceParams};
+use cadenzia::{CadenziaError, Dialect, PauseKind, TtsEngine, VoiceParams};
 
-use trellis_proto::speech::SpeechRequest;
+use trellis_proto::speech::{SpeechEvent, SpeechRequest};
 
+use crate::effect::Effect;
 use crate::pieces::{Pace, ends_with_pause, first_piece, spoken_chars};
 use crate::player::{LEAD, Output};
+use crate::profile::{Accent, Profile, narrow};
 use crate::quiet::{edges, trim};
-use crate::settings::{Settings, Watched};
+use crate::settings::Watched;
+
+/// What a user reads whose computer does not have the model.
+pub const MODEL_MISSING: &str = "The voice needs its files first (120 MB, once). Open \
+trellis-settings and press \"Get the voice\", or run: trellis-voice-setup --speak";
 
 /// How long the process stays, with the model in memory, after the last request.
 pub const IDLE_EXIT: Duration = Duration::from_mins(5);
@@ -73,13 +79,58 @@ pub trait Voice: Send {
     fn speak(&self, text: &str) -> Result<Vec<f32>, String>;
     /// How long to pause for `kind`.
     fn pause(&self, kind: PauseKind) -> Duration;
+    /// Sounds like `profile` from now on, or like the user's chosen voice.
+    fn wear(&self, profile: Option<&Profile>);
 }
 
 /// The cadenzia voice.
 #[derive(Debug)]
 pub struct Cadenzia {
     engine: TtsEngine,
-    settings: Mutex<Watched>,
+    now: Mutex<Now>,
+}
+
+/// What it sounds like at the moment.
+#[derive(Debug)]
+struct Now {
+    watched: Watched,
+    /// A voice being tried out, instead of the chosen one.
+    trial: Option<Profile>,
+    /// The profile spoken with last, and its effect, which remembers the note of the voice.
+    worn: Option<Profile>,
+    effect: Effect,
+}
+
+impl Now {
+    /// The profile to speak with. Another one than before starts with a fresh effect.
+    fn profile(&mut self) -> Profile {
+        let profile = self
+            .trial
+            .clone()
+            .unwrap_or_else(|| self.watched.current().profile.clone());
+        if self.worn.as_ref() != Some(&profile) {
+            self.effect = Effect::default();
+            self.worn = Some(profile.clone());
+        }
+        profile
+    }
+}
+
+/// `profile` as the model takes it.
+fn params(profile: &Profile) -> VoiceParams {
+    let mixed = profile.mix.iter();
+    VoiceParams {
+        blends: mixed.map(|m| (m.voice.clone(), narrow(m.amount))).collect(),
+        target_rms_db: Some(narrow(profile.loudness)),
+        dialect: match profile.accent {
+            Accent::Own => None,
+            Accent::American => Some(Dialect::EnUs),
+            Accent::British => Some(Dialect::EnGb),
+        },
+        ..VoiceParams::new(profile.voice.clone())
+            .speed(narrow(profile.speed))
+            .pause_scale(narrow(profile.pauses))
+    }
 }
 
 impl Cadenzia {
@@ -93,22 +144,16 @@ impl Cadenzia {
         let found = cadenzia::discover_assets();
         let or_found = |named: Option<PathBuf>,
                         pick: fn(&cadenzia::DiscoveredAssets) -> &PathBuf| {
-            named.or_else(|| found.as_ref().map(|f| pick(f).clone()))
+            // Named but gone: the usual place may have it, where the download puts it.
+            named
+                .filter(|file| file.is_file())
+                .or_else(|| found.as_ref().map(|f| pick(f).clone()))
         };
         let model = or_found(settings.model, |f| &f.model_path);
         let voices = or_found(settings.voices, |f| &f.voices_path);
         let (Some(model), Some(voices)) = (model, voices) else {
-            return Err(
-                "The voice model is missing. Name its files with --model and --voices in \
-                 ~/.config/cadenzia/say.conf, or put them in ~/.cache/cadenzia/kokoro-v1.0"
-                    .to_owned(),
-            );
+            return Err(MODEL_MISSING.to_owned());
         };
-        for file in [&model, &voices] {
-            if !file.is_file() {
-                return Err(format!("The voice file {} is missing", file.display()));
-            }
-        }
         let engine = TtsEngine::builder()
             .threads(settings.threads)
             .model_path(model)
@@ -117,16 +162,19 @@ impl Cadenzia {
             .map_err(|e| format!("The voice cannot be loaded: {e}"))?;
         let voice = Self {
             engine,
-            settings: Mutex::new(watched),
+            now: Mutex::new(Now {
+                watched,
+                trial: None,
+                worn: None,
+                effect: Effect::default(),
+            }),
         };
         voice.speak("Ready when you are.")?;
         Ok(voice)
     }
 
-    /// The settings as the user's files say now.
-    fn settings<T>(&self, pick: impl FnOnce(&Settings) -> T) -> T {
-        let mut watched = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
-        pick(watched.current())
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -136,32 +184,69 @@ impl Voice for Cadenzia {
     }
 
     fn prepare(&self, text: &str) -> String {
-        self.settings(|s| s.lexicon.apply(&crate::units::spell_out(text)))
+        let text = crate::units::spell_out(text);
+        self.now().watched.current().lexicon.apply(&text)
     }
 
     fn speak(&self, text: &str) -> Result<Vec<f32>, String> {
         if !text.contains(char::is_alphanumeric) {
             return Ok(Vec::new());
         }
-        let mut made = self
-            .engine
-            .synthesize(text, &self.settings(|s| s.params.clone()));
+        let profile = self.now().profile();
+        let mut made = self.engine.synthesize(text, &params(&profile));
         if let Err(CadenziaError::VoiceNotFound { .. } | CadenziaError::InvalidParameter { .. }) =
             made
         {
-            // A mistake in say.conf: rather another voice than none.
+            // A mistake in say.conf, or a file without that voice: rather another than none.
             made = self.engine.synthesize(text, &VoiceParams::default());
         }
         match made {
-            Ok(audio) => Ok(audio.samples),
+            Ok(mut audio) => {
+                let rate = usize::try_from(audio.sample_rate).unwrap_or(0);
+                let mut now = self.now();
+                // The same voice as before the model went to work, unless it was changed since.
+                now.effect.apply(&mut audio.samples, rate, profile.effect());
+                drop(now);
+                Ok(audio.samples)
+            }
             Err(CadenziaError::EmptyInput) => Ok(Vec::new()),
             Err(e) => Err(format!("The voice failed: {e}")),
         }
     }
 
     fn pause(&self, kind: PauseKind) -> Duration {
-        let ms = kind.effective_millis(self.settings(|s| s.params.pause_scale));
+        let ms = kind.effective_millis(narrow(self.now().profile().pauses));
         Duration::from_secs_f32((ms / 1000.0).clamp(0.0, 5.0))
+    }
+
+    fn wear(&self, profile: Option<&Profile>) {
+        self.now().trial = profile.cloned();
+    }
+}
+
+/// Takes what is to be told about a sample to whoever asked for it.
+pub type Answer = Arc<dyn Fn(&SpeechEvent) + Send + Sync>;
+
+/// A voice being tried out.
+#[derive(Clone)]
+struct Trial {
+    id: u32,
+    profile: Profile,
+    answer: Answer,
+}
+
+impl Trial {
+    fn ended(&self) {
+        (self.answer)(&SpeechEvent::SampleEnded { id: self.id });
+    }
+}
+
+impl std::fmt::Debug for Trial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Trial")
+            .field("id", &self.id)
+            .field("profile", &self.profile)
+            .finish_non_exhaustive()
     }
 }
 
@@ -170,6 +255,7 @@ impl Voice for Cadenzia {
 struct Asked {
     text: String,
     announcement: bool,
+    trial: Option<Trial>,
 }
 
 /// What the model made of a piece, ready to be played.
@@ -186,6 +272,24 @@ struct Queue {
     round: u64,
     closed: bool,
     output: Option<Arc<Output>>,
+    /// The sample being made or heard, and its round.
+    sample: Option<(Trial, u64)>,
+}
+
+impl Queue {
+    /// Falls silent now and forgets the rest.
+    fn stop(&mut self) {
+        for asked in self.texts.drain(..) {
+            if let Some(trial) = asked.trial {
+                trial.ended();
+            }
+        }
+        self.round += 1;
+        // Under the lock, so the model's thread cannot add to an output just silenced.
+        if let Some(output) = &self.output {
+            output.silence();
+        }
+    }
 }
 
 /// The requests waiting to be spoken; shared by the reading and the model's thread.
@@ -206,29 +310,68 @@ impl Requests {
     pub fn say(&self, text: String, announcement: bool) {
         let mut queue = self.lock();
         if queue.texts.len() < MAX_WAITING {
-            queue.texts.push_back(Asked { text, announcement });
+            queue.texts.push_back(Asked {
+                text,
+                announcement,
+                trial: None,
+            });
         }
         drop(queue);
         self.changed.notify_all();
     }
 
-    /// Does what `request` asks.
-    pub fn take(&self, request: SpeechRequest) {
+    /// Does what `request` asks. `answer` hears how a sample goes.
+    pub fn take(&self, request: SpeechRequest, answer: &Answer) {
         match request {
             SpeechRequest::Say { text, announcement } => self.say(text, announcement),
             SpeechRequest::Stop => self.stop(),
+            SpeechRequest::Sample { id, text, voice } => match serde_json::from_value(voice) {
+                Ok(profile) => {
+                    let answer = Arc::clone(answer);
+                    self.sample(
+                        text,
+                        Trial {
+                            id,
+                            profile,
+                            answer,
+                        },
+                    );
+                }
+                Err(e) => {
+                    let message = format!("That voice cannot be used: {e}");
+                    answer(&SpeechEvent::Failed { message });
+                    answer(&SpeechEvent::SampleEnded { id });
+                }
+            },
+            SpeechRequest::EndSample => {
+                let mut queue = self.lock();
+                let waiting = queue.texts.iter().any(|asked| asked.trial.is_some());
+                if waiting || queue.sample.is_some() {
+                    queue.stop();
+                }
+                drop(queue);
+                self.changed.notify_all();
+            }
         }
+    }
+
+    /// Speaks `text` as `trial` wants it, instead of whatever is being said.
+    fn sample(&self, text: String, trial: Trial) {
+        let mut queue = self.lock();
+        queue.stop();
+        queue.texts.push_back(Asked {
+            text,
+            announcement: true,
+            trial: Some(trial),
+        });
+        drop(queue);
+        self.changed.notify_all();
     }
 
     /// Falls silent now and forgets the rest.
     pub fn stop(&self) {
-        let mut queue = self.lock();
-        queue.texts.clear();
-        queue.round += 1;
-        // Under the lock, so the model's thread cannot add to an output just silenced.
-        if let Some(output) = &queue.output {
-            output.silence();
-        }
+        self.lock().stop();
+        self.changed.notify_all();
     }
 
     /// Falls silent and ends [`Self::run`].
@@ -263,13 +406,20 @@ impl Requests {
             inside: false,
         };
         while let Some((asked, round)) = self.next(output, idle) {
-            self.speak(&mut speaker, &asked, round);
+            let trial = asked.trial.as_ref();
+            voice.wear(trial.map(|trial| &trial.profile));
+            if let Err(why) = self.speak(&mut speaker, &asked, round) {
+                match trial {
+                    Some(trial) => (trial.answer)(&SpeechEvent::Failed { message: why }),
+                    None => told(Event::Failed(why)),
+                }
+            }
         }
         output.close();
     }
 
     /// Makes `asked` into sound, unless a stop ends `round`.
-    fn speak(&self, speaker: &mut Speaker<'_>, asked: &Asked, round: u64) {
+    fn speak(&self, speaker: &mut Speaker<'_>, asked: &Asked, round: u64) -> Result<(), String> {
         let text = speaker.voice.prepare(&asked.text);
         let longest = if asked.announcement {
             LONG_SENTENCE
@@ -303,19 +453,14 @@ impl Requests {
                 } else {
                     vec![spoken_chars(after)]
                 };
-                let made = match speaker.make(piece, pause, joined, &to_come) {
-                    Ok(made) => made,
-                    Err(why) => {
-                        (speaker.told)(Event::Failed(why));
-                        return;
-                    }
-                };
+                let made = speaker.make(piece, pause, joined, &to_come)?;
                 begun = begun || made.is_some();
                 if !self.hand_over(speaker, made, round) {
-                    return;
+                    return Ok(());
                 }
             }
         }
+        Ok(())
     }
 
     /// Gives `made` to the player; `false` if a stop has ended `round`.
@@ -340,19 +485,34 @@ impl Requests {
         let mut queue = self.lock();
         let mut since = Instant::now();
         loop {
+            let queued = output.queued();
+            // Its sound is over, something else was asked for, or it was stopped.
+            let round = queue.round;
+            let more = !queue.texts.is_empty() || queue.closed;
+            let over = |(_, of): &mut (Trial, u64)| more || queued.is_zero() || *of != round;
+            if let Some((trial, _)) = queue.sample.take_if(over) {
+                trial.ended();
+            }
             if queue.closed {
                 return None;
             }
-            if let Some(text) = queue.texts.pop_front() {
-                return Some((text, queue.round));
+            if let Some(asked) = queue.texts.pop_front() {
+                queue.sample = asked.trial.clone().map(|trial| (trial, round));
+                return Some((asked, round));
             }
-            if output.queued() > Duration::ZERO {
+            if queued > Duration::ZERO {
                 since = Instant::now();
             }
             let left = idle.checked_sub(since.elapsed()).filter(|l| !l.is_zero())?;
+            // The end of a sample is told when it comes.
+            let look = if queue.sample.is_some() {
+                queued.max(Duration::from_millis(5))
+            } else {
+                Duration::from_secs(1)
+            };
             queue = self
                 .changed
-                .wait_timeout(queue, left.min(Duration::from_secs(1)))
+                .wait_timeout(queue, left.min(look))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -447,7 +607,7 @@ mod tests {
             RATE
         }
         fn prepare(&self, text: &str) -> String {
-            text.replace("Zach", "[Zach](/zæk/)")
+            text.replace("Fern", "[Fern](/fɜn/)")
         }
         fn speak(&self, text: &str) -> Result<Vec<f32>, String> {
             if let Ok(asked) = self.asked.lock() {
@@ -465,6 +625,13 @@ mod tests {
                 PauseKind::Clause => 4,
                 _ => 0,
             })
+        }
+        fn wear(&self, profile: Option<&Profile>) {
+            if let Some(profile) = profile
+                && let Ok(asked) = self.asked.lock()
+            {
+                let _ = asked.send(format!("as {}", profile.voice));
+            }
         }
     }
 
@@ -527,7 +694,7 @@ mod tests {
     fn pronunciations_survive_cutting_a_sentence() -> Result<(), String> {
         let rig = rig(Duration::ZERO, LONG);
         rig.requests.say(
-            "The newest build finished, Zach, and it is running already now.".into(),
+            "The newest build finished, Fern, and it is running already now.".into(),
             false,
         );
         rig.requests.say("End.".into(), false);
@@ -536,7 +703,7 @@ mod tests {
             pieces.push(rig.asked.recv_timeout(WAIT).map_err(|e| e.to_string())?);
         }
         assert!(pieces.len() > 2, "{pieces:?}");
-        assert!(pieces.iter().any(|p| p.contains("[Zach](/zæk/),")));
+        assert!(pieces.iter().any(|p| p.contains("[Fern](/fɜn/),")));
         rig.requests.close();
         rig.thread.join().map_err(|_| "worker panicked")?;
         Ok(())
@@ -559,6 +726,143 @@ mod tests {
         rig.requests.close();
         rig.thread.join().map_err(|_| "worker panicked")?;
         Ok(())
+    }
+
+    /// A sample as a page sends it, and what the page hears.
+    fn sample(rig: &Rig, id: u32, voice: &str, text: &str) -> mpsc::Receiver<SpeechEvent> {
+        let (tx, heard) = mpsc::channel();
+        let answer: Answer = Arc::new(move |event| {
+            let _ = tx.send(event.clone());
+        });
+        let request = SpeechRequest::Sample {
+            id,
+            text: text.to_owned(),
+            voice: serde_json::json!({ "voice": voice }),
+        };
+        rig.requests.take(request, &answer);
+        heard
+    }
+
+    #[test]
+    fn a_sample_is_spoken_with_its_own_voice_and_its_end_is_told() -> Result<(), String> {
+        let rig = rig(Duration::ZERO, LONG);
+        let next = || rig.asked.recv_timeout(WAIT).map_err(|e| e.to_string());
+        // 300 ms of sound, and 10 ms of pause.
+        let began = Instant::now();
+        let heard = sample(&rig, 5, "af_sky", &"x".repeat(60));
+        assert_eq!((next()?, next()?.len()), ("as af_sky".into(), 60));
+        let end = heard.recv_timeout(WAIT).map_err(|e| e.to_string())?;
+        assert_eq!(end, SpeechEvent::SampleEnded { id: 5 });
+        // It is fed 200 ms ahead of the listener.
+        assert!(
+            began.elapsed() >= Duration::from_millis(100),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(rig.output.queued(), Duration::ZERO);
+        // The chosen voice speaks again.
+        rig.requests.say("Hi.".into(), false);
+        assert_eq!(next()?, "Hi.");
+        // A failure goes to who asked, and is an end as well.
+        let heard = sample(&rig, 6, "af_sky", "bad");
+        let told = [heard.recv_timeout(WAIT), heard.recv_timeout(WAIT)];
+        let failed = SpeechEvent::Failed {
+            message: "cannot say that".into(),
+        };
+        assert_eq!(told, [Ok(failed), Ok(SpeechEvent::SampleEnded { id: 6 })]);
+        assert!(rig.failures.try_recv().is_err());
+        rig.requests.close();
+        rig.thread.join().map_err(|_| "worker panicked")?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_sample_takes_the_place_of_the_one_before() -> Result<(), String> {
+        let rig = rig(Duration::ZERO, LONG);
+        let long = "x".repeat(4000);
+        let first = sample(&rig, 1, "af_sky", &long);
+        while rig.output.first_sound().is_none() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let second = sample(&rig, 2, "af_nova", &long);
+        let end = |heard: &mpsc::Receiver<SpeechEvent>| heard.recv_timeout(WAIT);
+        assert_eq!(end(&first), Ok(SpeechEvent::SampleEnded { id: 1 }));
+        rig.requests.take(
+            SpeechRequest::EndSample,
+            &(Arc::new(|_: &SpeechEvent| {}) as Answer),
+        );
+        assert_eq!(end(&second), Ok(SpeechEvent::SampleEnded { id: 2 }));
+        assert_eq!(
+            rig.output.queued(),
+            Duration::ZERO,
+            "20 s of sound are gone"
+        );
+        rig.requests.close();
+        rig.thread.join().map_err(|_| "worker panicked")?;
+        Ok(())
+    }
+
+    #[test]
+    fn ending_a_sample_leaves_everything_else_alone() -> Result<(), String> {
+        let rig = rig(Duration::ZERO, LONG);
+        rig.requests.say("x".repeat(4000), false);
+        while rig.output.first_sound().is_none() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let quiet: Answer = Arc::new(|_: &SpeechEvent| {});
+        rig.requests.take(SpeechRequest::EndSample, &quiet);
+        assert!(
+            rig.output.queued() > Duration::from_secs(1),
+            "a reply goes on"
+        );
+        let (tx, heard) = mpsc::channel();
+        let answer: Answer = Arc::new(move |event| {
+            let _ = tx.send(event.clone());
+        });
+        let voice = serde_json::json!({ "speed": "fast" });
+        let odd = SpeechRequest::Sample {
+            id: 3,
+            text: "Hi.".into(),
+            voice,
+        };
+        rig.requests.take(odd, &answer);
+        assert!(matches!(heard.try_recv(), Ok(SpeechEvent::Failed { .. })));
+        assert_eq!(heard.try_recv(), Ok(SpeechEvent::SampleEnded { id: 3 }));
+        assert!(
+            rig.output.queued() > Duration::from_secs(1),
+            "nor does a broken one stop it"
+        );
+        rig.requests.close();
+        rig.thread.join().map_err(|_| "worker panicked")?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_reaches_the_model_unchanged() {
+        let peppy = crate::built_in::BUILT_IN
+            .iter()
+            .find(|b| b.name == "PeppyCheerleader");
+        let mut profile = peppy
+            .map(crate::built_in::BuiltIn::profile)
+            .unwrap_or_default();
+        profile.accent = Accent::British;
+        let p = params(&profile);
+        assert_eq!(p.voice, "af_bella");
+        assert_eq!(
+            p.blends,
+            [("af_heart".to_owned(), 0.25), ("af_sky".to_owned(), 0.2)]
+        );
+        assert!((p.speed - 1.2).abs() < 1e-6 && (p.pause_scale - 0.65).abs() < 1e-6);
+        assert_eq!(
+            (p.target_rms_db, p.dialect),
+            (Some(-18.0), Some(Dialect::EnGb))
+        );
+        // What say.conf changes is what the library does by itself.
+        let (ours, theirs) = (params(&Profile::default()), VoiceParams::default());
+        assert_eq!(format!("{ours:?}"), format!("{theirs:?}"));
+        for one in crate::built_in::BUILT_IN {
+            assert!(params(&one.profile()).validate().is_ok(), "{}", one.name);
+        }
     }
 
     #[test]
@@ -605,7 +909,7 @@ mod tests {
         crate::measure::measure(&voice, &output, texts.iter().map(say).collect())
     }
 
-    const LONG_TEXT: &str = "Zach, the first of these sentences has a comma, and goes on for a \
+    const LONG_TEXT: &str = "Fern, the first of these sentences has a comma, and goes on for a \
                              good while after it. Short one. And here is the last of them, at last.";
 
     #[test]
@@ -691,6 +995,7 @@ mod tests {
             fn pause(&self, kind: PauseKind) -> Duration {
                 Duration::from_millis(if kind == PauseKind::None { 0 } else { 100 })
             }
+            fn wear(&self, _: Option<&Profile>) {}
         }
         let player = ["sh", "-c", "exec cat >/dev/null"].map(str::to_owned);
         let output = Output::start(player.to_vec(), RATE, |_| {});

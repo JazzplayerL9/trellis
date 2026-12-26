@@ -25,7 +25,7 @@ fn say_passes_its_text_on_as_an_announcement() -> Result<(), Box<dyn std::error:
     // This test is the voice, so the program neither loads a model nor plays anything.
     let voice = Ownership::claim(&dir.0)?.ok_or("nobody else speaks")?;
     let (tx, rx) = mpsc::channel();
-    voice.listen(move |request| {
+    voice.listen(move |request, _| {
         let _ = tx.send(request);
     })?;
     let status = Command::new(env!("CARGO_BIN_EXE_trellis-speak"))
