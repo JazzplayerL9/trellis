@@ -157,16 +157,13 @@ impl HeadlessWaylandState {
         self.drag.alt_is_super = on;
     }
 
-    /// The image for the pointer.
-    #[must_use]
-    pub fn cursor_shape(&self) -> CursorShape {
-        self.drag
-            .active
-            .map_or_else(CursorShape::default, |drag| match drag.what {
-                What::Move { .. } | What::Swap => CursorShape::Move,
-                What::Resize(edges) => CursorShape::for_edges(edges),
-                What::Split { .. } => CursorShape::ResizeEw,
-            })
+    /// The image for the pointer while a window is dragged.
+    pub(super) fn drag_cursor(&self) -> Option<CursorShape> {
+        self.drag.active.map(|drag| match drag.what {
+            What::Move { .. } | What::Swap => CursorShape::Move,
+            What::Resize(edges) => CursorShape::for_edges(edges),
+            What::Split { .. } => CursorShape::ResizeEw,
+        })
     }
 
     /// Looks at a button before anyone else does; `true` if it belongs to a drag.
@@ -182,6 +179,16 @@ impl HeadlessWaylandState {
         }
         let held = self.drag.swallowed.iter().position(|b| *b == button);
         held.map(|at| self.drag.swallowed.swap_remove(at)).is_some()
+    }
+
+    /// Super is held, alone or with others: no client may hold the pointer.
+    pub(super) fn frees_pointer(&self) -> bool {
+        let mods = self.keyboard.modifier_state();
+        if self.drag.alt_is_super {
+            mods.alt
+        } else {
+            mods.logo
+        }
     }
 
     /// Exactly Super is held.

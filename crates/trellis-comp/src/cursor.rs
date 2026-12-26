@@ -1,7 +1,7 @@
 //! The pointer images: small bitmaps drawn by the compositor itself.
 //!
 //! They need no cursor theme and look the same on the GPU, in software and in captures. A
-//! client that draws its own pointer is not honoured yet; it gets the arrow.
+//! client may hide the pointer. One that draws its own is not honoured yet; it gets the arrow.
 //!
 //! # Research
 //! The names and meanings follow the CSS cursor names used by `wp_cursor_shape_v1` and the
@@ -18,6 +18,8 @@ pub enum CursorShape {
     /// The usual arrow.
     #[default]
     Arrow,
+    /// None at all.
+    Hidden,
     /// Something is being moved.
     Move,
     /// A left or right edge is being moved.
@@ -144,6 +146,7 @@ impl CursorShape {
     const fn image(self) -> (&'static [&'static str], (u32, u32)) {
         match self {
             Self::Arrow => (ARROW, (0, 0)),
+            Self::Hidden => (&[], (0, 0)),
             Self::Move => (MOVE, (8, 8)),
             Self::ResizeEw => (RESIZE_EW, (7, 4)),
             Self::ResizeNs => (RESIZE_NS, (4, 7)),

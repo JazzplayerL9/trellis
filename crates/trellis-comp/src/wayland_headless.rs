@@ -42,7 +42,9 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Format as DrmFormat};
 use smithay::backend::input::{ButtonState, KeyState};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, XkbConfig};
-use smithay::input::pointer::{ButtonEvent, MotionEvent, PointerHandle};
+use smithay::input::pointer::{
+    ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle, RelativeMotionEvent,
+};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
@@ -127,6 +129,7 @@ mod base_frame;
 mod buffer_ingest;
 mod capture_protocol;
 mod chat_panel;
+mod client_cursor;
 #[doc(hidden)]
 pub use chat_panel::PointerLoss;
 mod command_terminal;
@@ -138,6 +141,7 @@ mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
+mod pointer_constraint;
 mod pointer_drag;
 mod power_menu;
 mod power_press;
@@ -155,6 +159,7 @@ pub use capture_protocol::{
 };
 pub(crate) use content::x11_rect;
 pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
+pub use pointer_constraint::PointerMotion;
 pub(crate) use pointer_drag::DragRequest;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
 pub use shm_store::{BufRect, BufferDamage};
@@ -451,6 +456,10 @@ pub struct HeadlessWaylandState {
     backdrop: crate::look::backdrop::Backdrop,
     /// The window being moved or resized with the mouse.
     drag: pointer_drag::PointerDrag,
+    /// Clients that hold the pointer.
+    constraints: pointer_constraint::Constraints,
+    /// The pointer image the client under it chose.
+    client_cursor: crate::cursor::CursorShape,
     /// Day or night (see the `daylight_state` submodule).
     light: daylight_state::Light,
 }
@@ -560,6 +569,8 @@ impl HeadlessWaylandState {
             motion_clock: None,
             backdrop: crate::look::backdrop::Backdrop::default(),
             drag: pointer_drag::PointerDrag::default(),
+            constraints: pointer_constraint::Constraints::new(dh),
+            client_cursor: crate::cursor::CursorShape::default(),
             light: daylight_state::Light::default(),
         })
     }
@@ -724,6 +735,7 @@ impl HeadlessWaylandState {
         let serial = self.alloc_serial();
         let keyboard = self.keyboard.clone();
         keyboard.set_focus(self, focused_surface, serial);
+        self.refresh_constraint();
     }
 
     /// Applies a validated hot-reloaded [`TrellisConfig`] live, updating tiling, theme,
@@ -895,23 +907,36 @@ impl HeadlessWaylandState {
         let _ = keyboard.input(self, xkb_keycode.into(), state, serial, time, |_, _, _| {
             FilterResult::<()>::Forward
         });
+        if state == KeyState::Pressed {
+            self.key_may_free_pointer();
+        }
     }
 
     /// Applies relative pointer motion `(dx, dy)` (e.g., from `libinput` on `--drm`) and
     /// forwards `wl_pointer::motion` to the surface under the cursor.
     pub fn handle_pointer_delta(&mut self, dx: f64, dy: f64) {
-        if dx.abs() <= f64::EPSILON && dy.abs() <= f64::EPSILON {
-            return;
-        }
-        let next_x = self.pointer_pos.0 + dx;
-        let next_y = self.pointer_pos.1 + dy;
-        self.handle_pointer_absolute(next_x, next_y);
+        self.handle_pointer_motion(&PointerMotion {
+            delta: (dx, dy),
+            unaccelerated: (dx, dy),
+            utime: self.elapsed_us(),
+        });
     }
 
     /// Moves the pointer to absolute output coordinates `(x, y)` (clamped to output bounds)
     /// and forwards `wl_pointer::motion` to the surface under the cursor.
     pub fn handle_pointer_absolute(&mut self, x: f64, y: f64) {
+        let motion = self.motion_to(x, y);
+        self.move_pointer((x, y), &motion);
+    }
+
+    /// Moves the pointer to `to`, or as near as the screen and a client that holds it allow.
+    /// `motion` is what the device did.
+    fn move_pointer(&mut self, to: (f64, f64), motion: &RelativeMotionEvent) {
         self.note_pointer_motion();
+        let Some((x, y)) = self.constrain(to) else {
+            self.send_locked_motion(motion);
+            return;
+        };
         let max_x = f64::from(self.output_size.0.saturating_sub(1));
         let max_y = f64::from(self.output_size.1.saturating_sub(1));
         let cx = if x.is_finite() {
@@ -945,7 +970,7 @@ impl HeadlessWaylandState {
             self.surface_dirty = true;
         }
 
-        self.sync_pointer_focus();
+        self.send_pointer_position(Some(motion));
     }
 
     /// Wayland toplevels paired with their core summary in stacking order (bottom to top, the
@@ -1072,6 +1097,11 @@ impl HeadlessWaylandState {
     /// Refreshes `wl_pointer` enter/leave focus at the current pointer position without
     /// moving the cursor (ensures newly mapped windows receive clicks immediately).
     pub fn sync_pointer_focus(&mut self) {
+        self.send_pointer_position(None);
+    }
+
+    /// Tells the client under the pointer where it is, and with `motion` how it got there.
+    fn send_pointer_position(&mut self, motion: Option<&RelativeMotionEvent>) {
         let (cx, cy) = self.pointer_pos;
         // While a window is dragged, no client has the pointer.
         let focus = (!self.is_dragging())
@@ -1090,7 +1120,11 @@ impl HeadlessWaylandState {
                 time,
             },
         );
+        if let Some(motion) = motion {
+            pointer.relative_motion(self, None, motion);
+        }
         pointer.frame(self);
+        self.refresh_constraint();
     }
 
     /// Handles a mouse button press/release (switching status-bar workspace tags or focusing
@@ -1157,6 +1191,9 @@ impl HeadlessWaylandState {
             }
         }
 
+        if state == ButtonState::Pressed {
+            self.click_may_hold_pointer();
+        }
         self.sync_pointer_focus();
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
@@ -2437,6 +2474,10 @@ impl SeatHandler for HeadlessWaylandState {
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
         &mut self.seat_state
+    }
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.set_client_cursor(&image);
     }
 }
 
@@ -4204,6 +4245,16 @@ impl HeadlessWaylandServer {
         Ok(())
     }
 
+    /// Applies one movement of the mouse and flushes outgoing events.
+    ///
+    /// # Errors
+    /// Returns [`HeadlessError::Io`] if flushing outgoing Wayland events fails.
+    pub fn handle_pointer_motion(&mut self, motion: &PointerMotion) -> Result<(), HeadlessError> {
+        self.state.handle_pointer_motion(motion);
+        self.display.flush_clients()?;
+        Ok(())
+    }
+
     /// Moves pointer to absolute output coordinates `(x, y)` and flushes `wl_pointer` events.
     ///
     /// # Errors
@@ -4318,6 +4369,7 @@ impl HeadlessWaylandServer {
             hint.sync(self.state.is_session_locked(), Instant::now());
         }
         self.state.tick_drag(Instant::now());
+        self.state.refresh_constraint();
         self.state.tick_look();
         self.sync_chat_panel();
         self.sync_power_menu();

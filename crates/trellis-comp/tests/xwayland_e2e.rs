@@ -934,3 +934,54 @@ fn x11_windows_are_moved_and_resized_with_the_mouse() -> TestResult {
     }
     Ok(())
 }
+
+/// An X11 program that grabs the pointer and confines it to its window gets that: `Xwayland`
+/// asks for it with the Wayland protocol. Super frees the pointer all the same.
+#[test]
+fn an_x11_program_keeps_the_pointer_in_its_window() -> TestResult {
+    use smithay::reexports::x11rb::protocol::xproto::{GrabMode, GrabStatus};
+    if !x11_tools_available() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-confine")?;
+    let client = X11Client::connect(&fx.display)?;
+    let window = client.open("trellis-floats", false)?;
+    let frame = |s: &HeadlessWaylandServer| x11_window(s, "trellis-floats").map(|w| w.geometry);
+    let drawn = fx.pump_until(Duration::from_secs(10), |s| {
+        frame(s).is_some_and(|rect| empty_pixels_in(s, rect).is_ok_and(|n| n == 0))
+    })?;
+    assert!(drawn, "windows = {}", fx.windows_debug());
+    let rect = frame(fx.server()?).ok_or("no window")?;
+    let server = fx.server.as_mut().ok_or("fixture torn down")?;
+    server.handle_pointer_absolute(f64::from(rect.x + 60), f64::from(rect.y + 60))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // Refused until the X server has seen the pointer enter.
+    while !fx.server()?.state().pointer_is_held() {
+        assert!(Instant::now() < deadline, "the pointer is never confined");
+        let grab = client.connection.grab_pointer(
+            false,
+            window,
+            EventMask::POINTER_MOTION,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            window,
+            smithay::reexports::x11rb::NONE,
+            smithay::reexports::x11rb::CURRENT_TIME,
+        )?;
+        let granted = grab.reply()?.status == GrabStatus::SUCCESS;
+        fx.pump_until(Duration::from_millis(200), |s| {
+            granted && s.state().pointer_is_held()
+        })?;
+    }
+    let server = fx.server.as_mut().ok_or("fixture torn down")?;
+    server.handle_pointer_delta(3000.0, 0.0)?;
+    let (x, _) = server.state().pointer_position();
+    let right = f64::from(rect.x) + f64::from(rect.width) - 2.0;
+    assert!(x < right && x >= right - 1.0, "{x} is not at {right}");
+    server.inject_evdev_key(125, true)?;
+    server.inject_evdev_key(125, false)?;
+    server.handle_pointer_delta(100.0, 0.0)?;
+    let (x, _) = server.state().pointer_position();
+    assert!(x > right, "Super did not free the pointer: {x}");
+    Ok(())
+}

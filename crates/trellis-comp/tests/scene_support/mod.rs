@@ -21,11 +21,18 @@ use trellis_comp::headless_render::Framebuffer;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{Rect, TrellisConfig};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1, ext_session_lock_v1,
+};
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
@@ -70,6 +77,15 @@ pub struct Client {
     pub locked: bool,
     pub seat: Option<wl_seat::WlSeat>,
     pub pointer: Option<wl_pointer::WlPointer>,
+    pub constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
+    pub relative: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
+    /// `locked`, `unlocked`, `confined`, `unconfined`, as they came; repetitions left out,
+    /// because Smithay tells a client that loses the pointer that it is `unlocked` in any case.
+    pub held: Vec<&'static str>,
+    /// Every relative motion: `[x, y, x unaccelerated, y unaccelerated]`, and its time.
+    pub motions: Vec<([f64; 4], u64)>,
+    /// The serial of the last `wl_pointer.enter`.
+    pub entered: Option<u32>,
     /// Every button event: `(serial, button, pressed)`.
     pub buttons: Vec<(u32, u32, bool)>,
     /// The surface the pointer is on and where on it.
@@ -92,8 +108,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
                 surface,
                 surface_x,
                 surface_y,
-                ..
-            } => state.pointer_at = Some((surface, surface_x, surface_y)),
+                serial,
+            } => {
+                state.entered = Some(serial);
+                state.pointer_at = Some((surface, surface_x, surface_y));
+            }
             wl_pointer::Event::Motion {
                 surface_x,
                 surface_y,
@@ -154,6 +173,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     state.pointer = Some(seat.get_pointer(qh, ()));
                     state.seat = Some(seat);
                 }
+                "zwp_pointer_constraints_v1" => {
+                    state.constraints = Some(registry.bind(name, 1, qh, ()));
+                }
+                "zwp_relative_pointer_manager_v1" => {
+                    state.relative = Some(registry.bind(name, 1, qh, ()));
+                }
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 4, qh, ())),
                 "ext_session_lock_manager_v1" => {
@@ -175,6 +200,9 @@ macro_rules! ignore_events {
 }
 ignore_events!(
     wl_compositor::WlCompositor,
+    wl_region::WlRegion,
+    zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     wl_seat::WlSeat,
     wl_surface::WlSurface,
     wl_shm::WlShm,
@@ -183,6 +211,62 @@ ignore_events!(
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
     zwlr_layer_shell_v1::ZwlrLayerShellV1,
 );
+
+impl Dispatch<zwp_locked_pointer_v1::ZwpLockedPointerV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.hear_held(match event {
+            zwp_locked_pointer_v1::Event::Locked => "locked",
+            _ => "unlocked",
+        });
+    }
+}
+
+impl Dispatch<zwp_confined_pointer_v1::ZwpConfinedPointerV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.hear_held(match event {
+            zwp_confined_pointer_v1::Event::Confined => "confined",
+            _ => "unconfined",
+        });
+    }
+}
+
+impl Dispatch<zwp_relative_pointer_v1::ZwpRelativePointerV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &zwp_relative_pointer_v1::ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion {
+            utime_hi,
+            utime_lo,
+            dx,
+            dy,
+            dx_unaccel,
+            dy_unaccel,
+        } = event
+        {
+            let time = (u64::from(utime_hi) << 32) | u64::from(utime_lo);
+            state.motions.push(([dx, dy, dx_unaccel, dy_unaccel], time));
+        }
+    }
+}
 
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for Client {
     fn event(
@@ -284,6 +368,14 @@ pub struct Window {
     pub surface: wl_surface::WlSurface,
     pub xdg: xdg_surface::XdgSurface,
     pub toplevel: xdg_toplevel::XdgToplevel,
+}
+
+impl Client {
+    fn hear_held(&mut self, event: &'static str) {
+        if self.held.last() != Some(&event) {
+            self.held.push(event);
+        }
+    }
 }
 
 pub struct Scene {
