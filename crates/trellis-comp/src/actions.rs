@@ -167,8 +167,9 @@ pub enum CompositorAction {
     EnterSafeModeRollback,
     /// Open or close the AI chat panel (`Super+Space`, `trellis-shell --chat`).
     ToggleAiConsole,
-    /// Start/stop Workshop voice dialogue (`Super+Shift+Space`). Reserved: does nothing yet.
-    ToggleVoiceWorkshop,
+    /// Make the focused window float, or put it back into the tiling (`Super+Shift+Space`, as in
+    /// sway and i3).
+    ToggleFloating,
     /// Open the AI chat panel listening, for as long as the chord is held (`Super+Ctrl+Space`).
     TalkToAi,
     /// Open AI pre-scoped to the focused Living App's source/provenance (`Super+Shift+G`).
@@ -307,7 +308,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
             return Some(CompositorAction::EnterSafeModeRollback);
         }
         (false, false, KeySymbol::Space) => return Some(CompositorAction::ToggleAiConsole),
-        (false, true, KeySymbol::Space) => return Some(CompositorAction::ToggleVoiceWorkshop),
+        (false, true, KeySymbol::Space) => return Some(CompositorAction::ToggleFloating),
         (true, false, KeySymbol::Space) => return Some(CompositorAction::TalkToAi),
         (false, true, KeySymbol::Letter('g' | 'G')) => {
             return Some(CompositorAction::ModifyOrGraftFocusedApp);
@@ -515,7 +516,7 @@ mod tests {
         );
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Space),
-            Some(CompositorAction::ToggleVoiceWorkshop)
+            Some(CompositorAction::ToggleFloating)
         );
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER_CTRL, KeySymbol::Space),

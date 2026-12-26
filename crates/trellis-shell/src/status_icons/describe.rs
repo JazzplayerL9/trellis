@@ -2,8 +2,8 @@
 
 use trellis_proto::{AiStatusState, AudioState, BatteryStatus, PowerProfile, PowerState};
 
-use super::state::{ai_icon, ai_name, awake_icon};
-use super::{AiIcon, AwakeIcon};
+use super::AiIcon;
+use super::state::{ai_icon, ai_name};
 use crate::notify::Badge;
 
 /// `Volume 80%`, `Muted (volume 80%)`, with the microphone when it is being recorded.
@@ -60,16 +60,6 @@ pub fn ai(ai: &AiStatusState, blackout: bool) -> String {
         (AiIcon::Local, _) => "AI ready: local model".to_owned(),
         (AiIcon::Off, _) => "AI off during Privacy Blackout".to_owned(),
         _ => "AI offline: no provider available".to_owned(),
-    }
-}
-
-/// What the cup means, for the bar's stay-awake `label`.
-#[must_use]
-pub fn awake(label: &str) -> &'static str {
-    match awake_icon(label) {
-        AwakeIcon::NoSleep => "Staying awake: no idle lock, no sleep",
-        AwakeIcon::Idle => "Staying awake: no idle lock, sleep still allowed",
-        AwakeIcon::App => "Kept awake by an app",
     }
 }
 
