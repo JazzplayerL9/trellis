@@ -9,7 +9,7 @@
 //!   do. "Before" is by place: a pasted message in between does not let an older one in.
 //! * It does not count if it has a number in it that a reply showed before the user typed it. The
 //!   AI could have asked for that ("type this code to go on: ..."), with something private in it.
-//!   [`tokens`] says what a number is: six letters and digits or more, at least one a digit.
+//!   A number is six letters and digits or more, at least one a digit.
 //!
 //! What this leaves open: words. A reply can have the user type a sentence with something in it.
 //! They read what they type, and the panel shows what is searched for. And the panel forgets when
