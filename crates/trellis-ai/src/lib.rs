@@ -45,5 +45,6 @@ pub mod memory;
 pub mod provider;
 pub mod run;
 pub mod settings;
+pub mod terminal;
 pub mod watch;
 pub mod workshop;
