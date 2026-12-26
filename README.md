@@ -51,4 +51,4 @@ Scripts in [scripts/](scripts) show the routine (paths are from one computer, ad
 ## Rules for this tracker
 - A new wish, decision, merge or finished piece changes this page in the same sitting. Finished rows go; git keeps the history.
 - Each builder keeps a note: goal, commits, what's proved, what isn't, next step.
-- This is public: no names, addresses, keys, home paths, places or anything personal.
+- This is public: plans and reasoning belong here. Personal files, quotes and opinions do not, nor addresses, keys, home paths or places.

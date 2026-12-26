@@ -15,7 +15,7 @@
   with the profile's own `sample` sentence; follows the profile until the user types their own.
   Speaks with the values on the page, unsaved ones too: the page hands the whole profile to the
   voice with the request, nothing is stored for it. CLI: `sample NAME ["text"]`.
-- "People are lazy" rule: one click on a voice = chosen, saved and heard. No Save button for it
+- Easy by default: one click on a voice = chosen, saved and heard. No Save button for it
   (undo instead). Plain names: Speed, Pauses, Volume, Accent, "Mix in", "Robot effect",
   "Way of talking". Missing voice files: one button that downloads and checks them (cadenzia's
   `download` feature; only after the click, size shown), instead of an error.

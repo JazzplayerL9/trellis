@@ -27,7 +27,6 @@ gateway (`real.sh` covers SolidCraft, not the seal), full `verify.sh`.
 (delete the old verify.log first); hand back. Do not edit the tree while breaks.py runs: it changes files and puts
 them back (`workshop-chat/bak-*` is the original if it was killed).
 
-**User's limits for both printers:** nozzle 300, bed 110 (set in their printers.toml at set-up, not in the code).
 
 ---
 
@@ -105,7 +104,7 @@ Changes against the plan above: nothing. Details: docs/research/workshop-printer
 4. A numbered list by name; the user picks; one read-only request each through `trellis-printer-link` (new
    `Request::About`: the state query plus `configfile=settings` for max_temp). 401: ask for the key, not shown.
 5. Limits suggested: hottest filament profile, never above the printer's own max_temp or our ceiling; Enter accepts.
-   `--nozzle-max/--bed-max` set the suggestion (this user: 300 and 110).
+   `--nozzle-max/--bed-max` set the suggestion.
 6. Appends to printers.toml, checks the whole with `config::parse`, writes a new file 0600 and renames it.
 Stand-ins in tests: scripts for the avahi programs, the stub printer, invented profiles. PROMPT of workshop chats
 tells the user about the command when printer or SolidCraft tools are missing.

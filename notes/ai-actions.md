@@ -14,14 +14,14 @@
   trellis-web-text must be packaged, curl is a dependency, live config needs [ai.web] search = "claude", security review first.
 
 # NEXT, after web-lookup is handed back: the AI configures Trellis (new branch; design first; security review before merge)
-From the coordinator (the user's idea), nothing built:
+Planned, nothing built:
 - `settings_read`: what can be set, its value now, its meaning, from the configuration's JSON schema and documentation; secrets hidden.
 - `settings_propose`: one change or a few that belong together; card with old and new value in plain words; validated
   first, applied live, undo. Edits the file so that comments and order survive.
 - Explain-only, never proposed: [ai.actions], web search on/off, lock, idle, privacy, capture rules, printer limits,
   commands that get run, paths to programs. Work from a list of what IS allowed; new settings are explain-only until decided.
 - After reading the web or untrusted text: decide by the plan's rules whether proposing is still possible.
-- ALSO IN THE FIRST VERSION (the user: "we can always undo, reset a behavior to default, or other stuff"):
+- ALSO IN THE FIRST VERSION:
   - Undo the last or a chosen earlier change, also after a restart. Value no longer the one that was set (edited by hand): say so and ask, never overwrite.
   - Reset to default: one setting, a group ("voice", "bar") or all comfort settings; the card lists what changes. Protecting settings are not touched, only mentioned if they differ.
   - "What have I changed?": differences from the defaults, and a short history (when, old, new, by whom: hand, AI, reset); local, bounded, no secrets.
@@ -30,7 +30,7 @@ From the coordinator (the user's idea), nothing built:
 - FROM ~/.cache/trellis-agents/easy/AUDIT.md (read it first):
   - A help tool that answers "how do I ..." from the same tables as the settings.
   - First-use question about who may answer. Today the default provider list falls through from Claude to Gemini unasked, so
-    a question can go to Google. New set-ups: only providers the user has said yes to.
+    a question can go to Google. New set-ups: only providers the user has allowed.
   - The AI may NEVER change the provider list, its permissions, memory rules or Privacy Blackout.
 - Hooks in web-lookup to use: `ConfirmDesk::has_read_web`, `check_after_web`; any key file must stay out of `settings_read`.
 
@@ -39,7 +39,7 @@ From the coordinator (the user's idea), nothing built:
 ## Answers first
 1. **DuckDuckGo: no permitted way.** Its acceptable-use policy forbids showing "any portion of the services
    within another service"; robots.txt of api.duckduckgo.com disallows everything, duckduckgo.com disallows
-   /html and /lite; the known API gives "instant answers", not results. The user then chose **Claude's built-in
+   /html and /lite; the known API gives "instant answers", not results. Chosen: **Claude's built-in
    search**, and wants the search provider **swappable**.
 2. **What 80c3fd9 already has:** whole-message typed proof (`Editor::is_typed`: paste, recall and voice are not
    typed), question and chat tokens on a verified panel connection, cards, isolation flags + `ToolCheck`, `Watch`,

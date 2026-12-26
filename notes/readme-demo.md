@@ -1,7 +1,7 @@
 # README demo GIF: hand-off
 
 ## Goal
-A real, looping GIF near the top of README.md: the chat panel makes a focus timer, "Make it
+A real, looping GIF near the top of README.md: the chat panel makes a countdown to 5 PM, "Make it
 orange" changes it, then `trellis-conjure ...` in a terminal makes a second widget. 15-25 s,
 under 5 MB, max ~1000 px wide, 12.5 fps, first frame good. Caption says waiting time is shortened.
 The coordinator looks at the GIF before it is merged. Do not push, install or reload.
@@ -27,6 +27,10 @@ private in the picture. Heavy builds only through ~/.local/bin/trellis-heavy.
 ## Takes
 - rehearsal (stand-in): target/readme-demo/demo.gif, 32.6 s, 314 KB; good, but too slow. Timing tightened since.
 - take 1 (REAL, up to 3 requests): target/take1/demo.gif; started 2026-12-25, see r.log for the outcome
+
+  Outcome: real, 3 requests, 26.9 s (final.gif trimmed to 25.7 s), 535 KB, usable fallback. Flaw: the AI's first
+  version of the timer shows "Starting 1798242213" for a second.
+- take 2 (REAL, 3 requests, total 6): target/take2/demo.gif; "countdown to 5 PM" instead of the timer
 
 ## Left
 1. Look at take 1 as frames: sharp, nothing private, orange really visible, widgets not overlapping, 15-25 s

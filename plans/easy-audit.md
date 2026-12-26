@@ -231,7 +231,7 @@ Small steps, by the track that owns them. Each ends with its row in `docs/EASE.m
 7. **Ask three questions at most, each when it first matters:** who may answer, may it listen
    and speak, may it act without asking each time.
 8. **One list of settings, three doors:** the file, a settings window, and the AI, all with
-   undo and reset. The AI can then configure a complicated desktop for a lazy person, but it
+   undo and reset. The AI can then configure a complicated desktop for anyone, but it
    may never change its own permissions.
 9. **Nothing pops up.** Features are found in the launcher, on the bar, in empty panels and on
    a help sheet that shows only while a key is held.
