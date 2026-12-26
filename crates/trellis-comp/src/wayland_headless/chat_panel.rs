@@ -18,8 +18,9 @@
 //! Only the panel itself can unmap its window. So that a hung one cannot keep the keyboard,
 //! one that is still mapped [`CLOSE_LIMIT`] after it was told to close loses it for good.
 //!
-//! `Super+Ctrl+Space` opens the panel listening for as long as the chord is held. The panel may
-//! not have the keyboard then, so the release of the space bar is watched for here ([`Talk`]).
+//! `Super+Ctrl+Space` has the panel listen for as long as the chord is held. Whether its window
+//! opens is the panel's business (`[ai.workflow]`; normally not), so a process that has to be
+//! started for it starts without one (`--talk`). The panel may not have the keyboard, so the release of the space bar is watched for here ([`Talk`]).
 //! What opens the microphone is only ever sent while the chord is down, and its end is sent
 //! until it arrives, so neither a panel that is still starting nor a busy one listens on. Only
 //! letting go of the space bar ends it as something to send. When input goes away or the power
@@ -242,10 +243,10 @@ impl HeadlessWaylandServer {
         if self.signal_chat_panel(ChatAction::Toggle) || self.spawns_frozen {
             return;
         }
-        self.start_chat_panel();
+        self.start_chat_panel(&[]);
     }
 
-    /// Opens the chat panel listening, with the keyboard, until [`Self::end_talk`].
+    /// Has the chat panel listen until [`Self::end_talk`]. One that is open gets the keyboard.
     pub(super) fn talk_to_chat_panel(&mut self) {
         // Frozen: the session is about to be locked or replaced. No time to open a microphone.
         if self.spawns_frozen || self.power_menu_open() || self.chat_panel.talk != Talk::Up {
@@ -259,7 +260,7 @@ impl HeadlessWaylandServer {
             self.state.focus_on_demand_layer(&surface);
         }
         if !self.signal_talk(ChatAction::Talk) {
-            self.start_chat_panel();
+            self.start_chat_panel(&["--talk"]);
         }
     }
 
@@ -363,15 +364,15 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Starts the panel's process; it opens by itself.
-    fn start_chat_panel(&mut self) {
+    /// Starts the panel's process with `args`; it opens by itself unless they say otherwise.
+    fn start_chat_panel(&mut self, args: &[&str]) {
         let (blackout, locked) = self.chat_panel_state();
         let runtime_dir = self
             .socket_path
             .parent()
             .unwrap_or_else(|| Path::new("/tmp"));
         let mut cmd = Command::new(&self.chat_panel_program);
-        cmd.arg("--chat");
+        cmd.arg("--chat").args(args);
         if blackout {
             cmd.arg("--blackout");
         }

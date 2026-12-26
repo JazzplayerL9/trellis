@@ -204,6 +204,7 @@ fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             model_label: "local".to_owned(),
             voice_state: VoiceState::WakeWordArmed,
             quota_remaining_pct: None,
+            chat: trellis_proto::chat_presence::ChatPresence::default(),
         },
         recent_health: Vec::new(),
         ..StateSnapshot::default()
@@ -223,6 +224,7 @@ fn render_previews(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             model_label: "local".to_owned(),
             voice_state: VoiceState::BlackoutSevered,
             quota_remaining_pct: None,
+            chat: trellis_proto::chat_presence::ChatPresence::default(),
         },
         ..normal_snap
     };

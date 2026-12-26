@@ -290,7 +290,7 @@ fn folder() -> Option<PathBuf> {
 impl App {
     /// Whether time may change where the next question goes.
     fn is_thread_open(&self) -> bool {
-        self.panel.is_some()
+        (self.panel.is_some() || self.is_quiet())
             && self.model.phase() == Phase::Idle
             && !self.has_card()
             && !self.model.blackout()
@@ -321,7 +321,7 @@ impl App {
 
     /// Looks if it is time to, and says when to look again.
     pub(super) fn thread_wait(&mut self) -> Option<Duration> {
-        if !self.is_thread_open() {
+        if self.panel.is_none() || !self.is_thread_open() {
             return None;
         }
         let passed = self.thread_seen.map(|at| Clock::now().passed(at));

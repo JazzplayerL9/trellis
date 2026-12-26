@@ -17,7 +17,7 @@ const PREVIOUS: &str = "ask --events --previous --origin panel-typed|";
 
 impl Harness {
     /// A conversation in the folder `sub`, last used `minutes` ago.
-    fn used(&self, sub: &str, minutes: u64) -> TestResult {
+    pub(super) fn used(&self, sub: &str, minutes: u64) -> TestResult {
         let dir = self.dir.join(".local/state/trellis/ai").join(sub);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("session"), "c-1\n")?;

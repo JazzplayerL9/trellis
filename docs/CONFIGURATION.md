@@ -614,6 +614,49 @@ kept widgets all appear on the screen, those past the 32nd are listed as closed,
 are listed as closed too. Nothing is lost at once, but while it runs it only keeps the 100
 most recently closed widgets and does not spare the ones that were in your tools.
 
+## How the AI answers
+
+`Super+Ctrl+Space` talks to the AI without opening its window: hold it, speak, let go, and the
+answer is read aloud. The keyboard stays with your window and nothing moves. The bar says in one
+word what goes on, in the place of the AI's name, and a click on it opens the chat:
+
+| Bar | Meaning |
+| :-- | :-- |
+| "Listening" (a coloured mark of its own) | the microphone is open |
+| "Thinking", "Speaking" | it works on the answer, or reads it aloud |
+| "Answer" | there is an answer you have not looked at |
+| "Needs you" | something waits in the chat: an approval, or words that were not sent |
+
+What was understood stands in the bar for a few seconds. If that is wrong, tap the same keys: a tap
+stops the answer and the voice. (Escape does so only in the open panel; otherwise it belongs to your
+window.) The whole conversation is in the panel (`Super+Space`), also halfway through an answer.
+
+```toml
+[ai.workflow]
+profile = "quiet"     # or "standard" or "silent"
+
+[ai.workflow.chord]   # Super+Ctrl+Space with the panel closed; each line overrides the profile
+window = false        # open the panel; it then behaves as in [ai.workflow.panel]
+speak = true          # read the answer aloud
+approval = "say"      # when something needs your yes: "say" so, only "mark" the bar, or "open" the panel
+
+[ai.workflow.panel]   # typed or spoken in the open panel
+speak = true
+```
+
+| Profile | Opens a window | Reads answers aloud | Needs your approval | Panel reads aloud |
+| :-- | :-- | :-- | :-- | :-- |
+| `quiet` | no | yes | says so | yes |
+| `standard` | yes | yes | opens the panel | yes |
+| `silent` | no | no | marks the bar | no |
+
+Nothing is read aloud while `[ai.voice] enabled` is off; the marks in the bar are always there. A
+change counts from the next time you talk or ask.
+
+Some things are not settings: an open microphone is always shown, an approval is always given by
+hand on the card in the panel, never by voice, and the lock and Privacy Blackout end all of this. A
+proposal waits five minutes; the chat says so if it has expired.
+
 ## Spoken replies
 
 ```toml
@@ -635,15 +678,16 @@ exactly `{text}` is replaced by the text; without one the text goes to its stand
 ### Talking to the AI
 
 Hold `Super+Ctrl+Space`, or `Ctrl+Space` or the "Hold to talk" button in the chat panel, speak, and
-let go. The microphone is open only while you hold; the panel and the bar show "Listening" for that
+let go. The first works everywhere and opens no window ([How the AI answers](#how-the-ai-answers)).
+The microphone is open only while you hold; the panel and the bar show "Listening" for that
 long, and without `trellis-supervisor`, which tells the bar, it is not opened. The sound is never
 written to a file and never leaves the computer: `whisper-cli` turns it into text on the processor.
 
 Only letting go sends the text. The lock, Privacy Blackout and switching to another terminal end
 the recording and drop what was said. The power menu, another window taking the keyboard and the
 limit of one minute end it too, and leave the text in the message box until you press Enter. If
-there is text in the box already, typed or left from such an end, what you say is added to it and
-Enter sends it all.
+there is text in the box already, typed or left from such an end, what you say in the panel is added
+to it and Enter sends it all; what you say without the panel is a question of its own.
 
 No spoken word approves a command the AI proposes. While one waits, what you say is put in the box
 and not sent, and approving takes a click or Ctrl+Enter after you have let go of all keys.

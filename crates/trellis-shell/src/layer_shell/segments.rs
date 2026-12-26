@@ -13,6 +13,7 @@ use super::{
     BarFrame, BarHitRegions, BarPainter, SEGMENT_GAP, format_ai_pill, format_audio_pill,
     format_power_pill, paint_alerts,
 };
+use crate::ResolvedTheme;
 use crate::notify::Badge;
 use crate::status_icons::raster::{draw_icon, icon_width};
 use crate::status_icons::state::{Part, ai_parts, audio_parts, bell_parts, power_parts};
@@ -120,6 +121,11 @@ fn with_label(icon: Icon, label: String, color: Color32) -> Vec<Part> {
     vec![Part::Icon(icon, color), Part::Text(label, color)]
 }
 
+/// The colour of the AI's mark while something in the chat waits for the user.
+pub(super) fn ai_color(snapshot: &StateSnapshot, theme: &ResolvedTheme) -> Option<Color32> {
+    (snapshot.ai.chat.needs_you && !snapshot.privacy.active).then_some(theme.accent)
+}
+
 /// Paints the notification bell ending at `right` (buffer px) and returns the right edge of
 /// the next widget. The bell has no wording of its own, so it is an icon in every style.
 pub(super) fn paint_bell(
@@ -216,7 +222,13 @@ pub(super) fn paint(
             parts.truncate(1);
             parts.push(Part::Text(format_ai_pill(snapshot), color));
         }
-        regions.ai = Some(place.place(&parts, false));
+        if let Some(color) = ai_color(snapshot, &theme) {
+            for part in &mut parts {
+                let (Part::Icon(_, old) | Part::Text(_, old)) = part;
+                *old = color;
+            }
+        }
+        regions.ai = Some(place.place(&parts, true));
     }
 
     let right = place.right;
