@@ -345,9 +345,10 @@ impl App {
         }
     }
 
-    /// A proposal waits, and the panel is closed.
+    /// A proposal waits, and the panel is closed. One for a question from the panel, which the
+    /// user has closed since, only gets its mark in the bar.
     pub(super) fn call_for_approval(&mut self) {
-        if self.panel.is_some() {
+        if !self.is_quiet() || !self.quiet.asked {
             return;
         }
         match self.settings.workflow.chord().approval {
