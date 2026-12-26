@@ -487,6 +487,9 @@ impl App {
             return;
         }
         self.model.set_reply_hidden(true);
+        if let Some(card) = &self.card {
+            self.model.saw_card(&card.what().card_text());
+        }
         // From now on Ctrl+Enter is for the proposal alone, also after it went away again.
         self.model.end_offer();
         // What it goes on to say could talk the user into it.

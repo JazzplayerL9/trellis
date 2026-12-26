@@ -6,7 +6,7 @@
 //!
 //! 1. The address is checked before anything is looked up ([`trellis_web::address`]).
 //! 2. The supervisor resolves the name. All of its addresses have to be public
-//!    ([`trellis_web::public_ip`]).
+//!    ([`trellis_web::public_ip`]) and outside the networks this computer is in.
 //! 3. `curl` connects to the address that was checked (`--resolve`) in a sandbox: it reads
 //!    system files, writes nothing, and can connect to port 443 only. It cannot resolve names,
 //!    since it gets no UDP, so there is no second lookup with another answer.
@@ -41,7 +41,7 @@ use trellis_sandbox::policy::{SYSTEM_DEVICES, SYSTEM_READ_EXEC};
 use trellis_sandbox::{LaunchSpec, NetworkAccess, SandboxPolicy};
 use trellis_web::address::Address;
 use trellis_web::page::MAX_TEXT_CHARS;
-use trellis_web::public_ip;
+use trellis_web::public_ip::{self, OwnNetworks};
 use trellis_web::response::Response;
 
 /// Longest page, in bytes.
@@ -103,6 +103,7 @@ pub struct PageFetcher {
     curl: PathBuf,
     extractor: PathBuf,
     resolver: Resolver,
+    own: fn() -> OwnNetworks,
     limit: Duration,
 }
 
@@ -125,6 +126,7 @@ impl PageFetcher {
             curl,
             extractor,
             resolver: Resolver(Arc::new(system_resolver)),
+            own: OwnNetworks::read,
             limit: PAGE_LIMIT,
         }
     }
@@ -139,6 +141,13 @@ impl PageFetcher {
             let found = resolve(&host);
             Box::pin(async move { found })
         }));
+        self
+    }
+
+    /// Takes `own` for the networks this computer is in (tests).
+    #[must_use]
+    pub const fn with_own_networks(mut self, own: fn() -> OwnNetworks) -> Self {
+        self.own = own;
         self
     }
 
@@ -174,8 +183,8 @@ impl PageFetcher {
             let found = (self.resolver.0)(address.host().to_owned())
                 .await
                 .map_err(|_| "there is no such name, or no network")?;
-            let ip =
-                public_ip::choose(&found).ok_or("its address is not on the public internet")?;
+            let ip = public_ip::choose(&found, &(self.own)())
+                .ok_or("its address is not on the public internet")?;
             opening(&address);
             let raw = self.request(&address, ip).await?;
             let response = Response::parse(&raw).ok_or("the answer cannot be read")?;

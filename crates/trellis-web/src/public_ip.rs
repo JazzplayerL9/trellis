@@ -68,11 +68,75 @@ pub fn is_public(ip: IpAddr) -> bool {
     }
 }
 
+/// How much of an IPv6 address stands for one customer of a provider, in bits. A home usually has
+/// this much or less, and more than one network in it, so all of it counts as the home.
+const HOME_V6_BITS: u32 = 56;
+
+/// Shortest prefix of an IPv4 route that is taken for a network this computer is in. A shorter
+/// one is half the internet, sent through a tunnel.
+const SHORTEST_V4: u32 = 16;
+
+/// The networks this computer is in, by their public addresses. With IPv6 every device at home
+/// can have one, and it looks like any other on the internet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnNetworks {
+    v4: Vec<(u32, u32)>,
+    v6: Vec<u128>,
+}
+
+impl OwnNetworks {
+    /// As the kernel lists them now. Without a list there is no such network: the file is missing
+    /// when the protocol is turned off.
+    #[must_use]
+    pub fn read() -> Self {
+        let text = |path| std::fs::read_to_string(path).unwrap_or_default();
+        Self::parse(&text("/proc/net/if_inet6"), &text("/proc/net/route"))
+    }
+
+    /// From the text of `/proc/net/if_inet6` and `/proc/net/route`.
+    #[must_use]
+    pub fn parse(if_inet6: &str, route: &str) -> Self {
+        let v6 = if_inet6
+            .lines()
+            .filter_map(|line| u128::from_str_radix(line.split_whitespace().next()?, 16).ok())
+            .filter(|bits| is_public(Ipv6Addr::from_bits(*bits).into()))
+            .map(|bits| bits >> (128 - HOME_V6_BITS))
+            .collect();
+        // Interface, destination, gateway, flags, three counters, mask; the numbers as the
+        // bytes lie in memory.
+        let v4 = route
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace().skip(1);
+                let number = |field: &str| u32::from_str_radix(field, 16).ok().map(u32::from_be);
+                let network = number(fields.next()?)?;
+                let gateway = number(fields.next()?)?;
+                let mask = number(fields.nth(4)?)?;
+                (gateway == 0 && mask.leading_ones() >= SHORTEST_V4).then_some((network, mask))
+            })
+            .collect();
+        Self { v4, v6 }
+    }
+
+    /// Whether `ip` is in one of them.
+    #[must_use]
+    pub fn contain(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(ip) => {
+                let bits = ip.to_bits();
+                self.v4.iter().any(|(net, mask)| bits & mask == net & mask)
+            }
+            IpAddr::V6(ip) => self.v6.contains(&(ip.to_bits() >> (128 - HOME_V6_BITS))),
+        }
+    }
+}
+
 /// The address to connect to out of all that a name leads to, or `None` if there is none or even
-/// one of them is not public: a name with both is trying something. IPv4 is preferred.
+/// one of them is not public or is in a network of this computer (`own`): a name with both is
+/// trying something. IPv4 is preferred.
 #[must_use]
-pub fn choose(all: &[IpAddr]) -> Option<IpAddr> {
-    if !all.iter().all(|ip| is_public(*ip)) {
+pub fn choose(all: &[IpAddr], own: &OwnNetworks) -> Option<IpAddr> {
+    if !all.iter().all(|ip| is_public(*ip) && !own.contain(*ip)) {
         return None;
     }
     all.iter()
@@ -149,11 +213,47 @@ mod tests {
             "2606:4700::1".parse()?,
             "192.168.1.1".parse()?,
         );
-        assert_eq!(choose(&[v6, v4]), Some(v4));
-        assert_eq!(choose(&[v6]), Some(v6));
-        assert_eq!(choose(&[v4, home]), None);
-        assert_eq!(choose(&[home]), None);
-        assert_eq!(choose(&[]), None);
+        let none = OwnNetworks::default();
+        assert_eq!(choose(&[v6, v4], &none), Some(v4));
+        assert_eq!(choose(&[v6], &none), Some(v6));
+        assert_eq!(choose(&[v4, home], &none), None);
+        assert_eq!(choose(&[home], &none), None);
+        assert_eq!(choose(&[], &none), None);
+        Ok(())
+    }
+
+    /// Both files as they are on a computer with a public address in each protocol. The numbers
+    /// of the second lie the wrong way round: `00001D2E` is 46.29.0.0.
+    #[test]
+    fn a_device_at_home_is_not_public_even_with_a_public_address()
+    -> Result<(), std::net::AddrParseError> {
+        let if_inet6 = "\
+            00000000000000000000000000000001 01 80 10 80       lo\n\
+            2a00145040010a010000000000000005 02 40 00 00     wlo1\n\
+            fe800000000000000000000000000001 02 40 20 80     wlo1\nnonsense\n";
+        let route = "\
+            Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+            wlo1\t00000000\t01001D2E\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+            tun0\t00000000\t00000000\t0001\t0\t0\t50\t00000080\t0\t0\t0\n\
+            wlo1\t00001D2E\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n\
+            wlo1\t0000092E\t01001D2E\t0003\t0\t0\t600\t00FFFFFF\t0\t0\t0\n";
+        let own = OwnNetworks::parse(if_inet6, route);
+        for (ip, at_home) in [
+            ("2a00:1450:4001:a01::99", true),
+            ("2a00:1450:4001:aff::99", true),
+            ("2a00:1450:4001:b00::99", false),
+            ("2606:4700::1111", false),
+            ("46.29.0.7", true),
+            ("46.29.1.7", false),
+            ("46.9.0.7", false),
+            ("8.8.8.8", false),
+        ] {
+            let ip: IpAddr = ip.parse()?;
+            assert!(is_public(ip), "{ip}");
+            assert_eq!(own.contain(ip), at_home, "{ip}");
+            assert_eq!(choose(&[ip], &own).is_none(), at_home, "{ip}");
+        }
+        assert_eq!(OwnNetworks::parse("", ""), OwnNetworks::default());
         Ok(())
     }
 }

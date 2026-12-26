@@ -177,8 +177,10 @@ pub fn begin(
     };
     let moves = match which {
         Which::Auto => ended(&Kept::read(dir)),
-        Which::Fresh | Which::Previous => true,
-        Which::Continue | Which::New => false,
+        // A new one goes ahead in the end, but what is still running would count as part of it:
+        // the supervisor tells by the number what the conversation has read.
+        Which::Fresh | Which::Previous | Which::New => true,
+        Which::Continue => false,
     };
     let patience = if moves { STEP_ASIDE } else { Duration::ZERO };
     let alone = lock_alone(&lock, patience)?;
@@ -341,6 +343,27 @@ mod tests {
         talk(dir, "three")?;
         drop(begin(dir, Which::New, HALF, start + HOUR * 7)?);
         assert_eq!(both(dir), pair("", ""), "forgotten");
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_one_waits_for_one_that_is_ending() -> TestResult {
+        let temp = Temp::new("conv-ending")?;
+        let dir = temp.0.as_path();
+        let now = SystemTime::now();
+        let ending = begin(dir, Which::Auto, HALF, now)?;
+        let ends_in = Duration::from_millis(300);
+        let start = Instant::now();
+        let last = std::thread::spawn(move || {
+            std::thread::sleep(ends_in);
+            drop(ending);
+        });
+        drop(begin(dir, Which::New, HALF, now)?);
+        assert!(start.elapsed() >= ends_in);
+        last.join().map_err(|_| "the other one failed")?;
+        // One that goes on does not hold it up for good.
+        let _other = begin(dir, Which::Continue, HALF, now)?;
+        drop(begin(dir, Which::New, HALF, now)?);
         Ok(())
     }
 

@@ -13,6 +13,7 @@ use trellis_supervisor::web::fetch::{MAX_PAGE_BYTES, MAX_REDIRECTS, PageFetcher}
 use trellis_test_support::install_executable;
 use trellis_test_support::scratch::ScratchDir;
 use trellis_web::address::Address;
+use trellis_web::public_ip::OwnNetworks;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -57,6 +58,7 @@ fn resolve(host: &str) -> io::Result<Vec<IpAddr>> {
         "a.example.com" => &["2606:2800:220:1::1", "93.184.216.34"],
         "b.example.com" => &["93.184.216.35"],
         "router.example.com" => &["192.168.1.1"],
+        "camera.example.com" => &["2a00:1450:4001:a01::99"],
         "mixed.example.com" => &["93.184.216.36", "10.0.0.1"],
         _ => return Err(io::ErrorKind::NotFound.into()),
     };
@@ -96,6 +98,9 @@ impl Bench {
         let asked = Arc::clone(&self.asked);
         let fetcher = PageFetcher::new(launcher, self.dir.join("curl"), text)
             .with_limit(Duration::from_secs(3))
+            .with_own_networks(|| {
+                OwnNetworks::parse("2a00145040010a010000000000000005 02 40 00 00 wlo1", "")
+            })
             .with_resolver(move |host| {
                 let mut asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
                 asked.push(host.to_owned());
@@ -187,6 +192,7 @@ async fn no_way_leads_into_the_house() -> TestResult {
     for (url, why) in [
         ("https://router.example.com/", "not on the public internet"),
         ("https://mixed.example.com/", "not on the public internet"),
+        ("https://camera.example.com/", "not on the public internet"),
         ("https://unknown.example.com/", "no such name"),
         ("https://a.example.com/house", "not on the public internet"),
         ("https://a.example.com/mixed", "not on the public internet"),

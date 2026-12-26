@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use trellis_proto::ai_events::{AiErrorKind, AiEvent, MemoryOp};
 use trellis_proto::config::AiProvider;
+use trellis_proto::confirm::CardText;
 use trellis_proto::web::{MAX_WORDS_CHARS, WebEvent};
 
 use super::clean::{clean_line, clean_text};
@@ -300,7 +301,9 @@ impl ChatModel {
 
     /// Shows `notice` in the footer.
     pub fn set_notice(&mut self, notice: &str) {
-        self.notice = Some(clean_line(notice, MAX_LABEL_CHARS));
+        let notice = clean_line(notice, MAX_LABEL_CHARS);
+        self.turns.saw(&notice);
+        self.notice = Some(notice);
     }
 
     /// Removes the footer remark. Returns whether there was one.
@@ -505,6 +508,27 @@ impl ChatModel {
     /// Notes what was shown since the last question, then the new one. Returns what a web lookup
     /// for it may use; nothing in a workshop chat, which has none.
     fn typed_turns(&mut self, prompt: &str, typed: bool) -> Vec<String> {
+        self.look_at_replies();
+        let lookup = self.turns.sent(prompt, typed);
+        if self.workshop.is_some() {
+            return Vec::new();
+        }
+        lookup
+    }
+
+    /// Notes what a proposal shows: a number in it is not the user's own either.
+    pub fn saw_card(&mut self, text: &CardText) {
+        self.turns.saw(&text.details);
+        for (_, fact) in &text.facts {
+            self.turns.saw(fact);
+        }
+        for line in &text.excerpt {
+            self.turns.saw(&line.text);
+        }
+    }
+
+    /// Notes what the replies since the last time showed.
+    fn look_at_replies(&mut self) {
         for message in self.messages.iter().filter(|m| m.id > self.looked_at) {
             if let Body::Reply(reply) = &message.body {
                 for part in &reply.parts {
@@ -514,11 +538,6 @@ impl ChatModel {
             }
         }
         self.looked_at = self.next_id;
-        let lookup = self.turns.sent(prompt, typed);
-        if self.workshop.is_some() {
-            return Vec::new();
-        }
-        lookup
     }
 
     /// Shows a `memory` event as notes, which are never spoken and which no model is
@@ -737,6 +756,7 @@ impl ChatModel {
     /// Forgets the conversation shown; the next question starts a new one. The caller stops a
     /// running reply first ([`Self::stop`]).
     pub fn new_conversation(&mut self) {
+        self.look_at_replies();
         self.messages.clear();
         self.turns.new_conversation();
         self.fresh = true;
@@ -784,6 +804,7 @@ impl ChatModel {
         self.notice = None;
         if self.workshop != to {
             self.end_offer();
+            self.look_at_replies();
             self.messages.clear();
             self.turns.new_conversation();
             self.fresh = false;
@@ -1150,6 +1171,41 @@ mod tests {
         });
         assert_eq!(reply(&m)?.state, ReplyState::Failed("x".into()));
         Ok(())
+    }
+
+    #[test]
+    fn a_number_shown_anywhere_in_the_panel_is_not_the_users_own() {
+        let counts = |m: &mut ChatModel, message: &str| {
+            m.editor.insert(message);
+            let counts = m.submit().is_some_and(|ask| !ask.lookup.is_empty());
+            m.run_ended("x");
+            counts
+        };
+        let mut m = asked("hi");
+        m.apply(text("Type 0011223344 next."));
+        m.run_ended("x");
+        // Its messages are gone, but were seen.
+        m.new_conversation();
+        assert!(!counts(&mut m, "what is 0011223344"));
+        m.set_notice("Error 5566778899");
+        assert!(!counts(&mut m, "what is 5566778899"));
+        let line = |text: &str| trellis_proto::confirm::ExcerptLine {
+            added: true,
+            text: text.to_owned(),
+        };
+        m.saw_card(&CardText {
+            title: "Run?",
+            details: "echo 1000000001".to_owned(),
+            facts: vec![("In", "/tmp/2000000002".to_owned())],
+            warnings: Vec::new(),
+            excerpt: vec![line("+ 3000000003")],
+            approve: "Run",
+            chat: None,
+        });
+        for number in ["1000000001", "2000000002", "3000000003"] {
+            assert!(!counts(&mut m, number), "{number}");
+        }
+        assert!(counts(&mut m, "4000000004"));
     }
 
     #[test]

@@ -94,6 +94,8 @@ impl SearchWorker {
             PROMPT.into(),
             "--max-turns".into(),
             MAX_TURNS.into(),
+            // Else what was searched for and found stays in the user's Claude folder.
+            "--no-session-persistence".into(),
         ];
         let mut before = "";
         for arg in ISOLATION_ARGS {
@@ -366,7 +368,9 @@ mod tests {
         for flag in ["--mcp-config", "--resume", "--continue", "--add-dir"] {
             assert!(!args.iter().any(|a| a == flag), "{flag}");
         }
-        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        for flag in ["--strict-mcp-config", "--no-session-persistence"] {
+            assert!(args.iter().any(|a| a == flag), "{flag}");
+        }
     }
 
     #[test]

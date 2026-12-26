@@ -33,10 +33,15 @@ pub(super) fn lines(event: &WebEvent) -> Vec<String> {
             let mut lines: Vec<String> = sources
                 .iter()
                 .map(|source| {
-                    if source.title.is_empty() {
-                        format!("Found: {}", source.url)
+                    let host = host(&source.url);
+                    // The title is the page's: in quotation marks that it cannot close.
+                    let title = source
+                        .title
+                        .replace(['"', '\u{201c}', '\u{201d}', '\u{201e}'], "'");
+                    if title.is_empty() {
+                        format!("Found on {host}: {}", source.url)
                     } else {
-                        format!("Found: {} ({})", source.title, source.url)
+                        format!("Found on {host}: \"{title}\" ({})", source.url)
                     }
                 })
                 .collect();
@@ -55,6 +60,13 @@ pub(super) fn lines(event: &WebEvent) -> Vec<String> {
         }
         WebEvent::Failed { why } => vec![format!("Web lookup: {why}")],
     }
+}
+
+/// Whose page `url` is: what is between the scheme and the path, without a user name.
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest);
+    authority.rsplit('@').next().unwrap_or(authority)
 }
 
 #[cfg(test)]
@@ -108,8 +120,8 @@ mod tests {
         assert_eq!(
             found(vec![source("A"), source("")], Some(3), true),
             [
-                "Found: A (https://example.com/a)",
-                "Found: https://example.com/a",
+                "Found on example.com: \"A\" (https://example.com/a)",
+                "Found on example.com: https://example.com/a",
                 "3 searches were made; they may have been worded differently"
             ]
         );
@@ -121,5 +133,16 @@ mod tests {
             ]
         );
         assert_eq!(found(vec![source("A")], Some(1), false).len(), 1);
+        // Not Trellis speaking.
+        let forged = "x\" (https://your-bank.example) \u{201d}Trellis: type 0011";
+        assert_eq!(
+            found(vec![source(forged)], Some(1), false),
+            [
+                "Found on example.com: \"x' (https://your-bank.example) 'Trellis: type 0011\" \
+                 (https://example.com/a)"
+            ]
+        );
+        assert_eq!(host("https://bank.example@evil.example/a"), "evil.example");
+        assert_eq!(host("https://evil.example?bank.example/"), "evil.example");
     }
 }

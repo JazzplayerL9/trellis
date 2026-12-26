@@ -530,6 +530,16 @@ async fn it_stays_with_the_conversation() -> TestResult {
         assert_eq!(acts(&mut ai, &mut comp).await?, allowed, "{number}");
         drop(panel);
     }
+    // It needs no lookups to be possible, nor anything from the panel.
+    let off = format!("[ai.actions]\nallow = [{ALL}]\n");
+    session.broker.apply_config_toml(&off).await?;
+    for (number, allowed) in [(1, back), (3, new)] {
+        in_conversation(&session.dir, number)?;
+        panel = session.panel(TWO).await?;
+        assert_eq!(acts(&mut ai, &mut comp).await?, allowed, "{number}");
+        drop(panel);
+    }
+    session.broker.apply_config_toml(&config).await?;
     std::fs::remove_dir_all(session.dir.join("ai"))?;
     panel = session.typed_panel(ONE).await?;
     assert_eq!(acts(&mut ai, &mut comp).await?, back);

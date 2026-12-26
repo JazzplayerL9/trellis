@@ -7,12 +7,13 @@
 //!   was pasted, spoken or recalled.
 //! * The one asked now has to count, or there is no lookup. The two before it go along if they
 //!   do. "Before" is by place: a pasted message in between does not let an older one in.
-//! * It does not count if it has a number in it that a reply showed before the user typed it. The
-//!   AI could have asked for that ("type this code to go on: ..."), with something private in it.
+//! * It does not count if it has a number in it that the panel showed (a reply, a proposal, a
+//!   notice) before the user typed it. The AI could have asked for that ("type this code to go on: ..."), with something private in it.
 //!   A number is six letters and digits or more, at least one a digit.
 //!
 //! What this leaves open: words. A reply can have the user type a sentence with something in it.
-//! They read what they type, and the panel shows what is searched for. And the panel forgets when
+//! They read what they type, and the panel shows what is searched for. Nor does the panel know what
+//! else is on the screen: a number in a window or document, also one the AI opened. And it forgets when
 //! it is started anew, so it does not know the numbers of replies from before.
 
 use std::collections::HashSet;
