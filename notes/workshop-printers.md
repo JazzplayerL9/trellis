@@ -18,14 +18,11 @@ F8 `is_file_name`; F9 link not dumpable, zeroize, no Debug of the key, `file` cu
 **Differs from the review:** the gateway does NOT set PR_SET_DUMPABLE: the supervisor reads its
 `/proc/<pid>/exe` (role_verify) and would refuse its cards. It has RLIMIT_CORE 0 instead.
 
-**Proved so far:** clippy clean; all tests but two passed in the last full run; both were fixed after it and not
-yet run again. **Not proved:** the deliberate breaks for F1-F9 (`breaks.py fresh`), the older printer breaks
-(`breaks.py printers`), the fullest print card at 900 px with the new facts, real SolidCraft behind the sealed
-gateway (`real.sh` covers SolidCraft, not the seal), full `verify.sh`.
+**Proved:** clippy clean; workbench, sandbox, proto, ai-workshop and card tests pass; all breaks for F1-F9 and the
+seal caught; older printer breaks caught except p-listen (a second layer covers it); the real SolidCraft, isolated and
+behind the seal, designs, exports and reopens. **Running:** full verify.sh on the branch with `dev` merged.
 
-**Next step:** read the result of `p2.sh` with BREAKS=fresh; fix; `breaks.py printers`; merge `dev`; `final.sh`
-(delete the old verify.log first); hand back. Do not edit the tree while breaks.py runs: it changes files and puts
-them back (`workshop-chat/bak-*` is the original if it was killed).
+**Next step:** result in `workshop-chat/verify.txt`; hand back; after the review the guided set-up, then slicing.
 
 
 ---

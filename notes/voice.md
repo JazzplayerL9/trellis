@@ -63,4 +63,6 @@ Worktree `agent-aea512f7f52a6daae`. Hand back with SubagentHandback; no push; lo
 ### quiet-talk, work in progress
 Branch `quiet-talk`, first commit 08dec52 (WIP, on late-tap 0a180ec), in the second worktree `.claude/worktrees/quiet-talk` inside the agent's own worktree. Complete first draft; NEVER COMPILED, no test has run.
 Next: merge dev e5a4bcd, build and fix, tests (chat_panel/quiet.rs, broker/presence.rs, chat/presence.rs, segments/tests.rs), breaks, full verify.sh, hand back; security review before merge.
-late-tap: tests and nine breaks (`turn50.sh`) still running at 16:45 on 2026-12-25.
+late-tap: eaceff2 and 5a797c2 correct test expectations (no fault in the program); `turn50.sh` (clippy, tests, nine breaks) queued again. quiet-talk has it merged; `qt1.sh` checks quiet-talk.
+quiet-talk now type-checks except possibly the shell binary/tests (qt1.sh queued). When its tests are clean: `qt-breaks.sh` (11 breaks), comp chat_panel tests, then a full verify.sh, then hand back late-tap + quiet-talk together.
+late-tap also gets the guard for providers (coordinator's request: a killed trellis-ai left claude running); guard.sh checks it. quiet-talk must merge late-tap again after that.

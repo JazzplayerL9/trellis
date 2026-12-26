@@ -22,16 +22,17 @@ Worktree: the one with branch `daily-input` checked out. Nothing is pushed or in
   window for a real press and the user has pressed nothing since; AI windows only urgent.
 
 ## State
-- A, B, C, D: all written, one WIP commit each; first compile in the queue (log ~/.cache/tm/di2.log).
-- Not done: compile and test all, deliberate breaks for A to D, final verify.sh, clean commits.
+- A, B, C, D are four clean commits on dev, all breaks caught. Backup of the same tree: branch wip-daily-input-full (delete at the end, with split-B, split-C, split-D).
+- Running: each.sh (every commit by itself), then the full verify.sh (~/.cache/tm/verify.log).
 - Tools: check.sh (clippy + given tests) here; run it as
   `TMPDIR=~/.cache/tm ~/.local/bin/trellis-heavy .../check.sh -p trellis-comp --test NAME`.
 
 ## Next step
-Read di2.log, fix, run all touched tests, breaks, then rebuild the history as four commits A, B, C, D.
+When both are green: delete the helper branches and target/, hand back.
 
 ## After A to D (from the coordinator; not started, separate hand-back)
 ext-workspace-v1 + foreign-toplevel management + data-control behind the lock/blackout gates
 (modular/PLAN.md step 9); `input.xkb_layout` working with the system layout as default; key bindings
 as one data table (launcher, Super+/ key sheet, changeable keys); offer network/Bluetooth applets at
 first start (easy/AUDIT.md).
+- verify.sh must run WITHOUT TMPDIR=~/.cache/tm (hidden folder: two trellis-ai tests refuse it). Running: final.sh, logs ~/.cache/tm/final.log and verify.log.

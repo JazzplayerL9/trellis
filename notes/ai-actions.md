@@ -6,7 +6,7 @@
   namespace (curlprobe/: page, redirect, redirect to a private address, too large, bad certificate, too slow; no cookie sent back).
 - **Breaks:** first round, breaks_web.log: survivors W19 W23 A6 A15 A16 C3 C5 got tests in the newest commit ("prove the last
   rules"); W12 and C4 are second lines of defence (lock/blackout closes the question; the worker ends when its reader leaves).
-- **Running:** turn24.sh: tests, verify.sh (-> verify_web.log), then the ten breaks that had survived (-> breaks_web2.log). Old note:
+- **Running:** turn25.sh: docs, verify.sh (-> verify_web.log). All 66 breaks done: 64 caught, W12 and C4 are second lines of defence. 1963 tests passed; only a doc link failed, now fixed. Old note:
   Then `breaks_web.py W19 W23 A6 A15 A16 C3 C5` in a fresh breaks worktree (turn23.sh).
 - **Not proved:** a real search (first one with the user), Gemini with a real agy, anything on the desktop.
 - **Next:** fix what fails,

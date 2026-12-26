@@ -4,12 +4,11 @@ Each branch is one snapshot on top of `dev`, uncommitted files included.
 
 | Branch | Last work | Commits ahead of dev | Uncommitted files |
 |---|---|---|---|
-| wip/late-tap | test(chat): expect the conversation event first, and what is really offered | 4 | 0 |
-| wip/quiet-talk | WIP: feat(chat): talk to the AI without its window | 5 | 0 |
-| wip/web-lookup | test(ai): lookups in a workshop chat, notes of a lookup, connecting by sending | 5 | 0 |
-| wip/workshop-printers | WIP: more tests | 8 | 3 |
+| wip/late-tap | fix(ai): a provider ends with trellis-ai even when that is killed outright | 6 | 0 |
+| wip/quiet-talk | WIP: refactor(chat): what clippy asks for | 11 | 0 |
+| wip/web-lookup | docs(chat): no public link to a private function | 7 | 0 |
+| wip/workshop-printers | Print files: more ways to write a temperature are tested; SolidCraft is tested behind the seal | 11 | 0 |
 | wip/workshop-slicing | ci: allow the process namespace that SolidCraft's confinement needs | 5 | 0 |
-| wip/readme-demo | wip(demo): a countdown instead of a timer, README text | 2 | 0 |
-| wip/daily-input | WIP region loop | 7 | 0 |
+| wip/daily-input | Windows may ask for the focus; pointer shapes by name | 4 | 0 |
 | wip/pieces | build(arch): add a package recipe for releases | 11 | 0 |
-| wip/bar-awake | wip: formatting | 5 | 1 |
+| wip/bar-awake | docs: the stay-awake cup and levels with an end | 3 | 0 |

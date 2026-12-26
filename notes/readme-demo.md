@@ -31,10 +31,22 @@ private in the picture. Heavy builds only through ~/.local/bin/trellis-heavy.
   Outcome: real, 3 requests, 26.9 s (final.gif trimmed to 25.7 s), 535 KB, usable fallback. Flaw: the AI's first
   version of the timer shows "Starting 1798242213" for a second.
 - take 2 (REAL, 3 requests, total 6): target/take2/demo.gif; "countdown to 5 PM" instead of the timer
+  Outcome: CHOSEN. 24.6 s, 472 KB, copied to docs/screenshots/trellis-ai-demo.gif
 
-## Left
+## Left (1-3 done; then clippy+tests in clippy.log, a last rehearsal of the final recorder, commit, report)
 1. Look at take 1 as frames: sharp, nothing private, orange really visible, widgets not overlapping, 15-25 s
 2. Retake if needed; copy the chosen one to docs/screenshots/trellis-ai-demo.gif
 3. README: GIF near the top with alt text and caption; widget row of the state table; mention the script
 4. STATUS.md log line; clippy and tests for trellis-shell; commit; report through SubagentHandback
 5. Report: ~/.claude/projects has transcripts of the takes under the /tmp/trellis-demo-PID name
+
+## Second round (coordinator, after take 2 was seen; branch stays off GitHub until the owner agrees)
+1. Commit: replies of trellis-ai/trellis-conjure in a terminal wrap at word boundaries (streaming, resize,
+   wide characters, code/commands/paths/links never broken by a newline, raw when not a terminal; tests, breaks)
+2. Commit: the widget tool tells the model real overlap (fully/partly/none; nothing said when none). If the
+   compositor's interface must change: ask the coordinator first
+3. Take 3 (REAL, 3 requests = 9 of 10), same story; replace docs/screenshots/trellis-ai-demo.gif, copy to
+   ~/.cache/trellis-agents/readme-demo/trellis-ai-demo-3.gif
+Then merge dev c51d9b0, docs, one full verify.sh, hand back.
+State: wrapping = crates/trellis-ai/src/terminal.rs + tests/terminal_e2e.rs, overlap = widgets/{place,tool}.rs, both written,
+uncommitted, waiting in the build queue (logs ai.log, t.log here). Next: fix, break on purpose, two commits, merge dev, take 3.

@@ -34,3 +34,6 @@ clippy, tests, pictures, deliberate breaks, docs, screenshot docs/screenshots/tr
 ## Next step
 comp1.log (clippy+tests of proto/comp), then clippy+tests of trellis-shell
 Queued: turn1.sh (clippy, tests, pictures in one turn); log turn1.log. Queue is long.
+comp+proto tests pass (turn1.log). turn2.sh queued: clippy, shell tests, pictures, then breaks.py -> breaks.log
+Fixed: off cup centred, a done request no longer counts for the next click. dev merged. turn3.sh queued: all checks, breaks, docs screenshot, verify.sh -> turn3.log breaks.log verify.log. Then squash onto dev (reset --soft dev), delete target/, hand back.
+Squashed into 3 commits on dev (git log dev..bar-awake).

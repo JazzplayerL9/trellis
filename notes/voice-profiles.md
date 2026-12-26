@@ -1,5 +1,13 @@
 # voice-profiles: handoff
 
+## NOW (second agent, worktree agent-a5e9ecac88a92b11a, branch voice-profiles)
+WIP commits on the branch hold everything: trellis-speak (profile, built_in, cast, voices, store,
+command, files, effect, pitch, relay in share.rs), trellis-proto (settings_field, sample requests in
+speech), crate trellis-settings (page, controls, look, voice/), docs, systemd/trellis-settings.desktop.
+Next: compile (c.sh LOG CMD = through the queue), fix, prove breaks, look at shots, then the "way of
+talking" (style) in a commit of its own (trellis-ai prompt), then verify.sh.
+Style notes and limits: lab/src/profiles.rs. The lab files are otherwise superseded by the branch.
+
 ## Design
 - Profiles, format and effect belong to `trellis-speak` (Rule #11). File: one TOML of trellis-speak
   (`~/.config/trellis/voices.toml`): `active`, own profiles, style switch. Built-ins are in the
@@ -37,10 +45,33 @@
 None. Nothing can be committed: the lab is outside my (cadenzia) worktree. Work in progress is the
 files in this folder, which survive the session.
 
-## Proved / not proved
-- see the end of this file once the first measurements are in.
+## Files
+- samples/*.mp3: 9 profiles + 3 lab-computer variants (A is what profiles.rs has now; B and C are
+  in variants.txt).
+- lab/src/{pitch,effect,profiles}.rs: to be moved into crates/trellis-speak/src. main.rs: render tool.
+- voice-lab: built render tool (without target/). run.sh = build+render+measure, render.sh = without
+  building, encode.sh = MP3s, check.py / quality.py = measurements, tests.sh = tests + breaks.
+- for-repo/scripts/trellis-voice-setup: listening and speaking download in one script.
+
+## Proved
+- All samples 5.3 to 7.9 s, -20.4 to -20.8 LUFS, true peak below -2 dBFS, no clipped runs.
+- Every word recognised by whisper base.en (CrispNarrator: numbers come back as digits).
+- Pitch spread of the lab computer 0.09 to 0.36 semitones; the others 1.9 to 3.7.
+- Effect: 0.2 to 0.5 s for 7 to 8 s of speech on the busy laptop; no clicks; not rougher than without.
+- 4 effect tests passed; breaks caught: no flattening, level forgotten, no loudness match, octaves.
+- Download script with a stand-in curl: bad checksum, good, second run, --have, usage.
+
+## Not proved
+- Nobody has listened. Numbers cannot say whether a voice is pleasant.
+- Breaks "off still runs" and "no limiter" were NOT caught. Louder test cases were written for both
+  but not compiled or run: `trellis-heavy tests.sh`.
+- The code passed default clippy plus unwrap/expect/panic/indexing, not the workspace's lints.
+- Real downloads were not made. Nothing of settings store, CLI, page, docs, verify.sh exists yet.
 
 ## Next step
-1. `run.sh cand.txt wav asr` -> pick voices; tune profiles.rs; render samples/ with lab variants.
-2. Coordinator starts an agent in a real TrellisDesktop worktree (dev, branch voice-profiles).
-3. Move pitch.rs, effect.rs, profiles.rs into crates/trellis-speak/src; then settings, CLI, page.
+1. Listener picks the lab variant and corrects voices -> profiles.rs.
+2. An agent whose worktree really is TrellisDesktop (dev, branch voice-profiles) moves the three
+   files, reruns the tests and breaks, then: store (voices.toml, say.conf = "My voice", undo),
+   request carrying a whole profile (Test box), CLI, trellis-settings, docs, verify.sh.
+style-ai.patch: AI half of the tone part (style.rs, trellis-ai, workbench names); apply after the base is green. voices.rs/built_in.rs/page half still to write.
+style_apply.py: other half of the tone part (run after style-ai.patch). turn.sh = clippy+tests in one turn; breaks.py = deliberate breaks.
