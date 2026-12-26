@@ -94,6 +94,7 @@ fn too_hot_or_unclear_is_refused_however_it_is_written() {
         "PRINT_START EXTRUDER=3e2",
         // Within the limit for one reader and perhaps not for another.
         "PRINT_START EXTRUDER=2e2",
+        "PRINT_START EXTR\"UDER\"=300",
         "PRINT_START EXTRUDER=+200",
         "M104 S2e2",
         "PRINT_START EXTRUDER=+300",
