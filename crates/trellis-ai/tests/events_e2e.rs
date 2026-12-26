@@ -80,7 +80,8 @@ impl Sandbox {
     }
 
     /// Everything `child` still says, and its exit status. A question that is asked at all first
-    /// names its conversation, once; that is checked here and left out.
+    /// names its conversation, once; that is checked here and left out. A blank or a forbidden one
+    /// never gets that far.
     fn read(child: Child) -> Result<(Vec<AiEvent>, i32), Box<dyn std::error::Error>> {
         let out = child.wait_with_output()?;
         let mut events = Vec::new();
@@ -94,7 +95,8 @@ impl Sandbox {
         let asked = !matches!(
             events.as_slice(),
             [AiEvent::Error {
-                kind: AiErrorKind::Blackout,
+                kind: AiErrorKind::Blackout | AiErrorKind::Failed,
+                provider: None,
                 ..
             }]
         );
