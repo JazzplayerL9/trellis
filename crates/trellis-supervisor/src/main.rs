@@ -94,7 +94,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let consent = consent.map_or_else(Consent::default, Consent::new);
                     desk.with_dir(home)
                         .with_consent(consent)
-                        .with_web_mark(mark)
+                        .with_web_mark(mark, trellis_path(BaseDir::State, "ai"))
                 }),
         );
     } else {

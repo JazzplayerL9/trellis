@@ -143,6 +143,7 @@ impl App {
             // Like any key: a share that waits for its second press is called off.
             self.model.disarm();
             self.read_settings();
+            self.look_at_thread();
             if let Some(why) = self.settings.why_deaf() {
                 self.model.set_notice(why);
                 self.dirty = true;

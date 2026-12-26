@@ -305,6 +305,7 @@ systemctl --user list-units 'app-trellis-*'  # what is running
 ```toml
 [ai]
 providers = ["claude", "gemini", "local"]    # tried in this order
+idle_minutes = 30               # then the next question starts a new conversation; 0 = never
 
 [ai.claude]
 # model = "opus"                # default: Claude Code's own default
@@ -327,6 +328,24 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
   `llama-server`. The next one is tried only if one is not installed, not running, signed out or
   out of quota before it has said anything. If you want nothing sent to a cloud service, use
   `providers = ["local"]` with an endpoint on this computer.
+- **A new conversation after a break.** After `idle_minutes` (at most 1440) without a question or
+  an answer, the next question starts a new conversation. The time counts sleep, and goes on
+  across closing the panel, a reload and a new login.
+  - **In the chat panel** a bar above the message box says so before you send. `Ctrl+O` or its
+    button goes on with the old conversation instead; what you were writing stays. At any other
+    time `Ctrl+O` goes back to the conversation before this one, and again to change your mind.
+    A reply under way and a card that waits belong to their conversation however long they take.
+    The panel reads the setting again while it is open.
+  - **In a terminal** `trellis-ai ask` does the same and says so. `--continue` goes on with the
+    last conversation, `--previous` goes back to the one before, `--fresh` starts a new one, and
+    `--new` (like `trellis-ai new` and `Ctrl+N`) also forgets the others.
+  - **A workshop chat** belongs to its project folder and does not end by itself; `Ctrl+N` starts
+    it afresh.
+  - **What is kept.** One conversation besides the current one, on this computer, for 24 hours
+    after it ended. Then Trellis deletes it, the next time the panel or `trellis-ai` looks
+    (the panel does every hour, once it has been opened). Nothing of it goes to a provider unless
+    you go on with it. Claude Code and `agy` keep transcripts of their own by their own rules, and
+    deleting Trellis's files does not delete those.
 - **Actions** in the list run without asking you. `allow = []` makes the AI read-only. `close`
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
@@ -348,7 +367,8 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
 
   **For this chat** lets the AI open the same again without asking: other plain documents directly
   in that one folder (not in folders inside it), with the same application, or that same folder in
-  that same application. A new folder under the old name is asked about again. It ends when you press New or a new conversation starts, when you go
+  that same application. A new folder under the old name is asked about again. It ends when you press New or a new conversation starts
+  (also after `idle_minutes`), when you go back to the one before, when you go
   to a workshop chat, when the screen locks, with Privacy Blackout, when you take `"open"` off the list, and when Trellis reloads or
   you log in again. It takes a click; Ctrl+Enter only ever means this one time.
 
@@ -422,8 +442,8 @@ answers: Gemini or a local model can use it as well.
   a browser. This needs `curl`.
 - **Limits:** two lookups for each question, three searches in one, 100 seconds. Stop, a new question, closing
   the panel, the lock screen, Privacy Blackout and `search = "off"` end one that is running.
-- **Afterwards the AI is on a shorter leash**, because a page can hold instructions meant for it. Until you
-  start a new conversation (New): every document it wants to open asks you first, whatever you allowed before;
+- **Afterwards the AI is on a shorter leash**, because a page can hold instructions meant for it. For as
+  long as that conversation goes on, also when you come back to it after a break: every document it wants to open asks you first, whatever you allowed before;
   it cannot close windows; it starts only applications installed for the whole system, not ones from
   your home folder; and it does at most six things on the desktop for each question. Commands ask you every time anyway.
 - **Not in workshop chats**, and not in `trellis-ai ask` in a terminal.
@@ -658,6 +678,8 @@ accept_tools = []               # tools added by a Claude Code update that you a
 in a workshop chat (`/workshop FOLDER` in the chat panel): SolidCraft, if its entry says
 `workshop = "solidcraft"`. Copy it from [`mcp.example.toml`](./mcp.example.toml). Trellis sets its
 arguments, sandbox and limits itself; a workshop chat works without it too, with files only.
+SolidCraft does not start without a systemd user session and a process namespace. Ubuntu 24.04 blocks
+such namespaces (`kernel.apparmor_restrict_unprivileged_userns`); Arch Linux allows them.
 The format is described in
 [`crates/trellis-mcp/src/config.rs`](../crates/trellis-mcp/src/config.rs).
 

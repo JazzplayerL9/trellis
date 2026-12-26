@@ -123,6 +123,14 @@ impl Drop for Session {
     }
 }
 
+/// Has conversation `id` be the one under way, as `trellis-ai` notes it.
+fn in_conversation(dir: &std::path::Path, id: u64) -> std::io::Result<()> {
+    use trellis_proto::ai_conversation::{LAST_USED_FILE, stamp};
+    std::fs::create_dir_all(dir.join("ai"))?;
+    let note = stamp(std::time::SystemTime::now(), id);
+    std::fs::write(dir.join("ai").join(LAST_USED_FILE), note)
+}
+
 impl Session {
     fn start(name: &str, config: &str, lifetime: Duration) -> Result<Self, AnyError> {
         Self::start_at(name, config, lifetime, Instant::now)
@@ -154,6 +162,7 @@ impl Session {
         let dir =
             std::env::temp_dir().join(format!("trellis-supcmd-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        in_conversation(&dir, 1)?;
         let socket = dir.join("run/supervisor.sock");
         let mut broker = SupervisorBroker::new(TrellisConfig::parse_and_validate(config)?)
             .with_actions(
@@ -164,7 +173,10 @@ impl Session {
                     .with_confirm(|desk| {
                         desk.with_dir(Some("/home/me".to_owned()))
                             .with_consent(Consent::new(dir.join("consent")))
-                            .with_web_mark(Some(dir.join("consent").join(WEB_READ_FILE)))
+                            .with_web_mark(
+                                Some(dir.join("consent").join(WEB_READ_FILE)),
+                                Some(dir.join("ai")),
+                            )
                             .with_lifetime(lifetime)
                     }),
             );
@@ -260,7 +272,6 @@ fn confirm(question: &str) -> IpcRequest {
         question: question.to_owned(),
         chat: None,
         typed: Vec::new(),
-        begins: false,
     }
 }
 
@@ -1218,7 +1229,6 @@ async fn in_chat(session: &Session, question: &str, chat: &str) -> Result<Client
         question: question.to_owned(),
         chat: Some(chat.to_owned()),
         typed: Vec::new(),
-        begins: false,
     };
     assert_eq!(client.ask(&request).await?, ok());
     Ok(client)

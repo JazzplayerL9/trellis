@@ -193,7 +193,6 @@ impl Rig {
                 question: ONE.to_owned(),
                 chat: None,
                 typed: typed.iter().map(|t| (*t).to_owned()).collect(),
-                begins: false,
             })
             .await?;
         assert_eq!(panel.event().await?, OK);

@@ -16,6 +16,8 @@ use std::io;
 use trellis_proto::ai_voice_config::AiVoiceConfig;
 use trellis_proto::{ActionGroup, AiActionsConfig, TrellisConfig};
 
+use trellis_proto::config::AiConfig;
+
 use super::app::App;
 
 /// See the [module docs](self). The default allows nothing.
@@ -25,6 +27,8 @@ pub(super) struct Settings {
     actions: AiActionsConfig,
     /// `[ai.voice]`.
     pub(super) voice: AiVoiceConfig,
+    /// `[ai] idle_minutes`.
+    pub(super) idle_minutes: u16,
     /// The file could not be used.
     pub(super) broken: bool,
     /// Web lookups are on (`[ai.web] search`).
@@ -40,6 +44,7 @@ impl Default for Settings {
                 listen: false,
                 ..AiVoiceConfig::default()
             },
+            idle_minutes: AiConfig::default().idle_minutes,
             broken: true,
             web: false,
         }
@@ -72,9 +77,15 @@ impl Settings {
         config.map_or_else(Self::default, |config| Self {
             actions: config.ai.actions,
             voice: config.ai.voice,
+            idle_minutes: config.ai.idle_minutes,
             broken: false,
             web: config.ai.web.is_on(),
         })
+    }
+
+    /// Takes only [`Self::idle_minutes`] from the file as it is now.
+    pub(super) fn read_idle_minutes(&mut self) {
+        self.idle_minutes = Self::read().idle_minutes;
     }
 
     /// Whether the AI may need the user's connection: to ask about a command or a document, or

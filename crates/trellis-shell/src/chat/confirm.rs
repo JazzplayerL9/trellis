@@ -107,8 +107,6 @@ pub struct Asked {
     pub chat: Option<String>,
     /// What a web lookup may use ([`super::typed`]); empty if there is to be none.
     pub typed: Vec<String>,
-    /// The AI's conversation begins with it.
-    pub begins: bool,
 }
 
 /// The connection for one question. Dropping it withdraws whatever was waiting.
@@ -131,18 +129,13 @@ impl Link {
         let shared = Arc::<Mutex<Shared>>::default();
         let (question, thread_shared) = (token.clone(), Arc::clone(&shared));
         std::thread::spawn(move || {
-            let Asked {
-                chat,
-                typed,
-                begins,
-            } = asked;
+            let Asked { chat, typed } = asked;
             if let Err(why) = listen(
                 &socket,
                 &IpcRequest::ShowOffers {
                     question,
                     chat,
                     typed,
-                    begins,
                 },
                 &thread_shared,
                 &report,
@@ -504,7 +497,6 @@ mod tests {
         let asked = Asked {
             chat: Some("c".to_owned()),
             typed: vec!["what I typed".to_owned()],
-            begins: true,
         };
         let link = Link::open(socket, asked, move |message| {
             let _ = tx.send(message);
@@ -530,7 +522,7 @@ mod tests {
             }
         ));
         assert!(
-            matches!(request()?, IpcRequest::ShowOffers { question, chat, typed, begins: true }
+            matches!(request()?, IpcRequest::ShowOffers { question, chat, typed }
                 if question == link.token() && chat.as_deref() == Some("c") && typed == ["what I typed"])
         );
 

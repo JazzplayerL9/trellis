@@ -173,12 +173,9 @@ pub enum IpcRequest {
         chat: Option<String>,
         /// What of the user's messages a web lookup for this question may use, the question
         /// itself first: see [`crate::web`]. Empty if that one was not typed. Added in protocol
-        /// 0.1.7, like the next and [`Self::WebLookup`].
+        /// 0.1.7, like [`Self::WebLookup`].
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         typed: Vec<String>,
-        /// The AI's conversation begins with this question: it holds nothing from the web.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        begins: bool,
     },
     /// Look something up on the web for the user ([`ClientRole::AiActions`] only); answered with
     /// [`IpcResponse::Action`] when it is done, which may take minutes. It says for which

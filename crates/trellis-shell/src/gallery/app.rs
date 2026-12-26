@@ -338,6 +338,7 @@ impl App {
         self.runs += 1;
         let sender = self.sender.clone();
         let ask = Ask {
+            next: None,
             prompt: wish_prompt(wish),
             new: false,
             // The prompt around the wish is not the user's words, so memory takes none of it.

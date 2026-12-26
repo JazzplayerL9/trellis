@@ -47,7 +47,6 @@ impl Panel {
             question,
             chat: None,
             typed: Vec::new(),
-            begins: false,
         };
         for request in [hello, show] {
             panel.send(&request).await?;

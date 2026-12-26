@@ -17,8 +17,8 @@
 //! ([`fetch`]) instead of searching.
 //!
 //! # What an answer may lead to
-//! It can hold instructions for the AI. So once a lookup began, until a new conversation begins,
-//! the AI has to ask the user about every document (what they allowed before does not count),
+//! It can hold instructions for the AI. So once a lookup began, for as long as that conversation
+//! goes on, the AI has to ask the user about every document (what they allowed before does not count),
 //! closes no windows, starts only applications that are installed for the whole system, and does
 //! at most [`crate::confirm::MAX_ACTIONS_AFTER_WEB`] things for one question. Commands always
 //! need the user, and there is no tool that writes to memory. A small file keeps this over a

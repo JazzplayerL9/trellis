@@ -242,13 +242,19 @@ fn built(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// With the real sandbox and the real program that reads pages.
+/// With the real sandbox and the real program that reads pages. `scripts/verify.sh` builds both
+/// and says so in `TRELLIS_PROGRAMS_BUILT`; then this is never skipped.
 #[tokio::test]
 async fn both_programs_run_in_the_sandbox() -> TestResult {
     let (Some(launcher), Some(text)) = (
         built(trellis_sandbox::LAUNCHER_BINARY),
         built(trellis_web::TEXT_PROGRAM),
     ) else {
+        if std::env::var_os("TRELLIS_PROGRAMS_BUILT").is_some() {
+            return Err(
+                "trellis-sandbox-exec or trellis-web-text is not where it was built".into(),
+            );
+        }
         let _ = io::Write::write_all(
             &mut io::stderr(),
             b"skipping: trellis-sandbox-exec or trellis-web-text not built here\n",

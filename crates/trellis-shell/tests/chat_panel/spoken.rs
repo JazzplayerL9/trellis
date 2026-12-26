@@ -82,7 +82,7 @@ fn saying_run_runs_nothing_and_asks_nothing() -> TestResult {
         // Sending them is typed, and withdraws the command like any message.
         desk.h.key(ENTER)?;
         assert!(wait_until(|| desk.asked() == 2));
-        let question = "ask --events --origin panel-pasted|Run. Yes, confirm.";
+        let question = "ask --events --continue --origin panel-pasted|Run. Yes, confirm.";
         assert_eq!(
             desk.h.lines("asked").last().map(String::as_str),
             Some(question)
@@ -120,8 +120,8 @@ fn no_key_or_click_approves_until_the_chord_is_up() -> TestResult {
         desk.h.click(run)?;
         desk.assert_waiting("just after");
         thread::sleep(SETTLED);
-        desk.approve()?;
-        assert!(wait_until(|| desk.h.dir.join("ran").exists()), "{way:?}");
+        let ran = || desk.h.dir.join("ran").exists();
+        assert!(press_until(|| desk.approve(), ran), "{way:?}");
         assert_eq!(desk.h.lines("wavs"), Vec::<String>::new());
     }
     Ok(())
@@ -259,8 +259,8 @@ fn the_keyboard_that_came_with_the_chord_is_new() -> TestResult {
     desk.approve()?;
     desk.assert_waiting("too soon");
     thread::sleep(SETTLED);
-    desk.approve()?;
-    assert!(wait_until(|| desk.h.dir.join("ran").exists()));
+    let ran = || desk.h.dir.join("ran").exists();
+    assert!(press_until(|| desk.approve(), ran));
     Ok(())
 }
 

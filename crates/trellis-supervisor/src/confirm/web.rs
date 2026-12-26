@@ -1,17 +1,84 @@
 //! The web lookups of a question, and what the conversation has read from the web.
 
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tokio::sync::{mpsc, watch};
+use trellis_proto::ai_conversation;
 use trellis_proto::web::{Lane, WebEvent};
 use trellis_proto::{ActionError, ActionErrorCode, SupervisorEvent};
 
-use super::ConfirmDesk;
+use super::{ConfirmDesk, State};
 
-/// The file that marks a conversation that has read from the web, beside what the user agreed to
-/// ([`crate::consent`]).
+/// Most conversations remembered. Only two can still be gone on with, the one under way and the
+/// one before it ([`ai_conversation`]), so an older one is not missed.
+const MAX_READ: usize = 16;
+
+/// The conversations that hold text from the web, by their numbers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct WebRead {
+    /// The newest last.
+    ids: Vec<u64>,
+    /// The file cannot be read: any conversation may be one.
+    any: bool,
+}
+
+impl WebRead {
+    fn read(mark: &Path) -> Self {
+        let ids = match std::fs::read_to_string(mark) {
+            Ok(text) => text.lines().map(|line| line.parse().ok()).collect(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+            Err(_) => None,
+        };
+        Self {
+            any: ids.is_none(),
+            ids: ids.unwrap_or_default(),
+        }
+    }
+
+    /// `None`: which one it is cannot be told.
+    fn has(&self, conversation: Option<u64>) -> bool {
+        self.any || conversation.map_or(!self.ids.is_empty(), |id| self.ids.contains(&id))
+    }
+
+    fn add(&mut self, conversation: u64) {
+        self.ids.retain(|id| *id != conversation);
+        self.ids.push(conversation);
+        let extra = self.ids.len().saturating_sub(MAX_READ);
+        self.ids.drain(..extra);
+    }
+
+    /// Replaces the file, unless it is one that could not be read.
+    fn write(&self, mark: &Path) -> io::Result<()> {
+        if self.any {
+            return Ok(());
+        }
+        if let Some(dir) = mark.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+        let new = mark.with_extension("new");
+        let text: String = self
+            .ids
+            .iter()
+            .fold(String::new(), |all, id| all + &id.to_string() + "\n");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&new)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(new, mark)
+    }
+}
+
+/// The file with the conversations that have read from the web, beside what the user agreed to
+/// ([`crate::consent`]): their numbers, one on a line.
 pub const WEB_READ_FILE: &str = "web-read";
 
 /// Most lookups for one question.
@@ -79,8 +146,10 @@ impl ConfirmDesk {
     /// Why not, as a sentence for the model.
     pub fn begin_lookup(&self, token: &str) -> Result<Lookup, ActionError> {
         let mut state = self.state();
-        let question = state
-            .question
+        let State {
+            question, web_read, ..
+        } = &mut *state;
+        let question = question
             .as_mut()
             .filter(|q| q.token == token)
             .ok_or_else(|| {
@@ -116,7 +185,17 @@ impl ConfirmDesk {
                 "That is enough looking up for one question. Answer with what you have.",
             ));
         }
-        if self.set_web_mark().is_err() {
+        let Some(conversation) = self.conversation() else {
+            return Err(refused(
+                ActionErrorCode::Failed,
+                "The web cannot be used: Trellis cannot tell which conversation this is. Tell \
+                 the user.",
+            ));
+        };
+        let mut read = web_read.clone();
+        read.add(conversation);
+        let kept = self.web_mark.as_ref().map(|mark| read.write(mark));
+        if kept.is_some_and(|kept| kept.is_err()) {
             return Err(refused(
                 ActionErrorCode::Failed,
                 "The web cannot be used: Trellis cannot write to its own folder. Tell the user.",
@@ -132,7 +211,7 @@ impl ConfirmDesk {
             events: question.events.clone(),
             alive: question.alive.subscribe(),
         };
-        state.web_read = true;
+        *web_read = read;
         drop(state);
         Ok(lookup)
     }
@@ -147,45 +226,34 @@ impl ConfirmDesk {
     /// Whether the AI's conversation has read from the web, or may have.
     #[must_use]
     pub fn has_read_web(&self) -> bool {
-        self.state().web_read
+        let state = self.state();
+        self.is_marked(&state)
     }
 
-    /// Keeps in the file `mark` that it has: the conversation goes on when this program is
-    /// started again. One that is there already counts, whatever it holds.
+    /// Keeps the conversations that have read from the web in the file `mark`: they go on when
+    /// this program is started again. `conversations` is the folder `trellis-ai` keeps them in
+    /// ([`ai_conversation`]), which tells which one is under way. Without it all count as one.
     #[must_use]
-    pub fn with_web_mark(mut self, mark: Option<PathBuf>) -> Self {
-        let there = mark.as_ref().is_some_and(|mark| {
-            !matches!(mark.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        });
-        self.state().web_read |= there;
+    pub fn with_web_mark(mut self, mark: Option<PathBuf>, conversations: Option<PathBuf>) -> Self {
+        if let Some(mark) = &mark {
+            self.state().web_read = WebRead::read(mark);
+        }
         self.web_mark = mark;
+        self.conversations = conversations;
         self
     }
 
-    fn set_web_mark(&self) -> io::Result<()> {
-        let Some(mark) = &self.web_mark else {
-            return Ok(());
-        };
-        if let Some(dir) = mark.parent() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)?;
-        }
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(mark)
-            .map(drop)
+    fn is_marked(&self, state: &State) -> bool {
+        // Whatever becomes of the folder while a question is answered.
+        state.question.as_ref().is_some_and(|q| q.lookups > 0)
+            || state.web_read.has(self.conversation())
     }
 
-    /// If it cannot be removed, the next start is too careful, no more.
-    pub(super) fn clear_web_mark(&self) {
-        if let Some(mark) = &self.web_mark {
-            let _ = std::fs::remove_file(mark);
-        }
+    /// The number of the conversation under way, if it can be told.
+    fn conversation(&self) -> Option<u64> {
+        self.conversations
+            .as_ref()
+            .map_or(Some(0), |dir| ai_conversation::id(dir))
     }
 
     /// Counts an action on the desktop, if the conversation has read from the web.
@@ -194,7 +262,7 @@ impl ConfirmDesk {
     /// [`ActionErrorCode::RateLimited`] after [`MAX_ACTIONS_AFTER_WEB`] for one question.
     pub fn count_after_web(&self) -> Result<(), ActionError> {
         let mut state = self.state();
-        if !state.web_read {
+        if !self.is_marked(&state) {
             return Ok(());
         }
         if state.actions >= MAX_ACTIONS_AFTER_WEB {

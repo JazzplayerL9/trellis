@@ -77,6 +77,7 @@ use crate::consent::Consent;
 
 mod web;
 
+use web::WebRead;
 pub use web::{Lookup, MAX_ACTIONS_AFTER_WEB, MAX_LOOKUPS, WEB_READ_FILE};
 
 /// How often the wall clock is looked at while a proposal waits: timers stand still during
@@ -183,8 +184,6 @@ pub struct ShownQuestion {
     pub chat: Option<String>,
     /// The typed messages a web lookup may use, itself first.
     pub typed: Vec<String>,
-    /// The AI's conversation begins with it.
-    pub begins: bool,
 }
 
 #[derive(Debug, Default)]
@@ -195,8 +194,8 @@ struct State {
     last_chat: u64,
     /// The user did not agree to have documents opened without asking.
     standing_declined: bool,
-    /// The AI's conversation holds text from the web, or may.
-    web_read: bool,
+    /// The conversations that hold text from the web.
+    web_read: WebRead,
     /// What the AI did on the desktop for the newest question.
     actions: u32,
 }
@@ -209,8 +208,10 @@ pub struct ConfirmDesk {
     log: Option<ActionLog>,
     dir: Option<String>,
     consent: Consent,
-    /// Kept while the AI's conversation has read from the web, which outlives this program.
+    /// Where the conversations that have read from the web are kept; they outlive this program.
     web_mark: Option<PathBuf>,
+    /// Where `trellis-ai` keeps the conversations.
+    conversations: Option<PathBuf>,
 }
 
 impl Default for ConfirmDesk {
@@ -222,6 +223,7 @@ impl Default for ConfirmDesk {
             dir: None,
             consent: Consent::default(),
             web_mark: None,
+            conversations: None,
         }
     }
 }
@@ -406,12 +408,7 @@ impl ConfirmDesk {
     /// [`Self::open`], with everything the panel says about the question.
     #[must_use]
     pub fn open_question(&self, shown: ShownQuestion) -> ConfirmingPanel {
-        let ShownQuestion {
-            token,
-            chat,
-            typed,
-            begins,
-        } = shown;
+        let ShownQuestion { token, chat, typed } = shown;
         self.end(None);
         let (tx, events) = mpsc::unbounded_channel();
         let mut state = self.state();
@@ -439,10 +436,6 @@ impl ConfirmDesk {
             alive: watch::channel(()).0,
         });
         state.actions = 0;
-        if begins {
-            state.web_read = false;
-            self.clear_web_mark();
-        }
         drop(state);
         ConfirmingPanel {
             desk: self.clone(),

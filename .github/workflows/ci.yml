@@ -42,6 +42,12 @@ jobs:
         run: |
           uname -r
           if [ -r /sys/kernel/security/lsm ]; then cat /sys/kernel/security/lsm; echo; fi
+          # Ubuntu's AppArmor stops programs without a profile from using a user namespace.
+          # trellis-mcp puts a confined server in one, and its tests check the real thing.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare --user --map-current-user --pid --fork true
 
       - uses: dtolnay/rust-toolchain@stable
         with:

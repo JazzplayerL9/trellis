@@ -114,12 +114,11 @@ fn session(name: &str, allow: &str, web: WebDesk) -> Result<Session, AnyError> {
     Session::start_with(name, &config, LONG, Instant::now, Some(web))
 }
 
-fn typed(question: &str, typed: &[&str], begins: bool) -> IpcRequest {
+fn typed(question: &str, typed: &[&str]) -> IpcRequest {
     IpcRequest::ShowOffers {
         question: question.to_owned(),
         chat: Some(CHAT.to_owned()),
         typed: typed.iter().map(|t| (*t).to_owned()).collect(),
-        begins,
     }
 }
 
@@ -134,7 +133,7 @@ fn lookup(question: &str) -> IpcRequest {
 impl Session {
     async fn typed_panel(&self, question: &str) -> Result<Client, AnyError> {
         let mut client = self.connect(ClientRole::Shell).await?;
-        let shown = client.ask(&typed(question, &[TYPED], false)).await?;
+        let shown = client.ask(&typed(question, &[TYPED])).await?;
         assert_eq!(shown, ok());
         Ok(client)
     }
@@ -240,7 +239,7 @@ async fn a_lookup_needs_the_setting_the_question_and_typed_words() -> TestResult
         assert_eq!(code(&refused), Some(ActionErrorCode::PermissionDenied));
     }
     // Not next to a proposal: titles from the web would stand beside the card.
-    let shown = panel.ask(&typed(ONE, &[TYPED], false)).await?;
+    let shown = panel.ask(&typed(ONE, &[TYPED])).await?;
     assert_eq!(shown, ok());
     ai.propose(ONE, "ls").await??;
     let offer = panel.offer().await?;
@@ -310,7 +309,7 @@ async fn everything_that_ends_the_question_ends_the_search() -> TestResult {
         match end {
             Stop => drop(panel),
             NewQuestion => {
-                panel.send(&typed(TWO, &["next"], false)).await?;
+                panel.send(&typed(TWO, &["next"])).await?;
             }
             Blackout => {
                 comp.ask(&IpcRequest::SetPrivacyState(dark())).await?;
@@ -503,9 +502,10 @@ impl Client {
     }
 }
 
-/// The care ends with the conversation and nothing before it: not a question, a lock or a restart.
+/// The care belongs to the conversation: not a question, a lock or a restart ends it, another
+/// conversation is without it, and going back to the first one brings it back.
 #[tokio::test]
-async fn it_stays_careful_until_a_conversation_begins() -> TestResult {
+async fn it_stays_with_the_conversation() -> TestResult {
     let provider = Arc::new(StandIn::new(WordsKnown::Before));
     let config = format!("[ai.actions]\nallow = [{ALL}]\n{WEB}");
     let session = Session::start_with("webcare", &config, LONG, slowly(), Some(desk(&provider)))?;
@@ -514,8 +514,6 @@ async fn it_stays_careful_until_a_conversation_begins() -> TestResult {
     let mut ai = session.connect(ClientRole::AiActions).await?;
     assert_eq!(acts(&mut ai, &mut comp).await?, 10, "nothing read yet");
     ai.result(&lookup(ONE)).await??;
-    let mark = session.dir.join("consent/web-read");
-    assert!(mark.exists());
 
     comp.ask(&IpcRequest::SetPrivacyState(locked())).await?;
     let open = PrivacyState {
@@ -524,16 +522,43 @@ async fn it_stays_careful_until_a_conversation_begins() -> TestResult {
     };
     comp.ask(&IpcRequest::SetPrivacyState(open)).await?;
     drop(panel);
-    panel = session.typed_panel(TWO).await?;
-    assert_eq!(acts(&mut ai, &mut comp).await?, MAX_ACTIONS_AFTER_WEB);
-    // As it is after a restart.
-    let again =
-        trellis_supervisor::confirm::ConfirmDesk::default().with_web_mark(Some(mark.clone()));
-    assert!(again.has_read_web());
+    let (new, back) = (10, MAX_ACTIONS_AFTER_WEB);
+    // The same one; one after a break; the first one again; one that cannot be told.
+    for (number, question, allowed) in [(1, TWO, back), (2, ONE, new), (1, TWO, back)] {
+        in_conversation(&session.dir, number)?;
+        panel = session.typed_panel(question).await?;
+        assert_eq!(acts(&mut ai, &mut comp).await?, allowed, "{number}");
+        drop(panel);
+    }
+    std::fs::remove_dir_all(session.dir.join("ai"))?;
+    panel = session.typed_panel(ONE).await?;
+    assert_eq!(acts(&mut ai, &mut comp).await?, back);
+    let refused = ai.result(&lookup(ONE)).await?;
+    assert_eq!(code(&refused), Some(ActionErrorCode::Failed));
+    assert_eq!(provider.asked().len(), 1);
+    drop(panel);
+    Ok(())
+}
 
-    let shown = panel.ask(&typed(ONE, &[TYPED], true)).await?;
-    assert_eq!(shown, ok());
-    assert!(!mark.exists());
-    assert_eq!(acts(&mut ai, &mut comp).await?, 10);
+/// As it is after a restart.
+#[tokio::test]
+async fn the_marks_outlive_the_program() -> TestResult {
+    let provider = Arc::new(StandIn::new(WordsKnown::Before));
+    let session = session("webmark", "", desk(&provider))?;
+    let _panel = session.typed_panel(ONE).await?;
+    let mut ai = session.connect(ClientRole::AiActions).await?;
+    ai.result(&lookup(ONE)).await??;
+    let mark = session.dir.join("consent/web-read");
+    let again = |number| -> Result<bool, AnyError> {
+        in_conversation(&session.dir, number)?;
+        let folder = Some(session.dir.join("ai"));
+        let desk = trellis_supervisor::confirm::ConfirmDesk::default()
+            .with_web_mark(Some(mark.clone()), folder);
+        Ok(desk.has_read_web())
+    };
+    assert!(again(1)?);
+    assert!(!again(2)?);
+    std::fs::write(&mark, "what?\n")?;
+    assert!(again(2)?, "it may be any of them");
     Ok(())
 }

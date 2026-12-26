@@ -394,7 +394,6 @@ async fn respond(
                 question,
                 chat,
                 typed,
-                begins,
             },
             ClientRole::Shell,
         ) => {
@@ -402,7 +401,6 @@ async fn respond(
                 token: question,
                 chat,
                 typed,
-                begins,
             };
             match broker.show_offers(shown).await {
                 Ok(panel) => {

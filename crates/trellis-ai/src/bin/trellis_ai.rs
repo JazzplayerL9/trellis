@@ -37,6 +37,7 @@ use clap::{Parser, Subcommand};
 use trellis_ai::action_log;
 use trellis_ai::chain::{ChainError, ChainObserver, ask_chain};
 use trellis_ai::claude::ClaudeProvider;
+use trellis_ai::conversations::{self, InUse, Noting, Which};
 use trellis_ai::events::{EventStream, outcome_event, stop_when_reader_leaves};
 use trellis_ai::folder_consent;
 use trellis_ai::gemini::{GeminiProvider, WebServer};
@@ -75,9 +76,8 @@ struct Cli {
 enum Command {
     /// Ask something; the reply streams to stdout. With no words (or `-`), reads stdin.
     Ask {
-        /// Start new conversations instead of continuing the last ones.
-        #[arg(long)]
-        new: bool,
+        #[command(flatten)]
+        conversation: ConversationArgs,
         /// A workshop chat about this project folder, apart from the normal conversation.
         #[arg(long, value_name = "FOLDER")]
         workshop: Option<PathBuf>,
@@ -109,7 +109,7 @@ enum Command {
         /// What to ask.
         words: Vec<String>,
     },
-    /// Forget every provider's conversation; the next ask starts fresh.
+    /// Forget the conversations, the one before included; the next ask starts fresh.
     New {
         /// Forget only the workshop chat about this project folder.
         #[arg(long, value_name = "FOLDER")]
@@ -145,6 +145,43 @@ enum Command {
         #[arg(long)]
         supervisor_socket: Option<PathBuf>,
     },
+}
+
+/// Which conversation the question belongs to. Without one of these it is the last one, or, after
+/// `[ai] idle_minutes` without a question or an answer, a new one. The chat panel always gives
+/// one, because it has told the user beforehand.
+#[derive(Debug, clap::Args)]
+#[group(multiple = false)]
+#[allow(clippy::struct_excessive_bools)] // clap's flags; `which` makes one value of them
+struct ConversationArgs {
+    /// Start a new conversation and forget all earlier ones.
+    #[arg(long)]
+    new: bool,
+    /// Go on with the last conversation, however long ago it was.
+    #[arg(long = "continue")]
+    same: bool,
+    /// Start a new conversation; `--previous` goes back to the last one.
+    #[arg(long)]
+    fresh: bool,
+    /// Go back to the conversation before this one, for a day after it ended.
+    #[arg(long)]
+    previous: bool,
+}
+
+impl ConversationArgs {
+    const fn which(&self) -> Which {
+        if self.new {
+            Which::New
+        } else if self.fresh {
+            Which::Fresh
+        } else if self.previous {
+            Which::Previous
+        } else if self.same {
+            Which::Continue
+        } else {
+            Which::Auto
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -326,6 +363,28 @@ fn workshop_server(
     Ok(server)
 }
 
+/// Where the workshop chat about `project` is kept. There is one for each folder, and it goes on
+/// until the user ends it.
+fn workshop_store(
+    normal: &SessionStore,
+    project: &trellis_workbench::Project,
+    which: Which,
+) -> Result<SessionStore, String> {
+    let store = workshop::store(normal, project);
+    match which {
+        Which::Auto | Which::Continue => {}
+        Which::New => {
+            trellis_workbench::start_afresh(project)?;
+            forget(&store)?;
+        }
+        Which::Fresh | Which::Previous => {
+            let why = "a project folder has one workshop chat; --new starts it afresh";
+            return Err(why.to_owned());
+        }
+    }
+    Ok(store)
+}
+
 /// Where `config` has the model of `provider`.
 const fn model_of(config: &mut AiConfig, provider: AiProvider) -> &mut Option<String> {
     match provider {
@@ -384,7 +443,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => search_worker(claude, supervisor_path(supervisor_socket)?),
         Command::Undo { supervisor_socket } => undo(&supervisor_path(supervisor_socket)?),
         Command::Ask {
-            new,
+            conversation,
             workshop,
             events,
             provider,
@@ -414,16 +473,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let in_session = events && std::env::var_os("WAYLAND_DISPLAY").is_some();
             let mut providers = Providers::new(&config, &desktop, claude, agy);
             let mut store = store()?;
+            let which = conversation.which();
             let mut in_workshop = None;
             if let Some(folder) = workshop {
                 if provider.is_some_and(|p| p != AiProvider::Claude) {
                     return Err("only claude can be asked in a workshop chat".to_owned());
                 }
                 let project = workshop::project(&folder)?;
-                store = workshop::store(&store, &project);
-                if new {
-                    trellis_workbench::start_afresh(&project)?;
-                }
+                store = workshop_store(&store, &project, which)?;
                 let server = workshop_server(&project, &supervisor, in_session)?;
                 providers.claude.workshop = Some(server);
                 in_workshop = Some(project);
@@ -431,10 +488,6 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             let chain: Vec<&dyn Provider> = chain.iter().map(|p| providers.get(*p)).collect();
 
-            if new {
-                forget(&store)?;
-            }
-            let ledger = ledger(&store);
             let check =
                 supervisor_check(supervisor.clone(), in_session).map_err(|e| e.to_string())?;
             let watch = Watch::new(POLL, check);
@@ -442,21 +495,58 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if events {
                 stop_when_reader_leaves(std::io::stdout());
             }
+            let conversation = match in_workshop {
+                Some(_) => None,
+                None => conversation_for(&store, which, config.idle_minutes, &watch)?,
+            };
+            let ledger = ledger(&store);
             let asked = Asked {
                 chain: &chain,
                 store: &store,
                 prompt: &prompt,
                 watch: &watch,
                 ledger: &ledger,
+                conversation: conversation.as_ref(),
             };
             if let Some(project) = in_workshop {
                 agree_to(&project, &store, &supervisor, &watch)?;
                 // Without memory: nothing about the user goes in, nothing from here is kept.
                 return Ok(have_answered(&asked, events));
             }
-            ask_with_memory(&config, &asked, origin, events)
+            let answered = ask_with_memory(&config, &asked, origin, events);
+            if let Some(conversation) = &conversation {
+                conversation.note();
+            }
+            answered
         }
     }
+}
+
+/// Finds the conversation the question belongs to. `None` while the AI is paused: nothing will be
+/// asked, so none is put away or counts as used. Only `--new` forgets even then.
+fn conversation_for(
+    store: &SessionStore,
+    which: Which,
+    idle_minutes: u16,
+    watch: &Watch,
+) -> Result<Option<InUse>, String> {
+    if watch.check().is_err() {
+        if which == Which::New {
+            store.forget_all().map_err(|e| e.to_string())?;
+        }
+        return Ok(None);
+    }
+    let limit = trellis_proto::ai_conversation::limit(idle_minutes);
+    let now = std::time::SystemTime::now();
+    let used = conversations::begin(store.dir(), which, limit, now).map_err(|e| e.to_string())?;
+    if which == Which::Auto && used.put_away {
+        let _ = writeln!(
+            std::io::stderr(),
+            "trellis-ai: more than {idle_minutes} idle minutes have passed, so this is a new \
+             conversation. `trellis-ai ask --previous ...` goes back to the last one."
+        );
+    }
+    Ok(Some(used))
 }
 
 /// One exchange: memory looks at the message first, then Trellis or the providers answer.
@@ -714,6 +804,7 @@ struct Asked<'a> {
     prompt: &'a str,
     watch: &'a Watch,
     ledger: &'a AskLedger,
+    conversation: Option<&'a InUse>,
 }
 
 /// One of each provider, configured.
@@ -796,7 +887,10 @@ fn converse_events(asked: &Asked<'_>) -> ExitCode {
         asked.prompt,
         asked.watch,
         &mut Labelling {
-            inner: &mut stream,
+            inner: &mut Noting {
+                inner: &mut stream,
+                conversation: asked.conversation,
+            },
             ledger: asked.ledger,
         },
     );
@@ -825,7 +919,10 @@ fn converse(asked: &Asked<'_>) -> ExitCode {
         asked.prompt,
         asked.watch,
         &mut Labelling {
-            inner: &mut terminal,
+            inner: &mut Noting {
+                inner: &mut terminal,
+                conversation: asked.conversation,
+            },
             ledger: asked.ledger,
         },
     );

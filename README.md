@@ -15,6 +15,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 [Security and privacy](#security-and-privacy) · [Configuration](./docs/CONFIGURATION.md) ·
 [Status](./STATUS.md) · [Roadmap](./docs/ROADMAP.md)
 
+**Continuing the work?** Status, priorities and unfinished pieces are in the [tracker](https://github.com/JazzplayerL9/trellis/tree/handoff).
+
 ## What you can do with it
 
 - **Tile windows without a mouse.** Nine tags (workspaces) per screen, master-stack, one-window
@@ -166,7 +168,8 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Enter` / `Shift+Enter` | Send / new line |
 | `Ctrl+Space`, held | Talk instead of typing |
 | `Ctrl+.` | Stop the reply |
-| `Ctrl+N` | New conversation |
+| `Ctrl+N` | New conversation, and forget the ones before |
+| `Ctrl+O` | The other conversation: go on with the old one after a break, or back to the one before |
 | `Ctrl+C` / `Ctrl+V` | Copy the newest reply / paste |
 | `Up` / `Down` | Move, or recall earlier messages |
 | `Page Up` / `Page Down` | Scroll |
@@ -290,7 +293,7 @@ name. SolidCraft needs [an entry in `mcp.toml`](./docs/CONFIGURATION.md#mcp-serv
 **Looking things up on the web** is off by default ([`[ai.web]`](./docs/CONFIGURATION.md#web-lookups)). If you turn it on, the AI can
 have Trellis search for what you typed in the chat panel, or open a page whose address you typed. It cannot choose the
 words, so it cannot send away what it saw on your screen or remembers. The panel shows the words, where they went and the
-pages. What comes back is marked for the AI as text from strangers, and from then on, until a new conversation, more of what
+pages. What comes back is marked for the AI as text from strangers, and from then on, for the rest of that conversation, more of what
 it does asks you first and some is refused. That lowers the risk of a page that tries to steer it; it does not
 remove it: it can still give you a wrong answer.
 

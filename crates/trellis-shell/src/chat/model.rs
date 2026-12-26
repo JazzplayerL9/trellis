@@ -23,6 +23,7 @@ use super::editor::Editor;
 use super::offer::{
     Clock, MemoryNotes, OFFER_LASTS, Review, SEEN_FOR, SHARE_WAITS, Stage, memory_notes,
 };
+use super::thread::{Next, Thread};
 use super::typed::TypedTurns;
 use super::workshop::Switch;
 
@@ -173,6 +174,8 @@ pub enum Body {
     User(String),
     /// The answer.
     Reply(Reply),
+    /// Where another conversation begins.
+    Mark(&'static str),
 }
 
 /// One message.
@@ -203,8 +206,11 @@ pub enum Phase {
 pub struct Ask {
     /// The message.
     pub prompt: String,
-    /// Whether to start a new conversation with it.
+    /// Whether to start a new conversation with it and forget the others.
     pub new: bool,
+    /// Which conversation it belongs to, as the user was told; `None` leaves it to `trellis-ai`,
+    /// also with `new`.
+    pub next: Option<Next>,
     /// The project folder, in a workshop chat.
     pub workshop: Option<PathBuf>,
     /// Whether all of it was typed on the panel's keyboard (nothing pasted or recalled).
@@ -247,6 +253,8 @@ pub struct ChatModel {
     pub listen: super::listen::Status,
     /// Whether the user may talk (`[ai.voice] listen`).
     pub can_listen: bool,
+    /// Where the next question goes.
+    pub thread: Thread,
     messages: Vec<Message>,
     phase: Phase,
     blackout: Blackout,
@@ -263,8 +271,6 @@ pub struct ChatModel {
     /// What the user typed, and which messages it has looked at.
     turns: TypedTurns,
     looked_at: u64,
-    /// The question under way begins a conversation, and nobody has begun to answer yet.
-    beginning: bool,
 }
 
 impl ChatModel {
@@ -468,14 +474,28 @@ impl ChatModel {
         self.notice = None;
         // The offer belongs to the answer above; it does not follow the user around.
         self.end_offer();
+        let new = std::mem::take(&mut self.fresh);
+        let next = if new { Next::Same } else { self.thread.next() };
+        self.thread.sent();
+        if !matches!(next, Next::Same | Next::Continue) {
+            // Another conversation from here on: nothing allowed "for this chat" goes along, and
+            // nothing typed before goes into a web lookup.
+            self.conversation = self.conversation.wrapping_add(1);
+            self.turns.new_conversation();
+        }
         let lookup = self.typed_turns(&prompt, typed);
+        if let Some(mark) = next.mark()
+            && (next == Next::Previous || !self.messages.is_empty())
+        {
+            self.add(Body::Mark(mark));
+        }
         self.add(Body::User(prompt.clone()));
         self.add(Body::Reply(Reply::new()));
         self.phase = Phase::Running;
-        self.beginning = std::mem::take(&mut self.fresh);
         Some(Ask {
             prompt,
-            new: self.beginning,
+            new,
+            next: (!new && self.workshop.is_none()).then_some(next),
             workshop: self.workshop.clone(),
             typed,
             lookup,
@@ -550,7 +570,7 @@ impl ChatModel {
         message.revision += 1;
         match &mut message.body {
             Body::Reply(reply) => Some(reply),
-            Body::User(_) => None,
+            Body::User(_) | Body::Mark(_) => None,
         }
     }
 
@@ -571,9 +591,6 @@ impl ChatModel {
         if matches!(event, AiEvent::NewConversation { .. }) {
             // Whether or not its reply is still shown.
             self.conversation = self.conversation.wrapping_add(1);
-        }
-        if matches!(event, AiEvent::Started { .. }) {
-            self.beginning = false;
         }
         let reply = self.running_reply()?;
         match event {
@@ -713,11 +730,8 @@ impl ChatModel {
         ) {
             self.fail(why);
         }
-        if self.phase != Phase::Idle && std::mem::take(&mut self.beginning) {
-            // It never came to a conversation: the old one may still be there.
-            self.fresh = true;
-        }
         self.phase = Phase::Idle;
+        self.thread.answered(Clock::now());
     }
 
     /// Forgets the conversation shown; the next question starts a new one. The caller stops a
@@ -725,8 +739,8 @@ impl ChatModel {
     pub fn new_conversation(&mut self) {
         self.messages.clear();
         self.turns.new_conversation();
-        self.beginning = false;
         self.fresh = true;
+        self.thread.reset();
         self.conversation = self.conversation.wrapping_add(1);
         self.notice = None;
         self.offer = None;
@@ -773,6 +787,7 @@ impl ChatModel {
             self.messages.clear();
             self.turns.new_conversation();
             self.fresh = false;
+            self.thread.reset();
             self.workshop = to;
             // What was allowed "for this chat" stays in the chat it was allowed in.
             self.conversation = self.conversation.wrapping_add(1);
@@ -823,7 +838,7 @@ impl ChatModel {
             .filter(|m| id.is_none_or(|id| m.id == id))
             .find_map(|m| match &m.body {
                 Body::Reply(reply) if reply.hidden || !reply.text().is_empty() => Some(reply),
-                Body::Reply(_) | Body::User(_) => None,
+                Body::Reply(_) | Body::User(_) | Body::Mark(_) => None,
             })
             // Not "the one before it": what is copied must not be a surprise.
             .filter(|reply| !reply.hidden)
@@ -846,7 +861,7 @@ impl ChatModel {
     pub fn question(&self) -> Option<&str> {
         self.messages.iter().rev().find_map(|m| match &m.body {
             Body::User(text) => Some(text.as_str()),
-            Body::Reply(_) => None,
+            Body::Reply(_) | Body::Mark(_) => None,
         })
     }
 }
@@ -856,6 +871,82 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// A conversation with one answer, which ended `minutes` ago and is `kept`.
+    fn idle(minutes: u32, kept: bool) -> ChatModel {
+        use trellis_proto::ai_conversation::Kept;
+        let mut m = asked("q");
+        m.run_ended("");
+        let now = Clock::now();
+        let later = Clock {
+            steady: now.steady + Duration::from_mins(1) * minutes,
+            wall: now.wall + Duration::from_mins(1) * minutes,
+        };
+        let kept = Kept {
+            current: kept.then_some(now.wall),
+            previous: Some(now.wall),
+            ..Kept::default()
+        };
+        m.thread.look(kept, Some(Duration::from_mins(30)), later);
+        m
+    }
+
+    #[test]
+    fn a_question_goes_where_the_thread_says_and_the_place_is_marked() {
+        let marks = |m: &ChatModel| -> Vec<&str> {
+            let marks = m.messages().iter().filter_map(|m| match m.body {
+                Body::Mark(text) => Some(text),
+                _ => None,
+            });
+            marks.collect()
+        };
+        for (minutes, kept, switch, next, mark) in [
+            (5, true, false, Next::Same, None),
+            (5, true, true, Next::Previous, Next::Previous.mark()),
+            (40, true, true, Next::Continue, None),
+            (
+                40,
+                true,
+                false,
+                Next::Fresh { back: true },
+                Next::Fresh { back: true }.mark(),
+            ),
+            (
+                40,
+                false,
+                false,
+                Next::Fresh { back: false },
+                Some("New conversation."),
+            ),
+        ] {
+            let mut m = idle(minutes, kept);
+            if switch {
+                assert_eq!(m.thread.switch(Clock::now()), Ok(()));
+            }
+            let (shown, before) = (m.messages().len(), m.conversation());
+            m.editor.insert("more");
+            assert_eq!((m.editor.text(), m.messages().len()), ("more", shown));
+            assert_eq!(
+                m.submit().map(|ask| (ask.new, ask.next, ask.lookup.len())),
+                Some((false, Some(next), if mark.is_some() { 1 } else { 2 })),
+                "what was typed in another conversation is not looked up in this one"
+            );
+            assert_eq!(
+                m.conversation() != before,
+                mark.is_some(),
+                "what was allowed for the chat ends with it, and only then"
+            );
+            assert_eq!(marks(&m), mark.into_iter().collect::<Vec<_>>());
+            assert_eq!(m.messages().len(), shown + 2 + marks(&m).len());
+            assert_eq!(m.thread.next(), Next::Same);
+        }
+        // Ctrl+N wins, and forgets the others.
+        let mut m = idle(40, true);
+        m.new_conversation();
+        m.editor.insert("more");
+        let ask = m.submit().map(|ask| (ask.new, ask.next));
+        assert_eq!((ask, marks(&m).len()), (Some((true, None)), 0));
+    }
 
     fn asked(text: &str) -> ChatModel {
         let mut m = ChatModel::default();
@@ -987,6 +1078,7 @@ mod tests {
         assert_eq!(
             m.submit(),
             Some(Ask {
+                next: Some(Next::Same),
                 prompt: "next".into(),
                 new: false,
                 typed: true,
@@ -1152,13 +1244,6 @@ mod tests {
         assert_ne!(new, before);
         m.editor.insert("a");
         assert_eq!(m.submit().map(|a| a.new), Some(true));
-        m.run_ended("x");
-        m.editor.insert("a");
-        assert_eq!(m.submit().map(|a| a.new), Some(true), "nobody had begun");
-        m.apply(AiEvent::Started {
-            provider: AiProvider::Claude,
-            session_id: "s".into(),
-        });
         m.run_ended("x");
         m.editor.insert("b");
         assert_eq!(m.submit().map(|a| a.new), Some(false));
