@@ -588,6 +588,8 @@ async fn the_sandbox_holds_whatever_a_script_does() -> TestResult {
 #[tokio::test]
 #[ignore = "needs SolidCraft; starts the real program"]
 async fn the_real_solidcraft_designs_exports_and_reopens() -> TestResult {
+    // As the gateway of a user with printers: everything below inherits it.
+    trellis_sandbox::dialing::only_tcp_to(&[7125])?;
     let program = Path::new("/usr/bin/solidcraft-cli");
     let launcher = built(trellis_sandbox::LAUNCHER_BINARY).ok_or("no launcher built")?;
     let mut shop = Shop::with(Fixture::new("real")?, &launcher)?;

@@ -1014,7 +1014,7 @@ mod tests {
         use trellis_proto::printer_call::{MAX_OWN_COMMANDS, PrintFile, PrinterAct, PrinterCall};
         use trellis_proto::workshop_call::{FileContent, WorkshopCall, WorkshopStep};
         let mut rig = Rig::new(1)?;
-        rig.height = std::env::var("H").ok().and_then(|h| h.parse().ok()).unwrap_or(900);
+        rig.height = 900;
         let act = PrinterAct::Print {
             file: "trellis/lamp foot, upper half_0.2mm_ABS_4h12m.gcode".to_owned(),
             content: FileContent {

@@ -325,8 +325,7 @@ impl PrinterCall {
                 does.describe(*by_ai, *minutes, card);
                 card.warnings.push(
                     "It heats and moves by itself until it is done. Look that the bed is empty, \
-                     and stay near. Trellis checked the temperatures in the file, not its moves \
-                     or the printer's macros.",
+                     and stay near. Trellis did not check its moves or the printer's macros.",
                 );
             }
             PrinterAct::Pause { job } => {
@@ -545,10 +544,7 @@ mod tests {
                 "nozzle 245 C, bed ?; macros may heat further",
             ),
             (&[], "nozzle 245 C, bed ?"),
-            (
-                &[],
-                "by the AI; a comment in it says it takes 2 h 15 min",
-            ),
+            (&[], "by the AI; a comment in it says it takes 2 h 15 min"),
         ] {
             let card = call(print("lamp.gcode", own)).card_text();
             assert_eq!(card.title, "Start this print now?");
@@ -567,7 +563,11 @@ mod tests {
         };
         assert!(warnings(heat(60)).concat().contains("burn"));
         assert_eq!(warnings(heat(0)), Vec::<&str>::new());
-        assert!(warnings(print("a", &[])).concat().contains("not its moves"));
+        assert!(
+            warnings(print("a", &[]))
+                .concat()
+                .contains("did not check its moves")
+        );
     }
 
     #[test]
