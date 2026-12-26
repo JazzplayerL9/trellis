@@ -15,6 +15,9 @@
 //! a focus chord hands it to that window while the panel stays open, clicking the panel or
 //! `Super+Space` hands it back (`on_demand` in [`super::layer_shell`]).
 //!
+//! A click on the AI's name in the bar arrives as a file ([`chat_request_path`]), which is looked
+//! for once per pump; the bar's next commit causes one.
+//!
 //! Only the panel itself can unmap its window. So that a hung one cannot keep the keyboard,
 //! one that is still mapped [`CLOSE_LIMIT`] after it was told to close loses it for good.
 //!
@@ -46,7 +49,7 @@ use smithay::wayland::shell::wlr_layer::{Layer, LayerSurface};
 use tracing::{info, warn};
 use trellis_proto::PrivacyTrigger;
 use trellis_proto::chat_signal::{
-    CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal, event_ms, socket_path,
+    CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal, chat_request_path, event_ms, socket_path,
 };
 
 use super::{CapturedShmBuffer, HeadlessWaylandServer, HeadlessWaylandState, layer_shell};
@@ -57,6 +60,10 @@ const ANNOUNCE_WINDOW: Duration = Duration::from_secs(10);
 
 /// How long the panel may take to close before it loses the keyboard.
 const CLOSE_LIMIT: Duration = Duration::from_millis(500);
+
+/// How old a click in the bar may be when it is noticed. An older one was made for a compositor
+/// that is gone.
+const REQUEST_LASTS: Duration = Duration::from_secs(5);
 
 /// XKB keycode of the space bar (`KEY_SPACE` 57 + 8).
 const SPACE_KEYCODE: u32 = 65;
@@ -246,6 +253,39 @@ impl HeadlessWaylandServer {
         self.start_chat_panel(&[]);
     }
 
+    /// Does what a click on the AI's name in the bar asks for: opens the panel, or closes the one
+    /// that is open, whoever has the keyboard. A request in a folder others can write to, one from
+    /// before a reload, and one made while the session is locked are thrown away.
+    fn take_chat_request(&mut self) {
+        let Some(runtime_dir) = self.socket_path.parent() else {
+            return;
+        };
+        let path = chat_request_path(runtime_dir);
+        let Ok(found) = std::fs::symlink_metadata(&path) else {
+            return;
+        };
+        if let Some(dir) = path.parent()
+            && let Err(err) = trellis_proto::runtime_paths::verify_private_dir(dir)
+        {
+            warn!(error = %err, "ignoring a request for the chat in a non-private directory");
+            return;
+        }
+        // One that cannot be removed would open and close the panel for ever.
+        if let Err(err) = std::fs::remove_file(&path) {
+            warn!(error = %err, "ignoring a request for the chat that cannot be removed");
+            return;
+        }
+        let fresh = found
+            .modified()
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < REQUEST_LASTS));
+        if !fresh || self.state.session_locked {
+            return;
+        }
+        if !self.signal_chat_panel(ChatAction::Toggle) && !self.spawns_frozen {
+            self.start_chat_panel(&[]);
+        }
+    }
+
     /// Has the chat panel listen until [`Self::end_talk`]. One that is open gets the keyboard.
     pub(super) fn talk_to_chat_panel(&mut self) {
         // Frozen: the session is about to be locked or replaced. No time to open a microphone.
@@ -426,6 +466,7 @@ impl HeadlessWaylandServer {
     /// Tells the panel when Privacy Blackout or the session lock changed, and takes the
     /// keyboard from one that hangs. Cheap when there is nothing to do; called once per pump.
     pub(super) fn sync_chat_panel(&mut self) {
+        self.take_chat_request();
         self.release_overdue_chat_panel();
         self.sync_talk();
         let now = self.chat_panel_state();
@@ -584,6 +625,63 @@ mod tests {
         assert!(rig.server.chat_panel_needs_ticks());
         rig.server.end_talk();
         assert!(!rig.server.chat_panel_needs_ticks());
+        Ok(())
+    }
+
+    /// Asks as the bar does.
+    fn click(rig: &Rig) -> std::io::Result<std::path::PathBuf> {
+        let request = chat_request_path(&rig.dir);
+        trellis_proto::runtime_paths::write_private_atomic(&request, b"toggle\n")?;
+        Ok(request)
+    }
+
+    #[test]
+    fn a_click_in_the_bar_is_passed_on_once() -> TestResult {
+        let mut rig = Rig::new("click")?;
+        rig.server.sync_chat_panel();
+        rig.read();
+        let request = click(&rig)?;
+        rig.server.sync_chat_panel();
+        assert_eq!(rig.actions(), [ChatAction::Toggle]);
+        assert!(!request.exists());
+        rig.server.sync_chat_panel();
+        assert_eq!(rig.actions(), []);
+        Ok(())
+    }
+
+    #[test]
+    fn a_click_is_forgotten_when_locked_or_old_or_from_a_stranger() -> TestResult {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut rig = Rig::new("no-click")?;
+        // Locked.
+        rig.server.state.session_locked = true;
+        rig.server.sync_chat_panel();
+        rig.read();
+        let request = click(&rig)?;
+        rig.server.sync_chat_panel();
+        assert!(!request.exists());
+        assert_eq!(rig.actions(), []);
+        rig.server.state.session_locked = false;
+        rig.server.sync_chat_panel();
+        rig.read();
+        // Made before this compositor ran.
+        click(&rig)?;
+        let long_ago = std::time::SystemTime::now()
+            .checked_sub(REQUEST_LASTS)
+            .ok_or("the clock is at its start")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&request)?
+            .set_modified(long_ago)?;
+        rig.server.sync_chat_panel();
+        assert!(!request.exists());
+        assert_eq!(rig.actions(), []);
+        // In a folder where others may write.
+        click(&rig)?;
+        let shared = request.parent().ok_or("no folder")?;
+        std::fs::set_permissions(shared, std::fs::Permissions::from_mode(0o777))?;
+        rig.server.sync_chat_panel();
+        assert_eq!(rig.actions(), []);
         Ok(())
     }
 

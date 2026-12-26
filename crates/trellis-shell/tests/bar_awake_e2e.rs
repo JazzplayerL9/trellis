@@ -51,6 +51,8 @@ struct Desk {
     bar: Option<JoinHandle<()>>,
     /// Middle of the cup, in logical pixels.
     cup: f64,
+    /// Middle of the AI's name.
+    ai: f64,
     span: (u32, u32),
 }
 
@@ -100,8 +102,8 @@ fn test_text() -> TestResult<Arc<TextRenderer>> {
     Ok(Arc::new(TextRenderer::from_font_data(fonts)?))
 }
 
-/// Where the bar draws the cup in the default config, in logical pixels.
-fn cup_span(text: &TextRenderer) -> TestResult<(u32, u32)> {
+/// Where the bar draws the cup and the AI's name in the default config, in logical pixels.
+fn spans(text: &TextRenderer) -> TestResult<[(u32, u32); 2]> {
     let snapshot = StateSnapshot::default();
     let bar = &snapshot.config.bar;
     let height = u32::from(bar.height_px);
@@ -118,7 +120,7 @@ fn cup_span(text: &TextRenderer) -> TestResult<(u32, u32)> {
     let theme = ResolvedTheme::from_config(&snapshot.config.theme);
     let clock = trellis_proto::format_clock(&chrono::Local::now(), &bar.clock_format);
     let regions = render_bar_bgra(&mut pixels, frame, &snapshot, &theme, text, &clock);
-    regions.awake.ok_or_else(|| "no cup".into())
+    Ok([regions.awake.ok_or("no cup")?, regions.ai.ok_or("no AI")?])
 }
 
 impl Desk {
@@ -156,7 +158,7 @@ impl Desk {
             }
         });
         let text = test_text()?;
-        let span = cup_span(&text)?;
+        let [span, ai] = spans(&text)?;
         let options = BarOptions {
             supervisor_socket: dir.join("no-supervisor.sock"),
             wayland_socket: Some(wayland_socket),
@@ -175,6 +177,7 @@ impl Desk {
             pump: Some(pump),
             bar: Some(bar),
             cup: f64::from(u32::midpoint(span.0, span.1)),
+            ai: f64::from(u32::midpoint(ai.0, ai.1)),
             span,
         };
         // The highlight under the pointer is the proof that the bar hears it.
@@ -289,6 +292,27 @@ impl Desk {
 
 fn theme() -> ResolvedTheme {
     ResolvedTheme::from_config(&TrellisConfig::default().theme)
+}
+
+/// The chat takes `Super+Ctrl+Space` only from the process that started it, so a click must not
+/// have the bar start it.
+#[test]
+fn a_click_on_the_ai_has_the_compositor_start_the_chat() -> TestResult {
+    let desk = Desk::start("ai", true)?;
+    let (panel, note) = (desk.dir.join("panel"), desk.dir.join("started"));
+    // Here compositor and bar are threads of one process: which program runs tells them apart.
+    install_executable(
+        &panel,
+        format!("#!/bin/sh\necho \"$PPID $*\" >> '{}'\n", note.display()).as_bytes(),
+    )?;
+    desk.comp(|c| c.set_chat_panel_program(&panel))?;
+    desk.comp(|c| c.handle_pointer_absolute(desk.ai, 14.0))??;
+    desk.click(LEFT)?;
+    let expected = format!("{} --chat\n", std::process::id());
+    desk.until("the chat to start", |_| {
+        Ok(std::fs::read_to_string(&note).unwrap_or_default() == expected)
+    })?;
+    Ok(())
 }
 
 #[test]

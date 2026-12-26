@@ -45,7 +45,9 @@ use trellis_ai::local::LocalProvider;
 use trellis_ai::memory::cli::{CliError, MemoryCommand};
 use trellis_ai::memory::labels::{AskLedger, Labelling, Labels};
 use trellis_ai::memory::turn::{MemorySession, MessageOrigin, Route, Turn, answer_when_off};
-use trellis_ai::provider::{AiProvider, BrainEvent, DesktopServer, Provider, describe_tool};
+use trellis_ai::provider::{
+    AiProvider, AtTime, BrainEvent, DesktopServer, Provider, describe_tool,
+};
 use trellis_ai::run::SessionStore;
 use trellis_ai::search_worker::SearchWorker;
 use trellis_ai::terminal::{Flow, columns, say, wrap_row};
@@ -504,7 +506,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 in_workshop = Some(project);
                 chain = vec![AiProvider::Claude];
             }
-            let chain: Vec<&dyn Provider> = chain.iter().map(|p| providers.get(*p)).collect();
+            let now = chrono::Local::now().naive_local();
+            let chain: Vec<_> = chain
+                .iter()
+                .map(|p| AtTime::new(providers.get(*p), now))
+                .collect();
+            let chain: Vec<&dyn Provider> = chain.iter().map(|p| p as &dyn Provider).collect();
 
             let check =
                 supervisor_check(supervisor.clone(), in_session).map_err(|e| e.to_string())?;

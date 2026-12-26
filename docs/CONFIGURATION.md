@@ -749,7 +749,8 @@ No spoken word approves a command the AI proposes. While one waits, what you say
 and not sent, and approving takes a click or Ctrl+Enter after you have let go of all keys.
 
 A panel you start yourself with `trellis-shell --chat` closes the microphone on the lock and Privacy
-Blackout too, but cannot be sure when they are over. Press Esc and open it again to go on.
+Blackout too, but cannot be sure when they are over. Press Esc and open it again to go on. It does
+not react to `Super+Ctrl+Space`.
 
 Only the text goes to the AI. Install the engine and a model once:
 

@@ -1094,7 +1094,7 @@ impl PointerHandler for LayerBarState {
 
 impl LayerBarState {
     /// A left click on the audio / power / tools widgets.
-    fn bar_widget_click(&self, x: f64) {
+    fn bar_widget_click(&mut self, x: f64) {
         match hit_test_bar_widgets(x, &self.hit_regions) {
             Some(BarWidgetHit::Audio) => {
                 spawn_detached("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
@@ -1110,7 +1110,7 @@ impl LayerBarState {
                 spawn_detached("trellis-shell", &["--drawer"]);
             }
             Some(BarWidgetHit::Ai) => {
-                spawn_detached("trellis-shell", &["--chat"]);
+                self.ask_for_chat();
             }
             None => {}
         }

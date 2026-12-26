@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use trellis_proto::ai_events::{AiErrorKind, AiEvent, EventReader, ParsedLine};
 use trellis_proto::config::AiProvider;
-use trellis_test_support::install_executable;
+use trellis_test_support::{install_executable, without_time};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -147,8 +147,8 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Hello.","
         ]
     );
     assert_eq!(
-        std::fs::read_to_string(prompt_file)?,
-        "--new is just text\nline two"
+        without_time(&std::fs::read_to_string(prompt_file)?),
+        Some("--new is just text\nline two")
     );
     Ok(())
 }

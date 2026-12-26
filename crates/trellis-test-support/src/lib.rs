@@ -31,6 +31,15 @@ use std::process::Command;
 pub use dbus::PrivateBus;
 pub use logind::{FakeLogind, HeldLock};
 
+/// What the user asked, out of a `message` as a provider gets it: without the first line, which
+/// says when it was sent. `None` if that line is missing.
+#[must_use]
+pub fn without_time(message: &str) -> Option<&str> {
+    let (line, rest) = message.split_once("\n\n")?;
+    let time = line.strip_prefix("[Trellis: sent ")?;
+    (time.ends_with(" AM]") || time.ends_with(" PM]")).then_some(rest)
+}
+
 /// Writes `contents` to `dest` with mode `0755`, race-free with respect to other test threads
 /// spawning processes (see the crate docs).
 ///

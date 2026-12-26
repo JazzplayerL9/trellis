@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::seat::pointer::{BTN_LEFT, BTN_RIGHT};
+use trellis_proto::chat_signal::chat_request_path;
 use trellis_proto::runtime_paths::write_private_atomic;
 use trellis_proto::stay_awake::{AwakeCommand, AwakeStatus, trigger_path};
 
 use super::tray_menu::MenuOwner;
 use super::{LayerBarState, LayerShellClient};
+use crate::controls::spawn_detached;
 use crate::stay_awake::{self, boot_secs};
 use crate::tray::menu_ui::MenuAction;
 
@@ -104,6 +106,25 @@ impl LayerBarState {
             self.cup.asked = Some((command, Instant::now()));
         }
         // The compositor looks for the file whenever a client wakes it: this commit does.
+        self.draw();
+    }
+
+    /// Has the compositor open or close the chat. It has to be the one that starts it: the chat
+    /// takes `Super+Ctrl+Space` only from the process that did. On another compositor, which has
+    /// no such key, the bar starts the chat itself.
+    pub(super) fn ask_for_chat(&mut self) {
+        let request = self.cup.trigger.as_deref().and_then(Path::parent);
+        let request = request.and_then(Path::parent).map(chat_request_path);
+        // Only Trellis's compositor reports whether it stays awake.
+        let Some(request) = request.filter(|_| self.awake_status().is_some()) else {
+            spawn_detached("trellis-shell", &["--chat"]);
+            return;
+        };
+        if let Err(err) = write_private_atomic(&request, b"toggle\n") {
+            tracing::warn!(error = %err, "could not ask the compositor for the chat");
+            return;
+        }
+        // As for the cup: this commit makes the compositor look.
         self.draw();
     }
 

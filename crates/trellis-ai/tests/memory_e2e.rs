@@ -13,7 +13,7 @@ use std::time::Duration;
 use trellis_proto::ai_events::{AiEvent, EventReader, MemoryOp, ParsedLine};
 use trellis_proto::config::AiProvider;
 use trellis_proto::confirm::QUESTION_ENV;
-use trellis_test_support::install_executable;
+use trellis_test_support::{install_executable, without_time};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -58,9 +58,13 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Noted.","
         self.0.join("prompt")
     }
 
-    /// The prompt the fake `claude` got last; empty if it did not run since `forget_prompt`.
+    /// The prompt the fake `claude` got last, without the time; empty if it did not run since
+    /// `forget_prompt`.
     fn prompt(&self) -> String {
-        std::fs::read_to_string(self.prompt_file()).unwrap_or_default()
+        std::fs::read_to_string(self.prompt_file()).map_or_else(
+            |_| String::new(),
+            |all| without_time(&all).unwrap_or("no time was given").to_owned(),
+        )
     }
 
     fn forget_prompt(&self) {

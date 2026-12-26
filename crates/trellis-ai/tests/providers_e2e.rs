@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use trellis_proto::confirm::QUESTION_ENV;
-use trellis_test_support::install_executable;
+use trellis_test_support::{install_executable, without_time};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -222,10 +222,9 @@ fn the_chain_falls_through_a_missing_program_and_a_refused_endpoint() -> TestRes
     let args = sb.read("agy.args")?;
     assert!(args.contains("--conversation\ng-1\n"), "{args}");
     let stdin: Value = serde_json::from_str(&sb.read("agy.stdin")?)?;
-    assert_eq!(
-        stdin,
-        json!({ "event": "user", "message": { "content": "again" } })
-    );
+    assert_eq!(stdin.get("event"), Some(&json!("user")));
+    let content = stdin.pointer("/message/content").and_then(Value::as_str);
+    assert_eq!(content.and_then(without_time), Some("again"));
 
     // `new` forgets every provider's conversation.
     std::fs::write(sb.state("session"), "c-1\n")?;
@@ -308,7 +307,7 @@ fn provider_overrides_the_chain_and_a_lone_unavailable_provider_says_so() -> Tes
     assert!(!sb.ran("agy"), "the configured chain is ignored");
     let args = sb.read("claude.args")?;
     assert!(args.contains("--model\nsonnet\n"), "{args}");
-    assert_eq!(sb.read("claude.stdin")?, "hi");
+    assert_eq!(without_time(&sb.read("claude.stdin")?), Some("hi"));
     let env = sb.read("claude.env")?;
     for off in [
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
@@ -502,10 +501,12 @@ fn the_local_loop_runs_a_tool_on_the_real_desktop_server_and_sends_the_result_ba
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(
         sb.state("local-conversation.json"),
     )?)?;
+    let asked = saved.pointer("/messages/0/content").and_then(Value::as_str);
+    assert_eq!(asked.and_then(without_time), Some("what is open?"));
     assert_eq!(
         saved.get("messages"),
         Some(&json!([
-            { "role": "user", "content": "what is open?" },
+            { "role": "user", "content": asked },
             { "role": "assistant", "content": "No session is running." }
         ]))
     );
@@ -774,7 +775,8 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
         .map(|tool| format!("mcp__workshop__{tool}"))
         .collect();
     assert_eq!(tools, expected);
-    assert_eq!(sb.read("claude.stdin")?.trim(), "make a lamp");
+    let asked = sb.read("claude.stdin")?;
+    assert_eq!(without_time(asked.trim()), Some("make a lamp"));
     let cwd = sb.read("claude.cwd")?;
     assert!(cwd.contains("/ai/workshop/"), "not in the project: {cwd}");
 
