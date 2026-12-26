@@ -25,18 +25,10 @@ pub fn answer(args: &[String]) -> Result<(), AnyError> {
     let (tool, input, reply) = if question.contains("orange") {
         let script = FOCUS.replace("\"accent\"", "\"warning\"");
         let input = json!({ "name": "Focus", "script": script });
-        (
-            "update_widget",
-            input,
-            "Your focus timer is **orange** now.",
-        )
-    } else if question.contains("timer") {
+        ("update_widget", input, "Your timer is **orange** now.")
+    } else if question.contains("countdown") {
         let input = json!({ "name": "Focus", "script": FOCUS, "place": "top-left" });
-        (
-            "create_widget",
-            input,
-            "Your focus timer is at the top left.",
-        )
+        ("create_widget", input, "Your timer is at the top left.")
     } else {
         let input = json!({ "name": "System", "script": SYSTEM });
         (

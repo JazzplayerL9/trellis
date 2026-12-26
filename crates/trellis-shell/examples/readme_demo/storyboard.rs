@@ -12,14 +12,15 @@ pub const TERMINAL: (i32, i32, u32, u32) = (24, 392, 512, 224);
 /// The file the terminal shows at the beginning.
 pub const NOTE: (&str, &str) = (
     "today.txt",
-    "Today\n  1. Finish the lamp drawing\n  2. Order M3 screws\n  3. Water the plants\n",
+    "Today\n  1. Lamp drawing, due at 5 PM\n  2. Order M3 screws\n  3. Water the plants\n",
 );
 
 /// Typed before the recording starts.
 const BEFORE: &str = "cat today.txt";
 
-/// The first request in the chat panel. "Top left", because the panel is on the right.
-const FIRST: &str = "Make me a 25 minute focus timer, top left, already running";
+/// The first request in the chat panel. "Top left", because the panel is on the right. A countdown
+/// to a time of day runs without being started.
+const FIRST: &str = "Make me a countdown to 5 PM, top left";
 
 /// The change to that widget.
 const CHANGE: &str = "Make it orange";
@@ -38,7 +39,7 @@ pub fn play(desk: &mut Desk) -> Result<(), AnyError> {
     desk.rest(600);
 
     desk.reel.start()?;
-    desk.rest(700);
+    desk.rest(500);
     desk.toggle_chat()?;
     desk.rest(350);
     desk.write(FIRST, 32)?;
@@ -62,6 +63,6 @@ pub fn play(desk: &mut Desk) -> Result<(), AnyError> {
     desk.rest(300);
     desk.enter()?;
     desk.see_the_ai_change_the_widgets()?;
-    desk.rest(2200);
+    desk.rest(1600);
     Ok(())
 }
