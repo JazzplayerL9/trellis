@@ -176,6 +176,10 @@ fn a_conversation_started_during_the_answer_is_not_taken_for_its_own() -> TestRe
     assert!(wait_until(|| h.dir.join("provider").exists()));
     // For the panel to read the number.
     thread::sleep(Duration::from_secs(1));
+    // A terminal puts it away and starts another one.
+    h.used(PREVIOUS_DIR, 0)?;
+    let away = dir.join(PREVIOUS_DIR).join(LAST_USED_FILE);
+    std::fs::write(away, stamp(SystemTime::now(), 1))?;
     std::fs::write(dir.join(LAST_USED_FILE), stamp(SystemTime::now(), 2))?;
     std::fs::write(h.dir.join("go"), "")?;
     assert!(h.says_so(), "a newer one");
