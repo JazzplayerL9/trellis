@@ -1,0 +1,28 @@
+[package]
+name = "trellis-tray"
+description = "A system tray host without a face: StatusNotifierWatcher, host and dbusmenu on a thread of their own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[features]
+# For tests of programs that draw tray menus: a sample menu as an app sends it.
+testing = []
+
+[dependencies]
+futures-util.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+trellis-draw.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+trellis-test-support.workspace = true

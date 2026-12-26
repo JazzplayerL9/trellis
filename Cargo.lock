@@ -4075,6 +4075,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellis-draw"
+version = "0.1.0"
+dependencies = [
+ "ecolor",
+ "harfrust",
+ "libc",
+ "png",
+ "skrifa",
+ "thiserror 2.0.21",
+ "tracing",
+ "vello_cpu",
+]
+
+[[package]]
+name = "trellis-lock"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "libc",
+ "png",
+ "smithay-client-toolkit",
+ "thiserror 2.0.21",
+ "tracing-subscriber",
+ "trellis-comp",
+ "trellis-draw",
+ "trellis-proto",
+ "xkbcommon",
+]
+
+[[package]]
 name = "trellis-mcp"
 version = "0.1.0"
 dependencies = [
@@ -4091,6 +4122,20 @@ dependencies = [
  "trellis-proto",
  "trellis-sandbox",
  "trellis-test-support",
+]
+
+[[package]]
+name = "trellis-notify"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "png",
+ "serde",
+ "tokio",
+ "tracing",
+ "trellis-draw",
+ "trellis-test-support",
+ "zbus",
 ]
 
 [[package]]
@@ -4165,7 +4210,6 @@ dependencies = [
  "eframe",
  "egui",
  "futures-util",
- "harfrust",
  "libc",
  "notify",
  "png",
@@ -4173,7 +4217,6 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "skrifa",
  "smithay",
  "smithay-client-toolkit",
  "thiserror 2.0.21",
@@ -4183,10 +4226,14 @@ dependencies = [
  "trellis-ai",
  "trellis-client",
  "trellis-comp",
+ "trellis-draw",
+ "trellis-lock",
+ "trellis-notify",
  "trellis-proto",
  "trellis-rhai-host",
  "trellis-supervisor",
  "trellis-test-support",
+ "trellis-tray",
  "vello_cpu",
  "wayland-client",
  "xkbcommon",
@@ -4250,6 +4297,19 @@ name = "trellis-test-support"
 version = "0.1.0"
 dependencies = [
  "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "trellis-tray"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "tokio",
+ "tracing",
+ "trellis-draw",
+ "trellis-test-support",
  "zbus",
 ]
 

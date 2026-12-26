@@ -6,7 +6,7 @@
 //! and concurrently listens for fingerprint matches via [`crate::pam::FprintdWatcher`].
 //!
 //! Each lock surface is drawn at its output's integer buffer scale with the shared
-//! [`crate::text`] engine (`theme.font_family`), falling back to the built-in pixel font if no
+//! [`trellis_draw::text`] engine (`theme.font_family`), falling back to the built-in pixel font if no
 //! font loads, so the prompt is always legible. The production locker *starts* with that
 //! built-in font and looks the real one up only after requesting the lock: the lookup runs
 //! `fc-match`, which can take long (cold font cache) or hang, and the desktop must not stay
@@ -22,7 +22,6 @@ use std::thread;
 use std::time::Instant;
 
 use chrono::Local;
-use egui::Color32;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
@@ -45,15 +44,15 @@ use smithay_client_toolkit::{
     delegate_shm,
 };
 use thiserror::Error;
+use trellis_draw::canvas::Canvas;
+use trellis_draw::text::{TextRenderer, font_px};
+use trellis_draw::{Color32, MAX_BUFFER_SCALE};
 use trellis_proto::config::TrellisConfig;
 use xkbcommon::xkb;
 
-use crate::canvas::Canvas;
-use crate::layer_shell::MAX_BUFFER_SCALE;
 use crate::pam::{
     Authenticator, FprintEvent, FprintdWatcher, PamAuthenticator, current_username, zeroize_string,
 };
-use crate::text::{TextRenderer, font_px};
 use crate::theme::{LiveTheme, ResolvedTheme};
 
 const MAX_PASSWORD_BYTES: usize = 512;
@@ -529,7 +528,10 @@ pub fn run_default_screen_locker() -> Result<(), LockScreenError> {
     })
 }
 
-pub(crate) fn load_user_config_or_default() -> TrellisConfig {
+/// The user's `trellis.toml` (or the older `config.toml`), or the defaults if neither is valid.
+/// For programs that have to start without the supervisor.
+#[must_use]
+pub fn load_user_config_or_default() -> TrellisConfig {
     let base_dir = trellis_proto::xdg::base_dir(trellis_proto::xdg::BaseDir::Config);
     let Some(cfg_dir) = base_dir.map(|d| d.join("trellis")) else {
         return TrellisConfig::default();
@@ -1167,7 +1169,8 @@ delegate_registry!(LockApp);
 
 #[cfg(test)]
 mod tests {
-    use egui::Color32;
+    use trellis_draw::Color32;
+    use trellis_draw::text::{TextError, TextRenderer, test_renderer};
 
     use super::{AuthVisualState, LockUiState, render_lock_surface_bgra};
     use crate::pam::FprintEvent;
@@ -1203,9 +1206,8 @@ mod tests {
     }
 
     #[test]
-    fn render_lock_surface_bgra_draws_card_border_and_password_dots()
-    -> Result<(), crate::text::TextError> {
-        let text = crate::text::test_renderer()?;
+    fn render_lock_surface_bgra_draws_card_border_and_password_dots() -> Result<(), TextError> {
+        let text = test_renderer()?;
         let theme = sample_theme();
         let mut ui = LockUiState::new("alice", None);
         ui.push_text("secret");
@@ -1247,8 +1249,8 @@ mod tests {
     }
 
     #[test]
-    fn lock_card_scales_and_survives_the_pixel_fallback() -> Result<(), crate::text::TextError> {
-        let text = crate::text::test_renderer()?;
+    fn lock_card_scales_and_survives_the_pixel_fallback() -> Result<(), TextError> {
+        let text = test_renderer()?;
         let theme = sample_theme();
         let ui = LockUiState::new("alice", None);
         let (w, h) = (640_u32, 480_u32);
@@ -1264,7 +1266,7 @@ mod tests {
         assert!(b > a * 3 && b < a * 5, "{a} accent pixels at 1x, {b} at 2x");
 
         // With no usable font the card still draws legible text.
-        let pixel = crate::text::TextRenderer::pixel_fallback();
+        let pixel = TextRenderer::pixel_fallback();
         let mut fb = vec![0_u8; usize::try_from(w * h * 4).unwrap_or(0)];
         render_lock_surface_bgra(&mut fb, (w, h, 1), &theme, &ui, &pixel);
         assert!(fb.as_chunks::<4>().0.contains(&[
@@ -1277,8 +1279,8 @@ mod tests {
     }
 
     #[test]
-    fn denied_state_renders_urgent_border_pixels() -> Result<(), crate::text::TextError> {
-        let text = crate::text::test_renderer()?;
+    fn denied_state_renders_urgent_border_pixels() -> Result<(), TextError> {
+        let text = test_renderer()?;
         let mut theme = sample_theme();
         theme.urgent = Color32::from_rgb(243, 139, 168);
         let mut ui = LockUiState::new("alice", None);

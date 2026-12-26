@@ -10,16 +10,16 @@
 //! - [`Canvas::fill_rounded_rect`]: a rectangle with anti-aliased round corners, used for the
 //!   bar's pills;
 //! - [`Canvas::blend`]: one pixel composited with a coverage value, which is what
-//!   [`crate::text`] uses for anti-aliased glyphs.
+//!   the text renderer uses for anti-aliased glyphs.
 //!
 //! Nothing here can panic or write out of bounds: every write goes through `get_mut`, and a
 //! slice shorter than `width * height * 4` simply drops the writes that do not fit.
 //!
-//! Colours are [`egui::Color32`], which already stores premultiplied RGBA, so blending is the
+//! Colours are [`ecolor::Color32`], which already stores premultiplied RGBA, so blending is the
 //! standard premultiplied "source over" operator done in 8-bit sRGB space, the same space
 //! `pixman`/`cairo` (and therefore waybar, fuzzel and hyprlock) composite glyph masks in.
 
-use egui::Color32;
+use ecolor::Color32;
 
 /// A mutable view of an `Argb8888` (`[B, G, R, A]`, premultiplied) pixel buffer.
 pub struct Canvas<'a> {

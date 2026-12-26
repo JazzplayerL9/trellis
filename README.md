@@ -83,6 +83,7 @@ done
 sudo install -Dm755 -t /usr/bin systemd/trellis-session systemd/trellis-reload \
     scripts/trellis-voice-setup
 sudo install -Dm644 -t /usr/share/applications systemd/trellis-settings.desktop
+sudo install -Dm644 -t /usr/share/xdg-desktop-portal systemd/trellis-portals.conf
 sudo install -Dm644 systemd/trellis-lock.pam /etc/pam.d/trellis-lock
 sudo install -Dm644 -t /usr/share/wayland-sessions systemd/trellis.desktop
 sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
@@ -378,7 +379,8 @@ repository offers it, or by asking for a private contact in an issue without det
 | :-- | :-- |
 | `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake`. |
 | `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, reads battery and audio. |
-| `trellis-shell` | Everything you see besides windows: bar, tray, notifications, chat panel, note popup, drawer, widgets, lock screen. Also `trellis-safe-shell`. |
+| `trellis-shell` | Everything you see besides windows: bar, chat panel, note popup, drawer, widgets, and what the crates in the next row draw or do. Also `trellis-safe-shell`. |
+| `trellis-lock`, `trellis-tray`, `trellis-notify`, `trellis-draw` | The lock screen (also a program), the system tray, the notification service, and the drawing of text and shapes. Each works without the rest and has an example. |
 | `trellis-ai` | Asks the AI providers, and gives them the desktop as tools (`trellis-desktop-mcp`). Also `trellis-conjure`. |
 | `trellis-speak` | The built-in voice, its profiles, and the commands to choose and change them. |
 | `trellis-settings` | The settings window. Its first page is the voice. |

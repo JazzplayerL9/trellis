@@ -17,11 +17,14 @@ import json, sys
 # programs. Nothing depends on a program.
 ALLOW = {
     # Tools: nothing of ours.
+    "trellis-draw": set(),
     "trellis-sandbox": set(),  # a security boundary, meant to be read as a whole
     "trellis-test-support": set(),
     # The common crate.
     "trellis-proto": set(),
     # Libraries.
+    "trellis-notify": {"trellis-draw"},
+    "trellis-tray": {"trellis-draw"},
     "trellis-client": {"trellis-proto"},
     "trellis-pointer": {"trellis-proto"},
     "trellis-mcp": {"trellis-client", "trellis-proto", "trellis-sandbox"},
@@ -30,6 +33,7 @@ ALLOW = {
     "trellis-speak": {"trellis-proto"},
     "trellis-web": set(),
     "trellis-workbench": {"trellis-client", "trellis-mcp", "trellis-proto", "trellis-sandbox"},
+    "trellis-lock": {"trellis-draw", "trellis-proto"},  # a program as well
     # Programs.
     "trellis-ai": {
         "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot",
@@ -39,7 +43,10 @@ ALLOW = {
     "trellis-boot-guard": {"trellis-proto"},
     "trellis-comp": {"trellis-pointer", "trellis-proto"},
     "trellis-settings": {"trellis-proto", "trellis-speak"},
-    "trellis-shell": {"trellis-proto", "trellis-rhai-host"},
+    "trellis-shell": {
+        "trellis-draw", "trellis-lock", "trellis-notify", "trellis-proto", "trellis-rhai-host",
+        "trellis-tray",
+    },
     "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},
 }
@@ -50,12 +57,14 @@ ONLY = {
     "cadenzia": {"trellis-speak"},
     "eframe": {"trellis-settings", "trellis-shell"},
     "egui": {"trellis-settings", "trellis-shell"},
+    "harfrust": {"trellis-draw"},
     "landlock": {"trellis-sandbox"},
     "rhai": {"trellis-rhai-host"},
     "rusqlite": {"trellis-rhai-host"},
     "seccompiler": {"trellis-sandbox"},
+    "skrifa": {"trellis-draw"},
     "smithay": {"trellis-comp"},
-    "smithay-client-toolkit": {"trellis-shell"},
+    "smithay-client-toolkit": {"trellis-lock", "trellis-shell"},
 }
 
 packages = json.load(sys.stdin)["packages"]

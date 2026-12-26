@@ -821,7 +821,7 @@ fn panel_shape(
 mod tests {
     use super::*;
     use crate::tray::menu::parse_node;
-    use crate::tray::menu::tests::sample_layout;
+    use crate::tray::testing::sample_layout;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
