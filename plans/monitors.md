@@ -33,7 +33,16 @@ People know it, so it is the default wherever tiling doesn't say otherwise.
 - **The bar is on every screen,** each with its own tags; tray and clock on all or only the main one, a setting.
 - **Main screen:** can be chosen. It gets notifications, and panels that belong to no window.
 - **Duplicate:** the whole picture on both, scaled with black edges, never cut off as today.
-- **The pointer crosses** between screens of different height at the shared edge.
+- **Alignment, better than on Windows** (the one thing to do differently, 2026-12-26). There screens are lined up by pixels, so a
+  dense laptop panel beside a coarse monitor never matches the desk.
+  - The page draws the screens in their real size (from the monitor's own data, correctable; projectors often report none) and
+    snaps top, middle and bottom.
+  - **Line it up by eye:** a bright line runs across both screens; drag it, or press the arrow keys, until it is straight on the
+    desk. Done, no numbers.
+  - The pointer crosses at the same real height and keeps its real speed.
+  - No dead corners: where one screen is taller, the pointer slides along to the nearest point of the other when pushed on.
+  - Layout for programs stays in ordinary logical pixels; only the crossing of the pointer uses the real sizes.
+  - Remembered per set of monitors.
 - **Different on purpose:** each screen has its own tags, and a new tiled window opens on the screen in use. While presenting
   ("duplicate" or a full-screen show), notification cards wait; a setting.
 - While locked Super+P does nothing, and a screen plugged in is black until its lock is there.
