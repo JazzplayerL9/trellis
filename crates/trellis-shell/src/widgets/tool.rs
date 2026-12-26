@@ -16,14 +16,16 @@
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use chrono::Utc;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use trellis_proto::config::BarEdge;
 use trellis_proto::widget_tool::{WidgetReply as Reply, WidgetRequest};
-use trellis_proto::{OutputState, StateSnapshot};
+use trellis_proto::{OutputState, Rect, StateSnapshot};
 use trellis_rhai_host::api::state::state_map;
 use trellis_rhai_host::widgets::{StoredWidget, brief};
 use trellis_rhai_host::{
@@ -32,7 +34,7 @@ use trellis_rhai_host::{
 
 use super::app::{hidden_in, hidden_path, is_running, lock_path};
 use super::card::{Card, Contents, MAX_CONTENT_HEIGHT};
-use super::place::{PLACE_NAMES, Size, named};
+use super::place::{Covered, PLACE_NAMES, Size, covered, keep_inside, named};
 use super::scene::Look;
 use super::system::Sampler;
 use super::{WidgetsError, preview};
@@ -44,6 +46,10 @@ const MAX_REQUEST: u64 = 4 * 1024 * 1024;
 
 /// Stored widgets listed.
 const LISTED_STORED: u32 = 20;
+
+/// How long the widget process gets to choose the place of a new widget. It is told of a change
+/// at once, so this is only for a busy machine.
+const PLACE_PATIENCE: Duration = Duration::from_secs(1);
 
 /// Why a call failed, in a sentence for the model.
 type Refusal = String;
@@ -96,6 +102,7 @@ pub fn run_widget_tool(input: impl Read, mut output: impl Write) -> Result<(), W
         ),
         showing: is_showing(),
         hidden: hidden_now(),
+        patience: PLACE_PATIENCE,
         snapshot: *request.snapshot,
     };
     let reply = tools.call(&request.tool, &request.args);
@@ -131,6 +138,8 @@ pub struct Tools {
     pub showing: bool,
     /// The widgets the user has hidden for now.
     pub hidden: BTreeSet<i64>,
+    /// How long to wait for the widget process to choose a new widget's place.
+    pub patience: Duration,
     /// The desktop.
     pub snapshot: StateSnapshot,
 }
@@ -298,7 +307,7 @@ impl Tools {
             if args.tools_only {
                 String::new()
             } else {
-                self.visibility(&widget)
+                self.visibility(&widget, Some(&card))
             }
         );
         self.pictured(text, &card)
@@ -342,19 +351,22 @@ impl Tools {
         } else {
             "It is temporary."
         };
-        let text = format!(
-            "\"{}\" is changed. {state} update_widget with undo goes back to the script before.{}",
-            widget.title,
-            self.visibility(&widget)
-        );
+        let text = |card: Option<&Card>| {
+            format!(
+                "\"{}\" is changed. {state} update_widget with undo goes back to the script \
+                 before.{}",
+                widget.title,
+                self.visibility(&widget, card)
+            )
+        };
         match self.try_out(&widget.title, &widget.script, widget.storage.clone()) {
             Ok(card) => {
                 self.put(&widget, place, &card)?;
-                self.pictured(text, &card)
+                self.pictured(text(Some(&card)), &card)
             }
             // An older script may not work any more.
             Err(why) => Ok(Reply {
-                text: format!("{text} Its script does not work, though: {why}"),
+                text: format!("{} Its script does not work, though: {why}", text(None)),
                 ..Reply::default()
             }),
         }
@@ -452,6 +464,7 @@ impl Tools {
             None => self.store.find_stored(name).map_err(|e| sentence(&e))?.id,
         };
         let widget = self.store.show(id, Utc::now()).map_err(|e| sentence(&e))?;
+        let card = self.try_out(&widget.title, &widget.script, widget.storage.clone());
         let state = if widget.kept {
             "from the user's tools"
         } else {
@@ -462,7 +475,7 @@ impl Tools {
                 "\"{}\" is back on the screen as {}, {state}.{}",
                 widget.title,
                 widget.slug,
-                self.visibility(&widget)
+                self.visibility(&widget, card.as_ref().ok())
             ),
             ..Reply::default()
         })
@@ -483,13 +496,71 @@ impl Tools {
         Some((output, (output.geometry.width, height)))
     }
 
+    /// How large `card` is on the screen.
+    fn size(&self, card: &Card) -> Size {
+        let size = card.compose(&self.look).size;
+        (size.0 / self.look.scale, size.1 / self.look.scale)
+    }
+
+    /// Where `widget`, which looks like `card`, is in the layout space windows are in. `None` if
+    /// no place has been chosen for it.
+    fn on_the_desktop(&self, widget: &Widget, card: &Card) -> Option<Rect> {
+        let (output, area) = self.output()?;
+        let until = Instant::now() + self.patience;
+        let place = loop {
+            if let Some(place) = self.store.place(widget.id, &output.name).ok()? {
+                break place;
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let size = self.size(card);
+        let at = keep_inside(place, size, area);
+        // Places are measured from below a bar at the top.
+        let top = match self.snapshot.config.bar.edge {
+            BarEdge::Top => output.geometry.height.saturating_sub(area.1),
+            BarEdge::Bottom => 0,
+        };
+        Some(Rect {
+            x: output.geometry.x.saturating_add(at.x),
+            y: output
+                .geometry
+                .y
+                .saturating_add_unsigned(top)
+                .saturating_add(at.y),
+            width: size.0,
+            height: size.1,
+        })
+    }
+
+    /// How much of `widget`, which looks like `card`, windows hide now. Nothing as far as is
+    /// known, if its place is not.
+    fn covered(&self, widget: &Widget, card: &Card) -> Covered {
+        let wm = &self.snapshot.wm;
+        let Some((output, _)) = self.output() else {
+            return Covered::Not;
+        };
+        let above: Vec<Rect> = wm
+            .windows
+            .iter()
+            .filter(|w| w.output == output.name && w.tag_mask & output.selected_tags != 0)
+            .map(|w| w.geometry)
+            .collect();
+        if above.is_empty() || widget.on_top {
+            return Covered::Not;
+        }
+        self.on_the_desktop(widget, card)
+            .map_or(Covered::Not, |rect| covered(rect, above))
+    }
+
     /// Moves `widget` to the place called `place`.
     fn put(&self, widget: &Widget, place: Option<&str>, card: &Card) -> Result<(), Refusal> {
         let (Some(place), Some((output, area))) = (place, self.output()) else {
             return Ok(());
         };
-        let size = card.compose(&self.look).size;
-        let size = (size.0 / self.look.scale, size.1 / self.look.scale);
+        let size = self.size(card);
         named(place, size, area).map_or(Ok(()), |place| {
             self.store
                 .set_place(widget.id, &output.name, place)
@@ -498,7 +569,8 @@ impl Tools {
     }
 
     /// What keeps the user from seeing `widget` right now, for the model to pass on.
-    fn visibility(&self, widget: &Widget) -> String {
+    /// Silent if nothing does. `card` is what it looks like, if that is known.
+    fn visibility(&self, widget: &Widget, card: Option<&Card>) -> String {
         if !self.snapshot.config.conjure.enabled {
             return " Widgets are turned off (enabled under [conjure] in trellis.toml), so it is \
                     not visible."
@@ -518,19 +590,14 @@ impl Tools {
                     them back. Tell them that."
                 .to_owned();
         }
-        let covered = self.output().is_some_and(|(output, _)| {
-            self.snapshot
-                .wm
-                .windows
-                .iter()
-                .any(|w| w.output == output.name && w.tag_mask & output.selected_tags != 0)
-        });
-        if covered && !widget.on_top {
-            " Windows on this workspace cover the desktop, and widgets lie under them: tell the \
-             user it is there, and that its menu (right-click) can float it above windows."
-                .to_owned()
-        } else {
-            String::new()
+        match card.map_or(Covered::Not, |card| self.covered(widget, card)) {
+            Covered::Not => String::new(),
+            Covered::Partly => " Windows cover part of it: tell the user that, and that its menu \
+                 (right-click) can float it above windows."
+                .to_owned(),
+            Covered::Fully => " Windows cover all of it, so the user does not see it: tell them \
+                 it is there, and that the drawer (Super+Shift+D) can float it above windows."
+                .to_owned(),
         }
     }
 }
@@ -584,6 +651,7 @@ pub fn tools_in(dir: &Path, look: Look) -> trellis_rhai_host::Result<Tools> {
         look,
         showing: true,
         hidden: BTreeSet::new(),
+        patience: Duration::ZERO,
         snapshot: StateSnapshot::default(),
     })
 }
@@ -812,12 +880,7 @@ mod tests {
             .map(|r| r.text)
         };
         assert!(!make(&f, "One")?.contains("cover"));
-        f.tools.snapshot.wm.windows = vec![serde_json::from_value::<WindowSummary>(json!({
-            "id": 1, "app_id": "foot", "title": "", "output": "default", "tag_mask": 1,
-            "floating": false, "fullscreen": false, "urgent": false,
-            "geometry": { "x": 0, "y": 0, "width": 9, "height": 9 }, "pid": null
-        }))?];
-        assert!(make(&f, "Two")?.contains("right-click"));
+        make(&f, "Two")?;
         // Hidden ones are not to be put on the screen again behind the user's back.
         f.tools.hidden = f.tools.store.active()?.iter().map(|w| w.id).collect();
         let again = f.refused("restore_widget", &json!({ "name": "Two" }));
@@ -839,6 +902,143 @@ mod tests {
             assert!(f.refused(tool, &args).contains("locked"));
         }
         assert_eq!(f.tools.store.active()?.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn the_model_hears_of_windows_only_where_they_cover_the_widget() -> TestResult {
+        let mut f = Fixture::new("covered")?;
+        let window = |x: i32, y: i32, width: u32, height: u32| -> Result<_, serde_json::Error> {
+            serde_json::from_value::<WindowSummary>(json!({
+                "id": 1, "app_id": "foot", "title": "", "output": "default", "tag_mask": 1,
+                "floating": false, "fullscreen": false, "urgent": false,
+                "geometry": { "x": x, "y": y, "width": width, "height": height }, "pid": null
+            }))
+        };
+        // The second output from the left, with a bar on top: the widget is at its top left.
+        f.tools.snapshot.config.bar.enabled = true;
+        f.tools.snapshot.config.bar.edge = BarEdge::Top;
+        f.tools.snapshot.config.bar.height_px = 30;
+        f.tools.snapshot.wm.outputs = vec![OutputState {
+            geometry: Rect {
+                x: 1000,
+                y: 0,
+                width: 1000,
+                height: 600,
+            },
+            ..OutputState::default()
+        }];
+        let script = "ui_label(1)";
+        f.ok(
+            "create_widget",
+            &json!({ "name": "A", "script": script, "place": "top-left" }),
+        )?;
+        let widget = f.tools.store.find("a")?;
+        let card = f.tools.try_out("A", script, widget.storage.clone())?;
+        let size = f.tools.size(&card);
+        let place = f
+            .tools
+            .store
+            .place(widget.id, "default")?
+            .ok_or("no place")?;
+        let (x, y) = (1000 + place.x, 30 + place.y);
+        let (right, bottom) = (
+            x.saturating_add_unsigned(size.0),
+            y.saturating_add_unsigned(size.1),
+        );
+        let change = |f: &Fixture| {
+            f.ok("update_widget", &json!({ "name": "a", "script": script }))
+                .map(|r| r.text)
+        };
+        for (windows, part) in [
+            (vec![], None),
+            // Next to it, on every side.
+            (vec![window(right, 30, 500, 570)?], None),
+            (vec![window(1000, bottom, 1000, 200)?], None),
+            (vec![window(0, 0, 1000, 600)?], None),
+            (vec![window(1000, 0, 1000, y.unsigned_abs())?], None),
+            // One pixel over it, and all but one pixel.
+            (vec![window(right - 1, 30, 500, 570)?], Some("part")),
+            (vec![window(1000, bottom - 1, 1000, 200)?], Some("part")),
+            (vec![window(x + 1, 30, 900, 570)?], Some("part")),
+            (vec![window(x, y, size.0, size.1)?], Some("all")),
+            (
+                vec![window(1000, 0, 60, 600)?, window(1060, 0, 940, 600)?],
+                Some("all"),
+            ),
+        ] {
+            f.tools.snapshot.wm.windows = windows;
+            let text = change(&f)?;
+            let windows = &f.tools.snapshot.wm.windows;
+            match part {
+                None => assert!(!text.contains("cover"), "{windows:?}: {text}"),
+                Some(part) => assert!(
+                    text.contains(&format!("Windows cover {part} of it")),
+                    "{windows:?}: {text}"
+                ),
+            }
+        }
+        // The place asked for counts, not the one before.
+        f.tools.snapshot.wm.windows = vec![window(x, y, size.0, size.1)?];
+        let moved = json!({ "name": "a", "place": "bottom-right" });
+        assert!(!f.ok("update_widget", &moved)?.text.contains("cover"));
+        f.tools.store.set_place(widget.id, "default", place)?;
+        assert!(change(&f)?.contains("all of it"));
+        f.ok("remove_widget", &json!({ "name": "a" }))?;
+        let back = f.ok("restore_widget", &json!({ "name": "a" }))?.text;
+        assert!(back.contains("all of it"), "{back}");
+        // Windows elsewhere, and widgets above them.
+        let elsewhere = |change: &dyn Fn(&mut WindowSummary)| -> Result<_, serde_json::Error> {
+            let mut window = window(x, y, size.0, size.1)?;
+            change(&mut window);
+            Ok(vec![window])
+        };
+        f.tools.snapshot.wm.windows = elsewhere(&|w| w.tag_mask = 2)?;
+        assert!(!change(&f)?.contains("cover"));
+        f.tools.snapshot.wm.windows = elsewhere(&|w| w.output = "DP-2".to_owned())?;
+        assert!(!change(&f)?.contains("cover"));
+        f.tools.snapshot.wm.windows = elsewhere(&|_| {})?;
+        f.tools.store.set_on_top(widget.id, true)?;
+        assert!(!change(&f)?.contains("cover"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_place_the_widget_process_chooses_is_waited_for() -> TestResult {
+        let mut f = Fixture::new("waits")?;
+        let make = |f: &Fixture, name: &str| {
+            let args = json!({ "name": name, "script": "ui_label(1)" });
+            f.ok("create_widget", &args).map(|r| r.text)
+        };
+        f.tools.snapshot.wm.windows = vec![serde_json::from_value::<WindowSummary>(json!({
+            "id": 1, "app_id": "foot", "title": "", "output": "default", "tag_mask": 1,
+            "floating": false, "fullscreen": false, "urgent": false,
+            "geometry": { "x": 0, "y": 0, "width": 1920, "height": 1080 }, "pid": null
+        }))?];
+        assert!(!make(&f, "Nowhere")?.contains("cover"), "nothing is known");
+        f.tools.patience = Duration::from_secs(20);
+        let (db, folder) = (f.dir.join("tools.db"), f.dir.join("sprouts"));
+        let text = std::thread::scope(|scope| {
+            let process = scope.spawn(move || -> trellis_rhai_host::Result<()> {
+                let store = WidgetStore::open(&db, &folder)?;
+                let id = loop {
+                    match store.find("later") {
+                        Ok(widget) => break widget.id,
+                        Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    }
+                };
+                std::thread::sleep(Duration::from_millis(100));
+                store.set_place(
+                    id,
+                    "default",
+                    trellis_rhai_host::widgets::Place { x: 5, y: 5 },
+                )
+            });
+            let text = make(&f, "Later");
+            drop(process.join());
+            text
+        })?;
+        assert!(text.contains("all of it"), "{text}");
         Ok(())
     }
 
