@@ -397,6 +397,26 @@ fn terminating_trellis_ai_ends_the_provider_and_its_children() -> TestResult {
 }
 
 #[test]
+fn killing_trellis_ai_outright_ends_the_provider_and_its_children() -> TestResult {
+    let sb = Sandbox::new("killed")?;
+    sb.supervisor()?;
+    // It ignores SIGTERM, and says nothing more that could fail for want of a reader.
+    sb.endless_claude()?;
+    let mut child = sb.ask("hi")?;
+    let started = eventually(|| sb.pids().len() == 2);
+    child.kill()?;
+    child.wait()?;
+    let pids = sb.pids();
+    let ended = eventually(|| !pids.iter().any(|pid| running(pid)));
+    for pid in pids.iter().filter(|pid| running(pid)) {
+        let _ = Command::new("kill").args(["-KILL", pid]).status();
+    }
+    assert!(started, "the provider runs");
+    assert!(ended, "nobody is left to answer to");
+    Ok(())
+}
+
+#[test]
 fn a_conversation_the_cli_lost_is_started_anew_once() -> TestResult {
     // Each fake logs its runs and refuses to resume, as after its history was cleaned up.
     let cases = [
