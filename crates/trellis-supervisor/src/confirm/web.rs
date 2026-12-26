@@ -277,3 +277,24 @@ impl ConfirmDesk {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one before can still be gone on with after the new one has read the web, too.
+    #[test]
+    fn a_second_conversation_does_not_clear_the_first() {
+        let mut read = WebRead::default();
+        read.add(1);
+        read.add(2);
+        assert!(read.has(Some(1)) && read.has(Some(2)));
+        assert!(!read.has(Some(3)));
+        // The oldest goes first, and one that reads again is not the oldest any more.
+        read.add(1);
+        let last = 2 + MAX_READ as u64;
+        (3..last).for_each(|id| read.add(id));
+        assert_eq!(read.ids.len(), MAX_READ);
+        assert!(!read.has(Some(2)) && read.has(Some(1)) && read.has(Some(last - 1)));
+    }
+}
