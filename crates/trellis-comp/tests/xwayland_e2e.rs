@@ -475,6 +475,16 @@ fn wait_child_stdout_while_pumping(
 
 #[test]
 fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
+    selection_goes_both_ways("xwl-clip", "clipboard", &[])
+}
+
+#[test]
+fn x11_and_wayland_share_the_primary_selection() -> TestResult {
+    selection_goes_both_ways("xwl-primary", "primary", &["--primary"])
+}
+
+/// `x11` is what `xclip` calls the selection, `wayland` the option of `wl-copy` and `wl-paste`.
+fn selection_goes_both_ways(label: &str, x11: &str, wayland: &[&str]) -> TestResult {
     use std::io::Write as _;
 
     if !x11_tools_available()
@@ -484,20 +494,12 @@ fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
     {
         return Ok(());
     }
-    let mut fx = Fixture::start("xwl-clip")?;
+    let mut fx = Fixture::start(label)?;
     let wayland_display = "wayland-trellis-xwl-0";
 
     // 1. X11 -> Wayland: `xclip` owns X11 CLIPBOARD; native `wl-paste` reads it.
     let mut x11_copy = Command::new("xclip")
-        .args([
-            "-selection",
-            "clipboard",
-            "-t",
-            "UTF8_STRING",
-            "-in",
-            "-loops",
-            "2",
-        ])
+        .args(["-selection", x11, "-t", "UTF8_STRING", "-in", "-loops", "2"])
         .env("DISPLAY", &fx.display)
         .env_remove("WAYLAND_DISPLAY")
         .stdin(Stdio::piped())
@@ -511,6 +513,7 @@ fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
 
     let mut wl_paste = Command::new("wl-paste")
         .args(["--no-newline"])
+        .args(wayland)
         .env("XDG_RUNTIME_DIR", &fx.runtime_dir)
         .env("WAYLAND_DISPLAY", wayland_display)
         .env_remove("DISPLAY")
@@ -530,6 +533,7 @@ fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
     // 2. Wayland -> X11: `wl-copy` owns Wayland clipboard; focused X11 `xmessage` allows `xclip -o`.
     let mut wl_copy = Command::new("wl-copy")
         .args(["--foreground", "--type", "text/plain;charset=utf-8"])
+        .args(wayland)
         .env("XDG_RUNTIME_DIR", &fx.runtime_dir)
         .env("WAYLAND_DISPLAY", wayland_display)
         .env_remove("DISPLAY")
@@ -543,7 +547,7 @@ fn x11_and_wayland_clipboard_sync_bidirectionally() -> TestResult {
     let _ = fx.pump_until(Duration::from_millis(500), |_| false)?;
 
     let mut x11_paste = Command::new("xclip")
-        .args(["-selection", "clipboard", "-out"])
+        .args(["-selection", x11, "-out"])
         .env("DISPLAY", &fx.display)
         .env_remove("WAYLAND_DISPLAY")
         .stdin(Stdio::null())

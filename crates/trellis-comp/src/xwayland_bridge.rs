@@ -659,20 +659,16 @@ impl XwmHandler for HeadlessWaylandState {
         self.x11_asks_for_drag(&window, DragRequest::Move);
     }
 
-    fn allow_selection_access(&mut self, _xwm: XwmId, selection: SelectionTarget) -> bool {
-        selection == SelectionTarget::Clipboard && self.is_focused_window_x11()
+    fn allow_selection_access(&mut self, _xwm: XwmId, _selection: SelectionTarget) -> bool {
+        self.is_focused_window_x11()
     }
 
     fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
-        if selection == SelectionTarget::Clipboard {
-            self.on_x11_new_selection(mime_types);
-        }
+        self.on_x11_new_selection(selection, mime_types);
     }
 
     fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
-        if selection == SelectionTarget::Clipboard {
-            self.on_x11_cleared_selection();
-        }
+        self.on_x11_cleared_selection(selection);
     }
 
     fn send_selection(
@@ -682,8 +678,6 @@ impl XwmHandler for HeadlessWaylandState {
         mime_type: String,
         fd: OwnedFd,
     ) {
-        if selection == SelectionTarget::Clipboard {
-            self.on_x11_send_selection(mime_type, fd);
-        }
+        self.on_x11_send_selection(selection, mime_type, fd);
     }
 }
