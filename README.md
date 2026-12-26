@@ -18,13 +18,14 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | P | What | State | Where | Before it ships |
 |---|---|---|---|---|
 | 1 | AI chats end after 30 idle minutes, a key continues | in dev (9c6f903), all checks passed, installed | dev | try on hardware: idle mark after 30 min, Ctrl+O continues, also across sleep |
-| 1 | Push-to-talk: short taps judged by event time; idle-chat follow-ups; the provider ends with `trellis-ai` | testing | wip/late-tap, notes/voice.md | merge |
 | 1 | Talk to the AI without its window; profiles quiet, standard, silent | next | notes/voice.md | security review |
-| 1 | Web search for the AI, provider swappable, off by default | testing | wip/web-lookup, plans/ai-data-safety.md | security review |
+| 1 | Web search for the AI, provider swappable, off by default | finished, full check passed (1963 tests) | wip/web-lookup, plans/ai-data-safety.md | reviewed: merge after the join with idle chats and six small fixes (wip/web-lookup-dev); goes in before the printers (both change seccomp.rs); package trellis-web-text, needs curl |
 | 1 | The AI configures Trellis: one card per change, undo, reset, history; same by command line | after web search | notes/ai-actions.md | security review |
-| 2 | Stay-awake cup always in the bar; click cycles, right click has levels and timers | building | wip/bar-awake | merge |
+| 2 | Spoken questions may search the web: words shown or read back, a key press confirms, never by voice or time-out | after the two above | - | security review |
+| 2 | Stay-awake cup always in the bar; click cycles, right click has levels and timers | installed (c5e219a, all checks passed) | dev | try on hardware |
 | 2 | Voice profiles, settings program with a voice page and a test box | samples made, now building | wip/voice-profiles | owner chooses the lab computer's version |
-| 2 | Mouse move and resize, middle-click paste, pointer lock, activation; then ext-workspace, data-control | building | wip/daily-input | merge |
+| 2 | Mouse move and resize, middle-click paste, pointer lock, activation | installed (c5e219a, all checks passed) | dev | try on hardware (STATUS.md) |
+| 3 | Lists of workspaces and windows for other shells (ext-workspace), data-control | paused | notes/daily-input.md | - |
 | 2 | Screenshots with an area picker | after talking without a window | - | merge |
 | 2 | 3D printers in workshop chats: fix review findings, then guided set-up | fixing | wip/workshop-printers | re-review; first real contact only with the owner beside the printer |
 | 2 | Slicing with the user's own OrcaSlicer profiles | after printers | plans in notes/workshop-printers.md | security review |
@@ -35,7 +36,7 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 4 | Screen sharing (portal), changeable shortcuts, keyboard layouts, touch and gestures, fractional scaling | not started | - | - |
 | 4 | More settings pages, own routines, automatic profiles, wake word, phone | not started | - | - |
 
-Known bugs and small items: `STATUS.md`, "Open problems". New since: `input.xkb_layout` is accepted but does nothing; `Super+Shift+E` logs out without asking; the default provider list falls through to the next provider without asking; `trellis-comp --headless` sends no frame callbacks; tray programs started by hand are lost on reload; the AI says a new widget is covered by windows even when it isn't (being fixed); if `trellis-ai` is killed outright, the provider's process keeps running (fix on wip/late-tap, being tested).
+Known bugs and small items: `STATUS.md`, "Open problems". New since: `input.xkb_layout` is accepted but does nothing; `Super+Shift+E` logs out without asking; the default provider list falls through to the next provider without asking; `trellis-comp --headless` sends no frame callbacks; tray programs started by hand are lost on reload; the AI says a new widget is covered by windows even when it isn't (being fixed).
 
 ## Decisions that hold
 - **Desktop:** follow desktop standards; usable whole, in pieces or one at a time; easy by default, measured in steps; no distracting pop-ups or stolen focus; everything can be undone or set back to its default; providers are swappable.

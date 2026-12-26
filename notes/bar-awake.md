@@ -37,3 +37,7 @@ Queued: turn1.sh (clippy, tests, pictures in one turn); log turn1.log. Queue is 
 comp+proto tests pass (turn1.log). turn2.sh queued: clippy, shell tests, pictures, then breaks.py -> breaks.log
 Fixed: off cup centred, a done request no longer counts for the next click. dev merged. turn3.sh queued: all checks, breaks, docs screenshot, verify.sh -> turn3.log breaks.log verify.log. Then squash onto dev (reset --soft dev), delete target/, hand back.
 Squashed into 3 commits on dev (git log dev..bar-awake).
+turn3: shell tests + 5 cup e2e pass, one clippy lint fixed. turn4.sh queued: clippy, breaks.log, verify.log
+turn4: clippy clean, first 10 breaks caught; verify.sh runs next in the same turn. Commits f95d6a7 226b445 7d269b2.
+15/15 breaks caught. verify failed only in trellis-ai providers_e2e because TMPDIR was under a hidden folder. Rebased on dev 5c7e995 (589b4cf 90ff31c be1623d); turn5.sh queued: verify without TMPDIR -> turn5.log
+DONE: handed back at be1623d. Own full verify stopped at the coordinator's request (clippy passed after the rebase, tests not finished); target/ deleted.

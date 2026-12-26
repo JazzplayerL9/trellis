@@ -1,12 +1,13 @@
 # Maintainer: Trellis Desktop Contributors
 pkgname=trellis-desktop-local
-pkgver=0.1.0.r474.g9c6f903
+pkgver=0.1.0.r496.gc5e219a
 pkgrel=1
 pkgdesc="Exploratory Rust + Wayland living desktop environment (local checkout build)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/JazzplayerL9/trellis"
 license=('MIT')
 depends=(
+    'curl'  # the assistant opens web addresses the user typed
     'dbus'
     'fontconfig'  # fc-match picks the shell's fonts (trellis-shell::text)
     'libdrm'
@@ -101,6 +102,13 @@ package() {
     fi
     if [ -f "${target_dir}/trellis-printer-link" ]; then
         install -Dm755 "${target_dir}/trellis-printer-link" "${pkgdir}/usr/bin/trellis-printer-link"
+    fi
+    if [ -f "${target_dir}/trellis-web-text" ]; then
+        install -Dm755 "${target_dir}/trellis-web-text" "${pkgdir}/usr/bin/trellis-web-text"
+    fi
+    if [ -f "${target_dir}/trellis-settings" ]; then
+        install -Dm755 "${target_dir}/trellis-settings" "${pkgdir}/usr/bin/trellis-settings"
+        install -Dm644 "systemd/trellis-settings.desktop" "${pkgdir}/usr/share/applications/trellis-settings.desktop"
     fi
     if [ -f scripts/trellis-voice-setup ]; then
         install -Dm755 "scripts/trellis-voice-setup" "${pkgdir}/usr/bin/trellis-voice-setup"

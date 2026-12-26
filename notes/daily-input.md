@@ -21,14 +21,15 @@ Worktree: the one with branch `daily-input` checked out. Nothing is pushed or in
 - D: cursor_image Named -> CursorShape; activation focuses only if the token was made by the focused
   window for a real press and the user has pressed nothing since; AI windows only urgent.
 
-## State
-- A, B, C, D are four clean commits on dev, all breaks caught. Backup of the same tree: branch wip-daily-input-full (delete at the end, with split-B, split-C, split-D).
-- Running: each.sh (every commit by itself), then the full verify.sh (~/.cache/tm/verify.log).
-- Tools: check.sh (clippy + given tests) here; run it as
-  `TMPDIR=~/.cache/tm ~/.local/bin/trellis-heavy .../check.sh -p trellis-comp --test NAME`.
+## State: A to D done, handed back
+Branch `daily-input`, four commits on dev c51d9b0: 614ef87 (A), efd35bc (B), 349a399 (C), 6a7242a (D).
+Not pushed, not installed. verify.sh at 6a7242a: exit 0, 2003 tests passed, 8 ignored.
+Deliberate breaks: 52 caught (breaks.py, breaks2.py); three tests were extended for it, and three
+lines whose removal changed nothing were taken out. Not proved: anything on real hardware, real games, a real touchpad.
+verify.sh must run WITHOUT TMPDIR in a hidden folder.
 
 ## Next step
-When both are green: delete the helper branches and target/, hand back.
+Merge into dev; try on the real desktop (list in the report). Then the pieces below.
 
 ## After A to D (from the coordinator; not started, separate hand-back)
 ext-workspace-v1 + foreign-toplevel management + data-control behind the lock/blackout gates

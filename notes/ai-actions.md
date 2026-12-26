@@ -1,3 +1,17 @@
+# STATE NOW: `web-lookup-dev` (merge of dev c51d9b0 into web-lookup 69824de, which stays as it is for the review)
+- **PAUSED by the coordinator (weekly usage): finish web-lookup-dev, hand back, STOP. `ai-settings` only when told; nothing of it exists but the design below. First step then: branch `ai-settings` from web-lookup-dev, take settings_field.rs from `voice-profiles`, build crate `trellis-configure`.**
+- Done in the tree: conflicts resolved. The "has read the web" mark is now per conversation: the supervisor reads the number
+  of the conversation under way from trellis-ai's folder (`ai_conversation::id`) and keeps the numbers that read the web in
+  `consent/web-read`. So a fresh one after a break is clean, and going back (panel or terminal) is not. `ShowOffers.begins`
+  is gone, and the panel's `beginning`. Typed turns are cleared when the conversation changes.
+- verify.sh builds the programs for the real-sandbox test and sets TRELLIS_PROGRAMS_BUILT, so it can't be skipped.
+- Review of 69824de: MERGE, with M1 and F1 to F6 to fix here first (all written, second commit on the branch):
+  M1/F1/F6 = the numbers above (no clearing by the panel at all; New also waits up to 2 s for a run that is ending); F2 --no-session-persistence
+  (seen with the real CLI and a mock API: no transcript, same output); F3 web_notes.rs; F4 saw_card, set_notice, look_at_replies; F5 OwnNetworks.
+- Next: turn31.sh m1 (clippy, tests; queued as task), then turn33.sh (22 breaks in breaks_idle.py, verify.sh), short hand-back with the commit.
+  The reviewer looks at M1/F1 again, the coordinator merges. Only THEN `ai-settings` (design below).
+- PUBLIC: wip branches are uploaded. No names, quotes or opinions of the user in code, notes or commits.
+
 # STATE NOW (2026-12-25; this session can end at any time, so keep this current)
 - **Goal:** finish and hand back `web-lookup`, then "the AI configures Trellis" (below).
 - **Branch** `web-lookup` in worktree agent-afa1daafad7c95db5, from 80c3fd9: f0ee36b (synced names, whole words), 8a50c3f
@@ -6,12 +20,11 @@
   namespace (curlprobe/: page, redirect, redirect to a private address, too large, bad certificate, too slow; no cookie sent back).
 - **Breaks:** first round, breaks_web.log: survivors W19 W23 A6 A15 A16 C3 C5 got tests in the newest commit ("prove the last
   rules"); W12 and C4 are second lines of defence (lock/blackout closes the question; the worker ends when its reader leaves).
-- **Running:** turn25.sh: docs, verify.sh (-> verify_web.log). All 66 breaks done: 64 caught, W12 and C4 are second lines of defence. 1963 tests passed; only a doc link failed, now fixed. Old note:
-  Then `breaks_web.py W19 W23 A6 A15 A16 C3 C5` in a fresh breaks worktree (turn23.sh).
+- **DONE:** HEAD 69824de, full verify.sh passed (1963 tests, real-sandbox test included). 64 of 66 breaks caught, W12 and C4 are second
+  lines of defence. Handed back; target/ and the breaks worktree are deleted.
 - **Not proved:** a real search (first one with the user), Gemini with a real agy, anything on the desktop.
-- **Next:** fix what fails,
-  commit, rerun verify.sh if sources changed, delete own target/ and breaks worktree, SubagentHandback. Report points:
-  trellis-web-text must be packaged, curl is a dependency, live config needs [ai.web] search = "claude", security review first.
+- **Next:** security review of web-lookup, then merge. trellis-web-text must be packaged, curl is a dependency, the live
+  config needs [ai.web] search = "claude", first real search with the user. Then the settings piece below.
 
 # NEXT, after web-lookup is handed back: the AI configures Trellis (new branch; design first; security review before merge)
 Planned, nothing built:
@@ -33,6 +46,25 @@ Planned, nothing built:
     a question can go to Google. New set-ups: only providers the user has allowed.
   - The AI may NEVER change the provider list, its permissions, memory rules or Privacy Blackout.
 - Hooks in web-lookup to use: `ConfirmDesk::has_read_web`, `check_after_web`; any key file must stay out of `settings_read`.
+
+## Design of `ai-settings` (2026-12-25, nothing built yet)
+- **New crate `trellis-configure`** (library, works without the rest) with the program `trellis-config`: `list`, `show`, `set`, `reset`,
+  `changed`, `history`, `undo [N]`, `restore` (last good file), `how WORDS`. For trellis.toml only.
+- **voices.toml is off limits for the AI** and keeps its own store and undo (agent of voice-profiles: it will hold instructions for the AI).
+- **One description of a setting:** `trellis_proto::settings_field` (branch voice-profiles, 8895f15; its author tells me of changes). I add titles
+  and ranges to theme, bar, tiling, notifications, launcher and ai.voice; nobody else does. Its trellis-proto tests are linted, not run.
+- **Editing:** toml_edit (already in Cargo.lock). Read under a lock, change only the value, validate the WHOLE result with
+  `TrellisConfig::parse_and_validate`, write beside and rename. A file with a mistake is never overwritten. A link is followed, not replaced.
+- **History:** state folder, JSON lines, 200 entries, 0600: number, time, who (hand, AI, reset, undo), path, old, new (none = not in the file).
+  Hand edits are noticed by comparing with the last file seen. Protected settings: only "changed", never the value.
+- **Undo:** any entry, also after a restart. If the value is not the one that entry set: refused with what it is now; `--anyway` / a card asks.
+- **Standing list:** what may be proposed is a fixed list; everything else is explain-only with a reason. Explain-only also: bar.enabled and bar.modules
+  (they show the microphone and the AI state), theme.privacy_indicator, input.xkb_layout and power_button_menu, ai.idle_minutes,
+  ai.voice.listen and review, anything with a command or a path to a program. The command line (the user) may change more, but says so.
+- **AI:** tools `settings_read {about}`, `settings_propose {changes | reset | undo}`, `how_do_i {words}`. Proposal::Settings: names, old and new value made by
+  the supervisor, no text by the model. The supervisor writes after the click, compares old values again first.
+- **After reading the web:** a card is still possible, but only for switches, numbers, choices and colours; no free text and no paths.
+- **Who may answer:** default provider list becomes only what allowed to; asked in the panel on first use. Never by the AI.
 
 # web-lookup: web search by the clean lane (branch `web-lookup`, from 80c3fd9)
 

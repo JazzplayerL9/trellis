@@ -66,3 +66,24 @@ Next: merge dev e5a4bcd, build and fix, tests (chat_panel/quiet.rs, broker/prese
 late-tap: eaceff2 and 5a797c2 correct test expectations (no fault in the program); `turn50.sh` (clippy, tests, nine breaks) queued again. quiet-talk has it merged; `qt1.sh` checks quiet-talk.
 quiet-talk now type-checks except possibly the shell binary/tests (qt1.sh queued). When its tests are clean: `qt-breaks.sh` (11 breaks), comp chat_panel tests, then a full verify.sh, then hand back late-tap + quiet-talk together.
 late-tap also gets the guard for providers (coordinator's request: a killed trellis-ai left claude running); guard.sh checks it. quiet-talk must merge late-tap again after that.
+
+## Later step: a web search from a spoken question (NOT now: after quiet-talk is handed back and web-lookup-dev is in dev)
+Rule of the security review (binding): show the heard words, and read them back when the panel is closed; the search starts only on a physical key press, after the words have been there for a moment, and uses exactly that one confirmed message, with the number rule (as in web-lookup-dev; read it there). Never: confirming by voice or by time-out; anything heard while Trellis itself speaks; opening addresses from speech; earlier unconfirmed spoken turns as context; confirming while a card waits or the screen is locked.
+
+Can the same key be told apart from starting to talk? Yes: late-tap already does it by the key events' own times (`held_ms`): under 300 ms is a tap, longer is talking. The microphone does open at key down, and a tap's recording is thrown away unheard, so a "yes" sends no sound anywhere.
+
+Proposal, one key (Super+Ctrl+Space):
+- Spoken: "Search for <words>? Tap the keys again." Bar: "Needs you" and the words, for as long as the question stands (not the usual 6 s).
+- Tap while it is still being read back: stops it and drops the search. Same meaning as today's tap: be quiet.
+- Tap in the first second after the read-back ended (or after the words appeared, if nothing is spoken): ignored. This is the "moment", and it keeps a late "be quiet" from becoming a "yes". It counts from the key-down time.
+- Tap after that: searches for exactly the words shown.
+- Holding: talks anew; the old question is dropped, never context.
+- 30 s without a tap, lock, blackout, a card, or opening the panel: dropped for the voice path. In the panel the words wait in the message box and Enter sends them, as with `review`.
+- Say "tap", not "press": "press again" invites holding.
+Not by this path, but into the message box: words longer than the bar's caption (nobody confirms what was cut off), a recording that was cut off, a recording begun while the voice was speaking, anything with an address in it.
+Alternative considered: a second key (Enter, Y). Rejected: without a window it would need a keyboard grab, or it goes to the program in front.
+
+Room for it in quiet-talk: `Quiet` holds the caption with its own end time, `chord_up(held)` is the one place where a tap gets its meaning, `speaks_until` / `silent` say when the read-back is over. Missing: a pending-question value in `Quiet`; the key-down time in `ChatSignal` or a settle check in the panel; `trellis-voice` telling "began while speaking". The user's own voice command does not say when it is done (only a guess), so there the second counts from the guessed end.
+Open: whether a tap as "yes" is clear enough in use; only the user can tell. It must be tried on hardware.
+
+State: late-tap DONE at 7eefb84 (12 breaks caught, clippy + targeted tests clean; no full verify.sh of its own). quiet-talk: first full run had 6 failures, 5 explained and fixed, 1 open (note popup in `it_listens_and_answers_without_a_window`); qt2.sh queued. Then: merge late-tap, qt-breaks.sh, full verify.sh, hand back.
