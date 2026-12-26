@@ -483,8 +483,13 @@ mod tests {
         // Labels left over from another conversation are not taken for this one's.
         private_dir(&aside)?;
         std::fs::write(aside.join(LABELS_FILE), "other")?;
-        drop(begin(dir, Which::Continue, HALF, SystemTime::now())?);
-        assert!(!aside.join(LABELS_FILE).exists());
+        // A question cleans up only while it is alone. A program that another test starts has the
+        // lock too, for a moment, and then the next question does it.
+        let start = Instant::now();
+        while aside.join(LABELS_FILE).exists() {
+            assert!(start.elapsed() < STEP_ASIDE, "never cleaned up");
+            drop(begin(dir, Which::Continue, HALF, SystemTime::now())?);
+        }
         Ok(())
     }
 }
