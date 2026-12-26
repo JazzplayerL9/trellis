@@ -30,7 +30,7 @@ Next, before more AI features:
 
 - **Settings by the AI,** one card per change, with undo and reset.
 - **Controls in the bar:** power, volume, brightness and more, each of which can be shown, hidden and moved; own widgets as plugins ([plan](https://github.com/JazzplayerL9/trellis/blob/handoff/plans/bar-controls.md)).
-- **Daily-driver basics:** screenshots, screen sharing, configurable keys and keyboard layouts, touch and gestures, fractional scaling.
+- **Daily-driver basics:** several monitors ([plan](https://github.com/JazzplayerL9/trellis/blob/handoff/plans/monitors.md)), screenshots, screen sharing, configurable keys and keyboard layouts, touch and gestures, fractional scaling.
 - **Easy by default:** a first start that sets itself up, installation in one step.
 
 ## What comes next

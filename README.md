@@ -21,7 +21,7 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 
 ## What you can do with it
 
-- **Tile windows without a mouse.** Nine tags (workspaces) per screen, master-stack, one-window
+- **Tile windows without a mouse.** Nine tags (workspaces), master-stack, one-window
   and floating layouts, scratchpads, window rules. The model is
   [`dwl`](https://codeberg.org/dwl/dwl), with rounded corners, shadows and short animations added.
 - **Ask about your screen.** `Super+Space` opens a chat panel. "Which window has the error?",
@@ -230,7 +230,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 
 **Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures,
 configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
-Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
+Bluetooth controls. A second screen only shows a copy of the first; extending the desktop is planned.
 
 **In progress:** see the [roadmap](./docs/ROADMAP.md).
 

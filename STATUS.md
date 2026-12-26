@@ -87,7 +87,7 @@ On 2026-12-26, on the same laptop, the package of `cab265e`:
 - Startup programs and polkit agent after a fresh login; logout and cold login with the new scopes
 - The battery limit of stay-awake
 - Workshop pictures with the real Claude Code
-- Plugging in a second screen
+- Plugging in a second screen: it shows a copy of the first, cut off if the sizes differ. The session has one Wayland output; tags per screen exist in the core only
 - Each entry of the power menu. During the first reload into this version a press may still switch the computer off
 - The battery cost of the tools drawer, and timers of widgets kept only there
 - Fullscreen: an X11 game, and what shows above a fullscreen window
