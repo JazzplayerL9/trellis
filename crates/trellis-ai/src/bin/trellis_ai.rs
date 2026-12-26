@@ -506,11 +506,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 in_workshop = Some(project);
                 chain = vec![AiProvider::Claude];
             }
-            let now = chrono::Local::now().naive_local();
-            let chain: Vec<_> = chain
-                .iter()
-                .map(|p| AtTime::new(providers.get(*p), now))
-                .collect();
+            let chain = providers.now(&chain);
             let chain: Vec<&dyn Provider> = chain.iter().map(|p| p as &dyn Provider).collect();
 
             let check =
@@ -524,13 +520,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Some(_) => None,
                 None => conversation_for(&store, which, config.idle_minutes, &watch, events)?,
             };
-            let ledger = ledger(&store);
             let asked = Asked {
                 chain: &chain,
                 store: &store,
                 prompt: &prompt,
                 watch: &watch,
-                ledger: &ledger,
+                ledger: &ledger(&store),
                 conversation: conversation.as_ref(),
             };
             if let Some(project) = in_workshop {
@@ -864,6 +859,13 @@ impl Providers {
             gemini,
             local,
         }
+    }
+
+    /// The providers of `chain`, each told what time it is now.
+    fn now(&self, chain: &[AiProvider]) -> Vec<AtTime<'_>> {
+        let now = chrono::Local::now().naive_local();
+        let told = chain.iter().map(|p| AtTime::new(self.get(*p), now));
+        told.collect()
     }
 
     fn get(&self, provider: AiProvider) -> &dyn Provider {

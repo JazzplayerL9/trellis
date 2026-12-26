@@ -67,6 +67,7 @@ On 2026-12-26, on the same laptop, the package of `cab265e`:
 
 ### Not yet confirmed on hardware
 
+- `Super+Ctrl+Space` after the chat was opened with a click in the bar; the AI telling the time without a screenshot
 - Voices: "My voice" unchanged, the ten voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: typing elsewhere carries on, six seconds are enough to notice a mishearing, "Speaking" ends with the voice, an approval while the panel is closed
 - Web lookups: a typed address, Stop, a spoken question refused
@@ -165,7 +166,7 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
-| A click on the AI's name in the bar has the compositor open the chat, so `Super+Ctrl+Space` works whichever way the chat was opened first (it was ignored without a word after such a click); the AI is told the date and time with each message and takes no screenshot of the clock for it | full `verify.sh`; not yet used on the laptop | `chat-starter` |
+| A click on the AI's name in the bar has the compositor open the chat, so `Super+Ctrl+Space` works whichever way the chat was opened first (it was ignored without a word after such a click); the AI is told the date and time with each message and takes no screenshot of the clock for it | full `verify.sh`; independent security review, nothing blocking; not yet used on the laptop | `chat-starter` |
 | Pieces, steps 6 to 8 and 10: drawing, tray, notifications and lock are crates of their own (`trellis-draw`, `trellis-tray`, `trellis-notify`, `trellis-lock`), each with an example; a locker that is killed leaves the session locked; the bar's state has a source, so far only the supervisor. A package recipe for releases, `packaging/arch`, never built | full `verify.sh`; each new test seen failing once; the lock not yet tried with a real password or finger | `pieces` b12e125 |
 | 3D printers in workshop chats (Klipper with Moonraker): look freely; upload, print, heat, move and settings each need a card; commands and temperatures are checked against a list and the printer's limits, and every call of a macro counts. Independent security review in four rounds, all blocking findings fixed | full `verify.sh` on `d3db020` and with this merge; no real printer yet | `workshop-printers` 361d35f |
 | Voice profiles: ten built-in voices and `trellis-settings` with a voice page, a test box, sliders, undo; the same by command line. A chosen voice may also colour the AI's wording (off by default, one line of at most 300 characters; independent security review, no conditions) | full `verify.sh` on `016256b`; 38 breaks caught; not heard on the desktop yet | `voice-profiles-clean` 016256b |

@@ -265,9 +265,10 @@ pub trait Provider {
     ) -> Result<Outcome, ProviderError>;
 }
 
-/// A provider that is told with each message when it was sent. It goes into the message, not into
-/// the system prompt: one that changes with every message would have the whole conversation
-/// processed again each time.
+/// A provider that is told with each message when it was sent.
+///
+/// It goes into the message, not into the system prompt: one that changes with every message would
+/// have the whole conversation processed again each time.
 pub struct AtTime<'p> {
     inner: &'p dyn Provider,
     line: String,

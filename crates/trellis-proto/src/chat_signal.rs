@@ -147,10 +147,10 @@ impl ChatSignal {
     }
 }
 
-/// The file whose appearance asks the compositor to open or close the chat, beside the other
-/// request files in `runtime_dir`. The bar writes it for a click on the AI's name. The compositor
-/// has to start the panel, because the panel only listens to `Super+Ctrl+Space` for the process
-/// that started it.
+/// The file whose appearance asks the compositor to open or close the chat.
+///
+/// The bar writes it for a click on the AI's name. The compositor has to start the panel, because
+/// the panel takes `Super+Ctrl+Space` only from the process that started it.
 #[must_use]
 pub fn chat_request_path(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("trellis").join("chat.trigger")
