@@ -4066,6 +4066,7 @@ version = "0.1.0"
 dependencies = [
  "ecolor",
  "harfrust",
+ "libc",
  "png",
  "skrifa",
  "thiserror 2.0.21",

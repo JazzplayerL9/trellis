@@ -247,7 +247,7 @@ impl Default for Center {
 impl Center {
     /// An empty center with the default settings.
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             default_timeout: DEFAULT_TIMEOUT,
             max_visible: DEFAULT_VISIBLE,

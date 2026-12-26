@@ -194,7 +194,8 @@ async fn notify_replace_expire_and_close_with_their_signals() -> TestResult {
 #[tokio::test]
 async fn expiry_needs_no_help_once_armed() -> TestResult {
     let bus = PrivateBus::start("notify-timer")?;
-    let notify = spawn_on(
+    let notify = spawn(
+        SERVER,
         Some(bus.address().to_owned()),
         IconSearch::new(Vec::new(), Vec::new(), None),
         super::monotonic_clock(),

@@ -24,11 +24,12 @@
 //! - [`icon`] (from `trellis-draw`): decoding the icons and finding them in the themes.
 //!
 //! ## Threads and data flow
-//! [`spawn`] starts one thread with a single-threaded Tokio runtime and a `zbus` connection. The [`Center`] sits behind a mutex. The bus
-//! thread adds notifications, runs the timers and emits signals, and wakes the Wayland thread
-//! after a change; that one looks at [`Center::generation`] on every pass of its loop, redraws
-//! when it moved, and reports clicks and hovering through [`NotifyHandle::with`], which wakes
-//! the bus thread. Dropping the last handle releases the bus name.
+//! [`spawn`] starts one thread with a single-threaded Tokio runtime and a `zbus` connection. The
+//! [`Center`] sits behind a mutex. The bus thread adds notifications, runs the timers and emits
+//! signals, and wakes the Wayland thread after a change; that one looks at [`Center::generation`]
+//! on every pass of its loop, redraws when it moved, and reports clicks and hovering through
+//! [`NotifyHandle::with`], which wakes the bus thread. Dropping the last handle releases the bus
+//! name.
 //!
 //! ## Privacy
 //! - **Locked session**: the compositor reports `PrivacyState::session_locked`; the center then

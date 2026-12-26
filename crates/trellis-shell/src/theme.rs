@@ -1,5 +1,7 @@
-//! The colors of the shell: [`ResolvedTheme`] and [`LiveTheme`] from `trellis-lock`, which has to
-//! work without the shell, and their use in an `egui` window.
+//! The colors of the shell.
+//!
+//! [`ResolvedTheme`] and [`LiveTheme`] are from `trellis-lock`, which has to work without the shell.
+//! Here is their use in an `egui` window.
 
 use egui::{Context, FontId, TextStyle, Visuals};
 

@@ -17,10 +17,10 @@ use super::icon::IconSearch;
 use super::testing::sample_layout;
 use super::{ItemStatus, TrayCommand, TrayHandle, TrayModel, spawn_tray_on};
 
-pub(super) type TestResult = Result<(), Box<dyn std::error::Error>>;
+pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Polls the tray model until `pred` holds (5 s timeout).
-pub(super) fn wait_model(
+pub fn wait_model(
     handle: &TrayHandle,
     what: &str,
     pred: impl Fn(&TrayModel) -> bool,
@@ -40,7 +40,7 @@ pub(super) fn wait_model(
 }
 
 /// Polls `calls` until it contains `want` (5 s timeout).
-pub(super) fn wait_call(calls: &Mutex<Vec<String>>, want: &str) -> TestResult {
+pub fn wait_call(calls: &Mutex<Vec<String>>, want: &str) -> TestResult {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if calls.lock().is_ok_and(|c| c.iter().any(|x| x == want)) {
@@ -56,14 +56,14 @@ pub(super) fn wait_call(calls: &Mutex<Vec<String>>, want: &str) -> TestResult {
 
 /// A scripted tray app.
 #[derive(Clone)]
-pub(super) struct FakeItem {
-    pub(super) title: String,
+pub struct FakeItem {
+    pub title: String,
     /// Icon colour `[A, R, G, B]` (pixmap byte order).
-    pub(super) argb: [u8; 4],
-    pub(super) is_menu: bool,
-    pub(super) status: Arc<Mutex<String>>,
-    pub(super) menu: Option<&'static str>,
-    pub(super) calls: Arc<Mutex<Vec<String>>>,
+    pub argb: [u8; 4],
+    pub is_menu: bool,
+    pub status: Arc<Mutex<String>>,
+    pub menu: Option<&'static str>,
+    pub calls: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeItem {
@@ -131,7 +131,7 @@ impl FakeItem {
     }
 
     #[zbus(signal)]
-    pub(super) async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
+    pub async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
 }
 
 /// The dbusmenu node `(ia{sv}av)` as static Rust types, so `#[interface]` can describe it.
@@ -213,7 +213,7 @@ impl FakeMenu {
 }
 
 /// Connects to `address` and waits until the watcher name has an owner.
-pub(super) async fn connect_and_wait_for_watcher(address: &str) -> zbus::Result<Connection> {
+pub async fn connect_and_wait_for_watcher(address: &str) -> zbus::Result<Connection> {
     let conn = zbus::connection::Builder::address(address)?.build().await?;
     let dbus = zbus::fdo::DBusProxy::new(&conn).await?;
     let name = zbus::names::BusName::try_from(super::watcher::WATCHER_NAME)?;
@@ -226,7 +226,7 @@ pub(super) async fn connect_and_wait_for_watcher(address: &str) -> zbus::Result<
     Err(zbus::Error::Failure("no watcher appeared".to_owned()))
 }
 
-pub(super) async fn register(conn: &Connection, service: &str) -> zbus::Result<()> {
+pub async fn register(conn: &Connection, service: &str) -> zbus::Result<()> {
     conn.call_method(
         Some(super::watcher::WATCHER_NAME),
         super::watcher::WATCHER_PATH,
@@ -238,20 +238,20 @@ pub(super) async fn register(conn: &Connection, service: &str) -> zbus::Result<(
     .map(drop)
 }
 
-pub(super) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
 }
 
-pub(super) fn empty_search() -> IconSearch {
+pub fn empty_search() -> IconSearch {
     IconSearch::new(Vec::new(), Vec::new(), None)
 }
 
 /// Serves `item` at `/StatusNotifierItem` and the sample menu at `/MenuBar` under the
 /// well-known name, and registers it with the watcher.
-pub(super) async fn serve_with_menu(
+pub async fn serve_with_menu(
     address: &str,
     item: FakeItem,
     well_known: &str,

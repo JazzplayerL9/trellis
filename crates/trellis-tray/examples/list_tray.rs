@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 use trellis_tray::{TrayCommand, spawn_tray};
 
 fn main() -> io::Result<()> {
-    let (changed, changes) = mpsc::channel();
+    let (wake, changes) = mpsc::channel();
     // Called on the tray's thread after every change; a bar would wake its event loop here.
     let tray = spawn_tray(move || {
-        let _ = changed.send(());
+        let _ = wake.send(());
     });
     tray.send(TrayCommand::SetIconSize(32));
 

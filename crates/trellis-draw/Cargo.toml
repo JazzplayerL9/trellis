@@ -15,7 +15,7 @@ workspace = true
 [features]
 default = ["text"]
 # Real fonts. Without it: `canvas`, `icon` and the built-in pixel font.
-text = ["dep:harfrust", "dep:skrifa", "dep:vello_cpu"]
+text = ["dep:harfrust", "dep:skrifa", "dep:thiserror", "dep:tracing", "dep:vello_cpu"]
 # For tests of programs that draw text: a bundled font, and a count of the text shaped.
 testing = ["text"]
 
@@ -26,8 +26,9 @@ required-features = ["text"]
 [dependencies]
 ecolor.workspace = true
 harfrust = { workspace = true, optional = true }
+libc.workspace = true
 png.workspace = true
 skrifa = { workspace = true, optional = true }
-thiserror.workspace = true
-tracing.workspace = true
+thiserror = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 vello_cpu = { workspace = true, optional = true }

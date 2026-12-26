@@ -1,6 +1,8 @@
-//! The desktop's notifications: the crate `trellis-notify` (all of it, under its names from
-//! before), and [`card_ui`], the layout, drawing and hit-testing of the popup stack. The Wayland
-//! surfaces live in [`crate::layer_shell`].
+//! The desktop's notifications.
+//!
+//! The crate `trellis-notify` (all of it, under its names from before) and [`card_ui`], the
+//! layout, drawing and hit-testing of the popup stack. The Wayland surfaces live in
+//! [`crate::layer_shell`].
 //!
 //! The compositor draws no layer surface while the session is locked, so the moment until the
 //! shell hears about the lock shows nothing either.

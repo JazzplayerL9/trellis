@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use trellis_notify::{Center, ServerInfo, icon::IconSearch, monotonic_clock, spawn};
 
 fn main() -> io::Result<()> {
-    let (changed, changes) = mpsc::channel();
+    let (wake, changes) = mpsc::channel();
     let server = ServerInfo {
         name: "print_notifications",
         vendor: "example",
@@ -24,7 +24,7 @@ fn main() -> io::Result<()> {
     // `None`: the session bus. The callback runs on the daemon's thread after every change.
     let daemon = spawn(server, None, IconSearch::from_env(), monotonic_clock(), {
         move || {
-            let _ = changed.send(());
+            let _ = wake.send(());
         }
     });
 
