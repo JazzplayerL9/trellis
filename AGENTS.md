@@ -80,7 +80,7 @@ Before modifying any code:
 ### Rule #13: Nothing Lives on One Computer
 - The tracker is the [`handoff` branch](https://github.com/JazzplayerL9/trellis/tree/handoff): status, to-do in order of priority, decisions, builders' notes, plans. Anyone, with any AI model or none, must be able to continue from it alone.
 - A new wish, decision, merge or finished piece changes the tracker in the same sitting. Unfinished work is saved to `wip/*` branches at every milestone.
-- All of it is public: no names, private addresses, keys, home paths, places or anything personal. Check before uploading.
+- All of it is public: thinking and planning belong there. Personal files, quotes and opinions do not, nor private addresses, keys, home paths or places. Look before uploading.
 
 ---
 
