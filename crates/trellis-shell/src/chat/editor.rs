@@ -213,6 +213,16 @@ impl Editor {
                 .map_or(line.len(), |(i, _)| i)
     }
 
+    /// Puts `draft` back after another message, `other`, was sent in between.
+    pub fn restore(&mut self, draft: Self, other: &Self) {
+        *self = draft;
+        for message in &other.history {
+            if self.history.len() < MAX_HISTORY && self.history.last() != Some(message) {
+                self.history.push(message.clone());
+            }
+        }
+    }
+
     /// Takes the message to send it: trimmed, remembered in the history, box emptied. `None`
     /// (and nothing changes) if it is blank.
     pub fn take(&mut self) -> Option<String> {

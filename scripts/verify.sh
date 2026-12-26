@@ -24,7 +24,8 @@ cargo clippy --workspace --all-targets --all-features $OFFLINE -- -D warnings
 
 # What `--all-features` and the default build do not cover: each piece without its features.
 echo "==> cargo clippy (pieces without their features)"
-for piece in "trellis-draw" "trellis-speak" "trellis-mcp" "trellis-mcp --features launch"; do
+for piece in "trellis-draw" "trellis-speak" "trellis-speak --features profiles" \
+    "trellis-mcp" "trellis-mcp --features launch"; do
     # shellcheck disable=SC2086
     cargo clippy -p $piece --no-default-features --all-targets $OFFLINE -- -D warnings
 done

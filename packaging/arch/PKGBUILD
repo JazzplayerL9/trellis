@@ -14,6 +14,8 @@ depends=(
     # Libraries.
     'dbus' 'glibc' 'libdrm' 'libgcc' 'libinput' 'libxkbcommon' 'mesa' 'pam' 'seatd' 'sqlite'
     'systemd-libs' 'wayland'
+    # Web addresses the user typed, and the models of the voice and of push-to-talk.
+    'curl'
     # Text.
     'fontconfig' 'noto-fonts'
     # Super+Enter, Super+R, and safe mode, which runs in the terminal.
@@ -57,9 +59,11 @@ _programs=(
     trellis-desktop-mcp
     trellis-lock
     trellis-mcp
+    trellis-printer-link
     trellis-rescue-tui
     trellis-safe-shell
     trellis-sandbox-exec
+    trellis-settings
     trellis-shell
     trellis-shot
     trellis-speak
@@ -92,6 +96,7 @@ package() {
         systemd/trellis-session systemd/trellis-reload scripts/trellis-voice-setup
     install -Dm644 systemd/trellis-lock.pam "$pkgdir/etc/pam.d/trellis-lock"
     install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" systemd/trellis.desktop
+    install -Dm644 -t "$pkgdir/usr/share/applications" systemd/trellis-settings.desktop
     install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" systemd/trellis-portals.conf
     install -Dm644 -t "$pkgdir/usr/lib/systemd/user" systemd/*.service systemd/*.target
     install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE ATTRIBUTION.md

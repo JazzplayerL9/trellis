@@ -64,6 +64,8 @@ const AI_INSTRUCTIONS: &[&str] = &[
     "agents.md",
     "agents.override.md",
     "gemini.md",
+    // Trellis's own: a voice's way of talking goes to the AI.
+    "voices.toml",
 ];
 
 /// Whether `name` (one part of a path) is off limits: not listed, read or written.
@@ -174,6 +176,7 @@ mod tests {
     #[test]
     fn instruction_files_are_known_in_any_case() {
         assert!(instructs_ai("CLAUDE.md") && instructs_ai("Agents.MD"));
+        assert!(instructs_ai("voices.toml"));
         assert!(!instructs_ai("README.md") && !instructs_ai("CLAUDE.md.txt"));
     }
 

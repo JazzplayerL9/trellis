@@ -1,0 +1,28 @@
+[package]
+name = "trellis-settings"
+description = "Settings window of Trellis Desktop; its first page chooses, tries and adjusts the voice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "trellis-settings"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+eframe.workspace = true
+egui.workspace = true
+rustix.workspace = true
+serde_json.workspace = true
+trellis-proto.workspace = true
+trellis-speak.workspace = true
+
+[dev-dependencies]
+png.workspace = true

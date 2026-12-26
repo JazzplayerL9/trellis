@@ -215,6 +215,7 @@ mod tests {
             model_label: "cloud".to_owned(),
             voice_state: VoiceState::WorkshopActive,
             quota_remaining_pct: Some(74),
+            ..AiStatusState::default()
         };
         assert_eq!(format_ai_pill(&ai, false), "AI:cloud 74% [workshop]");
         assert_eq!(format_ai_pill(&ai, true), "AI: BLACKOUT");

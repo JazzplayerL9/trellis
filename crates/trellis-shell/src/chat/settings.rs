@@ -1,5 +1,6 @@
 //! The user's settings that decide what the panel may do: what the AI may ask the user about
-//! (`[ai.actions]`), whether it may look things up (`[ai.web]`), and `[ai.voice]`.
+//! (`[ai.actions]`), whether it may look things up (`[ai.web]`), `[ai.voice]` and
+//! `[ai.workflow]`.
 //!
 //! They are read when the panel opens, for each question and each time the user starts to talk,
 //! so that a change in the file counts at once, as it does for `trellis-ai`, which reads the
@@ -14,6 +15,7 @@
 use std::io;
 
 use trellis_proto::ai_voice_config::AiVoiceConfig;
+use trellis_proto::ai_workflow_config::AiWorkflowConfig;
 use trellis_proto::{ActionGroup, AiActionsConfig, TrellisConfig};
 
 use trellis_proto::config::AiConfig;
@@ -27,6 +29,8 @@ pub(super) struct Settings {
     actions: AiActionsConfig,
     /// `[ai.voice]`.
     pub(super) voice: AiVoiceConfig,
+    /// `[ai.workflow]`.
+    pub(super) workflow: AiWorkflowConfig,
     /// `[ai] idle_minutes`.
     pub(super) idle_minutes: u16,
     /// The file could not be used.
@@ -44,6 +48,7 @@ impl Default for Settings {
                 listen: false,
                 ..AiVoiceConfig::default()
             },
+            workflow: AiWorkflowConfig::default(),
             idle_minutes: AiConfig::default().idle_minutes,
             broken: true,
             web: false,
@@ -77,6 +82,7 @@ impl Settings {
         config.map_or_else(Self::default, |config| Self {
             actions: config.ai.actions,
             voice: config.ai.voice,
+            workflow: config.ai.workflow,
             idle_minutes: config.ai.idle_minutes,
             broken: false,
             web: config.ai.web.is_on(),

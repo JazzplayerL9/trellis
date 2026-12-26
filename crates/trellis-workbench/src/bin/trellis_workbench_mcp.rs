@@ -9,10 +9,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use tokio::signal::unix::{SignalKind, signal};
 use trellis_proto::confirm::{QUESTION_ENV, is_question_token};
 use trellis_proto::xdg::{BaseDir, trellis_path};
 use trellis_workbench::kept::KEPT_DIR;
+use trellis_workbench::printers::tell::Teller;
+use trellis_workbench::printers::{self, LINK_PROGRAM, Printers, lock};
 use trellis_workbench::solidcraft::SolidCraft;
+use trellis_workbench::written::{WRITTEN_DIR, Written};
 use trellis_workbench::{
     Cards, Gateway, Guard, Kept, NoCards, Parent, Project, Surroundings, serve,
 };
@@ -30,6 +34,10 @@ struct Cli {
     /// There has to be a supervisor: without one, refuse to work.
     #[arg(long)]
     in_session: bool,
+    /// Show notifications with this program, which takes what `notify-send` takes. In a session
+    /// that is `notify-send`, otherwise none are shown.
+    #[arg(long)]
+    notifier: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -65,7 +73,44 @@ fn kept(project: &Project) -> Option<Kept> {
         .ok()
 }
 
+/// What the AI wrote in this project before.
+fn written(project: &Project) -> Written {
+    trellis_path(BaseDir::State, WRITTEN_DIR)
+        .map(|root| Written::open(&root, project))
+        .unwrap_or_default()
+}
+
+/// Shows notifications. Without being told how, only in the user's session: a gateway without one
+/// is a test's.
+fn teller(notifier: Option<PathBuf>, in_session: bool) -> Teller {
+    Teller::new(notifier.or_else(|| in_session.then(|| PathBuf::from("/usr/bin/notify-send"))))
+}
+
+/// The user's printers, reached through the program next to this one.
+fn printers() -> Option<Printers> {
+    let list = printers::configured()
+        .inspect_err(|error| tracing::warn!(%error, "no printers in this chat"))
+        .ok()?;
+    let link = std::env::current_exe().ok()?.with_file_name(LINK_PROGRAM);
+    Some(Printers::new(list, link))
+}
+
+/// Returns once the client asks for the end with a signal instead of closing the input.
+async fn told_to_end() {
+    match signal(SignalKind::terminate()) {
+        Ok(mut end) => {
+            end.recv().await;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "SIGTERM will end this at once");
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 fn run(cli: Cli) -> Result<(), String> {
+    // It reads the printers' keys.
+    lock::no_core_dump()?;
     let parent = Parent::now();
     let project = Project::at(
         &cli.project,
@@ -74,6 +119,14 @@ fn run(cli: Cli) -> Result<(), String> {
     let question = std::env::var(QUESTION_ENV)
         .ok()
         .filter(|q| is_question_token(q));
+    let (teller, written) = (teller(cli.notifier, cli.in_session), written(&project));
+    let printers = printers().filter(|printers| match printers.seal() {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "no printers in this chat");
+            false
+        }
+    });
     let guard = Guard::new(cli.supervisor_socket.clone(), cli.in_session);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -91,14 +144,20 @@ fn run(cli: Cli) -> Result<(), String> {
             let socket = cli.supervisor_socket;
             let cards = Cards { socket, question };
             serve(
-                Gateway::new(&project, cad, kept, cards, guard)?,
+                Gateway::new(&project, cad, kept, cards, guard)?
+                    .with_printers(printers)
+                    .telling(teller)
+                    .noting(written),
                 input,
                 output,
             )
             .await
         } else {
             serve(
-                Gateway::new(&project, cad, kept, NoCards, guard)?,
+                Gateway::new(&project, cad, kept, NoCards, guard)?
+                    .with_printers(printers)
+                    .telling(teller)
+                    .noting(written),
                 input,
                 output,
             )
@@ -106,11 +165,13 @@ fn run(cli: Cli) -> Result<(), String> {
         };
         ended.map_err(|e| e.to_string())
     };
-    // Dropping the server is an orderly end: it withdraws a waiting card and ends SolidCraft.
+    // Dropping the server is an orderly end: it withdraws a waiting card, ends SolidCraft, and
+    // tells the user about an emergency stop that is on its way.
     let served = runtime.block_on(async {
         tokio::select! {
             served = served => served,
             () = parent.ended() => Ok(()),
+            () = told_to_end() => Ok(()),
         }
     });
     // A read of stdin may still be blocked on its thread; it must not keep the process alive.

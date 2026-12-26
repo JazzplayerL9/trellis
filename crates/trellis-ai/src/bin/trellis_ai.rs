@@ -338,6 +338,13 @@ fn ai_config() -> AiConfig {
     })
 }
 
+/// The tone the user switched on for replies in the voice settings, with its limits. A voices
+/// file with a mistake in it means none.
+fn tone() -> Option<String> {
+    let store = trellis_speak::store::Store::new(trellis_speak::store::Places::standard());
+    trellis_speak::style::for_ai(&store.voices().ok()?)
+}
+
 /// The question: `words`, or stdin if there are none or only `-`.
 fn question(words: &[String]) -> Result<String, String> {
     let prompt = if words.is_empty() || words == ["-"] {
@@ -363,7 +370,9 @@ fn workshop_server(
 ) -> Result<WorkshopServer, String> {
     let program = own_program("trellis-workbench-mcp");
     let cad = trellis_workbench::cad_server(None)?;
-    let mut server = WorkshopServer::new(program, project, cad.as_ref(), supervisor, in_session);
+    let printers = trellis_workbench::printers::configured()?;
+    let mut server = WorkshopServer::new(program, project, cad.as_ref(), supervisor, in_session)
+        .with_printers(!printers.is_empty());
     server.question = panel_question();
     Ok(server)
 }
@@ -379,7 +388,8 @@ fn workshop_store(
     match which {
         Which::Auto | Which::Continue => {}
         Which::New => {
-            // First, because it is refused while a question there is being answered.
+            // First, so that no old conversation goes on about a design that is gone. A question
+            // that is still being answered does not hold it up: in a workshop chat it has no lock.
             forget(&store)?;
             trellis_workbench::start_afresh(project)?;
         }
@@ -838,6 +848,10 @@ impl Providers {
         let mut local = LocalProvider::new(config.local.endpoint.clone(), desktop.clone());
         local.model.clone_from(&config.local.model);
         local.max_tool_rounds = config.local.max_tool_rounds;
+        let tone = tone();
+        claude.tone.clone_from(&tone);
+        gemini.tone.clone_from(&tone);
+        local.tone = tone;
         Self {
             claude,
             gemini,

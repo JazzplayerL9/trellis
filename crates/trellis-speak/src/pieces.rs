@@ -303,15 +303,15 @@ mod tests {
 
     #[test]
     fn only_spoken_characters_count() {
-        assert_eq!(spoken_chars("[Zach](/zˈæk/), hi [you] [b](c)"), 21);
+        assert_eq!(spoken_chars("[Fern](/fˈɜn/), hi [you] [b](c)"), 21);
         // The name alone used to be a piece, over long before the next was made.
         let (piece, rest) =
-            cut("[Zach](/zˈæk/), the build is finished and all of the tests passed today.");
-        assert_eq!(piece, "[Zach](/zˈæk/), the build is finished");
+            cut("[Fern](/fˈɜn/), the build is finished and all of the tests passed today.");
+        assert_eq!(piece, "[Fern](/fˈɜn/), the build is finished");
         assert_eq!(rest, "and all of the tests passed today.");
         let (piece, rest) =
-            cut("I moved the window for [Zach](/zˈæk/) to the second workspace just now.");
-        assert_eq!(piece, "I moved the window for [Zach](/zˈæk/)");
+            cut("I moved the window for [Fern](/fˈɜn/) to the second workspace just now.");
+        assert_eq!(piece, "I moved the window for [Fern](/fˈɜn/)");
         assert_eq!(rest, "to the second workspace just now.");
     }
 

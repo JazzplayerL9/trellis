@@ -233,6 +233,9 @@ pub struct AiStatusState {
     pub voice_state: VoiceState,
     /// Optional remaining quota percentage (`0..=100`) when reported by a provider.
     pub quota_remaining_pct: Option<u8>,
+    /// What the chat does while its window is closed.
+    #[serde(default)]
+    pub chat: crate::chat_presence::ChatPresence,
 }
 
 /// Severity level for structured desktop health events (`health.*`).

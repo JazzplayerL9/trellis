@@ -4016,6 +4016,7 @@ dependencies = [
  "trellis-mcp",
  "trellis-proto",
  "trellis-shot",
+ "trellis-speak",
  "trellis-supervisor",
  "trellis-test-support",
  "trellis-workbench",
@@ -4186,6 +4187,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellis-settings"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eframe",
+ "egui",
+ "png",
+ "rustix 1.1.6",
+ "serde_json",
+ "trellis-proto",
+ "trellis-speak",
+]
+
+[[package]]
 name = "trellis-shell"
 version = "0.1.0"
 dependencies = [
@@ -4246,6 +4261,10 @@ version = "0.1.0"
 dependencies = [
  "cadenzia",
  "clap",
+ "schemars",
+ "serde",
+ "serde_json",
+ "toml",
  "trellis-proto",
  "trellis-test-support",
 ]
@@ -4304,12 +4323,14 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
+ "httparse",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "trellis-client",
@@ -4318,6 +4339,7 @@ dependencies = [
  "trellis-sandbox",
  "trellis-supervisor",
  "trellis-test-support",
+ "zeroize",
 ]
 
 [[package]]

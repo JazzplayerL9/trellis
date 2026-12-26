@@ -9,14 +9,24 @@ use std::path::PathBuf;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use trellis_proto::speech::{MAX_SPEECH_LINE_BYTES, SpeechEvent, SpeechRequest, encode, parse};
 
 /// Overrides the `trellis-speak` program (tests, development).
 pub const SPEAK_COMMAND_ENV: &str = "TRELLIS_SPEAK_CMD";
 
-/// Takes a problem, as a sentence for the user. Called from another thread.
-pub type Report = Arc<dyn Fn(String) + Send + Sync>;
+/// What the voice tells the panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoiceNews {
+    /// It cannot speak; a sentence for the user.
+    Problem(String),
+    /// Everything it was given has been heard.
+    Silent,
+}
+
+/// Takes news. Called from another thread.
+pub type Report = Arc<dyn Fn(VoiceNews) + Send + Sync>;
 
 /// A running voice process.
 #[derive(Debug)]
@@ -26,6 +36,9 @@ struct Running {
     alive: Arc<AtomicBool>,
     /// Asked to speak since the last stop.
     busy: bool,
+    /// Until when that can last. The voice says when it is done, but not one that passes the
+    /// requests on to another.
+    until: Instant,
 }
 
 /// The resident voice; starts its process on demand.
@@ -90,8 +103,11 @@ impl Resident {
                     Ok(read) if read > 0 => {}
                     _ => break,
                 }
-                if let Some(SpeechEvent::Failed { message }) = parse(&line) {
-                    report(message);
+                match parse(&line) {
+                    Some(SpeechEvent::Failed { message }) => report(VoiceNews::Problem(message)),
+                    Some(SpeechEvent::Silent) => report(VoiceNews::Silent),
+                    // The panel asks for no samples; the settings window does.
+                    Some(SpeechEvent::Ready | SpeechEvent::SampleEnded { .. }) | None => {}
                 }
             }
             flag.store(false, Ordering::Release);
@@ -101,6 +117,7 @@ impl Resident {
             stdin,
             alive,
             busy: false,
+            until: Instant::now(),
         });
         Ok(())
     }
@@ -122,6 +139,8 @@ impl Resident {
                 match running.stdin.write_all(line.as_bytes()) {
                     Ok(()) => {
                         running.busy = true;
+                        let now = Instant::now();
+                        running.until = running.until.max(now) + time_to_say(text);
                         return Ok(());
                     }
                     Err(e) => last = e.to_string(),
@@ -135,16 +154,40 @@ impl Resident {
         ))
     }
 
+    /// The voice says that everything has been heard.
+    pub fn silent(&mut self) {
+        if let Some(running) = &mut self.running {
+            running.busy = false;
+            running.until = Instant::now();
+        }
+    }
+
+    /// Until when it speaks at most; `None` if it does not.
+    #[must_use]
+    pub fn speaks_until(&self) -> Option<Instant> {
+        self.running
+            .as_ref()
+            .filter(|r| r.busy && r.alive.load(Ordering::Acquire) && r.until > Instant::now())
+            .map(|r| r.until)
+    }
+
     /// Falls silent at once; the process stays.
     pub fn stop(&mut self) {
         if let Some(running) = self.running.as_mut().filter(|r| r.busy) {
             running.busy = false;
+            running.until = Instant::now();
             let line = encode(&SpeechRequest::Stop);
             if running.stdin.write_all(line.as_bytes()).is_err() {
                 self.running = None;
             }
         }
     }
+}
+
+/// How long speaking `text` can take: slow speech, and a model that is still loading.
+pub(super) fn time_to_say(text: &str) -> Duration {
+    let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+    Duration::from_millis(100).saturating_mul(chars) + Duration::from_secs(3)
 }
 
 #[cfg(test)]
@@ -159,7 +202,7 @@ mod tests {
     struct Fake {
         dir: PathBuf,
         voice: Resident,
-        problems: mpsc::Receiver<String>,
+        problems: mpsc::Receiver<VoiceNews>,
     }
 
     impl Fake {
@@ -244,6 +287,29 @@ mod tests {
     }
 
     #[test]
+    fn it_is_known_whether_the_voice_speaks() -> TestResult {
+        let mut fake = Fake::new(
+            "busy",
+            "while read -r line; do echo '{\"event\":\"silent\"}'; done",
+        )?;
+        assert_eq!(fake.voice.speaks_until(), None);
+        fake.voice.say("One.")?;
+        let one = fake.voice.speaks_until().ok_or("it speaks")?;
+        fake.voice.say("Two.")?;
+        assert!(fake.voice.speaks_until().is_some_and(|two| two > one));
+        let news = fake
+            .problems
+            .recv_timeout(std::time::Duration::from_secs(10))?;
+        assert_eq!(news, VoiceNews::Silent);
+        fake.voice.silent();
+        assert_eq!(fake.voice.speaks_until(), None);
+        fake.voice.say("Three.")?;
+        fake.voice.stop();
+        assert_eq!(fake.voice.speaks_until(), None);
+        Ok(())
+    }
+
+    #[test]
     fn problems_are_passed_on() -> TestResult {
         let mut fake = Fake::new(
             "bad",
@@ -254,7 +320,7 @@ mod tests {
         let why = fake
             .problems
             .recv_timeout(std::time::Duration::from_secs(10))?;
-        assert_eq!(why, "no model");
+        assert_eq!(why, VoiceNews::Problem("no model".to_owned()));
         let mut missing = Resident::new("/nonexistent/speak".into(), Arc::new(|_| {}));
         assert!(
             missing

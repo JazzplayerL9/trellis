@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use trellis_proto::chat_presence::ChatPresence;
 use trellis_proto::{
     AudioState, BatteryStatus, CURRENT_PROTOCOL_VERSION, ClientRole, IpcRequest, IpcResponse,
     MAX_AUDIO_VOLUME_PCT, MAX_BATTERY_PCT, MAX_IPC_FRAME_BYTES, PowerProfile, PowerState,
@@ -924,6 +925,63 @@ async fn the_voice_state_follows_the_shell_that_listens() -> Result<(), Box<dyn 
         broker.snapshot().await.ai.voice_state,
         VoiceState::BlackoutSevered
     );
+    Ok(())
+}
+
+/// What the user said to the chat goes to the shell's connections and to no other one, and ends
+/// with the connection that told it.
+#[tokio::test]
+async fn the_chats_words_go_to_the_shell_alone() -> Result<(), Box<dyn std::error::Error>> {
+    let broker = SupervisorBroker::new(TrellisConfig::default());
+    let sock = unique_socket_path("chat");
+    let server_task = tokio::spawn(serve_with_verifier(
+        bind_socket(&sock)?,
+        sock.clone(),
+        broker.clone(),
+        test_verifier()?,
+    ));
+    let mut clients = Vec::new();
+    for role in [ClientRole::Shell, ClientRole::Cli, ClientRole::Shell] {
+        let (r, mut w) = UnixStream::connect(&sock).await?.into_split();
+        let mut reader = BufReader::new(r);
+        let hello = IpcRequest::Hello {
+            role,
+            protocol_version: CURRENT_PROTOCOL_VERSION,
+        };
+        for request in [hello, IpcRequest::Subscribe] {
+            send_req(&mut w, &request).await?;
+            let answer = read_event(&mut reader).await?;
+            assert_eq!(answer, Some(SupervisorEvent::Response(IpcResponse::Ok)));
+        }
+        clients.push((w, reader));
+    }
+    let (mut panel, panel_reader) = clients.pop().ok_or("three clients")?;
+    let chat = ChatPresence {
+        unseen: true,
+        caption: Some("my words".to_owned()),
+        ..ChatPresence::default()
+    };
+    send_req(&mut panel, &IpcRequest::PublishChatPresence(chat)).await?;
+    for (words, (_, reader)) in [Some("my words"), None].into_iter().zip(&mut clients) {
+        let Some(SupervisorEvent::Delta(StateDelta::AiStatusUpdated(ai))) =
+            read_event(reader).await?
+        else {
+            return Err("no news of the chat".into());
+        };
+        assert!(ai.chat.unseen);
+        assert_eq!(ai.chat.caption.as_deref(), words);
+    }
+    drop((panel, panel_reader));
+    for (_, reader) in &mut clients {
+        let Some(SupervisorEvent::Delta(StateDelta::AiStatusUpdated(ai))) =
+            read_event(reader).await?
+        else {
+            return Err("no news of the end".into());
+        };
+        assert_eq!(ai.chat, ChatPresence::default());
+    }
+    server_task.abort();
+    let _ = std::fs::remove_file(&sock);
     Ok(())
 }
 

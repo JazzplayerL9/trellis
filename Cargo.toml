@@ -21,6 +21,7 @@ members = [
     "crates/trellis-ai",
     "crates/trellis-speak",
     "crates/trellis-workbench",
+    "crates/trellis-settings",
     "crates/trellis-web",
 ]
 
@@ -68,6 +69,8 @@ trellis-shot = { path = "crates/trellis-shot" }
 trellis-mcp = { path = "crates/trellis-mcp" }
 trellis-workbench = { path = "crates/trellis-workbench" }
 trellis-comp = { path = "crates/trellis-comp" }
+# Without the speech model: programs that only choose a voice need not carry it.
+trellis-speak = { path = "crates/trellis-speak", default-features = false, features = ["profiles"] }
 trellis-web = { path = "crates/trellis-web" }
 
 # Serialization, configuration, and JSON Schema
@@ -75,6 +78,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 base64 = "0.22.1"
 toml = "1.2.3"
+httparse = "1.10.1"
 schemars = "1.2.2"
 
 # Async runtime, filesystem watching, errors, logging, CLI
@@ -117,6 +121,7 @@ rusqlite = "0.34.0"
 # Process sandboxing for AI/MCP helpers (Landlock LSM + seccomp-bpf, both safe APIs)
 landlock = "0.4.8"
 seccompiler = "0.5.0"
+zeroize = "1"
 sha2 = "0.10.9"
 libc = "0.2.191"
 

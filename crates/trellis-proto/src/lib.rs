@@ -25,10 +25,15 @@
 //! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
 //!   with a bounded reader; **[`ai_voice_config`]** is the `[ai.voice]` section and
 //!   **[`ai_memory_config`]** the `[ai.memory]` one.
+//! - **How the AI answers ([`ai_workflow_config`]):** the `[ai.workflow]` section, its profiles.
+//! - **The chat in the bar ([`chat_presence`]):** what the AI does while its window is closed, and
+//!   who may know the words.
 //! - **Chat panel signals ([`chat_signal`]):** the datagrams the compositor toggles the chat
 //!   panel with, and where its socket lives.
 //! - **Claude Code runs ([`claude_cli`]):** what every headless run of the `claude` program shares.
 //! - **Voice pipe ([`speech`]):** the lines between the chat panel and `trellis-speak`.
+//! - **Settings pages ([`settings_field`]):** name, limits and default of each setting, from its JSON
+//!   schema.
 //! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
 //!   expander for every launcher (`Super+R`, session autostart).
 //!
@@ -49,7 +54,9 @@ pub mod ai_events;
 pub mod ai_memory_config;
 pub mod ai_voice_config;
 pub mod ai_web_config;
+pub mod ai_workflow_config;
 pub mod capture;
+pub mod chat_presence;
 pub mod chat_signal;
 pub mod claude_cli;
 pub mod clean_text;
@@ -73,8 +80,10 @@ pub mod look_config;
 pub mod notifications_config;
 pub mod power;
 pub mod power_menu;
+pub mod printer_call;
 pub mod runtime_paths;
 pub mod session_config;
+pub mod settings_field;
 pub mod speech;
 pub mod state;
 pub mod stay_awake;
