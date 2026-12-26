@@ -98,9 +98,14 @@ fn it_listens_and_answers_without_a_window() -> TestResult {
     h.open()?;
     assert!(wait_until(|| h.shows_reply()));
     desk.shows("seen", |c| *c == ChatPresence::default());
+    assert!(
+        h.note_focused(),
+        "the note is there while the panel is open"
+    );
     h.close()?;
+    assert!(h.note_focused(), "and afterwards");
     h.key(ENTER)?;
-    assert!(wait_until(|| h.dir.join("note").exists()));
+    assert!(wait_until(|| h.dir.join("note").exists()), "it is sent");
     let note = h.lines("note").concat();
     assert!(note.ends_with("-- before"), "{note}");
     h.assert_clean();

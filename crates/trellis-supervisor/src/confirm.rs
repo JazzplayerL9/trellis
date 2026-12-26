@@ -704,6 +704,7 @@ mod tests {
 
     #[test]
     fn time_asleep_counts_against_a_proposal() -> Result<(), ActionError> {
+        let lasts = OFFER_LIFETIME.as_secs();
         let desk = ConfirmDesk::default().with_dir(Some("/home/me".to_owned()));
         let what = Proposal::TerminalCommand(desk.place("ls".to_owned())?);
         let id_of = |desk: &ConfirmDesk| {
@@ -717,11 +718,17 @@ mod tests {
         let panel = desk.open("a".to_owned(), None);
         desk.offer("a", what.clone())?;
         let id = id_of(&desk);
-        assert_eq!(desk.expire(panel.generation, asleep(50)), None);
-        let left = desk.time_left(panel.generation, asleep(50));
+        assert_eq!(desk.expire(panel.generation, asleep(lasts - 10)), None);
+        let left = desk.time_left(panel.generation, asleep(lasts - 10));
         assert!(left.is_some_and(|left| left <= Duration::from_secs(10)));
         // A decision right after waking finds it too old, before any timer did.
-        let late = desk.decide(panel.generation, asleep(61), id, &what, Decision::Yes);
+        let late = desk.decide(
+            panel.generation,
+            asleep(lasts + 1),
+            id,
+            &what,
+            Decision::Yes,
+        );
         assert_eq!(late.err().map(|e| e.code), Some(ActionErrorCode::NotFound));
         let more = desk.offer("a", what.clone());
         assert_eq!(more.map_err(|e| e.code), Err(ActionErrorCode::RateLimited));
@@ -729,12 +736,18 @@ mod tests {
         let panel = desk.open("b".to_owned(), None);
         desk.offer("b", what.clone())?;
         let id = id_of(&desk);
-        assert_eq!(desk.expire(panel.generation, asleep(61)), Some(id));
+        assert_eq!(desk.expire(panel.generation, asleep(lasts + 1)), Some(id));
 
         let panel = desk.open("c".to_owned(), None);
         desk.offer("c", what.clone())?;
         let id = id_of(&desk);
-        let in_time = desk.decide(panel.generation, asleep(50), id, &what, Decision::Yes)?;
+        let in_time = desk.decide(
+            panel.generation,
+            asleep(lasts - 10),
+            id,
+            &what,
+            Decision::Yes,
+        )?;
         assert!(in_time.is_some_and(|a| a.what == what && a.chat.is_none()));
         Ok(())
     }
@@ -743,6 +756,7 @@ mod tests {
     #[test]
     fn a_standing_yes_that_came_too_late_counts_as_declined() -> Result<(), ActionError> {
         use trellis_proto::documents::{DocumentOffer, DocumentPlace, DocumentRisk, OpenAs};
+        let lasts = OFFER_LIFETIME.as_secs();
         let desk = ConfirmDesk::default();
         let what = Proposal::OpenDocument(DocumentOffer {
             document: Document {
@@ -767,7 +781,13 @@ mod tests {
             .and_then(|q| q.pending.as_ref())
             .map_or(0, |p| p.offer.id);
         assert!(!desk.standing_declined());
-        let late = desk.decide(panel.generation, asleep(61), id, &what, Decision::Yes);
+        let late = desk.decide(
+            panel.generation,
+            asleep(lasts + 1),
+            id,
+            &what,
+            Decision::Yes,
+        );
         assert_eq!(late.err().map(|e| e.code), Some(ActionErrorCode::NotFound));
         assert!(desk.standing_declined());
         Ok(())
