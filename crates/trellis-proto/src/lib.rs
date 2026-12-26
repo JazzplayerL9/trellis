@@ -32,6 +32,8 @@
 //!   panel with, and where its socket lives.
 //! - **Claude Code runs ([`claude_cli`]):** what every headless run of the `claude` program shares.
 //! - **Voice pipe ([`speech`]):** the lines between the chat panel and `trellis-speak`.
+//! - **Settings pages ([`settings_field`]):** name, limits and default of each setting, from its JSON
+//!   schema.
 //! - **Desktop Entry `Exec=` expansion ([`desktop_exec`]):** one argv tokenizer and field-code
 //!   expander for every launcher (`Super+R`, session autostart).
 //!
@@ -80,6 +82,7 @@ pub mod power;
 pub mod power_menu;
 pub mod runtime_paths;
 pub mod session_config;
+pub mod settings_field;
 pub mod speech;
 pub mod state;
 pub mod stay_awake;

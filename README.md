@@ -76,11 +76,13 @@ place of `Super`:
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
-    trellis-workbench-mcp \
+    trellis-workbench-mcp trellis-settings \
     trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
     sudo install -Dm755 "target/release/$bin" "/usr/bin/$bin"
 done
-sudo install -Dm755 -t /usr/bin systemd/trellis-session systemd/trellis-reload
+sudo install -Dm755 -t /usr/bin systemd/trellis-session systemd/trellis-reload \
+    scripts/trellis-voice-setup
+sudo install -Dm644 -t /usr/share/applications systemd/trellis-settings.desktop
 sudo install -Dm644 systemd/trellis-lock.pam /etc/pam.d/trellis-lock
 sudo install -Dm644 -t /usr/share/wayland-sessions systemd/trellis.desktop
 sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
@@ -108,7 +110,9 @@ sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
 3. `Super+2` shows tag 2; `Super+Shift+2` sends the window there.
 4. For the AI, sign in to [Claude Code](https://claude.com/claude-code) once (run `claude` in a
    terminal), then press `Super+Space`. Read [Security and privacy](#security-and-privacy) first.
-5. `Super+Shift+E` logs out. If something breaks, `Super+Ctrl+Shift+R` opens safe mode, which
+5. To choose the voice that reads replies aloud, open "Trellis Settings" from the launcher and
+   click one; it offers to fetch the voice's files the first time.
+6. `Super+Shift+E` logs out. If something breaks, `Super+Ctrl+Shift+R` opens safe mode, which
    can restore the default settings.
 
 Settings go in `~/.config/trellis/trellis.toml` and most apply when you save. All keys are
@@ -120,7 +124,7 @@ wallpaper = "~/Pictures/day.png"
 wallpaper_night = "~/Pictures/night.png"   # from sunset to sunrise
 
 [ai.voice]
-enabled = true                             # speak replies; needs a voice model
+enabled = true                             # speak replies; choose the voice in trellis-settings
 ```
 
 ## Key bindings
@@ -208,6 +212,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | AI memory | Tested, not yet used with a real model; new |
 | Power menu | Tested, not yet used on hardware; new |
 | Spoken replies (`trellis-speak`) | Used on hardware |
+| Voice profiles, robot effect, `trellis-settings` | Tested without sound or a screen; new |
 | Push-to-talk (recognised on this computer) | Works; tried with one laptop microphone so far |
 | Notifications | Cards and bell seen on hardware; buttons and history only tested; no sounds, no SVG icons |
 | Volume and brightness overlay | Tested; not confirmed on hardware |
@@ -366,7 +371,8 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, reads battery and audio. |
 | `trellis-shell` | Everything you see besides windows: bar, tray, notifications, chat panel, note popup, drawer, widgets, lock screen. Also `trellis-safe-shell`. |
 | `trellis-ai` | Asks the AI providers, and gives them the desktop as tools (`trellis-desktop-mcp`). Also `trellis-conjure`. |
-| `trellis-speak` | The built-in voice. |
+| `trellis-speak` | The built-in voice, its profiles, and the commands to choose and change them. |
+| `trellis-settings` | The settings window. Its first page is the voice. |
 | `trellis-workshop` | Notes and the background worker. |
 | `trellis-workbench` | The tools of a workshop chat: one project folder, and SolidCraft. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |

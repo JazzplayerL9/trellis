@@ -61,6 +61,7 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 
 ### Not yet confirmed on hardware
 
+- Voices: "My voice" unchanged, the ten voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: typing elsewhere carries on, six seconds are enough to notice a mishearing, "Speaking" ends with the voice, an approval while the panel is closed
 - Web lookups: a typed question, a typed address, Stop, a spoken question refused
 - The stay-awake cup: click, menu, a time running out, across a reload
@@ -157,6 +158,8 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| Voice profiles: ten built-in voices and `trellis-settings` with a voice page, a test box, sliders, undo; the same by command line. A chosen voice may also colour the AI's wording (off by default, one line of at most 300 characters; independent security review, no conditions) | full `verify.sh` on `016256b`; 38 breaks caught; not heard on the desktop yet | `voice-profiles-clean` 016256b |
+| Pieces, steps 1 to 5: crate boundaries checked in `verify.sh`; the sandbox stands alone (44 to 16 crates); voice, launcher and preview window are features; shell 44 to 29 MB; portal backend named | full `verify.sh` on `4eb3cb0` | `pieces` 4eb3cb0 |
 | Talking without the chat window: hold `Super+Ctrl+Space`, the answer is spoken and the bar shows what the AI does; profiles `quiet` (default), `standard`, `silent` in `[ai.workflow]`. Proposals last 5 minutes. Cards are approved only in the open panel, never by voice. Independent security review, no conditions | full `verify.sh` on `138dc29`; 11 breaks caught; not tried with a microphone | `quiet-talk` 138dc29 |
 | Web lookups (`[ai.web] search`, off by default): the AI can have looked up what the user typed, with Claude Code's search, or open an address the user typed; afterwards that conversation has tighter limits. A new conversation is refused while another question is being answered. Independent security review in two rounds, all blocking findings fixed | full `verify.sh`; 25 breaks caught; no real search on the desktop yet | `web-lookup-dev` 08bdeec |
 | README animation: `scripts/record-demo.sh` plays a storyboard (`crates/trellis-shell/examples/readme_demo`) in a headless desktop of its own and makes a GIF of the chat panel and `trellis-conjure` with real Claude; `--rehearse` uses a stand-in. Replies in a terminal break between words; the AI hears of covering windows only where they cover the widget | full `verify.sh`; 17 breaks caught; the frames looked at one by one | `aa882ee` |

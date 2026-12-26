@@ -360,6 +360,21 @@ Notes are in the `//!` docs of `trellis-shell/src/gallery/mod.rs`. No code was c
 | **Kokoro-82M** (`huggingface.co/hexgrad/Kokoro-82M`) | Apache-2.0 *(model weights; not shipped)* | The voice itself; the user supplies the files. |
 | **PipeWire** `pw-cat` (`src/tools/pw-cat.c`) | MIT *(run as a program)* | `--raw … -` plays samples from stdin; it waits for a full buffer, hence silence after the last word. |
 
+## Voice profiles, robot effect and settings window (`trellis-speak`, `trellis-settings`, 2026-12-25)
+
+The effect was written from the papers' descriptions; no code was copied. The voices that come with
+Trellis are mixes of Kokoro's own voices. None imitates a real or a fictional person.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **P. Boersma**, *Accurate short-term analysis of the fundamental frequency* (1993) | Paper | Following the pitch by autocorrelation, and the best path through the candidates (`pitch.rs`). |
+| **E. Moulines, F. Charpentier**, *Pitch-synchronous waveform processing techniques for text-to-speech synthesis* (1990) | Paper | Taking the melody out by moving single periods, which keeps the voice's size (`effect.rs`). |
+| **M. R. Schroeder**, *Natural sounding artificial reverberation* (1962) | Paper | The comb filters behind "metal". |
+| **kokoro-onnx** (`github.com/thewh1teagle/kokoro-onnx`) | MIT; model files Apache-2.0 *(downloaded by the user; not shipped)* | The packed model and voices that `trellis-voice-setup --speak` fetches. |
+| **GNOME** Human Interface Guidelines, `GSettings` schemas | CC-BY-SA-4.0; LGPL-2.1-or-later *(behavior reference only)* | Changes apply at once and can be undone; name, description, limits and default of a setting in one place. |
+| **KDE System Settings**, `KConfigXT` | GPL-2.0-or-later; LGPL-2.0-or-later *(behavior reference only)* | Marking what differs from the default, with a way back for each value. |
+| **egui** / **eframe** 0.37 | MIT OR Apache-2.0 *(dependencies)* | Draws the settings window. |
+
 ## Status bar icons and tooltips (`trellis-shell::status_icons`, `layer_shell/tooltip.rs`, 2026-12-23)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `layer_shell/tooltip.rs`. Every shape was drawn for Trellis on its own 16-unit grid; no icon, path data or code was copied.

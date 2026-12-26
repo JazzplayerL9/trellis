@@ -106,7 +106,8 @@ impl Resident {
                 match parse(&line) {
                     Some(SpeechEvent::Failed { message }) => report(VoiceNews::Problem(message)),
                     Some(SpeechEvent::Silent) => report(VoiceNews::Silent),
-                    Some(SpeechEvent::Ready) | None => {}
+                    // The panel asks for no samples; the settings window does.
+                    Some(SpeechEvent::Ready | SpeechEvent::SampleEnded { .. }) | None => {}
                 }
             }
             flag.store(false, Ordering::Release);

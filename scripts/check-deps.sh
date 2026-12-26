@@ -32,10 +32,13 @@ ALLOW = {
     "trellis-workbench": {"trellis-client", "trellis-mcp", "trellis-proto", "trellis-sandbox"},
     # Programs.
     "trellis-ai": {
-        "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot", "trellis-workbench",
+        "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot",
+        "trellis-speak",  # the note on tone of the chosen voice; not the speech model
+        "trellis-workbench",
     },
     "trellis-boot-guard": {"trellis-proto"},
     "trellis-comp": {"trellis-pointer", "trellis-proto"},
+    "trellis-settings": {"trellis-proto", "trellis-speak"},
     "trellis-shell": {"trellis-proto", "trellis-rhai-host"},
     "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},
@@ -45,8 +48,8 @@ ALLOW = {
 # piece to a compositor, a toolkit or a model.
 ONLY = {
     "cadenzia": {"trellis-speak"},
-    "eframe": {"trellis-shell"},
-    "egui": {"trellis-shell"},
+    "eframe": {"trellis-settings", "trellis-shell"},
+    "egui": {"trellis-settings", "trellis-shell"},
     "landlock": {"trellis-sandbox"},
     "rhai": {"trellis-rhai-host"},
     "rusqlite": {"trellis-rhai-host"},
