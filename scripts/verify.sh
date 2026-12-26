@@ -24,13 +24,19 @@ cargo clippy --workspace --all-targets --all-features $OFFLINE -- -D warnings
 
 # What `--all-features` and the default build do not cover: each piece without its features.
 echo "==> cargo clippy (pieces without their features)"
-for piece in "trellis-draw" "trellis-speak" "trellis-mcp" "trellis-mcp --features launch"; do
+for piece in "trellis-draw" "trellis-speak" "trellis-speak --features profiles" \
+    "trellis-mcp" "trellis-mcp --features launch"; do
     # shellcheck disable=SC2086
     cargo clippy -p $piece --no-default-features --all-targets $OFFLINE -- -D warnings
 done
 
+# One package's tests cannot have cargo build another one's programs. With the variable set, a
+# test that needs them fails instead of being skipped.
+echo "==> cargo build (programs that tests run)"
+cargo build $OFFLINE -p trellis-sandbox -p trellis-web --bins
+
 echo "==> cargo test"
-cargo test --workspace $OFFLINE
+TRELLIS_PROGRAMS_BUILT=1 cargo test --workspace $OFFLINE
 
 echo "==> cargo doc (-D warnings)"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps $OFFLINE

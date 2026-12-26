@@ -49,7 +49,7 @@ use trellis_mcp::{CallToolResult, Tool};
 use crate::desktop_client::DesktopSession;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
-    system_prompt,
+    system_prompt, with_tone,
 };
 use crate::watch::Watch;
 
@@ -83,6 +83,8 @@ pub struct LocalProvider {
     pub max_tool_rounds: u8,
     /// The desktop server to run tools against.
     pub desktop: DesktopServer,
+    /// The tone the user chose for replies, with its limits.
+    pub tone: Option<String>,
     /// Per-request timeout.
     pub request_timeout: Duration,
 }
@@ -96,6 +98,7 @@ impl LocalProvider {
             model: None,
             max_tool_rounds: 8,
             desktop,
+            tone: None,
             request_timeout: REQUEST_TIMEOUT,
         }
     }
@@ -481,11 +484,12 @@ impl Provider for LocalProvider {
             session_id: conversation.id.clone(),
         });
 
-        let mut system = system_prompt(&self.desktop.actions);
+        let mut system = system_prompt(&self.desktop.actions, self.desktop.web);
         if let Some(instructions) = desktop.instructions() {
             system.push_str("\n\n");
             system.push_str(instructions);
         }
+        let system = with_tone(system, self.tone.as_deref());
         let mut messages: Vec<Value> =
             std::iter::once(json!({ "role": "system", "content": system }))
                 .chain(conversation.as_messages())
@@ -682,6 +686,7 @@ mod tests {
                 args: Vec::new(),
                 question: None,
                 actions: Vec::new(),
+                web: false,
             },
         );
         assert_eq!(provider.url("/props"), "http://127.0.0.1:8080/props");

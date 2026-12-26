@@ -4,7 +4,9 @@ Trellis is a small Wayland desktop for Linux, written in Rust. It tiles your win
 an AI built in that you can ask about what is on your screen and that can arrange windows, open
 apps and change the volume for you. One key turns the AI off and keeps it off.
 
-![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
+![A desktop with one terminal. The chat panel opens, "Make me a countdown to 5 PM, top left" is typed, and a running countdown appears on the desktop. "Make it orange" turns it orange. Then trellis-conjure, typed in the terminal, adds a widget with processor and memory use.](./docs/screenshots/trellis-ai-demo.gif)
+
+*Asking for small desktop widgets, in the chat panel and in a terminal. The answers are Claude's own; waiting time is shortened.*
 
 > **State: an experiment that is used every day, on one laptop** (Arch Linux).
 > The tiling desktop, bar, launcher, lock screen and in-place upgrades work there. The AI
@@ -40,6 +42,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
   lock screen with fingerprint, idle lock, stay-awake, startup programs, X11 apps, and a
   wallpaper that changes at sunset.
 
+![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
+
 ![The chat panel answering a question](./docs/screenshots/trellis-chat-panel.png)
 
 ## Install
@@ -72,11 +76,14 @@ place of `Super`:
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
-    trellis-workbench-mcp \
-    trellis-sandbox-exec trellis-boot-guard trellis-rescue-tui; do
+    trellis-workbench-mcp trellis-printer-link trellis-settings \
+    trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
     sudo install -Dm755 "target/release/$bin" "/usr/bin/$bin"
 done
-sudo install -Dm755 -t /usr/bin systemd/trellis-session systemd/trellis-reload
+sudo install -Dm755 -t /usr/bin systemd/trellis-session systemd/trellis-reload \
+    scripts/trellis-voice-setup
+sudo install -Dm644 -t /usr/share/applications systemd/trellis-settings.desktop
+sudo install -Dm644 -t /usr/share/xdg-desktop-portal systemd/trellis-portals.conf
 sudo install -Dm644 systemd/trellis-lock.pam /etc/pam.d/trellis-lock
 sudo install -Dm644 -t /usr/share/wayland-sessions systemd/trellis.desktop
 sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
@@ -93,6 +100,7 @@ sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
 | `xorg-xwayland` | X11 apps. |
 | `wireplumber`, `brightnessctl`, `playerctl` | Volume, brightness and media keys. |
 | `upower`, `power-profiles-daemon` | Battery and power profile in the bar. |
+| `curl` | Opening a web page for the AI whose address you typed. |
 | `fprintd` | Unlocking with a fingerprint. |
 | `claude`, `agy`, or a llama.cpp server | The AI: Claude Code, Google's Antigravity CLI, or a model of your own. |
 
@@ -103,7 +111,9 @@ sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
 3. `Super+2` shows tag 2; `Super+Shift+2` sends the window there.
 4. For the AI, sign in to [Claude Code](https://claude.com/claude-code) once (run `claude` in a
    terminal), then press `Super+Space`. Read [Security and privacy](#security-and-privacy) first.
-5. `Super+Shift+E` logs out. If something breaks, `Super+Ctrl+Shift+R` opens safe mode, which
+5. To choose the voice that reads replies aloud, open "Trellis Settings" from the launcher and
+   click one; it offers to fetch the voice's files the first time.
+6. `Super+Shift+E` logs out. If something breaks, `Super+Ctrl+Shift+R` opens safe mode, which
    can restore the default settings.
 
 Settings go in `~/.config/trellis/trellis.toml` and most apply when you save. All keys are
@@ -115,7 +125,7 @@ wallpaper = "~/Pictures/day.png"
 wallpaper_night = "~/Pictures/night.png"   # from sunset to sunrise
 
 [ai.voice]
-enabled = true                             # speak replies; needs a voice model
+enabled = true                             # speak replies; choose the voice in trellis-settings
 ```
 
 ## Key bindings
@@ -143,7 +153,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Enter` | Terminal |
 | `Super+R` | Launcher |
 | `Super+Space` | AI chat panel, open or close |
-| `Super+Ctrl+Space`, held | Talk to the AI; let go to send |
+| `Super+Ctrl+Space`, held | Talk to the AI without a window; let go to send, tap to stop it |
 | `Super+N` | Note about this window, for the Workshop |
 | `Super+Shift+D` | The drawer with your widgets, open or close |
 | `Super+Shift+W` | Hide all widgets, or bring them back |
@@ -198,11 +208,12 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
-| Widgets made by the AI (`trellis-conjure`) | Tested, with a stand-in for the AI; new |
+| Widgets made by the AI (`trellis-conjure`) | Used live with Claude; new |
 | Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
 | AI memory | Tested, not yet used with a real model; new |
 | Power menu | Tested, not yet used on hardware; new |
 | Spoken replies (`trellis-speak`) | Used on hardware |
+| Voice profiles, robot effect, `trellis-settings` | Tested without sound or a screen; new |
 | Push-to-talk (recognised on this computer) | Works; tried with one laptop microphone so far |
 | Notifications | Cards and bell seen on hardware; buttons and history only tested; no sounds, no SVG icons |
 | Volume and brightness overlay | Tested; not confirmed on hardware |
@@ -213,6 +224,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
 | Drawer with your widgets (`Super+Shift+D`) | Tested, not yet used on hardware; new |
 | Workshop chats: the AI in one project folder, with SolidCraft | Tested, SolidCraft included, not yet used with a real model; new |
+| 3D printers (Klipper with Moonraker) in workshop chats | Tested against a stand-in only; no real printer has been used yet |
 | `trellis-mcp` with other sandboxed MCP servers | Command line only; the AI does not use them |
 | `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
@@ -220,7 +232,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
-**In progress:** 3D printers in workshop chats. See the [roadmap](./docs/ROADMAP.md).
+**In progress:** see the [roadmap](./docs/ROADMAP.md).
 
 ## Widgets made by the AI
 
@@ -294,7 +306,22 @@ only after you agree. It has no web, screen or memory, and reaches nothing outsi
 reads goes to Anthropic. Hidden files and names like `secrets.txt` are kept from it, but only by
 name. SolidCraft needs [an entry in `mcp.toml`](./docs/CONFIGURATION.md#mcp-servers).
 
+With [`printers.toml`](./docs/CONFIGURATION.md#3d-printers) a workshop chat can also use your 3D
+printers. Looking is free. Copying a file to one, printing, pausing, resuming, cancelling, heating,
+moving, homing and restarting ask every time, on a card with the numbers. The first
+**emergency stop** asks nobody, another one before your next message does; Trellis notifies you of each.
+The AI never sees an address or key and cannot send G-code or macros. Limits on temperature
+and moves hold even after your yes. A print file may hold only what slicers write and your printer's
+own macros. Trellis does not check where a print file moves, or what your macros do: stay near.
+
 `gemini` is a plain chat: it gets your words only, no window list, no screenshots and no actions.
+
+**Looking things up on the web** is off by default ([`[ai.web]`](./docs/CONFIGURATION.md#web-lookups)). If you turn it on, the AI can
+have Trellis search for what you typed in the chat panel, or open a page whose address you typed. It cannot choose the
+words, so it cannot send away what it saw on your screen or remembers. The panel shows the words, where they went and the
+pages. What comes back is marked for the AI as text from strangers, and from then on, for the rest of that conversation, more of what
+it does asks you first and some is refused. That lowers the risk of a page that tries to steer it; it does not
+remove it: it can still give you a wrong answer.
 
 **What a widget can do.** The AI writes its script, so the script is treated as untrusted. It can
 read what widgets show (see above) and its own few stored values, nothing else: no files, network,
@@ -305,12 +332,13 @@ widgets, or set `enabled = false` under `[conjure]` to hide them all.
 
 **What leaves your computer.** Your question goes to the provider that answers: Anthropic for
 `claude`, Google for `gemini`. What the AI looked at, the window list and screenshots, goes to
-`claude` only. With `local`, everything goes to the server address you configured,
+`claude` only. With web lookups on, your typed messages also go to the search you chose, and a site
+whose address you type sees a visit from you. With `local`, everything goes to the server address you configured,
 over plain HTTP. If the first provider is unavailable, the next in
 your list is asked, so remove those you do not want: `providers = ["claude"]`. Spoken replies are
 made on your computer. Trellis itself sends no usage data.
 
-`claude` gets no other tools: no files, no web, no commands of its own, none of your Claude Code settings.
+`claude` gets no other tools: no files, no web beyond those lookups, no commands of its own, none of your Claude Code settings.
 If a Claude Code update adds a tool Trellis does not know, Trellis stops that run. The web search
 of `gemini` cannot be turned off, which is why it is not shown the desktop.
 
@@ -351,9 +379,11 @@ repository offers it, or by asking for a private contact in an issue without det
 | :-- | :-- |
 | `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake`. |
 | `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, reads battery and audio. |
-| `trellis-shell` | Everything you see besides windows: bar, tray, notifications, chat panel, note popup, drawer, widgets, lock screen. Also `trellis-safe-shell`. |
+| `trellis-shell` | Everything you see besides windows: bar, chat panel, note popup, drawer, widgets, and what the crates in the next row draw or do. Also `trellis-safe-shell`. |
+| `trellis-lock`, `trellis-tray`, `trellis-notify`, `trellis-draw` | The lock screen (also a program), the system tray, the notification service, and the drawing of text and shapes. Each works without the rest and has an example. |
 | `trellis-ai` | Asks the AI providers, and gives them the desktop as tools (`trellis-desktop-mcp`). Also `trellis-conjure`. |
-| `trellis-speak` | The built-in voice. |
+| `trellis-speak` | The built-in voice, its profiles, and the commands to choose and change them. |
+| `trellis-settings` | The settings window. Its first page is the voice. |
 | `trellis-workshop` | Notes and the background worker. |
 | `trellis-workbench` | The tools of a workshop chat: one project folder, and SolidCraft. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |

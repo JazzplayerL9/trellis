@@ -24,7 +24,8 @@ use std::path::{Path, PathBuf};
 
 use crate::workshop_call::Synced;
 
-/// What names contain, as [`plain`] text.
+/// What names contain as whole words, one or several: a project called `mydriver` is not in a
+/// drive.
 const WORDS: [(&str, Synced); 14] = [
     ("googledrive", Synced::GoogleDrive),
     ("insync", Synced::GoogleDrive),
@@ -42,10 +43,10 @@ const WORDS: [(&str, Synced); 14] = [
     ("yandexdisk", Synced::Elsewhere),
 ];
 
-/// How names begin, as [`plain`] text.
+/// How names begin, as whole words again.
 const BEGINNINGS: [&str; 2] = ["gdrive", "mydrive"];
 
-/// Whole names, as [`plain`] text: too common to look for within one.
+/// Whole names: too common to look for within one.
 const NAMES: [&str; 3] = ["sync", "mega", "box"];
 
 /// Files and folders that sync programs leave in what they sync, by their whole name.
@@ -83,12 +84,39 @@ const MAX_LOOKED_AT: usize = 5_000;
 /// File systems that are on another computer.
 const NETWORK: [&str; 8] = ["nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "ceph", "afs"];
 
-/// `name` in lower case without anything but letters and digits.
-fn plain(name: &str) -> String {
-    name.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+/// The words of `name` in lower case: runs of letters or of digits, with a new one at a capital
+/// after a small letter (`MyDrive`).
+fn words(name: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut before: Option<char> = None;
+    for c in name.chars() {
+        if c.is_alphanumeric() {
+            let goes_on = before.is_some_and(|b| {
+                b.is_alphanumeric()
+                    && b.is_numeric() == c.is_numeric()
+                    && !(b.is_lowercase() && c.is_uppercase())
+            });
+            match words.last_mut() {
+                Some(word) if goes_on => word.extend(c.to_lowercase()),
+                _ => words.push(c.to_lowercase().collect()),
+            }
+        }
+        before = Some(c);
+    }
+    words
+}
+
+/// Whether `words` begin with `known`, written as one word or as several.
+fn begin_with(words: &[String], known: &str) -> bool {
+    let mut rest = known;
+    for word in words {
+        match rest.strip_prefix(word.as_str()) {
+            Some("") => return true,
+            Some(more) => rest = more,
+            None => return false,
+        }
+    }
+    false
 }
 
 /// What the name of one folder says.
@@ -98,15 +126,21 @@ pub fn by_name(name: &str) -> Option<Synced> {
     if name.to_lowercase().ends_with("@gmail.com") {
         return Some(Synced::GoogleDrive);
     }
-    let name = plain(name);
-    if BEGINNINGS.iter().any(|known| name.starts_with(known)) {
+    let words = words(name);
+    if BEGINNINGS.iter().any(|known| begin_with(&words, known)) {
         return Some(Synced::GoogleDrive);
     }
     WORDS
         .iter()
-        .find(|(word, _)| name.contains(word))
+        .find(|(known, _)| {
+            (0..words.len()).any(|at| begin_with(words.get(at..).unwrap_or_default(), known))
+        })
         .map(|(_, synced)| *synced)
-        .or_else(|| NAMES.contains(&&*name).then_some(Synced::Elsewhere))
+        .or_else(|| {
+            NAMES
+                .contains(&&*words.concat())
+                .then_some(Synced::Elsewhere)
+        })
 }
 
 /// What the entries of `folder` say. In `home` itself some of them are only a program's
@@ -213,6 +247,18 @@ mod tests {
             ("Sync", ELSEWHERE),
             ("MEGA", ELSEWHERE),
             ("Box", ELSEWHERE),
+            ("MyDrive", GOOGLE),
+            ("mydrive", GOOGLE),
+            ("mydrive_2", GOOGLE),
+            ("OneDrive - Personal", ELSEWHERE),
+            ("Dropbox2", ELSEWHERE),
+            ("MEGAsync", ELSEWHERE),
+            ("mydriver", None),
+            ("My Driver", None),
+            ("mydriveshaft", None),
+            ("gdriver-test", None),
+            ("insyncopated", None),
+            ("Not my drive", None),
             ("async", None),
             ("omega", None),
             ("toolbox", None),

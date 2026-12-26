@@ -79,7 +79,8 @@ fn drain(stream: &StdUnixStream) -> std::io::Result<Vec<String>> {
                     | SupervisorEvent::Document(_)
                     | SupervisorEvent::Offer(_)
                     | SupervisorEvent::OfferGone(_)
-                    | SupervisorEvent::DocumentOpened { .. },
+                    | SupervisorEvent::DocumentOpened { .. }
+                    | SupervisorEvent::Web(_),
                 ) => "command".to_owned(),
                 Err(err) => format!("bad-frame:{err}"),
             }),

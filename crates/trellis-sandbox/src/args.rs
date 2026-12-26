@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! trellis-sandbox-exec --contract 1 [--rx PATH].. [--ro PATH].. [--rw PATH]..
-//!     [--net denied|allowed] [--scratch PATH] [--env NAME].. [--ipc-stdin] [--report]
+//!     [--net denied|allowed|connect:PORT] [--scratch PATH] [--env NAME].. [--ipc-stdin] [--report]
 //!     -- PROGRAM [ARG]..
 //! ```
 
@@ -82,7 +82,7 @@ impl LaunchSpec {
             }
         }
         out.push("--net".into());
-        out.push(self.policy.network.as_str().into());
+        out.push(self.policy.network.to_wire().into());
         if let Some(scratch) = &self.scratch {
             out.push("--scratch".into());
             out.push(scratch.clone().into_os_string());
@@ -161,10 +161,10 @@ impl LaunchSpec {
                         return Err(usage("`--net` given twice"));
                     }
                     let raw = value()?;
-                    policy.network = raw
-                        .to_str()
-                        .and_then(NetworkAccess::parse)
-                        .ok_or_else(|| usage("`--net` must be `denied` or `allowed`"))?;
+                    policy.network =
+                        raw.to_str().and_then(NetworkAccess::parse).ok_or_else(|| {
+                            usage("`--net` must be `denied`, `allowed` or `connect:PORT`")
+                        })?;
                     network_set = true;
                 }
                 "--scratch" => {

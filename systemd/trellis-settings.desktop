@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Trellis Settings
+Comment=Choose, try and change the voice
+Exec=trellis-settings
+TryExec=trellis-settings
+Icon=preferences-system
+Type=Application
+Categories=Settings;DesktopSettings;
+Keywords=voice;speech;settings;speak;
+StartupNotify=true

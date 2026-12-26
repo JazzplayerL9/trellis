@@ -8,10 +8,10 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use trellis_proto::speech::SpeechRequest;
+use trellis_proto::speech::{SpeechEvent, SpeechRequest};
 
 use crate::player::Output;
-use crate::worker::{Event, Requests, Voice};
+use crate::worker::{Answer, Event, Requests, Voice};
 
 /// Nothing more was asked for and everything has been played: done after this long.
 const DONE: Duration = Duration::from_millis(100);
@@ -28,8 +28,9 @@ pub fn measure(
     let events = Mutex::new(Vec::new());
     let queue = Requests::default();
     let asked = Instant::now();
+    let unheard: Answer = Arc::new(|_: &SpeechEvent| {});
     for request in requests {
-        queue.take(request);
+        queue.take(request, &unheard);
     }
     queue.run(voice, output, DONE, &|event| {
         events
@@ -43,6 +44,7 @@ pub fn measure(
         let piece = match event {
             Event::Failed(why) => return Err(why),
             Event::Piece(piece) => piece,
+            Event::Silent => continue,
         };
         if report.is_empty() {
             let _ = writeln!(

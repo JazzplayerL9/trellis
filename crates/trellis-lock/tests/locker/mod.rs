@@ -109,12 +109,13 @@ pub fn stays_locked_when_killed(tag: &str, program: &Path, args: &[&str]) -> Tes
     if desk.run(Duration::from_millis(500), |comp| !is_locked(comp))? {
         return Err("the session was unlocked when the locker died".into());
     }
-    if is_covered(&desk.comp) {
-        return Err("the dead locker's surface is still counted".into());
-    }
 
+    // Until a new lock begins, the compositor still counts the dead one's surface.
     let mut second = desk.lock(program, args)?;
-    if !desk.run(Duration::from_secs(20), is_covered)? {
+    let begun = |comp: &HeadlessWaylandServer| !comp.state().is_lock_surface_committed();
+    if !desk.run(Duration::from_secs(20), begun)?
+        || !desk.run(Duration::from_secs(20), is_covered)?
+    {
         return Err("a new locker could not take over".into());
     }
     // It holds the lock; one that was refused would have ended.

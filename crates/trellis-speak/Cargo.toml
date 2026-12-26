@@ -18,18 +18,30 @@ required-features = ["voice"]
 name = "say"
 required-features = ["voice"]
 
+[[example]]
+name = "robot_effect"
+required-features = ["profiles"]
+
 [lints]
 workspace = true
 
 [features]
 default = ["voice"]
-# The voice itself and the `trellis-speak` program: the speech model with ONNX Runtime. Without
-# it the crate is plain Rust with no dependencies.
-voice = ["dep:cadenzia", "dep:clap", "dep:trellis-proto"]
+# The voices to choose from, their settings and `say.conf`, for programs that only choose a voice
+# or ask for one to speak. Without it the crate is plain Rust with no dependencies.
+profiles = [
+    "dep:clap", "dep:schemars", "dep:serde", "dep:serde_json", "dep:toml", "dep:trellis-proto",
+]
+# The voice itself and the `trellis-speak` program: the speech model with ONNX Runtime.
+voice = ["profiles", "dep:cadenzia"]
 
 [dependencies]
 cadenzia = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
 trellis-proto = { workspace = true, optional = true }
 
 [dev-dependencies]

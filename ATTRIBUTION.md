@@ -360,6 +360,21 @@ Notes are in the `//!` docs of `trellis-shell/src/gallery/mod.rs`. No code was c
 | **Kokoro-82M** (`huggingface.co/hexgrad/Kokoro-82M`) | Apache-2.0 *(model weights; not shipped)* | The voice itself; the user supplies the files. |
 | **PipeWire** `pw-cat` (`src/tools/pw-cat.c`) | MIT *(run as a program)* | `--raw … -` plays samples from stdin; it waits for a full buffer, hence silence after the last word. |
 
+## Voice profiles, robot effect and settings window (`trellis-speak`, `trellis-settings`, 2026-12-25)
+
+The effect was written from the papers' descriptions; no code was copied. The voices that come with
+Trellis are mixes of Kokoro's own voices. None imitates a real or a fictional person.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **P. Boersma**, *Accurate short-term analysis of the fundamental frequency* (1993) | Paper | Following the pitch by autocorrelation, and the best path through the candidates (`pitch.rs`). |
+| **E. Moulines, F. Charpentier**, *Pitch-synchronous waveform processing techniques for text-to-speech synthesis* (1990) | Paper | Taking the melody out by moving single periods, which keeps the voice's size (`effect.rs`). |
+| **M. R. Schroeder**, *Natural sounding artificial reverberation* (1962) | Paper | The comb filters behind "metal". |
+| **kokoro-onnx** (`github.com/thewh1teagle/kokoro-onnx`) | MIT; model files Apache-2.0 *(downloaded by the user; not shipped)* | The packed model and voices that `trellis-voice-setup --speak` fetches. |
+| **GNOME** Human Interface Guidelines, `GSettings` schemas | CC-BY-SA-4.0; LGPL-2.1-or-later *(behavior reference only)* | Changes apply at once and can be undone; name, description, limits and default of a setting in one place. |
+| **KDE System Settings**, `KConfigXT` | GPL-2.0-or-later; LGPL-2.0-or-later *(behavior reference only)* | Marking what differs from the default, with a way back for each value. |
+| **egui** / **eframe** 0.37 | MIT OR Apache-2.0 *(dependencies)* | Draws the settings window. |
+
 ## Status bar icons and tooltips (`trellis-shell::status_icons`, `layer_shell/tooltip.rs`, 2026-12-23)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `layer_shell/tooltip.rs`. Every shape was drawn for Trellis on its own 16-unit grid; no icon, path data or code was copied.
@@ -383,6 +398,12 @@ Surveyed per Rule #5; notes are in the `//!` docs of `status_icons/mod.rs` and `
 | **`cap-std`** (`github.com/bytecodealliance/cap-std`) | Apache-2.0 WITH LLVM-exception / Apache-2.0 / MIT *(model only; not used)* | Reaching files only through a directory handle. |
 | **util-linux** `unshare(1)`, Linux man-pages `pid_namespaces(7)`, `pidfd_open(2)` | GPL-2.0-or-later *(run as a program)* / documentation | A process namespace around a limited MCP server, so nothing it started outlives it. |
 | **systemd** `systemd-run(1)`, `systemd.resource-control(5)` | LGPL-2.1-or-later *(run as a program)* | A transient scope with `CPUQuota`, `MemoryMax` and `TasksMax` around the CAD program. |
+| **Moonraker** documentation, *External API* (`github.com/Arksine/moonraker`) | GPL-3.0 *(documentation only)* | The HTTP requests Trellis sends to a 3D printer and what their answers mean (`printers::moonraker`). |
+| **Klipper** documentation (`github.com/Klipper3d/klipper`) | GPL-3.0 *(documentation and behaviour only)* | The states of a printer, how a line of G-code is split, and what each command does (`printers::gcode`, `printers::known`). |
+| **OrcaSlicer** 2.5.4 (`github.com/OrcaSlicer/OrcaSlicer`) | AGPL-3.0 *(run as a program; nothing copied)* | Which commands a slicer writes for a Klipper printer, looked at in a file it made from its own profiles (`printers::known`). |
+| **`zeroize`** (`github.com/RustCrypto/utils`) | MIT / Apache-2.0 *(dependency)* | Clears the memory of a printer's key (`printers::config`, `printers::wire`, `printers::http`). |
+| **`mcp-3d-printer-server`** (npm) | GPL-2.0 *(read; not used)* | What to do differently: there the model passes host and key in every call. |
+| **RFC 9112**; **`httparse`** (`github.com/seanmonstar/httparse`) | Standard; MIT / Apache-2.0 *(dependency)* | One HTTP/1.1 exchange over a given connection (`printers::http`). |
 | **`diff`** (textbook longest common subsequence) | Algorithm | Which lines a new version of a file adds and removes, for the card. |
 
 ## Push to talk (`chat::listen`, 2026-12-23)
@@ -489,6 +510,18 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules. No code was co
 | **niri** and **cosmic-comp** | GPL-3.0 *(behavior reference only; zero code copied)* | A token without a serial means urgency at most; the serial has to be recent. |
 | **Smithay 0.7** | MIT *(API used)* | Both protocols. |
 
+## Web lookups (`trellis-web`, `trellis-supervisor`'s `web`, `trellis-ai`'s `search_worker`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Claude Code** (`WebSearch`, `CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION`, `--output-format stream-json`) | Proprietary *(used as an external program)* | The search of the `claude` provider, in a run that has no other tool; where the words, pages and counts are in its output. |
+| **curl** (`--resolve`, `--proto`, `--max-redirs`, `--path-as-is`, `--disable`) | curl license *(used as an external program)* | Fetching from exactly the address that was checked. |
+| **OWASP Server-Side Request Forgery Prevention Cheat Sheet** | CC-BY-SA-4.0 *(ideas only)* | Checking the resolved address, connecting to that one, and checking again after each redirect. |
+| **"The lethal trifecta"** (S. Willison) and **CaMeL** (Debenedetti et al., 2025) | *(published articles)* | Private data, untrusted text and a way out never meet: the search words come from a path the model has no part in. |
+| **RFC 3986**, **RFC 9110**, **RFC 9112**, IANA special-purpose address registries and special-use domain names | *(public specifications)* | Which addresses are accepted, how redirects and response heads are read, which networks are not public. |
+| **WHATWG HTML Standard** §13.2 | CC-BY-4.0 *(behavior reference only)* | Comments, raw text elements and character references when a page is turned into text. |
+| **Landlock** (`LANDLOCK_ACCESS_NET_CONNECT_TCP`) and **seccomp-bpf** | *(kernel interfaces)* | A sandbox that may connect to one TCP port and has no other kind of socket. |
+
 ## Conversations that end by themselves (`trellis-proto`: `ai_conversation`, `trellis-ai`: `conversations`, `trellis-shell`: `chat::thread`, 2026-12-25)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `ai_conversation`. No code was copied.
@@ -497,3 +530,23 @@ Surveyed per Rule #5; notes are in the `//!` docs of `ai_conversation`. No code 
 | :--- | :--- | :--- |
 | **Home Assistant** (`homeassistant/helpers/chat_session.py`) | Apache-2.0 *(behavior reference only; zero code copied)* | A conversation ends after a fixed idle time (five minutes there) and never while it is in use. It is dropped without a word there; Trellis says so first and keeps the last one for a day. |
 | **Claude Code CLI reference** (`--continue`) | Documentation *(behavior reference only)* | Going on with the last conversation is one short option. |
+
+## Talking to the AI without its window (`chat::quiet`, `ai_workflow_config`)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Android** "Do Not Disturb" modes and **iOS** "Focus" | Proprietary *(behavior reference only)* | One name stands for a set of answers to "may this interrupt me, and how", and a single answer can be changed. The microphone indicator is not among them. |
+| **Mumble** (push to talk) | BSD-3-Clause *(behavior reference only; zero code copied)* | Talking needs no focus and no window; a small sign shows that the microphone is open. |
+
+---
+
+## Lines in the terminal (`trellis_ai::terminal`, 2026-12-25)
+
+No code was copied.
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **`unicode-width`** (`github.com/unicode-rs/unicode-width`) | MIT OR Apache-2.0 *(dependency)* | How many columns a word takes, emoji sequences and combining accents included. |
+| **`terminal_size`** (`github.com/eminence/terminal-size`), through `clap`'s `wrap_help` | MIT OR Apache-2.0 *(dependency)* | `clap` wraps the `--help` texts of `trellis-ai` to the terminal. |
+| **`textwrap`** (`github.com/mgeisler/textwrap`) | MIT *(evaluated, not used)* | Wraps a complete text. A reply arrives in pieces, and code spans, code blocks and tables must stay whole, which would have to be built around it. |
+| **CommonMark 0.31** | CC-BY-SA 4.0 *(public documentation)* | What a fenced or indented code block, a code span and a list item is. |

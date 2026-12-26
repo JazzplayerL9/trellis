@@ -65,6 +65,7 @@ impl Desk {
             })
         };
         let mut term = Terminal {
+            columns: None,
             out: &mut out,
             confirm: &mut confirm,
             edit: &mut edit,
@@ -123,8 +124,8 @@ fn add_list_show_edit_forget_and_undo() -> TestResult {
     // one calling. No model is given it until the user accepts the exact text.
     assert_eq!(
         desk.run(&["add", "I", "prefer", "dark wallpapers"])?,
-        "Kept for review as entry 1 (not used until you accept it: trellis-ai memory approve \
-         1): I prefer dark wallpapers\n"
+        "Kept for review as entry 1 (not used until you accept it: `trellis-ai memory approve \
+         1`): I prefer dark wallpapers\n"
     );
     assert!(
         desk.run(&["add", "--local-only", "I see Dr. Imani on Mondays"])?
@@ -368,8 +369,8 @@ fn the_panel_accepts_and_shares_exactly_what_it_showed() -> TestResult {
     desk.store.add("the garden gate sticks", pasted, now())?;
     let before = std::fs::read(desk.store.path())?;
     // Not from the panel: refused, whatever it says, and the way for a terminal is named.
-    assert!(failed(desk.run(&["accept", "1"])).ends_with("trellis-ai memory approve 1"));
-    assert!(failed(desk.run(&["share", "1"])).ends_with("trellis-ai memory edit 1 --shared"));
+    assert!(failed(desk.run(&["accept", "1"])).ends_with("trellis-ai memory approve 1`"));
+    assert!(failed(desk.run(&["share", "1"])).ends_with("trellis-ai memory edit 1 --shared`"));
     // From the panel, but the entry is not what the user was shown.
     desk.panel_shown = Some("the garden gate is open".to_owned());
     for command in ["accept", "share"] {

@@ -115,7 +115,7 @@ async fn run(cli: Cli) -> Result<(), McpError> {
                     "{name}{}  {}  network={}  privacy={:?}",
                     if server.enabled { "" } else { " (disabled)" },
                     server.command.display(),
-                    server.network.as_str(),
+                    server.network.to_wire(),
                     server.privacy,
                 )?;
             }

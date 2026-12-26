@@ -5,6 +5,9 @@
 //! voice (it holds a lock file and listens on a socket) and any later one passes its requests on
 //! to it. If the voice ends, idle, a later one takes over with its next request.
 //!
+//! A program that has a [`Relay`] hears back from the voice, which is how it learns that a sample
+//! is over.
+//!
 //! Both files are in the user's private runtime folder and readable by the user only.
 //!
 //! # Research
@@ -16,9 +19,13 @@ use std::io;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use trellis_proto::speech::{MAX_SPEECH_LINE_BYTES, SpeechRequest, encode, parse};
+use trellis_proto::speech::{MAX_SPEECH_LINE_BYTES, SpeechEvent, SpeechRequest, encode, parse};
+
+/// How long an answer waits for its reader.
+const ANSWER_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// How long a request waits for a voice that is just starting or ending.
 const HANDOVER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -67,20 +74,35 @@ impl Ownership {
         }))
     }
 
-    /// Calls `take` for each request others pass on, on a thread of its own.
+    /// Calls `take` for each request others pass on, on a thread of its own, with what to answer
+    /// to its sender. Nobody hears that answer unless the sender is a [`Relay`].
     ///
     /// # Errors
     /// The I/O error if the socket cannot be shared with the thread.
-    pub fn listen(&self, take: impl Fn(SpeechRequest) + Send + 'static) -> io::Result<()> {
-        let socket = self.socket.try_clone()?;
+    pub fn listen(
+        &self,
+        take: impl Fn(SpeechRequest, Arc<dyn Fn(&SpeechEvent) + Send + Sync>) + Send + 'static,
+    ) -> io::Result<()> {
+        let socket = Arc::new(self.socket.try_clone()?);
+        // A program that does not read its answers must not hold up the voice.
+        socket.set_write_timeout(Some(ANSWER_TIMEOUT))?;
         std::thread::spawn(move || {
             let mut buffer = vec![0_u8; MAX_SPEECH_LINE_BYTES + 1];
             loop {
-                match socket.recv(&mut buffer) {
-                    Ok(len) => {
+                match socket.recv_from(&mut buffer) {
+                    Ok((len, from)) => {
                         let line = String::from_utf8_lossy(buffer.get(..len).unwrap_or_default());
                         if let Some(request) = parse(&line) {
-                            take(request);
+                            let (socket, to) = (Arc::clone(&socket), from.as_pathname());
+                            let to = to.map(Path::to_owned);
+                            take(
+                                request,
+                                Arc::new(move |event| {
+                                    if let Some(to) = &to {
+                                        let _ = socket.send_to(encode(event).as_bytes(), to);
+                                    }
+                                }),
+                            );
                         }
                     }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
@@ -112,8 +134,70 @@ pub enum Passed {
 /// # Errors
 /// The I/O error if neither works.
 pub fn pass_on(dir: &Path, request: &SpeechRequest) -> io::Result<Passed> {
+    pass(&UnixDatagram::unbound()?, dir, request)
+}
+
+/// Passes requests on like [`pass_on`], and hears what the voice answers.
+#[derive(Debug)]
+pub struct Relay {
+    socket: UnixDatagram,
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl Relay {
+    /// Calls `hear` for each answer from the voice of `dir`, on a thread of its own.
+    ///
+    /// # Errors
+    /// The I/O error if the socket cannot be made.
+    pub fn new(dir: &Path, hear: impl Fn(SpeechEvent) + Send + 'static) -> io::Result<Self> {
+        let path = dir.join(format!("trellis-speak-{}.sock", std::process::id()));
+        match std::fs::remove_file(&path) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+        let relay = Self {
+            socket: UnixDatagram::bind(&path)?,
+            dir: dir.to_owned(),
+            path,
+        };
+        std::fs::set_permissions(&relay.path, std::fs::Permissions::from_mode(0o600))?;
+        let socket = relay.socket.try_clone()?;
+        std::thread::spawn(move || {
+            let mut buffer = vec![0_u8; MAX_SPEECH_LINE_BYTES + 1];
+            loop {
+                match socket.recv(&mut buffer) {
+                    Ok(len) => {
+                        let line = String::from_utf8_lossy(buffer.get(..len).unwrap_or_default());
+                        if let Some(event) = parse(&line) {
+                            hear(event);
+                        }
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        Ok(relay)
+    }
+
+    /// Passes `request` to the voice, or becomes the voice.
+    ///
+    /// # Errors
+    /// The I/O error if neither works.
+    pub fn send(&self, request: &SpeechRequest) -> io::Result<Passed> {
+        pass(&self.socket, &self.dir, request)
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn pass(socket: &UnixDatagram, dir: &Path, request: &SpeechRequest) -> io::Result<Passed> {
     let line = encode(request);
-    let socket = UnixDatagram::unbound()?;
     socket.set_write_timeout(Some(HANDOVER_TIMEOUT))?;
     let deadline = Instant::now() + HANDOVER_TIMEOUT;
     loop {
@@ -171,7 +255,8 @@ mod tests {
         let mode = std::fs::metadata(socket_path(&dir.0))?.permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         let (tx, rx) = mpsc::channel();
-        own.listen(move |request| {
+        own.listen(move |request, answer| {
+            answer(&SpeechEvent::SampleEnded { id: 1 });
             let _ = tx.send(request);
         })?;
         UnixDatagram::unbound()?.send_to(b"junk", socket_path(&dir.0))?;
@@ -179,6 +264,22 @@ mod tests {
         assert!(matches!(pass_on(&dir.0, &SpeechRequest::Stop)?, Passed::On));
         let next = || rx.recv_timeout(Duration::from_secs(10));
         assert_eq!((next()?, next()?), (say("Hi."), SpeechRequest::Stop));
+
+        let (tell, told) = mpsc::channel();
+        let relay = Relay::new(&dir.0, move |event| {
+            let _ = tell.send(event);
+        })?;
+        let answers = relay.path.clone();
+        assert_eq!(
+            std::fs::metadata(&answers)?.permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(matches!(relay.send(&SpeechRequest::EndSample)?, Passed::On));
+        assert_eq!(next()?, SpeechRequest::EndSample);
+        let answer = told.recv_timeout(Duration::from_secs(10))?;
+        assert_eq!(answer, SpeechEvent::SampleEnded { id: 1 });
+        drop(relay);
+        assert!(!answers.exists());
         Ok(())
     }
 

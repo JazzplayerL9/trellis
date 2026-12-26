@@ -65,8 +65,9 @@ const SECOND: &str = r#"{"do":"say","text":"Then the second."}"#;
 const SILENCE: &str = r#"{"do":"stop"}"#;
 const BUILT_IN: &str = "[ai.voice]\nenabled = true\n";
 
-/// `[ai.voice]` with the fake engine; its "model" only has to exist.
-const LISTEN: &str = "[ai.voice]\nengine_command = [\"DIR/engine\"]\nmodel = \"DIR/heard\"\n";
+/// `[ai.voice]` with the fake engine; its "model" only has to exist. The chord opens the panel:
+/// what it does without is tested in `chat_panel/quiet.rs`.
+const LISTEN: &str = "[ai.workflow]\nprofile = \"standard\"\n[ai.voice]\nengine_command = [\"DIR/engine\"]\nmodel = \"DIR/heard\"\n";
 
 /// A second and a half of something that rises and falls like speech, as raw samples.
 fn speech() -> Vec<u8> {

@@ -31,19 +31,23 @@ ALLOW = {
     "trellis-rhai-host": {"trellis-proto"},
     "trellis-shot": {"trellis-client", "trellis-proto"},
     "trellis-speak": {"trellis-proto"},
+    "trellis-web": set(),
     "trellis-workbench": {"trellis-client", "trellis-mcp", "trellis-proto", "trellis-sandbox"},
     "trellis-lock": {"trellis-draw", "trellis-proto"},  # a program as well
     # Programs.
     "trellis-ai": {
-        "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot", "trellis-workbench",
+        "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot",
+        "trellis-speak",  # the note on tone of the chosen voice; not the speech model
+        "trellis-workbench",
     },
     "trellis-boot-guard": {"trellis-proto"},
     "trellis-comp": {"trellis-pointer", "trellis-proto"},
+    "trellis-settings": {"trellis-proto", "trellis-speak"},
     "trellis-shell": {
         "trellis-draw", "trellis-lock", "trellis-notify", "trellis-proto", "trellis-rhai-host",
         "trellis-tray",
     },
-    "trellis-supervisor": {"trellis-proto", "trellis-sandbox"},
+    "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},
 }
 
@@ -51,8 +55,8 @@ ALLOW = {
 # piece to a compositor, a toolkit or a model.
 ONLY = {
     "cadenzia": {"trellis-speak"},
-    "eframe": {"trellis-shell"},
-    "egui": {"trellis-shell"},
+    "eframe": {"trellis-settings", "trellis-shell"},
+    "egui": {"trellis-settings", "trellis-shell"},
     "harfrust": {"trellis-draw"},
     "landlock": {"trellis-sandbox"},
     "rhai": {"trellis-rhai-host"},

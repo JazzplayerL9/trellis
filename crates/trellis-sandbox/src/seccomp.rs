@@ -7,8 +7,12 @@
 //!   one pre-connected supervisor socket it inherited, but cannot open another connection to
 //!   any pathname or abstract socket (supervisor, Wayland, D-Bus, `PipeWire`, X11, keyring,
 //!   `ssh-agent`). `socketpair(2)` stays allowed: it can only connect a process to itself.
-//! - **No `AF_INET`/`AF_INET6` sockets** when [`NetworkAccess::Denied`], covering UDP, which
-//!   Landlock's network rules (TCP only) do not.
+//! - **No sockets at all but netlink** when [`NetworkAccess::Denied`]: Landlock's network rules
+//!   are about TCP only. That includes UDP, and families few think of that reach a network too
+//!   (`AF_SMC` falls back to TCP, `AF_VSOCK`, `AF_BLUETOOTH`).
+//! - **Only plain TCP sockets** with [`NetworkAccess::ConnectTo`]. Landlock allows them one
+//!   port, but does not look at MPTCP, nor at a connection made by sending
+//!   (`MSG_FASTOPEN`), so both are denied here.
 //! - **No `io_uring`**: its `IORING_OP_SOCKET`/`IORING_OP_CONNECT` operations never pass
 //!   through the `socket(2)` filter, so leaving it open would bypass the rules above.
 //! - **No `ptrace` or `process_vm_readv`/`process_vm_writev`.** Landlock already confines
@@ -40,6 +44,17 @@ pub const AF_UNIX: u64 = 1;
 pub const AF_INET: u64 = 2;
 /// `AF_INET6` from `<sys/socket.h>`.
 pub const AF_INET6: u64 = 10;
+/// `AF_NETLINK` from `<sys/socket.h>`: talks to the kernel, and lists network interfaces.
+pub const AF_NETLINK: u64 = 16;
+
+/// The bits of a socket's type that are not flags (`SOCK_TYPE_MASK` in `<linux/net.h>`).
+const SOCK_TYPE_MASK: u64 = 0xf;
+/// `SOCK_STREAM` from `<bits/socket_type.h>`.
+const SOCK_STREAM: u64 = 1;
+/// `IPPROTO_TCP` from `<netinet/in.h>`; 0 means the same for a stream.
+const IPPROTO_TCP: u64 = 6;
+/// `MSG_FASTOPEN` from `<bits/socket.h>`.
+const MSG_FASTOPEN: u64 = 0x2000_0000;
 
 /// `EPERM`, returned for every denied call.
 const EPERM: u32 = 1;
@@ -68,6 +83,13 @@ const BPF_RET_K: u16 = 0x06;
 #[cfg(target_arch = "x86_64")]
 mod nr {
     pub const SOCKET: i64 = 41;
+    pub const CONNECT: i64 = 42;
+    pub const ACCEPT: i64 = 43;
+    pub const SENDTO: i64 = 44;
+    pub const SENDMSG: i64 = 46;
+    pub const LISTEN: i64 = 50;
+    pub const ACCEPT4: i64 = 288;
+    pub const SENDMMSG: i64 = 307;
     pub const PTRACE: i64 = 101;
     pub const PROCESS_VM_READV: i64 = 310;
     pub const PROCESS_VM_WRITEV: i64 = 311;
@@ -76,13 +98,55 @@ mod nr {
     pub const IO_URING_REGISTER: i64 = 427;
 }
 
-/// The socket domains `policy` forbids creating.
-#[must_use]
-pub fn denied_socket_domains(network: NetworkAccess) -> Vec<u64> {
-    match network {
-        NetworkAccess::Denied => vec![AF_UNIX, AF_INET, AF_INET6],
-        NetworkAccess::Allowed => vec![AF_UNIX],
+/// One comparison of a system call's argument.
+#[cfg(target_arch = "x86_64")]
+fn argument(at: u8, op: SeccompCmpOp, value: u64) -> Result<SeccompCondition, SandboxError> {
+    SeccompCondition::new(at, SeccompCmpArgLen::Dword, op, value)
+        .map_err(|e| SandboxError::Seccomp(format!("condition: {e}")))
+}
+
+/// When all `conditions` hold, the call is denied.
+#[cfg(target_arch = "x86_64")]
+fn denied_if(conditions: Vec<SeccompCondition>) -> Result<SeccompRule, SandboxError> {
+    SeccompRule::new(conditions).map_err(|e| SandboxError::Seccomp(format!("rule: {e}")))
+}
+
+/// Which calls of `socket(domain, type, protocol)` are denied.
+#[cfg(target_arch = "x86_64")]
+fn socket_rules(network: NetworkAccess) -> Result<Vec<SeccompRule>, SandboxError> {
+    use SeccompCmpOp::{Eq, MaskedEq, Ne};
+    Ok(match network {
+        NetworkAccess::Denied => vec![denied_if(vec![argument(0, Ne, AF_NETLINK)?])?],
+        NetworkAccess::Allowed => vec![denied_if(vec![argument(0, Eq, AF_UNIX)?])?],
+        NetworkAccess::ConnectTo(_) => {
+            let mut rules = vec![
+                denied_if(vec![argument(0, Ne, AF_INET)?, argument(0, Ne, AF_INET6)?])?,
+                denied_if(vec![argument(2, Ne, 0)?, argument(2, Ne, IPPROTO_TCP)?])?,
+            ];
+            for kind in (0..=SOCK_TYPE_MASK).filter(|kind| *kind != SOCK_STREAM) {
+                rules.push(denied_if(vec![argument(
+                    1,
+                    MaskedEq(SOCK_TYPE_MASK),
+                    kind,
+                )?])?);
+            }
+            rules
+        }
+    })
+}
+
+/// The calls that can connect a TCP socket by sending, with the place of their flags.
+#[cfg(target_arch = "x86_64")]
+const SENDING: [(i64, u8); 3] = [(nr::SENDTO, 3), (nr::SENDMSG, 2), (nr::SENDMMSG, 3)];
+
+/// Adds to `rules` that nothing connects while sending, which Landlock does not see.
+#[cfg(target_arch = "x86_64")]
+fn no_fast_open(rules: &mut BTreeMap<i64, Vec<SeccompRule>>) -> Result<(), SandboxError> {
+    for (call, flags) in SENDING {
+        let fast = argument(flags, SeccompCmpOp::MaskedEq(MSG_FASTOPEN), MSG_FASTOPEN)?;
+        rules.insert(call, vec![denied_if(vec![fast])?]);
     }
+    Ok(())
 }
 
 /// Compiles the filter for `network` on the running architecture.
@@ -93,17 +157,82 @@ pub fn denied_socket_domains(network: NetworkAccess) -> Vec<u64> {
 /// this module splices the x32 guard behind (fail closed rather than mis-splice).
 #[cfg(target_arch = "x86_64")]
 pub fn build_filter(network: NetworkAccess) -> Result<BpfProgram, SandboxError> {
-    let err = |what: &str, e: &dyn std::fmt::Display| SandboxError::Seccomp(format!("{what}: {e}"));
-
-    let mut socket_rules = Vec::new();
-    for domain in denied_socket_domains(network) {
-        let condition = SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, domain)
-            .map_err(|e| err("socket condition", &e))?;
-        socket_rules.push(SeccompRule::new(vec![condition]).map_err(|e| err("socket rule", &e))?);
-    }
-
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    rules.insert(nr::SOCKET, socket_rules);
+    rules.insert(nr::SOCKET, socket_rules(network)?);
+    if matches!(network, NetworkAccess::ConnectTo(_)) {
+        no_fast_open(&mut rules)?;
+    }
+    compile(rules)
+}
+
+/// Compiles the filter for a process that keeps the sockets it has and gets no others.
+///
+/// On top of what every filter here denies: no `socket(2)` of any kind, and nothing that gives a socket
+/// another end. That is `connect(2)`, which can dissolve a TCP connection and make another one,
+/// the calls that can carry an address (`MSG_FASTOPEN` connects with one), and listening.
+/// `send(2)` and `write(2)` on a connected socket stay.
+///
+/// # Errors
+/// As [`build_filter`].
+#[cfg(target_arch = "x86_64")]
+pub fn build_sealed_filter() -> Result<BpfProgram, SandboxError> {
+    let err = |e: &dyn std::fmt::Display| SandboxError::Seccomp(format!("sendto rule: {e}"));
+    // `send(2)` is `sendto(2)` without an address, the fifth argument.
+    let with_address = SeccompCondition::new(4, SeccompCmpArgLen::Qword, SeccompCmpOp::Ne, 0)
+        .and_then(|condition| SeccompRule::new(vec![condition]))
+        .map_err(|e| err(&e))?;
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    rules.insert(nr::SENDTO, vec![with_address]);
+    for unconditional in [
+        nr::SOCKET,
+        nr::CONNECT,
+        nr::LISTEN,
+        nr::ACCEPT,
+        nr::ACCEPT4,
+        nr::SENDMSG,
+        nr::SENDMMSG,
+    ] {
+        rules.insert(unconditional, Vec::new());
+    }
+    compile(rules)
+}
+
+/// Compiles the filter for a process that makes its own TCP connections and has no other use
+/// for the internet ([`crate::dialing`]).
+///
+/// Only Unix, netlink and internet sockets can be made: a list of what is allowed, because others
+/// reach the network too (`AF_SMC` turns into TCP without Landlock seeing it). Internet sockets can
+/// only be TCP streams: every other type (UDP, raw) and every other protocol that is a stream too
+/// (MPTCP, SCTP) is refused, because Landlock's port rules do not see them. So is `MSG_FASTOPEN`,
+/// which connects without `connect(2)`.
+///
+/// # Errors
+/// As [`build_filter`].
+#[cfg(target_arch = "x86_64")]
+pub fn build_dialing_filter() -> Result<BpfProgram, SandboxError> {
+    use SeccompCmpOp::{Eq, MaskedEq, Ne};
+    let other = [AF_UNIX, AF_NETLINK, AF_INET, AF_INET6].map(|family| argument(0, Ne, family));
+    let mut sockets = vec![denied_if(other.into_iter().collect::<Result<_, _>>()?)?];
+    for family in [AF_INET, AF_INET6] {
+        for kind in (0..=SOCK_TYPE_MASK).filter(|kind| *kind != SOCK_STREAM) {
+            let kind = argument(1, MaskedEq(SOCK_TYPE_MASK), kind)?;
+            sockets.push(denied_if(vec![argument(0, Eq, family)?, kind])?);
+        }
+        sockets.push(denied_if(vec![
+            argument(0, Eq, family)?,
+            argument(2, Ne, 0)?,
+            argument(2, Ne, IPPROTO_TCP)?,
+        ])?);
+    }
+    let mut rules = BTreeMap::from([(nr::SOCKET, sockets)]);
+    no_fast_open(&mut rules)?;
+    compile(rules)
+}
+
+/// Compiles `rules` together with what every filter denies.
+#[cfg(target_arch = "x86_64")]
+fn compile(mut rules: BTreeMap<i64, Vec<SeccompRule>>) -> Result<BpfProgram, SandboxError> {
+    let err = |what: &str, e: &dyn std::fmt::Display| SandboxError::Seccomp(format!("{what}: {e}"));
     // An empty rule list matches the syscall unconditionally.
     for unconditional in [
         nr::PTRACE,
@@ -125,6 +254,25 @@ pub fn build_filter(network: NetworkAccess) -> Result<BpfProgram, SandboxError> 
     .map_err(|e| err("filter", &e))?;
     let program: BpfProgram = filter.try_into().map_err(|e| err("compile", &e))?;
     splice_x32_guard(program)
+}
+
+/// Builds the filter on architectures this crate does not support: always an error, so the
+/// launcher refuses to run a helper unsandboxed.
+///
+/// # Errors
+/// Always returns [`SandboxError::Seccomp`].
+#[cfg(not(target_arch = "x86_64"))]
+pub fn build_sealed_filter() -> Result<BpfProgram, SandboxError> {
+    build_filter(NetworkAccess::Denied)
+}
+
+/// Builds the filter on architectures this crate does not support: always an error.
+///
+/// # Errors
+/// Always returns [`SandboxError::Seccomp`].
+#[cfg(not(target_arch = "x86_64"))]
+pub fn build_dialing_filter() -> Result<BpfProgram, SandboxError> {
+    build_filter(NetworkAccess::Denied)
 }
 
 /// Builds the filter on architectures this crate does not support: always an error, so the
@@ -218,15 +366,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn denied_domains_always_include_unix_and_inet_only_when_network_denied() {
-        assert_eq!(
-            denied_socket_domains(NetworkAccess::Denied),
-            vec![AF_UNIX, AF_INET, AF_INET6]
-        );
-        assert_eq!(denied_socket_domains(NetworkAccess::Allowed), vec![AF_UNIX]);
-    }
-
-    #[test]
     fn x32_guard_sits_directly_after_the_arch_check() -> Result<(), Box<dyn std::error::Error>> {
         let program = build_filter(NetworkAccess::Denied)?;
         assert_eq!(program.get(..3), Some(expected_arch_prefix().as_slice()));
@@ -263,14 +402,27 @@ mod tests {
         ));
     }
 
+    /// Newer kernels refuse this through Landlock as well, so trying it out proves nothing there.
+    #[test]
+    fn with_one_port_nothing_connects_by_sending() -> Result<(), SandboxError> {
+        let looks = |program: &BpfProgram| {
+            let flags = program.iter().filter(|i| u64::from(i.k) == MSG_FASTOPEN);
+            flags.count()
+        };
+        assert!(looks(&build_filter(NetworkAccess::ConnectTo(443))?) >= SENDING.len());
+        assert!(looks(&build_dialing_filter()?) >= SENDING.len());
+        assert_eq!(looks(&build_filter(NetworkAccess::Denied)?), 0);
+        Ok(())
+    }
+
     #[test]
     fn network_policy_changes_the_compiled_program() -> Result<(), Box<dyn std::error::Error>> {
         let denied = build_filter(NetworkAccess::Denied)?;
         let allowed = build_filter(NetworkAccess::Allowed)?;
         assert_ne!(denied, allowed);
-        let mentions = |p: &BpfProgram, k: u64| p.iter().any(|i| u64::from(i.k) == k);
-        assert!(mentions(&denied, AF_INET6));
-        assert!(!mentions(&allowed, AF_INET6));
+        // The number also stands for a place in the call's data, which both read.
+        let mentions = |p: &BpfProgram| p.iter().filter(|i| u64::from(i.k) == AF_NETLINK).count();
+        assert_eq!(mentions(&denied), mentions(&allowed) + 1);
         Ok(())
     }
 }

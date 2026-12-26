@@ -15,9 +15,11 @@ use trellis_proto::{
 };
 use trellis_proto::{StateDelta, VoiceState};
 
+use crate::broker::presence::Owner;
+
 use crate::actions::ServingLink;
 use crate::broker::{SupervisorBroker, denied};
-use crate::confirm::{Asking, ConfirmingPanel};
+use crate::confirm::{Asking, ConfirmingPanel, ShownQuestion};
 use crate::error::SupervisorError;
 use crate::role_verify::RoleVerifier;
 
@@ -226,6 +228,8 @@ struct ClientSession {
     hello_done: bool,
     /// Its last accepted voice state was `Listening`.
     listening: bool,
+    /// Set once it said what the chat does.
+    chat: Option<Owner>,
     /// Peer PID captured from `SO_PEERCRED` at accept time.
     peer_pid: Option<i32>,
     /// How the role is established (claimed on the public socket, or fixed by us).
@@ -251,6 +255,7 @@ impl ClientSession {
             subscribed: false,
             hello_done: false,
             listening: false,
+            chat: None,
             peer_pid,
             binding,
             serving: None,
@@ -389,8 +394,24 @@ async fn respond(
             }
             resp
         }
-        (IpcRequest::ShowOffers { question, chat }, ClientRole::Shell) => {
-            match broker.show_offers(question, chat).await {
+        (IpcRequest::PublishChatPresence(chat), role) => {
+            let owner = *session.chat.get_or_insert_with(Owner::unique);
+            broker.publish_chat_presence(role, chat, owner).await
+        }
+        (
+            IpcRequest::ShowOffers {
+                question,
+                chat,
+                typed,
+            },
+            ClientRole::Shell,
+        ) => {
+            let shown = ShownQuestion {
+                token: question,
+                chat,
+                typed,
+            };
+            match broker.show_offers(shown).await {
                 Ok(panel) => {
                     session.confirming = Some(panel);
                     IpcResponse::Ok
@@ -488,17 +509,22 @@ async fn next_message(session: &mut ClientSession) -> SupervisorEvent {
 }
 
 async fn handle_client(stream: UnixStream, broker: SupervisorBroker, binding: ConnectionBinding) {
-    if serve_client(stream, &broker, binding).await {
+    let (listening, chat) = serve_client(stream, &broker, binding).await;
+    if listening {
         broker.voice_publisher_gone().await;
+    }
+    if let Some(chat) = chat {
+        broker.chat_publisher_gone(chat).await;
     }
 }
 
-/// Serves one connection to its end. Returns whether it left the voice state at `Listening`.
+/// Serves one connection to its end. Returns whether it left the voice state at `Listening`, and
+/// its name if it said what the chat does.
 async fn serve_client(
     stream: UnixStream,
     broker: &SupervisorBroker,
     binding: ConnectionBinding,
-) -> bool {
+) -> (bool, Option<Owner>) {
     let peer_pid = stream.peer_cred().ok().and_then(|cred| cred.pid());
     let mut session = ClientSession::new(binding, peer_pid);
     let (read_half, mut write_half) = stream.into_split();
@@ -519,7 +545,7 @@ async fn serve_client(
     if matches!(session.binding, ConnectionBinding::Assigned(_)) && broker.is_privacy_active().await
     {
         let _ = send_event(&mut write_half, &SupervisorEvent::PrivacyBlackoutDisconnect).await;
-        return false;
+        return (false, None);
     }
 
     loop {
@@ -545,7 +571,7 @@ async fn serve_client(
                             let _ = send_event(&mut write_half, &SupervisorEvent::PrivacyBlackoutDisconnect).await;
                             break;
                         }
-                        if send_event(&mut write_half, &SupervisorEvent::Delta(d)).await.is_err() {
+                        if send_event(&mut write_half, &SupervisorEvent::Delta(d.for_role(session.role))).await.is_err() {
                             break;
                         }
                     }
@@ -595,5 +621,5 @@ async fn serve_client(
             }
         }
     }
-    session.listening
+    (session.listening, session.chat)
 }

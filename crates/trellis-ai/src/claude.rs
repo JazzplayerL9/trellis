@@ -17,7 +17,7 @@
 //! steer the model, and reading files together with any way of sending text out (a fetched
 //! URL, a search query, a published artifact) would let it leak a private file; even a search
 //! query alone can carry what a screenshot showed. So neither is offered, by default or by
-//! configuration.
+//! configuration. What the user can turn on is [`crate::web_tool`], which takes no arguments.
 //!
 //! In a workshop chat ([`crate::workshop`]) the workshop's server takes the place of the
 //! desktop's; everything else here is the same.
@@ -69,7 +69,7 @@ use crate::mcp_config::{McpConfig, ServerEntry};
 use crate::mcp_server::SERVER_NAME;
 use crate::provider::{
     AiProvider, BrainEvent, DesktopServer, Outcome, Provider, ProviderError, SessionStore,
-    system_prompt,
+    system_prompt, with_tone,
 };
 use crate::run::{ProcessRun, ask_resuming, no_result, outcome_of, stream_process};
 use crate::watch::Watch;
@@ -120,6 +120,8 @@ pub struct ClaudeProvider {
     pub model: Option<String>,
     /// Tools the user puts up with although Trellis did not ask for them (`accept_tools`).
     pub accept_tools: Vec<String>,
+    /// The tone the user chose for replies, with its limits. A workshop chat does not have it.
+    pub tone: Option<String>,
 }
 
 impl ClaudeProvider {
@@ -132,6 +134,7 @@ impl ClaudeProvider {
             workshop: None,
             model: None,
             accept_tools: Vec::new(),
+            tone: None,
         }
     }
 
@@ -157,7 +160,10 @@ impl ClaudeProvider {
     /// What the model is told.
     fn prompt(&self) -> String {
         self.workshop.as_ref().map_or_else(
-            || system_prompt(&self.desktop.actions),
+            || {
+                let prompt = system_prompt(&self.desktop.actions, self.desktop.web);
+                with_tone(prompt, self.tone.as_deref())
+            },
             |workshop| workshop.prompt().to_owned(),
         )
     }
@@ -284,7 +290,7 @@ pub fn parse_line(line: &str) -> Vec<BrainEvent> {
 }
 
 /// The events in one line, already parsed.
-fn events_in(value: &Value) -> Vec<BrainEvent> {
+pub(crate) fn events_in(value: &Value) -> Vec<BrainEvent> {
     let str_at = |pointer: &str| {
         value
             .pointer(pointer)
@@ -389,6 +395,7 @@ mod tests {
                 args: vec!["--capture-socket".into(), "/run/x".into()],
                 question: None,
                 actions: Vec::new(),
+                web: false,
             },
         );
         let args = args_of(&provider, None);
@@ -461,6 +468,28 @@ mod tests {
         assert_eq!(after(&args, "--resume"), Some("abc"));
         assert_eq!(after(&args, "--model"), Some("opus"));
         Ok(())
+    }
+
+    #[test]
+    fn a_tone_comes_after_the_rules_and_not_in_a_workshop_chat() {
+        let desktop = DesktopServer {
+            program: "x".into(),
+            args: Vec::new(),
+            question: None,
+            actions: Vec::new(),
+            web: false,
+        };
+        let mut provider = ClaudeProvider::new("claude".into(), desktop);
+        let plain = provider.prompt();
+        provider.tone = Some("Dry.".to_owned());
+        assert_eq!(provider.prompt(), format!("{plain}\n\nDry."));
+        provider.workshop = Some(WorkshopServer {
+            program: "x".into(),
+            args: Vec::new(),
+            tools: Vec::new(),
+            question: None,
+        });
+        assert!(!provider.prompt().contains("Dry."));
     }
 
     #[test]

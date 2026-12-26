@@ -138,8 +138,8 @@ impl SessionStore {
     /// starts fresh everywhere.
     ///
     /// # Errors
-    /// The first I/O error from a file that exists but cannot be removed.
-    pub fn forget_all(&self) -> io::Result<()> {
+    /// As for [`crate::conversations::forget_all`]: not while a question is being answered.
+    pub fn forget_all(&self) -> Result<(), crate::conversations::BeginError> {
         crate::conversations::forget_all(&self.dir)
     }
 }
@@ -433,7 +433,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_store_keeps_one_conversation_per_provider() -> io::Result<()> {
+    fn the_store_keeps_one_conversation_per_provider() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("trellis-ai-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -485,7 +485,7 @@ mod tests {
         for provider in AiProvider::ALL {
             assert!(!store.file(provider).exists(), "{provider} forgotten");
         }
-        std::fs::remove_dir_all(dir)
+        Ok(std::fs::remove_dir_all(dir)?)
     }
 
     #[test]

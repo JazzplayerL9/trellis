@@ -1,6 +1,6 @@
 [package]
 name = "trellis-workbench"
-description = "Workshop chats: the MCP server that gives the AI one project folder and SolidCraft, and nothing else"
+description = "Workshop chats: the MCP server that gives the AI one project folder, SolidCraft and 3D printers, and nothing else"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,21 +15,28 @@ workspace = true
 name = "trellis-workbench-mcp"
 path = "src/bin/trellis_workbench_mcp.rs"
 
+[[bin]]
+name = "trellis-printer-link"
+path = "src/bin/trellis_printer_link.rs"
+
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
+httparse.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 trellis-client.workspace = true
 trellis-mcp.workspace = true
 trellis-proto.workspace = true
 trellis-sandbox.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 trellis-supervisor = { path = "../trellis-supervisor" }

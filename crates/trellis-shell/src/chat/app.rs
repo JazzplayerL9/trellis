@@ -36,7 +36,7 @@ use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal};
 
 use trellis_proto::confirm::{Decision, Offer, random_question_token};
 
-use super::confirm::{Card, ConfirmMessage, Link, is_late};
+use super::confirm::{Asked, Card, ConfirmMessage, Link, is_late};
 use super::control::{Claim, Heard, Instance};
 use super::editor::MAX_INPUT_BYTES;
 use super::hold::{Hold, why_no_click};
@@ -46,10 +46,12 @@ use super::layout::Fonts;
 use super::listen::publish::Listening;
 use super::listen::{Event, Listener};
 use super::listening::{Held, Talk, Undumpable, listener};
-use super::model::{ChatModel, Phase};
+use super::model::{Ask, ChatModel, Phase};
 use super::offer::Clock;
+use super::presence::Presence;
+use super::quiet::Quiet;
 use super::render::{Hit, HitArea, View, render};
-use super::resident::SPEAK_COMMAND_ENV;
+use super::resident::{SPEAK_COMMAND_ENV, VoiceNews};
 use super::runner::{Run, RunMessage, ai_program, own_program};
 use super::settings::Settings;
 use super::voice::Speaker;
@@ -113,8 +115,8 @@ pub(super) enum Incoming {
     Unmuted(bool),
     /// What a memory command (undo) said.
     Memory(String),
-    /// Why the built-in voice cannot speak.
-    VoiceProblem(String),
+    /// From the built-in voice.
+    Voice(VoiceNews),
 }
 
 /// The open panel's surface.
@@ -216,6 +218,8 @@ pub(super) struct App {
     pub(super) hold: Hold,
     /// When the spoken message under way, or the last one, began.
     pub(super) talk_since: Option<Instant>,
+    /// Talking without the window.
+    pub(super) quiet: Quiet,
 }
 
 impl App {
@@ -251,12 +255,14 @@ impl App {
         }
     }
 
-    fn open(&mut self) {
+    pub(super) fn open(&mut self) {
         if self.panel.is_some() {
             return;
         }
         self.load_look();
-        if let Err(why) = self.speaker.prepare(&self.settings.voice) {
+        if self.settings.workflow.panel_speaks()
+            && let Err(why) = self.speaker.prepare(&self.settings.voice)
+        {
             self.model.set_notice(&why);
         }
         // Looked at before the first frame, which then says where a question goes.
@@ -320,6 +326,7 @@ impl App {
         self.areas.clear();
         self.keyboard.release_all();
         self.speaker.stop();
+        self.quiet.end();
         self.hold.lift();
         self.cancel_talk();
         self.model.clear_notice();
@@ -345,10 +352,8 @@ impl App {
                     self.dirty = true;
                 }
             }
-            Incoming::VoiceProblem(why) => {
-                self.model.set_notice(&why);
-                self.dirty = true;
-            }
+            Incoming::Voice(VoiceNews::Problem(why)) => self.voice_failed(&why),
+            Incoming::Voice(VoiceNews::Silent) => self.speaker.silent(),
         }
     }
 
@@ -356,7 +361,9 @@ impl App {
         if let Some(on) = signal.blackout {
             self.set_blackout(on, sure);
         }
+        self.quiet.locked = signal.locked.unwrap_or(self.quiet.locked);
         if signal.locked == Some(true) {
+            self.quiet.hush();
             self.stop_run();
             self.close();
             return;
@@ -364,14 +371,13 @@ impl App {
         match signal.action {
             ChatAction::Toggle if self.panel.is_some() => self.close(),
             ChatAction::Toggle => self.open(),
+            // Without a window there is nothing in the way.
+            ChatAction::Hide if self.panel.is_none() => {}
             ChatAction::Hide => self.close(),
-            ChatAction::Talk => {
-                self.open();
-                self.talk(Talk::Chord);
-            }
+            ChatAction::Talk => self.chord_down(),
             ChatAction::TalkEnd => {
                 let held = signal.held_ms.map(u64::from);
-                self.talk(Talk::Release(held.map(Duration::from_millis)));
+                self.chord_up(held.map(Duration::from_millis));
             }
             ChatAction::TalkKeep => self.keep_talk(),
             ChatAction::TalkDrop => {
@@ -387,6 +393,7 @@ impl App {
         if on {
             self.stop_run();
             self.speaker.stop();
+            self.quiet.hush();
             self.cancel_talk();
         }
         if on && !sure {
@@ -414,10 +421,12 @@ impl App {
         match message {
             RunMessage::Event(event) => {
                 // Not while the user talks: the microphone would hear it.
-                let open = self.panel.is_some() && !self.listener.is_active();
+                let free = !self.listener.is_active();
+                let audible = free && self.speaks();
+                self.note_failure(&event);
                 // A stopped reply may still have events under way.
                 let mut spoken = if self.model.phase() == Phase::Running {
-                    self.speaker.hear(&self.settings.voice, &event, open)
+                    self.speaker.hear(&self.settings.voice, &event, audible)
                 } else {
                     Ok(())
                 };
@@ -425,16 +434,17 @@ impl App {
                 let reply = self.model.apply(event);
                 self.follow_conversation();
                 if let Some(reply) = reply
-                    && open
+                    && audible
                     && spoken.is_ok()
                 {
                     spoken = self.speaker.say(&self.settings.voice, &reply);
                 }
                 if let Err(why) = spoken {
-                    self.model.set_notice(&why);
+                    self.voice_failed(&why);
                 }
-                if !open || self.card.is_some() {
-                    // Nobody saw the note appear, or Ctrl+Enter belongs to the proposal.
+                let shown = self.panel.is_some() || self.is_quiet();
+                if !(free && shown) || self.card.is_some() {
+                    // The panel was closed meanwhile, or Ctrl+Enter belongs to the proposal.
                     self.model.end_offer();
                 }
             }
@@ -442,6 +452,7 @@ impl App {
                 self.dirty = true;
                 self.run = None;
                 self.model.run_ended(&why);
+                self.answer_ended();
                 self.end_question_if_done();
                 self.recheck_thread();
             }
@@ -490,10 +501,14 @@ impl App {
             return;
         }
         self.model.set_reply_hidden(true);
+        if let Some(card) = &self.card {
+            self.model.saw_card(&card.what().card_text());
+        }
         // From now on Ctrl+Enter is for the proposal alone, also after it went away again.
         self.model.end_offer();
         // What it goes on to say could talk the user into it.
         self.speaker.mute_reply();
+        self.call_for_approval();
     }
 
     fn on_confirm(&mut self, id: u64, message: ConfirmMessage) {
@@ -510,14 +525,17 @@ impl App {
                 {
                     // It may be the settings that took it away.
                     self.read_settings();
-                    let why = self
-                        .settings
-                        .why_gone(card.what().group(), card.expired(Clock::now()));
+                    let expired = card.expired(Clock::now());
+                    if expired {
+                        self.model.note_expired();
+                    }
+                    let why = self.settings.why_gone(card.what().group(), expired);
                     self.model.set_notice(why);
                 }
                 self.end_question_if_done();
             }
             ConfirmMessage::Opened(name) => self.model.note_opened(&name),
+            ConfirmMessage::Web(event) => self.model.note_web(&event),
             ConfirmMessage::Answered(result) => {
                 match result {
                     Ok(report) => self.model.set_notice(&report.summary),
@@ -654,14 +672,17 @@ impl App {
             return;
         };
         self.read_settings();
+        self.quiet.sent(self.is_quiet());
         self.speaker.new_reply();
-        if let Err(why) = self.speaker.prepare(&self.settings.voice) {
+        if self.speaks()
+            && let Err(why) = self.speaker.prepare(&self.settings.voice)
+        {
             self.model.set_notice(&why);
         }
         self.view.scroll_to_end();
         self.runs += 1;
         self.follow_conversation();
-        self.link = self.open_link(ask.workshop.is_some());
+        self.link = self.open_link(&ask);
         let sender = self.sender.clone();
         let question = self.link.as_ref().map(Link::token);
         let started = Run::start(&self.ai, self.runs, &ask, question, move |id, message| {
@@ -686,15 +707,24 @@ impl App {
     }
 
     /// The line for what the AI asks the user, and the documents it opens, in the run that starts
-    /// now: if the user allows commands or documents, and always in a workshop chat, whose steps
+    /// now: if the user allows commands, documents or web lookups, and always in a workshop chat, whose steps
     /// need approval.
-    fn open_link(&self, in_workshop: bool) -> Option<Link> {
+    fn open_link(&self, ask: &Ask) -> Option<Link> {
+        let in_workshop = ask.workshop.is_some();
         if !self.settings.asks() && !in_workshop {
             return None;
         }
         let socket = trellis_proto::runtime_paths::default_supervisor_socket_path().ok()?;
         let (sender, id) = (self.sender.clone(), self.runs);
-        Link::open(socket, self.chat.1.clone(), move |message| {
+        let asked = Asked {
+            chat: self.chat.1.clone(),
+            typed: if self.settings.web && !in_workshop {
+                ask.lookup.clone()
+            } else {
+                Vec::new()
+            },
+        };
+        Link::open(socket, asked, move |message| {
             let _ = sender.send(Incoming::Confirm(id, message));
         })
     }
@@ -740,7 +770,7 @@ impl App {
         });
     }
 
-    fn stop_run(&mut self) {
+    pub(super) fn stop_run(&mut self) {
         self.end_question();
         if self.model.stop()
             && let Some(run) = &self.run
@@ -1050,6 +1080,9 @@ impl App {
             let run = Hit::Run(card.id());
             card.drawn(now, self.areas.iter().any(|a| a.hit == run));
         }
+        if !self.model.blackout() {
+            self.quiet.seen();
+        }
         if self.card.is_none() && !self.model.blackout() {
             self.model.thread.shown();
         }
@@ -1062,6 +1095,7 @@ impl App {
 /// `trellis-shell --chat`: becomes the display's chat panel and opens it, or toggles the one
 /// already running and returns.
 ///
+/// `talk`: it was started for `Super+Ctrl+Space`, and what to do comes from the compositor.
 /// `blackout` says whether Privacy Blackout is on, if the caller knows.
 ///
 /// # Errors
@@ -1070,9 +1104,14 @@ impl App {
 pub fn run_chat_panel(
     wayland_socket: Option<&Path>,
     blackout: Option<bool>,
+    talk: bool,
 ) -> Result<(), ChatError> {
     let request = ChatSignal {
-        action: ChatAction::Toggle,
+        action: if talk {
+            ChatAction::Status
+        } else {
+            ChatAction::Toggle
+        },
         blackout,
         locked: None,
         held_ms: None,
@@ -1113,12 +1152,19 @@ pub fn run_chat_panel(
         })
         .map_err(|e| ChatError::Loop(e.to_string()))?;
     app.on_signal(request);
+    // With a window, it comes even if the keys are up again before there was anybody to tell.
+    if talk {
+        app.read_settings();
+        if app.settings.workflow.chord().window {
+            app.open();
+        }
+    }
     app.forget_threads_hourly();
 
     let result = loop {
-        let (offer, thread) = (app.offer_wait(), app.thread_wait());
+        let (offer, thread, quiet) = (app.offer_wait(), app.thread_wait(), app.show_presence());
         let wait = app.draw_if_due().or_else(|| app.idle_wait());
-        let wait = [wait, offer, thread].into_iter().flatten().min();
+        let wait = [wait, offer, thread, quiet].into_iter().flatten().min();
         if let Err(err) = event_loop.dispatch(wait, &mut app) {
             break Err(ChatError::Loop(err.to_string()));
         }
@@ -1148,11 +1194,12 @@ fn connect(
     let problems = sender.clone();
     let speaker = Speaker::new(
         own_program("trellis-speak", SPEAK_COMMAND_ENV),
-        Arc::new(move |why| {
-            let _ = problems.send(Incoming::VoiceProblem(why));
+        Arc::new(move |news| {
+            let _ = problems.send(Incoming::Voice(news));
         }),
     );
     let listener = listener(&sender);
+    let supervisor = trellis_proto::runtime_paths::default_supervisor_socket_path()?;
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -1200,6 +1247,7 @@ fn connect(
         held: Held::default(),
         hold: Hold::default(),
         talk_since: None,
+        quiet: Quiet::new(Presence::new(supervisor)),
     };
     // Seats, keyboard and output scale first, so the first frame is right and gets the focus.
     for _ in 0..2 {

@@ -19,14 +19,14 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use trellis_proto::ai_events::AiEvent;
 use trellis_proto::ai_voice_config::{AiVoiceConfig, VOICE_TEXT_PLACEHOLDER};
 
 use super::group::Group;
 use super::markdown::{Block, Inline, parse};
-use super::resident::{Report, Resident};
+use super::resident::{Report, Resident, time_to_say};
 use super::sentences::Narrator;
 
 /// Longest utterance, in characters.
@@ -129,7 +129,8 @@ fn argv(command: &[String], text: &str, home: Option<&str>) -> Option<(String, V
 /// Speaks one reply at a time.
 #[derive(Debug)]
 pub struct Speaker {
-    current: Option<(Group, std::process::Child)>,
+    /// The user's own command, and until when it speaks at most: nothing tells when it is done.
+    current: Option<(Group, std::process::Child, Instant)>,
     resident: Resident,
     narrator: Narrator,
     /// The rest of this reply is not spoken.
@@ -230,14 +231,45 @@ impl Speaker {
             // At most a few KB, which a pipe always takes without waiting.
             let _ = stdin.write_all(text.as_bytes());
         }
-        self.current = Some((group, child));
+        self.current = Some((group, child, Instant::now() + time_to_say(&text)));
         Ok(())
+    }
+
+    /// Speaks a sentence of the panel's own after what was said before, also when the reply is
+    /// muted. `text` must never come from the AI.
+    ///
+    /// # Errors
+    /// A sentence if nothing can speak.
+    pub fn tell(&mut self, config: &AiVoiceConfig, text: &'static str) -> Result<(), String> {
+        if !config.enabled {
+            return Ok(());
+        }
+        if config.is_built_in() {
+            return self.resident.say(text);
+        }
+        let muted = std::mem::replace(&mut self.muted, false);
+        let said = self.say(config, text);
+        self.muted = muted;
+        said
+    }
+
+    /// The built-in voice says that everything has been heard.
+    pub fn silent(&mut self) {
+        self.resident.silent();
+    }
+
+    /// Until when it speaks at most; `None` if it is silent. A guess for the user's own command.
+    #[must_use]
+    pub fn speaks_until(&self) -> Option<Instant> {
+        let own = self.current.as_ref().map(|(_, _, until)| *until);
+        own.filter(|until| *until > Instant::now())
+            .or_else(|| self.resident.speaks_until())
     }
 
     /// Falls silent, if it was speaking.
     pub fn stop(&mut self) {
         self.resident.stop();
-        if let Some((group, mut child)) = self.current.take() {
+        if let Some((group, mut child, _)) = self.current.take() {
             group.stop(Duration::from_millis(500));
             std::thread::spawn(move || {
                 let _ = group.wait(&mut child);

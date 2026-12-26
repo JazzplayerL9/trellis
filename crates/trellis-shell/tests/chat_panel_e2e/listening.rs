@@ -223,7 +223,7 @@ impl Harness {
     }
 
     /// The panel must have nothing left over from listening: no process, no file with sound.
-    fn assert_clean(&self) {
+    pub(super) fn assert_clean(&self) {
         for pid in self.lines("mic").iter().chain(&self.lines("engine-pid")) {
             assert!(wait_until(|| !running(pid)), "{pid} still runs");
         }

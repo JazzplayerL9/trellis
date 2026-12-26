@@ -23,7 +23,7 @@ Contents: [look](#look) · [day and night](#day-and-night) · [display](#display
 [bar](#bar) · [tiling](#tiling) · [input](#input) · [window rules](#window-rules) ·
 [launcher](#launcher) · [notifications](#notifications) · [system tray](#system-tray) ·
 [lock, screen and stay-awake](#lock-screen-and-stay-awake) · [startup programs](#startup-programs) ·
-[AI](#ai) · [spoken replies](#spoken-replies) · [Workshop](#workshop) · [MCP servers](#mcp-servers) ·
+[AI](#ai) · [web lookups](#web-lookups) · [spoken replies](#spoken-replies) · [Workshop](#workshop) · [MCP servers](#mcp-servers) ·
 [keys without an effect](#keys-without-an-effect) · [diagnostics](#diagnostics)
 
 ## Look
@@ -384,7 +384,8 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
     The panel reads the setting again while it is open.
   - **In a terminal** `trellis-ai ask` does the same and says so. `--continue` goes on with the
     last conversation, `--previous` goes back to the one before, `--fresh` starts a new one, and
-    `--new` (like `trellis-ai new` and `Ctrl+N`) also forgets the others.
+    `--new` (like `trellis-ai new` and `Ctrl+N`) also forgets the others. It is refused while another
+    question is still being answered.
   - **A workshop chat** belongs to its project folder and does not end by itself; `Ctrl+N` starts
     it afresh.
   - **What is kept.** One conversation besides the current one, on this computer, for 24 hours
@@ -457,6 +458,57 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
 
 What the AI can see and do is described under
 [Security and privacy](../README.md#security-and-privacy) in the README.
+
+## Web lookups
+
+The AI can look something up on the web to answer a question you type in the chat panel. This is
+off until you name a search:
+
+```toml
+[ai.web]
+search = "claude"       # "off" (default) or "claude"; anything else is an error that lists these
+```
+
+It counts from your next question on, also in an open panel, and does not depend on which AI
+answers: Gemini or a local model can use it as well.
+
+- **What is looked up is what you typed**, never words of the AI's choosing: your message and up to two
+  before it, 600 characters at most, and only messages typed key by key in the panel. Nothing you
+  pasted, said or recalled goes in, nor a message with a number or code in it that the panel showed you
+  first, in a reply, a proposal or a notice. (Numbers in other windows and in documents the AI opened are not known to it.) The AI can only say *that* something should be looked up. It has seen your screen and your
+  notes, so it gets no say in the words.
+- **The panel shows it all**: whose search it is, where the words go, the words, and the pages found.
+- **`claude`** is the search built into Claude Code, and runs at Anthropic. A separate Claude run, which
+  knows nothing but those messages and the date, chooses the search words, so Trellis can show
+  them only once they are sent, and Anthropic's side may word them a little differently again. You need Claude
+  Code installed and signed in. The search is not saved among your Claude conversations. Anthropic says that web searches count toward your usage
+  limits; how much one search counts is not documented.
+- **A page whose address you type** is opened instead of searching for it. Trellis fetches it itself: only `https`, only addresses
+  on the public internet and not in your own network, without cookies or anything about you, at most 5 MB and 15 seconds. It can
+  read plain pages; one that needs a login or builds itself with scripts comes out empty. The site sees your internet address, as with
+  a browser. This needs `curl`.
+- **Limits:** two lookups for each question, three searches in one, 100 seconds. Stop, a new question, closing
+  the panel, the lock screen, Privacy Blackout and `search = "off"` end one that is running.
+- **Afterwards the AI is on a shorter leash**, because a page can hold instructions meant for it. For as
+  long as that conversation goes on, also when you come back to it after a break: every document it wants to open asks you first, whatever you allowed before;
+  it cannot close windows; it starts only applications installed for the whole system, not ones from
+  your home folder; and it does at most six things on the desktop for each question. Commands ask you every time anyway.
+- **Not in workshop chats**, and not in `trellis-ai ask` in a terminal.
+
+**How to add a provider** (for developers). The rules above are kept outside the provider, so a new
+one is small:
+
+1. Add its name to `SearchChoice` in `crates/trellis-proto/src/ai_web_config.rs`.
+2. Implement `SearchProvider` (`crates/trellis-supervisor/src/web/search.rs`): `about()` says whose it is, where the
+   words go, and whether Trellis knows them *before* they are sent (it sends them itself, as with Brave,
+   Mojeek or SearXNG) or only *afterwards* (as with Claude); `search()` returns text and pages, or a reason.
+   Register it in `WebDesk::installed`.
+3. Add it to `KINDS` in `crates/trellis-ai/tests/web_lookup_e2e.rs`: it has to pass the same tests.
+4. Say here where the words go and what it costs.
+
+No provider needs a key yet. One that does must not take it from `trellis.toml`, which the AI can see on the
+screen: it belongs in a file of its own, `~/.config/trellis/keys/NAME`, readable only by you, read by
+Trellis's supervisor alone, and never shown in logs, answers or errors.
 
 ## AI memory
 
@@ -562,6 +614,49 @@ kept widgets all appear on the screen, those past the 32nd are listed as closed,
 are listed as closed too. Nothing is lost at once, but while it runs it only keeps the 100
 most recently closed widgets and does not spare the ones that were in your tools.
 
+## How the AI answers
+
+`Super+Ctrl+Space` talks to the AI without opening its window: hold it, speak, let go, and the
+answer is read aloud. The keyboard stays with your window and nothing moves. The bar says in one
+word what goes on, in the place of the AI's name, and a click on it opens the chat:
+
+| Bar | Meaning |
+| :-- | :-- |
+| "Listening" (a coloured mark of its own) | the microphone is open |
+| "Thinking", "Speaking" | it works on the answer, or reads it aloud |
+| "Answer" | there is an answer you have not looked at |
+| "Needs you" | something waits in the chat: an approval, or words that were not sent |
+
+What was understood stands in the bar for a few seconds. If that is wrong, tap the same keys: a tap
+stops the answer and the voice. (Escape does so only in the open panel; otherwise it belongs to your
+window.) The whole conversation is in the panel (`Super+Space`), also halfway through an answer.
+
+```toml
+[ai.workflow]
+profile = "quiet"     # or "standard" or "silent"
+
+[ai.workflow.chord]   # Super+Ctrl+Space with the panel closed; each line overrides the profile
+window = false        # open the panel; it then behaves as in [ai.workflow.panel]
+speak = true          # read the answer aloud
+approval = "say"      # when something needs your yes: "say" so, only "mark" the bar, or "open" the panel
+
+[ai.workflow.panel]   # typed or spoken in the open panel
+speak = true
+```
+
+| Profile | Opens a window | Reads answers aloud | Needs your approval | Panel reads aloud |
+| :-- | :-- | :-- | :-- | :-- |
+| `quiet` | no | yes | says so | yes |
+| `standard` | yes | yes | opens the panel | yes |
+| `silent` | no | no | marks the bar | no |
+
+Nothing is read aloud while `[ai.voice] enabled` is off; the marks in the bar are always there. A
+change counts from the next time you talk or ask.
+
+Some things are not settings: an open microphone is always shown, an approval is always given by
+hand on the card in the panel, never by voice, and the lock and Privacy Blackout end all of this. A
+proposal waits five minutes; the chat says so if it has expired.
+
 ## Spoken replies
 
 ```toml
@@ -570,12 +665,68 @@ enabled = false
 command = []                    # empty: the built-in voice; or e.g. ["espeak-ng", "--stdin"]
 ```
 
-The built-in voice (`trellis-speak`) runs the Kokoro model through the `cadenzia` library on this
-computer. It needs the two model files, which Trellis does not download: `kokoro-v1.0.int8.onnx`
-and `voices-v1.0.bin`, in `$CADENZIA_MODEL_DIR` or `~/.cache/cadenzia/kokoro-v1.0`. The
-[cadenzia documentation](https://crates.io/crates/cadenzia) says where to get them. Voice and speed
-are set in `~/.config/cadenzia/say.conf`, pronunciations in `lexicon.tsv` beside it. Units after a
-number are spelled out by themselves: `0.4mm` as "0.4 millimeters", `0.005 in` as "5 thou".
+The built-in voice (`trellis-speak`) runs the Kokoro model on this computer, through the `cadenzia`
+library.
+
+**Choose a voice:** open "Trellis Settings" (`trellis-settings`) and click one. It is chosen, saved
+and heard. If the voice's files are missing, the page has a button that downloads them (120 MB, once,
+from github.com) and checks them; `trellis-voice-setup --speak` does the same in a terminal. Type a
+sentence of your own in the box and press Enter to hear it; Enter again, "Stop" or Esc ends it.
+"Advanced" has every value. Each change is saved at once and heard, "Undo" takes back one after the
+other, and "Reset" sets a value back to how it came.
+
+The same in a terminal, without the rest of Trellis:
+
+```sh
+trellis-speak list                       # the voices; a star marks the one that speaks
+trellis-speak sample cheerleader         # hear one; part of the name is enough
+trellis-speak sample radio "Good night." # with a sentence of your own
+trellis-speak use cheerleader            # speak with it from now on
+trellis-speak show                       # its values, what they do and their limits
+trellis-speak set speed 1.1              # change one; "reset speed" or "reset" takes it back
+trellis-speak save "Evening"             # keep it under a name of your own; also rename, delete
+trellis-speak undo
+```
+
+A running voice follows from its next sentence on. All of this is kept in
+`~/.config/trellis/voices.toml`, which can be edited too. It holds only what differs from the voices
+that come with Trellis, and a file with a mistake in it changes nothing:
+
+```toml
+active = "Evening"
+
+[voices.PeppyCheerleader]                # one that comes with Trellis, changed
+speed = 1.1
+
+[voices.Evening]                         # one of your own
+based_on = "LateNightRadio"
+mix = [{ voice = "am_michael", amount = 0.3 }]
+```
+
+| Value | From, to | What it does |
+| :-- | :-- | :-- |
+| `voice` | | Who speaks, one of the model's 54 voices, such as `af_bella` |
+| `mix` | up to 3, each 0 to 1 | Other voices blended in |
+| `speed` | 0.5 to 2 | 1 is natural |
+| `pauses` | 0 to 3 | Length of the pauses; 1 is usual |
+| `loudness` | -30 to -12 | Volume in dB; -14 is louder than -20 |
+| `accent` | `own`, `american`, `british` | How words are pronounced |
+| `flatness`, `metal`, `chorus` | 0 to 1 | The robot effect: no melody, a metal box, several voices. All 0 is off, and leaves the sound untouched |
+
+**Way of talking.** Most voices also have a short note about tone, such as "Low-key and smooth, like a
+late-night radio host". It is only shown until you switch on "The AI talks this way, too"; then it is
+added to the AI's instructions, for Claude, Gemini and a local model, from your next message on. The
+page shows the exact words, and you can write your own (300 characters, one line). The AI is told that
+the note is about tone only, and that facts, numbers, warnings, errors, approvals and safety are said
+plainly. An AI may not always keep to that; approval cards and permissions do not depend on it.
+Workshop chats and Conjure never get the note. No command sets the note or the switch; only `undo` can bring back what you had before. In the file
+they are `style` in a voice and `ai_talks_this_way` at the top.
+
+If you have a `~/.config/cadenzia/say.conf` (arguments of cadenzia's `speak`, one per line), its voice
+goes on speaking until you choose another, and is in the list as "My voice". Trellis never writes to
+that file. Its `--model`, `--voices` and `--threads` count whichever voice is chosen. Pronunciations
+are in `lexicon.tsv` beside it. Units after a number are spelled out by themselves: `0.4mm` as "0.4
+millimeters", `0.005 in` as "5 thou".
 
 With a `command`, that program is run for each finished reply instead. An argument that is
 exactly `{text}` is replaced by the text; without one the text goes to its standard input.
@@ -583,15 +734,16 @@ exactly `{text}` is replaced by the text; without one the text goes to its stand
 ### Talking to the AI
 
 Hold `Super+Ctrl+Space`, or `Ctrl+Space` or the "Hold to talk" button in the chat panel, speak, and
-let go. The microphone is open only while you hold; the panel and the bar show "Listening" for that
+let go. The first works everywhere and opens no window ([How the AI answers](#how-the-ai-answers)).
+The microphone is open only while you hold; the panel and the bar show "Listening" for that
 long, and without `trellis-supervisor`, which tells the bar, it is not opened. The sound is never
 written to a file and never leaves the computer: `whisper-cli` turns it into text on the processor.
 
 Only letting go sends the text. The lock, Privacy Blackout and switching to another terminal end
 the recording and drop what was said. The power menu, another window taking the keyboard and the
 limit of one minute end it too, and leave the text in the message box until you press Enter. If
-there is text in the box already, typed or left from such an end, what you say is added to it and
-Enter sends it all.
+there is text in the box already, typed or left from such an end, what you say in the panel is added
+to it and Enter sends it all; what you say without the panel is a question of its own.
 
 No spoken word approves a command the AI proposes. While one waits, what you say is put in the box
 and not sent, and approving takes a click or Ctrl+Enter after you have let go of all keys.
@@ -677,6 +829,31 @@ SolidCraft does not start without a systemd user session and a process namespace
 such namespaces (`kernel.apparmor_restrict_unprivileged_userns`); Arch Linux allows them.
 The format is described in
 [`crates/trellis-mcp/src/config.rs`](../crates/trellis-mcp/src/config.rs).
+
+## 3D printers
+
+`~/.config/trellis/printers.toml` lists the 3D printers a workshop chat may use: those that run
+Klipper with Moonraker. Copy it from [`printers.example.toml`](./printers.example.toml) and put in the
+IP address of each. A printer's name there is what you and the AI call it. The file is read when a
+question is asked.
+
+| Key | Default | |
+| :-- | :-- | :-- |
+| `address` | | An IP address in your own network (a private range). Names are refused. |
+| `port` | `7125` | Moonraker's port. |
+| `api_key` | none | If Moonraker wants one. Then the file must be readable by you only (`chmod 600`). |
+| `limits.nozzle_max` | `250` | Degrees Celsius, 320 at most. |
+| `limits.bed_max` | `100` | Degrees Celsius, 130 at most. |
+| `limits.move_max` | `10` | Millimetres for one move, on each axis; 100 at most. |
+| `limits.nozzle_above_bed` | `5` | Millimetres the nozzle stays above the bed after a move. |
+
+The limits hold for what the AI does and for the files it copies or prints, also when you say yes. Your
+own prints are not affected.
+
+A file the AI copies or prints may hold only the commands slicers write for Klipper, with ordinary
+values, and the macros your printer has, 6 different ones at most, as the card shows a call of each. If
+a file of yours is refused, the answer names the command.
+You can still print it yourself.
 
 ## Keys without an effect
 
