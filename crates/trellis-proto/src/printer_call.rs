@@ -330,8 +330,8 @@ impl PrintFile {
             card.facts.push((std::mem::take(&mut label), own.row(each)));
         }
         card.warnings.push(
-            "Its macros run with values from the file and can move, heat or switch whatever the \
-             printer's owner wrote them to.",
+            "Its macros take values from the file and can move, heat or switch whatever their \
+             owner wrote them to.",
         );
     }
 }
@@ -453,8 +453,7 @@ impl PrinterCall {
             } => {
                 does.describe(*origin, *minutes, card);
                 card.warnings.push(
-                    "It heats and moves by itself until it is done. Look that the bed is empty, \
-                     and stay near. Trellis did not check its moves.",
+                    "Look that the bed is empty, and stay near. Trellis did not check its moves.",
                 );
             }
             PrinterAct::Pause { job } => {
