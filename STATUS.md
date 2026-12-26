@@ -6,7 +6,7 @@ word, are in the [session log archive](./docs/SESSION_LOG_ARCHIVE.md).
 
 ---
 
-## Current state (2026-12-25)
+## Current state (2026-12-26)
 
 Trellis runs as the author's daily desktop on one Arch Linux laptop. `dev` holds everything below;
 `main` was brought up to `dev` on 2026-12-25, after a full `verify.sh`, a green CI run, a morning's
@@ -14,13 +14,12 @@ use on the laptop, and `cargo mutants` and Miri on the parts listed under Sessio
 
 ## Active Work in Progress
 
-Being built on branches, not in `dev`:
+Nothing is being built on a branch right now. Started or agreed:
 
-- 3D printers in workshop chats, against stand-ins only
-- Talking to the AI without its panel opening
+- 3D printers in workshop chats: in `dev`, tried against stand-ins only; guided set-up and slicing are not started
 - Daily-driver track, in this order: screenshots of an area; screen sharing; configurable keys and keyboard layouts; touch and gestures, then fractional scaling
-- A plan for using Trellis in pieces, including standard protocols for workspaces and windows (`ext-workspace-v1`), so that the shell runs on other compositors
-- Web search for the AI
+- Using Trellis in pieces: the first steps are in `dev`. Still to do, among others: standard protocols for workspaces and windows (`ext-workspace-v1`), so that the shell runs on other compositors
+- Web search for the AI: in `dev` for typed questions; spoken ones are refused for now
 
 ## Completed
 
