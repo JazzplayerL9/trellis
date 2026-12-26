@@ -11,7 +11,8 @@
 //! | gemini | `gemini-chat-session` |
 //! | local  | `local-conversation.json` (the messages themselves; see [`crate::local`]) |
 //!
-//! `trellis-ai new` forgets them all. CLI providers run with their working directory in this
+//! `trellis-ai new` forgets them all, and a conversation that was idle for long is put away
+//! ([`crate::conversations`]). CLI providers run with their working directory in this
 //! folder (or a subfolder), so they never load a project's `CLAUDE.md`, `.agents/` or settings
 //! by accident. Claude's memory and `CLAUDE.md` files are turned off as well (see
 //! [`trellis_proto::claude_cli`]).
@@ -132,15 +133,13 @@ impl SessionStore {
         }
     }
 
-    /// Forgets every provider's conversation; the next ask starts fresh everywhere.
+    /// Forgets every conversation, the one before and what they have read included; the next ask
+    /// starts fresh everywhere.
     ///
     /// # Errors
     /// The first I/O error from a file that exists but cannot be removed.
     pub fn forget_all(&self) -> io::Result<()> {
-        for provider in AiProvider::ALL {
-            self.forget(provider)?;
-        }
-        Ok(())
+        crate::conversations::forget_all(&self.dir)
     }
 }
 

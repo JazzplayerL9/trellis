@@ -625,24 +625,25 @@ async fn a_card_says_whether_the_ai_wrote_the_file() -> TestResult {
         (
             "printer_upload",
             json!({ "path": "mine.gcode" }),
-            "the AI, in this project",
+            "by the AI",
         ),
         (
             "printer_print",
             json!({ "file": "renamed.gcode" }),
-            "the AI, in this project",
+            "by the AI",
         ),
         (
             "printer_print",
             json!({ "file": "lamp.gcode" }),
-            "not the AI",
+            "not by the AI",
         ),
     ] {
         let (text, error) = later.call(tool, on(given)).await?;
         assert!(!error, "{text}");
         let card = cards.cards().pop().ok_or("no card")?.card_text();
-        let written = card.facts.iter().find(|(label, _)| *label == "Written by");
-        assert_eq!(written.map(|(_, by)| by.as_str()), Some(by), "{card:?}");
+        let written = card.facts.iter().find(|(label, _)| *label == "Written");
+        let said = written.map(|(_, said)| said.split(';').next().unwrap_or_default());
+        assert_eq!(said, Some(by), "{card:?}");
     }
     Ok(())
 }

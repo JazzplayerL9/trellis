@@ -92,6 +92,10 @@ fn too_hot_or_unclear_is_refused_however_it_is_written() {
         // What Python or Jinja would still take for a number.
         "PRINT_START EXTRUDER=3_00",
         "PRINT_START EXTRUDER=3e2",
+        // Within the limit for one reader and perhaps not for another.
+        "PRINT_START EXTRUDER=2e2",
+        "PRINT_START EXTRUDER=+200",
+        "M104 S2e2",
         "PRINT_START EXTRUDER=+300",
         "PRINT_START EXTRUDER=0x12C",
         "PRINT_START EXTRUDER=1.2.3",

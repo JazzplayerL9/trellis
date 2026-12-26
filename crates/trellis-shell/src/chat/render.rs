@@ -14,6 +14,8 @@ use super::input_layout::{InputLayout, InputRows};
 use super::layout::{Fill, Fonts, Line, MessageLayout, Tone, plain_lines};
 use super::listen::{Status, banner};
 use super::model::{BLACKOUT_TEXT, Body, ChatModel, Message, Phase, Reply, ReplyState};
+use super::thread::Next;
+use super::thread_bar::ThreadBar;
 use crate::canvas::Canvas;
 use crate::theme::ResolvedTheme;
 
@@ -25,6 +27,8 @@ pub const MAX_INPUT_LINES: usize = 8;
 pub enum Hit {
     /// Start a new conversation.
     New,
+    /// Go on with the other conversation.
+    Switch,
     /// Stop the running reply.
     Stop,
     /// Talk, for as long as it is pressed.
@@ -654,13 +658,16 @@ pub fn render(
     };
     view.input = input_layout;
     let banner = banner::Banner::new(&model.listen, width, input.start, fonts);
+    // Not beside a proposal: its buttons keep their place, and nothing changes meanwhile.
+    let thread = card.is_none().then_some(&model.thread);
+    let bar = ThreadBar::new(thread, width, banner.top, fonts);
     let top = header.saturating_add(fonts.px(8));
     let card = card.map(|card| {
-        let room = banner.top.saturating_sub(top);
+        let room = bar.top.saturating_sub(top);
         CardBox::new(card, fonts, column, room)
     });
     let below = card.as_ref().map_or(0, |card| card.height);
-    let bottom = banner.top.saturating_sub(below);
+    let bottom = bar.top.saturating_sub(below);
     view.update(model.messages(), column, bottom.saturating_sub(top), fonts);
     if model.messages().is_empty() {
         let hint = match (model.workshop().is_some(), model.is_fresh()) {
@@ -670,6 +677,7 @@ pub fn render(
                  screen. The conversation continues from last time. /chat goes back."
             }
             (false, true) => "New conversation.",
+            (false, false) if model.thread.next() != Next::Same => "Ask about what you are doing.",
             (false, false) => {
                 "Ask about what you are doing. The conversation continues from last time."
             }
@@ -691,6 +699,7 @@ pub fn render(
             .fill_rect(0, bottom, width, below, theme.background);
         card.paint(&mut p, (pad, bottom, column));
     }
+    bar.paint(&mut p, width);
     banner.paint(&mut p, &model.listen, width);
     // The edge is lit while the panel has the keyboard.
     let (edge, color) = if view.unfocused {
@@ -862,6 +871,46 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn the_bar_says_where_a_question_goes_and_makes_way_for_a_proposal() -> Result<(), TextError> {
+        use trellis_proto::ai_conversation::Kept;
+        use trellis_proto::clock::Clock;
+        let mut rig = Rig::new(1)?;
+        rig.exchange("Hi");
+        rig.draw();
+        assert!(rig.area(Hit::Switch).is_none());
+        let input = |rig: &Rig| rig.area(Hit::Talk).or_else(|| rig.area(Hit::New));
+        let header = input(&rig);
+        let now = Clock::now();
+        let day = |days: u64| std::time::Duration::from_hours(24 * days);
+        let limit = Some(std::time::Duration::from_mins(30));
+        for (days, button) in [(3, false), (1, true)] {
+            let kept = Kept {
+                current: now.wall.checked_sub(day(days)),
+                ..Kept::default()
+            };
+            let later = Clock {
+                steady: now.steady + day(days),
+                wall: now.wall,
+            };
+            rig.model.thread.look(kept, limit, later);
+            rig.draw();
+            assert_eq!(rig.area(Hit::Switch).is_some(), button);
+            assert_eq!(input(&rig), header, "nothing else moves");
+        }
+        let surface = rig.theme.panel_surface();
+        let bar = rig.count(surface, (H / 2, H));
+        rig.card = card("ls");
+        rig.draw();
+        assert!(rig.area(Hit::Switch).is_none());
+        rig.card = None;
+        rig.model.set_blackout(true);
+        rig.draw();
+        assert_eq!(rig.areas.len(), 0);
+        assert!(rig.count(surface, (H / 2, H)) < bar);
+        Ok(())
+    }
+
     fn card(command: &str) -> Option<Card> {
         card_in(command, "/home/me")
     }
@@ -965,7 +1014,7 @@ mod tests {
         use trellis_proto::printer_call::{MAX_OWN_COMMANDS, PrintFile, PrinterAct, PrinterCall};
         use trellis_proto::workshop_call::{FileContent, WorkshopCall, WorkshopStep};
         let mut rig = Rig::new(1)?;
-        rig.height = 900;
+        rig.height = std::env::var("H").ok().and_then(|h| h.parse().ok()).unwrap_or(900);
         let act = PrinterAct::Print {
             file: "trellis/lamp foot, upper half_0.2mm_ABS_4h12m.gcode".to_owned(),
             content: FileContent {
