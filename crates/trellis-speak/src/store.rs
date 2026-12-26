@@ -285,7 +285,7 @@ mod tests {
     }
 
     fn slower(voices: &mut Voices) -> Result<(), String> {
-        voices.set("SugarDoll", "speed", 0.9.into())
+        voices.set("TeatimeBrit", "speed", 0.9.into())
     }
 
     #[test]
@@ -294,7 +294,7 @@ mod tests {
         let store = store(&dir);
         assert_eq!(store.last_change(), None);
         assert!(store.undo().is_err());
-        store.change("the voice", |v| v.choose("SugarDoll"))?;
+        store.change("the voice", |v| v.choose("TeatimeBrit"))?;
         store.change("the speed", slower)?;
         // Nothing new, so nothing to take back.
         store.change("again", slower)?;
@@ -324,7 +324,7 @@ mod tests {
         let store = store(&dir);
         for n in 0..MOST_UNDO + 3 {
             let name = if n % 2 == 0 {
-                "SugarDoll"
+                "TeatimeBrit"
             } else {
                 "BritishMate"
             };
@@ -339,7 +339,7 @@ mod tests {
     fn a_file_edited_by_hand_is_not_overwritten_by_an_undo() -> TestResult {
         let dir = Dir::new("store-hand")?;
         let store = store(&dir);
-        store.change("the voice", |v| v.choose("SugarDoll"))?;
+        store.change("the voice", |v| v.choose("TeatimeBrit"))?;
         let mine = "active = \"BritishMate\" # mine\n";
         std::fs::write(&store.places().voices, mine)?;
         assert_eq!(store.last_change(), None);
@@ -355,7 +355,7 @@ mod tests {
     fn a_file_with_a_mistake_is_kept() -> TestResult {
         let dir = Dir::new("store-bad")?;
         let store = store(&dir);
-        store.change("the voice", |v| v.choose("SugarDoll"))?;
+        store.change("the voice", |v| v.choose("TeatimeBrit"))?;
         std::fs::write(&store.places().voices, "active = 5\n")?;
         assert!(store.voices().is_err());
         assert!(store.change("the speed", slower).is_err());
@@ -410,11 +410,11 @@ mod tests {
         std::thread::scope(|scope| {
             for key in ["speed", "pauses", "metal", "chorus"] {
                 let store = store.clone();
-                scope.spawn(move || store.change(key, |v| v.set("SugarDoll", key, 0.75.into())));
+                scope.spawn(move || store.change(key, |v| v.set("TeatimeBrit", key, 0.75.into())));
             }
         });
-        let sugar = store.voices()?.get("SugarDoll").ok_or("gone")?;
-        assert_eq!(sugar.changed.len(), 4, "{:?}", sugar.changed);
+        let brit = store.voices()?.get("TeatimeBrit").ok_or("gone")?;
+        assert_eq!(brit.changed.len(), 4, "{:?}", brit.changed);
         assert_eq!(store.history().len(), 4);
         Ok(())
     }

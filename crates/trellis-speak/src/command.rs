@@ -323,7 +323,7 @@ mod tests {
             run(
                 &store,
                 VoiceCommand::Sample {
-                    name: Some("doll".to_owned()),
+                    name: Some("teatime".to_owned()),
                     text,
                 },
             )
@@ -331,8 +331,8 @@ mod tests {
         let Outcome::Sample(profile, text) = sample(None)? else {
             return Err("a sample".into());
         };
-        assert_eq!(profile.voice, "af_jessica");
-        assert!(text.starts_with("Hi, best friend!"));
+        assert_eq!(profile.voice, "bf_emma");
+        assert!(text.starts_with("Oh, that's coming along"));
         let Outcome::Sample(_, text) = sample(Some("Hello.".to_owned()))? else {
             return Err("a sample".into());
         };

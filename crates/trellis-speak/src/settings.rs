@@ -284,17 +284,17 @@ mod tests {
         let mut watched = Watched::new(places.clone());
         assert_eq!(watched.current().profile.voice, "am_onyx");
         let store = Store::new(places.clone());
-        store.change("the voice", |v| v.choose("SugarDoll"))?;
-        assert_eq!(watched.current().profile.voice, "af_jessica");
+        store.change("the voice", |v| v.choose("TeatimeBrit"))?;
+        assert_eq!(watched.current().profile.voice, "bf_emma");
         assert_eq!(watched.current().model.as_deref(), Some(Path::new("/m")));
-        std::fs::write(&places.voices, "active = \"SugarDolly\"")?;
-        assert_eq!(watched.current().profile.voice, "af_jessica");
+        std::fs::write(&places.voices, "active = \"TeatimeBrity\"")?;
+        assert_eq!(watched.current().profile.voice, "bf_emma");
         assert!(
             watched
                 .current()
                 .problem
                 .as_ref()
-                .is_some_and(|p| p.contains("SugarDolly"))
+                .is_some_and(|p| p.contains("TeatimeBrity"))
         );
         // Starting with the mistake: the voice from before there were profiles.
         let fresh = Watched::new(places).current().clone();

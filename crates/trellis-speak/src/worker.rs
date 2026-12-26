@@ -871,9 +871,9 @@ mod tests {
         assert_eq!(p.voice, "af_bella");
         assert_eq!(
             p.blends,
-            [("af_heart".to_owned(), 0.25), ("af_sky".to_owned(), 0.2)]
+            [("zf_xiaoyi".to_owned(), 0.35), ("jf_alpha".to_owned(), 0.3)]
         );
-        assert!((p.speed - 1.2).abs() < 1e-6 && (p.pause_scale - 0.65).abs() < 1e-6);
+        assert!((p.speed - 1.2).abs() < 1e-6 && (p.pause_scale - 0.55).abs() < 1e-6);
         assert_eq!(
             (p.target_rms_db, p.dialect),
             (Some(-18.0), Some(Dialect::EnGb))

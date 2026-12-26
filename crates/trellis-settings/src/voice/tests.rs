@@ -81,11 +81,11 @@ fn one_click_chooses_saves_and_is_heard() -> TestResult {
         "the model loads before the first click"
     );
     assert_eq!(speaker.last(), None, "opening the page makes no sound");
-    page.choose("SugarDoll");
+    page.choose("TeatimeBrit");
     let store = Store::new(Places::inside(&dir.0));
-    assert_eq!(store.voices()?.active().name, "SugarDoll");
+    assert_eq!(store.voices()?.active().name, "TeatimeBrit");
     let (id, text, speed) = speaker.last().ok_or("silence")?;
-    assert!(text.starts_with("Hi, best friend!") && (speed - 1.08).abs() < 1e-9);
+    assert!(text.starts_with("Oh, that's coming along") && (speed - 1.0).abs() < 1e-9);
     assert!(page.is_speaking());
     // The end of an earlier one is not the end of this one.
     speaker
@@ -104,7 +104,7 @@ fn one_click_chooses_saves_and_is_heard() -> TestResult {
     assert_eq!(page.active.name, "WarmAssistant");
     assert_eq!(
         page.notice.as_ref().map(|n| n.text.as_str()),
-        Some("Undone: choosing Sugar Doll.")
+        Some("Undone: choosing Teatime Brit.")
     );
     Ok(())
 }
@@ -152,7 +152,7 @@ fn the_box_follows_the_voice_until_something_is_typed() -> TestResult {
     page.choose("BritishMate");
     assert!(page.text.starts_with("Right then"));
     (page.text, page.typed) = ("My own.".into(), true);
-    page.choose("SugarDoll");
+    page.choose("TeatimeBrit");
     assert_eq!(speaker.last().ok_or("silence")?.1, "My own.");
     // The same again is a stop, another text is not.
     page.test();
@@ -192,7 +192,7 @@ fn a_voice_is_kept_renamed_and_deleted() -> TestResult {
     let (mut page, _) = page(&dir, true);
     page.set("pauses", 2.into());
     page.ask_name(Naming::Save);
-    page.naming = Some((Naming::Save, "sugar doll".into()));
+    page.naming = Some((Naming::Save, "teatime brit".into()));
     page.named();
     assert!(page.naming.is_some() && page.notice.as_ref().is_some_and(|n| n.bad));
     page.naming = Some((Naming::Save, "Slow".into()));
@@ -246,8 +246,8 @@ fn without_files_a_voice_can_be_chosen_and_the_problem_is_said() -> TestResult {
     let dir = Dir::new("page-files")?;
     let (mut page, speaker) = page(&dir, false);
     assert!(!speaker.prepared.get());
-    page.choose("SugarDoll");
-    assert_eq!(page.active.name, "SugarDoll");
+    page.choose("TeatimeBrit");
+    assert_eq!(page.active.name, "TeatimeBrit");
     assert!(speaker.asked.borrow().is_empty() && !page.is_speaking());
     page.get_files();
     assert!(

@@ -98,11 +98,11 @@ pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn {
         name: "CrispNarratorMale",
         about: "A composed British man who gets to the point.",
-        voice: "bm_george",
-        mix: &[("bm_daniel", 0.25)],
-        speed: 1.04,
-        pauses: 0.9,
-        loudness: -17.6,
+        voice: "bm_daniel",
+        mix: &[("bm_fable", 0.4)],
+        speed: 1.18,
+        pauses: 0.35,
+        loudness: -18.2,
         robot: [0.0, 0.0, 0.0],
         style: "",
         sample: "Three messages arrived overnight. The first is from the printer, \
@@ -137,11 +137,11 @@ pub const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "PeppyCheerleader",
-        about: "Bright, quick and on your side.",
+        about: "Bright, cute and on your side.",
         voice: "af_bella",
-        mix: &[("af_heart", 0.25), ("af_sky", 0.2)],
+        mix: &[("zf_xiaoyi", 0.35), ("jf_alpha", 0.3)],
         speed: 1.2,
-        pauses: 0.65,
+        pauses: 0.55,
         loudness: -18.0,
         robot: [0.0, 0.0, 0.0],
         style: "Peppy and encouraging, like a cheerleader. Short, lively sentences.",
@@ -160,20 +160,6 @@ pub const BUILT_IN: &[BuiltIn] = &[
         style: "Low-key and smooth, like a late-night radio host.",
         sample: "It's just past midnight, and the house is quiet. \
                  One last song, and then we'll call it a day.",
-    },
-    BuiltIn {
-        name: "SugarDoll",
-        about: "Sweet as sugar, and smiling a little too long.",
-        voice: "af_jessica",
-        mix: &[("zf_xiaoyi", 0.45)],
-        speed: 1.08,
-        pauses: 1.7,
-        loudness: -18.8,
-        robot: [0.0, 0.0, 0.0],
-        style: "Sugary and far too cheerful, like a doll that is delighted by everything, with \
-                an odd, slightly eerie remark now and then. Always fond of the user.",
-        sample: "Hi, best friend! I tidied all your folders! I counted them, twice. \
-                 We are going to have so much fun, forever!",
     },
     BuiltIn {
         name: "DryLabComputer",

@@ -163,7 +163,7 @@ fn a_sentence_of_ones_own_is_tried_with_a_click_and_enter() -> TestResult {
         .collect();
     assert_eq!(texts, [false, true, false, true]);
     // Another voice says it, too.
-    window.click("Sugar Doll")?;
+    window.click("Teatime Brit")?;
     let said = rig.heard.samples();
     assert_eq!(
         said.last().map(|(t, _)| t.as_str()),
@@ -289,7 +289,7 @@ fn missing_files_are_one_click_away_and_said_beforehand() -> TestResult {
         window.words()
     );
     window.shot("9-no-files")?;
-    window.click("Sugar Doll")?;
+    window.click("Teatime Brit")?;
     assert_eq!(rig.heard.samples(), SILENCE);
     window.click("Get the voice")?;
     assert!(window.reads("Getting the voice") && window.find("Get the voice").is_err());
@@ -302,7 +302,7 @@ fn missing_files_are_one_click_away_and_said_beforehand() -> TestResult {
         window.settle();
     }
     assert!(
-        rig.heard.first()?.0.starts_with("Hi, best friend!"),
+        rig.heard.first()?.0.starts_with("Oh, that's coming along"),
         "it is heard by itself"
     );
     assert!(!window.reads("120 MB"));
@@ -316,7 +316,7 @@ fn a_mistake_in_the_file_is_explained_with_a_way_out() -> TestResult {
     std::fs::create_dir_all(file.parent().ok_or("folder")?)?;
     std::fs::write(
         &file,
-        "active = \"SugarDoll\"\n[voices.SugarDoll]\nspeed = 12\n",
+        "active = \"TeatimeBrit\"\n[voices.TeatimeBrit]\nspeed = 12\n",
     )?;
     let mut window = rig.open();
     assert!(
@@ -326,7 +326,7 @@ fn a_mistake_in_the_file_is_explained_with_a_way_out() -> TestResult {
     );
     window.shot("11-mistake")?;
     window.click("Begin a new one")?;
-    assert!(window.reads("kept beside it") && window.find("Sugar Doll").is_ok());
+    assert!(window.reads("kept beside it") && window.find("Teatime Brit").is_ok());
     Ok(())
 }
 

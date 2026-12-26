@@ -151,7 +151,7 @@ mod tests {
     fn a_file_cannot_smuggle_in_what_the_window_refuses() {
         let file = |note: &str| {
             let text = format!(
-                "active = \"SugarDoll\"\nai_talks_this_way = true\n[voices.SugarDoll]\nstyle = {}\n",
+                "active = \"TeatimeBrit\"\nai_talks_this_way = true\n[voices.TeatimeBrit]\nstyle = {}\n",
                 serde_json::json!(note)
             );
             Voices::parse(&text, None).map(|voices| for_ai(&voices))

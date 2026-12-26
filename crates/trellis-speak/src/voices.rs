@@ -706,7 +706,7 @@ mod tests {
                 .delete("LateNightRadio")
                 .is_err_and(|e| e.contains("comes with"))
         );
-        assert!(voices.rename("SugarDoll", "Doll").is_err());
+        assert!(voices.rename("TeatimeBrit", "Tea").is_err());
         assert_eq!(read(&voices.to_text()?)?, voices);
         Ok(())
     }
@@ -714,20 +714,23 @@ mod tests {
     #[test]
     fn a_way_of_talking_is_kept_with_its_voice() -> Result<(), String> {
         let mut voices = read("")?;
-        let came = voices.get("SugarDoll").ok_or("gone")?.style;
-        voices.set_style("SugarDoll", "Calm.")?;
-        assert_eq!(voices.to_text()?, "[voices.SugarDoll]\nstyle = \"Calm.\"\n");
+        let came = voices.get("TeatimeBrit").ok_or("gone")?.style;
+        voices.set_style("TeatimeBrit", "Calm.")?;
+        assert_eq!(
+            voices.to_text()?,
+            "[voices.TeatimeBrit]\nstyle = \"Calm.\"\n"
+        );
         // Changing a value leaves it alone, and so does setting that back.
-        voices.set("SugarDoll", "speed", 1.5.into())?;
-        voices.reset("SugarDoll", Some("speed"))?;
-        voices.save_as("SugarDoll", "Mine")?;
+        voices.set("TeatimeBrit", "speed", 1.5.into())?;
+        voices.reset("TeatimeBrit", Some("speed"))?;
+        voices.save_as("TeatimeBrit", "Mine")?;
         assert_eq!(voices.active().style, "Calm.");
-        assert_eq!(voices.get("SugarDoll").ok_or("gone")?.style, came);
+        assert_eq!(voices.get("TeatimeBrit").ok_or("gone")?.style, came);
         voices.reset("Mine", None)?;
         assert_eq!(voices.active().style, came);
-        voices.set_style("SugarDoll", &came)?;
-        assert!(!voices.get("SugarDoll").ok_or("gone")?.style_changed);
-        assert!(voices.set_style("SugarDoll", "a\nb").is_err());
+        voices.set_style("TeatimeBrit", &came)?;
+        assert!(!voices.get("TeatimeBrit").ok_or("gone")?.style_changed);
+        assert!(voices.set_style("TeatimeBrit", "a\nb").is_err());
         // The switch belongs to no voice.
         voices.let_ai_talk(true);
         assert!(read(&voices.to_text()?)?.ai_talks_this_way());
@@ -736,7 +739,7 @@ mod tests {
 
     #[test]
     fn a_voice_is_found_by_what_people_type() -> Result<(), String> {
-        let voices = read("[voices.Evening]\nbased_on = \"SugarDoll\"\n")?;
+        let voices = read("[voices.Evening]\nbased_on = \"TeatimeBrit\"\n")?;
         for (typed, name) in [
             ("PeppyCheerleader", "PeppyCheerleader"),
             ("peppy cheerleader", "PeppyCheerleader"),
@@ -766,14 +769,14 @@ mod tests {
         for (bad, says) in [
             ("active = \"Nobody\"", "Nobody"),
             ("colour = 1", "colour"),
-            ("[voices.SugarDoll]\nspeed = 9", "Speed goes from"),
-            ("[voices.SugarDoll]\nspeed = nan", "SugarDoll"),
-            ("[voices.SugarDoll]\nspeed = \"fast\"", "speed"),
-            ("[voices.SugarDoll]\npitch = 1", "pitch"),
-            ("[voices.SugarDoll]\nbased_on = \"BritishMate\"", "based"),
+            ("[voices.TeatimeBrit]\nspeed = 9", "Speed goes from"),
+            ("[voices.TeatimeBrit]\nspeed = nan", "TeatimeBrit"),
+            ("[voices.TeatimeBrit]\nspeed = \"fast\"", "speed"),
+            ("[voices.TeatimeBrit]\npitch = 1", "pitch"),
+            ("[voices.TeatimeBrit]\nbased_on = \"BritishMate\"", "based"),
             ("[voices.Own]\nbased_on = \"Nobody\"", "Nobody"),
             ("[voices.Own]\nvoice = \"af_nobody\"", "af_nobody"),
-            ("[voices.\"sugar doll\"]\nspeed = 1", "already"),
+            ("[voices.\"teatime brit\"]\nspeed = 1", "already"),
             ("[voices.Own]\n[voices.own]\n", "already"),
             ("[[[", ""),
         ] {
