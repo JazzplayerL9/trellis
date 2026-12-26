@@ -792,7 +792,8 @@ fn a_workshop_chat_has_its_own_server_and_conversation_and_only_asks_claude() ->
     // Without memory: these are words for the model like any others.
     let words = "remember that I like tea";
     assert!(ask(&["--workshop", &folder, words])?.status.success());
-    assert_eq!(sb.read("claude.stdin")?.trim(), words);
+    let asked = sb.read("claude.stdin")?;
+    assert_eq!(without_time(asked.trim()), Some(words));
     let memory = sb.trellis_ai(&["memory", "list"])?;
     assert!(!text(&memory.stdout).contains("tea"));
 
