@@ -23,6 +23,21 @@ State: wanted (2026-12-26), not started. A gap in the daily-driver basics, large
 7. **Mixed scales,** fractional ones too (same work as fractional scaling). Brightness of external monitors (DDC/CI) later.
    Different refresh rates: each screen draws at its own pace, one slow screen never slows the other.
 
+## Behaviour: as on Windows (decided 2026-12-26)
+People know it, so it is the default wherever tiling doesn't say otherwise.
+- **Super+P:** laptop only, duplicate, extend, external only. Again, arrows or a click choose; Enter takes it. Many laptops have a
+  key that sends exactly this. "Laptop only" and "external only" always leave one screen on.
+- **Super+Shift+Left and Right:** the window goes to the next screen, its size adapts.
+- **First time with a monitor:** extend, and a small notice once: "Extended. Super+P for other ways."
+- **Known monitor:** the arrangement chosen last for it, without asking. Windows go back to it when it returns.
+- **The bar is on every screen,** each with its own tags; tray and clock on all or only the main one, a setting.
+- **Main screen:** can be chosen. It gets notifications, and panels that belong to no window.
+- **Duplicate:** the whole picture on both, scaled with black edges, never cut off as today.
+- **The pointer crosses** between screens of different height at the shared edge.
+- **Different on purpose:** each screen has its own tags, and a new tiled window opens on the screen in use. While presenting
+  ("duplicate" or a full-screen show), notification cards wait; a setting.
+- While locked Super+P does nothing, and a screen plugged in is black until its lock is there.
+
 Standards: wl_output and xdg-output for each screen, `wlr-output-management` (wlr-randr, kanshi, wdisplays), ext-session-lock with
 a surface for each screen.
 
