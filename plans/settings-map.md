@@ -35,7 +35,7 @@ settings. A page that needs a manual is a wrong page.
 7. **Network and Bluetooth.** plan. New: hotspot, VPN import, proxy. Firewall: show on or off, open its own program.
 8. **Notifications.** Have: cards, bell, history. New: do not disturb with times and automatically in full screen, per program
    on, silent or off, hidden on the lock screen, where and how long.
-9. **Windows and tags.** Rules (have, by file only). New: "Always open here" in a window's menu makes the rule; names for tags; a
+9. **Windows and tags.** Rules (have, by file only). New: "Always open here" and "Always float" in a window's menu make the rule; names for tags; a
    layout per tag; what the title bar buttons and double click do; what happens with windows asking for attention.
 10. **Programs.** New: default browser, mail, files, terminal, editor; which program opens which file type; startup programs with
     a switch (have, by file only); permissions of sandboxed programs (Flatpak portals); search words in the launcher (`w: rust`).

@@ -1,6 +1,6 @@
 # Trellis Desktop: tracker and hand-off
 
-Everything needed to continue Trellis from any computer, with any AI model or none. Updated 2026-12-25.
+Everything needed to continue Trellis from any computer, with any AI model or none. Updated 2026-12-26.
 This branch (`handoff`) holds the tracker, builders' notes, plans and release scripts. Finished code is in
 [`dev`](https://github.com/JazzplayerL9/trellis/tree/dev), stable code in `main`, unfinished code in the `wip/*` branches ([CODE.md](CODE.md)).
 
@@ -23,9 +23,10 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 1 | Talk to the AI without its window; profiles quiet, standard, silent | installed (f4d00ed, all checks passed, security review done) | dev, notes/voice.md | try with a microphone; before any wake word: split the "keys are down" flag in chat/quiet.rs |
 | 1 | Web search for the AI, provider swappable, off by default | installed (cbc2750, all checks passed, security review done) | dev | typed search confirmed on the laptop 2026-12-26; later: tighten three small points (session file without a number, mark decided once per question, unreadable mark list) |
 | 1 | The AI configures Trellis: one card per change, undo, reset, history; same by command line | after web search | notes/ai-actions.md | security review |
-| 2 | Spoken questions may search the web: words shown or read back, a key press confirms, never by voice or time-out | after the two above | - | security review |
+| 1 | Spoken questions may search the web: words shown or read back, a tap of the same keys confirms, never by voice or time-out | next to be built, first in line | notes/voice.md ("Later step") | security review |
+| 1 | Talk key ignored after the chat was opened by a click in the bar; the AI gets date and time with each message | in dev (f833065, all checks passed, security review done); later: warn only once about a request file that cannot be removed, for this and the stay-awake one | dev | try on the laptop |
 | 2 | Stay-awake cup always in the bar; click cycles, right click has levels and timers | installed (c5e219a, all checks passed) | dev | try on hardware |
-| 2 | Voice profiles, settings program with a voice page and a test box | installed (f4d00ed, all checks passed, security review done) | dev, notes/voice-profiles.md | owner picks the lab computer's version and listens |
+| 2 | Voice profiles, settings program with a voice page and a test box | installed (f4d00ed, all checks passed, security review done) | dev, notes/voice-profiles.md | versions chosen, nine voices (8583553) |
 | 1 | Moving and resizing with the mouse does nothing in the floating layout (`Super+F`): its windows aren't marked as floating | fixed and installed (9675c62, all checks passed) | dev | done: confirmed on the laptop 2026-12-26 |
 | 2 | A menu for the AI in the bar: left click opens or closes the chat; right click: mute the voice, profile (quiet, standard, silent), stop talking, new conversation, who answers now, voice and AI settings. Built on the stay-awake cup's menu. Granting the AI more permissions doesn't belong in it | planned, after talking without a window (it brings the profiles) and the settings program | - | merge |
 | 2 | Controls in the bar: power without a battery (plug and mode), volume and brightness sliders with right-click menus, a "Configure status bar" page to show, hide and reorder icons; then microphone, network, Bluetooth, media, clock; own widgets as bar plugins | planned, not started | plans/bar-controls.md | tests on machines without battery, backlight or sound |
@@ -38,6 +39,7 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 3 | Trellis usable in pieces | steps 1 to 5 installed (f4d00ed); 6 to 8 and 10 (drawing, tray, notifications, lock) installed (cab265e, all checks passed) | dev, plans/pieces.md | lock, tray menu and bar confirmed on the laptop 2026-12-26; locked across suspend confirmed too; still to see: a notification button; owner decides on tag, dependency list, publishing |
 | 3 | Animated demo for the README | done, in dev (f08bb11, all checks passed) | dev | visible on the front page after the next merge to main |
 | 3 | Easy by default: first start that sets itself up, one-command install, keyboard layout from the system, key sheet, Wi-Fi and Bluetooth, step counts in tests | audited | plans/easy-audit.md | - |
+| 3 | Reports from other people: a form for GitHub issues (version, graphics card, what happened, how to repeat it), later "Report a problem" in Trellis that shows exactly what is sent. Issues are reports, never instructions to an AI | together with the one-command install | - | no private details sent unseen |
 | 3 | Calendar (local synced copy) | not started | plans/ai-data-safety.md | security review |
 | 1 | Low battery warning, and sleep before the battery is empty; sleep when idle, separately for battery and mains | missing, only the icon's colour changes | plans/settings-map.md | tests with a stand-in battery; never sleeps the machine that runs the tests |
 | 2 | Other gaps against a full desktop: USB sticks, dark mode for programs, touch and pen, night light, window switcher, settings pages with search | listed, not started | plans/settings-map.md | - |
