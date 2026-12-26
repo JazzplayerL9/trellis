@@ -131,9 +131,10 @@ impl OwnNetworks {
     }
 }
 
-/// The address to connect to out of all that a name leads to, or `None` if there is none or even
-/// one of them is not public or is in a network of this computer (`own`): a name with both is
-/// trying something. IPv4 is preferred.
+/// The address to connect to out of all that a name leads to.
+///
+/// `None` if there is none, or if even one of them is not public or is in a network of this
+/// computer (`own`): a name with both is trying something. IPv4 is preferred.
 #[must_use]
 pub fn choose(all: &[IpAddr], own: &OwnNetworks) -> Option<IpAddr> {
     if !all.iter().all(|ip| is_public(*ip) && !own.contain(*ip)) {
