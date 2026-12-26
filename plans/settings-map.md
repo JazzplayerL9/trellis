@@ -23,7 +23,7 @@ settings. A page that needs a manual is a wrong page.
 ## The pages
 1. **Look.** Wallpaper, colours, day and night, corners, gaps, animations (all have, no page). New: ready-made themes to pick and
    share as one file, light theme, pointer theme and size, icon theme, font for programs too, text size in one slider, animation
-   speed or none, transparency and blur, optional wobbly windows.
+   speed or none, transparency and blur. Wobbly windows: only for fun, last.
 2. **Screens.** plan (monitors.md). New: night light, brightness.
 3. **Sound.** plan (bar-controls.md). New: volume per program, test tone per speaker, Bluetooth headset mode, level meter for the
    microphone, sounds for notifications (off by default), equaliser: skip, EasyEffects does it.
