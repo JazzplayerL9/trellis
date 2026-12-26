@@ -99,6 +99,7 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - Settings accepted without effect: `input.xkb_layout`, `input.three_finger_tag_swipe`, `tiling.focus_policy`, `tiling.warp_pointer`. `bar.enabled = false` does not hide the bar of `trellis-shell`.
 
 **Shell**
+- After making a widget the AI is told that windows cover it as soon as any window is on the workspace, also a small floating one elsewhere (`widgets/tool.rs`), and repeats that to the user. Seen in the README recording.
 - Tray: no SVG icons, tooltips, menu icons or shortcuts; no `org.freedesktop` watcher name; a hung app can stall updates for up to 2 s per call; apps started before the watcher exists may be missed.
 - Notifications: no sounds, SVG icons or inline reply; the history is lost when the shell restarts.
 - Note popup: no key repeat or paste.
@@ -149,6 +150,7 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| README animation: `scripts/record-demo.sh` plays a storyboard (`crates/trellis-shell/examples/readme_demo`) in a headless desktop of its own and makes a GIF of the chat panel and `trellis-conjure` with real Claude; `--rehearse` uses a stand-in | frames looked at one by one; clippy and tests of `trellis-shell`; not the full `verify.sh` | branch `readme-demo` |
 | Opening things elsewhere: documents outside the two folders, and foot, kitty, Dolphin and Gwenview in a folder, each with a card that can allow the same application and folder for the rest of the chat; synced folders ask every time. Independent security review, its two code findings fixed | full `verify.sh` on `fbe98c9`; 50 breaks caught; not tried on hardware | `2310807` to `a452324` |
 | Workshop chats: `/workshop FOLDER` starts a separate chat with one project folder and a confined SolidCraft; overwriting, deleting and files that run by themselves need a card, old versions are kept. Two rounds of independent security review; its four low findings fixed. SolidCraft runs in a process namespace, because a child that ignores signals outlived the systemd scope | full `verify.sh` on `75fd52a`; real SolidCraft 0.72.0 in an isolated home; not tried on the desktop or with a real model | `45cce73`, `4c4233c`, `1b31261` |
 | Opening documents: the AI opens text, PDF and pictures in `~/Projects` and `~/TrellisWorkspace` after the user agreed once; office files, formulas and remote pictures get a card each time; programs, scripts and macros are refused. Three rounds of independent security review, all findings fixed | full `verify.sh`; all breaks of the last round (28) caught; not tried on hardware | `c8be900` to `1d75d51` |

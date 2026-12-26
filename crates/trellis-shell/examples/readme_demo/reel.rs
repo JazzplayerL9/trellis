@@ -105,8 +105,11 @@ impl Reel {
         self.camera = Some(thread::spawn(move || {
             let (mut next, mut slowest) = (from, Duration::ZERO);
             while !stop.load(Ordering::Acquire) {
-                let taken = server.lock().map(|s| (from.elapsed(), picture(&s)));
-                if taken.is_ok_and(|taken| send.send(taken).is_err()) {
+                let at = from.elapsed();
+                let Ok(picture) = server.lock().map(|s| picture(&s)) else {
+                    break;
+                };
+                if send.send((at, picture)).is_err() {
                     break;
                 }
                 slowest = slowest.max(next.elapsed());

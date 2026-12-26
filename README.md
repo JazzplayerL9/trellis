@@ -192,7 +192,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
-| Widgets made by the AI (`trellis-conjure`) | Tested, with a stand-in for the AI; new |
+| Widgets made by the AI (`trellis-conjure`) | Used live with Claude; new |
 | Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
 | AI memory | Tested, not yet used with a real model; new |
 | Power menu | Tested, not yet used on hardware; new |
