@@ -28,12 +28,16 @@ use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1, ext_session_lock_v1,
 };
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
 };
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
 };
+use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
@@ -77,6 +81,10 @@ pub struct Client {
     pub locked: bool,
     pub seat: Option<wl_seat::WlSeat>,
     pub pointer: Option<wl_pointer::WlPointer>,
+    pub activation: Option<xdg_activation_v1::XdgActivationV1>,
+    pub cursor_shapes: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    /// Tokens from `xdg_activation_token_v1.done`.
+    pub tokens: Vec<String>,
     pub constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
     pub relative: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
     /// `locked`, `unlocked`, `confined`, `unconfined`, as they came; repetitions left out,
@@ -173,6 +181,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     state.pointer = Some(seat.get_pointer(qh, ()));
                     state.seat = Some(seat);
                 }
+                "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
+                "wp_cursor_shape_manager_v1" => {
+                    state.cursor_shapes = Some(registry.bind(name, 1, qh, ()));
+                }
                 "zwp_pointer_constraints_v1" => {
                     state.constraints = Some(registry.bind(name, 1, qh, ()));
                 }
@@ -201,6 +213,9 @@ macro_rules! ignore_events {
 ignore_events!(
     wl_compositor::WlCompositor,
     wl_region::WlRegion,
+    xdg_activation_v1::XdgActivationV1,
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
     zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     wl_seat::WlSeat,
@@ -211,6 +226,21 @@ ignore_events!(
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
     zwlr_layer_shell_v1::ZwlrLayerShellV1,
 );
+
+impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &xdg_activation_token_v1::XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            state.tokens.push(token);
+        }
+    }
+}
 
 impl Dispatch<zwp_locked_pointer_v1::ZwpLockedPointerV1, ()> for Client {
     fn event(

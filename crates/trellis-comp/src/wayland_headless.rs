@@ -76,6 +76,7 @@ use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
 };
+use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
 use smithay::wayland::session_lock::{
@@ -124,6 +125,7 @@ use crate::transaction::{LayoutTransactions, ReadyWhen};
 use crate::workspace::{CompositorCore, NewWindowSpec, OutputInsets};
 use crate::xwayland_bridge::{TrackedX11Window, XWaylandRuntime, spawn_xwayland_runtime};
 
+mod activation;
 mod ai_windows;
 mod base_frame;
 mod buffer_ingest;
@@ -456,6 +458,10 @@ pub struct HeadlessWaylandState {
     backdrop: crate::look::backdrop::Backdrop,
     /// The window being moved or resized with the mouse.
     drag: pointer_drag::PointerDrag,
+    /// Requests of windows for the focus.
+    activation: activation::Activation,
+    /// Kept for its global.
+    _cursor_shapes: CursorShapeManagerState,
     /// Clients that hold the pointer.
     constraints: pointer_constraint::Constraints,
     /// The pointer image the client under it chose.
@@ -569,6 +575,8 @@ impl HeadlessWaylandState {
             motion_clock: None,
             backdrop: crate::look::backdrop::Backdrop::default(),
             drag: pointer_drag::PointerDrag::default(),
+            activation: activation::Activation::new(dh),
+            _cursor_shapes: CursorShapeManagerState::new::<Self>(dh),
             constraints: pointer_constraint::Constraints::new(dh),
             client_cursor: crate::cursor::CursorShape::default(),
             light: daylight_state::Light::default(),
@@ -898,12 +906,18 @@ impl HeadlessWaylandState {
     ///
     /// A key that wakes a dark screen is swallowed (see [`crate::screen_power`]).
     pub fn forward_key_event(&mut self, xkb_keycode: u32, state: KeyState) {
+        if state == KeyState::Pressed {
+            self.note_press();
+        }
         if self.key_wakes_or_is_swallowed(xkb_keycode, state) {
             return;
         }
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let keyboard = self.keyboard.clone();
+        if state == KeyState::Pressed {
+            self.note_press_goes_to(keyboard.current_focus(), serial);
+        }
         let _ = keyboard.input(self, xkb_keycode.into(), state, serial, time, |_, _, _| {
             FilterResult::<()>::Forward
         });
@@ -1131,6 +1145,9 @@ impl HeadlessWaylandState {
     /// the clicked window on press) and forwards `wl_pointer::button` to the Wayland surface
     /// under the cursor.
     pub fn handle_pointer_button(&mut self, button_code: u32, state: ButtonState) {
+        if state == ButtonState::Pressed {
+            self.note_press();
+        }
         if self.button_wakes_or_is_swallowed(button_code, state)
             || self.drag_takes_button(button_code, state)
         {
@@ -1198,6 +1215,9 @@ impl HeadlessWaylandState {
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let pointer = self.pointer.clone();
+        if state == ButtonState::Pressed {
+            self.note_press_goes_to(pointer.current_focus(), serial);
+        }
         pointer.button(
             self,
             &ButtonEvent {
@@ -3156,6 +3176,7 @@ impl HeadlessWaylandServer {
         key: KeySymbol,
     ) -> Result<Option<ActionOutcome>, HeadlessError> {
         self.state.notify_input_activity();
+        self.state.note_press();
         if self.state.session_locked {
             // While locked no compositor keybind may run (no reload, logout, close, privacy
             // toggle, launcher…); keys fall through to the lock surface instead.

@@ -468,6 +468,15 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules. No code was co
 | **cosmic-comp** | GPL-3.0 *(behavior reference only; zero code copied)* | Keyboard focus is needed as well; no jump to the hint when the pointer had to leave. |
 | **Smithay 0.7** | MIT *(API used)* | Both protocols. |
 
+## Asking for the focus and pointer shapes (`trellis-comp`: `wayland_headless::{activation, client_cursor}`, `cursor`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **xdg-activation-v1**, **cursor-shape-v1** | MIT *(public protocols)* | Tokens with the serial of a user action; shapes by their CSS names. |
+| **sway** (`sway/xdg_activation_v1.c`) | MIT *(behavior reference only; zero code copied)* | Marking a window as urgent instead of focusing it. |
+| **niri** and **cosmic-comp** | GPL-3.0 *(behavior reference only; zero code copied)* | A token without a serial means urgency at most; the serial has to be recent. |
+| **Smithay 0.7** | MIT *(API used)* | Both protocols. |
+
 ## Conversations that end by themselves (`trellis-proto`: `ai_conversation`, `trellis-ai`: `conversations`, `trellis-shell`: `chat::thread`, 2026-12-25)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `ai_conversation`. No code was copied.
