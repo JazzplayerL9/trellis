@@ -4,7 +4,8 @@
 //! - **Super** and a button on any window: left moves, right resizes at the nearest corner or
 //!   edge. The client never sees that click.
 //! - The client asks, for a press it just got: `xdg_toplevel.move`/`resize`, or
-//!   `_NET_WM_MOVERESIZE` from an X11 window. Only for floating windows; a tiled one is where
+//!   `_NET_WM_MOVERESIZE` from an X11 window. Only for floating windows, which all are in the
+//!   floating layout ([`crate::CompositorCore::floats`]); a tiled one is where
 //!   the layout puts it, so its request is ignored, which the protocol allows.
 //!
 //! | | left | right |
@@ -333,7 +334,7 @@ impl HeadlessWaylandState {
         }
         self.core.window_placement(id).map(|placed| DragFrame {
             rect: placed.geometry,
-            floating: placed.floating,
+            floating: self.core.floats(id),
         })
     }
 

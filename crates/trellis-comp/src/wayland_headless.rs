@@ -151,6 +151,7 @@ mod scene;
 mod screen_power;
 mod selections;
 mod shm_store;
+mod stacking;
 mod terminal_apps;
 mod wake_fds;
 
@@ -314,6 +315,8 @@ struct PendingRestore {
     slot_index: usize,
     tag_mask: u16,
     floating: bool,
+    /// Where it floated.
+    place: Option<Rect>,
     focused: bool,
     has_focused_peer: bool,
 }
@@ -989,24 +992,6 @@ impl HeadlessWaylandState {
         self.send_pointer_position(Some(motion));
     }
 
-    /// Wayland toplevels paired with their core summary in stacking order (bottom to top, the
-    /// core's window order). Painting walks this forwards and hit-testing backwards, so what is
-    /// drawn on top is also what receives the pointer.
-    fn toplevels_in_stack_order<'a>(
-        &'a self,
-        wm: &'a WmState,
-    ) -> Vec<(&'a TrackedToplevel, &'a trellis_proto::WindowSummary)> {
-        wm.windows
-            .iter()
-            .filter_map(|summary| {
-                self.toplevels
-                    .values()
-                    .find(|t| t.window_id == summary.id)
-                    .map(|t| (t, summary))
-            })
-            .collect()
-    }
-
     /// Open `xdg_popup` surfaces of windows visible on the active tags, bottom-to-top, with
     /// the logical position of each popup's *surface* origin.
     ///
@@ -1191,8 +1176,12 @@ impl HeadlessWaylandState {
                     window: Some(win_id),
                     ..
                 }) => {
+                    let raised = self.core.raise_window(win_id);
                     let released = self.release_on_demand_layer();
-                    if released || self.core.export_wm_state().focused_window_id != Some(win_id) {
+                    if released
+                        || raised
+                        || self.core.export_wm_state().focused_window_id != Some(win_id)
+                    {
                         self.core.focus_window(Some(win_id));
                         self.sync_keyboard_focus();
                         self.push_all_toplevel_configures();
@@ -1321,44 +1310,38 @@ impl HeadlessWaylandState {
 
         // 3. Managed Wayland and XWayland windows (floating above tiled; or the fullscreen window
         // and what rose above it).
+        let stacked = self.stacked(&wm);
         for level in [1, 0] {
-            for (tracked, summary) in self.toplevels_in_stack_order(&wm).into_iter().rev() {
-                if self.stack_level(summary, cover) != Some(level)
-                    || (summary.tag_mask & active_tags) == 0
+            for summary in stacked.iter().rev() {
+                if self.stack_level(summary, cover) == Some(level)
+                    && (summary.tag_mask & active_tags) != 0
+                    && contains(summary.geometry, px, py)
+                    && let Some(hit) = self.hit_on_window(summary)
                 {
-                    continue;
-                }
-                if contains(summary.geometry, px, py) {
-                    let geo_off = xdg_geometry_offset(&tracked.surface);
-                    let root = tracked.surface.wl_surface().clone();
-                    let client = self.client_rect(&root, summary.geometry);
-                    return Some(self.window_hit(summary.id, client, root, geo_off));
-                }
-            }
-            for x11 in self.x11_windows.values() {
-                let Some(win_id) = x11.window_id else {
-                    continue;
-                };
-                let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) else {
-                    continue;
-                };
-                if self.stack_level(summary, cover) != Some(level)
-                    || (summary.tag_mask & active_tags) == 0
-                {
-                    continue;
-                }
-                let Some(wl) = x11.surface.wl_surface() else {
-                    continue;
-                };
-                if contains(summary.geometry, px, py) {
-                    let client = self.content_rect(summary.geometry);
-                    return Some(self.window_hit(summary.id, client, wl, Point::from((0, 0))));
+                    return Some(hit);
                 }
             }
         }
         // 4. `bottom`/`background` layer surfaces (the desktop widgets), under every window.
         self.free_layer_under_pointer(px, py, false)
             .map(|(surface, origin)| PointerHit::other(surface, origin))
+    }
+
+    /// The hit on the window of `summary`, which the pointer is in. `None` for an X11 window that
+    /// has no surface yet.
+    fn hit_on_window(&self, summary: &trellis_proto::WindowSummary) -> Option<PointerHit> {
+        let tracked = self.toplevels.values().find(|t| t.window_id == summary.id);
+        if let Some(tracked) = tracked {
+            let offset = xdg_geometry_offset(&tracked.surface);
+            let root = tracked.surface.wl_surface().clone();
+            let client = self.client_rect(&root, summary.geometry);
+            return Some(self.window_hit(summary.id, client, root, offset));
+        }
+        let mut x11 = self.x11_windows.values();
+        let window = x11.find(|x| x.window_id == Some(summary.id))?;
+        let root = window.surface.wl_surface()?;
+        let client = self.content_rect(summary.geometry);
+        Some(self.window_hit(summary.id, client, root, Point::from((0, 0))))
     }
 
     /// Which windows to look at first: `1` for those above, `0` for those below, `None` for one
@@ -2006,16 +1989,10 @@ impl HeadlessWaylandState {
         );
 
         if let Some(restore) = pending_restore {
-            self.core.apply_restored_window_placement(
-                window_id,
-                TagMask::from_raw(restore.tag_mask),
-                restore.slot_index,
-                restore.floating,
-                restore.focused,
-                restore.has_focused_peer,
-            );
+            self.restore_placement(window_id, &restore);
         } else {
             let _ = self.core.center_rule_floated_window(window_id);
+            self.core.place_new_window(window_id);
             if may_focus {
                 self.core.focus_window(Some(window_id));
             }
@@ -2149,16 +2126,27 @@ impl HeadlessWaylandState {
             .core
             .map_window_with_focus(spec, auto_focus && !restored);
         if let Some(restore) = restore {
-            self.core.apply_restored_window_placement(
-                window_id,
-                TagMask::from_raw(restore.tag_mask),
-                restore.slot_index,
-                restore.floating,
-                restore.focused,
-                restore.has_focused_peer,
-            );
+            self.restore_placement(window_id, &restore);
         }
         (window_id, restored)
+    }
+
+    /// Puts a window back where it was before the reload.
+    fn restore_placement(&mut self, window_id: u64, restore: &PendingRestore) {
+        if let Some(place) = restore.place {
+            self.core.restore_floating_place(window_id, place);
+        }
+        self.core.apply_restored_window_placement(
+            window_id,
+            TagMask::from_raw(restore.tag_mask),
+            restore.slot_index,
+            restore.floating,
+            restore.focused,
+            restore.has_focused_peer,
+        );
+        if restore.place.is_none() {
+            self.core.place_new_window(window_id);
+        }
     }
 
     fn take_pending_app_restore(&mut self, app_id: &str) -> Option<PendingRestore> {
@@ -2195,14 +2183,7 @@ impl HeadlessWaylandState {
             if let Some(tracked) = self.toplevels.get_mut(&surf_id) {
                 tracked.restored = true;
             }
-            self.core.apply_restored_window_placement(
-                window_id,
-                TagMask::from_raw(restore.tag_mask),
-                restore.slot_index,
-                restore.floating,
-                restore.focused,
-                restore.has_focused_peer,
-            );
+            self.restore_placement(window_id, &restore);
             self.sync_keyboard_focus();
             self.sync_pointer_focus();
             relayout = true;
@@ -3370,6 +3351,11 @@ impl HeadlessWaylandServer {
                 continue;
             };
             let focused = wm.focused_window_id == Some(summary.id);
+            let core = &self.state.core;
+            // Its own choice: the layout is saved by itself.
+            let own = core.window_placement(summary.id);
+            let floating = own.is_some_and(|placed| placed.floating);
+            let place = core.floating_place(summary.id);
             // A Trellis shpool session identifies a terminal regardless of its app_id.
             let owns_session =
                 u32::try_from(pid).is_ok_and(|p| self.terminal_sessions.contains_key(&p));
@@ -3393,6 +3379,8 @@ impl HeadlessWaylandServer {
                         focused,
                         slot_index,
                         session,
+                        floating,
+                        place,
                     });
                 }
             } else if let Some(mut argv) = resolve_client_cmdline(pid) {
@@ -3405,7 +3393,8 @@ impl HeadlessWaylandServer {
                     cwd: resolve_direct_cwd(pid),
                     slot_index,
                     tag_mask: summary.tag_mask,
-                    floating: summary.floating,
+                    floating,
+                    place,
                     focused,
                     pid: Some(pid),
                 });
@@ -3463,6 +3452,8 @@ impl HeadlessWaylandServer {
                 focused: restore.is_some_and(|r| r.focused),
                 slot_index: restore.map_or(next_slot, |r| r.slot_index),
                 session: Some(session.clone()),
+                floating: restore.is_some_and(|r| r.floating),
+                place: restore.and_then(|r| r.place),
             });
             next_slot = next_slot.saturating_add(1);
         }
@@ -3561,7 +3552,8 @@ impl HeadlessWaylandServer {
                     PendingRestore {
                         slot_index: saved.slot_index,
                         tag_mask: saved.tag_mask,
-                        floating: false,
+                        floating: saved.floating,
+                        place: saved.place,
                         focused: saved.focused,
                         has_focused_peer,
                     },
@@ -3579,6 +3571,7 @@ impl HeadlessWaylandServer {
                 slot_index: saved.slot_index,
                 tag_mask: saved.tag_mask,
                 floating: saved.floating,
+                place: saved.place,
                 focused: saved.focused,
                 has_focused_peer,
             };
