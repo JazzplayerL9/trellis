@@ -23,6 +23,12 @@ const TICK: Duration = Duration::from_millis(80);
 /// picture, and that should be the finished desktop.
 const PREVIEW_TICKS: usize = 10;
 
+/// The longest that nothing moves, so that a busy computer does not make the GIF slow.
+const STILL_TICKS: usize = 5;
+
+/// How much of the end is shown as long as it lasted.
+const ENDING: Duration = Duration::from_millis(1600);
+
 /// A stretch of the recording that the GIF shows faster.
 #[derive(Debug, Clone, Copy)]
 struct Hurry {
@@ -193,8 +199,15 @@ impl Reel {
 fn frames(times: &[Duration], hurries: &[Hurry], end: Duration) -> Vec<usize> {
     let mut frames = vec![times.len().saturating_sub(1); PREVIEW_TICKS];
     let mut at = Duration::ZERO;
+    let mut still = 0;
+    let mut last = None;
     while at < end {
-        frames.push(times.partition_point(|t| *t <= at).saturating_sub(1));
+        let frame = times.partition_point(|t| *t <= at).saturating_sub(1);
+        still = if last == Some(frame) { still + 1 } else { 1 };
+        last = Some(frame);
+        if still <= STILL_TICKS || at + ENDING >= end {
+            frames.push(frame);
+        }
         let hurry = hurries.iter().find(|h| h.from <= at && at < h.to);
         at += hurry.map_or(TICK, |h| {
             TICK.mul_f64(h.to.saturating_sub(h.from).as_secs_f64() / h.shown.as_secs_f64())
