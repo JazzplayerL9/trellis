@@ -79,7 +79,9 @@ impl Sandbox {
         Self::read(self.ask(prompt)?)
     }
 
-    /// Everything `child` still says, and its exit status.
+    /// Everything `child` still says, and its exit status. A question that is asked at all first
+    /// names its conversation, once; that is checked here and left out. A blank or a forbidden one
+    /// never gets that far.
     fn read(child: Child) -> Result<(Vec<AiEvent>, i32), Box<dyn std::error::Error>> {
         let out = child.wait_with_output()?;
         let mut events = Vec::new();
@@ -89,6 +91,19 @@ impl Sandbox {
                 other => return Err(format!("not an event: {other:?}").into()),
             }
         }
+        let named = |event: &AiEvent| matches!(event, AiEvent::Conversation { .. });
+        let asked = !matches!(
+            events.as_slice(),
+            [AiEvent::Error {
+                kind: AiErrorKind::Blackout | AiErrorKind::Failed,
+                provider: None,
+                ..
+            }]
+        );
+        assert_eq!(events.first().is_some_and(named), asked, "{events:?}");
+        let all = events.len();
+        events.retain(|event| !named(event));
+        assert_eq!(all - events.len(), usize::from(asked), "once");
         Ok((events, out.status.code().ok_or("killed")?))
     }
 }
@@ -231,6 +246,9 @@ fn the_provider_is_stopped_when_the_reader_goes_away() -> TestResult {
     let mut child = sb.ask("hi")?;
     let mut first = String::new();
     let mut reader = BufReader::new(child.stdout.take().ok_or("no stdout")?);
+    reader.read_line(&mut first)?;
+    assert!(first.contains("conversation"), "{first}");
+    first.clear();
     reader.read_line(&mut first)?;
     assert!(first.contains("started"), "{first}");
     let provider = std::fs::read_to_string(&pid_file)?.trim().to_owned();
@@ -375,6 +393,26 @@ fn terminating_trellis_ai_ends_the_provider_and_its_children() -> TestResult {
     let status = child.wait_with_output()?.status;
     assert!(!status.success(), "{status}");
     assert!(eventually(|| !pids.iter().any(|pid| running(pid))));
+    Ok(())
+}
+
+#[test]
+fn killing_trellis_ai_outright_ends_the_provider_and_its_children() -> TestResult {
+    let sb = Sandbox::new("killed")?;
+    sb.supervisor()?;
+    // It ignores SIGTERM, and says nothing more that could fail for want of a reader.
+    sb.endless_claude()?;
+    let mut child = sb.ask("hi")?;
+    let started = eventually(|| sb.pids().len() == 2);
+    child.kill()?;
+    child.wait()?;
+    let pids = sb.pids();
+    let ended = eventually(|| !pids.iter().any(|pid| running(pid)));
+    for pid in pids.iter().filter(|pid| running(pid)) {
+        let _ = Command::new("kill").args(["-KILL", pid]).status();
+    }
+    assert!(started, "the provider runs");
+    assert!(ended, "nobody is left to answer to");
     Ok(())
 }
 

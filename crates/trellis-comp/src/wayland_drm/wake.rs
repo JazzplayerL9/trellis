@@ -93,6 +93,8 @@ pub(super) struct TickActivity {
     pub(super) chat_panel: bool,
     /// The power menu is open, or an action chosen in it is under way.
     pub(super) power_menu: bool,
+    /// A window is dragged with the mouse, or its client has yet to answer the last step.
+    pub(super) window_drag: bool,
     /// The wake sources could not be registered: clients are only heard on the tick, so it
     /// must stay as fast as it always was.
     pub(super) polling: bool,
@@ -111,6 +113,7 @@ impl TickActivity {
             || self.ai_action
             || self.chat_panel
             || self.power_menu
+            || self.window_drag
             || self.polling
     }
 }
@@ -275,6 +278,7 @@ impl DrmRuntime {
             ai_action: self.ai_actions.is_busy(),
             chat_panel: self.server.chat_panel_needs_ticks(),
             power_menu: self.server.power_menu_needs_ticks(),
+            window_drag: state.drag_needs_ticks(),
             polling: self.wake.polling,
         }
     }
@@ -389,6 +393,10 @@ mod tests {
     #[test]
     fn each_activity_alone_keeps_the_fast_tick() {
         let each = [
+            TickActivity {
+                window_drag: true,
+                ..TickActivity::default()
+            },
             TickActivity {
                 redraw_wanted: true,
                 ..TickActivity::default()

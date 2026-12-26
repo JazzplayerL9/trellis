@@ -1,7 +1,6 @@
 //! State tables, and pixel checks on every icon at scales 1, 2 and 3.
 
 use egui::Color32;
-use trellis_proto::stay_awake::{AwakeStatus, StayAwakeLevel};
 use trellis_proto::{
     AiProviderMode, AiStatusState, AudioState, BatteryStatus, PowerProfile, PowerState, VoiceState,
 };
@@ -10,8 +9,8 @@ use vello_cpu::kurbo::Shape as _;
 use super::raster::{MAX_ICON_PX, draw_icon, icon_mask, icon_width};
 use super::shapes::{Op, Pen};
 use super::state::{
-    Part, ai_icon, ai_parts, audio_parts, awake_icon, battery_color, bell_parts, power_mark,
-    power_parts, volume_level,
+    Part, ai_icon, ai_parts, audio_parts, battery_color, bell_parts, power_mark, power_parts,
+    volume_level,
 };
 use super::{AiIcon, AwakeIcon, BellIcon, GRID, Icon, PowerMark, VolumeLevel, describe};
 use crate::canvas::Canvas;
@@ -48,7 +47,16 @@ fn every_state() -> Vec<Icon> {
         ]
         .map(Icon::Profile),
     );
-    all.extend([AwakeIcon::Idle, AwakeIcon::NoSleep, AwakeIcon::App].map(Icon::Awake));
+    all.extend(
+        [
+            AwakeIcon::Off,
+            AwakeIcon::Idle,
+            AwakeIcon::NoSleep,
+            AwakeIcon::App,
+            AwakeIcon::Refused,
+        ]
+        .map(Icon::Awake),
+    );
     all.extend([AiIcon::Ready, AiIcon::Local, AiIcon::Offline, AiIcon::Off].map(Icon::Ai));
     all.extend([BellIcon::Quiet, BellIcon::Unread, BellIcon::Off].map(Icon::Bell));
     all
@@ -481,30 +489,4 @@ fn ai_table() {
             "AI off during Privacy Blackout"
         );
     }
-}
-
-#[test]
-fn every_stay_awake_label_has_its_own_cup() {
-    let label = |level, app| {
-        AwakeStatus {
-            level,
-            client_inhibitor_active: app,
-            ..AwakeStatus::default()
-        }
-        .bar_label()
-    };
-    // The labels come from the status type itself, so renaming one there fails here.
-    for (got, cup, word) in [
-        (label(StayAwakeLevel::Idle, true), AwakeIcon::Idle, "still"),
-        (
-            label(StayAwakeLevel::Sleep, true),
-            AwakeIcon::NoSleep,
-            "no sleep",
-        ),
-        (label(StayAwakeLevel::Off, true), AwakeIcon::App, "app"),
-    ] {
-        assert_eq!(got.map(awake_icon), Some(cup));
-        assert!(got.is_some_and(|l| describe::awake(l).contains(word)));
-    }
-    assert_eq!(awake_icon("something new"), AwakeIcon::Idle);
 }

@@ -9,7 +9,7 @@
 //! - unlit parts (volume waves, the rest of the gauge) stay visible at [`DIM`] opacity.
 
 use trellis_proto::PowerProfile;
-use vello_cpu::kurbo::{Arc, BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
+use vello_cpu::kurbo::{Affine, Arc, BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
 
 use super::{AiIcon, AwakeIcon, BellIcon, GRID, Icon, PowerMark, VolumeLevel};
 
@@ -228,22 +228,43 @@ fn power_profile(profile: PowerProfile) -> Vec<Layer> {
     ]
 }
 
-/// A cup: empty (idle), full (no sleep), or empty with a small window (held by an app).
+/// A cup: cold (off), steaming (idle), steaming and full (no sleep), with a small window (held by
+/// an app), or with an exclamation mark (sleep could not be blocked).
 fn cup(state: AwakeIcon) -> Vec<Layer> {
     let body = svg("M1.75 6.25h9.5v4.5a3.5 3.5 0 0 1-3.5 3.5h-2.5a3.5 3.5 0 0 1-3.5-3.5z");
     let mut out = vec![
         stroked(body.clone(), 1.0),
         line("M11.25 7.25h1.5a2.25 2.25 0 0 1 0 4.5h-1.75"),
     ];
+    if state == AwakeIcon::Off {
+        // Without steam the cup alone takes the middle. A whole unit keeps its edges sharp.
+        for layer in &mut out {
+            layer.path.apply_affine(Affine::translate((0.0, -2.0)));
+        }
+    }
     if state == AwakeIcon::NoSleep {
         out.push(filled(body));
     }
-    if state == AwakeIcon::App {
-        out.push(halo(rounded(9.0, 0.5, 16.0, 5.75, 1.0)));
-        out.push(stroked(rounded(9.75, 1.25, 15.25, 5.0, 0.75), 1.0));
-    } else {
-        out.push(line("M4.5 1.75v1.75"));
-        out.push(line("M8.5 1.75v1.75"));
+    match state {
+        AwakeIcon::Off => {}
+        AwakeIcon::App => {
+            out.push(halo(rounded(9.0, 0.5, 16.0, 5.75, 1.0)));
+            out.push(stroked(rounded(9.75, 1.25, 15.25, 5.0, 0.75), 1.0));
+        }
+        AwakeIcon::Idle | AwakeIcon::NoSleep => {
+            out.push(line("M4.5 1.75v1.75"));
+            out.push(line("M8.5 1.75v1.75"));
+        }
+        AwakeIcon::Refused => {
+            // Over the cup, where the steam would be, and through its rim.
+            let mark = svg("M6.5 1.75v6M6.5 10.75v.01");
+            out.push(Layer {
+                path: mark.clone(),
+                pen: Pen::Stroke(HALO.mul_add(2.0, STROKE)),
+                op: Op::Erase,
+            });
+            out.push(stroked(mark, 1.0));
+        }
     }
     out
 }

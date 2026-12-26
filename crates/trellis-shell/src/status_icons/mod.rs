@@ -71,12 +71,16 @@ pub enum PowerMark {
 /// What keeps the machine awake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AwakeIcon {
-    /// `trellis-awake on`: no idle lock or screen-off, sleep still allowed. An empty cup.
+    /// Nothing does: a cold, empty cup.
+    Off,
+    /// `trellis-awake on`: no idle lock, sleep still allowed. An empty cup that steams.
     Idle,
-    /// `trellis-awake sleep`: no sleep either. A full cup.
+    /// `trellis-awake sleep`: no sleep either. A full cup that steams.
     NoSleep,
     /// An app (a video player) holds an idle inhibitor. An empty cup with a window badge.
     App,
+    /// `trellis-awake sleep`, but logind refused to block sleep. A cup with an exclamation mark.
+    Refused,
 }
 
 /// Which kind of AI would answer.

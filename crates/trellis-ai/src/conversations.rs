@@ -233,6 +233,12 @@ pub fn begin(
 }
 
 impl InUse {
+    /// The conversation's number ([`trellis_proto::ai_conversation::id`]).
+    #[must_use]
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Notes that something was said just now.
     pub fn note(&self) {
         self.noted.set(Instant::now());

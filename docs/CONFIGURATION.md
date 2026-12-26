@@ -100,8 +100,8 @@ modules = ["tags", "window_title", "ai_status", "tray", "clock"]
 clock_format = "%a %b %d  %H:%M"   # chrono/strftime syntax; widgets show 12 or 24 hours as this does
 ```
 
-`modules` turns modules on and off; it does not change their order. The battery, volume, tools
-and stay-awake widgets are always shown when there is something to show. `enabled = false` does
+`modules` turns modules on and off; it does not change their order. The tools and the
+stay-awake cup are always there; the battery and the volume are shown when there is one. `enabled = false` does
 not hide the bar of a running `trellis-shell` yet.
 
 ## Tiling
@@ -131,7 +131,40 @@ touchpad_natural_scroll = true
 touchpad_click_method = "default"   # "button_areas" or "clickfinger"
 focus_follows_mouse = true
 power_button_menu = true        # false: the power button shuts down at once, as without Trellis
+drag_snap_px = 10               # how near a moved window sticks to an edge, 0 (never) to 100
 ```
+
+### Moving and resizing with the mouse
+
+Hold `Super` and drag anywhere in a window.
+
+| | Left button | Right button |
+| :-- | :-- | :-- |
+| Floating window | Moves it. It sticks to the edges of the screen and the bar. | Resizes it at the nearest corner; near the middle of a side, only that side. |
+| Tiled window | Swaps it with the tile you drag it onto. | Moves the divider between the master area and the stack, like `Super+H` and `Super+L`. |
+
+A tiled window stays tiled. In the one-window layout, and for a fullscreen window, dragging does
+nothing. Programs that draw their own title bar can be moved by it while they float.
+
+`Super+Shift+Space` floats the focused window, or puts it back into the tiling. In the floating
+layout (`Super+F`) every window floats: they stay where they are until you move them, and
+`Super+T` tiles them again. A window comes back to the place it floated at last, also after a
+reload. A click brings a floating window to the top.
+
+On a touchpad, tap and then drag for the left button. For the right one tap with two fingers and
+then drag with one, or press the lower right corner and move with another finger.
+
+### Windows that want attention
+
+A program can ask for the focus, for example a browser when you click a link in the terminal. It
+gets it only if you pressed or clicked something for it just before and nothing since. Otherwise its
+frame and its tag in the bar change to the `urgent` colour, and you stay where you are.
+
+### Games that hold the mouse
+
+A game or 3D program can keep the pointer in its window or in place. Press `Super` to get it back;
+click in the window to return it. The lock screen, a menu, the chat panel and switching windows free
+it too.
 
 ### Power button
 
@@ -256,15 +289,28 @@ mask_clipboard_after_blackout = true
 `mask_clipboard_after_blackout` is a rule for AI clients that read the clipboard. No such client
 exists yet, so it changes nothing you can see.
 
-Stay-awake has two levels, on the keyboard or with `trellis-awake`:
+Stay-awake has two levels. The cup on the bar, right of the tools, shows what is on, and rests
+cold while nothing is. Click it for the next level: no idle lock, then no sleep either, then off.
+Right-click it for a time (30 minutes, 1 hour, 2 hours, or until you turn it off), "Screen off
+now" and "Lock now". Rest the pointer on it to read what is on, how much time is left, which app
+keeps the computer awake, and what a click does. The wheel does nothing.
+
+The same on the keyboard and with `trellis-awake`:
 
 | Command | Key | Effect |
 | :-- | :-- | :-- |
 | `trellis-awake on` | `Super+Shift+A` | No idle lock. The screen may still go dark, and wakes unlocked. |
 | `trellis-awake sleep` | `Super+Ctrl+A` | Also blocks suspend and sleep on lid close. |
+| `trellis-awake on --for 1h` | | As `on` or `sleep`, but turns itself off: `45m`, `1h30m`, at most `168h`. |
 | `trellis-awake off` | the same key again | Normal behaviour. |
 | `trellis-awake blank` | `Super+Shift+B` | Screen off now. |
+| `trellis-awake lock` | `Super+Shift+L` | Lock now. |
 | `trellis-awake status` | | What keeps the computer awake. |
+
+A time counts on while the computer sleeps and survives `trellis-reload`. After a crash or a new
+login stay-awake starts from `stay_awake_default`. Clicking the cup or picking another level in its
+menu keeps a time that is running; the keys and `trellis-awake on` or `sleep` without `--for` end
+it. If the system refuses to block sleep, the cup shows an exclamation mark and says so.
 
 ## Startup programs
 

@@ -1,6 +1,8 @@
 //! A window without a screen: egui's own input and output, a finder that goes by the labels a
 //! screen reader would read, and a small rasterizer, so no GPU or display is needed.
 
+#![allow(dead_code)] // Each test program uses a part of it.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -133,11 +135,11 @@ impl Window {
         self.nodes.iter().filter_map(named).collect()
     }
 
-    /// Where the control called `label` is.
+    /// Where the control called `label` is; the text beside it has the same words.
     pub fn find(&self, label: &str) -> Result<Rect, String> {
         let is = |node: &&Node| {
             let name = node.label().or_else(|| node.value()).unwrap_or_default();
-            name == label && !matches!(node.role(), Role::Label)
+            name == label && !matches!(node.role(), Role::Label | Role::TextRun)
         };
         let node = self.nodes.iter().find(is);
         let bounds = node
@@ -189,29 +191,21 @@ impl Window {
         for step in [0.3, 0.7, 1.0] {
             let along = (part - 0.5).mul_add(step, 0.5);
             self.frame(vec![Event::PointerMoved(at(along))]);
-            self.trace(label);
         }
         between(self);
         self.button(at(part), false);
-        self.trace(label);
         self.settle();
         Ok(())
     }
 
-    fn trace(&self, label: &str) {
-        for node in &self.nodes {
-            if node.label() == Some(label) || node.role() == Role::SpinButton {
-                eprintln!(
-                    "TRACE {:?} {:?} {:?} {:?} {:?}",
-                    node.role(),
-                    node.label(),
-                    node.value(),
-                    node.numeric_value(),
-                    node.bounds()
-                );
-            }
-        }
-        eprintln!("TRACE --");
+    /// Who has the pointer now, for a message: every named thing under `at`, and what is dragged.
+    pub fn under(&self, at: Pos2) -> String {
+        let here = |(name, place): &(String, Rect)| place.contains(at).then(|| name.clone());
+        let names: Vec<_> = self.places().iter().filter_map(here).collect();
+        let dragged = self.ctx.dragged_id();
+        let taken = dragged.and_then(|id| self.ctx.read_response(id));
+        let taken = taken.map(|r| (r.rect, r.interact_rect, r.sense));
+        format!("at {at}: {names:?}; dragged: {dragged:?} {taken:?}")
     }
 
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {

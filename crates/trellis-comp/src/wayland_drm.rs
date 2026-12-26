@@ -38,6 +38,7 @@ use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::drm::control::{Device as _, ModeTypeFlags, connector, crtc};
+use smithay::reexports::input::event::pointer::PointerEventTrait as _;
 use smithay::reexports::input::{ClickMethod, Device as InputDevice, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{DeviceFd, Physical, Size, Transform};
@@ -60,6 +61,7 @@ use crate::rules::WindowKind;
 use crate::runtime_config::{ConfigFilePoller, format_local_clock_with};
 use crate::scroll::Scroll;
 use crate::supervisor_bridge::SupervisorBridge;
+use crate::wayland_headless::PointerMotion;
 use crate::wayland_headless::{
     BaseFrame, CaptureRenderError, CaptureRendering, CaptureTarget, HeadlessError,
     HeadlessWaylandServer, HeadlessWaylandState,
@@ -1011,6 +1013,7 @@ fn register_event_sources(
                 state.keys.reset();
                 state.server.talk_loses_input();
                 state.server.state_mut().release_all_pressed_keys();
+                state.server.state_mut().drag_loses_input();
                 state.libinput.suspend();
                 state.drm.pause();
             }
@@ -1205,9 +1208,11 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             let _ = state.server.forward_key_event(xkb_keycode, key_state);
         }
         InputEvent::PointerMotion { event } => {
-            let _ = state
-                .server
-                .handle_pointer_delta(event.delta_x(), event.delta_y());
+            let _ = state.server.handle_pointer_motion(&PointerMotion {
+                delta: (event.delta_x(), event.delta_y()),
+                unaccelerated: (event.delta_x_unaccel(), event.delta_y_unaccel()),
+                utime: event.time_usec(),
+            });
             state.dirty = true;
         }
         InputEvent::PointerMotionAbsolute { event } => {

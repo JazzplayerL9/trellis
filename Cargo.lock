@@ -4051,6 +4051,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "trellis-pointer",
  "trellis-proto",
  "trellis-shot",
  "trellis-test-support",
@@ -4078,6 +4079,13 @@ dependencies = [
  "trellis-proto",
  "trellis-sandbox",
  "trellis-test-support",
+]
+
+[[package]]
+name = "trellis-pointer"
+version = "0.1.0"
+dependencies = [
+ "trellis-proto",
 ]
 
 [[package]]

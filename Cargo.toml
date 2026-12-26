@@ -10,6 +10,7 @@ members = [
     "crates/trellis-sandbox",
     "crates/trellis-mcp",
     "crates/trellis-client",
+    "crates/trellis-pointer",
     "crates/trellis-workshop",
     "crates/trellis-test-support",
     "crates/trellis-shot",
@@ -53,6 +54,7 @@ trellis-proto = { path = "crates/trellis-proto" }
 trellis-supervisor = { path = "crates/trellis-supervisor" }
 trellis-sandbox = { path = "crates/trellis-sandbox" }
 trellis-client = { path = "crates/trellis-client" }
+trellis-pointer = { path = "crates/trellis-pointer" }
 trellis-test-support = { path = "crates/trellis-test-support" }
 trellis-shot = { path = "crates/trellis-shot" }
 trellis-mcp = { path = "crates/trellis-mcp" }

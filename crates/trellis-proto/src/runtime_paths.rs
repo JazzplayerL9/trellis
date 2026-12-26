@@ -69,6 +69,34 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     verify_private_dir(dir)
 }
 
+/// Writes `contents` to `dest` atomically with mode `0600`, creating the private parent
+/// directory ([`ensure_private_dir`]) if needed.
+///
+/// # Errors
+/// Returns an I/O error if the directory is not private or the file cannot be written.
+pub fn write_private_atomic(dest: &Path, contents: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| io::Error::other("path has no parent directory"))?;
+    ensure_private_dir(parent)?;
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io::Error::other("path has no file name"))?;
+    let tmp = parent.join(format!(".{name}.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    // `create_new` (O_EXCL) never follows a planted symlink; the file is born `0600`.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    io::Write::write_all(&mut file, contents)?;
+    drop(file);
+    std::fs::rename(&tmp, dest)
+}
+
 /// Verifies `dir` is a real directory (not a symlink) owned by this user with no group or
 /// other permission bits. Does not create anything.
 ///

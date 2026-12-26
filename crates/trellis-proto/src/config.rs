@@ -764,6 +764,9 @@ pub struct InputConfig {
     /// The power button opens the power menu. `false` leaves the button to `systemd-logind`,
     /// which normally shuts down at once.
     pub power_button_menu: bool,
+    /// A window moved with the mouse sticks to the edges of the free area when it is less than
+    /// this many pixels away (`0..=100`; `0` turns that off).
+    pub drag_snap_px: u16,
 }
 
 impl Default for InputConfig {
@@ -778,6 +781,7 @@ impl Default for InputConfig {
             three_finger_tag_swipe: true,
             focus_follows_mouse: true,
             power_button_menu: true,
+            drag_snap_px: 10,
         }
     }
 }
@@ -807,6 +811,12 @@ impl InputConfig {
                     "repeat_delay_ms {} must be within 100..=2000",
                     self.repeat_delay_ms
                 ),
+            });
+        }
+        if self.drag_snap_px > 100 {
+            return Err(ProtoError::Validation {
+                field: "input.drag_snap_px".to_owned(),
+                reason: format!("drag_snap_px {} must be within 0..=100", self.drag_snap_px),
             });
         }
         Ok(())
@@ -1619,6 +1629,10 @@ mod tests {
         assert!(toml::from_str::<TrellisConfig>("")?.input.power_button_menu);
         let off: TrellisConfig = toml::from_str("[input]\npower_button_menu = false\n")?;
         assert!(!off.input.power_button_menu);
+        let snap: TrellisConfig = toml::from_str("[input]\ndrag_snap_px = 100\n")?;
+        assert!(snap.input.validate().is_ok());
+        let far: TrellisConfig = toml::from_str("[input]\ndrag_snap_px = 101\n")?;
+        assert!(far.input.validate().is_err());
         Ok(())
     }
 

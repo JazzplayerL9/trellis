@@ -92,7 +92,11 @@ impl HeadlessWaylandState {
     pub fn refresh_idle_inhibit(&mut self) {
         self.idle_inhibitors.retain(WlSurface::is_alive);
         let now = Instant::now();
-        self.stay_awake.tick(now);
+        if self.stay_awake.tick(now) {
+            // Its time is up: everything idle starts counting from here.
+            self.screen.restart_idle(now);
+            self.surface_dirty = true;
+        }
         if let Some(event) = self
             .stay_awake
             .tick_battery(&self.core.config().privacy, now)
@@ -129,7 +133,8 @@ impl HeadlessWaylandState {
         self.surface_dirty = true;
     }
 
-    /// Applies a stay-awake command (keybinding, `trellis-awake`, tests) and refreshes.
+    /// Applies a stay-awake command (keybinding, tests) and refreshes. Starting the locker for
+    /// [`AwakeCommand::Lock`] is the server's part ([`HeadlessWaylandServer`]).
     pub fn apply_stay_awake(&mut self, cmd: AwakeCommand) -> StayAwakeLevel {
         let level = self.stay_awake.apply(cmd);
         self.after_awake_command(cmd);
@@ -141,7 +146,7 @@ impl HeadlessWaylandState {
     fn after_awake_command(&mut self, cmd: AwakeCommand) {
         if cmd == AwakeCommand::Blank {
             self.blank_screens();
-        } else {
+        } else if cmd.sets_level() {
             self.screen.restart_idle(Instant::now());
         }
     }
@@ -215,8 +220,11 @@ impl HeadlessWaylandServer {
     /// Applies a pending `trellis-awake` trigger, if one is due; called by
     /// [`Self::pump_once`].
     pub(super) fn poll_stay_awake_trigger(&mut self) {
-        if let Some(cmd) = self.state.stay_awake.poll_trigger(Instant::now()) {
+        if let Some(cmd) = self.state.stay_awake.poll_trigger() {
             self.state.after_awake_command(cmd);
+            if cmd == AwakeCommand::Lock {
+                self.spawn_screen_locker();
+            }
             self.state.surface_dirty = true;
         }
     }

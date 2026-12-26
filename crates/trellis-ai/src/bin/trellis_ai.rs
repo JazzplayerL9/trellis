@@ -482,7 +482,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             let conversation = match in_workshop {
                 Some(_) => None,
-                None => conversation_for(&store, which, config.idle_minutes, &watch)?,
+                None => conversation_for(&store, which, config.idle_minutes, &watch, events)?,
             };
             let ledger = ledger(&store);
             let asked = Asked {
@@ -514,6 +514,7 @@ fn conversation_for(
     which: Which,
     idle_minutes: u16,
     watch: &Watch,
+    events: bool,
 ) -> Result<Option<InUse>, String> {
     if watch.check().is_err() {
         if which == Which::New {
@@ -524,6 +525,10 @@ fn conversation_for(
     let limit = trellis_proto::ai_conversation::limit(idle_minutes);
     let now = std::time::SystemTime::now();
     let used = conversations::begin(store.dir(), which, limit, now).map_err(|e| e.to_string())?;
+    if events {
+        // Read afterwards from the folder it could be another one already.
+        EventStream::new(std::io::stdout()).emit(&AiEvent::Conversation { id: used.id() });
+    }
     if which == Which::Auto && used.put_away {
         let _ = writeln!(
             std::io::stderr(),

@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
-use trellis_proto::LayoutKind;
+use trellis_proto::{LayoutKind, Rect};
 
 use crate::reload_guard::ReloadRequest;
 use crate::workspace::TagLayoutState;
@@ -71,6 +71,12 @@ pub struct SavedTerminal {
     /// reload. `None` for plain terminals, which reopen in `cwd` with a fresh shell.
     #[serde(default)]
     pub session: Option<String>,
+    /// Whether the terminal floated by itself, not because of the layout.
+    #[serde(default)]
+    pub floating: bool,
+    /// Where it floated last.
+    #[serde(default)]
+    pub place: Option<Rect>,
 }
 
 /// Saved GUI application window restored automatically after an in-session reload.
@@ -88,9 +94,12 @@ pub struct SavedGuiApp {
     pub slot_index: usize,
     /// Tag bitmask where the window lived (9-bitmask, `1..=9`).
     pub tag_mask: u16,
-    /// Whether the window was floating before reload.
+    /// Whether the window floated by itself, not because of the layout.
     #[serde(default)]
     pub floating: bool,
+    /// Where it floated last.
+    #[serde(default)]
+    pub place: Option<Rect>,
     /// Whether this window held active focus before reload.
     #[serde(default)]
     pub focused: bool,
@@ -551,6 +560,13 @@ mod tests {
                 focused: true,
                 slot_index: 1,
                 session: Some("trellis-1-0".to_owned()),
+                floating: false,
+                place: Some(Rect {
+                    x: -5,
+                    y: 40,
+                    width: 640,
+                    height: 480,
+                }),
             }],
             vec![SavedGuiApp {
                 app_id: "firefox".to_owned(),
@@ -559,6 +575,7 @@ mod tests {
                 slot_index: 0,
                 tag_mask: 0b0000_0001,
                 floating: false,
+                place: None,
                 focused: false,
                 pid: Some(4242),
             }],
@@ -592,6 +609,8 @@ mod tests {
                 focused: true,
                 slot_index: 0,
                 session: None,
+                floating: false,
+                place: None,
             }],
             apps,
             BTreeMap::new(),
@@ -609,6 +628,7 @@ mod tests {
                 slot_index: i,
                 tag_mask: 0b1,
                 floating: false,
+                place: None,
                 focused: false,
                 pid: None,
             })

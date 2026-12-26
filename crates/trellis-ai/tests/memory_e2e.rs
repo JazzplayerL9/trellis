@@ -265,7 +265,7 @@ fn a_typed_remember_is_saved_privately_and_outlives_a_new_conversation() -> Test
     );
     assert!(
         matches!(
-            ran.events.first(),
+            ran.events.get(1),
             Some(AiEvent::Memory {
                 undo: true,
                 local_only: false,
@@ -485,7 +485,7 @@ fn secrets_and_local_notes_never_reach_the_cloud_provider() -> TestResult {
         ))
     );
     assert!(matches!(
-        ran.events.first(),
+        ran.events.get(1),
         Some(AiEvent::Memory {
             local_only: true,
             ..

@@ -18,7 +18,7 @@ Being built on branches, not in `dev`:
 
 - 3D printers in workshop chats, against stand-ins only
 - Talking to the AI without its panel opening
-- Daily-driver track, in this order: moving and resizing with the mouse, primary selection and pointer constraints; screenshots of an area; screen sharing; configurable keys and keyboard layouts; touch and gestures, then fractional scaling
+- Daily-driver track, in this order: screenshots of an area; screen sharing; configurable keys and keyboard layouts; touch and gestures, then fractional scaling
 - A plan for using Trellis in pieces, including standard protocols for workspaces and windows (`ext-workspace-v1`), so that the shell runs on other compositors
 - Web search for the AI
 
@@ -61,6 +61,8 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 
 ### Not yet confirmed on hardware
 
+- The stay-awake cup: click, menu, a time running out, across a reload
+- Moving and resizing floating windows with Super and the mouse (swapping tiles and moving their divider by touchpad work on hardware, 2026-12-25, the divider not smoothly with Firefox; the floating layout did not and was fixed, to be tried again: move, resize, a click raises, places kept after `Super+T` and a reload); `Super+Shift+Space` floating one window and back; middle-click paste between Wayland and X11 programs; pointer lock in a real game, freed by Super; a clicked link raising the browser on another tag
 - Idle conversations across real sleep and a reload
 - Opening a folder in a terminal, Dolphin or Gwenview; the card with three buttons at the real scale; a folder synced by Insync
 - Workshop chats with SolidCraft and a real model; systemd scope, process namespace and the real SolidCraft together
@@ -153,6 +155,10 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| Floating layout (`Super+F`): windows move, resize, stack and keep their places; `Super+Shift+Space` floats one window and puts it back | full `verify.sh`; 15 breaks caught; not tried on hardware | `f919536` |
+| The stay-awake cup is always on the bar: a click goes through the levels, a right click has levels, times, screen off and lock; stay-awake can end by itself (`trellis-awake on --for 1h`) | `bar-awake` be1623d |
+| Windows move, resize and swap with Super and the mouse (new crate `trellis-pointer`); primary selection shared with X11; pointer lock, confinement and relative motion; `xdg-activation` without focus stealing; `cursor-shape` | `daily-input` 6a7242a |
+| A provider ends with `trellis-ai` even when that is killed outright (before, it went on answering nobody and using quota); a short press of push-to-talk is told by the key events' own times; choosing to continue names the conversation. New tracker on the `handoff` branch | `late-tap` 7eefb84 |
 | Idle conversations: the next question after 30 idle minutes starts a new conversation, said beforehand; Ctrl+O continues the old one, kept for 24 hours. "For this chat" ends with it. Independent security review; two rare mix-ups with a terminal starting a conversation at the same time are open | full `verify.sh` on `a2a2f29`; 29 of 31 breaks caught, the other two cover for each other; not tried on hardware | `5379186` to `a2a2f29` |
 | Microphone tests: the CI failure of `2e8a302` was a flaw in the test (it counted other connections); letting go during a slow start is tested in every order now | full `verify.sh` | `a47c52d`, `6bf3e25` |
 | Opening things elsewhere: documents outside the two folders, and foot, kitty, Dolphin and Gwenview in a folder, each with a card that can allow the same application and folder for the rest of the chat; synced folders ask every time. Independent security review, its two code findings fixed | full `verify.sh` on `fbe98c9`; 50 breaks caught; not tried on hardware | `2310807` to `a452324` |
