@@ -65,11 +65,16 @@ On 2026-12-26, on the same laptop, the package of `cab265e`:
 - The floating layout (`Super+F`): moving and resizing windows
 - A web lookup from a typed question
 
+On 2026-12-26, on the same laptop, the package of `8583553`:
+
+- `Super+Ctrl+Space` talks to the AI without its window, also after the chat was opened with a click in the bar; typing elsewhere carries on, and an approval is announced
+- A playing video in Firefox reaches the compositor as an idle inhibitor, with the portal file changed after that package (the lock was not waited for)
+
 ### Not yet confirmed on hardware
 
-- `Super+Ctrl+Space` after the chat was opened with a click in the bar; the AI telling the time without a screenshot
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
-- Talking without the chat window: typing elsewhere carries on, six seconds are enough to notice a mishearing, "Speaking" ends with the voice, an approval while the panel is closed
+- Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
+- Programs other than Firefox keeping the screen on while they play; those that only know `org.freedesktop.ScreenSaver` cannot yet
 - Web lookups: a typed address, Stop, a spoken question refused
 - The stay-awake cup: click, menu, a time running out, across a reload
 - Moving the divider between tiles with the mouse works (2026-12-25), but not smoothly with Firefox
