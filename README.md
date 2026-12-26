@@ -19,7 +19,7 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 |---|---|---|---|---|
 | 1 | AI chats end after 30 idle minutes, a key continues | in dev (9c6f903), all checks passed, installed | dev | try on hardware: idle mark after 30 min, Ctrl+O continues, also across sleep |
 | 1 | Talk to the AI without its window; profiles quiet, standard, silent | next | notes/voice.md | security review |
-| 1 | Web search for the AI, provider swappable, off by default | finished, full check passed (1963 tests) | wip/web-lookup, plans/ai-data-safety.md | reviewed: merge after the join with idle chats and six small fixes (wip/web-lookup-dev); goes in before the printers (both change seccomp.rs); package trellis-web-text, needs curl |
+| 1 | Web search for the AI, provider swappable, off by default | installed (cbc2750, all checks passed, security review done) | dev | first real searches; later: tighten three small points (session file without a number, mark decided once per question, unreadable mark list) |
 | 1 | The AI configures Trellis: one card per change, undo, reset, history; same by command line | after web search | notes/ai-actions.md | security review |
 | 2 | Spoken questions may search the web: words shown or read back, a key press confirms, never by voice or time-out | after the two above | - | security review |
 | 2 | Stay-awake cup always in the bar; click cycles, right click has levels and timers | installed (c5e219a, all checks passed) | dev | try on hardware |
@@ -30,7 +30,7 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 2 | Mouse move and resize, middle-click paste, pointer lock, activation | installed (c5e219a, all checks passed) | dev | try on hardware (STATUS.md) |
 | 3 | Lists of workspaces and windows for other shells (ext-workspace), data-control | paused | notes/daily-input.md | - |
 | 2 | Screenshots with an area picker | after talking without a window | - | merge |
-| 2 | 3D printers in workshop chats: fix review findings, then guided set-up | fixing | wip/workshop-printers | re-review; first real contact only with the owner beside the printer |
+| 2 | 3D printers in workshop chats: fix review findings, then guided set-up | last small fixes, then joined with web search | wip/workshop-printers | re-review; first real contact only with the owner beside the printer |
 | 2 | Slicing with the user's own OrcaSlicer profiles | after printers | plans in notes/workshop-printers.md | security review |
 | 3 | Trellis usable in pieces | building | wip/pieces, plans/pieces.md | merge in steps |
 | 3 | Animated demo for the README | done, in dev (f08bb11, all checks passed) | dev | visible on the front page after the next merge to main |

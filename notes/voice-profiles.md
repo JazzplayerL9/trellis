@@ -84,3 +84,4 @@ Then: check that a workspace build does not link ONNX Runtime into trellis-ai/tr
 turn4 (19:50): all window tests, ai lib + providers_e2e, workbench, clippy green. TMPDIR below ~/.cache breaks the workshop-folder tests (hidden folder): use /tmp for those. "an_interrupted_swap..." (trellis-ai conversations, not this branch) failed once in 7 runs.
 Slider: on the layout of 31eade0 the Speed slider never gets the drag (deterministic), on today's it does. tests/sliders.rs drags all sliders in 24 window sizes and says who took the pointer; turn5 runs it on both.
 Branch wip/voice-profiles is online: no more rewriting; dev merged (tip after eaaf88e). Slider mystery solved: the test's finder took text runs. turn6 = tests, breaks2.py (tone), sizes, then verify.sh (verify.log).
+turn7: verify.sh again after lint/wording fixes and second dev merge.

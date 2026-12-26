@@ -24,7 +24,7 @@ behind the seal, designs, exports and reopens. Full verify.sh on `557dfeb`: pass
 earlier runs each stopped at one timing test of trellis-shell under load; both pass alone).
 
 **Round after the re-review of `557dfeb` (N1, N2, items 3-6), in work / see git log:** card says "written by the AI" or "no record
-that the AI wrote it", never "not by"; a call of each macro on the card (8 macros at most, was 12), warning about what macros
+that the AI wrote it", never "not by"; a call of each macro on the card (6 macros at most, was 12: more do not fit a 900 px screen), warning about what macros
 can do; letter arguments of classic macro names and TARGET checked; control characters in comments refused; first emergency
 stop sent before any look, look afterwards if not confirmed; one notice per printer and question (another only if more
 happened); SIGTERM ends the gateway in order, `--notifier PROGRAM` for tests; seal allows only UNIX, NETLINK, INET, INET6.
@@ -126,3 +126,9 @@ Changes against the plan above: nothing. Details: docs/research/workshop-printer
 Stand-ins in tests: scripts for the avahi programs, the stub printer, invented profiles. PROMPT of workshop chats
 tells the user about the command when printer or SolidCraft tools are missing.
 Steps before: 1F 2N (find IP, copy example, edit, chmod). Goal: 1T and Enters.
+
+## Order from the coordinator, 2026-12-25 (after the round's commit)
+Merge `dev` (cbc2750, has web-lookup) with a real merge commit (two parents). seccomp.rs: web's socket rules plus both
+`build_sealed_filter` and `build_dialing_filter`. conversations.rs: `forget_all` takes the lock and can answer Busy; in workshop
+chats the conversation is forgotten before the design is put away. Then tests/escapes.rs, tests/printer_lock.rs, the full
+verify.sh once (TMPDIR not in a hidden folder), hand back.
