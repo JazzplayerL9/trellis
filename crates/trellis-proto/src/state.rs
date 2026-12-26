@@ -68,7 +68,7 @@ pub struct WindowSummary {
     pub output: String,
     /// 9-bit tag bitmask (`bit 0` = tag 1 .. `bit 8` = tag 9).
     pub tag_mask: u16,
-    /// Whether the window is floating rather than tiled.
+    /// Whether the window is floating rather than tiled: by itself or by the floating layout.
     pub floating: bool,
     /// Whether the window is currently fullscreen.
     pub fullscreen: bool,

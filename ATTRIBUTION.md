@@ -460,6 +460,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules. No code was co
 | **Anvil** (Smithay's example, `shell/grabs.rs`) | MIT *(behavior reference only; zero code copied)* | The `resizing` state, and moving a window resized from the left or top only with the commit of the acknowledged size. |
 | **sway** (`seatop_move_floating.c`, `seatop_resize_floating.c`, `seatop_move_tiling.c`) | MIT *(behavior reference only; zero code copied)* | Computing from the values at the start, limits before positions, no pointer focus meanwhile, swapping tiles, client requests only for floating windows. |
 | **`dwl`** (`dwl.c`: `moveresize`, `motionnotify`) | GPL-3.0 *(behavior reference only; zero code copied)* | No dragging of fullscreen windows; snapping to the usable area. |
+| **sway** and **i3** (default key bindings) | MIT / BSD-3-Clause *(behavior reference only; zero code copied)* | `Super+Shift+Space` floats a window and puts it back. |
 | **xdg-shell** and **EWMH** (`_NET_WM_MOVERESIZE`) | MIT / public specifications | Requests bound to the press that caused them; the edges' numbers. |
 | **freedesktop.org cursor naming specification**, CSS cursor names | *(public specifications)* | What each pointer image means. The images are our own. |
 

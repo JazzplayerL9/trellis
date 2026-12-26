@@ -429,39 +429,35 @@ impl HeadlessWaylandState {
     ) {
         let cover = self.presented_cover();
         let tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
-        // Wayland windows below X11 ones, each in the core's stacking order.
-        for x11 in [false, true] {
-            for window in &wm.windows {
-                let is_x11 = !self.toplevels.values().any(|t| t.window_id == window.id);
-                if !wanted(window) || (window.tag_mask & tags) == 0 || is_x11 != x11 {
-                    continue;
-                }
-                let state = if window.urgent {
-                    FrameState::Urgent
-                } else if wm.focused_window_id == Some(window.id) {
-                    FrameState::Focused
-                } else {
-                    FrameState::Unfocused
-                };
-                let draw = WindowDraw {
-                    kind: if cover == Some(window.id) {
-                        NodeKind::Fullscreen
-                    } else if window.floating {
-                        NodeKind::Floating
-                    } else {
-                        NodeKind::Tiled
-                    },
-                    window: Some(window.id),
-                    rect: window.geometry,
-                    pose: self.motions.pose(window.id, window.geometry),
-                    state,
-                    floating: window.floating,
-                    plain: self.covers_output(window.geometry),
-                    backing: cover == Some(window.id),
-                };
-                let surfaces = self.window_surfaces(window.id, window.geometry);
-                nodes.extend(self.window_node(look, &draw, surfaces));
+        for window in self.stacked(wm) {
+            if !wanted(window) || (window.tag_mask & tags) == 0 {
+                continue;
             }
+            let state = if window.urgent {
+                FrameState::Urgent
+            } else if wm.focused_window_id == Some(window.id) {
+                FrameState::Focused
+            } else {
+                FrameState::Unfocused
+            };
+            let draw = WindowDraw {
+                kind: if cover == Some(window.id) {
+                    NodeKind::Fullscreen
+                } else if window.floating {
+                    NodeKind::Floating
+                } else {
+                    NodeKind::Tiled
+                },
+                window: Some(window.id),
+                rect: window.geometry,
+                pose: self.motions.pose(window.id, window.geometry),
+                state,
+                floating: window.floating,
+                plain: self.covers_output(window.geometry),
+                backing: cover == Some(window.id),
+            };
+            let surfaces = self.window_surfaces(window.id, window.geometry);
+            nodes.extend(self.window_node(look, &draw, surfaces));
         }
     }
 

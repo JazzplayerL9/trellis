@@ -146,6 +146,14 @@ Hold `Super` and drag anywhere in a window.
 A tiled window stays tiled. In the one-window layout, and for a fullscreen window, dragging does
 nothing. Programs that draw their own title bar can be moved by it while they float.
 
+`Super+Shift+Space` floats the focused window, or puts it back into the tiling. In the floating
+layout (`Super+F`) every window floats: they stay where they are until you move them, and
+`Super+T` tiles them again. A window comes back to the place it floated at last, also after a
+reload. A click brings a floating window to the top.
+
+On a touchpad, tap and then drag for the left button. For the right one tap with two fingers and
+then drag with one, or press the lower right corner and move with another finger.
+
 ### Windows that want attention
 
 A program can ask for the focus, for example a browser when you click a link in the terminal. It

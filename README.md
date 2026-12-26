@@ -131,6 +131,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+I` / `Super+D` | One more / one fewer window in the master area |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
+| `Super+Shift+Space` | Float this window, or put it back into the tiling |
 | `Super` + left mouse button | Move a floating window; swap a tiled one with the tile you drag it onto |
 | `Super` + right mouse button | Resize a floating window at the nearest corner or side; between tiles, move the divider |
 | `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
@@ -180,7 +181,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Page Up` / `Page Down` | Scroll |
 | `Escape` | Close the panel |
 
-`Super+Shift+Space` (voice) and `Super+Shift+G` (change this app) are reserved and do nothing yet.
+`Super+Shift+G` (change this app) is reserved and does nothing yet.
 
 ## What works, and what is experimental
 

@@ -15,7 +15,8 @@ impl CompositorCore {
         Some(self.work_area_for(out.geometry, out.insets))
     }
 
-    /// Whether window `id` is a tile among others on screen that could take its place.
+    /// Whether window `id` is a tile among others on screen that could take its place. The
+    /// floating layout has none.
     fn is_shown_tile(&self, id: u64) -> bool {
         self.windows.get(&id).is_some_and(|win| {
             !win.floating

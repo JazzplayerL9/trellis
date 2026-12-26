@@ -12,13 +12,13 @@ use trellis_proto::{
 };
 
 use crate::actions::{ActionOutcome, CompositorAction, NOTE_POPUP_APP_ID, NoteTarget};
-use crate::headless_render::Framebuffer;
 use crate::layout::{LayoutParams, center_rect, solve_layout};
 use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
 
 mod drag_ops;
+mod floating;
 mod fullscreen;
 mod window_ops;
 
@@ -134,7 +134,10 @@ struct ManagedWindow {
     /// Remembered connector name so re-docking restores the window to its original display.
     origin_output: String,
     tags: TagMask,
+    /// It floats by its own choice; see [`CompositorCore::floats`] for how it behaves.
     floating: bool,
+    /// Where it was put while it floated, for the next time it does.
+    free_place: Option<Rect>,
     urgent: bool,
     /// Where it is now: the whole output while it is fullscreen.
     geometry: Rect,
@@ -181,8 +184,10 @@ pub struct CompositorCore {
     outputs: BTreeMap<String, ManagedOutput>,
     focused_output: Option<String>,
     windows: HashMap<u64, ManagedWindow>,
-    /// Deterministic stacking/tiling insertion order per window ID.
+    /// Deterministic tiling insertion order per window ID.
     window_order: Vec<u64>,
+    /// The order floating windows are stacked in, the topmost last. Holds every window.
+    stacking: Vec<u64>,
     focused_window: Option<u64>,
     /// Focus history, least recent first (`dwl`'s focus stack). Closing the focused window
     /// hands focus to the most recent still-visible entry, so a transient popup (the
@@ -210,6 +215,7 @@ impl CompositorCore {
             focused_output: None,
             windows: HashMap::new(),
             window_order: Vec::new(),
+            stacking: Vec::new(),
             focused_window: None,
             focus_history: Vec::new(),
             next_window_id: 1,
@@ -393,6 +399,7 @@ impl CompositorCore {
             origin_output: output_name,
             tags,
             floating: decision.floating,
+            free_place: None,
             urgent: false,
             geometry,
             windowed: None,
@@ -408,6 +415,8 @@ impl CompositorCore {
 
         self.windows.insert(id, win);
         self.window_order.push(id);
+        self.stacking.push(id);
+        self.place_new_sized(id, spec.initial_size);
         if auto_focus {
             if tags.intersects(selected_tags) {
                 self.focus_window(Some(id));
@@ -457,6 +466,7 @@ impl CompositorCore {
             return;
         };
         self.window_order.retain(|&w| w != id);
+        self.stacking.retain(|&w| w != id);
         self.focus_history.retain(|&w| w != id);
         for out in self.outputs.values_mut() {
             out.last_focused_by_tag.retain(|_, &mut v| v != id);
@@ -641,54 +651,12 @@ impl CompositorCore {
         } else if visible_now && self.focused_window.is_none() {
             self.focus_window(Some(id));
         }
+        // Windows come back in any order; the one in use is on top.
+        if let Some(focused) = self.focused_window {
+            let _ = self.raise_window(focused);
+        }
 
         self.relayout_all();
-    }
-
-    /// Moves/resizes a **floating** window (e.g. an X11 app's own `ConfigureRequest`), keeping
-    /// at least a 32 px corner of it on its output so it can never be lost off-screen.
-    /// Tiled windows are owned by the layout and are left unchanged; a fullscreen one goes there
-    /// when it stops being fullscreen. Returns the geometry the
-    /// window actually has afterwards, or `None` if `id` is unknown.
-    pub fn set_floating_geometry(&mut self, id: u64, requested: Rect) -> Option<Rect> {
-        let out_geo = self
-            .windows
-            .get(&id)
-            .and_then(|w| self.outputs.get(&w.output))
-            .map(|o| o.geometry);
-        let win = self.windows.get_mut(&id)?;
-        if !win.floating {
-            return Some(win.geometry);
-        }
-        let width = requested.width.clamp(1, Framebuffer::MAX_SIDE);
-        let height = requested.height.clamp(1, Framebuffer::MAX_SIDE);
-        let (mut x, mut y) = (requested.x, requested.y);
-        if let Some(out) = out_geo {
-            const VISIBLE: i32 = 32;
-            let out_right = out
-                .x
-                .saturating_add(i32::try_from(out.width).unwrap_or(i32::MAX));
-            let out_bottom = out
-                .y
-                .saturating_add(i32::try_from(out.height).unwrap_or(i32::MAX));
-            let w = i32::try_from(width).unwrap_or(i32::MAX);
-            let h = i32::try_from(height).unwrap_or(i32::MAX);
-            // Not `clamp`: it panics when min > max, which happens for tiny outputs/windows
-            // (e.g. a nested window resized below 64 px). Prefer the lower bound then.
-            let x_lo = out.x.saturating_sub(w).saturating_add(VISIBLE);
-            let x_hi = out_right.saturating_sub(VISIBLE).max(out.x);
-            x = x.min(x_hi).max(x_lo);
-            let y_lo = out.y.saturating_sub(h).saturating_add(VISIBLE);
-            let y_hi = out_bottom.saturating_sub(VISIBLE).max(out.y);
-            y = y.min(y_hi).max(y_lo);
-        }
-        win.set_windowed_geometry(Rect {
-            x,
-            y,
-            width,
-            height,
-        });
-        Some(win.geometry)
     }
 
     /// Marks a window as requesting attention (sets urgency without stealing focus if it is
@@ -870,6 +838,7 @@ impl CompositorCore {
         };
         if let Some(&target_id) = visible.get(next_idx) {
             self.focus_window(Some(target_id));
+            let _ = self.raise_window(target_id);
         }
     }
 
@@ -882,9 +851,10 @@ impl CompositorCore {
             CompositorAction::EnterSafeModeRollback => ActionOutcome::ShellSignal("safe_mode"),
             CompositorAction::ToggleAiConsole => ActionOutcome::ShellSignal("toggle_ai_console"),
             CompositorAction::TalkToAi => ActionOutcome::ShellSignal("talk_to_ai"),
-            CompositorAction::ToggleVoiceWorkshop => {
-                ActionOutcome::ShellSignal("toggle_voice_workshop")
+            CompositorAction::ToggleFloating if self.toggle_floating() => {
+                ActionOutcome::RelayoutRequired
             }
+            CompositorAction::ToggleFloating => ActionOutcome::NoOp,
             CompositorAction::ModifyOrGraftFocusedApp => {
                 ActionOutcome::ShellSignal("modify_or_graft_focused")
             }
@@ -1126,7 +1096,7 @@ impl CompositorCore {
                 title: w.title.clone(),
                 output: w.output.clone(),
                 tag_mask: w.tags.bits(),
-                floating: w.floating,
+                floating: self.is_floating(w),
                 fullscreen: w.is_fullscreen(),
                 urgent: w.urgent,
                 geometry: w.geometry,
@@ -1328,6 +1298,7 @@ impl CompositorCore {
                     win.set_windowed_geometry(rect);
                 }
             }
+            self.put_back_free_windows(&out.name);
         }
         self.cover_outputs();
     }
