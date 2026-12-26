@@ -65,6 +65,7 @@ use clap::Subcommand;
 use super::entry::{Entry, Source};
 use super::labels::Labels;
 use super::store::{Edit, Held, Origin, Store, StoreError, Undone, held};
+use crate::terminal::wrap_row;
 use crate::watch::{Paused, Watch};
 
 /// What `trellis-ai memory` can do.
@@ -160,6 +161,8 @@ impl From<StoreError> for CliError {
 pub struct Terminal<'a> {
     /// Where output goes.
     pub out: &'a mut dyn Write,
+    /// How many columns it has, if it is a terminal: lines then end between words.
+    pub columns: Option<usize>,
     /// Asks a yes/no question; `None` when nobody can answer (not a terminal).
     pub confirm: &'a mut dyn FnMut(&str) -> Option<bool>,
     /// Opens the file in the user's editor.
@@ -174,7 +177,12 @@ pub struct Terminal<'a> {
 
 impl Terminal<'_> {
     fn say(&mut self, line: &str) {
-        let _ = writeln!(self.out, "{line}");
+        self.row(line, 0);
+    }
+
+    /// A row whose further lines begin at column `hang`.
+    fn row(&mut self, line: &str, hang: usize) {
+        let _ = writeln!(self.out, "{}", wrap_row(line, hang, self.columns));
     }
 }
 
@@ -207,56 +215,71 @@ fn list(store: &Store, term: &mut Terminal<'_>) -> Result<(), CliError> {
     let mut entries: Vec<&Entry> = memory.entries.iter().collect();
     entries.sort_by_key(|entry| (entry.approved, !entry.labels.untrusted, entry.id));
     for entry in entries {
-        term.say(&format!(
-            "{:>4}  {:10}  {:4}  {}{}",
+        let columns = format!(
+            "{:>4}  {:10}  {:4}  ",
             entry.id,
             entry.day(),
-            entry.source.as_str(),
-            marks(entry, store),
-            entry.text
-        ));
+            entry.source.as_str()
+        );
+        let text = format!("{columns}{}{}", marks(entry, store), entry.text);
+        term.row(&text, columns.len());
     }
     Ok(())
 }
 
+/// Width of the labels in front of what [`show`] prints.
+const LABEL: usize = 10;
+
 fn show(store: &Store, id: u32, term: &mut Terminal<'_>) -> Result<Entry, CliError> {
     let memory = store.load()?;
     let entry = memory.get(id).ok_or(StoreError::NoSuchEntry(id))?;
-    term.say(&format!("entry:    {}", entry.id));
-    term.say(&format!("text:     {}", entry.text));
-    term.say(&format!(
-        "saved:    {}",
-        if entry.created.is_empty() {
-            "-"
-        } else {
-            &entry.created
-        }
-    ));
-    term.say(&format!("source:   {}", entry.source.as_str()));
-    term.say(&format!("labels:   {}", entry.labels.names().join(", ")));
-    term.say(&format!(
-        "saved in: a conversation labelled [{}]",
-        entry.conversation.names().join(", ")
-    ));
-    term.say(&format!(
-        "local:    {}",
-        if entry.local_only { "yes" } else { "no" }
-    ));
-    term.say(&format!(
-        "approved: {}",
-        if entry.approved { "yes" } else { "no" }
-    ));
-    if entry.labels.untrusted {
-        term.say(&format!(
-            "accepted: {}",
-            if entry.is_accepted() {
-                "yes, in the chat panel, as shown there; the text was not typed"
-            } else if entry.accepted.is_some() {
-                "no: the text changed after it was accepted in the chat panel"
+    term.row(&format!("entry:    {}", entry.id), LABEL);
+    term.row(&format!("text:     {}", entry.text), LABEL);
+    term.row(
+        &format!(
+            "saved:    {}",
+            if entry.created.is_empty() {
+                "-"
             } else {
-                "no"
+                &entry.created
             }
-        ));
+        ),
+        LABEL,
+    );
+    term.row(&format!("source:   {}", entry.source.as_str()), LABEL);
+    term.row(
+        &format!("labels:   {}", entry.labels.names().join(", ")),
+        LABEL,
+    );
+    term.row(
+        &format!(
+            "saved in: a conversation labelled [{}]",
+            entry.conversation.names().join(", ")
+        ),
+        LABEL,
+    );
+    term.row(
+        &format!("local:    {}", if entry.local_only { "yes" } else { "no" }),
+        LABEL,
+    );
+    term.row(
+        &format!("approved: {}", if entry.approved { "yes" } else { "no" }),
+        LABEL,
+    );
+    if entry.labels.untrusted {
+        term.row(
+            &format!(
+                "accepted: {}",
+                if entry.is_accepted() {
+                    "yes, in the chat panel, as shown there; the text was not typed"
+                } else if entry.accepted.is_some() {
+                    "no: the text changed after it was accepted in the chat panel"
+                } else {
+                    "no"
+                }
+            ),
+            LABEL,
+        );
     }
     let state = match held(entry, store.limits()) {
         None if entry.local_only && term.local_here => "given to the local model only".to_owned(),
@@ -280,7 +303,7 @@ fn show(store: &Store, id: u32, term: &mut Terminal<'_>) -> Result<Entry, CliErr
         Some(Held::Secret(kind)) => format!("never used: it looks like {kind}"),
         Some(Held::TooLong) => "never used: it is too long".to_owned(),
     };
-    term.say(&format!("use:      {state}"));
+    term.row(&format!("use:      {state}"), LABEL);
     Ok(entry.clone())
 }
 
@@ -318,7 +341,7 @@ fn approve(
         term.say("It is already accepted.");
         return Ok(());
     }
-    match (term.confirm)("Accept this exact text? [y/N] ") {
+    match (term.confirm)("Accept this exact text? [y/N]") {
         Some(true) => {}
         Some(false) => return Err(CliError::Failed("not accepted".to_owned())),
         None => {
@@ -332,8 +355,8 @@ fn approve(
     if held(&entry, store.limits()).is_some() {
         term.say(&format!(
             "Accepted entry {id}, but it is still not given to the AI: it may not be your \
-             own words. To use it, type it yourself (trellis-ai memory edit {id} --text \
-             \"...\") and accept that"
+             own words. To use it, type it yourself (`trellis-ai memory edit {id} --text \
+             \"...\"`) and accept that"
         ));
     } else {
         term.say(&format!("Entry {} is now in use: {}", entry.id, entry.text));
@@ -355,13 +378,13 @@ fn from_panel(
     let Some(shown) = term.panel_shown.take() else {
         return Err(CliError::Failed(if share {
             format!(
-                "sharing this way is done in the chat panel; in a terminal: trellis-ai \
-                 memory edit {id} --shared"
+                "sharing this way is done in the chat panel; in a terminal: `trellis-ai \
+                 memory edit {id} --shared`"
             )
         } else {
             format!(
-                "accepting this way is done in the chat panel; in a terminal: trellis-ai \
-                 memory approve {id}"
+                "accepting this way is done in the chat panel; in a terminal: `trellis-ai \
+                 memory approve {id}`"
             )
         }));
     };
@@ -386,7 +409,7 @@ fn from_panel(
         ));
     } else if held(&entry, store.limits()).is_some() {
         term.say(&format!(
-            "Accepted entry {id}, but it is still held back: trellis-ai memory show {id} \
+            "Accepted entry {id}, but it is still held back: `trellis-ai memory show {id}` \
              says why"
         ));
     } else {
@@ -397,7 +420,7 @@ fn from_panel(
 
 fn forget_all(store: &Store, yes: bool, term: &mut Terminal<'_>) -> Result<(), CliError> {
     let sure = yes
-        || (term.confirm)("Erase everything that is remembered? This cannot be undone. [y/N] ")
+        || (term.confirm)("Erase everything that is remembered? This cannot be undone. [y/N]")
             .ok_or_else(|| {
                 CliError::Failed("erasing everything needs --yes when nobody can be asked".into())
             })?;
@@ -429,7 +452,8 @@ pub fn run(
         MemoryCommand::List => list(store, term),
         MemoryCommand::Show { id } => show(store, id, term).map(|_| ()),
         MemoryCommand::Path => {
-            term.say(&store.path().display().to_string());
+            // Never wrapped: a path may hold spaces.
+            let _ = writeln!(term.out, "{}", store.path().display());
             Ok(())
         }
         MemoryCommand::Add { local_only, words } => {
@@ -443,8 +467,8 @@ pub fn run(
             };
             let entry = store.add(&words.join(" "), origin, now)?.entry;
             term.say(&format!(
-                "Kept for review as entry {id} (not used until you accept it: trellis-ai \
-                 memory approve {id}): {}",
+                "Kept for review as entry {id} (not used until you accept it: `trellis-ai \
+                 memory approve {id}`): {}",
                 entry.text,
                 id = entry.id
             ));
@@ -471,7 +495,7 @@ pub fn run(
             if shared {
                 // Letting an entry leave this machine is the user's call, asked here.
                 match (term.confirm)(&format!(
-                    "Let entry {id} be given to cloud providers too? [y/N] "
+                    "Let entry {id} be given to cloud providers too? [y/N]"
                 )) {
                     Some(true) => {}
                     Some(false) => return Err(CliError::Failed("not shared".to_owned())),

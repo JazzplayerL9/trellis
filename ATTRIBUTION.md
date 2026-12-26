@@ -196,6 +196,16 @@ Surveyed per Rule #5 before writing `crates/trellis-comp/src/stay_awake.rs` and 
 | **KDE Plasma** (battery applet "Manually block sleep and screen locking", PowerDevil) and **GNOME** (Caffeine extension; `gnome-session` `Inhibit` `idle` vs `suspend` flags) | GPL-2.0-or-later *(behavior reference only)* | Two separate things to hold off, screen lock/blanking and suspend, which became the `idle` and `sleep` levels. |
 | **systemd-logind** (`systemd.io/INHIBITOR_LOCKS`, `org.freedesktop.login1(5)`) | LGPL-2.1-or-later *(public D-Bus API)* | `Manager.Inhibit(what, who, why, "block")` returns a file descriptor that holds the lock until closed, so a crashed compositor never leaks it; `handle-lid-switch` (block only) is needed because a plain `sleep` lock does not stop lid-close handling by default; the polkit check is never interactive, and a refused lock is reported, not retried in a loop. Same call shape as `trellis-supervisor`'s `delay` lock. |
 
+### The cup on the bar and levels with an end (2026-12-25)
+
+For `crates/trellis-shell/src/stay_awake.rs`; the notes are in its `//!` docs. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **waybar** (`idle_inhibitor` module) | MIT *(behavior reference only)* | Always on the bar, one icon per state, a click changes it. |
+| **KDE Plasma** (power applet) and **GNOME** (Caffeine extension) | GPL-2.0-or-later *(behavior reference only)* | Naming the app that keeps the computer awake; blocking for a chosen time beside "no end", with the time left shown. |
+| **Linux** `clock_gettime(2)`, `CLOCK_BOOTTIME` | *(public interface)* | The end of a level counts on while the machine sleeps and ignores a changed wall clock. |
+
 ### Dark screens and the battery valve (`trellis-comp`, 2026-12-23)
 
 For `screen_power.rs`, `awake_battery.rs` and `awake_reload.rs` in `crates/trellis-comp/src/`; the full notes are in their `//!` docs. No code was copied.
@@ -447,6 +457,56 @@ Surveyed per Rule #5; notes are in the `//!` docs of the two modules. No code wa
 | **niri** (`src/niri.rs`, `src/layout/scrolling.rs`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | The `top` layer goes below a fullscreen window, `overlay` stays above. |
 | **xdg-shell**, **EWMH** (`_NET_WM_STATE_FULLSCREEN`) and **wlr-layer-shell-unstable-v1** | MIT / public specifications | Every request is answered with a configure; a smaller client is centred on black; states and layers. |
 
+## Moving and resizing with the mouse (`trellis-pointer`; `trellis-comp`: `wayland_headless::pointer_drag`, `cursor`, 2026-12-25)
+
+Surveyed per Rule #5; notes are in the `//!` docs of the modules. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Anvil** (Smithay's example, `shell/grabs.rs`) | MIT *(behavior reference only; zero code copied)* | The `resizing` state, and moving a window resized from the left or top only with the commit of the acknowledged size. |
+| **sway** (`seatop_move_floating.c`, `seatop_resize_floating.c`, `seatop_move_tiling.c`) | MIT *(behavior reference only; zero code copied)* | Computing from the values at the start, limits before positions, no pointer focus meanwhile, swapping tiles, client requests only for floating windows. |
+| **`dwl`** (`dwl.c`: `moveresize`, `motionnotify`) | GPL-3.0 *(behavior reference only; zero code copied)* | No dragging of fullscreen windows; snapping to the usable area. |
+| **sway** and **i3** (default key bindings) | MIT / BSD-3-Clause *(behavior reference only; zero code copied)* | `Super+Shift+Space` floats a window and puts it back. |
+| **xdg-shell** and **EWMH** (`_NET_WM_MOVERESIZE`) | MIT / public specifications | Requests bound to the press that caused them; the edges' numbers. |
+| **freedesktop.org cursor naming specification**, CSS cursor names | *(public specifications)* | What each pointer image means. The images are our own. |
+
+## Primary selection (`trellis-comp`: `wayland_headless::selections`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **primary-selection-unstable-v1**, **ICCCM** (`PRIMARY`) | MIT / public specifications | The selection pasted with the middle button, and who may read it when. |
+| **Smithay 0.7** and **Anvil** | MIT *(API used; behavior reference only)* | Both selections wired alike, `XWayland` included. |
+
+## Holding the pointer (`trellis-pointer::region`; `trellis-comp`: `wayland_headless::{pointer_constraint, client_cursor}`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **pointer-constraints-unstable-v1**, **relative-pointer-unstable-v1** | MIT *(public protocols)* | Locking and confining, regions within the input region, position hints, unaccelerated motion. |
+| **sway** (`sway/input/cursor.c`) and **wlroots** (`wlr_region_confine`) | MIT *(behavior reference only; zero code copied)* | The pointer slides along the border and goes to the hint afterwards; relative motion from absolute devices too. |
+| **cosmic-comp** | GPL-3.0 *(behavior reference only; zero code copied)* | Keyboard focus is needed as well; no jump to the hint when the pointer had to leave. |
+| **Smithay 0.7** | MIT *(API used)* | Both protocols. |
+
+## Asking for the focus and pointer shapes (`trellis-comp`: `wayland_headless::{activation, client_cursor}`, `cursor`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **xdg-activation-v1**, **cursor-shape-v1** | MIT *(public protocols)* | Tokens with the serial of a user action; shapes by their CSS names. |
+| **sway** (`sway/xdg_activation_v1.c`) | MIT *(behavior reference only; zero code copied)* | Marking a window as urgent instead of focusing it. |
+| **niri** and **cosmic-comp** | GPL-3.0 *(behavior reference only; zero code copied)* | A token without a serial means urgency at most; the serial has to be recent. |
+| **Smithay 0.7** | MIT *(API used)* | Both protocols. |
+
+## Web lookups (`trellis-web`, `trellis-supervisor`'s `web`, `trellis-ai`'s `search_worker`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Claude Code** (`WebSearch`, `CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION`, `--output-format stream-json`) | Proprietary *(used as an external program)* | The search of the `claude` provider, in a run that has no other tool; where the words, pages and counts are in its output. |
+| **curl** (`--resolve`, `--proto`, `--max-redirs`, `--path-as-is`, `--disable`) | curl license *(used as an external program)* | Fetching from exactly the address that was checked. |
+| **OWASP Server-Side Request Forgery Prevention Cheat Sheet** | CC-BY-SA-4.0 *(ideas only)* | Checking the resolved address, connecting to that one, and checking again after each redirect. |
+| **"The lethal trifecta"** (S. Willison) and **CaMeL** (Debenedetti et al., 2025) | *(published articles)* | Private data, untrusted text and a way out never meet: the search words come from a path the model has no part in. |
+| **RFC 3986**, **RFC 9110**, **RFC 9112**, IANA special-purpose address registries and special-use domain names | *(public specifications)* | Which addresses are accepted, how redirects and response heads are read, which networks are not public. |
+| **WHATWG HTML Standard** §13.2 | CC-BY-4.0 *(behavior reference only)* | Comments, raw text elements and character references when a page is turned into text. |
+| **Landlock** (`LANDLOCK_ACCESS_NET_CONNECT_TCP`) and **seccomp-bpf** | *(kernel interfaces)* | A sandbox that may connect to one TCP port and has no other kind of socket. |
+
 ## Conversations that end by themselves (`trellis-proto`: `ai_conversation`, `trellis-ai`: `conversations`, `trellis-shell`: `chat::thread`, 2026-12-25)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `ai_conversation`. No code was copied.
@@ -455,3 +515,16 @@ Surveyed per Rule #5; notes are in the `//!` docs of `ai_conversation`. No code 
 | :--- | :--- | :--- |
 | **Home Assistant** (`homeassistant/helpers/chat_session.py`) | Apache-2.0 *(behavior reference only; zero code copied)* | A conversation ends after a fixed idle time (five minutes there) and never while it is in use. It is dropped without a word there; Trellis says so first and keeps the last one for a day. |
 | **Claude Code CLI reference** (`--continue`) | Documentation *(behavior reference only)* | Going on with the last conversation is one short option. |
+
+---
+
+## Lines in the terminal (`trellis_ai::terminal`, 2026-12-25)
+
+No code was copied.
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **`unicode-width`** (`github.com/unicode-rs/unicode-width`) | MIT OR Apache-2.0 *(dependency)* | How many columns a word takes, emoji sequences and combining accents included. |
+| **`terminal_size`** (`github.com/eminence/terminal-size`), through `clap`'s `wrap_help` | MIT OR Apache-2.0 *(dependency)* | `clap` wraps the `--help` texts of `trellis-ai` to the terminal. |
+| **`textwrap`** (`github.com/mgeisler/textwrap`) | MIT *(evaluated, not used)* | Wraps a complete text. A reply arrives in pieces, and code spans, code blocks and tables must stay whole, which would have to be built around it. |
+| **CommonMark 0.31** | CC-BY-SA 4.0 *(public documentation)* | What a fenced or indented code block, a code span and a list item is. |

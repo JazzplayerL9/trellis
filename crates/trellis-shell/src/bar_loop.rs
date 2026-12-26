@@ -38,7 +38,7 @@ use chrono::Local;
 use trellis_proto::config::{BarModule, ThemeConfig};
 
 use crate::ipc_client::{LiveShellState, spawn_ipc_thread};
-use crate::layer_shell::{LayerShellClient, LayerShellError, stay_awake_label_from_file};
+use crate::layer_shell::{LayerShellClient, LayerShellError, stay_awake_from_file};
 use crate::notify::{self, monotonic_clock};
 use crate::osd::{BACKLIGHT_POLL, BACKLIGHT_ROOT};
 use crate::text::TextRenderer;
@@ -82,7 +82,8 @@ pub struct BarOptions {
     pub supervisor_socket: PathBuf,
     /// The Wayland socket; `None` for `$WAYLAND_DISPLAY`.
     pub wayland_socket: Option<PathBuf>,
-    /// The compositor's stay-awake status file; `None` for no indicator.
+    /// The compositor's stay-awake status file; clicks on the cup go into the trigger file
+    /// beside it. `None`: the cup says it knows nothing and does nothing.
     pub stay_awake_status: Option<PathBuf>,
     /// The directory with the screen backlights.
     pub backlight_root: PathBuf,
@@ -270,11 +271,11 @@ impl Files {
         let Some(path) = &self.status else {
             return;
         };
-        let label = stay_awake_label_from_file(path);
+        let status = stay_awake_from_file(path);
         if let Ok(mut guard) = shared.lock()
-            && guard.stay_awake_label != label
+            && guard.stay_awake != status
         {
-            guard.stay_awake_label = label;
+            guard.stay_awake = status;
             waker.redraw();
         }
     }
@@ -287,7 +288,7 @@ struct Drawn {
 }
 
 /// Runs the bar until the compositor closes it: redraws when the supervisor's state, the clock,
-/// the stay-awake label, the tray or the time of day's colors change.
+/// the stay-awake status, the tray or the time of day's colors change.
 ///
 /// `shared` is the state the supervisor's messages are merged into.
 ///
@@ -306,6 +307,9 @@ pub fn run_bar(
     );
     let mut client = connect_with_retry(options, shared)?;
     client.set_osd_sources(monotonic_clock(), options.backlight_root.clone());
+    if let Some(status) = &options.stay_awake_status {
+        client.set_stay_awake_status(status);
+    }
     client.roundtrip()?;
     let started_at = Instant::now();
     let mut timer = ClockTimer::new().map_err(LayerShellError::Wait)?;

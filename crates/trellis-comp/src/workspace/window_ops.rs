@@ -11,7 +11,6 @@ use trellis_proto::Rect;
 use trellis_proto::ai_actions::WindowMove;
 
 use super::{CompositorCore, ManagedWindow, TagLayoutState};
-use crate::layout::center_rect;
 use crate::tags::TagMask;
 
 /// Where a window is.
@@ -19,7 +18,8 @@ use crate::tags::TagMask;
 pub struct WindowPlacement {
     /// Its tags.
     pub tags: TagMask,
-    /// Floating rather than tiled.
+    /// Floating by its own choice; the floating layout does not count, see
+    /// [`CompositorCore::floats`].
     pub floating: bool,
     /// Its geometry; for a fullscreen window the one it goes back to.
     pub geometry: Rect,
@@ -133,12 +133,13 @@ impl CompositorCore {
             }
         }
         self.focus_window(Some(id));
+        let _ = self.raise_window(id);
         true
     }
 
     /// Applies `to` to its window (see [`WindowMove`]). A tiled window made floating without
-    /// a geometry is centered at up to two thirds of the work area. Returns `false`, changing nothing,
-    /// if there is no such window.
+    /// a geometry goes where it floated last, or to the middle at up to two thirds of the work
+    /// area. Returns `false`, changing nothing, if there is no such window.
     ///
     /// A position only means something for a tiled window; it is ignored for others.
     pub fn place_window(&mut self, to: &WindowMove) -> bool {
@@ -146,31 +147,18 @@ impl CompositorCore {
         let Some(output) = self.addressable(id).map(|w| w.output.clone()) else {
             return false;
         };
-        let (selected, work) = self.outputs.get(&output).map_or_else(
-            || (TagMask::TAG_ONE, Rect::default()),
-            |o| (o.selected_tags, self.work_area_for(o.geometry, o.insets)),
-        );
-        if let Some(win) = self.windows.get_mut(&id) {
-            if let Some(floating) = to.floating {
-                if floating && !win.floating {
-                    let share = |side: u32| (side / 3).saturating_mul(2).max(1);
-                    let old = win.windowed_geometry();
-                    win.set_windowed_geometry(center_rect(
-                        work,
-                        old.width.min(share(work.width)),
-                        old.height.min(share(work.height)),
-                    ));
-                }
-                win.floating = floating;
-            }
-            if let Some(tags) = to.tag_mask.map(TagMask::from_raw).filter(|t| !t.is_empty()) {
-                win.tags = tags;
-                // Viewing the tag later should show the window that was just put there.
-                if !tags.intersects(selected)
-                    && let Some(out) = self.outputs.get_mut(&output)
-                {
-                    out.last_focused_by_tag.insert(tags.bits(), id);
-                }
+        if let Some(floating) = to.floating {
+            self.set_own_floating(id, floating);
+        }
+        if let Some(tags) = to.tag_mask.map(TagMask::from_raw).filter(|t| !t.is_empty())
+            && let Some(win) = self.windows.get_mut(&id)
+        {
+            win.tags = tags;
+            // Viewing the tag later should show the window that was just put there.
+            if let Some(out) = self.outputs.get_mut(&output)
+                && !tags.intersects(out.selected_tags)
+            {
+                out.last_focused_by_tag.insert(tags.bits(), id);
             }
         }
         if let Some(geometry) = to.geometry {

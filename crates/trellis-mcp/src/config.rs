@@ -125,7 +125,10 @@ mod network_serde {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<NetworkAccess, D::Error> {
         let text = String::deserialize(d)?;
-        NetworkAccess::parse(&text).ok_or_else(|| {
+        let known = NetworkAccess::parse(&text);
+        // The one with a port is for Trellis's own programs, which are told an address.
+        let known = known.filter(|access| !matches!(access, NetworkAccess::ConnectTo(_)));
+        known.ok_or_else(|| {
             serde::de::Error::custom(format!(
                 "network must be \"denied\" or \"allowed\", not {text:?}"
             ))

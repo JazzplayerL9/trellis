@@ -79,6 +79,7 @@ pub mod autostart;
 pub mod awake_battery;
 pub mod awake_reload;
 pub mod capture;
+pub mod cursor;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;
 pub mod headless_render;

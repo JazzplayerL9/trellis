@@ -10,15 +10,16 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use serde_json::{Value, json};
-use trellis_ai::conjure_cli::{Request, USAGE, parse};
+use trellis_ai::conjure_cli::{Request, parse, usage};
 use trellis_ai::desktop::LiveDesktop;
+use trellis_ai::terminal::{columns, say};
 
 fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
     match run(&words) {
         Ok(code) => code,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "trellis-conjure: {error}");
+            say(std::io::stderr(), &format!("trellis-conjure: {error}"), 0);
             ExitCode::FAILURE
         }
     }
@@ -26,7 +27,7 @@ fn main() -> ExitCode {
 
 fn run(words: &[String]) -> Result<ExitCode, String> {
     match parse(words)? {
-        Request::Help => say(USAGE),
+        Request::Help => say(std::io::stdout(), &usage(columns(std::io::stdout())), 0),
         Request::Ask(wish) => {
             // Replaces this process, so Ctrl-C and the exit status are trellis-ai's own.
             let error = Command::new(sibling("trellis-ai"))
@@ -42,20 +43,23 @@ fn run(words: &[String]) -> Result<ExitCode, String> {
                 Some(name) => json!({ "name": name }),
                 None => json!({}),
             };
-            say(&call(tool, &args)?);
+            let text = call(tool, &args)?;
+            let text = text.trim_end();
+            if matches!(tool, "list_widgets" | "read_widget") {
+                // JSON and scripts, to be copied as they are.
+                let _ = writeln!(std::io::stdout(), "{text}");
+            } else {
+                say(std::io::stdout(), text, 0);
+            }
         }
         Request::Keep(name) => {
             call("update_widget", &json!({ "name": name, "keep": true }))?;
-            say(&format!(
-                "\"{name}\" is in your tools, as a file in ~/.config/trellis/sprouts."
-            ));
+            let text =
+                format!("\"{name}\" is in your tools, as a file in ~/.config/trellis/sprouts.");
+            say(std::io::stdout(), &text, 0);
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn say(text: &str) {
-    let _ = writeln!(std::io::stdout(), "{}", text.trim_end());
 }
 
 fn call(tool: &str, args: &Value) -> Result<String, String> {

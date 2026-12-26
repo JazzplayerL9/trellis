@@ -54,6 +54,7 @@ pub mod pam;
 pub mod pixel_font;
 pub mod power_menu;
 pub mod status_icons;
+pub mod stay_awake;
 pub mod text;
 pub mod theme;
 pub mod tray;

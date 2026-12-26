@@ -1060,6 +1060,7 @@ mod tests {
         use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk, OpenAs};
         card_of(trellis_proto::confirm::Proposal::OpenDocument(
             DocumentOffer {
+                after_web: false,
                 document: Document {
                     path: path.to_owned(),
                     app: "org.kde.dolphin".to_owned(),

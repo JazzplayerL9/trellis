@@ -258,6 +258,13 @@ impl<S> Motions<S> {
         })
     }
 
+    /// Window `id` is now at `rect`, without moving there: it follows the pointer.
+    pub fn follow(&mut self, id: u64, rect: Rect) {
+        if let Some(track) = self.shown.get_mut(&id) {
+            *track = Track { rect, motion: None };
+        }
+    }
+
     /// `true` if window `id` was on screen at the last observation.
     #[must_use]
     pub fn is_shown(&self, id: u64) -> bool {
