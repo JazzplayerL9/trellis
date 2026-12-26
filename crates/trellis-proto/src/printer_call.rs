@@ -26,13 +26,13 @@ use crate::confirm::CardText;
 use crate::workshop_call::{FileContent, is_exact, is_inside, is_sha256};
 
 /// Most macros of the printer in one file: as many as fit on a card with a call of each.
-pub const MAX_OWN_COMMANDS: usize = 8;
+pub const MAX_OWN_COMMANDS: usize = 6;
 /// Longest name of one of them.
 pub const MAX_COMMAND_NAME: usize = 40;
 /// Longest part of a call of one that is kept, in characters.
 pub const MAX_FIRST_CALL: usize = 120;
-/// Characters on the card for the calls of all macros together.
-const ALL_CALLS: usize = 320;
+/// Characters on the card for the calls of all macros together. Names are always whole.
+const ALL_CALLS: usize = 170;
 
 /// What is known about where a print file comes from. That there is no record proves nothing: the
 /// printer may have rewritten the file, and the notes are about one project.
@@ -52,7 +52,7 @@ impl Origin {
         match self {
             Self::Written => "written by the AI",
             Self::Stored => {
-                "no record that the AI wrote it, but it is in the folder the AI copies files to"
+                "no record that the AI wrote it, but in the AI's folder"
             }
             Self::NoRecord => "no record that the AI wrote it",
         }
@@ -88,6 +88,7 @@ impl MacroCalls {
 
     /// The row on the card, with at most `most` characters of the call.
     fn row(&self, most: usize) -> String {
+        let most = most.max(self.name.len());
         let shown: String = self.first.chars().take(most).collect();
         let cut = self.first.len().saturating_sub(shown.len());
         let more = usize::try_from(self.more).unwrap_or(usize::MAX);
@@ -244,7 +245,7 @@ impl PrintFile {
             // Whoever made the file can write anything into its comments.
             let _ = write!(
                 written,
-                "; a comment in it says it takes {hours} h {minutes} min"
+                "; a comment says {hours} h {minutes} min"
             );
         }
         card.facts.push(("Where it comes from", written));
@@ -262,8 +263,13 @@ impl PrintFile {
         } else {
             "Macros of the printer: how often, and the first call"
         };
-        let each = ALL_CALLS.checked_div(self.own_commands.len());
-        let each = each.unwrap_or_default().max(MAX_COMMAND_NAME);
+        // What short calls leave is for the long ones.
+        let all = |most: usize| -> usize {
+            let calls = self.own_commands.iter();
+            calls.map(|own| own.first.len().min(most)).sum()
+        };
+        let each = (0..=MAX_FIRST_CALL).rev();
+        let each = each.into_iter().find(|most| all(*most) <= ALL_CALLS).unwrap_or(0);
         for own in &self.own_commands {
             // Without a label a fact belongs to the one above it.
             card.facts.push((std::mem::take(&mut label), own.row(each)));
@@ -617,7 +623,7 @@ mod tests {
     fn a_print_card_says_what_is_known_and_how() {
         for wanted in [
             "nozzle 245 C, bed ?",
-            "written by the AI; a comment in it says it takes 2 h 15 min",
+            "written by the AI; a comment says 2 h 15 min",
         ] {
             let card = call(print("lamp.gcode", &[])).card_text();
             assert_eq!(card.title, "Start this print now?");
@@ -632,7 +638,7 @@ mod tests {
         for (from, wanted) in [
             (
                 Origin::Stored,
-                "no record that the AI wrote it, but it is in",
+                "no record that the AI wrote it, but in the AI's folder;",
             ),
             (Origin::NoRecord, "no record that the AI wrote it;"),
         ] {
