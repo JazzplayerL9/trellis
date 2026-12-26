@@ -14,11 +14,12 @@
 //! one process, while here replies stream and the CLIs have children of their own.
 //!
 //! # Process groups
-//! Each CLI leads its own group, so ending it never touches whoever started `trellis-ai`. The
+//! Each CLI runs in a group of its own, led by its [guard](crate::guard), so ending it never touches whoever started `trellis-ai`. The
 //! price is that signals sent to `trellis-ai`'s group (Ctrl+C, the chat panel's stop) no longer
 //! reach the CLI by themselves; [`Watch::end_on_signals`] passes them on. A group id may be
-//! signalled only until its leader is reaped (the number can be reused after that), so
-//! [`Watch::reap`] waits with `WNOWAIT` and reaps under the same lock signals are sent under.
+//! signalled only until its leader is reaped (the number can be reused after that). The guard is
+//! reaped last; for a CLI that leads its own group, [`Watch::reap`] waits with `WNOWAIT` and reaps
+//! under the same lock signals are sent under.
 //!
 //! A CLI is started through [`Watch::spawn`], which says beforehand that one is on its way:
 //! whoever ends everything in that moment waits for it (up to [`GRACE`]), and it is killed as
@@ -31,7 +32,7 @@ use std::process::{Child, ExitStatus};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpgid, kill_process_group, waitid};
 use trellis_client::Answer;
 
 use crate::provider::ProviderError;
@@ -100,6 +101,10 @@ pub fn supervisor_check(socket: PathBuf, in_session: bool) -> io::Result<Check> 
         std::thread::sleep(RETRY_AFTER);
         read()
     }))
+}
+
+fn pid_of(child: &Child) -> Option<Pid> {
+    i32::try_from(child.id()).ok().and_then(Pid::from_raw)
 }
 
 #[derive(Debug, Default)]
@@ -228,7 +233,7 @@ impl Watch {
         }
     }
 
-    /// Runs `start`, whose child must lead its own process group, and notes it as the running
+    /// Runs `start`, whose child must not be in this process's group, and notes it as the running
     /// CLI. If everything was stopped meanwhile, it is killed at once.
     ///
     /// # Errors
@@ -246,7 +251,7 @@ impl Watch {
         let mut running = self.running();
         running.starting = false;
         if let Ok(child) = &started {
-            running.group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+            running.group = pid_of(child).and_then(|pid| getpgid(Some(pid)).ok());
             if running.stopped.is_some()
                 && let Some(group) = running.group
             {
@@ -279,10 +284,10 @@ impl Watch {
     /// The I/O error if waiting fails.
     pub fn reap(&self, child: &mut Child) -> io::Result<ExitStatus> {
         let group = self.running().group;
-        if let Some(leader) = group {
+        if let Some(pid) = pid_of(child) {
             let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
             while matches!(
-                waitid(WaitId::Pid(leader), options),
+                waitid(WaitId::Pid(pid), options),
                 Err(rustix::io::Errno::INTR)
             ) {}
         }

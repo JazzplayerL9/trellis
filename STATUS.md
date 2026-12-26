@@ -153,6 +153,7 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| A provider ends with `trellis-ai` even when that is killed outright (before, it went on answering nobody and using quota); a short press of push-to-talk is told by the key events' own times; choosing to continue names the conversation. New tracker on the `handoff` branch | `late-tap` 7eefb84 |
 | Idle conversations: the next question after 30 idle minutes starts a new conversation, said beforehand; Ctrl+O continues the old one, kept for 24 hours. "For this chat" ends with it. Independent security review; two rare mix-ups with a terminal starting a conversation at the same time are open | full `verify.sh` on `a2a2f29`; 29 of 31 breaks caught, the other two cover for each other; not tried on hardware | `5379186` to `a2a2f29` |
 | Microphone tests: the CI failure of `2e8a302` was a flaw in the test (it counted other connections); letting go during a slow start is tested in every order now | full `verify.sh` | `a47c52d`, `6bf3e25` |
 | Opening things elsewhere: documents outside the two folders, and foot, kitty, Dolphin and Gwenview in a folder, each with a card that can allow the same application and folder for the rest of the chat; synced folders ask every time. Independent security review, its two code findings fixed | full `verify.sh` on `fbe98c9`; 50 breaks caught; not tried on hardware | `2310807` to `a452324` |

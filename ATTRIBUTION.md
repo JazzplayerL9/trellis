@@ -298,6 +298,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of `chat/mod.rs`, `chat/clean.
 | **Trojan Source** (CVE-2021-42574) and **ECMA-48** | Paper / standard | Why bidirectional overrides and escape sequences are removed from replies, not only C0 control characters. |
 | **HarfBuzz** manual ("Clusters"), **parley** and **cosmic-text** | MIT; Apache-2.0 OR MIT *(behavior reference only; zero code copied)* | Shaping a stretch of text once and finding all its line breaks from the advances of its clusters. |
 | **systemd** `systemd.kill(5)` | LGPL-2.1-or-later *(convention only)* | Ending all processes of a unit with SIGTERM, then SIGKILL after a grace period; applied to process groups. |
+| **`prctl(2)`** (`PR_SET_PDEATHSIG`), **`cgroups(7)`** and **POSIX `sh`** | Documentation *(interface only)* | How a provider can end with a `trellis-ai` that was killed outright (`trellis-ai/src/guard.rs`): a waiting shell leads its process group and ends it when its pipe closes. |
 | **Speech Dispatcher** (SSIP message priorities, `doc/ssip.texi`) | GFDL documentation *(behavior reference only)* | A new utterance cancels the one being spoken instead of queueing behind it. |
 
 ## AI memory (`trellis_ai::memory`, 2026-12-23)

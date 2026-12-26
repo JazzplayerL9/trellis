@@ -79,9 +79,10 @@ impl Narrator {
                 Vec::new()
             }
             // A memory line is shown, never spoken: it can hold what the user keeps private.
-            AiEvent::Skipped { .. } | AiEvent::NewConversation { .. } | AiEvent::Memory { .. } => {
-                Vec::new()
-            }
+            AiEvent::Conversation { .. }
+            | AiEvent::Skipped { .. }
+            | AiEvent::NewConversation { .. }
+            | AiEvent::Memory { .. } => Vec::new(),
         }
     }
 

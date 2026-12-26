@@ -570,8 +570,10 @@ impl HeadlessWaylandState {
         Serial::from(s)
     }
 
+    /// The time of an input event now. It wraps around after 49.7 days, as clients expect.
     fn elapsed_ms(&self) -> u32 {
-        u32::try_from(self.start_time.elapsed().as_millis()).unwrap_or(u32::MAX)
+        let wrapped = self.start_time.elapsed().as_millis() & u128::from(u32::MAX);
+        u32::try_from(wrapped).unwrap_or_default()
     }
 
     /// Seeds starter welcome placeholder windows that are automatically unmapped the moment
