@@ -114,6 +114,7 @@ impl Remark {
 }
 
 /// What the panel knows about its life without a window.
+#[allow(clippy::struct_excessive_bools)] // independent facts, not a state
 #[derive(Debug)]
 pub(super) struct Quiet {
     presence: Presence,

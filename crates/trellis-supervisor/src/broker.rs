@@ -86,6 +86,17 @@ fn lock_notice_during_sleep(guard: &BrokerInner, update: PrivacyState) -> Privac
     update
 }
 
+/// The settings file's JSON schema.
+fn config_schema() -> IpcResponse {
+    match serde_json::to_string(&TrellisConfig::json_schema()) {
+        Ok(schema) => IpcResponse::ConfigSchema(schema),
+        Err(err) => IpcResponse::Error {
+            code: "schema_error".to_owned(),
+            message: format!("failed to serialize config schema: {err}"),
+        },
+    }
+}
+
 /// The answer to a request the caller's role may not make.
 pub(crate) fn denied(message: &str) -> IpcResponse {
     IpcResponse::Error {
@@ -423,15 +434,7 @@ impl SupervisorBroker {
                 drop(guard);
                 IpcResponse::Snapshot(Box::new(snapshot))
             }
-            IpcRequest::GetConfigSchema => {
-                match serde_json::to_string(&TrellisConfig::json_schema()) {
-                    Ok(schema) => IpcResponse::ConfigSchema(schema),
-                    Err(err) => IpcResponse::Error {
-                        code: "schema_error".to_owned(),
-                        message: format!("failed to serialize config schema: {err}"),
-                    },
-                }
-            }
+            IpcRequest::GetConfigSchema => config_schema(),
             IpcRequest::ValidateConfigToml { toml } => {
                 match TrellisConfig::parse_and_validate(&toml) {
                     Ok(_) => IpcResponse::Ok,

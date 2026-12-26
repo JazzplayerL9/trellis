@@ -17,7 +17,7 @@ pub struct Owner(u64);
 impl Owner {
     /// A name no other connection has.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn unique() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
@@ -111,7 +111,7 @@ mod tests {
     #[tokio::test]
     async fn the_words_reach_the_shell_alone_and_go_with_the_connection() {
         let broker = SupervisorBroker::new(TrellisConfig::default());
-        let (one, two) = (Owner::new(), Owner::new());
+        let (one, two) = (Owner::unique(), Owner::unique());
         for role in [ClientRole::AiAgent, ClientRole::Cli, ClientRole::Compositor] {
             let answer = broker.publish_chat_presence(role, said(), one).await;
             assert!(matches!(answer, IpcResponse::Error { .. }), "{role:?}");
@@ -141,7 +141,7 @@ mod tests {
     async fn the_lock_and_blackout_take_it_back_and_nothing_new() {
         for (active, session_locked) in [(true, false), (false, true)] {
             let broker = SupervisorBroker::new(TrellisConfig::default());
-            let (shell, owner) = (ClientRole::Shell, Owner::new());
+            let (shell, owner) = (ClientRole::Shell, Owner::unique());
             broker.publish_chat_presence(shell, said(), owner).await;
             let privacy = PrivacyState {
                 active,

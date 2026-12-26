@@ -82,7 +82,8 @@ fn tell(socket: &Path, wanted: &Receiver<ChatPresence>) {
             false
         });
         // Without a connection there is nothing to take back.
-        owed = !arrived && !(link.is_none() && chat == ChatPresence::default());
+        let settled = arrived || (link.is_none() && chat == ChatPresence::default());
+        owed = !settled;
     }
 }
 
@@ -124,11 +125,11 @@ fn ask(link: &mut Link, request: &IpcRequest) -> std::io::Result<bool> {
     link.get_mut().write_all(frame.as_bytes())?;
     let most = u64::try_from(MAX_IPC_FRAME_BYTES).unwrap_or(u64::MAX);
     loop {
-        let mut line = String::new();
-        if link.by_ref().take(most).read_line(&mut line)? == 0 {
+        let mut said = String::new();
+        if link.by_ref().take(most).read_line(&mut said)? == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
-        let event = decode_frame::<SupervisorEvent>(&line).map_err(std::io::Error::other)?;
+        let event = decode_frame::<SupervisorEvent>(&said).map_err(std::io::Error::other)?;
         if let SupervisorEvent::Response(answer) = event {
             return Ok(answer == IpcResponse::Ok);
         }
