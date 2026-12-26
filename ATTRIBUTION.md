@@ -504,6 +504,18 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules. No code was co
 | **niri** and **cosmic-comp** | GPL-3.0 *(behavior reference only; zero code copied)* | A token without a serial means urgency at most; the serial has to be recent. |
 | **Smithay 0.7** | MIT *(API used)* | Both protocols. |
 
+## Web lookups (`trellis-web`, `trellis-supervisor`'s `web`, `trellis-ai`'s `search_worker`, 2026-12-25)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Claude Code** (`WebSearch`, `CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION`, `--output-format stream-json`) | Proprietary *(used as an external program)* | The search of the `claude` provider, in a run that has no other tool; where the words, pages and counts are in its output. |
+| **curl** (`--resolve`, `--proto`, `--max-redirs`, `--path-as-is`, `--disable`) | curl license *(used as an external program)* | Fetching from exactly the address that was checked. |
+| **OWASP Server-Side Request Forgery Prevention Cheat Sheet** | CC-BY-SA-4.0 *(ideas only)* | Checking the resolved address, connecting to that one, and checking again after each redirect. |
+| **"The lethal trifecta"** (S. Willison) and **CaMeL** (Debenedetti et al., 2025) | *(published articles)* | Private data, untrusted text and a way out never meet: the search words come from a path the model has no part in. |
+| **RFC 3986**, **RFC 9110**, **RFC 9112**, IANA special-purpose address registries and special-use domain names | *(public specifications)* | Which addresses are accepted, how redirects and response heads are read, which networks are not public. |
+| **WHATWG HTML Standard** §13.2 | CC-BY-4.0 *(behavior reference only)* | Comments, raw text elements and character references when a page is turned into text. |
+| **Landlock** (`LANDLOCK_ACCESS_NET_CONNECT_TCP`) and **seccomp-bpf** | *(kernel interfaces)* | A sandbox that may connect to one TCP port and has no other kind of socket. |
+
 ## Conversations that end by themselves (`trellis-proto`: `ai_conversation`, `trellis-ai`: `conversations`, `trellis-shell`: `chat::thread`, 2026-12-25)
 
 Surveyed per Rule #5; notes are in the `//!` docs of `ai_conversation`. No code was copied.

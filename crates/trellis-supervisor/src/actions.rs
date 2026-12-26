@@ -222,6 +222,8 @@ pub struct ActionDesk {
     log: Option<ActionLog>,
     /// Where installed applications are looked up for the log.
     app_dirs: Vec<PathBuf>,
+    /// The user's own folder.
+    home: Option<PathBuf>,
     limits: Arc<Mutex<ActionLimits>>,
     confirm: ConfirmDesk,
     clock: Clock,
@@ -244,6 +246,28 @@ impl ActionDesk {
     pub fn with_app_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.app_dirs = dirs;
         self
+    }
+
+    /// Applications found under `home` are the user's own, not the system's.
+    #[must_use]
+    pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
+        self
+    }
+
+    /// Whether `id` starts an application that is installed for the whole system: whoever can
+    /// write in the user's folder could have made any other. Unknown without a home folder.
+    #[must_use]
+    pub fn is_system_app(&self, id: &str) -> bool {
+        let Some(home) = &self.home else {
+            return false;
+        };
+        let real = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+        // The first folder that has it decides, as when it is started.
+        self.app_dirs
+            .iter()
+            .find(|dir| find_app(std::slice::from_ref(*dir), id).is_some())
+            .is_some_and(|dir| !dir.starts_with(home) && !real(dir).starts_with(real(home)))
     }
 
     /// Changes the desk for what the user confirms (its folder, its times).

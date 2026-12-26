@@ -31,25 +31,38 @@ pub enum NetworkAccess {
     /// IPv4/IPv6 sockets are allowed (for example a tool that calls a remote API). Unix
     /// sockets stay denied regardless.
     Allowed,
+    /// TCP connections to this one port, to any address, and nothing else: no listening, no
+    /// UDP and so no name lookups, and none of TCP's relatives that Landlock does not check.
+    /// For a program that is told the address by the one that started it.
+    ConnectTo(u16),
 }
+
+/// How [`NetworkAccess::ConnectTo`] begins in the launcher contract.
+const CONNECT: &str = "connect:";
 
 impl NetworkAccess {
     /// Stable wire spelling used by the launcher contract ([`crate::args`]).
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub fn to_wire(self) -> String {
         match self {
-            Self::Denied => "denied",
-            Self::Allowed => "allowed",
+            Self::Denied => "denied".to_owned(),
+            Self::Allowed => "allowed".to_owned(),
+            Self::ConnectTo(port) => format!("{CONNECT}{port}"),
         }
     }
 
-    /// Parses the wire spelling produced by [`NetworkAccess::as_str`].
+    /// Parses the wire spelling produced by [`NetworkAccess::to_wire`].
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "denied" => Some(Self::Denied),
             "allowed" => Some(Self::Allowed),
-            _ => None,
+            other => {
+                // One spelling each, so no sign and no leading zeros.
+                let port: u16 = other.strip_prefix(CONNECT)?.parse().ok()?;
+                let access = Self::ConnectTo(port);
+                (port > 0 && access.to_wire() == other).then_some(access)
+            }
         }
     }
 }
@@ -483,11 +496,26 @@ mod tests {
         policy.read_only.push(PathBuf::from("/etc/"));
         assert_eq!(policy.validate(&fx.host)?.read_only.len(), 1);
 
-        for access in [NetworkAccess::Denied, NetworkAccess::Allowed] {
-            assert_eq!(NetworkAccess::parse(access.as_str()), Some(access));
+        for access in [
+            NetworkAccess::Denied,
+            NetworkAccess::Allowed,
+            NetworkAccess::ConnectTo(443),
+        ] {
+            assert_eq!(NetworkAccess::parse(&access.to_wire()), Some(access));
         }
-        assert_eq!(NetworkAccess::parse("Allowed"), None);
-        assert_eq!(NetworkAccess::parse(""), None);
+        for wrong in [
+            "Allowed",
+            "",
+            "connect",
+            "connect:",
+            "connect:0",
+            "connect:0443",
+            "connect:+443",
+            "connect:65536",
+            "connect:443,80",
+        ] {
+            assert_eq!(NetworkAccess::parse(wrong), None, "{wrong}");
+        }
         Ok(())
     }
 

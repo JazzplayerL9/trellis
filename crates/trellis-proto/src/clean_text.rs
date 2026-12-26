@@ -1,6 +1,6 @@
-//! Making reply text safe to show, copy and speak.
+//! Making text from the AI or the web safe to show, copy and speak.
 //!
-//! Replies are untrusted: they can quote a web page or a window's contents. [`clean_text`] removes
+//! It is untrusted: a reply can quote a web page or a window's contents. [`clean_text`] removes
 //! what could act on a terminal the text is pasted into, or make it look different from what
 //! it says:
 //! - terminal escape sequences (ECMA-48 CSI, OSC and other string sequences) and every other

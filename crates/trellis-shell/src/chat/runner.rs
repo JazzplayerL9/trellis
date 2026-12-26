@@ -327,6 +327,7 @@ mod tests {
             next: (!new).then_some(Next::Same),
             typed: true,
             workshop: None,
+            lookup: Vec::new(),
         }
     }
 

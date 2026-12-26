@@ -17,7 +17,7 @@
 //! steer the model, and reading files together with any way of sending text out (a fetched
 //! URL, a search query, a published artifact) would let it leak a private file; even a search
 //! query alone can carry what a screenshot showed. So neither is offered, by default or by
-//! configuration.
+//! configuration. What the user can turn on is [`crate::web_tool`], which takes no arguments.
 //!
 //! In a workshop chat ([`crate::workshop`]) the workshop's server takes the place of the
 //! desktop's; everything else here is the same.
@@ -160,7 +160,10 @@ impl ClaudeProvider {
     /// What the model is told.
     fn prompt(&self) -> String {
         self.workshop.as_ref().map_or_else(
-            || with_tone(system_prompt(&self.desktop.actions), self.tone.as_deref()),
+            || {
+                let prompt = system_prompt(&self.desktop.actions, self.desktop.web);
+                with_tone(prompt, self.tone.as_deref())
+            },
             |workshop| workshop.prompt().to_owned(),
         )
     }
@@ -287,7 +290,7 @@ pub fn parse_line(line: &str) -> Vec<BrainEvent> {
 }
 
 /// The events in one line, already parsed.
-fn events_in(value: &Value) -> Vec<BrainEvent> {
+pub(crate) fn events_in(value: &Value) -> Vec<BrainEvent> {
     let str_at = |pointer: &str| {
         value
             .pointer(pointer)
@@ -392,6 +395,7 @@ mod tests {
                 args: vec!["--capture-socket".into(), "/run/x".into()],
                 question: None,
                 actions: Vec::new(),
+                web: false,
             },
         );
         let args = args_of(&provider, None);
@@ -473,6 +477,7 @@ mod tests {
             args: Vec::new(),
             question: None,
             actions: Vec::new(),
+            web: false,
         };
         let mut provider = ClaudeProvider::new("claude".into(), desktop);
         let plain = provider.prompt();

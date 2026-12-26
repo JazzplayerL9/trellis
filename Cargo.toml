@@ -18,6 +18,7 @@ members = [
     "crates/trellis-speak",
     "crates/trellis-workbench",
     "crates/trellis-settings",
+    "crates/trellis-web",
 ]
 
 [workspace.package]
@@ -62,6 +63,7 @@ trellis-workbench = { path = "crates/trellis-workbench" }
 trellis-comp = { path = "crates/trellis-comp" }
 # Without the speech model: programs that only choose a voice need not carry it.
 trellis-speak = { path = "crates/trellis-speak", default-features = false }
+trellis-web = { path = "crates/trellis-web" }
 
 # Serialization, configuration, and JSON Schema
 serde = { version = "1.0.229", features = ["derive"] }

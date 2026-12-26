@@ -1,0 +1,16 @@
+[package]
+name = "trellis-web"
+description = "Checked web addresses, HTTP response heads and page text for Trellis web lookups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trellis-web-text"
+path = "src/bin/web_text.rs"

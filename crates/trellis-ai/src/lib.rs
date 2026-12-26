@@ -14,6 +14,8 @@
 //! * [`watch`]: stops a running provider when the user locks or turns on Privacy Blackout;
 //! * [`run`]: remembered conversations, one per provider, and running CLI providers;
 //! * [`workshop`]: the separate chat about one project folder, without the desktop or memory;
+//! * [`web_tool`]: `web_lookup`, the one way to the web, whose words are the user's;
+//! * [`search_worker`]: the separate Claude run that searches, started by the supervisor;
 //! * [`image`]: screenshots scaled and encoded for the model;
 //! * [`memory`]: what it knows about the user across conversations, whichever provider
 //!   answers, and the rules that keep a fooled model from writing it.
@@ -45,7 +47,9 @@ pub mod mcp_server;
 pub mod memory;
 pub mod provider;
 pub mod run;
+pub mod search_worker;
 pub mod settings;
 pub mod terminal;
 pub mod watch;
+pub mod web_tool;
 pub mod workshop;
