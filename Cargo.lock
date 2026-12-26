@@ -4121,6 +4121,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellis-settings"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eframe",
+ "egui",
+ "png",
+ "rustix 1.1.6",
+ "serde_json",
+ "trellis-proto",
+ "trellis-speak",
+]
+
+[[package]]
 name = "trellis-shell"
 version = "0.1.0"
 dependencies = [
@@ -4179,6 +4193,10 @@ version = "0.1.0"
 dependencies = [
  "cadenzia",
  "clap",
+ "schemars",
+ "serde",
+ "serde_json",
+ "toml",
  "trellis-proto",
  "trellis-test-support",
 ]

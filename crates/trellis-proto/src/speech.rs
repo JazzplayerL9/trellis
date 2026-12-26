@@ -26,6 +26,18 @@ pub enum SpeechRequest {
     },
     /// Be silent at once and forget what was still to be said.
     Stop,
+    /// Be silent, then speak this with a voice that need not be the chosen one: the user is
+    /// trying it out. It ends with a [`SpeechEvent::SampleEnded`], whatever happens.
+    Sample {
+        /// Names it in that event.
+        id: u32,
+        /// Plain sentences.
+        text: String,
+        /// The voice, as `trellis_speak::profile::Profile` writes it.
+        voice: serde_json::Value,
+    },
+    /// Stop the sample, if one is being spoken, and nothing else.
+    EndSample,
 }
 
 /// What the voice reports.
@@ -38,6 +50,11 @@ pub enum SpeechEvent {
     Failed {
         /// One sentence, saying what to do if anything can be done.
         message: String,
+    },
+    /// The [`SpeechRequest::Sample`] with this `id` is over: spoken, stopped or failed.
+    SampleEnded {
+        /// Which one.
+        id: u32,
     },
 }
 
@@ -71,6 +88,12 @@ mod tests {
                 announcement: true,
             },
             SpeechRequest::Stop,
+            SpeechRequest::Sample {
+                id: 7,
+                text: "Hi.".into(),
+                voice: serde_json::json!({ "voice": "af_sky", "speed": 1.05 }),
+            },
+            SpeechRequest::EndSample,
         ] {
             let line = encode(&request);
             assert_eq!(line.matches('\n').count(), 1);
@@ -80,6 +103,8 @@ mod tests {
             message: "no model".into(),
         };
         assert_eq!(parse(&encode(&failed)), Some(failed));
+        let ended = SpeechEvent::SampleEnded { id: 7 };
+        assert_eq!(parse(&encode(&ended)), Some(ended));
         assert_eq!(encode(&SpeechEvent::Ready), "{\"event\":\"ready\"}\n");
         assert_eq!(encode(&SpeechRequest::Stop), "{\"do\":\"stop\"}\n");
         // What the panel and an older `trellis-speak` write.
