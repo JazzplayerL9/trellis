@@ -75,3 +75,5 @@ files in this folder, which survive the session.
    request carrying a whole profile (Test box), CLI, trellis-settings, docs, verify.sh.
 style-ai.patch: AI half of the tone part (style.rs, trellis-ai, workbench names); apply after the base is green. voices.rs/built_in.rs/page half still to write.
 style_apply.py: other half of the tone part (run after style-ai.patch). turn.sh = clippy+tests in one turn; breaks.py = deliberate breaks.
+History rewritten (tip a0e5eec): sample word in trellis-speak's tests is "Fern", no name in added lines or messages. The old word is still in dev: trellis-ai/src/memory/secrets.rs:429, trellis-shell/src/chat/sentences.rs:342 (not touched, not this branch's), and in dev's own history.
+Status: first test run 72 of 73 passed; the one failure was the test's quiet signal, fixed, not rerun yet.
