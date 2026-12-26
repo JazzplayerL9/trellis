@@ -133,7 +133,7 @@ anything but plain ASCII outside comments and `M117`. A macro called like a clas
 arguments as letters, so `M600 EXTRUDER300` counts as a temperature too.
 
 The card says what the file itself asks for, and that macros run with values from the file and can
-move, heat or switch whatever the printer's owner wrote them to. For each macro, 8 at most, it shows
+move, heat or switch whatever the printer's owner wrote them to. For each macro, 6 at most, it shows
 how often it is called and the first call as it stands in the file, shortened if it is long
 (`... +12`: 12 more characters), with tabs written as `\t`. The printing time is marked as what a
 comment in the file says.
@@ -141,8 +141,8 @@ comment in the file says.
 It also says "written by the AI" if there is a record of that (by checksum, so also under another
 name). Without one it says just that, never "not by the AI": Moonraker can rewrite an upload
 (`enable_object_processing`), the records are kept for each project, and older files have none. A file
-in the printer's folder `trellis/` is said to be where Trellis copies the AI's files to; the user can
-put files there too.
+in the printer's folder `trellis/` is said to be "in the AI's folder", because Trellis
+copies there what the AI asks to copy; the user can put files there too.
 
 *An idea, not there:* a list `print_macros` in `printers.toml` with the macros a print file may use,
 instead of every macro the printer has.

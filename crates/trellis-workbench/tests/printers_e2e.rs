@@ -729,7 +729,7 @@ async fn a_card_says_whether_the_ai_wrote_the_file() -> TestResult {
         (
             "printer_print",
             json!({ "file": "trellis/lamp.gcode" }),
-            "no record that the AI wrote it, but it is in the folder the AI copies files to",
+            "no record that the AI wrote it, but in the AI's folder",
         ),
     ] {
         let (text, error) = later.call(tool, on(given)).await?;
