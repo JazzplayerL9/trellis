@@ -4,19 +4,38 @@ What comes next, then the full checklist by phase. A ticked item is in `dev` wit
 documentation. That does not mean it was confirmed on real hardware: [STATUS.md](../STATUS.md) says
 what was.
 
+## Goal
+
+*Trellis is a complete, configurable Linux desktop that tiles your windows by default, with an
+assistant built in that can set it up for you.*
+
+It is not there yet. Three questions for every feature:
+
+1. **Complete:** does it work right after installing, without editing a file?
+2. **Configurable:** can it be changed, hidden or replaced?
+3. **Tiling by default:** does it leave the room to the windows, and does floating work as well?
+
+What is missing most: Wi-Fi, Bluetooth and sound outputs without another program, screenshots of an
+area, screen sharing, a settings program for more than voices, and an installation in one step.
+
 ## In progress
 
-On branches, not in `dev`:
+In `dev`, not finished:
 
-- **3D printers** in workshop chats. Looking is free; printing, heating, moving and settings each ask.
-- **Talking without the panel:** `Super+Ctrl+Space` listens and answers by voice; the panel opens only when asked.
-- **Daily-driver basics:** moving and resizing with the mouse, primary selection, pointer constraints, screenshots, screen sharing, configurable keys, touch, fractional scaling.
-- **Web search** for the AI, with exchangeable providers.
-- **Usable in pieces:** standard protocols on both sides, so the shell runs on other compositors and other bars on ours.
+- **3D printers** in workshop chats: tried against stand-ins only. Looking is free; printing, heating, moving and settings each ask.
+- **Web search** for the AI: typed questions only so far.
+- **Usable in pieces:** drawing, tray, notifications, lock, speech and sandbox stand alone. Next: standard protocols on both sides, so the shell runs on other compositors and other bars on ours.
+
+Next, before more AI features:
+
+- **Settings by the AI,** one card per change, with undo and reset.
+- **Controls in the bar:** power, volume, brightness and more, each of which can be shown, hidden and moved; own widgets as plugins ([plan](https://github.com/JazzplayerL9/trellis/blob/handoff/plans/bar-controls.md)).
+- **Daily-driver basics:** screenshots, screen sharing, configurable keys and keyboard layouts, touch and gestures, fractional scaling.
+- **Easy by default:** a first start that sets itself up, installation in one step.
 
 ## What comes next
 
-In this order:
+For the AI, in this order:
 
 1. **Memory.** The AI remembers what matters between conversations. The first version is in `dev` (written only by the user's own words). Next: memories the model proposes, each behind a confirmation card.
 2. **Speaking up first.** It may start a conversation when something needs attention.

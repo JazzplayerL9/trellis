@@ -58,13 +58,21 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 - A terminal command proposed by real Claude, approved on its card, run in a new terminal
 - Push-to-talk with the built-in microphone (package of `0aaf7f0`): no first word cut off; a spoken request led to a terminal command, another to a description of the screen
 
+On 2026-12-26, on the same laptop, the package of `cab265e`:
+
+- The lock screen from its own crate: unlocked by fingerprint, and still locked after a suspend
+- A tray icon's menu, and the look of the bar
+- The floating layout (`Super+F`): moving and resizing windows
+- A web lookup from a typed question
+
 ### Not yet confirmed on hardware
 
 - Voices: "My voice" unchanged, the ten voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: typing elsewhere carries on, six seconds are enough to notice a mishearing, "Speaking" ends with the voice, an approval while the panel is closed
-- Web lookups: a typed question, a typed address, Stop, a spoken question refused
+- Web lookups: a typed address, Stop, a spoken question refused
 - The stay-awake cup: click, menu, a time running out, across a reload
-- Moving and resizing floating windows with Super and the mouse (swapping tiles and moving their divider by touchpad work on hardware, 2026-12-25, the divider not smoothly with Firefox; the floating layout did not and was fixed, to be tried again: move, resize, a click raises, places kept after `Super+T` and a reload); `Super+Shift+Space` floating one window and back; middle-click paste between Wayland and X11 programs; pointer lock in a real game, freed by Super; a clicked link raising the browser on another tag
+- Moving the divider between tiles with the mouse works (2026-12-25), but not smoothly with Firefox
+- Floating windows: a click raises, places kept after `Super+T` and a reload; `Super+Shift+Space` floating one window and back; middle-click paste between Wayland and X11 programs; pointer lock in a real game, freed by Super; a clicked link raising the browser on another tag
 - Idle conversations across real sleep and a reload
 - Opening a folder in a terminal, Dolphin or Gwenview; the card with three buttons at the real scale; a folder synced by Insync
 - Workshop chats with SolidCraft and a real model; systemd scope, process namespace and the real SolidCraft together
