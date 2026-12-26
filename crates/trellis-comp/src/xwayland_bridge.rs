@@ -19,16 +19,17 @@ use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 use smithay::reexports::x11rb::rust_connection::RustConnection;
-use smithay::utils::{Logical, Rectangle};
+use smithay::utils::{Logical, Rectangle, Size};
 use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
 use smithay::xwayland::xwm::settings::Value as XSettingValue;
 use smithay::xwayland::xwm::{Reorder, ResizeEdge, WmWindowProperty, WmWindowType, XwmId};
 use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
 use tracing::{debug, info, warn};
+use trellis_pointer::Edges;
 
 use crate::rules::WindowKind;
-use crate::wayland_headless::{HeadlessWaylandState, x11_rect};
+use crate::wayland_headless::{DragRequest, HeadlessWaylandState, x11_rect};
 use crate::workspace::NewWindowSpec;
 
 /// Tracked X11 window owned by the embedded [`X11Wm`].
@@ -312,6 +313,46 @@ impl HeadlessWaylandState {
         } else {
             // Kept in the window's state until it maps.
             let _ = window.set_fullscreen(on);
+        }
+    }
+}
+
+/// The least and greatest content size an X11 window declares; `0` for none.
+pub fn x11_size_limits(window: &X11Surface) -> ((u32, u32), (u32, u32)) {
+    let sides = |size: Option<Size<i32, Logical>>| {
+        size.map_or((0, 0), |size| {
+            (
+                u32::try_from(size.w).unwrap_or(0),
+                u32::try_from(size.h).unwrap_or(0),
+            )
+        })
+    };
+    (sides(window.min_size()), sides(window.max_size()))
+}
+
+const fn edges_of(edge: ResizeEdge) -> Edges {
+    match edge {
+        ResizeEdge::Top => Edges::TOP,
+        ResizeEdge::Bottom => Edges::BOTTOM,
+        ResizeEdge::Left => Edges::LEFT,
+        ResizeEdge::Right => Edges::RIGHT,
+        ResizeEdge::TopLeft => Edges::TOP_LEFT,
+        ResizeEdge::TopRight => Edges::TOP_RIGHT,
+        ResizeEdge::BottomLeft => Edges::BOTTOM_LEFT,
+        ResizeEdge::BottomRight => Edges::BOTTOM_RIGHT,
+    }
+}
+
+impl HeadlessWaylandState {
+    /// `_NET_WM_MOVERESIZE`, sent for a press the client just got.
+    fn x11_asks_for_drag(&mut self, window: &X11Surface, request: DragRequest) {
+        if let Some(id) = self
+            .x11_windows
+            .get(&window.window_id())
+            .and_then(|tracked| tracked.window_id)
+            && let Some(root) = window.wl_surface()
+        {
+            self.begin_client_drag(id, &root, None, request);
         }
     }
 }
@@ -607,13 +648,16 @@ impl XwmHandler for HeadlessWaylandState {
     fn resize_request(
         &mut self,
         _xwm: XwmId,
-        _window: X11Surface,
+        window: X11Surface,
         _button: u32,
-        _resize_edge: ResizeEdge,
+        resize_edge: ResizeEdge,
     ) {
+        self.x11_asks_for_drag(&window, DragRequest::Resize(edges_of(resize_edge)));
     }
 
-    fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
+    fn move_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32) {
+        self.x11_asks_for_drag(&window, DragRequest::Move);
+    }
 
     fn allow_selection_access(&mut self, _xwm: XwmId, selection: SelectionTarget) -> bool {
         selection == SelectionTarget::Clipboard && self.is_focused_window_x11()

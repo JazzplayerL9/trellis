@@ -84,6 +84,11 @@ impl HeadlessWaylandState {
                     rect: g.rect,
                 }),
         );
+        if self.is_dragging_split() {
+            for window in &visible {
+                self.motions.follow(window.id, window.rect);
+            }
+        }
         let hold = self.layout_txn.is_pending();
         let step = self
             .motions

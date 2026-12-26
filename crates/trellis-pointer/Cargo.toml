@@ -1,0 +1,15 @@
+[package]
+name = "trellis-pointer"
+description = "Pointer geometry for window managers: moving, resizing and snapping windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+trellis-proto.workspace = true

@@ -84,7 +84,8 @@ A deliberately minimal tiling compositor built on **Smithay**, modeled on `dwl`.
 * **Layouts & Tiling:** Master-stack (`nmaster`, `mfact`), monocle, and floating layouts, with independent per-workspace layout/`mfact`/`nmaster`. Rootless XWayland (Smithay `X11Wm`) is started with the `--drm`/`--nested` backends; lazy start on first X11 client is *(planned)*.
 * **Fullscreen:** `Super+Shift+F`, `xdg_toplevel.set_fullscreen` and `_NET_WM_STATE_FULLSCREEN`. The window covers the output, the bar and `top` layer surfaces that take no keyboard; the `overlay` layer, `top` surfaces that take the keyboard and the lock stay above. The focused window decides: focus on a tiled window ends fullscreen, a floating window that gets the focus rises above it, and a window in the background cannot cover the screen. `WmState::fullscreen_window_on` names the covering window. No direct scanout. *(Implemented; see `crates/trellis-comp/src/workspace/fullscreen.rs` and `wayland_headless/fullscreen.rs`.)*
 * **Decorations, Borders & Gaps:** `dwl`-style **Server-Side Decorations (SSD)** via `xdg-decoration-unstable-v1` (no titlebars) with rounded corners, a border (2 px by default) that lies outside the client's content, gaps and live theme colors.
-* **Focus & Pointer Behavior:** **Focus-follows-mouse** (sloppy focus) with per-tag focus memory. `input.focus_follows_mouse = false` means click to focus. Pointer warping and `Super + LMB/RMB` drag move/resize are *(planned)*.
+* **Focus & Pointer Behavior:** **Focus-follows-mouse** (sloppy focus) with per-tag focus memory. `input.focus_follows_mouse = false` means click to focus. Pointer warping is *(planned)*.
+* **Moving & resizing with the mouse:** `Super` + left/right button, `xdg_toplevel.move`/`resize` and `_NET_WM_MOVERESIZE`. A floating window moves (sticking to the edges of the free area) and resizes at the nearest corner or side; a tile swaps with the tile the pointer enters, or shares the width differently. A client's own request counts only for a floating window and the press it holds. A resized Wayland window follows the size its client commits, so the opposite edges never move. The lock, the start of Privacy Blackout, a reload, a VT switch and the loss of the window end it. The geometry is the crate `trellis-pointer`, usable by itself. *(Implemented; see `crates/trellis-comp/src/wayland_headless/pointer_drag.rs`.)*
 * **Multi-Monitor Tags & Laptop Hotplug:** Independent per-monitor tag bitmasks (`1–9` per output, multi-tag viewing like `1+3`) and **dock/undock migration** logic in `CompositorCore` (tested). The `--drm` backend follows monitors being plugged and unplugged (`udev`, not yet confirmed on hardware) and scales by whole numbers; fractional scaling is *(planned)*.
 * **Drawing cost:** Only the parts a client marks as changed are copied and uploaded to the GPU, windows that are not visible cause no redraw, and the compositor sleeps until a file descriptor wakes it. `TRELLIS_PERF_LOG=1` logs counters. *(Implemented.)*
 * **Window Rules & Daily-Driver Behaviors:**
@@ -348,7 +349,7 @@ Triggered via hardcoded compositor hotkey or automatically upon screen lock (`ex
 ## 4. Proposed Rust Workspace Layout
 
 This is the target. Today's crates are listed in the [README](../README.md#how-it-is-built):
-`trellis-client`, `trellis-sandbox`, `trellis-shot`, `trellis-speak`, `trellis-workshop` and
+`trellis-client`, `trellis-pointer`, `trellis-sandbox`, `trellis-shot`, `trellis-speak`, `trellis-workshop` and
 `trellis-test-support` have been added; `trellis-rescue-tui` and `trellis-safe-shell` are programs
 inside `trellis-boot-guard` and `trellis-shell`; and `trellis-craft`, `trellis-app-sdk`,
 `trellis-voice` and `trellis-greeter` do not exist yet.

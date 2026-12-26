@@ -26,6 +26,7 @@ use trellis_proto::Rect;
 use trellis_proto::config::RgbaColor;
 
 use crate::capture::CapturedImage;
+use crate::cursor::CursorShape;
 use crate::headless_render::Framebuffer;
 use crate::look::shaders::{LookShaders, TexturePaint, draw_plain_ring, physical};
 use crate::look::shape::{RoundedRect, intersect};
@@ -46,7 +47,8 @@ mod shm_upload;
 pub struct ShmTextureCache {
     /// The texture of each surface's stored frame (`None`: its last upload failed).
     surfaces: HashMap<ObjectId, Option<shm_upload::CachedShm>>,
-    cursor: Option<(u32, GlesTexture)>,
+    /// The pointer image, by shape and scale.
+    cursor: Option<((CursorShape, u32), GlesTexture)>,
     /// Compiled shaders for corners, borders and shadows.
     look: LookShaders,
     /// Bytes of `wl_shm` pixels uploaded since [`Self::take_uploaded_bytes`].
@@ -93,8 +95,9 @@ impl ShmTextureCache {
         state: &HeadlessWaylandState,
     ) -> Result<(GlesTexture, i32, i32), String> {
         let (cursor_x, cursor_y, cursor_scale) = state.physical_cursor_geometry();
-        if let Some((cached_scale, tex)) = &self.cursor
-            && *cached_scale == cursor_scale
+        let image = (state.cursor_shape(), cursor_scale);
+        if let Some((cached, tex)) = &self.cursor
+            && *cached == image
         {
             return Ok((tex.clone(), cursor_x, cursor_y));
         }
@@ -109,7 +112,7 @@ impl ShmTextureCache {
                 false,
             )
             .map_err(|err| format!("import cursor sprite failed: {err}"))?;
-        self.cursor = Some((cursor_scale, tex.clone()));
+        self.cursor = Some((image, tex.clone()));
         Ok((tex, cursor_x, cursor_y))
     }
 

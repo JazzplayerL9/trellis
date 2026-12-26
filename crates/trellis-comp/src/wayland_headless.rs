@@ -139,6 +139,7 @@ mod idle_inhibit;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
+mod pointer_drag;
 mod power_menu;
 mod power_press;
 mod scene;
@@ -154,6 +155,7 @@ pub use capture_protocol::{
 };
 pub(crate) use content::x11_rect;
 pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
+pub(crate) use pointer_drag::DragRequest;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
 pub use shm_store::{BufRect, BufferDamage};
 
@@ -446,6 +448,8 @@ pub struct HeadlessWaylandState {
     motion_clock: Option<Instant>,
     /// The cached backdrop or wallpaper.
     backdrop: crate::look::backdrop::Backdrop,
+    /// The window being moved or resized with the mouse.
+    drag: pointer_drag::PointerDrag,
     /// Day or night (see the `daylight_state` submodule).
     light: daylight_state::Light,
 }
@@ -465,10 +469,7 @@ impl HeadlessWaylandState {
         let core = new_headless_core(config, logical_width, logical_height)?;
 
         let compositor_state = CompositorState::new::<Self>(dh);
-        let shm_state = ShmState::new::<Self>(dh, vec![]);
         let dmabuf_state = DmabufState::new();
-        let viewporter_state = ViewporterState::new::<Self>(dh);
-        let data_device_state = DataDeviceState::new::<Self>(dh);
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
         let repeat_delay = i32::from(core.config().input.repeat_delay_ms);
@@ -477,12 +478,8 @@ impl HeadlessWaylandState {
             .add_keyboard(XkbConfig::default(), repeat_delay, repeat_rate)
             .map_err(|err| HeadlessError::WaylandInit(format!("add_keyboard failed: {err}")))?;
         let pointer = seat.add_pointer();
-        let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(dh);
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
-        let xdg_decoration_state = XdgDecorationState::new::<Self>(dh);
-        let layer_shell_state = WlrLayerShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
-        let xwayland_shell_state = XWaylandShellState::new::<Self>(dh);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
         let idle_inhibit_state =
             smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
@@ -494,21 +491,21 @@ impl HeadlessWaylandState {
             core,
             display_handle: dh.clone(),
             compositor_state,
-            shm_state,
+            shm_state: ShmState::new::<Self>(dh, vec![]),
             dmabuf_state,
             dmabuf_global: None,
-            _viewporter_state: viewporter_state,
-            data_device_state,
+            _viewporter_state: ViewporterState::new::<Self>(dh),
+            data_device_state: DataDeviceState::new::<Self>(dh),
             seat_state,
             seat,
             keyboard,
             pointer,
-            _output_manager_state: output_manager_state,
+            _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(dh),
             xdg_shell_state,
-            _xdg_decoration_state: xdg_decoration_state,
-            layer_shell_state,
+            _xdg_decoration_state: XdgDecorationState::new::<Self>(dh),
+            layer_shell_state: WlrLayerShellState::new::<Self>(dh),
             session_lock_state,
-            xwayland_shell_state,
+            xwayland_shell_state: XWaylandShellState::new::<Self>(dh),
             xwm: None,
             x11_display: None,
             x11_reader: None,
@@ -560,6 +557,7 @@ impl HeadlessWaylandState {
             motions: crate::look::motion::Motions::default(),
             motion_clock: None,
             backdrop: crate::look::backdrop::Backdrop::default(),
+            drag: pointer_drag::PointerDrag::default(),
             light: daylight_state::Light::default(),
         })
     }
@@ -927,6 +925,9 @@ impl HeadlessWaylandState {
         self.pointer_pos = (cx, cy);
         // The cursor is a GPU sprite on live backends: moving it needs no CPU base rebuild.
         self.redraw_hints.cursor = true;
+        if self.drag_moves() {
+            return;
+        }
 
         // Sloppy focus-follows-mouse: entering another window immediately focuses it while
         // drifting into gaps or the top status bar preserves the last focused window.
@@ -1070,7 +1071,11 @@ impl HeadlessWaylandState {
     /// moving the cursor (ensures newly mapped windows receive clicks immediately).
     pub fn sync_pointer_focus(&mut self) {
         let (cx, cy) = self.pointer_pos;
-        let focus = self.hit_under_pointer().and_then(|hit| hit.surface);
+        // While a window is dragged, no client has the pointer.
+        let focus = (!self.is_dragging())
+            .then(|| self.hit_under_pointer())
+            .flatten()
+            .and_then(|hit| hit.surface);
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let pointer = self.pointer.clone();
@@ -1090,7 +1095,9 @@ impl HeadlessWaylandState {
     /// the clicked window on press) and forwards `wl_pointer::button` to the Wayland surface
     /// under the cursor.
     pub fn handle_pointer_button(&mut self, button_code: u32, state: ButtonState) {
-        if self.button_wakes_or_is_swallowed(button_code, state) {
+        if self.button_wakes_or_is_swallowed(button_code, state)
+            || self.drag_takes_button(button_code, state)
+        {
             return;
         }
         if state == ButtonState::Pressed && self.popup_under_pointer().is_none() {
@@ -1135,6 +1142,9 @@ impl HeadlessWaylandState {
                         self.sync_keyboard_focus();
                         self.push_all_toplevel_configures();
                         self.surface_dirty = true;
+                    }
+                    if self.begin_super_drag(win_id, button_code) {
+                        return;
                     }
                 }
                 Some(PointerHit {
@@ -1334,13 +1344,15 @@ impl HeadlessWaylandState {
         let mut waits: HashMap<u64, ReadyWhen> = HashMap::new();
         for tracked in self.toplevels.values() {
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
-                let content = self.content_rect(summary.geometry);
+                let content = self.content_rect(self.configured_frame(summary));
+                let is_resizing = self.is_resizing(summary.id);
                 let w = i32::try_from(content.width).unwrap_or(0);
                 let h = i32::try_from(content.height).unwrap_or(0);
                 let is_focused = wm.focused_window_id == Some(tracked.window_id);
                 let is_tiled = !summary.floating && !summary.fullscreen;
                 tracked.surface.with_pending_state(|state| {
                     state.size = Some(Size::from((w, h)));
+                    pointer_drag::set_resizing(state, is_resizing);
                     if is_focused {
                         state.states.set(xdg_toplevel::State::Activated);
                     } else {
@@ -1421,6 +1433,7 @@ impl HeadlessWaylandState {
                 }
             }
         }
+        self.note_resize_configure(&waits);
         self.record_layout(&waits);
     }
 
@@ -1496,6 +1509,7 @@ impl HeadlessWaylandState {
         if physical_width == 0 || physical_height == 0 {
             return false;
         }
+        self.end_drag();
         let scale = scale.clamp(1, 4);
         let logical_w = (physical_width / scale).max(1);
         let logical_h = (physical_height / scale).max(1);
@@ -1603,7 +1617,8 @@ impl HeadlessWaylandState {
         self.shm_buffers.contains_key(surface_id) || self.transaction_keeps_surface(surface_id)
     }
 
-    /// Computes physical `(cursor_x, cursor_y, cursor_scale)` for the software pointer arrow.
+    /// Computes physical `(cursor_x, cursor_y, cursor_scale)` for the software pointer image:
+    /// where its top-left corner goes.
     #[must_use]
     pub fn physical_cursor_geometry(&self) -> (i32, i32, u32) {
         let out_scale = self.output_scale.max(1);
@@ -1614,11 +1629,16 @@ impl HeadlessWaylandState {
         } else {
             2
         };
+        let hotspot = self.cursor_shape().hotspot();
         let scaled_ptr_x = (self.pointer_pos.0 * f64::from(out_scale)).floor();
         let scaled_ptr_y = (self.pointer_pos.1 * f64::from(out_scale)).floor();
         let cursor_x = format!("{scaled_ptr_x:.0}").parse::<i32>().unwrap_or(0);
         let cursor_y = format!("{scaled_ptr_y:.0}").parse::<i32>().unwrap_or(0);
-        (cursor_x, cursor_y, cursor_scale)
+        (
+            cursor_x.saturating_sub_unsigned(hotspot.0.saturating_mul(cursor_scale)),
+            cursor_y.saturating_sub_unsigned(hotspot.1.saturating_mul(cursor_scale)),
+            cursor_scale,
+        )
     }
 
     /// Renders a tiny transparent RGBA cursor sprite (`(sprite_fb, phys_x, phys_y)`) for GPU
@@ -1626,8 +1646,10 @@ impl HeadlessWaylandState {
     #[must_use]
     pub fn render_cursor_sprite(&self) -> (crate::headless_render::Framebuffer, i32, i32) {
         let (cursor_x, cursor_y, cursor_scale) = self.physical_cursor_geometry();
-        let sprite_w = 12_u32.saturating_mul(cursor_scale).max(16);
-        let sprite_h = 16_u32.saturating_mul(cursor_scale).max(16);
+        let shape = self.cursor_shape();
+        let (width, height) = shape.size();
+        let sprite_w = width.saturating_mul(cursor_scale).max(16);
+        let sprite_h = height.saturating_mul(cursor_scale).max(16);
         let mut sprite = crate::headless_render::Framebuffer::new(
             sprite_w,
             sprite_h,
@@ -1638,7 +1660,7 @@ impl HeadlessWaylandState {
                 a: 0,
             },
         );
-        sprite.draw_cursor(0, 0, cursor_scale);
+        shape.draw(&mut sprite, 0, 0, cursor_scale);
         (sprite, cursor_x, cursor_y)
     }
 
@@ -2198,6 +2220,7 @@ impl CompositorHandler for HeadlessWaylandState {
             self.map_toplevel_on_initial_commit(toplevel);
         }
         self.note_window_commit(surface);
+        self.note_resize_commit(surface);
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self
@@ -2289,6 +2312,22 @@ impl XdgShellHandler for HeadlessWaylandState {
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         self.send_configure_if_mapped(&surface);
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
+        self.toplevel_asks_for_drag(&surface, serial, DragRequest::Move);
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: WlSeat,
+        serial: Serial,
+        edges: xdg_toplevel::ResizeEdge,
+    ) {
+        if let Some(edges) = trellis_pointer::Edges::from_xdg(edges.into()) {
+            self.toplevel_asks_for_drag(&surface, serial, DragRequest::Resize(edges));
+        }
     }
 
     fn popup_destroyed(&mut self, surface: PopupSurface) {
@@ -2521,6 +2560,7 @@ impl SessionLockHandler for HeadlessWaylandState {
             drop(confirmation);
             return;
         }
+        self.end_drag();
         // Engage compositor-authoritative screen-lock Privacy Blackout BEFORE confirming lock.
         let _ = self.core.privacy_gate_mut().set_screen_locked(true);
         self.session_locked = true;
@@ -3674,7 +3714,8 @@ impl HeadlessWaylandServer {
 
     /// Stops all further spawning (deferred relaunches, terminals, launcher) for the rest of this
     /// compositor's life. Called right after a reload checkpoint is saved.
-    pub const fn freeze_spawns(&mut self) {
+    pub fn freeze_spawns(&mut self) {
+        self.state.end_drag();
         self.spawns_frozen = true;
     }
 
@@ -4374,6 +4415,7 @@ impl HeadlessWaylandServer {
         if let Some(hint) = &mut self.locked_hint {
             hint.sync(self.state.is_session_locked(), Instant::now());
         }
+        self.state.tick_drag(Instant::now());
         self.state.tick_look();
         self.sync_chat_panel();
         self.sync_power_menu();

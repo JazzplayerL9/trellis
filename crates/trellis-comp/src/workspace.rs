@@ -18,6 +18,7 @@ use crate::privacy::PrivacyGate;
 use crate::rules::{CompiledRuleSet, WindowKind};
 use crate::tags::TagMask;
 
+mod drag_ops;
 mod fullscreen;
 mod window_ops;
 
