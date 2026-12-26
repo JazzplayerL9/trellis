@@ -33,14 +33,18 @@ State: agreed as a to-do on 2026-12-26, not started. Nothing here is built.
    file keeps its look, and an icon added by a later version appears at its usual place.
 5. **Microphone in use,** with the program that uses it, and mute.
 6. **Network and Bluetooth.** Wi-Fi list, VPN state, paired devices. Passwords go to NetworkManager only, never to a log or the AI.
-7. **Media:** title, play, pause, next.
+7. **Now playing** (the first bar plugin; decided 2026-12-26). Shows the current song. Left click: pause or play. Right click:
+   the controls (previous, pause or play, next, position, which player). Like the cup, a left click acts at once here.
+   Works with every player that speaks MPRIS, the standard behind the media keys; nothing to link or set up. With several
+   players: the one playing, else the last one used, and the media keys act on the same one. No player: no icon.
+   Long titles are cut, not scrolled.
 8. **Clock:** a month view on click; do not disturb. The calendar has its own row in the tracker.
 
 ## Bar plugins
 Agreed as a goal on 2026-12-26: anyone can add something to the bar, for example a music plugin. Use the widgets that exist
 instead of a second system.
 - **A widget can also live in the bar.** A script gets a small bar view (icon, short text, a value) and may open its normal view
-  as the panel on a click. "On the desktop", "in the tools" and "in the bar" are independent. In "Configure status bar" it is an
+  as the panel, or run one of its buttons, on a click. "On the desktop", "in the tools" and "in the bar" are independent. In "Configure status bar" it is an
   icon like any other: show, hide, reorder. One file in the widgets folder, made by hand or by the AI, shared by copying it.
 - **Same limits as today:** its own sealed process, no network, no files, no commands, a cap on time and size. A plugin that
   hangs or crashes shows a mark in its place and never holds up the bar.
