@@ -39,6 +39,7 @@ trellis-client.workspace = true
 trellis-mcp.workspace = true
 trellis-proto.workspace = true
 trellis-shot.workspace = true
+trellis-speak.workspace = true
 trellis-workbench.workspace = true
 unicode-width.workspace = true
 # Blocking HTTP/1.1 for the local (llama.cpp) provider; plain http only, so no TLS stack.

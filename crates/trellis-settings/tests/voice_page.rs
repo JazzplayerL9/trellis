@@ -198,6 +198,45 @@ fn a_value_is_dragged_heard_once_and_set_back() -> TestResult {
 }
 
 #[test]
+fn the_ai_talks_like_the_voice_only_when_that_is_switched_on() -> TestResult {
+    let rig = Rig::new("tone")?;
+    let size = vec2(860.0, 1000.0);
+    let mut window = rig.open_sized("/nonexistent/setup", &ThemeConfig::default(), size);
+    let told = || {
+        rig.store()
+            .voices()
+            .map(|v| trellis_speak::style::for_ai(&v))
+    };
+    window.click("British Mate")?;
+    assert_eq!(told()?, None);
+    assert!(
+        window.reads("The AI would be told: \u{201c}Relaxed"),
+        "read before it is switched on"
+    );
+    window.click("The AI talks this way, too")?;
+    assert!(told()?.is_some_and(|t| t.contains("Relaxed")));
+    assert!(window.reads("The AI is told: \u{201c}Relaxed"));
+    window.shot("13-the-ai-too")?;
+    // Words of one's own, kept when another voice is clicked, and with the right voice.
+    window.click("Advanced")?;
+    let note = rig.store().voices()?.active().style;
+    window.click(&note)?;
+    window.key(Key::A, Modifiers::COMMAND);
+    window.write("Brief and \"dry\".");
+    window.shot("14-own-words")?;
+    window.click("Teatime Brit")?;
+    let voices = rig.store().voices()?;
+    assert_eq!(
+        voices.get("BritishMate").map(|v| v.style).as_deref(),
+        Some("Brief and 'dry'.")
+    );
+    assert!(told()?.is_some_and(|t| t.contains("understatement")));
+    window.click("The AI talks this way, too")?;
+    assert_eq!(told()?, None);
+    Ok(())
+}
+
+#[test]
 fn every_value_has_a_control_and_an_explanation() -> TestResult {
     let rig = Rig::new("fields")?;
     let mut window = rig.open();

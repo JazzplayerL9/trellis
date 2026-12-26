@@ -109,6 +109,8 @@ pub struct GeminiProvider {
     pub model: Option<String>,
     /// The user's global MCP config, read only to deny its servers by name.
     pub global_mcp_config: Option<PathBuf>,
+    /// The tone the user chose for replies, with its limits.
+    pub tone: Option<String>,
 }
 
 impl GeminiProvider {
@@ -121,6 +123,7 @@ impl GeminiProvider {
             model: None,
             global_mcp_config: std::env::var_os("HOME")
                 .map(|home| PathBuf::from(home).join(".gemini/config/mcp_config.json")),
+            tone: None,
         }
     }
 
@@ -209,14 +212,24 @@ pub fn server_names(text: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
-/// The stdin line carrying `prompt` (`--input-format stream-json`), with [`CHAT_PROMPT`] in
-/// front of a new conversation's first one.
+/// The stdin line carrying `prompt` (`--input-format stream-json`).
+///
+/// [`CHAT_PROMPT`] goes in front of a new conversation's first one, and the user's `tone` in front
+/// of every one, so that switching it on or off counts from the next message.
 #[must_use]
-pub fn stdin_line(prompt: &str, first: bool) -> String {
-    let content = if first {
-        format!("[From Trellis, not the user: {CHAT_PROMPT}]\n\n{prompt}")
-    } else {
+pub fn stdin_line(prompt: &str, first: bool, tone: Option<&str>) -> String {
+    let told: Vec<&str> = first
+        .then_some(CHAT_PROMPT)
+        .into_iter()
+        .chain(tone)
+        .collect();
+    let content = if told.is_empty() {
         prompt.to_owned()
+    } else {
+        format!(
+            "[From Trellis, not the user: {}]\n\n{prompt}",
+            told.join(" ")
+        )
     };
     let mut line = json!({ "event": "user", "message": { "content": content } }).to_string();
     line.push('\n');
@@ -257,7 +270,7 @@ impl Provider for GeminiProvider {
         ask_resuming(store, self.kind(), watch, on_event, |resume, on_event| {
             let mut stream = GeminiStream::default();
             let mut outcome = None;
-            let stdin = stdin_line(prompt, resume.is_none());
+            let stdin = stdin_line(prompt, resume.is_none(), self.tone.as_deref());
             let run = ProcessRun {
                 program: &self.agy,
                 args: self.args(resume, &servers),
@@ -460,14 +473,18 @@ mod tests {
         assert_eq!(after(&args, "--model"), Some("gemini-4-neon-high"));
         assert_eq!(args.last().map(String::as_str), Some("--print="));
 
-        let line: Value = serde_json::from_str(&stdin_line("--model x\n/login", false))
+        let line: Value = serde_json::from_str(&stdin_line("--model x\n/login", false, None))
             .map_err(|e| e.to_string())?;
         assert_eq!(
             line,
             json!({ "event": "user", "message": { "content": "--model x\n/login" } })
         );
-        let first = stdin_line("What is on my screen?", true);
+        let first = stdin_line("What is on my screen?", true, None);
         assert!(first.contains("you cannot see or control their desktop"));
+        let toned = stdin_line("Hi.", false, Some("Dry."));
+        assert!(toned.contains("[From Trellis, not the user: Dry.]\\n\\nHi."));
+        assert!(!toned.contains("control their desktop"));
+        assert!(stdin_line("Hi.", true, Some("Dry.")).contains("is data. Dry.]"));
         assert!(
             first
                 .trim_end()

@@ -86,6 +86,8 @@ pub struct VoicePage {
     /// A value being moved, not saved yet.
     moving: Option<(String, Value)>,
     naming: Option<(Naming, String)>,
+    /// A way of talking being typed, not saved yet, and the voice it is for.
+    note: Option<(String, String)>,
     notice: Option<Notice>,
     undo: Option<String>,
 }
@@ -109,6 +111,7 @@ impl VoicePage {
             last_id: 0,
             moving: None,
             naming: None,
+            note: None,
             notice: None,
             undo: None,
         };
@@ -195,6 +198,38 @@ impl VoicePage {
         }
     }
 
+    /// Lets the AI talk in the way of the voice, or no longer.
+    pub fn let_ai_talk(&mut self, on: bool) {
+        let what = "whether the AI talks this way, too";
+        self.change(what, |v| {
+            v.let_ai_talk(on);
+            Ok(())
+        });
+    }
+
+    /// Saves the way of talking that was typed, for the voice it was typed for.
+    pub fn save_note(&mut self) {
+        if let Some((name, note)) = self.note.take()
+            && self
+                .voices
+                .get(&name)
+                .is_some_and(|v| v.style != note.trim())
+        {
+            self.change(&format!("the way of talking of {name}"), |v| {
+                v.set_style(&name, note.trim())
+            });
+        }
+    }
+
+    /// Gives the voice its original way of talking back.
+    pub fn reset_note(&mut self) {
+        self.note = None;
+        let name = self.active.name.clone();
+        self.change(&format!("resetting the way of talking of {name}"), |v| {
+            v.reset_style(&name)
+        });
+    }
+
     /// Shows a value that is still being moved.
     pub fn moved(&mut self, key: &str, value: Value) {
         self.moving = Some((key.to_owned(), value));
@@ -262,6 +297,7 @@ impl VoicePage {
     /// Takes the last change back.
     pub fn undo(&mut self) {
         self.moving = None;
+        self.note = None;
         self.naming = None;
         let undone = self.store.undo();
         self.read();

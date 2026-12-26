@@ -195,6 +195,13 @@ fn show(voice: &Voice) -> String {
         }
         let _ = write!(out, "\n          {}{}\n", field.about, limits(field));
     }
+    if !voice.style.is_empty() {
+        let _ = write!(
+            out,
+            "\nWay of talking, for the AI if you switch that on in trellis-settings:\n          {}\n",
+            voice.style
+        );
+    }
     out
 }
 
