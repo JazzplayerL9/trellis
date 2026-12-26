@@ -165,8 +165,9 @@ impl Quiet {
     }
 
     /// The user has the conversation on screen.
-    pub(super) const fn seen(&mut self) {
+    pub(super) fn seen(&mut self) {
         (self.unseen, self.waiting) = (false, false);
+        self.hush();
     }
 
     /// Takes back the words in the bar.
