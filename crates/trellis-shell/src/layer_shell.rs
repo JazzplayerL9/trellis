@@ -23,7 +23,8 @@
 //!
 //! `[bar] style` picks the look of the right-hand widgets: icons ([`crate::status_icons`],
 //! placed by `layer_shell/segments.rs`, with hover tooltips from `layer_shell/tooltip.rs`) or
-//! words (this module).
+//! words (this module). The stay-awake cup is always there and takes clicks
+//! (`layer_shell/awake_menu.rs`, [`crate::stay_awake`]).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -50,6 +51,8 @@ use smithay_client_toolkit::{
 };
 use thiserror::Error;
 use trellis_proto::config::{BarEdge, BarModule, BarStyle};
+use trellis_proto::desktop_apps::{application_dirs, find_app};
+use trellis_proto::stay_awake::AwakeStatus;
 use trellis_proto::{AiProviderMode, BatteryStatus, PowerProfile, StateSnapshot, VoiceState};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
@@ -65,6 +68,7 @@ use crate::theme::ResolvedTheme;
 use crate::tray::icon::{readable_on, scale_to_fit};
 use crate::tray::{ItemStatus, TrayButton, TrayCommand, TrayHandle, TrayItemView, click_command};
 
+mod awake_menu;
 mod popups;
 mod segments;
 mod tooltip;
@@ -117,7 +121,7 @@ pub struct BarHitRegions {
     pub tools: Option<(u32, u32)>,
     /// Horizontal span of the AI icon and name (tooltip only; icon styles).
     pub ai: Option<(u32, u32)>,
-    /// Horizontal span of the stay-awake icon (tooltip only; icon styles).
+    /// Horizontal span of the stay-awake cup: click for the next level, right click for the menu.
     pub awake: Option<(u32, u32)>,
     /// Tray icons, left to right.
     pub tray: Vec<TraySpan>,
@@ -231,6 +235,8 @@ struct LayerBarState {
     dismissed_menu: Option<u64>,
     /// Pointer hover and the tooltip it may have opened.
     hover: tooltip::Hover,
+    /// The stay-awake cup's requests.
+    cup: awake_menu::Cup,
 }
 
 impl LayerBarState {
@@ -278,8 +284,9 @@ impl LayerBarState {
 
         let (snapshot, stay_awake) = self.shared.lock().map_or_else(
             |_| (StateSnapshot::default(), None),
-            |g| (g.snapshot.clone(), g.stay_awake_label),
+            |g| (g.snapshot.clone(), g.stay_awake.clone()),
         );
+        self.cup.heard(stay_awake.as_ref());
         let theme = ResolvedTheme::current(&snapshot.config.theme);
         let text = match &self.text {
             TextSource::System => TextRenderer::system(&snapshot.config.bar.font_family),
@@ -302,7 +309,7 @@ impl LayerBarState {
                 width: buf_w,
                 height: buf_h,
                 scale,
-                stay_awake,
+                stay_awake: stay_awake.as_ref(),
                 tray: &self.tray_items,
                 notify,
                 hover: self.hover.highlight_x(),
@@ -357,8 +364,8 @@ pub struct BarFrame<'a> {
     pub height: u32,
     /// Integer buffer scale (`1` on a normal screen, `2` on this laptop's panel).
     pub scale: u32,
-    /// Stay-awake indicator text (`None`: nothing keeps the machine awake).
-    pub stay_awake: Option<&'static str>,
+    /// The compositor's stay-awake status (`None`: it reports none).
+    pub stay_awake: Option<&'a AwakeStatus>,
     /// Tray items to draw (`Passive` ones are skipped); empty for no tray.
     pub tray: &'a [TrayItemView],
     /// Notification bell (`None`: this shell is not the notification daemon).
@@ -380,21 +387,29 @@ pub fn tray_icon_px(buf_h: u32, scale: u32) -> u32 {
         .max(1)
 }
 
-/// The stay-awake indicator from the compositor's status file at `path`.
+/// The compositor's stay-awake status from its file at `path`
+/// ([`trellis_proto::stay_awake::status_path`]), with the names of the apps instead of their ids
+/// where they are installed.
 ///
-/// The file is [`trellis_proto::stay_awake::status_path`]. `None` when it is missing,
-/// unreadable, oversized or says nothing keeps the machine awake.
+/// `None` when the file is missing, unreadable or oversized.
 #[must_use]
-pub fn stay_awake_label_from_file(path: &std::path::Path) -> Option<&'static str> {
+pub fn stay_awake_from_file(path: &std::path::Path) -> Option<AwakeStatus> {
     use std::io::Read as _;
     let file = std::fs::File::open(path).ok()?;
     let mut text = String::new();
     file.take(trellis_proto::stay_awake::MAX_STATUS_BYTES.saturating_add(1))
         .read_to_string(&mut text)
         .ok()?;
-    trellis_proto::stay_awake::AwakeStatus::from_json(&text)
-        .ok()?
-        .bar_label()
+    let mut status = AwakeStatus::from_json(&text).ok()?;
+    if !status.client_app_ids.is_empty() {
+        let dirs = application_dirs();
+        for id in &mut status.client_app_ids {
+            if let Some(app) = find_app(&dirs, id) {
+                *id = app.name;
+            }
+        }
+    }
+    Some(status)
 }
 
 /// Shared drawing state for one bar frame.
@@ -456,8 +471,8 @@ impl BarPainter<'_, '_> {
 /// Layout, left to right: the nine tag pills (focused tag as an accent pill, urgent as an
 /// urgent pill, occupied tags in the foreground colour, empty ones muted), the layout symbol,
 /// and the focused window title (ellipsized to the free space). Right to left: the clock,
-/// the tray icons, the notification bell, battery, audio, the `Tools` drawer pill, AI status,
-/// and the Privacy Blackout pill while it is active. Secondary segments use the muted colour unless they carry an alert.
+/// the tray icons, the notification bell, battery, audio, the stay-awake cup, the `Tools` drawer
+/// pill, AI status, and the Privacy Blackout pill while it is active. Secondary segments use the muted colour unless they carry an alert.
 pub fn render_bar_bgra(
     pixels: &mut [u8],
     frame: BarFrame<'_>,
@@ -625,6 +640,13 @@ fn paint_right_segments(
         right = x0.saturating_sub(gap);
     }
 
+    // Stay awake (`trellis-awake`, `Super+Shift+A`, or an app's idle inhibitor): always there.
+    let col = crate::stay_awake::color(crate::stay_awake::icon(frame.stay_awake), &theme);
+    let x1 = right;
+    let x0 = p.right_label(right, crate::stay_awake::label(frame.stay_awake), col);
+    regions.awake = Some((x0.saturating_sub(slop), x1.saturating_add(slop)));
+    right = x0.saturating_sub(gap);
+
     // Clickable `Tools` pill opening the Rhai `UiNode` slide-out drawer.
     let x0 = p.right_pill(right, "Tools", theme.panel_surface(), theme.accent);
     regions.tools = Some((x0, right));
@@ -638,13 +660,6 @@ fn paint_right_segments(
         };
         right = p
             .right_label(right, &format_ai_pill(snapshot), col)
-            .saturating_sub(gap);
-    }
-
-    // Stay awake (`trellis-awake`, `Super+Shift+A`, or an app's idle inhibitor).
-    if let Some(label) = frame.stay_awake {
-        right = p
-            .right_label(right, label, theme.accent)
             .saturating_sub(gap);
     }
 
@@ -1025,8 +1040,13 @@ impl PointerHandler for LayerBarState {
                 }
                 PointerEventKind::Leave { .. } => self.bar_hover(None),
                 PointerEventKind::Press { button, .. } => {
-                    self.dismiss_tooltip();
-                    let taken = self.bell_press(ev.position.0, button)
+                    // The words over the cup stay and follow its clicks.
+                    let cup = self.awake_press(ev.position.0, button);
+                    if !cup {
+                        self.dismiss_tooltip();
+                    }
+                    let taken = cup
+                        || self.bell_press(ev.position.0, button)
                         || self.tray_press(ev.position.0, button);
                     if !taken && button == BTN_LEFT {
                         self.bar_widget_click(ev.position.0);
@@ -1297,6 +1317,7 @@ impl LayerShellClient {
             popups: popups::Popups::new(),
             dismissed_menu: None,
             hover: tooltip::Hover::default(),
+            cup: awake_menu::Cup::default(),
         };
 
         Ok(Self { queue, state })
@@ -1380,7 +1401,7 @@ impl LayerShellClient {
         self.state.tooltip_open()
     }
 
-    /// Whether a tray menu surface is currently open.
+    /// Whether a menu surface, of a tray icon or the stay-awake cup, is currently open.
     #[must_use]
     pub const fn tray_menu_open(&self) -> bool {
         self.state.menu.is_some()
@@ -1401,6 +1422,8 @@ impl LayerShellClient {
 
 #[cfg(test)]
 mod tests {
+    use trellis_proto::stay_awake::StayAwakeLevel;
+
     use super::*;
 
     #[test]
@@ -1484,7 +1507,7 @@ mod tests {
         snap: &StateSnapshot,
         text: &TextRenderer,
         scale: u32,
-        stay_awake: Option<&'static str>,
+        stay_awake: Option<&AwakeStatus>,
     ) -> Frame {
         render_full(snap, text, scale, stay_awake, &[])
     }
@@ -1493,7 +1516,7 @@ mod tests {
         snap: &StateSnapshot,
         text: &TextRenderer,
         scale: u32,
-        stay_awake: Option<&'static str>,
+        stay_awake: Option<&AwakeStatus>,
         tray: &[TrayItemView],
     ) -> Frame {
         let theme = ResolvedTheme::from_config(&snap.config.theme);
@@ -1688,25 +1711,36 @@ mod tests {
     }
 
     #[test]
-    fn stay_awake_indicator_is_drawn_in_the_accent_only_while_on() -> Result<(), TextError> {
+    fn stay_awake_is_always_there_and_quiet_while_off() -> Result<(), Box<dyn std::error::Error>> {
         let text = test_renderer()?;
         let snap = sample_snapshot();
         let theme = ResolvedTheme::from_config(&snap.config.theme);
-        let off = render(&snap, &text, 1);
-        let on = render_awake(&snap, &text, 1, Some("Awake"));
-        assert!(
-            on.count(theme.accent) > off.count(theme.accent),
-            "the indicator adds accent text"
-        );
-        assert_eq!(
-            on.regions.tools, off.regions.tools,
-            "it sits left of the clickable widgets, which keep their place"
-        );
+        let status = |level| AwakeStatus {
+            level,
+            sleep_inhibitor_error: Some("Access denied".to_owned()),
+            ..AwakeStatus::default()
+        };
+        let shot = |level| render_awake(&snap, &text, 1, Some(&status(level)));
+        let off = shot(StayAwakeLevel::Off);
+        let on = shot(StayAwakeLevel::Idle);
+        let refused = shot(StayAwakeLevel::Sleep);
+        assert!(on.count(theme.accent) > off.count(theme.accent));
+        assert!(refused.count(theme.urgent) > on.count(theme.urgent));
+        for f in [&off, &on, &refused, &render(&snap, &text, 1)] {
+            let (tools, cup) = (
+                f.regions.tools.ok_or("tools")?,
+                f.regions.awake.ok_or("cup")?,
+            );
+            let audio = f.regions.audio.ok_or("audio")?;
+            assert!(tools.1 <= cup.0, "right of the tools");
+            assert!(cup.1 <= audio.0, "left of the volume");
+            assert_eq!(Some(audio), on.regions.audio, "nothing right of it moves");
+        }
         Ok(())
     }
 
     #[test]
-    fn stay_awake_label_comes_from_the_status_file_and_fails_quiet()
+    fn stay_awake_status_comes_from_the_file_and_fails_quiet()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!(
             "trellis-shell-awake-{}-{:?}",
@@ -1715,18 +1749,25 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("awake.json");
-        assert_eq!(stay_awake_label_from_file(&path), None, "no file");
-        std::fs::write(&path, r#"{"level":"sleep"}"#)?;
-        assert_eq!(stay_awake_label_from_file(&path), Some("Awake: no sleep"));
-        std::fs::write(&path, r#"{"level":"off","client_inhibitor_active":true}"#)?;
-        assert_eq!(stay_awake_label_from_file(&path), Some("Awake (app)"));
+        assert_eq!(stay_awake_from_file(&path), None, "no file");
+        std::fs::write(
+            &path,
+            r#"{"level":"sleep","client_app_ids":["no.such.app"]}"#,
+        )?;
+        let status = stay_awake_from_file(&path).ok_or("no status")?;
+        assert_eq!(status.level, StayAwakeLevel::Sleep);
+        assert_eq!(
+            status.client_app_ids,
+            ["no.such.app"],
+            "an id without a name"
+        );
         std::fs::write(&path, r#"{"level":"off"}"#)?;
-        assert_eq!(stay_awake_label_from_file(&path), None);
+        assert_eq!(stay_awake_from_file(&path), Some(AwakeStatus::default()));
         std::fs::write(&path, "{garbage")?;
-        assert_eq!(stay_awake_label_from_file(&path), None);
+        assert_eq!(stay_awake_from_file(&path), None);
         let limit = usize::try_from(trellis_proto::stay_awake::MAX_STATUS_BYTES)?;
         std::fs::write(&path, format!(r#"{{"level":"idle"}}{}"#, " ".repeat(limit)))?;
-        assert_eq!(stay_awake_label_from_file(&path), None, "oversized");
+        assert_eq!(stay_awake_from_file(&path), None, "oversized");
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
@@ -1762,7 +1803,7 @@ mod tests {
                 width: 64,
                 height: 64,
                 scale: u32::MAX,
-                stay_awake: Some("Awake"),
+                stay_awake: Some(&AwakeStatus::default()),
                 tray: &[],
                 notify: None,
                 hover: None,
