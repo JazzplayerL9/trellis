@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
+use trellis_proto::runtime_paths::write_private_atomic;
 
 use crate::awake_reload::HOLD_TIMEOUT;
 use crate::logind::LogindBus;
