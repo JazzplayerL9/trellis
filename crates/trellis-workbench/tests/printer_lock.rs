@@ -92,10 +92,20 @@ fn a_sealed_gateway_dials_the_printers_ports_and_nothing_else() -> Result<()> {
         assert!(out.status.success(), "{out:?}");
         worked(out.stdout)
     };
-    assert_eq!(tried(false)?, ["printer", "child-printer", "unix"]);
+    assert_eq!(
+        tried(false)?,
+        ["printer", "child-printer", "unix", "netlink"]
+    );
     // Without the seal the rest works too, as far as this machine has it.
     let free = tried(true)?;
-    for name in ["other", "child-other", "listen", "udp", "udp6"] {
+    for name in [
+        "other",
+        "child-other",
+        "listen",
+        "udp",
+        "udp6",
+        "unknown-family",
+    ] {
         assert!(free.iter().any(|worked| worked == name), "{name}: {free:?}");
     }
     Ok(())

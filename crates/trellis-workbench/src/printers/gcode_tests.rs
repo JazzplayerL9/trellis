@@ -49,11 +49,18 @@ SET_SKEW CLEAR=1\nM140 S0\nPRINT_END";
 
 #[test]
 fn a_sliced_file_is_understood() {
-    let own = ["PRINT_START", "M600", "LINE_PURGE", "PRINT_END"];
+    let start =
+        "PRINT_START BED=95 EXTRUDER=240.5 MATERIAL=\"ABS\" PRINT_MIN=12.5,13 PRINT_MAX=20,30";
+    let own = [start, "M600", "LINE_PURGE", "PRINT_END"].map(|first| MacroCalls {
+        name: first.split(' ').next().unwrap_or_default().to_owned(),
+        first: first.to_owned(),
+        more: 0,
+        times: 1,
+    });
     let mut wanted = PrintFile {
         nozzle: Some(241),
         bed: Some(95),
-        own_commands: own.map(str::to_owned).to_vec(),
+        own_commands: own.to_vec(),
         unchecked: false,
     };
     assert_eq!(scan(SLICED), Ok(wanted.clone()));
@@ -105,12 +112,20 @@ fn too_hot_or_unclear_is_refused_however_it_is_written() {
         "PRINT_START EXTRUDER = 300",
         "PRINT_START EXTRUDER=200=300",
         "PRINT_START 300",
+        "START TARGET=300",
+        "M600 EXTRUDER300",
+        "M600 X1 EXTRUDER 300",
+        "M600 BED101",
+        "m600 target300",
+        "M600 EXTRUDER",
     ] {
         let found = scan(&format!("G28\n{line}\nG28\n"));
         assert!(found.is_err(), "{line}: {found:?}");
     }
     let warm = scan("M104 S250\nM190 S100\n");
     assert_eq!(warm.map(|f| (f.nozzle, f.bed)), Ok((Some(250), Some(100))));
+    let warm = scan("M600 EXTRUDER240 BED90 X5\n");
+    assert_eq!(warm.map(|f| (f.nozzle, f.bed)), Ok((Some(240), Some(90))));
 }
 
 /// Real commands of Klipper and its common extensions that do more than a print needs.
@@ -206,6 +221,12 @@ fn what_could_be_read_in_two_ways_is_refused() {
         "; a comment\r\rM104 S300\nG28\n",
         "G28\r",
         "G28 ; x\r",
+        "G28 ; x\u{1b}[2K",
+        "; \u{0}\nG28",
+        "G28 ;\u{7f}",
+        "G28 ;a\u{8}\n",
+        "M 600",
+        "M\t600",
         "\u{fc}",
         "",
         "; only a comment",
@@ -214,7 +235,7 @@ fn what_could_be_read_in_two_ways_is_refused() {
     ] {
         assert!(scan(text).is_err(), "{text:?}");
     }
-    assert!(scan("G28 ; x\r\n\r\nG28\r\n").is_ok());
+    assert!(scan("G28 ; x\ty\r\n\r\nG28\r\n").is_ok());
     assert!(scan(&format!("G28 ;{}", "x".repeat(MAX_COMMAND * 2))).is_ok());
 }
 
@@ -234,6 +255,31 @@ fn the_nozzle_never_goes_below_the_bed() {
     ] {
         assert_eq!(scan(text).is_ok(), fine, "{text:?}");
     }
+}
+
+/// The words are the file's own: its letters, and what cannot be seen made visible.
+#[test]
+fn the_first_call_of_a_macro_is_kept_as_it_is_written() {
+    let long = format!("Line_Purge A={}", "x".repeat(200));
+    let text = format!(
+        "N12 print_start\tBED=60 X='\\' ; and more\r\nPRINT_START BED=70\nn1Print_Start\n{long}\n"
+    );
+    let own = scan(&text)
+        .map(|found| found.own_commands)
+        .unwrap_or_default();
+    let start = MacroCalls {
+        name: "PRINT_START".to_owned(),
+        first: "print_start\\tBED=60 X='\\\\'".to_owned(),
+        more: 0,
+        times: 3,
+    };
+    let purge = MacroCalls {
+        name: "LINE_PURGE".to_owned(),
+        first: long.chars().take(MAX_FIRST_CALL).collect(),
+        more: 93,
+        times: 1,
+    };
+    assert_eq!(own, [start, purge]);
 }
 
 #[test]

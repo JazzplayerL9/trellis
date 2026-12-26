@@ -154,7 +154,8 @@ pub struct CardText {
     pub title: &'static str,
     /// Exactly what would happen, shown apart from everything else.
     pub details: String,
-    /// More that matters for the decision: what it is, and its exact text.
+    /// More that matters for the decision: what it is, and its exact text. Without the first it
+    /// belongs to the fact before it.
     pub facts: Vec<(&'static str, String)>,
     /// What to point out. These inform; they are not a security boundary.
     pub warnings: Vec<&'static str>,

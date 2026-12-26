@@ -221,19 +221,20 @@ impl<A: Approver + Send> Gateway<A> {
         printers.which(arguments)
     }
 
-    /// The emergency stop: at once the first time, with a card after that. `notice` tells the
-    /// user how it went when it is dropped, also if this is cut off halfway.
+    /// The emergency stop. The first time it is sent at once, without a look, because a slow
+    /// printer is when it matters most. After that there is a look, and a card if it still runs.
+    /// `notice` tells the user how it went when it is dropped, also if this is cut off halfway.
     async fn stop(&mut self, printer: String, mut notice: Notice) -> Result<Reply, String> {
         const NONE: &str = "There is no printer here.";
         let printers = self.printers.as_ref().ok_or(NONE)?;
-        if printers.is_shut_down(&printer).await {
-            notice.stopped = Stopped::Already;
-            return Ok(Reply::done(format!(
-                "{printer} had stopped before, so nothing was sent. printer_restart brings it \
-                 back, if the user approves."
-            )));
-        }
         if self.stopped.contains(&printer) {
+            if printers.is_shut_down(&printer).await {
+                notice.stopped = Stopped::Found;
+                return Ok(Reply::done(format!(
+                    "{printer} is stopped already, so nothing was sent. printer_restart brings it \
+                     back, if the user approves."
+                )));
+            }
             self.approve(Action::Printer(Box::new(Plan::stop(&printer))))
                 .await?;
         }
@@ -247,10 +248,9 @@ impl<A: Approver + Send> Gateway<A> {
             // It did not get there, so it may be tried again.
             self.stopped.remove(&printer);
         }
-        if stopped == Stopped::Yes {
-            Ok(Reply::done(sentence))
-        } else {
-            Err(sentence)
+        match stopped {
+            Stopped::Yes | Stopped::Found => Ok(Reply::done(sentence)),
+            Stopped::Unknown | Stopped::No => Err(sentence),
         }
     }
 

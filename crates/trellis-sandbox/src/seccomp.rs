@@ -41,8 +41,8 @@ pub const AF_INET: u64 = 2;
 /// `AF_INET6` from `<sys/socket.h>`.
 pub const AF_INET6: u64 = 10;
 
-/// `AF_PACKET` from `<sys/socket.h>`.
-const AF_PACKET: u64 = 17;
+/// `AF_NETLINK` from `<sys/socket.h>`.
+const AF_NETLINK: u64 = 16;
 /// `SOCK_STREAM` from `<sys/socket.h>`.
 const SOCK_STREAM: u64 = 1;
 /// `IPPROTO_TCP` from `<netinet/in.h>`.
@@ -158,9 +158,11 @@ pub fn build_sealed_filter() -> Result<BpfProgram, SandboxError> {
 /// Compiles the filter for a process that makes its own TCP connections and has no other use
 /// for the internet ([`crate::dialing`]).
 ///
-/// Internet sockets can only be TCP streams: every other type (UDP, raw) and every other
-/// protocol that is a stream too (MPTCP, SCTP) is refused, because Landlock's port rules do not
-/// see them. So are packet sockets, and `MSG_FASTOPEN`, which connects without `connect(2)`.
+/// Only Unix, netlink and internet sockets can be made: a list of what is allowed, because others
+/// reach the network too (`AF_SMC` turns into TCP without Landlock seeing it). Internet sockets can
+/// only be TCP streams: every other type (UDP, raw) and every other protocol that is a stream too
+/// (MPTCP, SCTP) is refused, because Landlock's port rules do not see them. So is `MSG_FASTOPEN`,
+/// which connects without `connect(2)`.
 ///
 /// # Errors
 /// As [`build_filter`].
@@ -172,7 +174,8 @@ pub fn build_dialing_filter() -> Result<BpfProgram, SandboxError> {
             .map_err(|e| err(&e))
     };
     let rule = |conditions| SeccompRule::new(conditions).map_err(|e| err(&e));
-    let mut sockets = vec![rule(vec![when(0, SeccompCmpOp::Eq, AF_PACKET)?])?];
+    let other = [AF_UNIX, AF_NETLINK, AF_INET, AF_INET6].map(|d| when(0, SeccompCmpOp::Ne, d));
+    let mut sockets = vec![rule(other.into_iter().collect::<Result<_, _>>()?)?];
     for domain in [AF_INET, AF_INET6] {
         let domain = || when(0, SeccompCmpOp::Eq, domain);
         // The type has flags above its lowest four bits.

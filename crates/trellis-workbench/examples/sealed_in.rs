@@ -19,6 +19,13 @@ fn fast_open(other: SocketAddr) -> bool {
         .is_ok_and(|line| sendto(line, b"x", flag, &other).is_ok())
 }
 
+/// Whether the kernel looks for a socket family that does not exist. Under a list of what is
+/// allowed it is refused before that, like the ones that do.
+fn unknown_family() -> bool {
+    let made = socket(AddressFamily::from_raw(250), SocketType::STREAM, None);
+    !matches!(made, Err(rustix::io::Errno::PERM))
+}
+
 fn attempts(printer: u16, other: SocketAddr) -> Vec<(&'static str, bool)> {
     let (inet, inet6) = (AddressFamily::INET, AddressFamily::INET6);
     let mptcp = Some(ipproto::MPTCP);
@@ -34,6 +41,10 @@ fn attempts(printer: u16, other: SocketAddr) -> Vec<(&'static str, bool)> {
         ),
         ("child-printer", child(printer)),
         ("unix", UnixDatagram::unbound().is_ok()),
+        (
+            "netlink",
+            opens(AddressFamily::NETLINK, SocketType::RAW, None),
+        ),
         ("other", TcpStream::connect(other).is_ok()),
         ("child-other", child(other.port())),
         ("listen", TcpListener::bind("127.0.0.1:0").is_ok()),
@@ -42,6 +53,7 @@ fn attempts(printer: u16, other: SocketAddr) -> Vec<(&'static str, bool)> {
         ("mptcp", opens(inet, SocketType::STREAM, mptcp)),
         ("mptcp6", opens(inet6, SocketType::STREAM, mptcp)),
         ("fast-open", fast_open(other)),
+        ("unknown-family", unknown_family()),
     ]
 }
 

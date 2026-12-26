@@ -9,7 +9,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use trellis_proto::printer_call::{Heater, PrinterAct, PrinterCall, Tenths, is_file_name};
+use trellis_proto::printer_call::{Heater, Origin, PrinterAct, PrinterCall, Tenths, is_file_name};
 use trellis_proto::workshop_call::{FileContent, is_exact};
 
 use super::config::{PrinterConfig, PrinterLimits};
@@ -283,13 +283,17 @@ impl Printers {
             bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             sha256: hex(&Sha256::digest(&bytes)),
         };
-        let by_ai = files.written().has(&content.sha256);
+        let origin = if files.written().has(&content.sha256) {
+            Origin::Written
+        } else {
+            Origin::NoRecord
+        };
         let act = PrinterAct::Upload {
             content,
             to,
             replaces: old.as_ref().map(|info| info.size),
             does,
-            by_ai,
+            origin,
         };
         // Storing a file does not depend on anything but the file it replaces.
         let seen = Seen {
@@ -330,6 +334,13 @@ impl Printers {
         if content.bytes != info.size {
             return Err(CHANGED.to_owned());
         }
+        // Trellis writes nowhere else on a printer. The user may put files there too.
+        let ours = file.split_once('/').is_some_and(|(top, _)| top == UPLOADS);
+        let origin = match (written.has(&content.sha256), ours) {
+            (true, _) => Origin::Written,
+            (false, true) => Origin::Stored,
+            (false, false) => Origin::NoRecord,
+        };
         let minutes = info.seconds.map(|seconds| tenths(seconds / 600.0));
         Ok(Plan {
             path: None,
@@ -338,7 +349,7 @@ impl Printers {
             call: PrinterCall {
                 printer,
                 act: PrinterAct::Print {
-                    by_ai: written.has(&content.sha256),
+                    origin,
                     file,
                     content,
                     does,
