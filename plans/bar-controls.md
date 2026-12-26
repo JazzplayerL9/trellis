@@ -40,6 +40,10 @@ State: agreed as a to-do on 2026-12-26, not started. Nothing here is built.
    Long titles are cut, not scrolled.
    It follows the player's own change signals, not polling and not our own clicks: a media key, a headset button or the player's
    window updates it at once. Test: a stand-in player changed from outside shows in the bar without a click.
+   **On the lock screen** (wanted, 2026-12-26): previous, pause or play, next, below the password field, only while a player is
+   open. The media keys work there already. Titles are off there by default, one switch shows them. The locker must stay small
+   and safe: a hanging player never delays the password or the finger, no covers or other files from a player are loaded, no
+   way to anything else. Own security review, own install, lock tested by a person.
 8. **Clock:** a month view on click; do not disturb. The calendar has its own row in the tracker.
 
 ## Bar plugins
@@ -52,7 +56,7 @@ instead of a second system.
   hangs or crashes shows a mark in its place and never holds up the bar.
 - **Music needs new data:** title, artist, cover, position, and play, pause, next through MPRIS. Trellis talks to the player; the
   script sees only values and named buttons. The first use asks once per widget ("may see and control what is playing").
-  Titles are private data: hidden during Privacy Blackout and on the lock screen, and text from a player is never an instruction.
+  Titles are private data: hidden during Privacy Blackout and, unless switched on, on the lock screen, and text from a player is never an instruction.
 - **Bigger programs** use the tray standard (StatusNotifierItem), which works today in any language.
 - **Built-in icons use the same interface where it fits.** The music control is the first example, with its source as a template.
 - Order: after steps 1 to 4; the music part is step 7. The new data and controls need a security review.
