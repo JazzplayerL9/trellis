@@ -1,6 +1,6 @@
 # Maintainer: Trellis Desktop Contributors
 pkgname=trellis-desktop-local
-pkgver=0.1.0.r521.gcbc2750
+pkgver=0.1.0.r571.gf4d00ed
 pkgrel=1
 pkgdesc="Exploratory Rust + Wayland living desktop environment (local checkout build)"
 arch=('x86_64' 'aarch64')
@@ -135,4 +135,9 @@ package() {
     # License & attribution
     install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
     install -Dm644 "ATTRIBUTION.md" "${pkgdir}/usr/share/licenses/${pkgname}/ATTRIBUTION.md"
+
+    # Which program answers file dialogs and the like for sandboxed and other apps.
+    if [ -f systemd/trellis-portals.conf ]; then
+        install -Dm644 systemd/trellis-portals.conf "${pkgdir}/usr/share/xdg-desktop-portal/trellis-portals.conf"
+    fi
 }

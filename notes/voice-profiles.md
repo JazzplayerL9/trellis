@@ -1,6 +1,17 @@
 # voice-profiles: handoff
 
-## NOW (second agent, worktree agent-a5e9ecac88a92b11a, branch voice-profiles)
+## NOW: finished, ready to merge
+- Merge branch **voice-profiles-clean** (tip 016256b, contains dev a210121). The older `voice-profiles`
+  (online as wip/voice-profiles) is WIP history only.
+- Commits: aa5ce63 proto, 115920d voices + settings window, **47216cf tone (needs the independent
+  security review, with its merge resolution in fb30323: claude.rs, gemini.rs)**, merges fb30323 and
+  9d5998f, 016256b names SampleEnded in the chat panel's resident.rs.
+- verify.sh passed in full on 016256b (turn11.log, verify.log).
+- Open: security review, merge, listening (nobody has listened), choice of lab computer A/B/C
+  (samples/, variants.txt), trellis-desktop-git PKGBUILD lacks trellis-settings and voice-setup.
+- Everything below is history; "BLOCKED", "None" and "Next step" there no longer hold.
+
+## Earlier: (second agent, worktree agent-a5e9ecac88a92b11a, branch voice-profiles)
 WIP commits on the branch hold everything: trellis-speak (profile, built_in, cast, voices, store,
 command, files, effect, pitch, relay in share.rs), trellis-proto (settings_field, sample requests in
 speech), crate trellis-settings (page, controls, look, voice/), docs, systemd/trellis-settings.desktop.
@@ -85,3 +96,7 @@ turn4 (19:50): all window tests, ai lib + providers_e2e, workbench, clippy green
 Slider: on the layout of 31eade0 the Speed slider never gets the drag (deterministic), on today's it does. tests/sliders.rs drags all sliders in 24 window sizes and says who took the pointer; turn5 runs it on both.
 Branch wip/voice-profiles is online: no more rewriting; dev merged (tip after eaaf88e). Slider mystery solved: the test's finder took text runs. turn6 = tests, breaks2.py (tone), sizes, then verify.sh (verify.log).
 turn7: verify.sh again after lint/wording fixes and second dev merge.
+Clean branch voice-profiles-clean (3 commits + merge of dev with web lookups) replaces the WIP branch; turn8 checks its middle commit, the tone breaks and verify.sh. Then: delete target/, report.
+turn9: after merging dev a210121 (quiet-talk): two chat panel tests repeated (they failed once in turn8; trellis-shell is the same as in dev), then verify.sh.
+turn9: blocked: trellis-shell/src/chat/resident.rs needs 'Some(SpeechEvent::SampleEnded { .. }) => {}' (dev's quiet-talk matches all events). The chat panel is off limits for this task: asked the coordinator. verify.sh was green at 5a3b0b3 only.
+Coordinator allowed the one line in resident.rs; committed. turn10 = verify.sh (and, if red, the two panel tests here and on dev a210121).

@@ -39,6 +39,10 @@ Breaks: `breaks.py round`. No full verify.sh for this round (coordinator's order
 resolve through systemd-resolved's socket; the session bus can be reached.
 **Idea, not built:** `print_macros` list in printers.toml with the macros a print file may use.
 
+**Merged dev `cbc2750`** in `d3db020` (two parents). Full verify.sh passed on it: 2170 tests, 0 failed. After it one commit with only a test
+in seccomp.rs (sandbox crate clippy and tests clean). Handed back for the last security look at seccomp.rs and N1. All breaks of the round caught.
+Then: guided set-up, then slicing, both only when told.
+
 **Handed back at `557dfeb`** for the re-review of F1-F5. `dev` has moved since (daily-input, bar-awake).
 **Next step:** findings of the re-review; `web-lookup-dev` goes into dev first, then merge dev: `seccomp.rs` needs web's
 socket rules AND `build_sealed_filter` + `build_dialing_filter`; run `tests/escapes.rs` and `tests/printer_lock.rs`.
@@ -132,3 +136,12 @@ Merge `dev` (cbc2750, has web-lookup) with a real merge commit (two parents). se
 `build_sealed_filter` and `build_dialing_filter`. conversations.rs: `forget_all` takes the lock and can answer Busy; in workshop
 chats the conversation is forgotten before the design is put away. Then tests/escapes.rs, tests/printer_lock.rs, the full
 verify.sh once (TMPDIR not in a hidden folder), hand back.
+
+## Last look at 897ad36 (coordinator, 2026-12-25): MERGE AFTER P1
+P1 later calls of a macro compared over the whole file (`printers/calls.rs`), row says how they differ; runs of spaces collapsed,
+calls over 120 characters refused; a restart lets the next failed stop be told again; comment in trellis_ai.rs corrected.
+Breaks: `breaks.py last`. No full verify.sh: the coordinator runs it with the merge of several branches.
+**For later (in dev too):** a question in a workshop chat holds no conversation lock (`conversation` is None there), so `--new`
+does not wait for it. Reviewer's note: an answer still running can save its session after `--new`, which brings back a
+conversation the user asked to forget. Fix: let the question hold the lock.
+**P1 round done, handed back at 361d35f.** Clippy, touched crates' tests and all breaks clean.

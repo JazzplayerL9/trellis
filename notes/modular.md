@@ -11,18 +11,27 @@ Two reports: after steps 1-5 with a full verify.sh, and at the end. No push, ins
 **Commits.** `git log --oneline dev..pieces`; hashes change while fixups are squashed in. The first merge point is
 "feat(shell): build the preview window only when asked for" (steps 1-5); the package recipe is the last.
 
-**Base.** Rebased on dev 9675c62 (the first version, on 009da29, is branch `pieces-before-rebase`; delete it at the end).
+**Base.** Rebased on dev cbc2750 (the first version, on 009da29, is branch `pieces-before-rebase`; delete it at the end).
 
 **Proved (on the version before the rebase; steps 1-5).** check-deps.sh refuses three forbidden edges. Portal behaviour with and
 without the file (portal/). Sandbox: 240 environments give identical rules, 6 real launcher runs make identical landlock/seccomp calls
 (before/, after/). Same-method crate counts: sandbox 44 -> 16, shell 264 -> 208; trellis-shell 44.3 -> 28.8 MB, safe-shell 11.34 -> 11.27 MB.
 Examples run_confined, spell_out, list_tools do what they say. Clippy clean for the whole branch, with and without features.
 
-**NOT proved.** A green verify.sh. chat_panel_e2e failed on the branch in 4 of 5 runs, each time in other timing tests, and passed
-3 of 3 on the base: alternate.sh (-> alternate.log) runs both in turn to tell load from fault. Nothing after the rebase is compiled.
-Tests of steps 6-10 have not run.
-Note: TMPDIR must not be in a hidden folder (workshop tests refuse projects there): /tmp/pc is used.
+**Proved after the rebase.** Steps 1-5 = commit 4eb3cb0 (base dev cbc2750): verify.sh exit 0, 2121 tests, 0 failed (verify-a.log). Sandbox rules
+and kernel calls identical to dev cbc2750, with connect:PORT (sandbox2.log). same_directories fails when broken, twice (break1.log).
+4eb3cb0 and the tip merge into dev a210121 without conflict; the merged tree passes check-deps and fmt (not compiled).
+First report handed back at this point.
 
-**Next.** 1. Read alternate.log. 2. verify_at.sh on "preview window only", first report. 3. verify_at.sh on the tip; break each new
-test once. 4. Build the package once from a local clone with a local tag (tags are shared: never tag here). 5. Second report; delete
-~/.cache/tm/{v,base}, /tmp/pc, the branch pieces-before-rebase.
+**First report accepted.** The coordinator merges 4eb3cb0 with voice-profiles-clean and workshop-printers. DO NOT rebase or merge dev until told;
+then take dev over by a real merge and add rows for new crates in scripts/check-deps.sh (and programs in the recipe).
+The recipe stays unbuilt: tag, dependency list and publishing are the user's decision. No new steps after the second report.
+
+**Steps 6-10 (tip b12e125).** On 94632d8 every test passed except my own killed_locker_e2e, whose extra assumption was wrong (the compositor counts
+a dead locker's surface until the next lock); fixed. Each new test was broken once and noticed it (breaks.log). pam.rs and wayland_connect.rs
+moved as identical files; lock_screen.rs differs in imports only.
+
+**Done.** verify.sh exit 0 on the tip b12e125, 2127 tests, 0 failed (verify-b.log); the four new examples work, tray and notify on a private bus (examples.log). Second report handed back.
+
+**Next.** dev f4d00ed is merged into `pieces`; verify_at.sh pieces runs (-> verify-c.log). Then the third and last report, delete ~/.cache/tm/v and /tmp/pc.
+TMPDIR must not be in a hidden folder: /tmp/pc. chat_panel_e2e and a tray stress test sometimes fail under load; the chat ones on the base too.

@@ -89,3 +89,6 @@ Open: whether a tap as "yes" is clear enough in use; only the user can tell. It 
 State: late-tap DONE at 7eefb84 (12 breaks caught, clippy + targeted tests clean; no full verify.sh of its own). quiet-talk: first full run had 6 failures, 5 explained and fixed, 1 open (note popup in `it_listens_and_answers_without_a_window`); qt2.sh queued. Then: merge late-tap, qt-breaks.sh, full verify.sh, hand back.
 
 State: quiet-talk has dev 9675c62 merged; all chat e2e tests passed before that merge, 9 of 11 breaks caught for certain; the test `it_listens...` was racing with its stand-in (fixed). `qt4.sh` = last checks incl. full verify.sh. After it: hand back quiet-talk for security review.
+
+## State (newest): quiet-talk DONE at 138dc29, waiting for the security review
+Contains dev cbc2750. Full verify.sh clean, 11 breaks caught (last three on 138dc29, the others on 9344dc8). Next: findings of the review; then item 3 (easy by default), then 4 (screenshots). The spoken web search is a later step.
