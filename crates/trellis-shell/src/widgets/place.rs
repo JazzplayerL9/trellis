@@ -3,6 +3,7 @@
 //! All sizes are logical pixels. The area is the output without the bar, which is also what a
 //! layer surface's margins are measured from.
 
+use trellis_proto::Rect;
 use trellis_rhai_host::widgets::Place;
 
 /// Space kept free at the edges when the desktop chooses the place.
@@ -27,6 +28,97 @@ pub fn keep_inside(place: Place, size: Size, area: Size) -> Place {
     Place {
         x: place.x.min(aw.saturating_sub(w)).max(0),
         y: place.y.min(ah.saturating_sub(h)).max(0),
+    }
+}
+
+/// How much of something windows hide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Covered {
+    /// All of it can be seen.
+    Not,
+    /// Some of it can be seen.
+    Partly,
+    /// Nothing of it can be seen, though it may take several windows to hide it.
+    Fully,
+}
+
+/// How much of `what` the `windows` above it hide together.
+#[must_use]
+pub fn covered(what: Rect, windows: impl IntoIterator<Item = Rect>) -> Covered {
+    let whole = Edges::of(what);
+    let mut seen = vec![whole];
+    for window in windows {
+        let window = Edges::of(window);
+        seen = seen.iter().flat_map(|part| part.without(window)).collect();
+    }
+    match seen.as_slice() {
+        [] => Covered::Fully,
+        [part] if *part == whole => Covered::Not,
+        _ => Covered::Partly,
+    }
+}
+
+/// A rectangle by its edges; the right and bottom ones lie just outside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Edges {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
+}
+
+impl Edges {
+    fn of(rect: Rect) -> Self {
+        let (left, top) = (i64::from(rect.x), i64::from(rect.y));
+        Self {
+            left,
+            top,
+            right: left + i64::from(rect.width),
+            bottom: top + i64::from(rect.height),
+        }
+    }
+
+    const fn is_empty(self) -> bool {
+        self.left >= self.right || self.top >= self.bottom
+    }
+
+    /// What `other` leaves of it: the strips above, below, left and right of `other`.
+    fn without(self, other: Self) -> Vec<Self> {
+        let hidden = Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        if hidden.is_empty() {
+            return vec![self];
+        }
+        let beside = Self {
+            top: hidden.top,
+            bottom: hidden.bottom,
+            ..self
+        };
+        [
+            Self {
+                bottom: hidden.top,
+                ..self
+            },
+            Self {
+                top: hidden.bottom,
+                ..self
+            },
+            Self {
+                right: hidden.left,
+                ..beside
+            },
+            Self {
+                left: hidden.right,
+                ..beside
+            },
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect()
     }
 }
 
@@ -161,5 +253,50 @@ mod tests {
             Some(Place { x: 776, y: 576 })
         );
         assert_eq!(named("nowhere", (1, 1), AREA), None);
+    }
+
+    #[test]
+    fn windows_hide_what_they_lie_on_together() {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let widget = rect(100, 50, 200, 100);
+        for (windows, expected) in [
+            (vec![], Covered::Not),
+            // Edge to edge on all four sides, and empty windows.
+            (
+                vec![
+                    rect(0, 50, 100, 100),
+                    rect(300, 50, 50, 100),
+                    rect(100, 0, 200, 50),
+                    rect(100, 150, 200, 9),
+                    rect(150, 60, 0, 50),
+                ],
+                Covered::Not,
+            ),
+            (vec![widget], Covered::Fully),
+            (vec![rect(-10, -10, 1000, 1000)], Covered::Fully),
+            // One pixel in, one pixel short.
+            (vec![rect(0, 0, 101, 51)], Covered::Partly),
+            (vec![rect(299, 149, 90, 90)], Covered::Partly),
+            (vec![rect(101, 50, 199, 100)], Covered::Partly),
+            (vec![rect(100, 50, 200, 99)], Covered::Partly),
+            // A hole in the middle, then filled.
+            (vec![rect(150, 80, 20, 20)], Covered::Partly),
+            (
+                vec![rect(0, 0, 200, 300), rect(200, 0, 200, 300)],
+                Covered::Fully,
+            ),
+            (
+                vec![rect(0, 0, 200, 300), rect(201, 0, 200, 300)],
+                Covered::Partly,
+            ),
+            (vec![rect(i32::MAX, 0, u32::MAX, u32::MAX)], Covered::Not),
+        ] {
+            assert_eq!(covered(widget, windows.clone()), expected, "{windows:?}");
+        }
     }
 }

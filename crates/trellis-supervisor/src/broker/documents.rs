@@ -67,9 +67,13 @@ impl SupervisorBroker {
         result
     }
 
-    /// Whether the user has agreed to this before, for good or for the chat of `question`.
+    /// Whether the user has agreed to this before, for good or for the chat of `question`. That
+    /// does not count once the conversation has read from the web.
     fn is_allowed(&self, question: &str, document: &Document) -> bool {
         let desk = self.actions.confirm();
+        if desk.has_read_web() {
+            return false;
+        }
         match document.permission() {
             Permission::Standing => desk.consent().is_given(),
             Permission::Chat => desk.chat_allows(question, document),
@@ -98,8 +102,11 @@ impl SupervisorBroker {
     }
 
     async fn ask_about(&self, question: &str, document: Document) -> Result<(), ActionError> {
+        let after_web = self.actions.confirm().has_read_web();
         let offer = DocumentOffer {
+            after_web,
             standing: document.permission() == Permission::Standing
+                && !after_web
                 && !self.actions.confirm().standing_declined(),
             document,
         };

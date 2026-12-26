@@ -4,27 +4,46 @@
 //! is the command, `list my open windows` is a wish. A command therefore only counts with
 //! exactly the words it takes.
 
-/// Shown for `--help` and when nothing is asked.
-pub const USAGE: &str = "\
+use crate::terminal::wrap_row;
+
+/// Shown for `--help` and when nothing is asked. A row per line, for [`usage`] to wrap.
+const USAGE: &str = "\
 Conjure small live widgets onto the desktop.
 
   trellis-conjure WHAT YOU WANT   ask the desktop's AI for a widget, or to change one
   trellis-conjure --tools WHAT    the same, but in your tools only, not on the screen
-  trellis-conjure list            the widgets on the screen, your other tools, and the
-                                  recently closed ones
+  trellis-conjure list            what is on the screen, your other tools, what closed lately
   trellis-conjure show NAME       one widget's details and script
   trellis-conjure keep NAME       keep it in your tools; widgets are temporary until you do
   trellis-conjure close NAME      take it off the screen; one you kept stays in your tools
   trellis-conjure restore NAME    put it back on the screen
 
-Quote a NAME of several words. Right-click a widget for its menu, or press Super+Shift+D for
-all of them, with pictures. Deleting one for good is done there.
-Example: trellis-conjure a battery widget with a countdown to 5 PM";
+Quote a NAME of several words.
+Right-click a widget for its menu, or press Super+Shift+D for all of them, with pictures.
+Deleting one for good is done there.
+Example: `trellis-conjure a battery widget with a countdown to 5 PM`";
+
+/// Column at which the commands' descriptions begin.
+const DESCRIPTIONS: usize = 34;
+
+/// The help text, for a terminal of `width` columns if it goes to one.
+#[must_use]
+pub fn usage(width: Option<usize>) -> String {
+    let row = |line: &str| {
+        let hang = if line.starts_with(' ') {
+            DESCRIPTIONS
+        } else {
+            0
+        };
+        wrap_row(line, hang, width)
+    };
+    USAGE.lines().map(row).collect::<Vec<_>>().join("\n")
+}
 
 /// What to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// Print [`USAGE`].
+    /// Print the [`usage`].
     Help,
     /// Ask the AI for this.
     Ask(String),
@@ -84,6 +103,18 @@ mod tests {
 
     fn of(line: &[&str]) -> Result<Request, String> {
         parse(&line.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_help_keeps_its_columns_on_a_narrow_terminal() {
+        assert_eq!(usage(None), USAGE);
+        assert_eq!(usage(Some(100)), USAGE);
+        let narrow = usage(Some(64));
+        assert!(narrow.lines().all(|l| l.len() <= 64 || l.starts_with('`')));
+        let keep = "  trellis-conjure keep NAME       keep it in your tools; widgets\n\
+                    \u{20}                                 are temporary until you do\n";
+        assert!(narrow.contains(keep), "{narrow}");
+        assert!(narrow.contains("`trellis-conjure a battery widget with a countdown to 5 PM`"));
     }
 
     #[test]

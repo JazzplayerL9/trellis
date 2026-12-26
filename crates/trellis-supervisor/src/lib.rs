@@ -24,6 +24,8 @@
 //!   checking role, blackout and the user's `[ai.actions]`; keeps the audit log and undo.
 //! - **Proposals ([`confirm`]):** holds the one thing (a terminal command) the AI has proposed
 //!   until the user decides about it in the chat panel.
+//! - **Web lookups ([`web`]):** searches for what the user typed, and fetches pages they typed
+//!   the address of; the AI only says when. Any [`web::search::SearchProvider`] can do it.
 //! - **Sandboxed helpers ([`helpers`]):** Starts AI/MCP helpers through
 //!   `trellis-sandbox-exec` (Landlock + seccomp) and hands each one a pre-connected socket
 //!   whose role the supervisor fixes ([`server::ConnectionBinding::Assigned`]). This, not
@@ -43,6 +45,7 @@ pub mod pipewire;
 pub mod role_verify;
 pub mod server;
 pub mod watcher;
+pub mod web;
 
 pub use broker::SupervisorBroker;
 pub use error::SupervisorError;

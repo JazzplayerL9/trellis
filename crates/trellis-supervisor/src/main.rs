@@ -7,11 +7,13 @@ use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use trellis_proto::TrellisConfig;
 use trellis_proto::ai_actions::ACTION_LOG_DIR;
+use trellis_proto::ai_web_config::AiWebConfig;
 use trellis_proto::desktop_apps::application_dirs;
 use trellis_proto::xdg::{BaseDir, trellis_path};
 use trellis_supervisor::actions::{ActionDesk, ActionLog};
 use trellis_supervisor::ai_status::spawn_ai_status;
 use trellis_supervisor::broker::SupervisorBroker;
+use trellis_supervisor::confirm::WEB_READ_FILE;
 use trellis_supervisor::consent::{CONSENT_DIR, Consent};
 use trellis_supervisor::dbus::spawn_system_bus_bridge;
 use trellis_supervisor::pipewire::spawn_pipewire_bridge;
@@ -73,6 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut config = TrellisConfig::default();
             // What the user allowed the AI is unknown, so nothing is.
             config.ai.actions.allow.clear();
+            config.ai.web = AiWebConfig::default();
             config
         }
     };
@@ -84,10 +87,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         broker = broker.with_actions(
             ActionDesk::with_log(ActionLog::new(dir))
                 .with_app_dirs(application_dirs())
+                .with_home(home.clone().map(PathBuf::from))
                 .with_confirm(|desk| {
                     let consent = trellis_path(BaseDir::State, CONSENT_DIR);
+                    let mark = consent.as_ref().map(|dir| dir.join(WEB_READ_FILE));
                     let consent = consent.map_or_else(Consent::default, Consent::new);
-                    desk.with_dir(home).with_consent(consent)
+                    desk.with_dir(home)
+                        .with_consent(consent)
+                        .with_web_mark(mark, trellis_path(BaseDir::State, "ai"))
                 }),
         );
     } else {

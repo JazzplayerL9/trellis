@@ -77,11 +77,24 @@ pub struct InUse {
     _lock: File,
 }
 
-/// Forgets every conversation in `dir`, the one before included.
+/// Forgets every conversation in `dir`, the one before included. Waits a moment for a question
+/// that is ending.
 ///
 /// # Errors
-/// The first I/O error from a file that is there but cannot be removed.
-pub fn forget_all(dir: &Path) -> io::Result<()> {
+/// [`BeginError::Busy`], with nothing forgotten, if one goes on: it would save its session where
+/// the next conversation is. Otherwise the first I/O error from a file that is there but cannot
+/// be removed.
+pub fn forget_all(dir: &Path) -> Result<(), BeginError> {
+    private_dir(dir)?;
+    let lock = open_lock(dir)?;
+    if !lock_alone(&lock, STEP_ASIDE)? {
+        return Err(BeginError::Busy);
+    }
+    Ok(remove_all(dir)?)
+}
+
+/// [`forget_all`] for who has the lock alone.
+fn remove_all(dir: &Path) -> io::Result<()> {
     forget(dir)?;
     forget(&dir.join(PREVIOUS_DIR))?;
     forget(&dir.join(SWAP_DIR))
@@ -177,8 +190,10 @@ pub fn begin(
     };
     let moves = match which {
         Which::Auto => ended(&Kept::read(dir)),
-        Which::Fresh | Which::Previous => true,
-        Which::Continue | Which::New => false,
+        // What is still running would count as part of it, or save its session over it: the
+        // supervisor tells by the number what the conversation has read.
+        Which::Fresh | Which::Previous | Which::New => true,
+        Which::Continue => false,
     };
     let patience = if moves { STEP_ASIDE } else { Duration::ZERO };
     let alone = lock_alone(&lock, patience)?;
@@ -196,9 +211,9 @@ pub fn begin(
     };
     let mut kept_old = false;
     match which {
-        Which::New => forget_all(dir)?,
         Which::Continue | Which::Auto => {}
-        Which::Fresh | Which::Previous if !alone => return Err(BeginError::Busy),
+        Which::New | Which::Fresh | Which::Previous if !alone => return Err(BeginError::Busy),
+        Which::New => remove_all(dir)?,
         Which::Fresh => {
             // Without one there is nothing to put in the place of the previous one.
             if kept.current.is_some() {
@@ -351,6 +366,24 @@ mod tests {
     }
 
     #[test]
+    fn a_new_one_waits_for_one_that_is_ending() -> TestResult {
+        let temp = Temp::new("conv-ending")?;
+        let dir = temp.0.as_path();
+        let now = SystemTime::now();
+        let ending = begin(dir, Which::Auto, HALF, now)?;
+        let ends_in = Duration::from_millis(300);
+        let start = Instant::now();
+        let last = std::thread::spawn(move || {
+            std::thread::sleep(ends_in);
+            drop(ending);
+        });
+        drop(begin(dir, Which::New, HALF, now)?);
+        assert!(start.elapsed() >= ends_in);
+        last.join().map_err(|_| "the other one failed")?;
+        Ok(())
+    }
+
+    #[test]
     fn what_is_too_old_is_gone() -> TestResult {
         let temp = Temp::new("conv-old")?;
         let dir = temp.0.as_path();
@@ -378,12 +411,16 @@ mod tests {
         talk(dir, "two")?;
         let running = begin(dir, Which::Continue, HALF, start)?;
         let later = start + HOUR;
-        for which in [Which::Fresh, Which::Previous] {
+        for which in [Which::New, Which::Fresh, Which::Previous] {
             assert!(matches!(
                 begin(dir, which, HALF, later),
                 Err(BeginError::Busy)
             ));
+            // Its number stands for what it has read, so it may not change under it.
+            assert_eq!(id(dir), Some(running.id()));
         }
+        assert!(matches!(forget_all(dir), Err(BeginError::Busy)));
+        assert_eq!(id(dir), Some(running.id()));
         // Two at once share it, as they did before.
         assert!(!begin(dir, Which::Auto, HALF, later)?.put_away);
         assert_eq!(both(dir), pair("two", "one"));
