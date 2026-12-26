@@ -6,9 +6,9 @@
 //! panel instead. Every message also says whether Privacy Blackout and the session lock are
 //! on, so the panel can never act on a stale idea of either.
 //!
-//! The text is `trellis-chat/1 ACTION [blackout=0|1] [locked=0|1]`. The flags are optional
-//! because a second `trellis-shell --chat` started by hand does not know them. Unknown words
-//! are ignored; an unknown version or action is refused.
+//! The text is `trellis-chat/1 ACTION [blackout=0|1] [locked=0|1] [held=MILLISECONDS]`. The
+//! flags are optional because a second `trellis-shell --chat` started by hand does not know
+//! them. Unknown words are ignored; an unknown version or action is refused.
 //!
 //! The panel obeys all of this only from the process that started it, the compositor; from any
 //! other it takes nothing but `toggle`, without the flags.
@@ -33,7 +33,8 @@ pub enum ChatAction {
     /// Open if closed, close if open (`Super+Space`; the compositor only sends it to an open
     /// panel that has the keyboard).
     Toggle,
-    /// `Super+Ctrl+Space` went down: open if closed, and listen until [`Self::TalkEnd`].
+    /// `Super+Ctrl+Space` went down: listen until [`Self::TalkEnd`]. Whether a closed panel opens
+    /// for it is a setting ([`crate::ai_workflow_config`]).
     Talk,
     /// `Super+Ctrl+Space` went up: stop listening and send what was said.
     TalkEnd,
@@ -82,6 +83,16 @@ pub struct ChatSignal {
     pub blackout: Option<bool>,
     /// Whether the session is locked; `None` if the sender does not know.
     pub locked: Option<bool>,
+    /// With [`ChatAction::TalkEnd`], how long the key was down in milliseconds, by the times of
+    /// its events and not by when anybody got to handle them.
+    pub held_ms: Option<u32>,
+}
+
+/// How long something was down: from the time of one Wayland event to that of another, in
+/// milliseconds. Those times start anywhere and wrap around after 49.7 days.
+#[must_use]
+pub const fn event_ms(down: u32, up: u32) -> u32 {
+    up.wrapping_sub(down)
 }
 
 impl ChatSignal {
@@ -93,6 +104,10 @@ impl ChatSignal {
             if let Some(on) = flag {
                 out.extend([" ", name, if on { "=1" } else { "=0" }]);
             }
+        }
+        if let Some(ms) = self.held_ms {
+            out.push_str(" held=");
+            out.push_str(&ms.to_string());
         }
         out
     }
@@ -113,6 +128,7 @@ impl ChatSignal {
             action,
             blackout: None,
             locked: None,
+            held_ms: None,
         };
         for word in words {
             match word {
@@ -120,7 +136,11 @@ impl ChatSignal {
                 "blackout=1" => signal.blackout = Some(true),
                 "locked=0" => signal.locked = Some(false),
                 "locked=1" => signal.locked = Some(true),
-                _ => {}
+                _ => {
+                    if let Some(ms) = word.strip_prefix("held=") {
+                        signal.held_ms = ms.parse().ok();
+                    }
+                }
             }
         }
         Some(signal)
@@ -146,16 +166,19 @@ mod tests {
         for action in ChatAction::ALL {
             for blackout in [None, Some(false), Some(true)] {
                 for locked in [None, Some(false), Some(true)] {
-                    let signal = ChatSignal {
-                        action,
-                        blackout,
-                        locked,
-                    };
-                    assert_eq!(
-                        ChatSignal::parse(signal.encode().as_bytes()),
-                        Some(signal),
-                        "{signal:?}"
-                    );
+                    for held_ms in [None, Some(0), Some(u32::MAX)] {
+                        let signal = ChatSignal {
+                            action,
+                            blackout,
+                            locked,
+                            held_ms,
+                        };
+                        assert_eq!(
+                            ChatSignal::parse(signal.encode().as_bytes()),
+                            Some(signal),
+                            "{signal:?}"
+                        );
+                    }
                 }
             }
         }
@@ -164,6 +187,7 @@ mod tests {
                 action: ChatAction::Toggle,
                 blackout: Some(true),
                 locked: Some(false),
+                held_ms: None,
             }
             .encode(),
             "trellis-chat/1 toggle blackout=1 locked=0"
@@ -185,13 +209,20 @@ mod tests {
         }
         assert_eq!(ChatSignal::parse(&[0xff, 0xfe]), None);
         assert_eq!(
-            ChatSignal::parse(b"trellis-chat/1 hide future=1 locked=2"),
+            ChatSignal::parse(b"trellis-chat/1 hide future=1 locked=2 held=-1"),
             Some(ChatSignal {
                 action: ChatAction::Hide,
                 blackout: None,
-                locked: None
+                locked: None,
+                held_ms: None,
             })
         );
+    }
+
+    #[test]
+    fn event_times_wrap_around() {
+        assert_eq!(event_ms(100, 350), 250);
+        assert_eq!(event_ms(u32::MAX - 99, 150), 250);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use trellis_proto::ai_conversation::{Kept, LAST_USED_FILE};
+use trellis_proto::ai_events::{AiEvent, ParsedLine, parse_line};
 use trellis_test_support::install_executable;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -131,6 +132,29 @@ fn after_a_while_a_terminal_question_is_a_new_conversation_and_says_so() -> Test
     std::fs::write(&config, "[ai]\nidle_minutes = 2\n")?;
     sb.age(150)?;
     assert_eq!(sb.went_on(&[])?, "new");
+    Ok(())
+}
+
+/// The first event is the number of the conversation, the same as in the folder.
+#[test]
+fn a_reader_of_events_learns_which_one_it_is() -> TestResult {
+    let sb = Sandbox::new("number")?;
+    let mut seen = Vec::new();
+    for how in ["--new", "--continue", "--fresh", "--previous"] {
+        let out = sb.ask(&["--events", how])?;
+        let text = String::from_utf8(out.stdout)?;
+        let first = text.lines().next().and_then(parse_line);
+        let Some(ParsedLine::Event(AiEvent::Conversation { id })) = first else {
+            return Err(format!("{how}: {text}").into());
+        };
+        assert_eq!(Kept::read(&sb.state()).current_id, Some(id), "{how}");
+        seen.push(id);
+    }
+    let [new, same, fresh, back] = seen[..] else {
+        return Err("four".into());
+    };
+    assert_eq!((same, back), (new, new));
+    assert_ne!(fresh, new);
     Ok(())
 }
 

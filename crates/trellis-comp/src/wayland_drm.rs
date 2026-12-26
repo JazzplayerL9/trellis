@@ -544,6 +544,7 @@ impl DrmRuntime {
                 VoiceState::Off
             },
             quota_remaining_pct: None,
+            chat: trellis_proto::chat_presence::ChatPresence::default(),
         };
         self.last_clock_text = format_local_clock_with(&self.config.bar.clock_format);
         let wanted = self.server.state().base_frame(privacy, ai);

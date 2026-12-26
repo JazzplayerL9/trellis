@@ -555,6 +555,18 @@ impl ChatModel {
             self.memory_event(op, id, &text, local_only, undo);
             return None;
         }
+        if let AiEvent::Conversation { id } = event {
+            // None of the panel's if Ctrl+N was pressed meanwhile.
+            if !self.fresh && !self.thread.arrived(id) {
+                self.conversation = self.conversation.wrapping_add(1);
+                if let Some(reply) = self.running_reply() {
+                    reply.push(Part::Note(
+                        "This went to a newer conversation, started elsewhere just now".to_owned(),
+                    ));
+                }
+            }
+            return None;
+        }
         if matches!(event, AiEvent::NewConversation { .. }) {
             // Whether or not its reply is still shown.
             self.conversation = self.conversation.wrapping_add(1);
@@ -601,7 +613,7 @@ impl ChatModel {
                 None
             }
             // Handled above.
-            AiEvent::Memory { .. } => None,
+            AiEvent::Conversation { .. } | AiEvent::Memory { .. } => None,
             AiEvent::Done {
                 provider, result, ..
             } => {
@@ -649,6 +661,40 @@ impl ChatModel {
         } else {
             self.set_notice(&note);
         }
+    }
+
+    /// Says in the chat that a proposal was not decided in time.
+    pub fn note_expired(&mut self) {
+        let Some(message) = self.messages.last_mut() else {
+            return;
+        };
+        message.revision += 1;
+        if let Body::Reply(reply) = &mut message.body {
+            reply.keep_pending();
+            reply.push(Part::Note(
+                "A proposal waited for you and has expired; nothing was done".to_owned(),
+            ));
+        }
+    }
+
+    /// How the newest reply stands.
+    fn newest(&self) -> Option<&ReplyState> {
+        match &self.messages.last()?.body {
+            Body::Reply(reply) => Some(&reply.state),
+            Body::User(_) | Body::Mark(_) => None,
+        }
+    }
+
+    /// Whether the newest reply failed.
+    #[must_use]
+    pub fn has_failed(&self) -> bool {
+        matches!(self.newest(), Some(ReplyState::Failed(_)))
+    }
+
+    /// Whether the user stopped the newest reply.
+    #[must_use]
+    pub fn was_stopped(&self) -> bool {
+        self.newest() == Some(&ReplyState::Stopped)
     }
 
     /// Ends the running reply with `reason`.
@@ -1179,6 +1225,14 @@ mod tests {
         m.editor.insert("b");
         assert_eq!(m.submit().map(|a| a.new), Some(false));
         assert_eq!(m.conversation(), new, "questions do not change it");
+        // Somebody moved it just before the question arrived.
+        let before = m.conversation();
+        for (id, same) in [(1, true), (1, true), (2, false)] {
+            m.thread.sent();
+            m.apply(AiEvent::Conversation { id });
+            assert_eq!(m.conversation() == before, same, "{id}");
+        }
+        let new = m.conversation();
         // The provider lost the old one.
         m.apply(AiEvent::NewConversation {
             provider: AiProvider::Claude,

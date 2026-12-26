@@ -17,7 +17,7 @@ const PREVIOUS: &str = "ask --events --previous --origin panel-typed|";
 
 impl Harness {
     /// A conversation in the folder `sub`, last used `minutes` ago.
-    fn used(&self, sub: &str, minutes: u64) -> TestResult {
+    pub(super) fn used(&self, sub: &str, minutes: u64) -> TestResult {
         let dir = self.dir.join(".local/state/trellis/ai").join(sub);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("session"), "c-1\n")?;
@@ -159,6 +159,26 @@ fn a_conversation_started_elsewhere_is_announced() -> TestResult {
     assert_eq!(h.lines("asked").len(), 1);
     h.switch()?;
     assert_eq!(h.asks("", 2)?, format!("{PREVIOUS}a"));
+    Ok(())
+}
+
+/// A terminal starts another one while the answer comes: the panel knows its own by the number
+/// `trellis-ai` said, not by what is in the folder when the answer is over.
+#[test]
+fn a_conversation_started_during_the_answer_is_not_taken_for_its_own() -> TestResult {
+    let h = Harness::start("idle-during", "", REPLY)?;
+    let dir = h.dir.join(".local/state/trellis/ai");
+    h.used("", 0)?;
+    std::fs::write(dir.join(LAST_USED_FILE), stamp(SystemTime::now(), 1))?;
+    h.open()?;
+    h.type_text("slow")?;
+    h.key(ENTER)?;
+    assert!(wait_until(|| h.dir.join("provider").exists()));
+    // For the panel to read the number.
+    thread::sleep(Duration::from_secs(1));
+    std::fs::write(dir.join(LAST_USED_FILE), stamp(SystemTime::now(), 2))?;
+    std::fs::write(h.dir.join("go"), "")?;
+    assert!(h.says_so(), "a newer one");
     Ok(())
 }
 

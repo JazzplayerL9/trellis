@@ -223,7 +223,7 @@ impl Harness {
     }
 
     /// The panel must have nothing left over from listening: no process, no file with sound.
-    fn assert_clean(&self) {
+    pub(super) fn assert_clean(&self) {
         for pid in self.lines("mic").iter().chain(&self.lines("engine-pid")) {
             assert!(wait_until(|| !running(pid)), "{pid} still runs");
         }
@@ -461,6 +461,55 @@ fn a_tap_never_leaves_the_microphone_open() -> TestResult {
 
     h.assert_clean();
     Ok(())
+}
+
+/// The panel hangs from before the release until long after it. How long the key was down is told
+/// by the events, so a tap is not sent. By the chord, the panel's key and its button.
+#[test]
+fn a_tap_is_a_tap_for_a_panel_that_hears_of_it_late() -> TestResult {
+    for way in 0..3 {
+        // A busy machine may take longer than a tap to open the microphone.
+        let mut tries = 0;
+        while !late_tap(way)? {
+            tries += 1;
+            assert!(tries < 20, "way {way}: never quick enough");
+        }
+    }
+    Ok(())
+}
+
+/// Taps while the panel hangs, and checks that nothing comes of it. `false` if it took too long
+/// for a tap, so that nothing was checked.
+fn late_tap(way: usize) -> Result<bool, Box<dyn std::error::Error>> {
+    let h = start("latetap", LISTEN)?;
+    h.open()?;
+    thread::sleep(HOLD);
+    let hang = Hang(h.lines("panel.pid").concat());
+    let pressed = Instant::now();
+    match way {
+        0 => h.talk_chord()?,
+        1 => {
+            h.evdev(CTRL, true)?;
+            h.evdev(SPACE, true)?;
+        }
+        _ => h.button(TALK_BUTTON, ButtonState::Pressed)?,
+    }
+    let _ = h.recording(1);
+    assert!(hang.signal("-STOP"));
+    if way == 2 {
+        h.button(TALK_BUTTON, ButtonState::Released)?;
+    } else {
+        h.evdev(SPACE, false)?;
+        h.evdev(CTRL, false)?;
+    }
+    let tapped = pressed.elapsed() < Duration::from_millis(280);
+    thread::sleep(HOLD);
+    drop(hang);
+    thread::sleep(Duration::from_secs(1));
+    h.assert_clean();
+    let nothing = h.lines("wavs").is_empty() && h.lines("asked").is_empty();
+    assert!(nothing || !tapped, "way {way}");
+    Ok(tapped)
 }
 
 /// However slow the start is, letting go ends it: before the panel runs, while the desktop is

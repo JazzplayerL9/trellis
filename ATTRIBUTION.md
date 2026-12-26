@@ -448,3 +448,10 @@ Surveyed per Rule #5; notes are in the `//!` docs of `ai_conversation`. No code 
 | :--- | :--- | :--- |
 | **Home Assistant** (`homeassistant/helpers/chat_session.py`) | Apache-2.0 *(behavior reference only; zero code copied)* | A conversation ends after a fixed idle time (five minutes there) and never while it is in use. It is dropped without a word there; Trellis says so first and keeps the last one for a day. |
 | **Claude Code CLI reference** (`--continue`) | Documentation *(behavior reference only)* | Going on with the last conversation is one short option. |
+
+## Talking to the AI without its window (`chat::quiet`, `ai_workflow_config`)
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Android** "Do Not Disturb" modes and **iOS** "Focus" | Proprietary *(behavior reference only)* | One name stands for a set of answers to "may this interrupt me, and how", and a single answer can be changed. The microphone indicator is not among them. |
+| **Mumble** (push to talk) | BSD-3-Clause *(behavior reference only; zero code copied)* | Talking needs no focus and no window; a small sign shows that the microphone is open. |

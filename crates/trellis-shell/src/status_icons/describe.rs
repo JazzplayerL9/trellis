@@ -46,6 +46,12 @@ pub fn power(p: &PowerState) -> String {
 /// What the AI icon means.
 #[must_use]
 pub fn ai(ai: &AiStatusState, blackout: bool) -> String {
+    if !blackout && ai.chat.needs_you {
+        return "Something in the AI chat waits for you \u{b7} Click to open it".to_owned();
+    }
+    if !blackout && ai.chat.unseen {
+        return "There is an answer in the AI chat \u{b7} Click to open it".to_owned();
+    }
     match (ai_icon(ai, blackout), ai_name(ai, blackout)) {
         (AiIcon::Ready, _) if ai.model_label == "gemini" => {
             "AI ready: Gemini (chat only: it can't see or control the desktop)".to_owned()

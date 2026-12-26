@@ -74,6 +74,10 @@ struct Cli {
     #[arg(long, requires = "chat")]
     blackout: bool,
 
+    /// `--chat`: started for `Super+Ctrl+Space`; whether a window opens is up to `[ai.workflow]`.
+    #[arg(long, requires = "chat")]
+    talk: bool,
+
     /// Show the power menu (started by `trellis-comp`, which it asks over stdin and stdout; see
     /// `trellis_shell::power_menu`).
     #[arg(long)]
@@ -188,7 +192,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if cli.chat {
         // Started by hand, the panel does not know about blackout; `trellis-ai` checks anyway.
-        run_chat_panel(cli.wayland_socket.as_deref(), cli.blackout.then_some(true))?;
+        run_chat_panel(
+            cli.wayland_socket.as_deref(),
+            cli.blackout.then_some(true),
+            cli.talk,
+        )?;
         return Ok(());
     }
 

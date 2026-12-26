@@ -49,7 +49,7 @@ use switch::{Cut, Switch};
 use transcript::Said;
 
 /// A press shorter than this is a tap by someone who expects to talk after it.
-const TAP: Duration = Duration::from_millis(300);
+pub const TAP: Duration = Duration::from_millis(300);
 
 /// How long the microphone may send nothing at all before it counts as missing.
 const NO_SOUND: Duration = Duration::from_millis(2500);
@@ -234,8 +234,10 @@ impl Listener {
         Outcome::Asked(self.number)
     }
 
-    /// The key went up.
-    pub fn release(&mut self, now: Instant) -> Outcome {
+    /// The key went up, after having been down for `held` by the times of its events. Without
+    /// that (a compositor older than this panel) the time until `now` counts, which is too long
+    /// if the panel was busy.
+    pub fn release(&mut self, now: Instant, held: Option<Duration>) -> Outcome {
         let too_short = || Outcome::Notice("Keep it pressed while you speak".to_owned());
         match &mut self.state {
             State::Opening { .. } => {
@@ -246,7 +248,7 @@ impl Listener {
                 if std::mem::replace(&mut r.finishing, true) {
                     return Outcome::Nothing;
                 }
-                if now.duration_since(r.since) < TAP {
+                if held.unwrap_or_else(|| now.duration_since(r.since)) < TAP {
                     self.cancel();
                     return too_short();
                 }
@@ -606,12 +608,59 @@ mod tests {
         };
         assert!(seconds == 1 && levels.len() == METER_BARS);
         assert!(levels.last().is_some_and(|l| *l > 0.2));
-        assert_eq!(rig.listener.release(rig.at(1000)), Outcome::Nothing);
+        assert_eq!(rig.listener.release(rig.at(1000), None), Outcome::Nothing);
         assert_eq!(rig.outcome()?, heard("Open Firefox."));
         assert_eq!(rig.listener.status(rig.at(2000)), Status::Idle);
         assert_eq!(rig.pids().len(), 1);
         assert!(rig.microphone_closed());
-        assert_eq!(rig.listener.release(rig.at(3000)), Outcome::Nothing);
+        assert_eq!(rig.listener.release(rig.at(3000), None), Outcome::Nothing);
+        Ok(())
+    }
+
+    #[test]
+    fn a_tap_stays_one_however_late_the_panel_hears_of_it() -> TestResult {
+        for (held, sent) in [(299, false), (300, true)] {
+            let label = format!("late-tap-{held}");
+            let mut rig = Rig::new(&label, &sound(1500, 6000.0), Some("Hello."))?;
+            rig.press(0);
+            rig.sound()?;
+            let held = Duration::from_millis(held);
+            let said = rig.listener.release(rig.at(5_000), Some(held));
+            assert_eq!(matches!(said, Outcome::Notice(_)), !sent, "{held:?}");
+            assert_eq!(rig.listener.is_active(), sent);
+            assert!(rig.microphone_closed());
+        }
+        // Both events were handled at once after a while: it was still held for long.
+        let mut rig = Rig::new("late-both", &sound(1500, 6000.0), Some("Hello."))?;
+        rig.press(0);
+        rig.sound()?;
+        rig.listener
+            .release(rig.at(1), Some(Duration::from_secs(1)));
+        assert_eq!(rig.outcome()?, heard("Hello."));
+        Ok(())
+    }
+
+    /// The sound may reach the event loop before the release does.
+    #[test]
+    fn a_tapped_chord_is_dropped_without_the_event_loop() -> TestResult {
+        let mut rig = Rig::new("tapped-chord", &sound(1500, 6000.0), Some("Hello."))?;
+        let switch = rig.listener.switch();
+        switch.hear(signal(ChatAction::Talk, false));
+        let Outcome::Asked(number) = rig.listener.press(rig.at(0), true) else {
+            return Err("it asks".into());
+        };
+        rig.listener.on_event(number, Event::Shown(Ok(())));
+        rig.sound()?;
+        let mut end = signal(ChatAction::TalkEnd, false);
+        end.signal.held_ms = Some(120);
+        switch.hear(end);
+        assert!(rig.microphone_closed());
+        let done = Event::Captured(Captured::Done {
+            samples: vec![6_000; 16_000].into(),
+            full: false,
+        });
+        assert_eq!(rig.listener.on_event(number, done), Outcome::Nothing);
+        assert!(!rig.listener.is_active(), "not recognised");
         Ok(())
     }
 
@@ -621,7 +670,7 @@ mod tests {
         assert_eq!(rig.press(0), Outcome::Started);
         rig.step()?;
         assert!(matches!(
-            rig.listener.release(rig.at(150)),
+            rig.listener.release(rig.at(150), None),
             Outcome::Notice(_)
         ));
         assert_eq!(rig.listener.status(rig.at(150)), Status::Idle);
@@ -630,8 +679,8 @@ mod tests {
 
         assert_eq!(rig.press(1000), Outcome::Started);
         rig.sound()?;
-        rig.listener.release(rig.at(2000));
-        rig.listener.release(rig.at(2010));
+        rig.listener.release(rig.at(2000), None);
+        rig.listener.release(rig.at(2010), None);
         assert_eq!(rig.outcome()?, heard("Hello."));
         assert_eq!(rig.pids().len(), 2);
         Ok(())
@@ -645,13 +694,13 @@ mod tests {
         assert!(rig.listener.cancel());
         assert!(!rig.listener.cancel());
         assert!(rig.microphone_closed());
-        assert_eq!(rig.listener.release(rig.at(900)), Outcome::Nothing);
+        assert_eq!(rig.listener.release(rig.at(900), None), Outcome::Nothing);
         assert!(!rig.listener.is_active());
 
         // While recognising, and a new press then.
         rig.press(1000);
         rig.sound()?;
-        rig.listener.release(rig.at(2000));
+        rig.listener.release(rig.at(2000), None);
         while rig.listener.is_recording() {
             rig.step()?;
         }
@@ -675,7 +724,7 @@ mod tests {
         let mut rig = Rig::new("quiet", &vec![3; audio::RATE], Some("Thank you."))?;
         rig.press(0);
         rig.step()?;
-        rig.listener.release(rig.at(900));
+        rig.listener.release(rig.at(900), None);
         assert_eq!(rig.outcome()?, nothing_heard());
         assert!(
             rig.engine.wavs.lock().is_ok_and(|w| w.is_empty()),
@@ -685,7 +734,7 @@ mod tests {
         let mut rig = Rig::new("invent", &sound(1000, 6000.0), Some("Thank you."))?;
         rig.press(0);
         rig.step()?;
-        rig.listener.release(rig.at(900));
+        rig.listener.release(rig.at(900), None);
         assert!(matches!(rig.outcome()?, Outcome::Notice(n) if n.contains("Thank you.")));
         Ok(())
     }
@@ -776,7 +825,7 @@ mod tests {
         // Let go before the answer.
         rig.listener.press(rig.at(10), false);
         assert!(matches!(
-            rig.listener.release(rig.at(900)),
+            rig.listener.release(rig.at(900), None),
             Outcome::Notice(_)
         ));
         rig.listener.on_event(2, Event::Shown(Ok(())));
@@ -789,7 +838,7 @@ mod tests {
         assert!(!rig.listener.is_active() && rig.microphone_closed());
         rig.press(3000);
         rig.sound()?;
-        rig.listener.release(rig.at(4000));
+        rig.listener.release(rig.at(4000), None);
         while rig.listener.is_recording() {
             rig.step()?;
         }
@@ -806,6 +855,7 @@ mod tests {
                 action,
                 blackout: Some(false),
                 locked: Some(locked),
+                held_ms: None,
             },
             sure: true,
         }
@@ -866,7 +916,7 @@ mod tests {
             switch.hear(signal(action, locked));
             assert!(rig.microphone_closed(), "{name}");
             // It wakes up, and finds the key released, too.
-            rig.listener.release(rig.at(1000));
+            rig.listener.release(rig.at(1000), None);
             if kept {
                 let Outcome::Heard { text, cut } = rig.outcome()? else {
                     return Err("the text is kept".into());
@@ -888,7 +938,7 @@ mod tests {
         let mut rig = Rig::new("late-lock", &sound(1500, 6000.0), None)?;
         rig.press(0);
         rig.sound()?;
-        rig.listener.release(rig.at(1000));
+        rig.listener.release(rig.at(1000), None);
         while rig.listener.is_recording() {
             rig.step()?;
         }
@@ -927,7 +977,7 @@ mod tests {
         rig.sound()?;
         switch.hear(signal(ChatAction::TalkEnd, false));
         assert!(rig.microphone_closed(), "without the event loop");
-        rig.listener.release(rig.at(2000));
+        rig.listener.release(rig.at(2000), None);
         assert_eq!(rig.outcome()?, heard("Yes."), "an end the user meant");
         Ok(())
     }
@@ -939,7 +989,7 @@ mod tests {
         rig.sound()?;
         rig.listener.keep();
         // The release that comes with it is no "send it".
-        rig.listener.release(rig.at(1000));
+        rig.listener.release(rig.at(1000), None);
         assert!(matches!(rig.outcome()?, Outcome::Heard { cut: true, .. }));
         assert!(rig.microphone_closed());
         Ok(())

@@ -39,6 +39,8 @@ pub enum Event {
     Piece(Piece),
     /// A piece could not be spoken; a sentence for the user.
     Failed(String),
+    /// Everything asked for has been heard.
+    Silent,
 }
 
 /// A piece of speech, and how it follows the one before it.
@@ -262,8 +264,10 @@ impl Requests {
             tail: Duration::ZERO,
             inside: false,
         };
-        while let Some((asked, round)) = self.next(output, idle) {
+        let mut spoke = false;
+        while let Some((asked, round)) = self.next(output, idle, spoke.then_some(told)) {
             self.speak(&mut speaker, &asked, round);
+            spoke = true;
         }
         output.close();
     }
@@ -335,8 +339,14 @@ impl Requests {
         true
     }
 
-    /// Waits for the next text. `None` when closed or idle too long.
-    fn next(&self, output: &Output, idle: Duration) -> Option<(Asked, u64)> {
+    /// Waits for the next text, and tells `told`, if anybody, when the sound so far has been
+    /// heard. `None` when closed or idle too long.
+    fn next(
+        &self,
+        output: &Output,
+        idle: Duration,
+        mut told: Option<&dyn Fn(Event)>,
+    ) -> Option<(Asked, u64)> {
         let mut queue = self.lock();
         let mut since = Instant::now();
         loop {
@@ -346,13 +356,22 @@ impl Requests {
             if let Some(text) = queue.texts.pop_front() {
                 return Some((text, queue.round));
             }
-            if output.queued() > Duration::ZERO {
+            let queued = output.queued();
+            if queued > Duration::ZERO {
                 since = Instant::now();
+            } else if let Some(told) = told.take() {
+                told(Event::Silent);
             }
+            // The end of the sound wakes nobody.
+            let look = if told.is_some() {
+                queued.clamp(Duration::from_millis(20), Duration::from_secs(1))
+            } else {
+                Duration::from_secs(1)
+            };
             let left = idle.checked_sub(since.elapsed()).filter(|l| !l.is_zero())?;
             queue = self
                 .changed
-                .wait_timeout(queue, left.min(Duration::from_secs(1)))
+                .wait_timeout(queue, left.min(look))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -473,12 +492,14 @@ mod tests {
         output: Arc<Output>,
         asked: mpsc::Receiver<String>,
         failures: mpsc::Receiver<String>,
+        silences: mpsc::Receiver<Instant>,
         thread: std::thread::JoinHandle<()>,
     }
 
     fn rig(delay: Duration, idle: Duration) -> Rig {
         let (tx, asked) = mpsc::channel();
         let (fail, failures) = mpsc::channel();
+        let (silent, silences) = mpsc::channel();
         let requests = Arc::new(Requests::default());
         let player = ["sh", "-c", "exec cat >/dev/null"].map(str::to_owned);
         let output = Output::start(player.to_vec(), RATE, |_| {});
@@ -488,10 +509,14 @@ mod tests {
                 asked: Mutex::new(tx),
                 delay,
             };
-            r.run(&voice, &o, idle, &|event| {
-                if let Event::Failed(why) = event {
+            r.run(&voice, &o, idle, &|event| match event {
+                Event::Failed(why) => {
                     let _ = fail.send(why);
                 }
+                Event::Silent => {
+                    let _ = silent.send(Instant::now());
+                }
+                Event::Piece(_) => {}
             });
         });
         Rig {
@@ -499,6 +524,7 @@ mod tests {
             output,
             asked,
             failures,
+            silences,
             thread,
         }
     }
@@ -570,6 +596,25 @@ mod tests {
         assert_eq!(failure, "cannot say that");
         let asked = || rig.asked.recv_timeout(WAIT).map_err(|e| e.to_string());
         assert_eq!((asked()?, asked()?), ("bad".into(), "Good.".into()));
+        rig.requests.close();
+        rig.thread.join().map_err(|_| "worker panicked")?;
+        Ok(())
+    }
+
+    #[test]
+    fn it_tells_when_everything_has_been_heard_and_only_then() -> Result<(), String> {
+        let rig = rig(Duration::ZERO, LONG);
+        let quiet = || rig.silences.recv_timeout(WAIT).map_err(|e| e.to_string());
+        assert!(rig.silences.try_recv().is_err(), "nothing was asked for");
+        // Two texts of half a second each; then one that cannot be spoken.
+        let began = Instant::now();
+        rig.requests.say("x".repeat(100), false);
+        rig.requests.say("y".repeat(100), false);
+        let over = quiet()?.duration_since(began);
+        assert!(over > Duration::from_millis(700), "after {over:?}");
+        assert!(rig.silences.try_recv().is_err(), "once");
+        rig.requests.say("bad".into(), false);
+        quiet()?;
         rig.requests.close();
         rig.thread.join().map_err(|_| "worker panicked")?;
         Ok(())

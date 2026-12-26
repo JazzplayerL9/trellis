@@ -65,8 +65,9 @@ const SECOND: &str = r#"{"do":"say","text":"Then the second."}"#;
 const SILENCE: &str = r#"{"do":"stop"}"#;
 const BUILT_IN: &str = "[ai.voice]\nenabled = true\n";
 
-/// `[ai.voice]` with the fake engine; its "model" only has to exist.
-const LISTEN: &str = "[ai.voice]\nengine_command = [\"DIR/engine\"]\nmodel = \"DIR/heard\"\n";
+/// `[ai.voice]` with the fake engine; its "model" only has to exist. The chord opens the panel:
+/// what it does without is tested in `chat_panel/quiet.rs`.
+const LISTEN: &str = "[ai.workflow]\nprofile = \"standard\"\n[ai.voice]\nengine_command = [\"DIR/engine\"]\nmodel = \"DIR/heard\"\n";
 
 /// A second and a half of something that rises and falls like speech, as raw samples.
 fn speech() -> Vec<u8> {
@@ -127,6 +128,7 @@ impl Harness {
             "trellis-ai",
             &format!(
                 "cd '{at}'\nq=$(cat)\nprintf '%s|%s\\n' \"$*\" \"$(printf %s \"$q\" | tr '\\n' '/')\" >> asked\nprintf %s \"$TRELLIS_QUESTION\" > token\n\
+                 n=$(sed -n 2p .local/state/trellis/ai/last-used 2>/dev/null); [ -z \"$n\" ] || echo '{{\"v\":1,\"event\":\"conversation\",\"id\":'$n'}}'\n\
                  case \"$q\" in *slow*) sleep 60 & echo $! > provider\n\
                  while [ ! -e go ]; do cat early-events 2>/dev/null && rm early-events; sleep 0.02; done; kill $!;; \
                  stream*) printf '%s' '{delta}'; while [ ! -e go ]; do sleep 0.02; done;; esac\n\

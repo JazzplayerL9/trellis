@@ -18,8 +18,9 @@
 //! Only the panel itself can unmap its window. So that a hung one cannot keep the keyboard,
 //! one that is still mapped [`CLOSE_LIMIT`] after it was told to close loses it for good.
 //!
-//! `Super+Ctrl+Space` opens the panel listening for as long as the chord is held. The panel may
-//! not have the keyboard then, so the release of the space bar is watched for here ([`Talk`]).
+//! `Super+Ctrl+Space` has the panel listen for as long as the chord is held. Whether its window
+//! opens is the panel's business (`[ai.workflow]`; normally not), so a process that has to be
+//! started for it starts without one (`--talk`). The panel may not have the keyboard, so the release of the space bar is watched for here ([`Talk`]).
 //! What opens the microphone is only ever sent while the chord is down, and its end is sent
 //! until it arrives, so neither a panel that is still starting nor a busy one listens on. Only
 //! letting go of the space bar ends it as something to send. When input goes away or the power
@@ -44,7 +45,9 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::shell::wlr_layer::{Layer, LayerSurface};
 use tracing::{info, warn};
 use trellis_proto::PrivacyTrigger;
-use trellis_proto::chat_signal::{CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal, socket_path};
+use trellis_proto::chat_signal::{
+    CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal, event_ms, socket_path,
+};
 
 use super::{CapturedShmBuffer, HeadlessWaylandServer, HeadlessWaylandState, layer_shell};
 
@@ -95,6 +98,10 @@ pub(super) struct ChatPanelLink {
     /// The last signal found the panel's queue full and was lost. The flags in it are owed.
     full: bool,
     talk: Talk,
+    /// When `Super+Ctrl+Space` went down, in event time.
+    talk_since: u32,
+    /// How long it was down, once it is up.
+    talk_held: Option<u32>,
 }
 
 impl ChatPanelLink {
@@ -182,6 +189,9 @@ impl HeadlessWaylandServer {
                 action,
                 blackout: Some(blackout),
                 locked: Some(locked),
+                held_ms: (action == ChatAction::TalkEnd)
+                    .then_some(self.chat_panel.talk_held)
+                    .flatten(),
             },
         );
         if sent {
@@ -233,23 +243,24 @@ impl HeadlessWaylandServer {
         if self.signal_chat_panel(ChatAction::Toggle) || self.spawns_frozen {
             return;
         }
-        self.start_chat_panel();
+        self.start_chat_panel(&[]);
     }
 
-    /// Opens the chat panel listening, with the keyboard, until [`Self::end_talk`].
+    /// Has the chat panel listen until [`Self::end_talk`]. One that is open gets the keyboard.
     pub(super) fn talk_to_chat_panel(&mut self) {
         // Frozen: the session is about to be locked or replaced. No time to open a microphone.
         if self.spawns_frozen || self.power_menu_open() || self.chat_panel.talk != Talk::Up {
             return;
         }
         self.chat_panel.talk = Talk::Down(false);
+        self.chat_panel.talk_since = self.state.elapsed_ms();
         if let Some(surface) = self.open_chat_panel()
             && self.chat_panel.closing.is_none()
         {
             self.state.focus_on_demand_layer(&surface);
         }
         if !self.signal_talk(ChatAction::Talk) {
-            self.start_chat_panel();
+            self.start_chat_panel(&["--talk"]);
         }
     }
 
@@ -264,6 +275,9 @@ impl HeadlessWaylandServer {
     fn end_talk(&mut self) {
         match self.chat_panel.talk {
             Talk::Down(true) => {
+                // Now, because the panel may be told later.
+                let now = self.state.elapsed_ms();
+                self.chat_panel.talk_held = Some(event_ms(self.chat_panel.talk_since, now));
                 self.signal_talk(ChatAction::TalkEnd);
             }
             Talk::Down(false) => self.chat_panel.talk = Talk::Up,
@@ -350,15 +364,15 @@ impl HeadlessWaylandServer {
         }
     }
 
-    /// Starts the panel's process; it opens by itself.
-    fn start_chat_panel(&mut self) {
+    /// Starts the panel's process with `args`; it opens by itself unless they say otherwise.
+    fn start_chat_panel(&mut self, args: &[&str]) {
         let (blackout, locked) = self.chat_panel_state();
         let runtime_dir = self
             .socket_path
             .parent()
             .unwrap_or_else(|| Path::new("/tmp"));
         let mut cmd = Command::new(&self.chat_panel_program);
-        cmd.arg("--chat");
+        cmd.arg("--chat").args(args);
         if blackout {
             cmd.arg("--blackout");
         }
@@ -532,6 +546,31 @@ mod tests {
         rig.read();
         rig.server.sync_chat_panel();
         assert_eq!(rig.actions(), [ChatAction::Status]);
+        Ok(())
+    }
+
+    /// The panel tells a tap from a message by this, so it must not grow while the panel is busy.
+    #[test]
+    fn a_late_release_says_how_long_the_chord_was_down() -> TestResult {
+        let mut rig = Rig::new("held")?;
+        rig.server.talk_to_chat_panel();
+        // As if the clock had wrapped around meanwhile.
+        rig.server.chat_panel.talk_since = rig.server.state.elapsed_ms().wrapping_sub(700);
+        rig.read();
+        rig.fill()?;
+        rig.server.end_talk();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        rig.read();
+        rig.server.sync_chat_panel();
+        let heard = rig.read();
+        let [end] = heard[..] else {
+            return Err(format!("{heard:?}").into());
+        };
+        assert_eq!(end.action, ChatAction::TalkEnd);
+        assert!(
+            end.held_ms.is_some_and(|ms| (700..1_000).contains(&ms)),
+            "{end:?}"
+        );
         Ok(())
     }
 
