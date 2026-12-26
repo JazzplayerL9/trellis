@@ -70,6 +70,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 base64 = "0.22.1"
 toml = "1.2.3"
+httparse = "1.10.1"
 schemars = "1.2.2"
 
 # Async runtime, filesystem watching, errors, logging, CLI
@@ -109,6 +110,7 @@ rusqlite = "0.34.0"
 # Process sandboxing for AI/MCP helpers (Landlock LSM + seccomp-bpf, both safe APIs)
 landlock = "0.4.8"
 seccompiler = "0.5.0"
+zeroize = "1"
 sha2 = "0.10.9"
 libc = "0.2.191"
 

@@ -76,7 +76,7 @@ place of `Super`:
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
-    trellis-workbench-mcp trellis-settings \
+    trellis-workbench-mcp trellis-printer-link trellis-settings \
     trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
     sudo install -Dm755 "target/release/$bin" "/usr/bin/$bin"
 done
@@ -223,6 +223,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
 | Drawer with your widgets (`Super+Shift+D`) | Tested, not yet used on hardware; new |
 | Workshop chats: the AI in one project folder, with SolidCraft | Tested, SolidCraft included, not yet used with a real model; new |
+| 3D printers (Klipper with Moonraker) in workshop chats | Tested against a stand-in only; no real printer has been used yet |
 | `trellis-mcp` with other sandboxed MCP servers | Command line only; the AI does not use them |
 | `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
@@ -230,7 +231,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
 Bluetooth controls. Plugging in a second screen is implemented, but not confirmed on hardware.
 
-**In progress:** 3D printers in workshop chats. See the [roadmap](./docs/ROADMAP.md).
+**In progress:** see the [roadmap](./docs/ROADMAP.md).
 
 ## Widgets made by the AI
 
@@ -303,6 +304,14 @@ In a folder outside `~/Projects` and `~/TrellisWorkspace`, or one that looks syn
 only after you agree. It has no web, screen or memory, and reaches nothing outside the folder. What it
 reads goes to Anthropic. Hidden files and names like `secrets.txt` are kept from it, but only by
 name. SolidCraft needs [an entry in `mcp.toml`](./docs/CONFIGURATION.md#mcp-servers).
+
+With [`printers.toml`](./docs/CONFIGURATION.md#3d-printers) a workshop chat can also use your 3D
+printers. Looking is free. Copying a file to one, printing, pausing, resuming, cancelling, heating,
+moving, homing and restarting ask every time, on a card with the numbers. The first
+**emergency stop** asks nobody, another one before your next message does; Trellis notifies you of each.
+The AI never sees an address or key and cannot send G-code or macros. Limits on temperature
+and moves hold even after your yes. A print file may hold only what slicers write and your printer's
+own macros. Trellis does not check where a print file moves, or what your macros do: stay near.
 
 `gemini` is a plain chat: it gets your words only, no window list, no screenshots and no actions.
 

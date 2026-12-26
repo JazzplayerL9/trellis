@@ -1008,6 +1008,64 @@ mod tests {
         Ok(())
     }
 
+    /// The card with the most on it: a print whose file uses as many macros as may be.
+    #[test]
+    fn the_fullest_print_card_fits_a_laptop() -> Result<(), TextError> {
+        use trellis_proto::printer_call::{
+            Differing, MAX_FIRST_CALL, MAX_OWN_COMMANDS, MacroCalls, Origin, PrintFile, PrinterAct,
+            PrinterCall,
+        };
+        use trellis_proto::workshop_call::{FileContent, WorkshopCall, WorkshopStep};
+        let mut rig = Rig::new(1)?;
+        rig.height = 900;
+        let own = MacroCalls {
+            name: "TIMELAPSE_TAKE_FRAME".to_owned(),
+            first: format!("{:X<MAX_FIRST_CALL$}", "TIMELAPSE_TAKE_FRAME "),
+            times: 1200,
+            differing: Vec::new(),
+            respelled: false,
+        };
+        // One of them is called for each layer.
+        let mut own_commands = vec![own; MAX_OWN_COMMANDS];
+        if let Some(own) = own_commands.first_mut() {
+            own.first = "TIMELAPSE_TAKE_FRAME LAYER=1".to_owned();
+            own.differing = vec![Differing {
+                name: "LAYER".to_owned(),
+                range: Some(["1", "1200"].map(str::to_owned)),
+                sometimes: false,
+            }];
+        }
+        let act = PrinterAct::Print {
+            file: "trellis/lamp foot, upper half_0.2mm_ABS_4h12m.gcode".to_owned(),
+            content: FileContent {
+                bytes: 48_000_000,
+                sha256: "ab".repeat(32),
+            },
+            does: PrintFile {
+                nozzle: Some(245),
+                bed: Some(100),
+                own_commands,
+                unchecked: false,
+            },
+            origin: Origin::Stored,
+            minutes: Some(252),
+        };
+        let call = WorkshopCall {
+            project: "/home/me/lamp".to_owned(),
+            path: String::new(),
+            step: WorkshopStep::Printer(PrinterCall {
+                printer: "voron-a".to_owned(),
+                act,
+            }),
+            digest: "0".repeat(64),
+        };
+        assert_eq!(call.validate(), Ok(()));
+        rig.card = card_of(trellis_proto::confirm::Proposal::WorkshopCall(call));
+        rig.draw();
+        assert!(rig.area(Hit::Run(5)).is_some());
+        Ok(())
+    }
+
     /// Opening a folder with the longest texts a card for one can have, but `path`.
     fn folder_card(place: trellis_proto::documents::DocumentPlace, path: &str) -> Option<Card> {
         use trellis_proto::documents::{Document, DocumentOffer, DocumentRisk, OpenAs};

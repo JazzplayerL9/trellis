@@ -830,6 +830,31 @@ such namespaces (`kernel.apparmor_restrict_unprivileged_userns`); Arch Linux all
 The format is described in
 [`crates/trellis-mcp/src/config.rs`](../crates/trellis-mcp/src/config.rs).
 
+## 3D printers
+
+`~/.config/trellis/printers.toml` lists the 3D printers a workshop chat may use: those that run
+Klipper with Moonraker. Copy it from [`printers.example.toml`](./printers.example.toml) and put in the
+IP address of each. A printer's name there is what you and the AI call it. The file is read when a
+question is asked.
+
+| Key | Default | |
+| :-- | :-- | :-- |
+| `address` | | An IP address in your own network (a private range). Names are refused. |
+| `port` | `7125` | Moonraker's port. |
+| `api_key` | none | If Moonraker wants one. Then the file must be readable by you only (`chmod 600`). |
+| `limits.nozzle_max` | `250` | Degrees Celsius, 320 at most. |
+| `limits.bed_max` | `100` | Degrees Celsius, 130 at most. |
+| `limits.move_max` | `10` | Millimetres for one move, on each axis; 100 at most. |
+| `limits.nozzle_above_bed` | `5` | Millimetres the nozzle stays above the bed after a move. |
+
+The limits hold for what the AI does and for the files it copies or prints, also when you say yes. Your
+own prints are not affected.
+
+A file the AI copies or prints may hold only the commands slicers write for Klipper, with ordinary
+values, and the macros your printer has, 6 different ones at most, as the card shows a call of each. If
+a file of yours is refused, the answer names the command.
+You can still print it yourself.
+
 ## Keys without an effect
 
 These keys are accepted, but nothing uses them yet:

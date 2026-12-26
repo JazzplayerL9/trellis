@@ -4263,12 +4263,14 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
+ "httparse",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "trellis-client",
@@ -4277,6 +4279,7 @@ dependencies = [
  "trellis-sandbox",
  "trellis-supervisor",
  "trellis-test-support",
+ "zeroize",
 ]
 
 [[package]]
