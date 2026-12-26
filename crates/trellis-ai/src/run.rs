@@ -24,6 +24,7 @@ use std::process::{Command, Stdio};
 
 use trellis_proto::confirm::QUESTION_ENV;
 
+use crate::guard::Guard;
 use crate::provider::{AiProvider, BrainEvent, Outcome, ProviderError, reads_as_unavailable};
 use crate::watch::{SpawnError, Watch};
 
@@ -264,7 +265,8 @@ pub fn ask_resuming(
     try_once(None, Keep::OnSuccess, on_event).0
 }
 
-/// Runs `run` in its own process group, handing each stdout line to `on_line` as it arrives.
+/// Runs `run` in a process group of its own, which ends with this process however that ends
+/// ([`Guard`]), handing each stdout line to `on_line` as it arrives.
 /// `watch` ends the group when the AI may no longer run.
 ///
 /// # Errors
@@ -276,6 +278,7 @@ pub fn stream_process(
     mut on_line: impl FnMut(&str) -> Result<(), ProviderError>,
 ) -> Result<ProcessEnd, ProviderError> {
     std::fs::create_dir_all(run.cwd).map_err(|e| failed("creating the working folder", &e))?;
+    let guard = Guard::start().map_err(|e| failed("starting the provider's guard", &e))?;
     let mut command = Command::new(run.program);
     command
         .args(&run.args)
@@ -286,7 +289,7 @@ pub fn stream_process(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0);
+        .process_group(guard.group());
     let mut child = watch.spawn(|| command.spawn()).map_err(|e| match e {
         SpawnError::Stopped(why) => ProviderError::Failed(why.to_string()),
         SpawnError::Io(e) => {
@@ -325,6 +328,7 @@ pub fn stream_process(
     let status = watch
         .reap(&mut child)
         .map_err(|e| failed("waiting for the provider", &e))?;
+    guard.dismiss();
     result?;
     let stderr = stderr
         .and_then(|handle| handle.join().ok())

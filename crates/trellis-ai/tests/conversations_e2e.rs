@@ -26,17 +26,19 @@ impl Sandbox {
             std::fs::create_dir_all(dir.join(sub))?;
         }
         let at = dir.display();
-        // A new session gets the number of the question as its id; "slow" waits for `go`.
+        // A new session gets the number of the question as its id; "slow" waits for `go`, but not
+        // for ever: nobody may be left to say it.
         let script = format!(
             r#"#!/bin/sh
 cd '{at}'
+echo $$ >> pids
 q=$(cat)
 id=; while [ $# -gt 0 ]; do [ "$1" = --resume ] && id=$2; shift; done
 echo "${{id:-new}}" >> resumed
 [ -n "$id" ] || id=c-$(wc -l < resumed)
 echo "{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\"}}"
 case "$q" in *slow*) echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Well"}}]}}}}'
-  : > started; while [ ! -e go ]; do sleep 0.02; done;; esac
+  : > started; n=0; while [ ! -e go ] && [ $n -lt 3000 ]; do sleep 0.02; n=$((n+1)); done;; esac
 echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Yes."}}]}}}}'
 echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Yes.\",\"session_id\":\"$id\"}}"
 "#
@@ -89,6 +91,17 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
         Ok(all.lines().last().unwrap_or_default().to_owned())
     }
 
+    /// The stand-ins that still run. A pid may be somebody else's by now.
+    fn left(&self) -> Vec<String> {
+        let program = self.0.join("claude").display().to_string();
+        let ours = |pid: &&str| {
+            std::fs::read(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|line| String::from_utf8_lossy(&line).contains(&program))
+        };
+        let pids = std::fs::read_to_string(self.0.join("pids")).unwrap_or_default();
+        pids.lines().filter(ours).map(str::to_owned).collect()
+    }
+
     /// As if the last question had been `secs` seconds ago.
     fn age(&self, secs: u64) -> TestResult {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -99,7 +112,9 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        let _ = std::fs::write(self.0.join("go"), "");
+        for pid in self.left() {
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -217,6 +232,11 @@ fn an_answer_under_way_keeps_its_conversation() -> TestResult {
     });
     assert_eq!(sb.went_on(&["--fresh"])?, "new");
     assert!(stopping.join().is_ok_and(|ended| ended.is_ok()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !sb.left().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sb.left(), Vec::<String>::new(), "nothing is left running");
     Ok(())
 }
 
