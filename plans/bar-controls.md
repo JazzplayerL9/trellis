@@ -23,6 +23,7 @@ State: agreed as a to-do on 2026-12-26, not started. Nothing here is built.
 ## Order
 1. **Power.** No battery: a plug with the power mode, if the machine has modes; otherwise no icon. Panel: charge, time left,
    the three modes. Hidden never means silent: the low battery warning still appears.
+   That warning has to be built first (see settings-map.md); today only the icon's colour changes.
 2. **Volume.** Panel: slider, mute, output device. Menu: mute, microphone mute, output, input, sound settings. A click no longer
    mutes at once; middle click does.
 3. **Brightness.** Slider, never down to black. Only with a backlight that can be set; external monitors (DDC/CI) later.

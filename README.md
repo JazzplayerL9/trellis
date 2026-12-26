@@ -39,6 +39,8 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 3 | Animated demo for the README | done, in dev (f08bb11, all checks passed) | dev | visible on the front page after the next merge to main |
 | 3 | Easy by default: first start that sets itself up, one-command install, keyboard layout from the system, key sheet, Wi-Fi and Bluetooth, step counts in tests | audited | plans/easy-audit.md | - |
 | 3 | Calendar (local synced copy) | not started | plans/ai-data-safety.md | security review |
+| 1 | Low battery warning, and sleep before the battery is empty; sleep when idle, separately for battery and mains | missing, only the icon's colour changes | plans/settings-map.md | tests with a stand-in battery; never sleeps the machine that runs the tests |
+| 2 | Other gaps against a full desktop: USB sticks, dark mode for programs, touch and pen, night light, window switcher, settings pages with search | listed, not started | plans/settings-map.md | - |
 | 2 | Several monitors: extend instead of copy, own tags, remembered sets, settings page | planned; today a second screen only shows a copy | plans/monitors.md | lock and Privacy Blackout on every screen; security review |
 | 2 | Changeable shortcuts, another main key than Super (Alt, Caps Lock, Ctrl+Alt), keyboard layouts | planned, not started | plans/shortcuts.md | no setting may lock the user out |
 | 4 | Screen sharing (portal), touch and gestures, fractional scaling | not started | - | - |
