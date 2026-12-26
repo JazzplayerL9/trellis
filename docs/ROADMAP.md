@@ -87,6 +87,7 @@ In this order:
 - [x] `ext-session-lock-v1` compositor protocol in `trellis-comp` (auto-Privacy Blackout + lock-surface commit tracking + isolated Wayland E2E)
 - [x] `ext-idle-notify-v1` + PAM/`fprintd` screen locker client + `trellis-safe-shell` fallback locker & recovery UI
 - [x] Stay awake: `zwp_idle_inhibit_manager_v1`, `trellis-awake`, `Super+Shift+A` / `Super+Ctrl+A`, logind block inhibitor for the `sleep` level, bar indicator (headless-tested; hardware check pending)
+- [x] The stay-awake cup always on the bar, with clicks and a menu, and levels that end by themselves (`trellis-awake on --for 1h`) (headless-tested; hardware check pending)
 - [x] Dark screen while awake (`privacy.screen_off_awake_secs`, `trellis-awake blank`, `Super+Shift+B`; wakes unlocked with stay-awake on, locked with it off) and the battery valve that turns the `sleep` level off (headless-tested; hardware check pending)
 - [x] Privacy Blackout, what exists today: AI connections cut, running replies and Workshop batches stopped, screen capture and window list refused, note popup refused, automatic while locked
 - [ ] Privacy Blackout, the rest: PipeWire microphone teardown, cgroup v2 freezer, AT-SPI cutoff and clipboard masking (once the AI can use either)
