@@ -4207,10 +4207,12 @@ dependencies = [
 name = "trellis-supervisor"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
  "futures-util",
  "libc",
  "notify",
+ "rustix 1.1.6",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -4220,6 +4222,7 @@ dependencies = [
  "trellis-proto",
  "trellis-sandbox",
  "trellis-test-support",
+ "trellis-web",
  "zbus",
 ]
 
@@ -4230,6 +4233,10 @@ dependencies = [
  "tokio",
  "zbus",
 ]
+
+[[package]]
+name = "trellis-web"
+version = "0.1.0"
 
 [[package]]
 name = "trellis-workbench"

@@ -17,6 +17,7 @@ members = [
     "crates/trellis-ai",
     "crates/trellis-speak",
     "crates/trellis-workbench",
+    "crates/trellis-web",
 ]
 
 [workspace.package]
@@ -59,6 +60,7 @@ trellis-shot = { path = "crates/trellis-shot" }
 trellis-mcp = { path = "crates/trellis-mcp" }
 trellis-workbench = { path = "crates/trellis-workbench" }
 trellis-comp = { path = "crates/trellis-comp" }
+trellis-web = { path = "crates/trellis-web" }
 
 # Serialization, configuration, and JSON Schema
 serde = { version = "1.0.229", features = ["derive"] }

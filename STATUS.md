@@ -61,6 +61,7 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 
 ### Not yet confirmed on hardware
 
+- Web lookups: a typed question, a typed address, Stop, a spoken question refused
 - The stay-awake cup: click, menu, a time running out, across a reload
 - Moving and resizing floating windows with Super and the mouse (swapping tiles and moving their divider by touchpad work on hardware, 2026-12-25, the divider not smoothly with Firefox; the floating layout did not and was fixed, to be tried again: move, resize, a click raises, places kept after `Super+T` and a reload); `Super+Shift+Space` floating one window and back; middle-click paste between Wayland and X11 programs; pointer lock in a real game, freed by Super; a clicked link raising the browser on another tag
 - Idle conversations across real sleep and a reload
@@ -155,6 +156,7 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| Web lookups (`[ai.web] search`, off by default): the AI can have looked up what the user typed, with Claude Code's search, or open an address the user typed; afterwards that conversation has tighter limits. A new conversation is refused while another question is being answered. Independent security review in two rounds, all blocking findings fixed | full `verify.sh`; 25 breaks caught; no real search on the desktop yet | `web-lookup-dev` 08bdeec |
 | README animation: `scripts/record-demo.sh` plays a storyboard (`crates/trellis-shell/examples/readme_demo`) in a headless desktop of its own and makes a GIF of the chat panel and `trellis-conjure` with real Claude; `--rehearse` uses a stand-in. Replies in a terminal break between words; the AI hears of covering windows only where they cover the widget | full `verify.sh`; 17 breaks caught; the frames looked at one by one | `aa882ee` |
 | Floating layout (`Super+F`): windows move, resize, stack and keep their places; `Super+Shift+Space` floats one window and puts it back | full `verify.sh`; 15 breaks caught; not tried on hardware | `f919536` |
 | The stay-awake cup is always on the bar: a click goes through the levels, a right click has levels, times, screen off and lock; stay-awake can end by itself (`trellis-awake on --for 1h`) | `bar-awake` be1623d |

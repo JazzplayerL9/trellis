@@ -209,10 +209,12 @@ fn an_answer_under_way_keeps_its_conversation() -> TestResult {
         std::thread::sleep(Duration::from_millis(10));
     }
     sb.age(2 * HOUR)?;
-    let out = sb.ask(&["--fresh"])?;
-    assert!(!out.status.success());
-    let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(said.contains("still being answered"), "{said}");
+    for how in ["--fresh", "--new"] {
+        let out = sb.ask(&[how])?;
+        assert!(!out.status.success());
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains("still being answered"), "{how}: {said}");
+    }
     assert_eq!(sb.went_on(&[])?, "c-1", "in use is not idle");
     sb.age(2 * HOUR)?;
     std::fs::write(sb.0.join("go"), "")?;

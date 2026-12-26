@@ -306,6 +306,10 @@ pub struct DocumentOffer {
     pub document: Document,
     /// A yes is also good for every later document without a [`DocumentRisk`].
     pub standing: bool,
+    /// The AI has read from the web in this conversation: a yes is good for this once, whatever
+    /// the document is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_web: bool,
 }
 
 /// Said unless the application shows more ([`crate::known_apps::KnownApp::shows_more`]).
@@ -317,7 +321,8 @@ impl DocumentOffer {
     /// # Errors
     /// Why not, as a sentence for the model.
     pub fn validate(&self) -> Result<(), ActionError> {
-        if self.standing && self.document.permission() != Permission::Standing {
+        let once = self.after_web || self.document.permission() != Permission::Standing;
+        if self.standing && once {
             return Err(ActionError::new(
                 ActionErrorCode::Invalid,
                 "That document can only be opened once at a time.",
@@ -339,7 +344,7 @@ impl DocumentOffer {
         if !document.options.is_empty() {
             facts.push(("With the options", document.options.join(" ")));
         }
-        let chat = document.chat_scope();
+        let chat = document.chat_scope().filter(|_| !self.after_web);
         if let Some(scope) = &chat {
             let covers = match scope.how {
                 OpenAs::Default | OpenAs::Chosen => "other plain documents directly in that folder",
@@ -375,6 +380,11 @@ impl DocumentOffer {
         if self.standing {
             warnings.push(
                 "From now on it opens documents in Projects and TrellisWorkspace without asking",
+            );
+        }
+        if self.after_web {
+            warnings.push(
+                "The AI has read text from the web in this conversation, so it asks each time",
             );
         }
         if document.how == OpenAs::Shell {
@@ -417,6 +427,7 @@ mod tests {
 
     fn offer(path: &str, risk: DocumentRisk, standing: bool) -> DocumentOffer {
         DocumentOffer {
+            after_web: false,
             document: Document {
                 path: path.to_owned(),
                 app: "writer".to_owned(),
@@ -510,6 +521,7 @@ mod tests {
                 // The card has the second button exactly then, and says what it covers.
                 for standing in [false, true] {
                     let offer = DocumentOffer {
+                        after_web: false,
                         document: plain.clone(),
                         standing,
                     };
@@ -601,6 +613,7 @@ mod tests {
         };
         assert_eq!(unknown.chat_scope(), None);
         let card = DocumentOffer {
+            after_web: false,
             document: unknown,
             standing: false,
         }
@@ -618,6 +631,7 @@ mod tests {
                     ..at(DocumentPlace::Home, how, DocumentRisk::None)
                 };
                 let card = DocumentOffer {
+                    after_web: false,
                     document,
                     standing: false,
                 }

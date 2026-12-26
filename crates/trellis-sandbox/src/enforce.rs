@@ -16,8 +16,8 @@
 //! the helper from other same-UID processes, which can still trace it (subject to Yama).
 
 use landlock::{
-    ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, LandlockStatus, Ruleset,
-    RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope, path_beneath_rules,
+    ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, LandlockStatus, NetPort, Ruleset,
+    RulesetAttr, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope, path_beneath_rules,
 };
 
 use crate::SandboxError;
@@ -82,16 +82,26 @@ pub fn restrict_self(policy: &SandboxPolicy) -> Result<Enforcement, SandboxError
         .map_err(|e| err("filesystem rights", &e))?
         .scope(Scope::from_all(abi))
         .map_err(|e| err("scopes", &e))?;
-    if policy.network == NetworkAccess::Denied {
-        // Handling TCP rights without adding any port rule denies every bind and connect.
+    if policy.network != NetworkAccess::Allowed {
+        // Handling TCP rights denies every bind and connect but those a port rule allows.
         ruleset = ruleset
             .handle_access(AccessNet::from_all(abi))
             .map_err(|e| err("network rights", &e))?;
     }
 
+    let port = match policy.network {
+        NetworkAccess::ConnectTo(port) => Some(Ok::<_, RulesetError>(NetPort::new(
+            port,
+            AccessNet::ConnectTcp,
+        ))),
+        NetworkAccess::Denied | NetworkAccess::Allowed => None,
+    };
+
     let status = ruleset
         .create()
         .map_err(|e| err("create", &e))?
+        .add_rules(port)
+        .map_err(|e| err("port rule", &e))?
         .add_rules(path_beneath_rules(&policy.read_exec, read_exec_rights(abi)))
         .map_err(|e| err("read+exec rules", &e))?
         .add_rules(path_beneath_rules(&policy.read_only, read_only_rights(abi)))
