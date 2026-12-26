@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use tokio::signal::unix::{SignalKind, signal};
 use trellis_proto::confirm::{QUESTION_ENV, is_question_token};
 use trellis_proto::xdg::{BaseDir, trellis_path};
 use trellis_workbench::kept::KEPT_DIR;
@@ -33,6 +34,10 @@ struct Cli {
     /// There has to be a supervisor: without one, refuse to work.
     #[arg(long)]
     in_session: bool,
+    /// Show notifications with this program, which takes what `notify-send` takes. In a session
+    /// that is `notify-send`, otherwise none are shown.
+    #[arg(long)]
+    notifier: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -75,9 +80,10 @@ fn written(project: &Project) -> Written {
         .unwrap_or_default()
 }
 
-/// Shows notifications. Only in the user's session: a gateway without one is a test's.
-fn teller(in_session: bool) -> Teller {
-    Teller::new(in_session.then(|| PathBuf::from("/usr/bin/notify-send")))
+/// Shows notifications. Without being told how, only in the user's session: a gateway without one
+/// is a test's.
+fn teller(notifier: Option<PathBuf>, in_session: bool) -> Teller {
+    Teller::new(notifier.or_else(|| in_session.then(|| PathBuf::from("/usr/bin/notify-send"))))
 }
 
 /// The user's printers, reached through the program next to this one.
@@ -87,6 +93,19 @@ fn printers() -> Option<Printers> {
         .ok()?;
     let link = std::env::current_exe().ok()?.with_file_name(LINK_PROGRAM);
     Some(Printers::new(list, link))
+}
+
+/// Returns once the client asks for the end with a signal instead of closing the input.
+async fn told_to_end() {
+    match signal(SignalKind::terminate()) {
+        Ok(mut end) => {
+            end.recv().await;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "SIGTERM will end this at once");
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 fn run(cli: Cli) -> Result<(), String> {
@@ -100,7 +119,7 @@ fn run(cli: Cli) -> Result<(), String> {
     let question = std::env::var(QUESTION_ENV)
         .ok()
         .filter(|q| is_question_token(q));
-    let (teller, written) = (teller(cli.in_session), written(&project));
+    let (teller, written) = (teller(cli.notifier, cli.in_session), written(&project));
     let printers = printers().filter(|printers| match printers.seal() {
         Ok(()) => true,
         Err(error) => {
@@ -146,11 +165,13 @@ fn run(cli: Cli) -> Result<(), String> {
         };
         ended.map_err(|e| e.to_string())
     };
-    // Dropping the server is an orderly end: it withdraws a waiting card and ends SolidCraft.
+    // Dropping the server is an orderly end: it withdraws a waiting card, ends SolidCraft, and
+    // tells the user about an emergency stop that is on its way.
     let served = runtime.block_on(async {
         tokio::select! {
             served = served => served,
             () = parent.ended() => Ok(()),
+            () = told_to_end() => Ok(()),
         }
     });
     // A read of stdin may still be blocked on its thread; it must not keep the process alive.

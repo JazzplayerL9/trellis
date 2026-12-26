@@ -1011,10 +1011,19 @@ mod tests {
     /// The card with the most on it: a print whose file uses as many macros as may be.
     #[test]
     fn the_fullest_print_card_fits_a_laptop() -> Result<(), TextError> {
-        use trellis_proto::printer_call::{MAX_OWN_COMMANDS, PrintFile, PrinterAct, PrinterCall};
+        use trellis_proto::printer_call::{
+            MAX_FIRST_CALL, MAX_OWN_COMMANDS, MacroCalls, Origin, PrintFile, PrinterAct,
+            PrinterCall,
+        };
         use trellis_proto::workshop_call::{FileContent, WorkshopCall, WorkshopStep};
         let mut rig = Rig::new(1)?;
         rig.height = 900;
+        let own = MacroCalls {
+            name: "TIMELAPSE_TAKE_FRAME".to_owned(),
+            first: format!("{:X<MAX_FIRST_CALL$}", "TIMELAPSE_TAKE_FRAME "),
+            more: 9000,
+            times: 1200,
+        };
         let act = PrinterAct::Print {
             file: "trellis/lamp foot, upper half_0.2mm_ABS_4h12m.gcode".to_owned(),
             content: FileContent {
@@ -1024,10 +1033,10 @@ mod tests {
             does: PrintFile {
                 nozzle: Some(245),
                 bed: Some(100),
-                own_commands: vec!["TIMELAPSE_TAKE_FRAME".to_owned(); MAX_OWN_COMMANDS],
+                own_commands: vec![own; MAX_OWN_COMMANDS],
                 unchecked: false,
             },
-            by_ai: None,
+            origin: Origin::Stored,
             minutes: Some(252),
         };
         let call = WorkshopCall {

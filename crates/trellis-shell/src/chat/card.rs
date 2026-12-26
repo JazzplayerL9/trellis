@@ -148,7 +148,13 @@ impl CardBox {
             facts: text
                 .facts
                 .iter()
-                .map(|(what, exact)| (label(what, Tone::Muted), code_rows(exact, inner, fonts)))
+                .map(|(what, exact)| {
+                    let what = match *what {
+                        "" => Vec::new(),
+                        what => label(what, Tone::Muted),
+                    };
+                    (what, code_rows(exact, inner, fonts))
+                })
                 .collect(),
             excerpt: (!text.excerpt.is_empty()).then(|| {
                 let room = code.saturating_sub(mark_width(fonts));

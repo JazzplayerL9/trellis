@@ -2,11 +2,17 @@
 //!
 //! Not a sandbox: files and programs stay as they are. After [`only_tcp_to`] the process and
 //! everything it starts can connect over TCP to the given ports and nowhere else, and can open
-//! no other kind of internet socket: no UDP (so no DNS and no QUIC), no raw one, no listener.
-//! Unix sockets stay.
+//! no other kind of internet socket: no UDP (so no DNS packets of its own and no QUIC), no raw one,
+//! no listener.
 //!
-//! Landlock's rules name ports, not addresses. Which machine is dialled is up to the caller.
-//! They also only know TCP, so the seccomp filter ([`crate::seccomp::build_dialing_filter`])
+//! What it does **not** do:
+//! * Landlock's rules name ports, not addresses. Every machine with one of these ports open can be
+//!   reached, the printers included, also by what the process starts, such as a program that runs
+//!   the AI's scripts. Which machine is dialled is up to whoever dials.
+//! * Unix sockets stay. Names still resolve, through systemd-resolved's socket, and a lookup can
+//!   carry data out. The session bus can be reached, and what listens there has no such limits.
+//!
+//! Landlock's network rules only know TCP, so the seccomp filter ([`crate::seccomp::build_dialing_filter`])
 //! refuses the protocols next to it, such as MPTCP, and connecting while sending.
 
 use landlock::{

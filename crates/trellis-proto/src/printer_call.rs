@@ -25,10 +25,82 @@ use serde::{Deserialize, Serialize};
 use crate::confirm::CardText;
 use crate::workshop_call::{FileContent, is_exact, is_inside, is_sha256};
 
-/// Most commands of the printer's own in one file, and the longest name of one.
-pub const MAX_OWN_COMMANDS: usize = 12;
+/// Most macros of the printer in one file: as many as fit on a card with a call of each.
+pub const MAX_OWN_COMMANDS: usize = 8;
 /// Longest name of one of them.
 pub const MAX_COMMAND_NAME: usize = 40;
+/// Longest part of a call of one that is kept, in characters.
+pub const MAX_FIRST_CALL: usize = 120;
+/// Characters on the card for the calls of all macros together.
+const ALL_CALLS: usize = 320;
+
+/// What is known about where a print file comes from. That there is no record proves nothing: the
+/// printer may have rewritten the file, and the notes are about one project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// The AI wrote exactly this content.
+    Written,
+    /// There is no record of that, but it is in the printer's folder for what the AI copies there.
+    Stored,
+    /// There is no record that the AI wrote it.
+    NoRecord,
+}
+
+impl Origin {
+    const fn words(self) -> &'static str {
+        match self {
+            Self::Written => "written by the AI",
+            Self::Stored => {
+                "no record that the AI wrote it, but it is in the folder the AI copies files to"
+            }
+            Self::NoRecord => "no record that the AI wrote it",
+        }
+    }
+}
+
+/// A macro of the printer in a print file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MacroCalls {
+    /// Its name, in capitals.
+    pub name: String,
+    /// The first call as it is in the file, from the name on, without a comment. Tabs and
+    /// backslashes are written `\t` and `\\`. At most [`MAX_FIRST_CALL`] characters.
+    pub first: String,
+    /// How many more characters the call has.
+    pub more: u32,
+    /// How often it is called.
+    pub times: u32,
+}
+
+impl MacroCalls {
+    fn is_valid(&self) -> bool {
+        let plain = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+        let begins = self.first.get(..self.name.len());
+        (1..=MAX_COMMAND_NAME).contains(&self.name.len())
+            && self.name.bytes().all(plain)
+            && self.first.len() <= MAX_FIRST_CALL
+            && begins.is_some_and(|begins| begins.eq_ignore_ascii_case(&self.name))
+            && self.first.bytes().all(|b| matches!(b, b' '..=b'~'))
+            && self.times > 0
+    }
+
+    /// The row on the card, with at most `most` characters of the call.
+    fn row(&self, most: usize) -> String {
+        let shown: String = self.first.chars().take(most).collect();
+        let cut = self.first.len().saturating_sub(shown.len());
+        let more = usize::try_from(self.more).unwrap_or(usize::MAX);
+        let mut row = format!("{}x {shown}", self.times);
+        match cut.saturating_add(more) {
+            0 => {}
+            more => {
+                let _ = write!(row, "... +{more}");
+            }
+        }
+        row
+    }
+}
 
 /// What a print file does, as far as reading it tells.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -39,7 +111,7 @@ pub struct PrintFile {
     /// Highest bed temperature.
     pub bed: Option<u16>,
     /// Macros of the printer in it.
-    pub own_commands: Vec<String>,
+    pub own_commands: Vec<MacroCalls>,
     /// The printer could not be asked whether it has these macros.
     #[serde(default)]
     pub unchecked: bool,
@@ -79,8 +151,8 @@ pub enum PrinterAct {
         replaces: Option<u64>,
         /// What it would do when printed.
         does: PrintFile,
-        /// Whether the AI wrote it, if that is known.
-        by_ai: Option<bool>,
+        /// What is known about where it comes from.
+        origin: Origin,
     },
     /// Print a file that is on the printer.
     Print {
@@ -90,8 +162,8 @@ pub enum PrinterAct {
         content: FileContent,
         /// What it does.
         does: PrintFile,
-        /// Whether the AI wrote it, if that is known.
-        by_ai: Option<bool>,
+        /// What is known about where it comes from.
+        origin: Origin,
         /// How long it takes, as a comment in it says.
         minutes: Option<u32>,
     },
@@ -162,21 +234,11 @@ fn millimetres(tenths: i32) -> String {
 impl PrintFile {
     fn is_valid(&self) -> bool {
         self.own_commands.len() <= MAX_OWN_COMMANDS
-            && self.own_commands.iter().all(|name| {
-                (1..=MAX_COMMAND_NAME).contains(&name.len())
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-            })
+            && self.own_commands.iter().all(MacroCalls::is_valid)
     }
 
-    fn describe(&self, by_ai: Option<bool>, minutes: Option<u32>, card: &mut CardText) {
-        let by = match by_ai {
-            Some(true) => "by the AI",
-            Some(false) => "not by the AI",
-            None => "not known, maybe by the AI",
-        };
-        let mut written = by.to_owned();
+    fn describe(&self, origin: Origin, minutes: Option<u32>, card: &mut CardText) {
+        let mut written = origin.words().to_owned();
         if let Some(minutes) = minutes {
             let (hours, minutes) = (minutes / 60, minutes % 60);
             // Whoever made the file can write anything into its comments.
@@ -185,25 +247,31 @@ impl PrintFile {
                 "; a comment in it says it takes {hours} h {minutes} min"
             );
         }
-        card.facts.push(("Written", written));
+        card.facts.push(("Where it comes from", written));
         let degrees = |most: Option<u16>| most.map_or_else(|| "?".to_owned(), |c| format!("{c} C"));
-        let mut heat = match (self.nozzle, self.bed) {
+        let heat = match (self.nozzle, self.bed) {
             (None, None) => "not said in the file".to_owned(),
             (nozzle, bed) => format!("nozzle {}, bed {}", degrees(nozzle), degrees(bed)),
         };
-        if !self.own_commands.is_empty() {
-            heat.push_str("; macros may heat further");
-        }
         card.facts.push(("The file itself asks for at most", heat));
-        if !self.own_commands.is_empty() {
-            let names = self.own_commands.join(", ");
-            let label = if self.unchecked {
-                "Runs these, unchecked: the printer's firmware is off"
-            } else {
-                "Runs these macros of the printer"
-            };
-            card.facts.push((label, names));
+        if self.own_commands.is_empty() {
+            return;
         }
+        let mut label = if self.unchecked {
+            "Macros, unchecked as the firmware is off: how often, first call"
+        } else {
+            "Macros of the printer: how often, and the first call"
+        };
+        let each = ALL_CALLS.checked_div(self.own_commands.len());
+        let each = each.unwrap_or_default().max(MAX_COMMAND_NAME);
+        for own in &self.own_commands {
+            // Without a label a fact belongs to the one above it.
+            card.facts.push((std::mem::take(&mut label), own.row(each)));
+        }
+        card.warnings.push(
+            "Its macros run with values from the file and can move, heat or switch whatever the \
+             printer's owner wrote them to.",
+        );
     }
 }
 
@@ -304,7 +372,7 @@ impl PrinterCall {
                 to,
                 replaces,
                 does,
-                by_ai,
+                origin,
             } => {
                 card.facts.push(("Name on the printer", to.clone()));
                 card.facts.push(("Content", content.describe()));
@@ -312,20 +380,20 @@ impl PrinterCall {
                     let old = format!("a file of {old} bytes, which is lost");
                     card.facts.push(("Replaces there", old));
                 }
-                does.describe(*by_ai, None, card);
+                does.describe(*origin, None, card);
                 card.warnings
                     .push("This only stores the file. Printing it asks again.");
             }
             PrinterAct::Print {
                 does,
                 minutes,
-                by_ai,
+                origin,
                 ..
             } => {
-                does.describe(*by_ai, *minutes, card);
+                does.describe(*origin, *minutes, card);
                 card.warnings.push(
                     "It heats and moves by itself until it is done. Look that the bed is empty, \
-                     and stay near. Trellis did not check its moves or the printer's macros.",
+                     and stay near. Trellis did not check its moves.",
                 );
             }
             PrinterAct::Pause { job } => {
@@ -428,6 +496,15 @@ mod tests {
         }
     }
 
+    fn calls(name: &str, first: &str) -> MacroCalls {
+        MacroCalls {
+            name: name.to_owned(),
+            first: first.to_owned(),
+            more: 0,
+            times: 1,
+        }
+    }
+
     fn print(file: &str, own: &[&str]) -> PrinterAct {
         PrinterAct::Print {
             file: file.to_owned(),
@@ -435,10 +512,10 @@ mod tests {
             does: PrintFile {
                 nozzle: Some(245),
                 bed: None,
-                own_commands: own.iter().map(|&name| name.to_owned()).collect(),
+                own_commands: own.iter().map(|&name| calls(name, name)).collect(),
                 unchecked: false,
             },
-            by_ai: Some(true),
+            origin: Origin::Written,
             minutes: Some(135),
         }
     }
@@ -456,7 +533,7 @@ mod tests {
             to: "trellis/a.gcode".to_owned(),
             replaces: Some(7),
             does: PrintFile::default(),
-            by_ai: None,
+            origin: Origin::NoRecord,
         };
         for (act, title, said) in [
             (
@@ -538,19 +615,77 @@ mod tests {
 
     #[test]
     fn a_print_card_says_what_is_known_and_how() {
-        for (own, wanted) in [
-            (
-                ["PRINT_START"].as_slice(),
-                "nozzle 245 C, bed ?; macros may heat further",
-            ),
-            (&[], "nozzle 245 C, bed ?"),
-            (&[], "by the AI; a comment in it says it takes 2 h 15 min"),
+        for wanted in [
+            "nozzle 245 C, bed ?",
+            "written by the AI; a comment in it says it takes 2 h 15 min",
         ] {
-            let card = call(print("lamp.gcode", own)).card_text();
+            let card = call(print("lamp.gcode", &[])).card_text();
             assert_eq!(card.title, "Start this print now?");
             let said = card.facts.iter().any(|(_, fact)| fact == wanted);
             assert!(said, "{wanted}: {card:?}");
         }
+    }
+
+    /// The printer may have rewritten the file, so no record proves nothing.
+    #[test]
+    fn no_card_says_that_the_ai_did_not_write_a_file() {
+        for (from, wanted) in [
+            (
+                Origin::Stored,
+                "no record that the AI wrote it, but it is in",
+            ),
+            (Origin::NoRecord, "no record that the AI wrote it;"),
+        ] {
+            let mut act = print("lamp.gcode", &[]);
+            if let PrinterAct::Print { origin, .. } = &mut act {
+                *origin = from;
+            }
+            let card = call(act).card_text();
+            let said = card.facts.iter().any(|(_, fact)| fact.starts_with(wanted));
+            assert!(said && card.is_plain(), "{card:?}");
+        }
+    }
+
+    #[test]
+    fn a_card_shows_a_call_of_each_macro_and_what_macros_can_do() {
+        let rows = |own: Vec<MacroCalls>| {
+            let mut act = print("lamp.gcode", &[]);
+            if let PrinterAct::Print { does, .. } = &mut act {
+                does.own_commands = own;
+            }
+            let call = call(act);
+            assert_eq!(call.validate(), Ok(()));
+            let card = call.card_text();
+            assert!(card.is_plain() && card.warnings.concat().contains("switch whatever"));
+            let facts = card.facts.into_iter();
+            let mut own = facts.skip_while(|(label, _)| !label.starts_with("Macros"));
+            let first = own.next().map(|(_, row)| row);
+            // The others have no label, so they belong to it.
+            let more = own.take_while(|(label, _)| label.is_empty());
+            first
+                .into_iter()
+                .chain(more.map(|(_, row)| row))
+                .collect::<Vec<_>>()
+        };
+        let long = format!("purge_line {}", "x".repeat(MAX_FIRST_CALL - 11));
+        let purge = MacroCalls {
+            more: 5,
+            times: 3,
+            ..calls("PURGE_LINE", &long)
+        };
+        let start = calls("PRINT_START", "PRINT_START BED=60 \\t EXTRUDER=210");
+        assert_eq!(
+            rows(vec![start.clone(), purge.clone()]),
+            [format!("1x {}", start.first), format!("3x {long}... +5")]
+        );
+        // More of them leave less room for each.
+        let many = rows(vec![purge; MAX_OWN_COMMANDS]);
+        let each = ALL_CALLS / MAX_OWN_COMMANDS;
+        let cut = MAX_FIRST_CALL - each + 5;
+        let row = format!("3x {}... +{cut}", long.get(..each).unwrap_or_default());
+        assert_eq!(many, vec![row; MAX_OWN_COMMANDS]);
+        let without = call(print("a", &[])).card_text().warnings.concat();
+        assert!(!without.contains("macros"), "{without}");
     }
 
     #[test]
@@ -592,6 +727,22 @@ mod tests {
         }
         for own in ["", "print_start", "A B", &"A".repeat(MAX_COMMAND_NAME + 1)] {
             assert!(call(print("a", &[own])).validate().is_err(), "{own:?}");
+        }
+        for odd in [
+            calls("PRINT_START", "SOMETHING_ELSE"),
+            calls("PRINT_START", "PRINT_START A=\u{202e}"),
+            calls("PRINT_START", "PRINT_START\tA=1"),
+            calls("A", &"A".repeat(MAX_FIRST_CALL + 1)),
+            MacroCalls {
+                times: 0,
+                ..calls("A", "A")
+            },
+        ] {
+            let mut act = print("a", &[]);
+            if let PrinterAct::Print { does, .. } = &mut act {
+                does.own_commands = vec![odd.clone()];
+            }
+            assert!(call(act).validate().is_err(), "{odd:?}");
         }
         assert!(
             call(print("a", &["A"; MAX_OWN_COMMANDS + 1]))

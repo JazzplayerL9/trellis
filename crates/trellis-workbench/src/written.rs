@@ -5,8 +5,9 @@
 //! because a file can be renamed and is copied to the printer, where only its content is the
 //! same. A file the user changed afterwards is another file.
 //!
-//! If the notes cannot be read or are full, a file that is not in them is "not known", never
-//! "not written by the AI".
+//! That a file is not in the notes proves nothing: the printer's Moonraker can rewrite what it is
+//! given (`enable_object_processing`), the notes are about one project, and files from before the
+//! notes are in none. So nothing ever says "not written by the AI".
 
 use std::collections::BTreeSet;
 use std::io::{self, Read as _, Write as _};
@@ -28,8 +29,6 @@ const MAX_NOTES: u64 = 1024 * 1024;
 pub struct Written {
     known: BTreeSet<String>,
     file: Option<PathBuf>,
-    /// Whether every file it wrote is in `known`.
-    complete: bool,
 }
 
 impl Written {
@@ -49,7 +48,6 @@ impl Written {
         };
         match read() {
             Ok(text) => Self {
-                complete: u64::try_from(text.len()).is_ok_and(|size| size < MAX_NOTES),
                 known: text.lines().map(str::to_owned).collect(),
                 file: Some(file),
             },
@@ -72,17 +70,16 @@ impl Written {
                 .open(file)
                 .and_then(|mut notes| notes.write_all(format!("{sha256}\n").as_bytes()))
         });
-        if !matches!(noted, Some(Ok(()))) {
-            self.complete = false;
+        if let Some(Err(error)) = noted {
+            tracing::warn!(%error, "cannot note what the AI wrote");
         }
         self.known.insert(sha256);
     }
 
-    /// Whether the AI wrote the file with this SHA-256, if that is known.
+    /// Whether there is a record that the AI wrote the file with this SHA-256.
     #[must_use]
-    pub fn has(&self, sha256: &str) -> Option<bool> {
-        let found = self.known.contains(sha256);
-        (found || self.complete).then_some(found)
+    pub fn has(&self, sha256: &str) -> bool {
+        self.known.contains(sha256)
     }
 }
 
@@ -105,19 +102,16 @@ mod tests {
         };
         let project = Project::at(&lamp, &around)?;
         let mut notes = Written::open(&root, &project);
-        assert_eq!(notes.has("a"), Some(false));
+        assert!(!notes.has("a"));
         notes.add("a".to_owned());
-        assert_eq!(notes.has("a"), Some(true));
+        assert!(notes.has("a"));
         let next = Written::open(&root, &project);
-        assert_eq!((next.has("a"), next.has("b")), (Some(true), Some(false)));
+        assert_eq!((next.has("a"), next.has("b")), (true, false));
 
         // Without notes only what it saw itself is known.
         let mut none = Written::default();
         none.add("a".to_owned());
-        assert_eq!((none.has("a"), none.has("b")), (Some(true), None));
-        let file = root.join(project.id());
-        std::fs::write(&file, "x".repeat(usize::try_from(MAX_NOTES)?))?;
-        assert_eq!(Written::open(&root, &project).has("b"), None);
+        assert_eq!((none.has("a"), none.has("b")), (true, false));
         Ok(())
     }
 }

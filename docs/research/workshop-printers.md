@@ -35,11 +35,17 @@ speaks itself, with a closed list of requests (`printers::wire::Request`).
 | The program that handles what a printer sends reaches nothing but the one connection it was given: no new socket of any kind, no other end for that one, no file, no program | the kernel (seccomp, Landlock), without root |
 | It sees one request and one key, and ends | processes |
 | The address connected to is the one in `printers.toml` | our code: `printers::dial`, before a byte of the printer is read |
-| The gateway, and all it starts, makes no internet connection but TCP to the printers' ports: no UDP, no raw socket, no listener | the kernel (Landlock's TCP rules and seccomp, `trellis_sandbox::dialing`), if there are printers; without that there are none |
+| The gateway, and all it starts, makes no internet connection but TCP to the printers' ports: no UDP, no raw socket, no listener, and no kind of socket but internet, Unix and netlink | the kernel (Landlock's TCP rules and seccomp, `trellis_sandbox::dialing`), if there are printers; without that there are none |
 | Of the machines with that port open it connects only to the printers | our code only. It could connect to others |
 | No other program reads the link's memory, and neither program leaves a core dump | the kernel (`PR_SET_DUMPABLE`, `RLIMIT_CORE`) |
 
-The line about other machines is the honest limit. The gateway is a normal process of the user. Limiting a
+The line about other machines is the honest limit: **the seal limits ports, not addresses.** It also
+holds for what the gateway starts, SolidCraft with the AI's scripts included, and it does **not**
+keep those scripts away from the printers' port, on the printers or on any other machine. Nor does
+it close two ways out over Unix sockets: names still resolve through systemd-resolved's socket, so a
+lookup can carry something out, and the session bus can be reached, with whatever listens there.
+
+The gateway is a normal process of the user. Limiting a
 whole process to certain **addresses** needs root: systemd's `IPAddressAllow=` works with cgroup
 BPF, which a user's systemd may not load, and Landlock's TCP rules know ports only. A network
 namespace needs a helper outside it that connects, which is what the gateway is here. If more is
@@ -68,13 +74,17 @@ understood. What is left out can be done on the printer's web page.
 
 **The first emergency stop has no card.** Motors and heaters go off; the worst result is a lost
 print. A card could come too late. The risk that is accepted: text from outside could talk the model
-into it, once for each printer and question. After that a stop needs a card. It is not sent, and not
-used up, if the firmware has stopped already; that look may take 1.5 seconds at most. One that did
-not reach the printer is not used up either.
+into it, once for each printer and question. That first one is sent at once, without a look before it:
+a printer that answers slowly is exactly when a stop matters. If it is not confirmed, Trellis looks
+afterwards (1.5 seconds at most) whether the firmware is stopped. Another stop looks first, sends
+nothing if the firmware is stopped, and otherwise needs a card. One that did not reach the printer is
+not used up.
 
 Trellis tells the user itself, whatever the AI says: a line in the chat panel when the stop is asked
 for, and a notification with how it went, also if it failed, was declined, or the chat was ended
-halfway ("not known whether it worked"). `printer_restart`, which is needed afterwards, has a card.
+halfway or the gateway is asked to end with SIGTERM ("not known whether it worked"). There is one
+notification for each printer and question, so repeats cannot flood the screen; another comes only if
+more happened than the last one said, such as a second try that worked. `printer_restart`, which is needed afterwards, has a card.
 During Privacy Blackout and the lock nothing works, the emergency stop included; the notification
 says that it was not done.
 
@@ -118,12 +128,24 @@ unchecked; printing it checks them.
 
 Also refused: a value that looks like a temperature by its name and is not a plain number (`3_00`
 is 300 in a macro), a height below zero, a step down from a height that is not known, a carriage
-return that does not end a line (also in a comment), and anything but plain ASCII outside comments
-and `M117`.
+return that does not end a line, other control characters but tabs (both also in a comment), and
+anything but plain ASCII outside comments and `M117`. A macro called like a classic command takes its
+arguments as letters, so `M600 EXTRUDER300` counts as a temperature too.
 
-The card says what the file itself asks for and that macros may heat further, whether the AI wrote
-the file (by its checksum, so also under another name), and marks the printing time as what a comment
-in the file says.
+The card says what the file itself asks for, and that macros run with values from the file and can
+move, heat or switch whatever the printer's owner wrote them to. For each macro, 8 at most, it shows
+how often it is called and the first call as it stands in the file, shortened if it is long
+(`... +12`: 12 more characters), with tabs written as `\t`. The printing time is marked as what a
+comment in the file says.
+
+It also says "written by the AI" if there is a record of that (by checksum, so also under another
+name). Without one it says just that, never "not by the AI": Moonraker can rewrite an upload
+(`enable_object_processing`), the records are kept for each project, and older files have none. A file
+in the printer's folder `trellis/` is said to be where Trellis copies the AI's files to; the user can
+put files there too.
+
+*An idea, not there:* a list `print_macros` in `printers.toml` with the macros a print file may use,
+instead of every macro the printer has.
 
 ## Not covered
 

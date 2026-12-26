@@ -7,6 +7,7 @@ mod printer;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -14,6 +15,8 @@ use std::time::{Duration, Instant};
 use common::{Client, FakeCards, Fixture, TestResult, User};
 use printer::{KEY, Mood, Stub};
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt as _;
+use tokio::process::Command;
 use trellis_proto::workshop_call::WorkshopCall;
 use trellis_workbench::approval::{Approver, Decision};
 use trellis_workbench::printers::tell::Teller;
@@ -66,7 +69,26 @@ impl Shop {
         Err("the user was not told".into())
     }
 
+    /// Whether the user was told this, and nothing more.
+    fn is_quiet_after(&self, told: &str) -> Result<bool> {
+        let notices = self.notices()?;
+        assert!(notices.starts_with(told), "{notices}");
+        assert_eq!(notices.lines().count(), 1, "{notices}");
+        Ok(self.is_quiet())
+    }
+
+    /// That nothing more is told.
+    fn is_quiet(&self) -> bool {
+        std::thread::sleep(Duration::from_millis(300));
+        !self.fx.root.join("notices").exists()
+    }
+
     fn teller(&self) -> Result<Teller> {
+        Ok(Teller::new(Some(self.notifier()?)))
+    }
+
+    /// The stand-in for `notify-send`.
+    fn notifier(&self) -> Result<PathBuf> {
         let program = self.fx.root.join("notify");
         if !program.exists() {
             let to = self.fx.root.join("notices");
@@ -79,7 +101,15 @@ impl Shop {
             )?;
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
         }
-        Ok(Teller::new(Some(program)))
+        Ok(program)
+    }
+
+    fn config(&self, key: &str) -> String {
+        format!(
+            "[printers.voron-a]\naddress = \"{}\"\nport = {}\napi_key = \"{key}\"\n",
+            self.stub.address.ip(),
+            self.stub.address.port()
+        )
     }
 
     fn client_through<A: Approver + Send + 'static>(
@@ -88,12 +118,7 @@ impl Shop {
         key: &str,
         link: PathBuf,
     ) -> Result<Client> {
-        let text = format!(
-            "[printers.voron-a]\naddress = \"{}\"\nport = {}\napi_key = \"{key}\"\n",
-            self.stub.address.ip(),
-            self.stub.address.port()
-        );
-        let printers = Printers::new(config::parse(&text)?, link);
+        let printers = Printers::new(config::parse(&self.config(key))?, link);
         let gateway = Gateway::new(&self.fx.project()?, None, None, cards, self.fx.guard())?;
         let written = Written::open(&self.fx.root.join("written"), &self.fx.project()?);
         let gateway = gateway.with_printers(Some(printers)).noting(written);
@@ -483,43 +508,38 @@ async fn an_emergency_stop_is_free_once_and_the_user_is_told() -> TestResult {
     let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
     assert!(!error, "{text}");
     assert_eq!((stops(), cards.cards().len()), (1, 0));
+    assert_eq!(shop.stub.lock().got.len(), 1, "it was sent before any look");
     assert!(shop.notices()?.starts_with("The AI stopped voron-a|"));
-    // Again: only with a yes, and never silently.
+    // Again: only with a yes. The user was told once, and has seen the card.
     let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
     assert!(error, "{text}");
     assert_eq!((stops(), cards.cards().len()), (1, 1));
-    assert!(shop.notices()?.starts_with("voron-a was not stopped|"));
     // The next question, without anybody to ask.
     let mut client = shop.client(NoCards)?;
-    for (error, told, sent) in [(false, "The AI stopped", 2), (true, "voron-a was not", 2)] {
+    for error in [false, true] {
         let (text, is_error) = client.call(tools::STOP, on(json!({}))).await?;
-        assert_eq!(is_error, error, "{text}");
-        assert!(shop.notices()?.starts_with(told), "{told}");
-        assert_eq!(stops(), sent);
+        assert_eq!((is_error, stops()), (error, 2), "{text}");
     }
+    assert_eq!(shop.notices()?.lines().count(), 1);
     let cards = shop.fx.cards(User::Approves);
     let mut client = shop.client(cards.clone())?;
     for asked in 0..=1 {
         let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
         assert!(!error, "{text}");
-        assert!(shop.notices()?.starts_with("The AI stopped"));
         assert_eq!((stops(), cards.cards().len()), (3 + asked, asked));
     }
-    // Klipper still says "printing" after a stop. A stop of a stopped printer is not one.
+    assert!(shop.notices()?.starts_with("The AI stopped voron-a|"));
+    // Klipper still says "printing" after a stop. Another stop of a stopped printer is not one.
     shop.stub.set("/webhooks/state", json!("shutdown"));
     let mut client = shop.client(NoCards)?;
-    for _ in 0..2 {
+    for said in ["was stopped", "nothing was sent", "nothing was sent"] {
         let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
-        assert!(!error && text.contains("nothing was sent"), "{text}");
-        assert!(shop.notices()?.starts_with("voron-a is stopped|"));
+        assert!(!error && text.contains(said), "{text}");
+        assert_eq!(stops(), 5);
     }
-    assert_eq!(stops(), 4);
-    shop.stub.set("/webhooks/state", json!("ready"));
-    let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
-    assert!(!error, "it was not used up: {text}");
     shop.notices()?;
+    assert!(shop.is_quiet());
 
-    shop.stub.set("/webhooks/state", json!("shutdown"));
     let (_, error) = client.call("printer_restart", on(json!({}))).await?;
     assert!(error);
     let cards = shop.fx.cards(User::Approves);
@@ -536,21 +556,81 @@ async fn a_stop_that_fails_or_is_cut_off_is_told_too() -> TestResult {
     let refusal = "HTTP/1.1 500 X\r\n\r\n{\"error\":{\"message\":\"no\"}}";
     let mut client = shop.client(NoCards)?;
     // It did not get there, so it is still free to try.
-    for _ in 0..2 {
-        shop.stub.lock().mood = Mood::ActsSay(refusal.to_owned());
+    shop.stub.lock().mood = Mood::ActsSay(refusal.to_owned());
+    for _ in 0..3 {
         let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
         assert!(error && text.contains("refused"), "{text}");
-        assert!(shop.notices()?.starts_with("voron-a was not stopped|"));
     }
+    assert!(shop.is_quiet_after("voron-a was not stopped|")?);
+    // One that works is news.
+    shop.stub.lock().mood = Mood::Well;
+    let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
+    assert!(!error, "{text}");
+    assert!(shop.is_quiet_after("The AI stopped voron-a|")?);
+
+    // Not confirmed, but it can be seen.
+    shop.stub.lock().mood = Mood::ActsSay("nonsense".to_owned());
+    shop.stub.set("/webhooks/state", json!("shutdown"));
+    let mut client = shop.client(NoCards)?;
+    let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
+    assert!(!error && text.contains("is stopped now"), "{text}");
+    assert!(shop.is_quiet_after("voron-a is stopped|")?);
+
     // The user ends the chat while it is on its way.
     shop.stub.lock().mood = Mood::Silent;
     let mut client = shop.client(NoCards)?;
     let call = client.call(tools::STOP, on(json!({})));
-    let ended = tokio::time::timeout(Duration::from_secs(2), call).await;
+    let ended = tokio::time::timeout(Duration::from_secs(1), call).await;
     assert!(ended.is_err());
     drop(client);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(shop.notices()?.starts_with("Look at voron-a now|"));
+    assert!(shop.is_quiet_after("Look at voron-a now|")?);
+    Ok(())
+}
+
+/// The real program, asked to end by its client while a stop is on its way.
+#[tokio::test]
+async fn a_gateway_that_is_terminated_still_tells_the_user() -> TestResult {
+    let shop = Shop::new("print-stop-term")?;
+    shop.stub.lock().mood = Mood::Silent;
+    let home = shop.fx.root.join("home");
+    let config = home.join(".config/trellis");
+    std::fs::create_dir_all(&config)?;
+    let config = config.join("printers.toml");
+    std::fs::write(&config, shop.config(KEY))?;
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600))?;
+    let mut gateway = Command::new(env!("CARGO_BIN_EXE_trellis-workbench-mcp"))
+        .arg("--project")
+        .arg(&shop.fx.project)
+        .arg("--supervisor-socket")
+        .arg(&shop.fx.socket)
+        .arg("--notifier")
+        .arg(shop.notifier()?)
+        .env_clear()
+        .env("HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let call = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": tools::STOP, "arguments": on(json!({})) }
+    });
+    let mut to = gateway.stdin.take().ok_or("no stdin")?;
+    to.write_all(format!("{call}\n").as_bytes()).await?;
+    for _ in 0..500 {
+        if !shop.stub.acts().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(shop.stub.acts().len(), 1, "it was not sent");
+    let id = gateway.id().and_then(|id| i32::try_from(id).ok());
+    let id = id.and_then(rustix::process::Pid::from_raw);
+    rustix::process::kill_process(id.ok_or("no id")?, rustix::process::Signal::TERM)?;
+    let ended = tokio::time::timeout(Duration::from_secs(5), gateway.wait()).await??;
+    assert!(ended.success(), "{ended}");
+    assert!(shop.is_quiet_after("Look at voron-a now|")?);
     Ok(())
 }
 
@@ -604,8 +684,15 @@ async fn only_the_printers_own_macros_may_be_in_a_file() -> TestResult {
         .facts
         .iter()
         .find(|(label, _)| label.contains("unchecked"));
-    let named = unchecked.map(|(_, names)| names.as_str());
-    assert_eq!(named, Some("PRINT_START, PRINT_END"), "{card:?}");
+    let first = unchecked.map(|(_, row)| row.as_str());
+    let start = "1x PRINT_START BED=60 EXTRUDER=210";
+    assert_eq!(first, Some(start), "{card:?}");
+    let end = (String::new(), "1x PRINT_END".to_owned());
+    let has_end = card
+        .facts
+        .iter()
+        .any(|(label, row)| (*label, row) == ("", &end.1));
+    assert!(has_end, "{card:?}");
     Ok(())
 }
 
@@ -619,29 +706,39 @@ async fn a_card_says_whether_the_ai_wrote_the_file() -> TestResult {
     let (text, error) = client.call("write_file", write).await?;
     assert!(!error, "{text}");
     shop.stub.put("renamed.gcode", mine, 1.0);
+    shop.stub.put("trellis/lamp.gcode", SLICED, 1.0);
     // Also in a later chat, and by its content alone.
     let mut later = shop.client(cards.clone())?;
     for (tool, given, by) in [
         (
             "printer_upload",
             json!({ "path": "mine.gcode" }),
-            "by the AI",
+            "written by the AI",
         ),
         (
             "printer_print",
             json!({ "file": "renamed.gcode" }),
-            "by the AI",
+            "written by the AI",
         ),
         (
             "printer_print",
             json!({ "file": "lamp.gcode" }),
-            "not by the AI",
+            "no record that the AI wrote it",
+        ),
+        // As if the printer had rewritten what the AI had copied there.
+        (
+            "printer_print",
+            json!({ "file": "trellis/lamp.gcode" }),
+            "no record that the AI wrote it, but it is in the folder the AI copies files to",
         ),
     ] {
         let (text, error) = later.call(tool, on(given)).await?;
         assert!(!error, "{text}");
         let card = cards.cards().pop().ok_or("no card")?.card_text();
-        let written = card.facts.iter().find(|(label, _)| *label == "Written");
+        let written = card
+            .facts
+            .iter()
+            .find(|(label, _)| *label == "Where it comes from");
         let said = written.map(|(_, said)| said.split(';').next().unwrap_or_default());
         assert_eq!(said, Some(by), "{card:?}");
     }

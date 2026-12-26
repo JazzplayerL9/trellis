@@ -29,7 +29,9 @@
 //! * **`OrcaSlicer`** (AGPL-3.0, run as a program): what version 2.5.4 writes for a Klipper
 //!   printer was looked at in files made from its own Voron profiles.
 
-use trellis_proto::printer_call::{MAX_COMMAND_NAME, MAX_OWN_COMMANDS, PrintFile};
+use trellis_proto::printer_call::{
+    MAX_COMMAND_NAME, MAX_FIRST_CALL, MAX_OWN_COMMANDS, MacroCalls, PrintFile,
+};
 
 use super::config::PrinterLimits;
 use super::known::{self, Takes, Value};
@@ -81,6 +83,11 @@ impl Scanner {
             let end = rest.iter().position(|b| *b == b'\n');
             let (line, after) = rest.split_at(end.unwrap_or(rest.len()));
             self.returns(line);
+            // In a comment too: what shows the file may take them for something else.
+            let odd = |b: &u8| b.is_ascii_control() && !matches!(b, b'\t' | b'\r');
+            if line.iter().any(odd) {
+                self.refuse("there are control characters in it");
+            }
             if !self.in_comment {
                 let comment = line.iter().position(|b| *b == b';');
                 self.in_comment = comment.is_some();
@@ -179,13 +186,13 @@ impl Scanner {
                 }
                 arguments(&name, &pairs?, may)?;
             }
-            None => self.own(&name, pairs.is_ok())?,
+            None => self.own(&name, line, pairs.is_ok())?,
         }
         self.heights(&name, letters)
     }
 
     /// A command that is not a known one: a macro, or nothing Trellis lets through.
-    fn own(&mut self, name: &str, readable: bool) -> Result<(), String> {
+    fn own(&mut self, name: &str, line: &[u8], readable: bool) -> Result<(), String> {
         let letters = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
         if name.len() > MAX_COMMAND_NAME || !name.bytes().all(letters) {
             return Err("it has a command with a name that cannot be shown".to_owned());
@@ -203,12 +210,27 @@ impl Scanner {
         if !readable {
             return Err(format!("the arguments of {name} in it are not clear"));
         }
-        if !self.found.own_commands.iter().any(|known| known == name) {
-            if self.found.own_commands.len() >= MAX_OWN_COMMANDS {
-                return Err("it has more macros than a card can show".to_owned());
-            }
-            self.found.own_commands.push(name.to_owned());
+        let own = &mut self.found.own_commands;
+        if let Some(known) = own.iter_mut().find(|known| known.name == name) {
+            known.times = known.times.saturating_add(1);
+            return Ok(());
         }
+        if own.len() >= MAX_OWN_COMMANDS {
+            return Err("it has more macros than a card can show".to_owned());
+        }
+        let call = visible(unnumbered(line));
+        // `M 600` is the same command, but is not what it looks like.
+        if !call.to_ascii_uppercase().starts_with(name) {
+            return Err(format!("{name} in it is not written plainly"));
+        }
+        let first: String = call.chars().take(MAX_FIRST_CALL).collect();
+        let more = call.len().saturating_sub(first.len());
+        own.push(MacroCalls {
+            name: name.to_owned(),
+            first,
+            more: u32::try_from(more).unwrap_or(u32::MAX),
+            times: 1,
+        });
         Ok(())
     }
 
@@ -232,9 +254,14 @@ impl Scanner {
             _ if known::takes(name).is_some() => return Ok(()),
             // A macro: PRINT_START BED=100 EXTRUDER=240
             _ => {
-                const HOT: [&str; 6] = ["TEMP", "BED", "EXTRUDER", "HOTEND", "NOZZLE", "CHAMBER"];
+                const HOT: [&str; 7] = [
+                    "TEMP", "TARGET", "BED", "EXTRUDER", "HOTEND", "NOZZLE", "CHAMBER",
+                ];
                 let is = |key: &str, words: &[&str]| words.iter().any(|word| key.contains(word));
-                let hot = pairs.iter().filter(|(key, _)| is(key, &HOT));
+                // M600 EXTRUDER300
+                let letters = if is_classic(name) { letters } else { &[] };
+                let all = pairs.iter().chain(letters);
+                let hot = all.filter(|(key, _)| is(key, &HOT));
                 for (key, value) in hot {
                     self.heat(value, is(key, &["BED", "CHAMBER"]))?;
                 }
@@ -393,6 +420,38 @@ fn named(words: &[(String, String)]) -> (String, &[(String, String)]) {
     }
 }
 
+/// Whether `name` is a letter and a number, such as `M600`. Klipper reads the arguments of such
+/// a command as letters with a number after each, also if it is a macro.
+fn is_classic(name: &str) -> bool {
+    let number = name.strip_prefix(|c: char| c.is_ascii_uppercase());
+    number.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+}
+
+/// `line` without the line number that [`named`] skips.
+fn unnumbered(line: &[u8]) -> &[u8] {
+    let letter = |b: &u8| b.is_ascii_alphabetic() || matches!(b, b'_' | b'*');
+    match line {
+        [b'N' | b'n', rest @ ..] if !rest.first().is_some_and(letter) => {
+            let next = rest.iter().position(letter).unwrap_or(rest.len());
+            rest.get(next..).unwrap_or_default()
+        }
+        _ => line,
+    }
+}
+
+/// `line` as printable ASCII, so that everything in it can be seen.
+fn visible(line: &[u8]) -> String {
+    let mut text = String::new();
+    for byte in line {
+        match byte {
+            b'\\' => text.push_str("\\\\"),
+            b' '..=b'~' => text.push(char::from(*byte)),
+            _ => text.extend(byte.escape_ascii().map(char::from)),
+        }
+    }
+    text
+}
+
 /// The `KEY=value` arguments of the command `name` in `text`, without quotes. An error if there
 /// is anything else and the command is not one of a letter and a number, which has other
 /// arguments.
@@ -405,8 +464,7 @@ fn pairs(text: &str, name: &str) -> Result<Vec<Argument>, String> {
     let rest = after
         .and_then(|after| plain.get(after..))
         .unwrap_or_default();
-    let classic = name.strip_prefix(|c: char| c.is_ascii_uppercase());
-    let classic = classic.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+    let classic = is_classic(name);
     let mut pairs = Vec::new();
     for word in rest.split_whitespace() {
         match word.split_once('=') {
