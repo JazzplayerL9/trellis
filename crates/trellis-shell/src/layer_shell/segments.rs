@@ -13,6 +13,7 @@ use super::{
     BarFrame, BarHitRegions, BarPainter, SEGMENT_GAP, format_ai_pill, format_audio_pill,
     format_power_pill, paint_alerts,
 };
+use crate::ResolvedTheme;
 use crate::notify::Badge;
 use crate::status_icons::raster::{draw_icon, icon_width};
 use crate::status_icons::state::{
