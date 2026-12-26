@@ -62,7 +62,7 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 ### Not yet confirmed on hardware
 
 - The stay-awake cup: click, menu, a time running out, across a reload
-- Moving and resizing floating windows with Super and the mouse (swapping tiles by touchpad works on hardware, 2026-12-25; the floating layout did not, being fixed); middle-click paste between Wayland and X11 programs; pointer lock in a real game, freed by Super; a clicked link raising the browser on another tag
+- Moving and resizing floating windows with Super and the mouse (swapping tiles and moving their divider by touchpad work on hardware, 2026-12-25, the divider not smoothly with Firefox; the floating layout did not, being fixed); middle-click paste between Wayland and X11 programs; pointer lock in a real game, freed by Super; a clicked link raising the browser on another tag
 - Idle conversations across real sleep and a reload
 - Opening a folder in a terminal, Dolphin or Gwenview; the card with three buttons at the real scale; a folder synced by Insync
 - Workshop chats with SolidCraft and a real model; systemd scope, process namespace and the real SolidCraft together
