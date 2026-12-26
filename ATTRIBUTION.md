@@ -196,6 +196,16 @@ Surveyed per Rule #5 before writing `crates/trellis-comp/src/stay_awake.rs` and 
 | **KDE Plasma** (battery applet "Manually block sleep and screen locking", PowerDevil) and **GNOME** (Caffeine extension; `gnome-session` `Inhibit` `idle` vs `suspend` flags) | GPL-2.0-or-later *(behavior reference only)* | Two separate things to hold off, screen lock/blanking and suspend, which became the `idle` and `sleep` levels. |
 | **systemd-logind** (`systemd.io/INHIBITOR_LOCKS`, `org.freedesktop.login1(5)`) | LGPL-2.1-or-later *(public D-Bus API)* | `Manager.Inhibit(what, who, why, "block")` returns a file descriptor that holds the lock until closed, so a crashed compositor never leaks it; `handle-lid-switch` (block only) is needed because a plain `sleep` lock does not stop lid-close handling by default; the polkit check is never interactive, and a refused lock is reported, not retried in a loop. Same call shape as `trellis-supervisor`'s `delay` lock. |
 
+### The cup on the bar and levels with an end (2026-12-25)
+
+For `crates/trellis-shell/src/stay_awake.rs`; the notes are in its `//!` docs. No code was copied.
+
+| Project / Specification | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **waybar** (`idle_inhibitor` module) | MIT *(behavior reference only)* | Always on the bar, one icon per state, a click changes it. |
+| **KDE Plasma** (power applet) and **GNOME** (Caffeine extension) | GPL-2.0-or-later *(behavior reference only)* | Naming the app that keeps the computer awake; blocking for a chosen time beside "no end", with the time left shown. |
+| **Linux** `clock_gettime(2)`, `CLOCK_BOOTTIME` | *(public interface)* | The end of a level counts on while the machine sleeps and ignores a changed wall clock. |
+
 ### Dark screens and the battery valve (`trellis-comp`, 2026-12-23)
 
 For `screen_power.rs`, `awake_battery.rs` and `awake_reload.rs` in `crates/trellis-comp/src/`; the full notes are in their `//!` docs. No code was copied.

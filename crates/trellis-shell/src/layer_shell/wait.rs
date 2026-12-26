@@ -15,7 +15,10 @@ impl LayerBarState {
     /// When a surface needs attention although nothing happens, as seen at `now`.
     fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let overlay = self.popups.time_left().map(|left| now + left);
-        [self.tooltip_due(now), overlay].into_iter().flatten().min()
+        [self.tooltip_due(now), overlay, self.awake_words_due(now)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 }
 
