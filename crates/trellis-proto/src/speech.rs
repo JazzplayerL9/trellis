@@ -46,6 +46,9 @@ pub enum SpeechRequest {
 pub enum SpeechEvent {
     /// The model is loaded.
     Ready,
+    /// Everything asked for has been heard. (Not said by a voice that passes requests on to
+    /// another one, nor by one from before this existed.)
+    Silent,
     /// Something went wrong; `message` is for the user.
     Failed {
         /// One sentence, saying what to do if anything can be done.

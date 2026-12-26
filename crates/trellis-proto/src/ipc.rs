@@ -132,6 +132,10 @@ pub enum IpcRequest {
     /// Refused with `privacy_blackout` during Privacy Blackout. Ending the connection means
     /// `Off`. Added in protocol 0.1.4.
     PublishVoiceState(VoiceState),
+    /// Publish what the AI chat does while its window is closed (shell role only). Refused with
+    /// `privacy_blackout` or `session_locked` while either is on; both take back what was
+    /// published, and so does the end of the connection. Added in protocol 0.1.8.
+    PublishChatPresence(crate::chat_presence::ChatPresence),
     /// Show the user a command to approve ([`ClientRole::AiActions`] only); answered with
     /// [`IpcResponse::Action`] once it is shown or refused, not when the user decides. Added in
     /// protocol 0.1.3, like the next two. See [`crate::confirm`].

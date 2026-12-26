@@ -156,15 +156,57 @@ fn hit_spans_touch_and_keep_their_place_at_every_scale() -> TestResult {
             (tools, Some(BarWidgetHit::Tools)),
             (audio, Some(BarWidgetHit::Audio)),
             (power, Some(BarWidgetHit::Power)),
-            (ai, None),
+            (ai, Some(BarWidgetHit::Ai)),
             (cup, None),
         ] {
             assert_eq!(hit_test_bar_widgets(mid(span), &regions), hit);
         }
-        assert_eq!(target_at(mid(ai), &regions), Some((Target::Ai, ai)));
+        let target = Target::Widget(BarWidgetHit::Ai);
+        assert_eq!(target_at(mid(ai), &regions), Some((target, ai)));
         assert_eq!(target_at(mid(cup), &regions), Some((Target::Awake, cup)));
         assert_eq!(target_at(2.0, &regions), None);
         assert_eq!(target_at(f64::NAN, &regions), None);
+    }
+    Ok(())
+}
+
+/// What the chat says while its window is closed: a word in the AI's place, and a caption that
+/// moves nothing. Neither hides that the microphone is open, and blackout hides both.
+#[test]
+fn the_chat_has_its_word_and_its_caption_beside_the_listening_mark() -> TestResult {
+    let text = test_renderer()?;
+    for style in [BarStyle::Icons, BarStyle::IconsAndText, BarStyle::Text] {
+        let mut snap = snapshot();
+        snap.config.bar.style = style;
+        let look = |snap: &StateSnapshot| shoot(snap, &text, (1280, 1), None, &[], None);
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        let urgent = [theme.urgent.b(), theme.urgent.g(), theme.urgent.r()];
+        let red = |shot: &Shot| {
+            let (pixels, _) = shot.pixels.as_chunks::<4>();
+            pixels.iter().filter(|p| p.starts_with(&urgent)).count()
+        };
+        snap.ai.voice_state = VoiceState::Listening;
+        let plain = look(&snap);
+        assert!(red(&plain) > 100, "{style:?}: the mark");
+
+        snap.ai.chat.caption = Some("some words".to_owned());
+        let caption = look(&snap);
+        assert_eq!(caption.regions, plain.regions, "{style:?}: nothing moves");
+        assert_eq!(red(&caption), red(&plain), "{style:?}");
+        let changed = caption.changed_columns(&plain);
+        assert!(changed.len() > 10, "{style:?}: the caption is shown");
+        let ai = plain.regions.ai.ok_or("ai")?;
+        assert!(changed.iter().all(|x| *x < ai.0), "{style:?}: left of all");
+
+        snap.ai.chat.needs_you = true;
+        let needs = look(&snap);
+        assert_eq!(red(&needs), red(&plain), "{style:?}: the mark stays");
+        assert_ne!(needs.pixels, caption.pixels, "{style:?}");
+
+        snap.privacy.active = true;
+        let dark = look(&snap);
+        snap.ai.chat = trellis_proto::chat_presence::ChatPresence::default();
+        assert_eq!(look(&snap).pixels, dark.pixels, "{style:?}: blackout");
     }
     Ok(())
 }
@@ -204,7 +246,7 @@ fn hover_highlights_only_the_clickable_widget_under_the_pointer() -> TestResult 
     };
     let plain = shot(None);
     let [ai, tools, cup, audio, power] = spans(&plain.regions)?;
-    for span in [tools, cup, audio, power] {
+    for span in [ai, tools, cup, audio, power] {
         let lit = shot(Some(u32::midpoint(span.0, span.1)));
         assert_eq!(lit.regions, plain.regions, "hovering never moves anything");
         let changed = plain.changed_columns(&lit);
@@ -214,10 +256,8 @@ fn hover_highlights_only_the_clickable_widget_under_the_pointer() -> TestResult 
             "the highlight stays inside its widget"
         );
     }
-    for span in [ai, (2, 4)] {
-        let same = shot(Some(u32::midpoint(span.0, span.1)));
-        assert!(plain.changed_columns(&same).is_empty(), "not clickable");
-    }
+    let same = shot(Some(3));
+    assert!(plain.changed_columns(&same).is_empty(), "not clickable");
     Ok(())
 }
 
@@ -262,7 +302,10 @@ fn styles_differ_and_text_ignores_hover() -> TestResult {
         over,
     );
     assert_eq!(words.changed_columns(&hovered), Vec::<u32>::new());
-    assert_eq!(words.regions.ai, None);
+    assert!(
+        words.regions.ai.is_some(),
+        "the chat opens from its words, too"
+    );
     assert!(width(&icons.regions) < width(&words.regions));
     assert!(width(&both.regions) > width(&words.regions));
     Ok(())

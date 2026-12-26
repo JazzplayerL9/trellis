@@ -147,7 +147,8 @@ impl App {
             self.settle_hold();
         } else {
             self.hold.press();
-            if self.model.blackout() || self.panel.is_none() {
+            // The bar shows Privacy Blackout to somebody without the window.
+            if self.model.blackout() || (self.panel.is_none() && !self.is_quiet()) {
                 return;
             }
             self.model.clear_notice();
@@ -157,6 +158,7 @@ impl App {
             self.look_at_thread();
             if let Some(why) = self.settings.why_deaf() {
                 self.model.set_notice(why);
+                self.refuse_quietly();
                 self.dirty = true;
                 return;
             }
@@ -164,6 +166,7 @@ impl App {
                 self.model.set_notice(
                     "Not while the screen is locked. If it is not: Esc, then open this again",
                 );
+                self.refuse_quietly();
                 self.dirty = true;
                 return;
             }
@@ -173,6 +176,7 @@ impl App {
             Talk::Chord => self.listener.press(now, true),
             Talk::Release(held) => self.listener.release(now, held),
         };
+        self.remark_outcome(Some(talk), &outcome);
         self.on_outcome(outcome);
     }
 
@@ -197,6 +201,7 @@ impl App {
             self.undumpable = Some(Undumpable::new());
         }
         let outcome = self.listener.on_event(number, event);
+        self.remark_outcome(None, &outcome);
         self.on_outcome(outcome);
     }
 
@@ -212,16 +217,23 @@ impl App {
             }
             Outcome::Started => self.start_ticking(),
             Outcome::Heard { text, cut } => {
-                let draft = !self.model.editor.text().trim().is_empty();
-                self.model.editor.append(&text);
                 // Like typing it.
                 self.last_key = Some(Instant::now());
                 // Whoever checks this process for the question about to be sent must be able to.
                 self.undumpable = None;
+                let quiet = self.is_quiet();
+                // Without the window it is a message of its own.
+                let draft = !quiet && !self.model.editor.text().trim().is_empty();
                 let review = self.settings.voice.review;
-                match why_wait([cut, self.card_met_talk(), draft, review]) {
-                    Some(why) => self.model.set_notice(why),
-                    None => self.send(),
+                let why = why_wait([cut, self.card_met_talk(), draft, review]);
+                if quiet {
+                    self.heard_quietly(&text, why);
+                } else {
+                    self.model.editor.append(&text);
+                    match why {
+                        Some(why) => self.model.set_notice(why),
+                        None => self.send(),
+                    }
                 }
             }
         }
@@ -259,6 +271,7 @@ impl App {
                 return TimeoutAction::Drop;
             }
             let outcome = app.listener.tick(Instant::now());
+            app.remark_outcome(None, &outcome);
             app.on_outcome(outcome);
             TimeoutAction::ToDuration(TICK)
         };

@@ -150,7 +150,7 @@ pub fn bell_parts(badge: Badge, theme: &ResolvedTheme) -> Vec<Part> {
     parts
 }
 
-/// AI icon and name; the privacy colour while cut off.
+/// AI icon and name, or what the AI is doing; the privacy colour while cut off.
 #[must_use]
 pub fn ai_parts(ai: &AiStatusState, blackout: bool, theme: &ResolvedTheme) -> Vec<Part> {
     let icon = ai_icon(ai, blackout);
@@ -159,7 +159,8 @@ pub fn ai_parts(ai: &AiStatusState, blackout: bool, theme: &ResolvedTheme) -> Ve
         _ => theme.muted,
     };
     let mut parts = vec![Part::Icon(Icon::Ai(icon), color)];
-    if let Some(name) = ai_name(ai, blackout) {
+    let word = ai.chat.word().filter(|_| icon != AiIcon::Off);
+    if let Some(name) = word.or_else(|| ai_name(ai, blackout)) {
         parts.push(Part::Text(name.to_owned(), color));
     }
     parts

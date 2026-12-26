@@ -33,7 +33,8 @@ pub enum ChatAction {
     /// Open if closed, close if open (`Super+Space`; the compositor only sends it to an open
     /// panel that has the keyboard).
     Toggle,
-    /// `Super+Ctrl+Space` went down: open if closed, and listen until [`Self::TalkEnd`].
+    /// `Super+Ctrl+Space` went down: listen until [`Self::TalkEnd`]. Whether a closed panel opens
+    /// for it is a setting ([`crate::ai_workflow_config`]).
     Talk,
     /// `Super+Ctrl+Space` went up: stop listening and send what was said.
     TalkEnd,

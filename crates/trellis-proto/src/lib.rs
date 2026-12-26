@@ -25,6 +25,9 @@
 //! - **AI event stream ([`ai_events`]):** the versioned JSON lines of `trellis-ai ask --events`,
 //!   with a bounded reader; **[`ai_voice_config`]** is the `[ai.voice]` section and
 //!   **[`ai_memory_config`]** the `[ai.memory]` one.
+//! - **How the AI answers ([`ai_workflow_config`]):** the `[ai.workflow]` section, its profiles.
+//! - **The chat in the bar ([`chat_presence`]):** what the AI does while its window is closed, and
+//!   who may know the words.
 //! - **Chat panel signals ([`chat_signal`]):** the datagrams the compositor toggles the chat
 //!   panel with, and where its socket lives.
 //! - **Claude Code runs ([`claude_cli`]):** what every headless run of the `claude` program shares.
@@ -51,7 +54,9 @@ pub mod ai_events;
 pub mod ai_memory_config;
 pub mod ai_voice_config;
 pub mod ai_web_config;
+pub mod ai_workflow_config;
 pub mod capture;
+pub mod chat_presence;
 pub mod chat_signal;
 pub mod claude_cli;
 pub mod clean_text;

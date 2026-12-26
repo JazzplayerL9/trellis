@@ -41,8 +41,9 @@ use crate::documents::DocumentOffer;
 use crate::terminal_command::{CommandWarning, TerminalCommand, warnings};
 use crate::workshop_call::WorkshopCall;
 
-/// How long a proposal can be approved.
-pub const OFFER_LIFETIME: Duration = Duration::from_mins(1);
+/// How long a proposal can be approved. Long enough to finish a thought: the panel may be closed
+/// when it comes, and then only a mark in the bar and a short sentence tell of it.
+pub const OFFER_LIFETIME: Duration = Duration::from_mins(5);
 
 /// Length of a question token: 128 bits in hexadecimal.
 pub const QUESTION_TOKEN_CHARS: usize = 32;

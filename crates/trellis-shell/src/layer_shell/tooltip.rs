@@ -50,10 +50,8 @@ const MAX_TEXT_W: u32 = 420;
 /// The bar item under the pointer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Target {
-    /// Volume, power or tools.
+    /// Volume, power, tools or AI status.
     Widget(BarWidgetHit),
-    /// AI status.
-    Ai,
     /// Stay-awake cup.
     Awake,
     /// The notification bell.
@@ -72,15 +70,13 @@ pub(super) fn target_at(x: f64, regions: &BarHitRegions) -> Option<(Target, (u32
             BarWidgetHit::Audio => regions.audio,
             BarWidgetHit::Power => regions.power,
             BarWidgetHit::Tools => regions.tools,
+            BarWidgetHit::Ai => regions.ai,
         };
         return span.map(|s| (Target::Widget(hit), s));
     }
     let inside = |span: &(u32, u32)| x >= f64::from(span.0) && x < f64::from(span.1);
     if let Some(span) = regions.notify.filter(inside) {
         return Some((Target::Bell, span));
-    }
-    if let Some(span) = regions.ai.filter(inside) {
-        return Some((Target::Ai, span));
     }
     regions
         .awake
@@ -205,7 +201,7 @@ impl LayerBarState {
             Target::Widget(BarWidgetHit::Audio) => describe::audio(&snap.audio),
             Target::Widget(BarWidgetHit::Power) => describe::power(&snap.power),
             Target::Widget(BarWidgetHit::Tools) => describe::TOOLS.to_owned(),
-            Target::Ai => describe::ai(&snap.ai, blackout),
+            Target::Widget(BarWidgetHit::Ai) => describe::ai(&snap.ai, blackout),
             Target::Bell => describe::notifications(self.popups.badge()?),
             Target::Awake => {
                 stay_awake::tooltip(guard.stay_awake.as_ref(), blackout, stay_awake::boot_secs())

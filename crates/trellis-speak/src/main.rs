@@ -137,10 +137,10 @@ fn main() -> ExitCode {
         failed,
     );
     tell(&SpeechEvent::Ready);
-    requests.run(&voice, &output, IDLE_EXIT, &|event| {
-        if let Event::Failed(why) = event {
-            failed(why);
-        }
+    requests.run(&voice, &output, IDLE_EXIT, &|event| match event {
+        Event::Failed(why) => failed(why),
+        Event::Silent => tell(&SpeechEvent::Silent),
+        Event::Piece(_) => {}
     });
     ExitCode::SUCCESS
 }
@@ -208,7 +208,7 @@ fn sample(places: &Places, request: SpeechRequest, given: Option<&str>) -> Resul
         match events.recv() {
             Ok(SpeechEvent::Failed { message }) => return Err(message),
             Ok(SpeechEvent::SampleEnded { .. }) | Err(_) => return Ok(()),
-            Ok(SpeechEvent::Ready) => {}
+            Ok(SpeechEvent::Ready | SpeechEvent::Silent) => {}
         }
     }
 }

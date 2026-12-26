@@ -396,7 +396,7 @@ impl Page for VoicePage {
                     self.speaking = None;
                     self.tell(message, true);
                 }
-                SpeechEvent::Ready => {}
+                SpeechEvent::Ready | SpeechEvent::Silent => {}
             }
         }
         if self.moving.is_none() && self.stamps() != self.seen {
