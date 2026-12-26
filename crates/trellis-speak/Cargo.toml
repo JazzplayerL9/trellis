@@ -7,18 +7,30 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+readme = "README.md"
 
 [[bin]]
 name = "trellis-speak"
 path = "src/main.rs"
+required-features = ["voice"]
+
+[[test]]
+name = "say"
+required-features = ["voice"]
 
 [lints]
 workspace = true
 
+[features]
+default = ["voice"]
+# The voice itself and the `trellis-speak` program: the speech model with ONNX Runtime. Without
+# it the crate is plain Rust with no dependencies.
+voice = ["dep:cadenzia", "dep:clap", "dep:trellis-proto"]
+
 [dependencies]
-cadenzia.workspace = true
-clap.workspace = true
-trellis-proto.workspace = true
+cadenzia = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+trellis-proto = { workspace = true, optional = true }
 
 [dev-dependencies]
 trellis-test-support.workspace = true

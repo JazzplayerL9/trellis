@@ -1,0 +1,80 @@
+#!/bin/sh
+# Fails when a crate gains a dependency its row does not allow (AGENTS.md, Rule #11: every piece
+# stays usable without the rest). Run by verify.sh; offline and under a second.
+#
+# Only normal dependencies count, optional ones included: what tests and build scripts use never
+# reaches the person who takes one piece. To add an edge on purpose, add it to the table here, in
+# the same commit, and say why there.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+# Own name for the program text, so that python reads the metadata from stdin.
+RULES='
+import json, sys
+
+# Workspace crate: the workspace crates it may depend on. Tools first, then libraries, then
+# programs. Nothing depends on a program.
+ALLOW = {
+    # Tools: nothing of ours.
+    "trellis-sandbox": set(),  # a security boundary, meant to be read as a whole
+    "trellis-test-support": set(),
+    # The common crate.
+    "trellis-proto": set(),
+    # Libraries.
+    "trellis-client": {"trellis-proto"},
+    "trellis-pointer": {"trellis-proto"},
+    "trellis-mcp": {"trellis-client", "trellis-proto", "trellis-sandbox"},
+    "trellis-rhai-host": {"trellis-proto"},
+    "trellis-shot": {"trellis-client", "trellis-proto"},
+    "trellis-speak": {"trellis-proto"},
+    "trellis-web": set(),
+    "trellis-workbench": {"trellis-client", "trellis-mcp", "trellis-proto", "trellis-sandbox"},
+    # Programs.
+    "trellis-ai": {
+        "trellis-client", "trellis-mcp", "trellis-proto", "trellis-shot", "trellis-workbench",
+    },
+    "trellis-boot-guard": {"trellis-proto"},
+    "trellis-comp": {"trellis-pointer", "trellis-proto"},
+    "trellis-shell": {"trellis-proto", "trellis-rhai-host"},
+    "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},
+    "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},
+}
+
+# External crate: the only workspace crates that may name it. Heavy ones, and ones that tie a
+# piece to a compositor, a toolkit or a model.
+ONLY = {
+    "cadenzia": {"trellis-speak"},
+    "eframe": {"trellis-shell"},
+    "egui": {"trellis-shell"},
+    "landlock": {"trellis-sandbox"},
+    "rhai": {"trellis-rhai-host"},
+    "rusqlite": {"trellis-rhai-host"},
+    "seccompiler": {"trellis-sandbox"},
+    "smithay": {"trellis-comp"},
+    "smithay-client-toolkit": {"trellis-shell"},
+}
+
+packages = json.load(sys.stdin)["packages"]
+ours = {package["name"] for package in packages}
+bad = []
+for package in packages:
+    name = package["name"]
+    if name not in ALLOW:
+        bad.append(f"{name} has no row in scripts/check-deps.sh")
+        continue
+    for dependency in package["dependencies"]:
+        if dependency["kind"] is not None:  # "dev" or "build"
+            continue
+        other = dependency["name"]
+        if other in ours and other not in ALLOW[name]:
+            bad.append(f"{name} must not depend on {other}")
+        if name not in ONLY.get(other, {name}):
+            bad.append(f"{name} must not depend on {other}")
+for line in sorted(set(bad)):
+    print(f"boundary: {line}", file=sys.stderr)
+sys.exit(1 if bad else 0)
+'
+
+metadata=$(cargo metadata --offline --format-version 1 --no-deps)
+printf '%s\n' "$metadata" | python3 -c "$RULES"

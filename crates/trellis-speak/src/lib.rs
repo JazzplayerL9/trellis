@@ -3,6 +3,14 @@
 //! The built-in voice for spoken AI replies. It loads the speech model once, stays resident
 //! while the chat panel is in use, and plays each sentence as soon as it is handed over.
 //!
+//! ## Without the voice
+//! `default-features = false` leaves out the model, ONNX Runtime and every other dependency. What
+//! remains works on text and samples of any speech program: [`units`], [`pieces`], [`quiet`],
+//! [`lexicon`] and [`player`] (`examples/spell_out.rs`). With the `voice` feature the program needs
+//! `pw-cat` and the model files (see [`settings`]), but no Trellis session.
+//!
+//! The crate is not API-stable: pin the version.
+//!
 //! ## Why a process of its own
 //! Starting a speech program for every reply cost 2.5 s before the first sound, nearly all of it
 //! loading the model. The model also takes a few hundred MB and brings ONNX Runtime with it,
@@ -36,11 +44,15 @@
 //!   until they are full, which is why [`player`] keeps it fed with silence between sentences.
 
 pub mod lexicon;
+#[cfg(feature = "voice")]
 pub mod measure;
 pub mod pieces;
 pub mod player;
 pub mod quiet;
+#[cfg(feature = "voice")]
 pub mod settings;
+#[cfg(feature = "voice")]
 pub mod share;
 pub mod units;
+#[cfg(feature = "voice")]
 pub mod worker;

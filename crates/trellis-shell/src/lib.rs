@@ -1,8 +1,11 @@
-//! # `trellis-shell` — Immediate-Mode Desktop Shell (`egui` + `wgpu`)
+//! # `trellis-shell` — the desktop shell
 //!
 //! `trellis-shell` is the disposable, hot-reloadable user interface layer of Trellis
 //! Desktop. It runs strictly out-of-process from `trellis-comp` so shell or widget changes
 //! can reload rapidly—or crash and recover—without ever taking down open user windows.
+//!
+//! Every surface is drawn by the processor into `wl_shm` buffers. `eframe` and `wgpu` are only
+//! built with the `preview` feature, for the bar in an ordinary window (`src/preview.rs`).
 //!
 //! ## Modules
 //! - [`theme`]: Converts validated [`trellis_proto::config::ThemeConfig`] tokens into

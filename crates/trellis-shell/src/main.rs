@@ -1,22 +1,20 @@
-//! Binary entrypoint for `trellis-shell` (Phase 1 event-driven `egui` + `wgpu` status bar).
+//! `trellis-shell`: one program for every surface of the desktop shell, chosen by a flag.
+
+#[cfg(feature = "preview")]
+mod preview;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use chrono::Local;
 use clap::Parser;
-use egui::{Context, ViewportBuilder};
-use trellis_shell::bar::render_status_bar;
 use trellis_shell::bar_loop::{BarOptions, run_bar};
 use trellis_shell::chat::run_chat_panel;
 use trellis_shell::gallery::{run_drawer, toggle_widgets};
-use trellis_shell::ipc_client::{LiveShellState, spawn_ipc_thread};
+use trellis_shell::ipc_client::LiveShellState;
 use trellis_shell::launcher::{exec_app, run_terminal_launcher};
 use trellis_shell::lock_screen::run_default_screen_locker;
 use trellis_shell::note_popup::{NoteOutcome, run_default_note_popup};
 use trellis_shell::power_menu::run_power_menu;
-use trellis_shell::theme::ResolvedTheme;
 use trellis_shell::widgets::{limit_process, run_widget_tool, run_widgets};
 
 /// Command-line flags for `trellis-shell`.
@@ -24,14 +22,14 @@ use trellis_shell::widgets::{limit_process, run_widget_tool, run_widgets};
 #[derive(Debug, Parser)]
 #[command(
     name = "trellis-shell",
-    about = "Immediate-mode egui + wgpu status bar and desktop shell for Trellis Desktop"
+    about = "Status bar and desktop shell for Trellis Desktop"
 )]
 struct Cli {
     /// Path to `trellis-supervisor` Unix domain socket.
     #[arg(long)]
     socket: Option<PathBuf>,
 
-    /// Run as a native Wayland `wlr-layer-shell-v1` bar instead of a standalone preview window.
+    /// Run the status bar (a `wlr-layer-shell-v1` surface).
     #[arg(long)]
     layer_shell: bool,
 
@@ -102,37 +100,9 @@ struct Cli {
     wayland_socket: Option<PathBuf>,
 
     /// Initial bar width in logical pixels (preview window mode).
+    #[cfg(feature = "preview")]
     #[arg(long, default_value_t = 1280.0)]
     width: f32,
-}
-
-struct ShellApp {
-    shared: Arc<Mutex<LiveShellState>>,
-    last_theme: Option<ResolvedTheme>,
-}
-
-impl eframe::App for ShellApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx: Context = ui.ctx().clone();
-        let (snapshot, connected) = self.shared.lock().map_or_else(
-            |_| (trellis_proto::StateSnapshot::default(), false),
-            |g| (g.snapshot.clone(), g.connected),
-        );
-
-        let theme = ResolvedTheme::current(&snapshot.config.theme);
-        if self.last_theme != Some(theme) {
-            theme.apply_to_ctx(&ctx);
-            self.last_theme = Some(theme);
-        }
-
-        let clock_text =
-            trellis_proto::format_clock(&Local::now(), &snapshot.config.bar.clock_format);
-
-        render_status_bar(ui, &snapshot, &theme, &clock_text, connected);
-
-        // Event-driven repainting: wake at most once per second for the clock if no IPC delta arrives.
-        ctx.request_repaint_after(Duration::from_secs(1));
-    }
 }
 
 /// `--note`: the `Super+N` quick-note popup (see `trellis_shell::note_popup`).
@@ -219,39 +189,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         run_widgets(socket_path, cli.wayland_socket.as_deref())?;
         return Ok(());
     }
-    let shared = Arc::new(Mutex::new(LiveShellState::default()));
-
     if cli.layer_shell {
+        let shared = Arc::new(Mutex::new(LiveShellState::default()));
         run_bar(&BarOptions::live(socket_path, cli.wayland_socket), &shared)?;
         return Ok(());
     }
 
-    let initial_height = f32::from(trellis_proto::TrellisConfig::default().bar.height_px);
-
-    let native_options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_inner_size([cli.width, initial_height])
-            .with_decorations(false)
-            .with_resizable(false)
-            .with_title("trellis-shell"),
-        ..eframe::NativeOptions::default()
-    };
-
-    let shared_for_app = Arc::clone(&shared);
-    eframe::run_native(
-        "trellis-shell",
-        native_options,
-        Box::new(move |cc| {
-            let ctx_clone = cc.egui_ctx.clone();
-            spawn_ipc_thread(socket_path, Arc::clone(&shared_for_app), move || {
-                ctx_clone.request_repaint();
-            });
-            Ok(Box::new(ShellApp {
-                shared: shared_for_app,
-                last_theme: None,
-            }))
-        }),
-    )?;
-
-    Ok(())
+    #[cfg(feature = "preview")]
+    return preview::run(socket_path, cli.width);
+    #[cfg(not(feature = "preview"))]
+    Err("nothing to show: choose a mode, such as --layer-shell (see --help). The preview window is \
+         only in a build with `--features preview`"
+        .into())
 }
