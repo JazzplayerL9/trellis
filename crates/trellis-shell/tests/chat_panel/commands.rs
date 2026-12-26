@@ -117,6 +117,8 @@ impl Desk {
         let mut config = TrellisConfig::default();
         config.ai.actions.allow = allow;
         let at = h.dir.display();
+        // Never the installed one, which keeps notes in the user's own workshop.
+        config.workshop.note_command = format!("{at}/workshop");
         let foot = h.dir.join("foot");
         install_executable(
             &foot,
