@@ -21,19 +21,29 @@ without a Super key Trellis can hardly be used. Only the nested test mode can us
 5. **Keyboard layouts.** See below.
 
 ## Keyboard layouts
-The case to get right: two people share one laptop and one login, one types Dvorak, the other QWERTY.
+Many people use several: languages, Dvorak or Colemak beside QWERTY, two people on one login. Two layouts must be effortless,
+six must still work.
 - **List:** a page in the settings program: add (searchable, with a picture and a box to try it), order, remove. The first is the
   default. Taken from the system (`localectl`) at the first start. Stored as XKB layout and variant (`us`, `us(dvorak)`);
   `input.xkb_layout` made to work and to accept several.
 - **Switching:** one shortcut, or a click on a small badge in the bar ("DV", "US"). The badge shows only with two or more
   layouts; right click lists them and opens the page. The new layout's name appears for a moment. It counts at once, for all
-  windows, X11 too, and stays after a reload and a new login. No layout per window.
+  windows, X11 too, and stays after a reload and a new login. The same for all windows by default; "remember per window" is a choice.
+- **More than two:** a tap of the shortcut goes back to the one used last, like Alt+Tab; holding the main key shows the list, each
+  further tap moves on. Each layout can have a shortcut of its own. The badge has the short name, which can be changed; two
+  variants of one language never get the same.
+- **Any number:** one XKB keymap holds four layouts at most. Beyond that Trellis swaps the keymap itself, unnoticed.
+- **Languages that need an input method** (Chinese, Japanese, Korean, and others): fcitx5 and ibus through the standard protocols
+  (`input-method-v2`, `text-input-v3`), shown in the same list and the same badge. A step of its own, after the layouts.
+- **Accents without another layout:** a Compose key can be chosen (off by default). Usual XKB options, such as Caps Lock as Ctrl,
+  are in the same page; one that takes the main key is refused with the reason.
 - **Lock screen:** shows the badge, click or shortcut switches there too, since a password typed in the wrong layout just fails.
   Also a warning when Caps Lock is on. The login screen belongs to another program (greetd, SDDM): the page says how it is set.
 - **Shortcuts follow the letters** of the layout in use: Super+F is the key that types F. The other choice, "same keys in every
   layout", keeps the positions. Digits for tags always follow the position. Layouts without Latin letters use the first one that
   has them. Today everything follows US QWERTY positions (`evdev_to_key_symbol`), so in Dvorak the labels are wrong.
-- **Separate accounts** each have their own list; nothing to do. **A second keyboard with its own layout:** later.
+- **Separate accounts** each have their own list; nothing to do. **A second keyboard with its own layout:** second step;
+  common with external keyboards that do Dvorak in their own firmware.
 - Rust side: smithay takes an `XkbConfig` with several layouts and can switch the active one; one keymap, no reload of programs.
 
 ## Never lose the way in
