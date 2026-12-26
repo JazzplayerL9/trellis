@@ -64,9 +64,9 @@ pub struct LiveShellState {
     /// Whether `snapshot` has come from the supervisor at least once (before that it is the
     /// built-in default, not the user's config).
     pub synced: bool,
-    /// The bar's stay-awake indicator, read from the compositor's status file
-    /// ([`crate::layer_shell::stay_awake_label_from_file`]); `None` hides it.
-    pub stay_awake_label: Option<&'static str>,
+    /// The compositor's stay-awake status, from its file
+    /// ([`crate::layer_shell::stay_awake_from_file`]); `None` when there is none.
+    pub stay_awake: Option<trellis_proto::stay_awake::AwakeStatus>,
 }
 
 /// Applies an incoming [`StateDelta`] onto `snapshot` in place.

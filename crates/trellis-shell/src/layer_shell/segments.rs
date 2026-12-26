@@ -16,10 +16,9 @@ use super::{
 use crate::ResolvedTheme;
 use crate::notify::Badge;
 use crate::status_icons::raster::{draw_icon, icon_width};
-use crate::status_icons::state::{
-    Part, ai_parts, audio_parts, awake_icon, bell_parts, power_parts,
-};
+use crate::status_icons::state::{Part, ai_parts, audio_parts, bell_parts, power_parts};
 use crate::status_icons::{Icon, state};
+use crate::stay_awake;
 
 /// Gap between an icon and the text it belongs to (logical px).
 const ICON_TEXT_GAP: u32 = 5;
@@ -194,6 +193,17 @@ pub(super) fn paint(
     };
     regions.audio = audio.map(|parts| place.place(&parts, true));
 
+    // Stay awake (`trellis-awake`, `Super+Shift+A`, or an app's idle inhibitor): always there.
+    let cup = stay_awake::icon(frame.stay_awake);
+    let color = stay_awake::color(cup, &theme);
+    let cup = if labels {
+        let label = stay_awake::label(frame.stay_awake).to_owned();
+        with_label(Icon::Awake(cup), label, color)
+    } else {
+        vec![Part::Icon(Icon::Awake(cup), color)]
+    };
+    regions.awake = Some(place.place(&cup, true));
+
     let tools = if labels {
         with_label(Icon::Tools, "Tools".to_owned(), theme.muted)
     } else {
@@ -219,17 +229,6 @@ pub(super) fn paint(
             }
         }
         regions.ai = Some(place.place(&parts, true));
-    }
-
-    // Stay awake (`trellis-awake`, `Super+Shift+A`, or an app's idle inhibitor).
-    if let Some(label) = frame.stay_awake {
-        let icon = Icon::Awake(awake_icon(label));
-        let parts = if labels {
-            with_label(icon, label.to_owned(), theme.accent)
-        } else {
-            vec![Part::Icon(icon, theme.accent)]
-        };
-        regions.awake = Some(place.place(&parts, false));
     }
 
     let right = place.right;

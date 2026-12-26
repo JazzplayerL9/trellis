@@ -203,6 +203,12 @@ impl<S> LayoutTransactions<S> {
         self.timeout = timeout;
     }
 
+    /// How long a transaction started now waits.
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     /// `true` while a transaction is pending.
     #[must_use]
     pub const fn is_pending(&self) -> bool {

@@ -466,7 +466,7 @@ impl HeadlessWaylandState {
                 self.composite_shm_windows_only(&mut fb);
                 if paint_cursors {
                     let (x, y, scale) = self.physical_cursor_geometry();
-                    fb.draw_cursor(x, y, scale);
+                    self.cursor_shape().draw(&mut fb, x, y, scale);
                 }
                 fb
             }

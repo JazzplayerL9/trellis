@@ -82,8 +82,10 @@ fn it_listens_and_answers_without_a_window() -> TestResult {
     });
     assert!(!running(&mic));
     desk.shows("it thinks", |c| c.activity == ChatActivity::Thinking);
-    assert_eq!(h.lines("asked"), [format!("{ASKED}slow test")]);
-    assert_eq!(voice(), VoiceState::Off);
+    assert!(wait_until(
+        || h.lines("asked") == [format!("{ASKED}slow test")]
+    ));
+    assert!(wait_until(|| voice() == VoiceState::Off));
     desk.assert_out_of_the_way("while it thinks");
     // The keys went to the window all the time.
     h.type_text("fore")?;
@@ -233,8 +235,13 @@ fn what_went_wrong_is_said_and_nothing_is_said_in_silence() -> TestResult {
         std::fs::write(h.dir.join("sound"), speech())?;
         desk.say(3, " A test.\n")?;
         desk.shows("the answer is marked", |c| c.unseen);
-        thread::sleep(Duration::from_millis(300));
-        assert_eq!(h.lines("said").contains(&SPOKEN.to_owned()), speaks);
+        let spoken = || h.lines("said").contains(&SPOKEN.to_owned());
+        if speaks {
+            assert!(wait_until(spoken));
+        } else {
+            thread::sleep(HOLD);
+            assert!(!spoken());
+        }
         desk.assert_out_of_the_way(profile);
     }
     Ok(())

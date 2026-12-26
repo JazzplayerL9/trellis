@@ -86,7 +86,7 @@ impl HeadlessWaylandState {
     }
 
     /// Logical size of what `root` shows now: its window geometry, else its surface.
-    fn shown_client_size(&self, root: &WlSurface) -> Option<(u32, u32)> {
+    pub(super) fn shown_client_size(&self, root: &WlSurface) -> Option<(u32, u32)> {
         let id = root.id();
         let sides = |w: i32, h: i32| {
             let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);

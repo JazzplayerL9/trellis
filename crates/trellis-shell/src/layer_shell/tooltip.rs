@@ -29,6 +29,7 @@ use super::{BarHitRegions, BarWidgetHit, LayerBarState, MAX_BUFFER_SCALE, TextSo
 use super::{hit_test_bar_widgets, hit_test_tray};
 use crate::canvas::Canvas;
 use crate::status_icons::describe;
+use crate::stay_awake;
 use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
 
@@ -161,6 +162,7 @@ impl LayerBarState {
     pub(super) fn sync_tooltip(&mut self, now: Instant) {
         if self.menu.is_some() {
             self.dismiss_tooltip();
+            self.sync_awake_menu();
             return;
         }
         let due = self
@@ -189,8 +191,9 @@ impl LayerBarState {
         let (target, span) = target_at(self.hover.x?, &self.hit_regions)?;
         let guard = self.shared.lock().ok()?;
         let snap = &guard.snapshot;
-        // The bell is an icon in every style.
-        if snap.config.bar.style == BarStyle::Text && target != Target::Bell {
+        // The bell is an icon in every style, and the cup's words don't say what a click does.
+        let always = matches!(target, Target::Bell | Target::Awake);
+        if snap.config.bar.style == BarStyle::Text && !always {
             return None;
         }
         let blackout = snap.privacy.active;
@@ -200,7 +203,9 @@ impl LayerBarState {
             Target::Widget(BarWidgetHit::Tools) => describe::TOOLS.to_owned(),
             Target::Widget(BarWidgetHit::Ai) => describe::ai(&snap.ai, blackout),
             Target::Bell => describe::notifications(self.popups.badge()?),
-            Target::Awake => describe::awake(guard.stay_awake_label?).to_owned(),
+            Target::Awake => {
+                stay_awake::tooltip(guard.stay_awake.as_ref(), blackout, stay_awake::boot_secs())
+            }
             // An app's own words may name a document or a contact: not during blackout.
             Target::Tray(_) if blackout => return None,
             Target::Tray(key) => {
@@ -289,20 +294,14 @@ impl LayerBarState {
         let Some(popup) = &mut self.hover.popup else {
             return;
         };
-        let label = text.ellipsize(
-            &popup.content.text,
-            size_px,
-            MAX_TEXT_W.min(output_w).saturating_mul(scale),
-        );
-        let width = text
-            .measure(&label, size_px)
-            .div_ceil(scale)
-            .saturating_add(PAD_X * 2);
-        let height = text
-            .metrics(size_px)
-            .height()
-            .div_ceil(scale)
-            .saturating_add(PAD_Y * 2);
+        let widest = MAX_TEXT_W.min(output_w).saturating_mul(scale);
+        let lines: Vec<String> = popup
+            .content
+            .text
+            .lines()
+            .map(|line| text.ellipsize(line, size_px, widest))
+            .collect();
+        let (width, height) = tooltip_size(&lines, &text, size_px, scale);
         let to_i32 = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
         let left = to_i32(left_edge(popup.content.span, width, output_w));
         let off = to_i32(u32::from(bar.height_px).saturating_add(MARGIN));
@@ -343,7 +342,7 @@ impl LayerBarState {
         };
         let theme = ResolvedTheme::current(&snapshot.config.theme);
         let mut canvas = Canvas::new(pixels, buf_w, buf_h);
-        render_tooltip(&mut canvas, &label, &theme, &text, size_px, scale);
+        render_tooltip(&mut canvas, &lines, &theme, &text, size_px, scale);
         let surface = popup.layer.wl_surface();
         surface.set_buffer_scale(to_i32(scale));
         surface.damage_buffer(0, 0, to_i32(buf_w), to_i32(buf_h));
@@ -353,10 +352,29 @@ impl LayerBarState {
     }
 }
 
-/// Draws the tooltip box and its one line over the whole canvas.
+/// Logical size of a tooltip with these lines.
+pub(super) fn tooltip_size(
+    lines: &[String],
+    text: &TextRenderer,
+    size_px: f32,
+    scale: u32,
+) -> (u32, u32) {
+    let widest = lines.iter().map(|line| text.measure(line, size_px)).max();
+    let rows = u32::try_from(lines.len()).unwrap_or(1).max(1);
+    let height = text.metrics(size_px).height().saturating_mul(rows);
+    (
+        widest
+            .unwrap_or(0)
+            .div_ceil(scale)
+            .saturating_add(PAD_X * 2),
+        height.div_ceil(scale).saturating_add(PAD_Y * 2),
+    )
+}
+
+/// Draws the tooltip box and its lines over the whole canvas.
 pub(super) fn render_tooltip(
     canvas: &mut Canvas<'_>,
-    label: &str,
+    lines: &[String],
     theme: &ResolvedTheme,
     text: &TextRenderer,
     size_px: f32,
@@ -375,15 +393,16 @@ pub(super) fn render_tooltip(
         radius(RADIUS - 1),
         theme.panel_surface(),
     );
-    let baseline = text.metrics(size_px).centered_baseline(0, h);
-    text.draw(
-        canvas,
-        PAD_X.saturating_mul(scale),
-        baseline,
-        label,
-        size_px,
-        theme.foreground,
-    );
+    let metrics = text.metrics(size_px);
+    let row_h = metrics.height();
+    let rows = u32::try_from(lines.len()).unwrap_or(1);
+    let mut top = h.saturating_sub(row_h.saturating_mul(rows)) / 2;
+    for line in lines {
+        let baseline = metrics.centered_baseline(top, row_h);
+        let x = PAD_X.saturating_mul(scale);
+        text.draw(canvas, x, baseline, line, size_px, theme.foreground);
+        top = top.saturating_add(row_h);
+    }
 }
 
 /// An app-supplied string as one line of plain text.
