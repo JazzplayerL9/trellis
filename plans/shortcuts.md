@@ -18,8 +18,23 @@ without a Super key Trellis can hardly be used. Only the nested test mode can us
    allowed. Reset one or all. Own shortcuts can start a program.
 4. **Finding out:** the first start asks for one press of the Super key; if none comes, it offers the other choices. Keyboards
    can't be trusted to report whether they have one. Inside a virtual machine or remote window, where the host keeps Super, the same.
-5. **Layouts:** taken from the system (`localectl`), `input.xkb_layout` made to work, several with a switch key and a bar icon.
-   Letters follow the layout, digits for the tags follow the key's position (AZERTY).
+5. **Keyboard layouts.** See below.
+
+## Keyboard layouts
+The case to get right: two people share one laptop and one login, one types Dvorak, the other QWERTY.
+- **List:** a page in the settings program: add (searchable, with a picture and a box to try it), order, remove. The first is the
+  default. Taken from the system (`localectl`) at the first start. Stored as XKB layout and variant (`us`, `us(dvorak)`);
+  `input.xkb_layout` made to work and to accept several.
+- **Switching:** one shortcut, or a click on a small badge in the bar ("DV", "US"). The badge shows only with two or more
+  layouts; right click lists them and opens the page. The new layout's name appears for a moment. It counts at once, for all
+  windows, X11 too, and stays after a reload and a new login. No layout per window.
+- **Lock screen:** shows the badge, click or shortcut switches there too, since a password typed in the wrong layout just fails.
+  Also a warning when Caps Lock is on. The login screen belongs to another program (greetd, SDDM): the page says how it is set.
+- **Shortcuts follow the letters** of the layout in use: Super+F is the key that types F. The other choice, "same keys in every
+  layout", keeps the positions. Digits for tags always follow the position. Layouts without Latin letters use the first one that
+  has them. Today everything follows US QWERTY positions (`evdev_to_key_symbol`), so in Dvorak the labels are wrong.
+- **Separate accounts** each have their own list; nothing to do. **A second keyboard with its own layout:** later.
+- Rust side: smithay takes an `XkbConfig` with several layouts and can switch the active one; one keymap, no reload of programs.
 
 ## Never lose the way in
 - The power key, Ctrl+Alt+F1 to F12, unlocking and media keys cannot be changed. The key for Privacy Blackout can be moved, not
