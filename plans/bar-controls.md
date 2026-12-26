@@ -29,7 +29,7 @@ State: agreed as a to-do on 2026-12-26, not started. Nothing here is built.
 4. **"Configure status bar".** Right click on an empty part of the bar: the list with ticks, and "Configure status bar...".
    That opens a page in the settings program: every icon with automatic, always or never, dragged into order and between left,
    middle and right; also moved by keyboard. The bar changes at once; undo and "back to the original" are one click.
-   Tray icons move as one group at first. `[bar] modules` must then set the order as well (today it doesn't); an existing
+   Tray icons always stay one group (decided 2026-12-26). `[bar] modules` must then set the order as well (today it doesn't); an existing
    file keeps its look, and an icon added by a later version appears at its usual place.
 5. **Microphone in use,** with the program that uses it, and mute.
 6. **Network and Bluetooth.** Wi-Fi list, VPN state, paired devices. Passwords go to NetworkManager only, never to a log or the AI.
