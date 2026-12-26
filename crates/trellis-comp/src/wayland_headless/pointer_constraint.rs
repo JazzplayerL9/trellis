@@ -86,7 +86,7 @@ struct Holding {
 /// Pointer constraints: the protocol objects and what holds now.
 #[derive(Debug)]
 pub(super) struct Constraints {
-    _constraints: PointerConstraintsState,
+    _global: PointerConstraintsState,
     _relative: RelativePointerManagerState,
     holding: Option<Holding>,
     /// The surface that Super freed the pointer from.
@@ -98,7 +98,7 @@ pub(super) struct Constraints {
 impl Constraints {
     pub(super) fn new(display: &DisplayHandle) -> Self {
         Self {
-            _constraints: PointerConstraintsState::new::<HeadlessWaylandState>(display),
+            _global: PointerConstraintsState::new::<HeadlessWaylandState>(display),
             _relative: RelativePointerManagerState::new::<HeadlessWaylandState>(display),
             holding: None,
             freed_from: None,
@@ -127,7 +127,7 @@ impl HeadlessWaylandState {
             return;
         }
         let (x, y) = self.pointer_pos;
-        self.move_pointer((x + motion.delta.0, y + motion.delta.1), (*motion).into());
+        self.move_pointer((x + motion.delta.0, y + motion.delta.1), &(*motion).into());
     }
 
     /// The movement behind a new absolute position.
@@ -217,7 +217,7 @@ impl HeadlessWaylandState {
 
     /// The surface whose constraint may hold now, if it has one and the pointer is in its region.
     fn constrainable(&self) -> Option<WlSurface> {
-        if self.session_locked || self.is_dragging() || self.frees_pointer() {
+        if self.session_locked || self.frees_pointer() {
             return None;
         }
         let focus = self.pointer.current_focus()?;

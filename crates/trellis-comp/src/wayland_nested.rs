@@ -72,6 +72,28 @@ impl NestedModKey {
     }
 }
 
+/// What to show until a client connects: where to connect, and the main keys.
+fn starter_windows(wayland_display: &str, mod_label: &str) -> Vec<NewWindowSpec> {
+    vec![
+        NewWindowSpec {
+            app_id: "trellis-nested".to_owned(),
+            title: format!("WAYLAND_DISPLAY={wayland_display}"),
+            initial_size: (640, 480),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        },
+        NewWindowSpec {
+            app_id: "trellis-hints".to_owned(),
+            title: format!(
+                "{mod_label}+ENTER FOOT  {mod_label}+M/T/F  {mod_label}+SHIFT+P PRIVACY  {mod_label}+SHIFT+E EXIT"
+            ),
+            initial_size: (640, 480),
+            kind: WindowKind::Normal,
+            parent_terminal_id: None,
+        },
+    ]
+}
+
 /// Launches an interactive nested `winit` Trellis compositor window bound to
 /// `runtime_dir/wayland_display`.
 ///
@@ -116,24 +138,8 @@ pub fn run_nested_winit(
 
     // Seed two starter placeholders until real Wayland clients (`foot`, etc.) connect.
     let mod_label = mod_key.label();
-    server.state_mut().seed_starter_placeholders(vec![
-        NewWindowSpec {
-            app_id: "trellis-nested".to_owned(),
-            title: format!("WAYLAND_DISPLAY={wayland_display}"),
-            initial_size: (640, 480),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-        NewWindowSpec {
-            app_id: "trellis-hints".to_owned(),
-            title: format!(
-                "{mod_label}+ENTER FOOT  {mod_label}+M/T/F  {mod_label}+SHIFT+P PRIVACY  {mod_label}+SHIFT+E EXIT"
-            ),
-            initial_size: (640, 480),
-            kind: WindowKind::Normal,
-            parent_terminal_id: None,
-        },
-    ]);
+    let hints = starter_windows(wayland_display, mod_label);
+    server.state_mut().seed_starter_placeholders(hints);
 
     info!(
         socket = %server.socket_path().display(),
@@ -148,9 +154,8 @@ pub fn run_nested_winit(
     let mut should_exit = false;
     let mut dirty = true;
 
-    if matches!(mod_key, NestedModKey::Alt) {
-        server.state_mut().use_alt_as_super();
-    }
+    let alt = matches!(mod_key, NestedModKey::Alt);
+    server.state_mut().use_alt_as_super(alt);
     while !should_exit {
         server.pump_once()?;
         if let Some(ref mut xwl) = xwayland {

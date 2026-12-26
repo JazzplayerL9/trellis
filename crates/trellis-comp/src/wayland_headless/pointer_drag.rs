@@ -152,9 +152,9 @@ impl HeadlessWaylandState {
             .is_some_and(|drag| matches!(drag.what, What::Split { .. }))
     }
 
-    /// Takes Alt for Super with the mouse, as the nested backend does for keys.
-    pub const fn use_alt_as_super(&mut self) {
-        self.drag.alt_is_super = true;
+    /// With `on`, takes Alt for Super with the mouse, as the nested backend does for keys.
+    pub const fn use_alt_as_super(&mut self, on: bool) {
+        self.drag.alt_is_super = on;
     }
 
     /// The image for the pointer while a window is dragged.
@@ -347,7 +347,8 @@ impl HeadlessWaylandState {
             .map(|t| {
                 let (min, max) = with_states(t.surface.wl_surface(), |states| {
                     let mut cached = states.cached_state.get::<SurfaceCachedState>();
-                    let now = cached.current();
+                    let now = *cached.current();
+                    drop(cached);
                     (now.min_size, now.max_size)
                 });
                 ((side(min.w), side(min.h)), (side(max.w), side(max.h)))
@@ -609,7 +610,7 @@ impl HeadlessWaylandState {
         if let Some((serial, _)) = resize.waiting
             && acked.is_some_and(|acked| serial_reached(acked, serial))
         {
-            self.drag.resize = resize.held.then_some(FloatingResize {
+            self.drag.resize = Some(FloatingResize {
                 waiting: None,
                 ..resize
             });

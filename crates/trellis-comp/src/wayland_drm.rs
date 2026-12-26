@@ -38,6 +38,7 @@ use smithay::backend::udev::{self, UdevBackend, UdevEvent};
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::drm::control::{Device as _, ModeTypeFlags, connector, crtc};
+use smithay::reexports::input::event::pointer::PointerEventTrait as _;
 use smithay::reexports::input::{ClickMethod, Device as InputDevice, Libinput};
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{DeviceFd, Physical, Size, Transform};
@@ -1210,7 +1211,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             let _ = state.server.handle_pointer_motion(&PointerMotion {
                 delta: (event.delta_x(), event.delta_y()),
                 unaccelerated: (event.delta_x_unaccel(), event.delta_y_unaccel()),
-                utime: event.time(),
+                utime: event.time_usec(),
             });
             state.dirty = true;
         }

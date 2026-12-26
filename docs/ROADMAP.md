@@ -9,7 +9,10 @@ what was.
 On branches, not in `dev`:
 
 - **3D printers** in workshop chats. Looking is free; printing, heating, moving and settings each ask.
-- **Idle conversations** end after 30 minutes, with a key to continue.
+- **Talking without the panel:** `Super+Ctrl+Space` listens and answers by voice; the panel opens only when asked.
+- **Daily-driver basics:** moving and resizing with the mouse, primary selection, pointer constraints, screenshots, screen sharing, configurable keys, touch, fractional scaling.
+- **Web search** for the AI, with exchangeable providers.
+- **Usable in pieces:** standard protocols on both sides, so the shell runs on other compositors and other bars on ours.
 
 ## What comes next
 

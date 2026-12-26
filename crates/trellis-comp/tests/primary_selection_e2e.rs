@@ -247,7 +247,7 @@ impl Desktop {
         self.server.inject_evdev_key(KEY_A, false)?;
         self.settle(run)?;
         let serial = run.app.key.ok_or("no key arrived")?;
-        run.app.text = text.to_owned();
+        text.clone_into(&mut run.app.text);
         let qh = run.queue.handle();
         let manager = run.app.manager.as_ref().ok_or("no manager")?;
         let source = manager.create_source(&qh, ());

@@ -330,6 +330,7 @@ systemctl --user list-units 'app-trellis-*'  # what is running
 ```toml
 [ai]
 providers = ["claude", "gemini", "local"]    # tried in this order
+idle_minutes = 30               # then the next question starts a new conversation; 0 = never
 
 [ai.claude]
 # model = "opus"                # default: Claude Code's own default
@@ -352,6 +353,24 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
   `llama-server`. The next one is tried only if one is not installed, not running, signed out or
   out of quota before it has said anything. If you want nothing sent to a cloud service, use
   `providers = ["local"]` with an endpoint on this computer.
+- **A new conversation after a break.** After `idle_minutes` (at most 1440) without a question or
+  an answer, the next question starts a new conversation. The time counts sleep, and goes on
+  across closing the panel, a reload and a new login.
+  - **In the chat panel** a bar above the message box says so before you send. `Ctrl+O` or its
+    button goes on with the old conversation instead; what you were writing stays. At any other
+    time `Ctrl+O` goes back to the conversation before this one, and again to change your mind.
+    A reply under way and a card that waits belong to their conversation however long they take.
+    The panel reads the setting again while it is open.
+  - **In a terminal** `trellis-ai ask` does the same and says so. `--continue` goes on with the
+    last conversation, `--previous` goes back to the one before, `--fresh` starts a new one, and
+    `--new` (like `trellis-ai new` and `Ctrl+N`) also forgets the others.
+  - **A workshop chat** belongs to its project folder and does not end by itself; `Ctrl+N` starts
+    it afresh.
+  - **What is kept.** One conversation besides the current one, on this computer, for 24 hours
+    after it ended. Then Trellis deletes it, the next time the panel or `trellis-ai` looks
+    (the panel does every hour, once it has been opened). Nothing of it goes to a provider unless
+    you go on with it. Claude Code and `agy` keep transcripts of their own by their own rules, and
+    deleting Trellis's files does not delete those.
 - **Actions** in the list run without asking you. `allow = []` makes the AI read-only. `close`
   (asking a window to close) is off by default because an app may drop unsaved work. `gemini`
   cannot see or control the desktop.
@@ -373,7 +392,8 @@ allow = ["focus", "move", "tags", "arrange", "launch", "open", "volume", "bright
 
   **For this chat** lets the AI open the same again without asking: other plain documents directly
   in that one folder (not in folders inside it), with the same application, or that same folder in
-  that same application. A new folder under the old name is asked about again. It ends when you press New or a new conversation starts, when you go
+  that same application. A new folder under the old name is asked about again. It ends when you press New or a new conversation starts
+  (also after `idle_minutes`), when you go back to the one before, when you go
   to a workshop chat, when the screen locks, with Privacy Blackout, when you take `"open"` off the list, and when Trellis reloads or
   you log in again. It takes a click; Ctrl+Enter only ever means this one time.
 

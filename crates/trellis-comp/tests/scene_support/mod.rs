@@ -87,7 +87,8 @@ pub struct Client {
     pub tokens: Vec<String>,
     pub constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
     pub relative: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
-    /// `locked`, `unlocked`, `confined`, `unconfined`, as they came.
+    /// `locked`, `unlocked`, `confined`, `unconfined`, as they came; repetitions left out,
+    /// because Smithay tells a client that loses the pointer that it is `unlocked` in any case.
     pub held: Vec<&'static str>,
     /// Every relative motion: `[x, y, x unaccelerated, y unaccelerated]`, and its time.
     pub motions: Vec<([f64; 4], u64)>,
@@ -250,7 +251,7 @@ impl Dispatch<zwp_locked_pointer_v1::ZwpLockedPointerV1, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        state.held.push(match event {
+        state.hear_held(match event {
             zwp_locked_pointer_v1::Event::Locked => "locked",
             _ => "unlocked",
         });
@@ -266,7 +267,7 @@ impl Dispatch<zwp_confined_pointer_v1::ZwpConfinedPointerV1, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        state.held.push(match event {
+        state.hear_held(match event {
             zwp_confined_pointer_v1::Event::Confined => "confined",
             _ => "unconfined",
         });
@@ -397,6 +398,14 @@ pub struct Window {
     pub surface: wl_surface::WlSurface,
     pub xdg: xdg_surface::XdgSurface,
     pub toplevel: xdg_toplevel::XdgToplevel,
+}
+
+impl Client {
+    fn hear_held(&mut self, event: &'static str) {
+        if self.held.last() != Some(&event) {
+            self.held.push(event);
+        }
+    }
 }
 
 pub struct Scene {

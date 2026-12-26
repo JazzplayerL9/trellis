@@ -485,10 +485,7 @@ impl HeadlessWaylandState {
         let core = new_headless_core(config, logical_width, logical_height)?;
 
         let compositor_state = CompositorState::new::<Self>(dh);
-        let shm_state = ShmState::new::<Self>(dh, vec![]);
         let dmabuf_state = DmabufState::new();
-        let viewporter_state = ViewporterState::new::<Self>(dh);
-        let data_device_state = DataDeviceState::new::<Self>(dh);
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
         let repeat_delay = i32::from(core.config().input.repeat_delay_ms);
@@ -497,12 +494,8 @@ impl HeadlessWaylandState {
             .add_keyboard(XkbConfig::default(), repeat_delay, repeat_rate)
             .map_err(|err| HeadlessError::WaylandInit(format!("add_keyboard failed: {err}")))?;
         let pointer = seat.add_pointer();
-        let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(dh);
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
-        let xdg_decoration_state = XdgDecorationState::new::<Self>(dh);
-        let layer_shell_state = WlrLayerShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
-        let xwayland_shell_state = XWaylandShellState::new::<Self>(dh);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
         let idle_inhibit_state =
             smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
@@ -514,22 +507,22 @@ impl HeadlessWaylandState {
             core,
             display_handle: dh.clone(),
             compositor_state,
-            shm_state,
+            shm_state: ShmState::new::<Self>(dh, vec![]),
             dmabuf_state,
             dmabuf_global: None,
-            _viewporter_state: viewporter_state,
-            data_device_state,
+            _viewporter_state: ViewporterState::new::<Self>(dh),
+            data_device_state: DataDeviceState::new::<Self>(dh),
             primary_selection_state: PrimarySelectionState::new::<Self>(dh),
             seat_state,
             seat,
             keyboard,
             pointer,
-            _output_manager_state: output_manager_state,
+            _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(dh),
             xdg_shell_state,
-            _xdg_decoration_state: xdg_decoration_state,
-            layer_shell_state,
+            _xdg_decoration_state: XdgDecorationState::new::<Self>(dh),
+            layer_shell_state: WlrLayerShellState::new::<Self>(dh),
             session_lock_state,
-            xwayland_shell_state,
+            xwayland_shell_state: XWaylandShellState::new::<Self>(dh),
             xwm: None,
             x11_display: None,
             x11_reader: None,
@@ -947,15 +940,15 @@ impl HeadlessWaylandState {
     /// and forwards `wl_pointer::motion` to the surface under the cursor.
     pub fn handle_pointer_absolute(&mut self, x: f64, y: f64) {
         let motion = self.motion_to(x, y);
-        self.move_pointer((x, y), motion);
+        self.move_pointer((x, y), &motion);
     }
 
     /// Moves the pointer to `to`, or as near as the screen and a client that holds it allow.
     /// `motion` is what the device did.
-    fn move_pointer(&mut self, to: (f64, f64), motion: RelativeMotionEvent) {
+    fn move_pointer(&mut self, to: (f64, f64), motion: &RelativeMotionEvent) {
         self.note_pointer_motion();
         let Some((x, y)) = self.constrain(to) else {
-            self.send_locked_motion(&motion);
+            self.send_locked_motion(motion);
             return;
         };
         let max_x = f64::from(self.output_size.0.saturating_sub(1));
@@ -991,7 +984,7 @@ impl HeadlessWaylandState {
             self.surface_dirty = true;
         }
 
-        self.send_pointer_position(Some(&motion));
+        self.send_pointer_position(Some(motion));
     }
 
     /// Wayland toplevels paired with their core summary in stacking order (bottom to top, the
@@ -1132,7 +1125,6 @@ impl HeadlessWaylandState {
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
         let pointer = self.pointer.clone();
-        self.reset_client_cursor(focus.as_ref().map(|(surface, _)| surface));
         pointer.motion(
             self,
             focus,

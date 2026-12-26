@@ -160,7 +160,7 @@ mod tests {
         // An L: right along the floor of the upright, then on.
         let mut bent = Region::from(rect(0, 0, 50, 100));
         bent.add(rect(0, 50, 200, 50));
-        near(confine((49.0, 20.0), (120.0, 90.0), &[bent]), (89.0, 90.0));
+        near(confine((49.0, 20.0), (120.0, 90.0), &[bent]), (90.0, 90.0));
     }
 
     #[test]

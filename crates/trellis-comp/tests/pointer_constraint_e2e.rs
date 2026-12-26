@@ -319,12 +319,19 @@ fn a_window_holds_nothing_from_a_distance_and_a_oneshot_only_once() -> TestResul
     super_key(&mut scene, true)?;
     super_key(&mut scene, false)?;
     click(&mut scene)?;
-    expect_held(&scene, &["locked", "unlocked"], "once is once")
+    expect_held(&scene, &["locked", "unlocked"], "once is once")?;
+    // Nothing takes the pointer while Super is down.
+    scene.client.held.clear();
+    super_key(&mut scene, true)?;
+    let _again = lock(&mut scene, &win, Lifetime::Persistent)?;
+    expect_held(&scene, &[], "Super is down")?;
+    super_key(&mut scene, false)?;
+    expect_held(&scene, &["locked"], "Super is up")
 }
 
 #[test]
 fn a_hidden_pointer_is_back_on_the_next_window() -> TestResult {
-    let (mut scene, _win, _) = game("hold-hidden")?;
+    let (mut scene, win, _) = game("hold-hidden")?;
     let pointer = scene.client.pointer.clone().ok_or("no pointer")?;
     pointer.set_cursor(scene.client.entered.ok_or("no enter")?, None, 0, 0);
     scene.roundtrip()?;
@@ -333,7 +340,16 @@ fn a_hidden_pointer_is_back_on_the_next_window() -> TestResult {
     // The new window takes half of the screen, the pointer included.
     let other = scene.open("other")?;
     scene.answer(&other, BLUE)?;
+    scene.answer(&win, GREEN)?;
     let rect = scene.geometry("other")?;
     point(&mut scene, on(rect, 50.0, 50.0))?;
-    check(shape(&scene)? == CursorShape::Arrow, "still hidden")
+    check(shape(&scene)? == CursorShape::Arrow, "still hidden")?;
+    // Straight from one to the other, with nothing between.
+    let game = scene.geometry("game")?;
+    point(&mut scene, on(game, 50.0, 50.0))?;
+    pointer.set_cursor(scene.client.entered.ok_or("no enter")?, None, 0, 0);
+    scene.roundtrip()?;
+    check(shape(&scene)? == CursorShape::Hidden, "not hidden again")?;
+    point(&mut scene, on(rect, 50.0, 50.0))?;
+    check(shape(&scene)? == CursorShape::Arrow, "hidden on the other")
 }

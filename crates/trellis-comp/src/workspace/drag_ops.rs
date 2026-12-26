@@ -63,8 +63,13 @@ impl CompositorCore {
             .filter(|win| &win.output == name && !win.floating && self.is_on_display(win.id))
             .count();
         (tiles > usize::from(out.nmaster)).then(|| {
+            // What the layout divides: the work area without the gaps.
+            let tiling = &self.config.tiling;
+            let gaps = u32::from(tiling.outer_gap_px)
+                .saturating_mul(2)
+                .saturating_add(u32::from(tiling.inner_gap_px));
             let area = self.work_area_for(out.geometry, out.insets);
-            (out.mfact, area.width)
+            (out.mfact, area.width.saturating_sub(gaps))
         })
     }
 
@@ -176,7 +181,11 @@ mod tests {
         let (mut core, ids) = core_with(2)?;
         let (a, b) = pair(&ids)?;
         let share = |core: &CompositorCore| core.master_split(b).map_or(0.0, |(share, _)| share);
-        assert_eq!(core.master_split(a).map(|(_, width)| width), Some(1000));
+        let tiles = [a, b].map(|id| at(&core, id).map_or(0, |rect| rect.width));
+        assert_eq!(
+            core.master_split(a).map(|(_, width)| width),
+            Some(tiles.iter().sum())
+        );
         assert!(core.set_master_share(a, 0.7));
         assert!((share(&core) - 0.7).abs() < 1e-6);
         assert!(!core.set_master_share(a, 0.7), "nothing changed");

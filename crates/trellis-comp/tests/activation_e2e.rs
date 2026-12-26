@@ -126,9 +126,10 @@ fn without_a_fresh_press_a_window_is_only_marked() -> TestResult {
         .map(|o| o.urgent_tags);
     check(tag == Some(1), format!("urgent tags: {tag:?}"))?;
     let unmark = |scene: &mut Scene| -> TestResult {
-        let mut server = scene.server()?;
-        let wm = server.wm_state();
-        for window in wm.windows {
+        // Not in the loop's head: the server would stay locked.
+        let windows = scene.server()?.wm_state().windows;
+        for window in windows {
+            let mut server = scene.server()?;
             server.state_mut().core.set_urgent(window.id, false);
         }
         Ok(())
@@ -159,7 +160,17 @@ fn without_a_fresh_press_a_window_is_only_marked() -> TestResult {
         .server()?
         .simulate_key(KeyModifiers::SUPER, KeySymbol::Letter('t'))?;
     activate(&mut scene, &browser, link)?;
-    expect_focus(&scene, "terminal", true, "used a shortcut")
+    expect_focus(&scene, "terminal", true, "used a shortcut")?;
+
+    // The same, but the program asks for its token only afterwards.
+    unmark(&mut scene)?;
+    let serial = click(&mut scene)?;
+    scene
+        .server()?
+        .simulate_key(KeyModifiers::SUPER, KeySymbol::Letter('t'))?;
+    let link = token(&mut scene, Some(serial))?;
+    activate(&mut scene, &browser, link)?;
+    expect_focus(&scene, "terminal", true, "a token after a shortcut")
 }
 
 #[test]

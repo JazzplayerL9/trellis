@@ -70,6 +70,18 @@ Before modifying any code:
 - Take it all, take pieces, take one thing: logic that isn't tied to one program goes into a crate that works without the rest of Trellis running, with documentation and an example.
 - Pieces may share a common crate (`trellis-proto`); keep it light. Don't split off what nobody would use alone.
 
+### Rule #12: Easy by Default
+- People want things done for them. Every feature works without setup where it can, sets itself up with one confirmation where it can't, and is found without reading the documentation.
+- Measure it: count the steps (keys, clicks, commands, files edited, things to know beforehand) from wanting something to having it, for the first time and for every time after. Put the numbers in the hand-over, and lower them before adding options.
+- A default is what most people want. Options come second, behind "Advanced", and everything can be undone or set back to its default.
+- When something is missing or fails, say what happened in plain words and offer to fix it, instead of naming a file to edit.
+- Easy never means unasked: approvals, privacy and anything that costs money or leaves the computer stay visible and are the user's choice. Make those one clear question.
+
+### Rule #13: Nothing Lives on One Computer
+- The tracker is the [`handoff` branch](https://github.com/JazzplayerL9/trellis/tree/handoff): status, to-do in order of priority, decisions, builders' notes, plans. Anyone, with any AI model or none, must be able to continue from it alone.
+- A new wish, decision, merge or finished piece changes the tracker in the same sitting. Unfinished work is saved to `wip/*` branches at every milestone.
+- All of it is public: thinking and planning belong there. Personal files, quotes and opinions do not, nor private addresses, keys, home paths or places. Look before uploading.
+
 ---
 
 ## 3. Mandatory Handoff Protocol (Before Stopping or Switching Models!)

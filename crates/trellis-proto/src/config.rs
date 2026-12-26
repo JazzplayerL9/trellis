@@ -1241,6 +1241,9 @@ pub const MAX_AI_ENDPOINT_BYTES: usize = 256;
 /// Maximum tool rounds the local provider allows in one ask.
 pub const MAX_LOCAL_AI_TOOL_ROUNDS: u8 = 32;
 
+/// Highest accepted `[ai] idle_minutes`: a day.
+pub const MAX_AI_IDLE_MINUTES: u16 = 24 * 60;
+
 /// The AI loop's providers (`[ai]`).
 ///
 /// `providers` is the fallback chain: `trellis-ai ask` tries them in order and moves on only
@@ -1251,6 +1254,7 @@ pub const MAX_LOCAL_AI_TOOL_ROUNDS: u8 = 32;
 /// ```toml
 /// [ai]
 /// providers = ["claude", "gemini", "local"]
+/// idle_minutes = 30
 ///
 /// [ai.claude]
 /// model = "opus"
@@ -1263,6 +1267,9 @@ pub const MAX_LOCAL_AI_TOOL_ROUNDS: u8 = 32;
 pub struct AiConfig {
     /// Providers in fallback order; at least one, each at most once.
     pub providers: Vec<AiProvider>,
+    /// After this many minutes without a question or an answer the next question starts a new
+    /// conversation; the user can still go on with the old one. 0: never.
+    pub idle_minutes: u16,
     /// Claude Code settings (`[ai.claude]`).
     pub claude: ClaudeAiConfig,
     /// Antigravity (`agy`) settings (`[ai.gemini]`).
@@ -1281,6 +1288,7 @@ impl Default for AiConfig {
     fn default() -> Self {
         Self {
             providers: AiProvider::ALL.to_vec(),
+            idle_minutes: 30,
             claude: ClaudeAiConfig::default(),
             gemini: AiModelConfig::default(),
             local: LocalAiConfig::default(),
@@ -1326,6 +1334,12 @@ impl AiConfig {
                     format!("`{provider}` is listed more than once"),
                 ));
             }
+        }
+        if self.idle_minutes > MAX_AI_IDLE_MINUTES {
+            return Err(invalid(
+                "ai.idle_minutes",
+                format!("must be at most {MAX_AI_IDLE_MINUTES}; 0 means never"),
+            ));
         }
         for (field, model) in [
             ("ai.claude.model", &self.claude.model),

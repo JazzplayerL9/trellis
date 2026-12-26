@@ -344,8 +344,11 @@ fn a_client_resizes_itself_within_its_limits() -> TestResult {
     scene.answer(&win, GREEN)?;
     let rect = scene.geometry("float")?;
     let seat = scene.client.seat.clone().ok_or("no seat")?;
-    for (to, want) in [((1270.0, 710.0), (704, 464)), ((0.0, 0.0), (204, 154))] {
-        point(&mut scene, at(rect, 50, 60))?;
+    for (from, to, want) in [
+        ((50, 60), (1270.0, 710.0), (704, 464)),
+        ((650, 420), (0.0, 0.0), (204, 154)),
+    ] {
+        point(&mut scene, at(rect, from.0, from.1))?;
         press(&mut scene, LEFT)?;
         let (serial, ..) = *scene.client.buttons.last().ok_or("no press")?;
         win.toplevel.resize(&seat, serial, ResizeEdge::BottomRight);
@@ -545,7 +548,14 @@ fn blackout_forbids_no_new_drag() -> TestResult {
         .simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))?;
     super_press(&mut scene, at(rect, 50, 60), LEFT)?;
     point(&mut scene, at(rect, 60, 70))?;
-    expect_at(&scene, "float", moved(rect, 10, 10), "during blackout")
+    expect_at(&scene, "float", moved(rect, 10, 10), "during blackout")?;
+    // The lock ends it all the same.
+    let qh = scene.queue.handle();
+    let manager = scene.client.lock_manager.clone().ok_or("no lock")?;
+    let _lock = manager.lock(&qh, ());
+    scene.roundtrip()?;
+    check(scene.client.locked, "not locked")?;
+    check(!dragging(&scene)?, "the lock did not end it")
 }
 
 #[test]
@@ -568,7 +578,7 @@ fn other_modifiers_and_a_held_button_leave_the_click_to_the_client() -> TestResu
 #[test]
 fn a_nested_session_takes_alt_for_super() -> TestResult {
     let (mut scene, _win, rect) = floating("drag-nested")?;
-    scene.server()?.state_mut().use_alt_as_super();
+    scene.server()?.state_mut().use_alt_as_super(true);
     super_press(&mut scene, at(rect, 50, 60), LEFT)?;
     check(!dragging(&scene)?, "Super belongs to the outer desktop")?;
     release(&mut scene, LEFT)?;
