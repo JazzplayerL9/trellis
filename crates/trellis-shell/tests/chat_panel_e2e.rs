@@ -127,6 +127,7 @@ impl Harness {
             "trellis-ai",
             &format!(
                 "cd '{at}'\nq=$(cat)\nprintf '%s|%s\\n' \"$*\" \"$(printf %s \"$q\" | tr '\\n' '/')\" >> asked\nprintf %s \"$TRELLIS_QUESTION\" > token\n\
+                 n=$(sed -n 2p .local/state/trellis/ai/last-used 2>/dev/null); [ -z \"$n\" ] || echo '{{\"v\":1,\"event\":\"conversation\",\"id\":'$n'}}'\n\
                  case \"$q\" in *slow*) sleep 60 & echo $! > provider\n\
                  while [ ! -e go ]; do cat early-events 2>/dev/null && rm early-events; sleep 0.02; done; kill $!;; \
                  stream*) printf '%s' '{delta}'; while [ ! -e go ]; do sleep 0.02; done;; esac\n\

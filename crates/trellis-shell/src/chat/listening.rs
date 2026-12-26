@@ -10,6 +10,8 @@ use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 
+use trellis_proto::chat_signal::event_ms;
+
 use super::app::{App, Incoming};
 use super::listen::engine::Program;
 use super::listen::program::system;
@@ -29,10 +31,12 @@ const TICK: Duration = Duration::from_millis(100);
 /// What the user holds down in the panel to talk.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Held {
-    /// This key.
-    pub(super) key: Option<u32>,
-    /// The button "Hold to talk".
-    pub(super) button: bool,
+    /// This key, and the time of the event it went down with.
+    pub(super) key: Option<(u32, u32)>,
+    /// The button "Hold to talk", and the same for it.
+    pub(super) button: Option<u32>,
+    /// The time of the last press of the pointer's button.
+    pub(super) clicked: u32,
 }
 
 /// What the user did.
@@ -42,8 +46,15 @@ pub(super) enum Talk {
     Press,
     /// Pressed `Super+Ctrl+Space`.
     Chord,
-    /// Let go of it.
-    Release,
+    /// Let go of it, after this long by the times of the events.
+    Release(Option<Duration>),
+}
+
+impl Talk {
+    /// Let go at `up`, after having pressed at `down`, both in event time.
+    pub(super) fn release(down: u32, up: u32) -> Self {
+        Self::Release(Some(Duration::from_millis(event_ms(down, up).into())))
+    }
 }
 
 /// What to say instead of sending what was heard. `cut`: something else than letting go ended
@@ -131,7 +142,7 @@ impl App {
         let now = Instant::now();
         // For the rule that Ctrl+Enter needs a quiet keyboard; the chord does not come as a key.
         self.last_key = Some(now);
-        if talk == Talk::Release {
+        if matches!(talk, Talk::Release(_)) {
             self.hold.lift();
             self.settle_hold();
         } else {
@@ -160,7 +171,7 @@ impl App {
         let outcome = match talk {
             Talk::Press => self.listener.press(now, false),
             Talk::Chord => self.listener.press(now, true),
-            Talk::Release => self.listener.release(now),
+            Talk::Release(held) => self.listener.release(now, held),
         };
         self.on_outcome(outcome);
     }

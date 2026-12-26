@@ -555,6 +555,18 @@ impl ChatModel {
             self.memory_event(op, id, &text, local_only, undo);
             return None;
         }
+        if let AiEvent::Conversation { id } = event {
+            // None of the panel's if Ctrl+N was pressed meanwhile.
+            if !self.fresh && !self.thread.arrived(id) {
+                self.conversation = self.conversation.wrapping_add(1);
+                if let Some(reply) = self.running_reply() {
+                    reply.push(Part::Note(
+                        "This went to a newer conversation, started elsewhere just now".to_owned(),
+                    ));
+                }
+            }
+            return None;
+        }
         if matches!(event, AiEvent::NewConversation { .. }) {
             // Whether or not its reply is still shown.
             self.conversation = self.conversation.wrapping_add(1);
@@ -601,7 +613,7 @@ impl ChatModel {
                 None
             }
             // Handled above.
-            AiEvent::Memory { .. } => None,
+            AiEvent::Conversation { .. } | AiEvent::Memory { .. } => None,
             AiEvent::Done {
                 provider, result, ..
             } => {
@@ -1179,6 +1191,14 @@ mod tests {
         m.editor.insert("b");
         assert_eq!(m.submit().map(|a| a.new), Some(false));
         assert_eq!(m.conversation(), new, "questions do not change it");
+        // Somebody moved it just before the question arrived.
+        let before = m.conversation();
+        for (id, same) in [(1, true), (1, true), (2, false)] {
+            m.thread.sent();
+            m.apply(AiEvent::Conversation { id });
+            assert_eq!(m.conversation() == before, same, "{id}");
+        }
+        let new = m.conversation();
         // The provider lost the old one.
         m.apply(AiEvent::NewConversation {
             provider: AiProvider::Claude,
