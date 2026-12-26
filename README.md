@@ -39,6 +39,7 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 3 | Animated demo for the README | done, in dev (f08bb11, all checks passed) | dev | visible on the front page after the next merge to main |
 | 3 | Easy by default: first start that sets itself up, one-command install, keyboard layout from the system, key sheet, Wi-Fi and Bluetooth, step counts in tests | audited | plans/easy-audit.md | - |
 | 3 | Calendar (local synced copy) | not started | plans/ai-data-safety.md | security review |
+| 2 | Several monitors: extend instead of copy, own tags, remembered sets, settings page | planned; today a second screen only shows a copy | plans/monitors.md | lock and Privacy Blackout on every screen; security review |
 | 2 | Changeable shortcuts, another main key than Super (Alt, Caps Lock, Ctrl+Alt), keyboard layouts | planned, not started | plans/shortcuts.md | no setting may lock the user out |
 | 4 | Screen sharing (portal), touch and gestures, fractional scaling | not started | - | - |
 | 4 | More settings pages, own routines, automatic profiles, wake word, phone | not started | - | - |
