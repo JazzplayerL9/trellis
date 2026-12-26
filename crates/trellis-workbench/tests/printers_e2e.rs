@@ -588,6 +588,44 @@ async fn a_stop_that_fails_or_is_cut_off_is_told_too() -> TestResult {
     Ok(())
 }
 
+/// After a restart it runs again, so what was told about the stop before says nothing.
+#[tokio::test]
+async fn a_stop_that_fails_after_a_restart_is_told() -> TestResult {
+    let shop = Shop::new("print-stop-restart")?;
+    let mut client = shop.client(shop.fx.cards(User::Approves))?;
+    let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
+    assert!(!error, "{text}");
+    assert!(shop.is_quiet_after("The AI stopped voron-a|")?);
+    shop.stub.set("/webhooks/state", json!("shutdown"));
+    let (text, error) = client.call("printer_restart", on(json!({}))).await?;
+    assert!(!error, "{text}");
+    shop.stub.set("/webhooks/state", json!("ready"));
+    let refusal = "HTTP/1.1 500 X\r\n\r\n{\"error\":{\"message\":\"no\"}}";
+    shop.stub.lock().mood = Mood::ActsSay(refusal.to_owned());
+    let (text, error) = client.call(tools::STOP, on(json!({}))).await?;
+    assert!(error, "{text}");
+    assert!(shop.is_quiet_after("voron-a was not stopped|")?);
+    Ok(())
+}
+
+/// The card for a file whose second call of a macro is another one.
+#[tokio::test]
+async fn a_card_shows_that_a_later_call_is_another_one() -> TestResult {
+    let shop = Shop::new("print-differs")?;
+    shop.stub.lock().macros.push("SET_Z".to_owned());
+    let file = "SET_Z Z_ADJUST=0\nG28\nSET_Z Z_ADJUST=-2\n";
+    shop.stub.put("z.gcode", file, 1.0);
+    let cards = shop.fx.cards(User::Declines);
+    let mut client = shop.client(cards.clone())?;
+    let _ = client
+        .call("printer_print", on(json!({ "file": "z.gcode" })))
+        .await?;
+    let card = cards.cards().pop().ok_or("no card")?.card_text();
+    let row = "2x SET_Z Z_ADJUST=0; later calls differ: Z_ADJUST from -2 to 0";
+    assert!(card.facts.iter().any(|(_, fact)| fact == row), "{card:?}");
+    Ok(())
+}
+
 /// The real program, asked to end by its client while a stop is on its way.
 #[tokio::test]
 async fn a_gateway_that_is_terminated_still_tells_the_user() -> TestResult {

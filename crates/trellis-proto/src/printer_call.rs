@@ -29,8 +29,10 @@ use crate::workshop_call::{FileContent, is_exact, is_inside, is_sha256};
 pub const MAX_OWN_COMMANDS: usize = 6;
 /// Longest name of one of them.
 pub const MAX_COMMAND_NAME: usize = 40;
-/// Longest part of a call of one that is kept, in characters.
+/// Longest call of one, in characters; a file with a longer one is refused.
 pub const MAX_FIRST_CALL: usize = 120;
+/// Most different arguments of one macro over all its calls.
+pub const MAX_ARGUMENTS: usize = 40;
 /// Characters on the card for the calls of all macros together. Names are always whole.
 const ALL_CALLS: usize = 160;
 
@@ -63,13 +65,54 @@ impl Origin {
 pub struct MacroCalls {
     /// Its name, in capitals.
     pub name: String,
-    /// The first call as it is in the file, from the name on, without a comment. Tabs and
-    /// backslashes are written `\t` and `\\`. At most [`MAX_FIRST_CALL`] characters.
+    /// The first call as it is in the file, from the name on, without a comment and with one space
+    /// for any run of spaces and tabs. Backslashes are doubled. At most [`MAX_FIRST_CALL`]
+    /// characters.
     pub first: String,
-    /// How many more characters the call has.
-    pub more: u32,
     /// How often it is called.
     pub times: u32,
+    /// The arguments that are not the same in all calls.
+    pub differing: Vec<Differing>,
+    /// Calls are written differently, but with the same arguments.
+    pub respelled: bool,
+}
+
+/// An argument of a macro that is not the same in all calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Differing {
+    /// Its name, in capitals.
+    pub name: String,
+    /// The smallest and the largest value, if all are plain numbers.
+    pub range: Option<[String; 2]>,
+    /// Not every call has it.
+    pub sometimes: bool,
+}
+
+impl Differing {
+    fn is_valid(&self) -> bool {
+        let plain = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+        let number = |text: &String| {
+            (1..=MAX_FIRST_CALL).contains(&text.len())
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+        };
+        (1..=MAX_FIRST_CALL).contains(&self.name.len())
+            && self.name.bytes().all(plain)
+            && self.range.iter().flatten().all(number)
+    }
+
+    /// How it differs. Only the name if its values cannot be summed up.
+    fn words(&self) -> String {
+        let name = &self.name;
+        let or_none = if self.sometimes { " or none" } else { "" };
+        match &self.range {
+            Some([low, high]) if low == high => format!("{name} {low}{or_none}"),
+            Some([low, high]) => format!("{name} from {low} to {high}{or_none}"),
+            None => name.clone(),
+        }
+    }
 }
 
 impl MacroCalls {
@@ -81,23 +124,35 @@ impl MacroCalls {
             && self.first.len() <= MAX_FIRST_CALL
             && begins.is_some_and(|begins| begins.eq_ignore_ascii_case(&self.name))
             && self.first.bytes().all(|b| matches!(b, b' '..=b'~'))
-            && self.times > 0
+            && self.differing.len() <= MAX_ARGUMENTS
+            && self.differing.iter().all(Differing::is_valid)
+            && self.times > u32::from(self.respelled || !self.differing.is_empty())
     }
 
-    /// The row on the card, with at most `most` characters of the call.
+    /// How later calls differ from the first, for the end of the row. A call cannot look like
+    /// this, because a semicolon starts a comment.
+    fn differ(&self) -> String {
+        if !self.differing.is_empty() {
+            let all: Vec<String> = self.differing.iter().map(Differing::words).collect();
+            format!("; later calls differ: {}", all.join(", "))
+        } else if self.respelled {
+            "; later calls differ in spelling only".to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    /// The row on the card, with at most `most` characters of the first call. How others differ is
+    /// never cut.
     fn row(&self, most: usize) -> String {
         let most = most.max(self.name.len());
         let shown: String = self.first.chars().take(most).collect();
         let cut = self.first.len().saturating_sub(shown.len());
-        let more = usize::try_from(self.more).unwrap_or(usize::MAX);
         let mut row = format!("{}x {shown}", self.times);
-        match cut.saturating_add(more) {
-            0 => {}
-            more => {
-                let _ = write!(row, "... +{more}");
-            }
+        if cut > 0 {
+            let _ = write!(row, "... +{cut}");
         }
-        row
+        row + &self.differ()
     }
 }
 
@@ -261,7 +316,9 @@ impl PrintFile {
         // What short calls leave is for the long ones.
         let all = |most: usize| -> usize {
             let calls = self.own_commands.iter();
-            calls.map(|own| own.first.len().min(most)).sum()
+            calls
+                .map(|own| own.first.len().min(most).saturating_add(own.differ().len()))
+                .sum()
         };
         let each = (0..=MAX_FIRST_CALL).rev();
         let each = each
@@ -504,8 +561,9 @@ mod tests {
         MacroCalls {
             name: name.to_owned(),
             first: first.to_owned(),
-            more: 0,
             times: 1,
+            differing: Vec::new(),
+            respelled: false,
         }
     }
 
@@ -673,23 +731,68 @@ mod tests {
         };
         let long = format!("purge_line {}", "x".repeat(MAX_FIRST_CALL - 11));
         let purge = MacroCalls {
-            more: 5,
             times: 3,
             ..calls("PURGE_LINE", &long)
         };
-        let start = calls("PRINT_START", "PRINT_START BED=60 \\t EXTRUDER=210");
+        let start = calls("PRINT_START", "PRINT_START BED=60 \\\\ EXTRUDER=210");
         assert_eq!(
             rows(vec![start.clone(), purge.clone()]),
-            [format!("1x {}", start.first), format!("3x {long}... +5")]
+            [format!("1x {}", start.first), format!("3x {long}")]
         );
         // More of them leave less room for each.
         let many = rows(vec![purge; MAX_OWN_COMMANDS]);
         let each = ALL_CALLS / MAX_OWN_COMMANDS;
-        let cut = MAX_FIRST_CALL - each + 5;
+        let cut = MAX_FIRST_CALL - each;
         let row = format!("3x {}... +{cut}", long.get(..each).unwrap_or_default());
         assert_eq!(many, vec![row; MAX_OWN_COMMANDS]);
         let without = call(print("a", &[])).card_text().warnings.concat();
         assert!(!without.contains("macros"), "{without}");
+    }
+
+    #[test]
+    fn calls_that_differ_never_look_alike() {
+        let differ = |name: &str, range: Option<[&str; 2]>, sometimes| Differing {
+            name: name.to_owned(),
+            range: range.map(|range| range.map(str::to_owned)),
+            sometimes,
+        };
+        let mut own = MacroCalls {
+            times: 240,
+            differing: vec![differ("Z_ADJUST", Some(["-2", "0"]), false)],
+            ..calls("SET_Z", "SET_Z Z_ADJUST=0")
+        };
+        let row = "240x SET_Z Z_ADJUST=0; later calls differ: Z_ADJUST from -2 to 0";
+        assert_eq!(own.row(120), row);
+        // However little room there is.
+        assert!(
+            own.row(0)
+                .ends_with("later calls differ: Z_ADJUST from -2 to 0")
+        );
+        own.differing = vec![
+            differ("S", Some(["5", "5"]), true),
+            differ("T", Some(["1", "2"]), true),
+            differ("MSG", None, false),
+        ];
+        assert!(
+            own.row(120)
+                .ends_with("differ: S 5 or none, T from 1 to 2 or none, MSG")
+        );
+        assert!(own.is_valid());
+        own.times = 1;
+        assert!(!own.is_valid(), "one call cannot differ");
+        own.times = 2;
+        for odd in [
+            differ("a b", None, false),
+            differ("A", Some(["1", "2, B"]), false),
+        ] {
+            own.differing = vec![odd];
+            assert!(!own.is_valid(), "{own:?}");
+        }
+        (own.differing, own.respelled) = (Vec::new(), true);
+        assert!(
+            own.row(120)
+                .ends_with("; later calls differ in spelling only")
+        );
     }
 
     #[test]

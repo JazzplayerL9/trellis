@@ -6,7 +6,8 @@
 //! for every such call.
 //!
 //! There is one notice for each printer and question, so that repeats cannot flood the screen.
-//! Only if more happened than it said, such as a second try that worked, there is another.
+//! Only if more happened than it said, such as a second try that worked, there is another. A restart
+//! of the printer begins anew.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,12 @@ impl Teller {
             program,
             told: Told::default(),
         }
+    }
+
+    /// `printer` was started again, so a stop after that is news, however it goes.
+    pub(crate) fn restarted(&self, printer: &str) {
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.remove(printer);
     }
 
     /// The notice about a stop of `printer`, as named in `printers.toml`. Until it is told

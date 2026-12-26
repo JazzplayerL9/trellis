@@ -84,7 +84,8 @@ Trellis tells the user itself, whatever the AI says: a line in the chat panel wh
 for, and a notification with how it went, also if it failed, was declined, or the chat was ended
 halfway or the gateway is asked to end with SIGTERM ("not known whether it worked"). There is one
 notification for each printer and question, so repeats cannot flood the screen; another comes only if
-more happened than the last one said, such as a second try that worked. `printer_restart`, which is needed afterwards, has a card.
+more happened than the last one said, such as a second try that worked, or if the printer was
+restarted in between. `printer_restart`, which is needed afterwards, has a card.
 During Privacy Blackout and the lock nothing works, the emergency stop included; the notification
 says that it was not done.
 
@@ -134,8 +135,17 @@ arguments as letters, so `M600 EXTRUDER300` counts as a temperature too.
 
 The card says what the file itself asks for, and that macros run with values from the file and can
 move, heat or switch whatever the printer's owner wrote them to. For each macro, 6 at most, it shows
-how often it is called and the first call as it stands in the file, shortened if it is long
-(`... +12`: 12 more characters), with tabs written as `\t`. The printing time is marked as what a
+how often it is called and the first call as it stands in the file, with one space for any run of
+spaces and tabs, shortened if there is little room (`... +12`: 12 more characters). A file with a
+macro call longer than 120 characters is refused. If later calls are not the same, the row says so and
+how, and that part is never cut:
+
+```text
+2x SET_Z Z_ADJUST=0; later calls differ: Z_ADJUST from -2 to 0
+```
+
+An argument with other values than numbers is only named, `or none` means that some calls do not have
+it. Such files are not refused, because macros called for each layer with its number are ordinary. The printing time is marked as what a
 comment in the file says.
 
 It also says "written by the AI" if there is a record of that (by checksum, so also under another

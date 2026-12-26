@@ -29,10 +29,9 @@
 //! * **`OrcaSlicer`** (AGPL-3.0, run as a program): what version 2.5.4 writes for a Klipper
 //!   printer was looked at in files made from its own Voron profiles.
 
-use trellis_proto::printer_call::{
-    MAX_COMMAND_NAME, MAX_FIRST_CALL, MAX_OWN_COMMANDS, MacroCalls, PrintFile,
-};
+use trellis_proto::printer_call::{MAX_COMMAND_NAME, PrintFile};
 
+use super::calls::Calls;
 use super::config::PrinterLimits;
 use super::known::{self, Takes, Value};
 
@@ -46,6 +45,7 @@ pub struct Scanner {
     /// The printer's macros, if it could be asked.
     macros: Option<Vec<String>>,
     found: PrintFile,
+    calls: Calls,
     /// The command being read, without its comment.
     command: Vec<u8>,
     in_comment: bool,
@@ -66,6 +66,7 @@ impl Scanner {
             limits,
             macros,
             found: PrintFile::default(),
+            calls: Calls::default(),
             command: Vec::new(),
             in_comment: false,
             after_cr: false,
@@ -134,7 +135,10 @@ impl Scanner {
         match self.refused {
             Some(why) => Err(why),
             None if self.commands == 0 => Err("there are no commands in it".to_owned()),
-            None => Ok(self.found),
+            None => {
+                self.found.own_commands = self.calls.finish();
+                Ok(self.found)
+            }
         }
     }
 
@@ -186,15 +190,15 @@ impl Scanner {
                 }
                 arguments(&name, &pairs?, may)?;
             }
-            None => self.own(&name, line, pairs.is_ok())?,
+            None => self.own(&name, line, letters)?,
         }
         self.heights(&name, letters)
     }
 
     /// A command that is not a known one: a macro, or nothing Trellis lets through.
-    fn own(&mut self, name: &str, line: &[u8], readable: bool) -> Result<(), String> {
-        let letters = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
-        if name.len() > MAX_COMMAND_NAME || !name.bytes().all(letters) {
+    fn own(&mut self, name: &str, line: &[u8], letters: &[Argument]) -> Result<(), String> {
+        let plain = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+        if name.len() > MAX_COMMAND_NAME || !name.bytes().all(plain) {
             return Err("it has a command with a name that cannot be shown".to_owned());
         }
         match &self.macros {
@@ -207,31 +211,23 @@ impl Scanner {
             Some(_) => {}
             None => self.found.unchecked = true,
         }
-        if !readable {
-            return Err(format!("the arguments of {name} in it are not clear"));
-        }
-        let own = &mut self.found.own_commands;
-        if let Some(known) = own.iter_mut().find(|known| known.name == name) {
-            known.times = known.times.saturating_add(1);
-            return Ok(());
-        }
-        if own.len() >= MAX_OWN_COMMANDS {
-            return Err("it has more macros than a card can show".to_owned());
-        }
         let call = visible(unnumbered(line));
+        let begins = call.get(..name.len());
         // `M 600` is the same command, but is not what it looks like.
-        if !call.to_ascii_uppercase().starts_with(name) {
+        if !begins.is_some_and(|begins| begins.eq_ignore_ascii_case(name)) {
             return Err(format!("{name} in it is not written plainly"));
         }
-        let first: String = call.chars().take(MAX_FIRST_CALL).collect();
-        let more = call.len().saturating_sub(first.len());
-        own.push(MacroCalls {
-            name: name.to_owned(),
-            first,
-            more: u32::try_from(more).unwrap_or(u32::MAX),
-            times: 1,
-        });
-        Ok(())
+        if is_classic(name) {
+            // What stands between the name and the first letter would be in no argument.
+            let after = call.get(name.len()..).unwrap_or_default().trim_start();
+            if !after.is_empty() && !after.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                return Err(format!("the arguments of {name} in it are not clear"));
+            }
+            return self.calls.add(name, &call, letters);
+        }
+        // As it is written: a macro sees small letters too.
+        let given = pairs(&String::from_utf8_lossy(line), name)?;
+        self.calls.add(name, &call, &given)
     }
 
     fn temperatures(
@@ -332,7 +328,7 @@ const LONE_CR: &str = "there is a carriage return in it that does not end a line
 type Argument = (String, String);
 
 /// `text` as a number, if it is digits with at most one point and a minus before them.
-fn plain_number(text: &str) -> Option<f64> {
+pub(super) fn plain_number(text: &str) -> Option<f64> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let plain = digits.bytes().all(|b| b.is_ascii_digit() || b == b'.');
     let some = digits.bytes().any(|b| b.is_ascii_digit());
@@ -439,11 +435,14 @@ fn unnumbered(line: &[u8]) -> &[u8] {
     }
 }
 
-/// `line` as printable ASCII, so that everything in it can be seen.
+/// `line` as printable ASCII, so that everything in it can be seen. Any run of spaces and tabs is
+/// one space, so that nothing is pushed out of sight.
 fn visible(line: &[u8]) -> String {
     let mut text = String::new();
     for byte in line {
         match byte {
+            b' ' | b'\t' if text.ends_with(' ') => {}
+            b'\t' => text.push(' '),
             b'\\' => text.push_str("\\\\"),
             b' '..=b'~' => text.push(char::from(*byte)),
             _ => text.extend(byte.escape_ascii().map(char::from)),
@@ -452,7 +451,7 @@ fn visible(line: &[u8]) -> String {
     text
 }
 
-/// The `KEY=value` arguments of the command `name` in `text`, without quotes. An error if there
+/// The `KEY=value` arguments of the command `name` in `text`, the keys in capitals, without quotes. An error if there
 /// is anything else and the command is not one of a letter and a number, which has other
 /// arguments.
 fn pairs(text: &str, name: &str) -> Result<Vec<Argument>, String> {
@@ -460,7 +459,10 @@ fn pairs(text: &str, name: &str) -> Result<Vec<Argument>, String> {
         .chars()
         .filter(|c| !matches!(c, '"' | '\'' | '\\'))
         .collect();
-    let after = plain.find(name).map(|at| at.saturating_add(name.len()));
+    let after = plain
+        .to_ascii_uppercase()
+        .find(name)
+        .map(|at| at.saturating_add(name.len()));
     let rest = after
         .and_then(|after| plain.get(after..))
         .unwrap_or_default();
@@ -469,7 +471,7 @@ fn pairs(text: &str, name: &str) -> Result<Vec<Argument>, String> {
     for word in rest.split_whitespace() {
         match word.split_once('=') {
             Some((key, value)) if !key.is_empty() && !value.contains('=') => {
-                pairs.push((key.to_owned(), value.to_owned()));
+                pairs.push((key.to_ascii_uppercase(), value.to_owned()));
             }
             _ if classic => {}
             _ => return Err(format!("the arguments of {name} in it are not clear")),

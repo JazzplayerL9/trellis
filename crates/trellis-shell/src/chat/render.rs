@@ -1012,7 +1012,7 @@ mod tests {
     #[test]
     fn the_fullest_print_card_fits_a_laptop() -> Result<(), TextError> {
         use trellis_proto::printer_call::{
-            MAX_FIRST_CALL, MAX_OWN_COMMANDS, MacroCalls, Origin, PrintFile, PrinterAct,
+            Differing, MAX_FIRST_CALL, MAX_OWN_COMMANDS, MacroCalls, Origin, PrintFile, PrinterAct,
             PrinterCall,
         };
         use trellis_proto::workshop_call::{FileContent, WorkshopCall, WorkshopStep};
@@ -1021,9 +1021,20 @@ mod tests {
         let own = MacroCalls {
             name: "TIMELAPSE_TAKE_FRAME".to_owned(),
             first: format!("{:X<MAX_FIRST_CALL$}", "TIMELAPSE_TAKE_FRAME "),
-            more: 9000,
             times: 1200,
+            differing: Vec::new(),
+            respelled: false,
         };
+        // One of them is called for each layer.
+        let mut own_commands = vec![own; MAX_OWN_COMMANDS];
+        if let Some(own) = own_commands.first_mut() {
+            own.first = "TIMELAPSE_TAKE_FRAME LAYER=1".to_owned();
+            own.differing = vec![Differing {
+                name: "LAYER".to_owned(),
+                range: Some(["1", "1200"].map(str::to_owned)),
+                sometimes: false,
+            }];
+        }
         let act = PrinterAct::Print {
             file: "trellis/lamp foot, upper half_0.2mm_ABS_4h12m.gcode".to_owned(),
             content: FileContent {
@@ -1033,7 +1044,7 @@ mod tests {
             does: PrintFile {
                 nozzle: Some(245),
                 bed: Some(100),
-                own_commands: vec![own; MAX_OWN_COMMANDS],
+                own_commands,
                 unchecked: false,
             },
             origin: Origin::Stored,

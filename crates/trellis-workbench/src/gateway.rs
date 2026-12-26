@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
+use trellis_proto::printer_call::PrinterAct;
 
 use crate::approval::{Action, Approver, Decision, NOT_APPROVED, NOT_AVAILABLE, ProposedCall};
 use crate::files::{self, ProjectFiles, Step};
@@ -212,7 +213,11 @@ impl<A: Approver + Send> Gateway<A> {
             return Err(NONE.to_owned());
         };
         let printers = self.printers.as_ref().ok_or(NONE)?;
-        printers.carry_out(&plan).await.map(Reply::done)
+        let done = printers.carry_out(&plan).await;
+        if matches!(plan.call.act, PrinterAct::Restart) {
+            self.teller.restarted(&plan.call.printer);
+        }
+        done.map(Reply::done)
     }
 
     /// The configured printer that `arguments` name.

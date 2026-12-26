@@ -22,6 +22,7 @@
 //! * **Moonraker**, **Klipper**: see [`moonraker`] and [`mod@gcode`].
 
 pub mod act;
+mod calls;
 pub mod config;
 pub mod dial;
 pub mod gcode;

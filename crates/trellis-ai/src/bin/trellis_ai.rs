@@ -381,7 +381,8 @@ fn workshop_store(
     match which {
         Which::Auto | Which::Continue => {}
         Which::New => {
-            // First, because it is refused while a question there is being answered.
+            // First, so that no old conversation goes on about a design that is gone. A question
+            // that is still being answered does not hold it up: in a workshop chat it has no lock.
             forget(&store)?;
             trellis_workbench::start_afresh(project)?;
         }

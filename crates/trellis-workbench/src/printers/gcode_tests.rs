@@ -1,5 +1,7 @@
 //! Tests of reading a print file.
 
+use trellis_proto::printer_call::{MAX_ARGUMENTS, MAX_FIRST_CALL, MAX_OWN_COMMANDS, MacroCalls};
+
 use super::*;
 
 fn macros() -> Vec<String> {
@@ -54,8 +56,9 @@ fn a_sliced_file_is_understood() {
     let own = [start, "M600", "LINE_PURGE", "PRINT_END"].map(|first| MacroCalls {
         name: first.split(' ').next().unwrap_or_default().to_owned(),
         first: first.to_owned(),
-        more: 0,
         times: 1,
+        differing: Vec::new(),
+        respelled: false,
     });
     let mut wanted = PrintFile {
         nozzle: Some(241),
@@ -227,6 +230,10 @@ fn what_could_be_read_in_two_ways_is_refused() {
         "G28 ;a\u{8}\n",
         "M 600",
         "M\t600",
+        "M600 5 X1",
+        "M600 =5",
+        "M600*33",
+        "START A,B=1",
         "\u{fc}",
         "",
         "; only a comment",
@@ -257,29 +264,83 @@ fn the_nozzle_never_goes_below_the_bed() {
     }
 }
 
-/// The words are the file's own: its letters, and what cannot be seen made visible.
+/// The words are the file's own: its letters, and nothing pushed out of sight.
 #[test]
 fn the_first_call_of_a_macro_is_kept_as_it_is_written() {
-    let long = format!("Line_Purge A={}", "x".repeat(200));
-    let text = format!(
-        "N12 print_start\tBED=60 X='\\' ; and more\r\nPRINT_START BED=70\nn1Print_Start\n{long}\n"
-    );
-    let own = scan(&text)
-        .map(|found| found.own_commands)
-        .unwrap_or_default();
-    let start = MacroCalls {
-        name: "PRINT_START".to_owned(),
-        first: "print_start\\tBED=60 X='\\\\'".to_owned(),
-        more: 0,
-        times: 3,
+    let text = "N12 print_start\tBED=60 \t  X='\\' ; and more\r\nn1Line_Purge\n";
+    let own = scan(text).map(|found| found.own_commands);
+    let own: Vec<_> = own
+        .unwrap_or_default()
+        .into_iter()
+        .map(|own| own.first)
+        .collect();
+    assert_eq!(own, ["print_start BED=60 X='\\\\'", "Line_Purge"]);
+}
+
+#[test]
+fn a_macro_call_that_is_too_long_is_refused_and_padding_does_not_count() {
+    let long = |x: usize| format!("START A={}", "x".repeat(x));
+    let room = MAX_FIRST_CALL - "START A=".len();
+    assert!(scan(&long(room)).is_ok());
+    // A later call as well.
+    assert!(scan(&format!("START A=1\n{}", long(room + 1))).is_err());
+    let padded = scan(&format!(
+        "START{}A=1{}B=2",
+        " ".repeat(300),
+        "\t ".repeat(300)
+    ));
+    let first = padded
+        .ok()
+        .and_then(|found| found.own_commands.into_iter().next());
+    assert_eq!(first.map(|own| own.first), Some("START A=1 B=2".to_owned()));
+}
+
+#[test]
+fn later_calls_of_a_macro_are_compared() {
+    let say = |text: &str| {
+        let found = scan(text)
+            .map(|found| found.own_commands)
+            .unwrap_or_default();
+        let own = found.into_iter().next().map(|own| {
+            let differing = own.differing.into_iter().map(|d| {
+                let range = d.range.map_or_else(String::new, |range| range.join(".."));
+                format!("{}:{range}:{}", d.name, d.sometimes)
+            });
+            (
+                own.times,
+                own.respelled,
+                differing.collect::<Vec<_>>().join(" "),
+            )
+        });
+        own.unwrap_or_default()
     };
-    let purge = MacroCalls {
-        name: "LINE_PURGE".to_owned(),
-        first: long.chars().take(MAX_FIRST_CALL).collect(),
-        more: 93,
-        times: 1,
-    };
-    assert_eq!(own, [start, purge]);
+    for (text, times, respelled, differing) in [
+        ("START Z=0\nSTART Z=0", 2, false, ""),
+        ("START Z=0\nSTART Z=-2", 2, false, "Z:-2..0:false"),
+        (
+            "START L=1 Z=5\nG28\nSTART L=3 Z=5\nSTART L=2 Z=5",
+            3,
+            false,
+            "L:1..3:false",
+        ),
+        ("START L=1\nSTART L=1 Z=-2", 2, false, "Z:-2..-2:true"),
+        ("START L=1 Z=-2\nSTART L=1", 2, false, "Z:-2..-2:true"),
+        ("START M=a\nSTART M=A", 2, false, "M::false"),
+        ("START M=1\nSTART M=x\nSTART M=2", 3, false, "M::false"),
+        // The last of two counts for Klipper; the card shows both.
+        ("START Z=0\nSTART Z=0 Z=-2", 2, false, "Z:-2..0:false"),
+        ("M600 X1\nm600 x-3 E", 2, false, "X:-3..1:false E::true"),
+        ("START A=1 B=2\nstart b=\"2\" A=1.0", 2, true, ""),
+    ] {
+        assert_eq!(
+            say(text),
+            (times, respelled, differing.to_owned()),
+            "{text}"
+        );
+    }
+    let many: String =
+        (0..=MAX_ARGUMENTS).fold(String::new(), |all, n| all + &format!("START K{n}=1\n"));
+    assert!(scan(&many).is_err());
 }
 
 #[test]
