@@ -33,5 +33,5 @@ moved as identical files; lock_screen.rs differs in imports only.
 
 **Done.** verify.sh exit 0 on the tip b12e125, 2127 tests, 0 failed (verify-b.log); the four new examples work, tray and notify on a private bus (examples.log). Second report handed back.
 
-**Next.** dev f4d00ed is merged into `pieces`; verify_at.sh pieces runs (-> verify-c.log). Then the third and last report, delete ~/.cache/tm/v and /tmp/pc.
+**Finished.** Merge c569590 (b12e125 + dev f4d00ed): verify.sh exit 0, 2267 tests, 0 failed (verify-c.log). Third and last report handed back; build copies deleted. Open: user decides tag, dependency list, publishing of packaging/arch; the lock comes in an install of its own; plan steps 2, 9, 11-14 not begun.
 TMPDIR must not be in a hidden folder: /tmp/pc. chat_panel_e2e and a tray stress test sometimes fail under load; the chat ones on the base too.

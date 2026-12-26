@@ -32,7 +32,7 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 2 | Screenshots with an area picker | after talking without a window | - | merge |
 | 2 | 3D printers in workshop chats | installed (f4d00ed, all checks passed, security review done) | dev, notes/workshop-printers.md | before use: SolidCraft under the real scope and seal; first real contact only with the owner beside the printer; then guided set-up |
 | 2 | Slicing with the user's own OrcaSlicer profiles | after printers | plans in notes/workshop-printers.md | security review |
-| 3 | Trellis usable in pieces | steps 1 to 5 installed (f4d00ed); 6 to 8 and 10 (drawing, tray, notifications, lock) tested, being joined with dev | wip/pieces, plans/pieces.md | merge and install on their own; owner decides on tag, dependency list, publishing |
+| 3 | Trellis usable in pieces | steps 1 to 5 installed (f4d00ed); 6 to 8 and 10 (drawing, tray, notifications, lock) in dev (cab265e, all checks passed), not installed | dev, plans/pieces.md | install with the owner present: lock, unlock by password and by finger, with a text console logged in; owner decides on tag, dependency list, publishing |
 | 3 | Animated demo for the README | done, in dev (f08bb11, all checks passed) | dev | visible on the front page after the next merge to main |
 | 3 | Easy by default: first start that sets itself up, one-command install, keyboard layout from the system, key sheet, Wi-Fi and Bluetooth, step counts in tests | audited | plans/easy-audit.md | - |
 | 3 | Calendar (local synced copy) | not started | plans/ai-data-safety.md | security review |
