@@ -512,3 +512,16 @@ Surveyed per Rule #5; notes are in the `//!` docs of `ai_conversation`. No code 
 | :--- | :--- | :--- |
 | **Home Assistant** (`homeassistant/helpers/chat_session.py`) | Apache-2.0 *(behavior reference only; zero code copied)* | A conversation ends after a fixed idle time (five minutes there) and never while it is in use. It is dropped without a word there; Trellis says so first and keeps the last one for a day. |
 | **Claude Code CLI reference** (`--continue`) | Documentation *(behavior reference only)* | Going on with the last conversation is one short option. |
+
+---
+
+## Lines in the terminal (`trellis_ai::terminal`, 2026-12-25)
+
+No code was copied.
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **`unicode-width`** (`github.com/unicode-rs/unicode-width`) | MIT OR Apache-2.0 *(dependency)* | How many columns a word takes, emoji sequences and combining accents included. |
+| **`terminal_size`** (`github.com/eminence/terminal-size`), through `clap`'s `wrap_help` | MIT OR Apache-2.0 *(dependency)* | `clap` wraps the `--help` texts of `trellis-ai` to the terminal. |
+| **`textwrap`** (`github.com/mgeisler/textwrap`) | MIT *(evaluated, not used)* | Wraps a complete text. A reply arrives in pieces, and code spans, code blocks and tables must stay whole, which would have to be built around it. |
+| **CommonMark 0.31** | CC-BY-SA 4.0 *(public documentation)* | What a fenced or indented code block, a code span and a list item is. |

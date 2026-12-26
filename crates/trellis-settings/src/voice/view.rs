@@ -278,10 +278,10 @@ fn talking(page: &mut VoicePage, ui: &mut Ui) {
         (false, true) => format!("The AI is told: \u{201c}{note}\u{201d}"),
         (false, false) => format!("The AI would be told: \u{201c}{note}\u{201d}"),
     };
-    ui.small(says);
-    ui.small(
-        "Tone only. Facts, warnings and approvals stay plain. It counts from your next message.",
-    );
+    ui.label(RichText::new(says).small().weak());
+    let limits = "It is told to keep facts, warnings and approvals plain. A change counts from \
+                  your next message.";
+    ui.label(RichText::new(limits).small().weak());
 }
 
 /// The way of talking as text to change.

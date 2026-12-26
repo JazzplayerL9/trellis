@@ -212,9 +212,10 @@ pub fn server_names(text: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
-/// The stdin line carrying `prompt` (`--input-format stream-json`), with [`CHAT_PROMPT`] in
-/// front of a new conversation's first one, and the user's `tone` in front of every one, so that
-/// switching it on or off counts from the next message.
+/// The stdin line carrying `prompt` (`--input-format stream-json`).
+///
+/// [`CHAT_PROMPT`] goes in front of a new conversation's first one, and the user's `tone` in front
+/// of every one, so that switching it on or off counts from the next message.
 #[must_use]
 pub fn stdin_line(prompt: &str, first: bool, tone: Option<&str>) -> String {
     let told: Vec<&str> = first

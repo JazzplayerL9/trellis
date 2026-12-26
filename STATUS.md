@@ -155,6 +155,7 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
+| README animation: `scripts/record-demo.sh` plays a storyboard (`crates/trellis-shell/examples/readme_demo`) in a headless desktop of its own and makes a GIF of the chat panel and `trellis-conjure` with real Claude; `--rehearse` uses a stand-in. Replies in a terminal break between words; the AI hears of covering windows only where they cover the widget | full `verify.sh`; 17 breaks caught; the frames looked at one by one | `aa882ee` |
 | Floating layout (`Super+F`): windows move, resize, stack and keep their places; `Super+Shift+Space` floats one window and puts it back | full `verify.sh`; 15 breaks caught; not tried on hardware | `f919536` |
 | The stay-awake cup is always on the bar: a click goes through the levels, a right click has levels, times, screen off and lock; stay-awake can end by itself (`trellis-awake on --for 1h`) | `bar-awake` be1623d |
 | Windows move, resize and swap with Super and the mouse (new crate `trellis-pointer`); primary selection shared with X11; pointer lock, confinement and relative motion; `xdg-activation` without focus stealing; `cursor-shape` | `daily-input` 6a7242a |

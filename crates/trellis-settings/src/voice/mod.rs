@@ -188,7 +188,6 @@ impl VoicePage {
 
     /// Chooses the voice called `name` and lets it be heard.
     pub fn choose(&mut self, name: &str) {
-        self.save_note();
         let title = self
             .voices
             .get(name)
@@ -261,7 +260,6 @@ impl VoicePage {
 
     /// Asks for a name; for a new one, nothing is suggested.
     pub fn ask_name(&mut self, naming: Naming) {
-        self.save_note();
         let name = match naming {
             Naming::Save => String::new(),
             Naming::Rename => self.active.name.clone(),

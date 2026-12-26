@@ -526,8 +526,8 @@ fn the_memory_command_lists_edits_and_erases() -> TestResult {
     assert_eq!(
         sb.memory_cmd(&["add", "I", "use", "metric", "units"])?
             .stdout,
-        "Kept for review as entry 1 (not used until you accept it: trellis-ai memory approve \
-         1): I use metric units\n"
+        "Kept for review as entry 1 (not used until you accept it: `trellis-ai memory approve \
+         1`): I use metric units\n"
     );
     sb.ask("panel-typed", "remember that I like tea")?;
     let listed = sb.memory_cmd(&["list"])?.stdout;

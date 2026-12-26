@@ -4,7 +4,9 @@ Trellis is a small Wayland desktop for Linux, written in Rust. It tiles your win
 an AI built in that you can ask about what is on your screen and that can arrange windows, open
 apps and change the volume for you. One key turns the AI off and keeps it off.
 
-![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
+![A desktop with one terminal. The chat panel opens, "Make me a countdown to 5 PM, top left" is typed, and a running countdown appears on the desktop. "Make it orange" turns it orange. Then trellis-conjure, typed in the terminal, adds a widget with processor and memory use.](./docs/screenshots/trellis-ai-demo.gif)
+
+*Asking for small desktop widgets, in the chat panel and in a terminal. The answers are Claude's own; waiting time is shortened.*
 
 > **State: an experiment that is used every day, on one laptop** (Arch Linux).
 > The tiling desktop, bar, launcher, lock screen and in-place upgrades work there. The AI
@@ -39,6 +41,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
 - **The everyday parts:** launcher, notifications, volume and brightness display, system tray,
   lock screen with fingerprint, idle lock, stay-awake, startup programs, X11 apps, and a
   wallpaper that changes at sunset.
+
+![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
 
 ![The chat panel answering a question](./docs/screenshots/trellis-chat-panel.png)
 
@@ -202,7 +206,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
-| Widgets made by the AI (`trellis-conjure`) | Tested, with a stand-in for the AI; new |
+| Widgets made by the AI (`trellis-conjure`) | Used live with Claude; new |
 | Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
 | AI memory | Tested, not yet used with a real model; new |
 | Power menu | Tested, not yet used on hardware; new |

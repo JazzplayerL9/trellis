@@ -70,7 +70,7 @@ pub fn clean(text: &str) -> String {
 }
 
 /// Line breaks, control characters, and those that hide or reorder text.
-const fn is_hidden(c: char) -> bool {
+fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
