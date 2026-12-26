@@ -69,8 +69,10 @@ pub fn confine(from: At, to: At, regions: &[Region]) -> At {
     let step = (way.0 / steps, way.1 / steps);
     let mut at = from;
     let mut slid = false;
-    let mut done = 0.0;
-    while done < steps {
+    for done in 0..MOST_STEPS {
+        if f64::from(done) >= steps {
+            break;
+        }
         let across = (at.0 + step.0, at.1);
         let down = (at.0, at.1 + step.1);
         let both = (across.0, down.1);
@@ -82,7 +84,6 @@ pub fn confine(from: At, to: At, regions: &[Region]) -> At {
             }
             None => return at,
         }
-        done += 1.0;
     }
     // Without rounding errors from the steps if nothing was in the way.
     if slid || !inside(to) { at } else { to }
