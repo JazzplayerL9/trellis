@@ -1284,6 +1284,8 @@ pub struct AiConfig {
     pub workflow: crate::ai_workflow_config::AiWorkflowConfig,
     /// What it remembers between conversations (`[ai.memory]`).
     pub memory: crate::ai_memory_config::AiMemoryConfig,
+    /// Whether it may look things up on the web (`[ai.web]`).
+    pub web: crate::ai_web_config::AiWebConfig,
 }
 
 impl Default for AiConfig {
@@ -1298,6 +1300,7 @@ impl Default for AiConfig {
             voice: crate::ai_voice_config::AiVoiceConfig::default(),
             workflow: crate::ai_workflow_config::AiWorkflowConfig::default(),
             memory: crate::ai_memory_config::AiMemoryConfig::default(),
+            web: crate::ai_web_config::AiWebConfig::default(),
         }
     }
 }

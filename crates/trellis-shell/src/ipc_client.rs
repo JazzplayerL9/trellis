@@ -223,7 +223,8 @@ async fn run_connection<F: Fn() + Send + Sync>(
                 | SupervisorEvent::Document(_)
                 | SupervisorEvent::Offer(_)
                 | SupervisorEvent::OfferGone(_)
-                | SupervisorEvent::DocumentOpened { .. } => {}
+                | SupervisorEvent::DocumentOpened { .. }
+                | SupervisorEvent::Web(_) => {}
             }
         }
     }

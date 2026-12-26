@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use trellis_ai::desktop::LiveDesktop;
 use trellis_ai::mcp_server::McpServer;
+use trellis_ai::web_tool::WebOffer;
 use trellis_mcp::jsonrpc::MAX_MESSAGE_BYTES;
 use trellis_proto::ActionGroup;
 use trellis_proto::confirm::QUESTION_ENV;
@@ -38,6 +39,12 @@ struct Cli {
     /// supervisor still refuses whatever the user's `[ai.actions]` leaves out.
     #[arg(long, value_delimiter = ',')]
     allow_actions: Vec<ActionGroup>,
+    /// Also offer `web_lookup`, which searches the web for what the user typed.
+    #[arg(long)]
+    web_lookup: bool,
+    /// Offer `web_lookup` and nothing else, not even looking at the desktop.
+    #[arg(long, conflicts_with_all = ["allow_actions", "web_lookup"])]
+    web_only: bool,
 }
 
 fn main() -> ExitCode {
@@ -72,7 +79,12 @@ fn serve(cli: &Cli) -> std::io::Result<()> {
     if let Some(program) = &cli.widget_program {
         desktop = desktop.with_widget_program(program.clone());
     }
-    let mut server = McpServer::with_actions(cli.allow_actions.clone());
+    let web = match (cli.web_only, cli.web_lookup) {
+        (true, _) => WebOffer::Only,
+        (false, true) => WebOffer::On,
+        (false, false) => WebOffer::Off,
+    };
+    let mut server = McpServer::with_actions(cli.allow_actions.clone()).with_web(web);
     let limit = u64::try_from(MAX_MESSAGE_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);

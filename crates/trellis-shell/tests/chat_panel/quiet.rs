@@ -54,6 +54,16 @@ impl Desk {
         assert!(wait_until(|| is(&self.chat())), "{what}: {:?}", self.chat());
     }
 
+    /// What was heard before does not come back. The panel tries again after two seconds if the
+    /// supervisor did not know yet that it may show something.
+    fn stays_wordless(&self) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            assert_eq!(self.chat().caption, None, "it does not come back");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// No window appeared and the keyboard is where it was.
     fn assert_out_of_the_way(&self, when: &str) {
         assert!(!self.h.is_open(), "{when}: no window");
@@ -106,6 +116,9 @@ fn it_listens_and_answers_without_a_window() -> TestResult {
     );
     h.close()?;
     assert!(h.note_focused(), "and afterwards");
+    // The marks are hidden while the panel is open; now they would be back.
+    thread::sleep(HOLD);
+    assert_eq!(desk.chat(), ChatPresence::default(), "it was seen");
     h.key(ENTER)?;
     assert!(wait_until(|| h.dir.join("note").exists()), "it is sent");
     let note = h.lines("note").concat();
@@ -285,8 +298,7 @@ fn the_lock_and_blackout_end_it_and_leave_no_word_in_the_bar() -> TestResult {
         assert_eq!(h.lines("mic").len(), n, "no recording meanwhile");
         if n == 1 {
             blackout()?;
-            thread::sleep(Duration::from_secs(1));
-            assert_eq!(desk.chat().caption, None, "it does not come back");
+            desk.stays_wordless();
         }
     }
     h.type_text("a")?;
@@ -294,8 +306,7 @@ fn the_lock_and_blackout_end_it_and_leave_no_word_in_the_bar() -> TestResult {
     if let Some(locker) = locker {
         locker.join().map_err(|_| "the locker panicked")??;
     }
-    thread::sleep(Duration::from_secs(1));
-    assert_eq!(desk.chat().caption, None, "it does not come back");
+    desk.stays_wordless();
     assert_eq!(h.lines("said"), Vec::<String>::new());
     h.assert_clean();
     Ok(())

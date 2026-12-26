@@ -204,6 +204,7 @@ mod tests {
             confirm_event: ConfirmEvent::Approved,
             approved: Some(Proposal::OpenDocument(
                 trellis_proto::documents::DocumentOffer {
+                    after_web: false,
                     document: trellis_proto::documents::Document {
                         path: "/home/me/Projects/a.docx".to_owned(),
                         app: "writer".to_owned(),

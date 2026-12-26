@@ -16,8 +16,13 @@ cargo fmt --all --check
 echo "==> cargo clippy (all targets, all features, -D warnings)"
 cargo clippy --workspace --all-targets --all-features $OFFLINE -- -D warnings
 
+# One package's tests cannot have cargo build another one's programs. With the variable set, a
+# test that needs them fails instead of being skipped.
+echo "==> cargo build (programs that tests run)"
+cargo build $OFFLINE -p trellis-sandbox -p trellis-web --bins
+
 echo "==> cargo test"
-cargo test --workspace $OFFLINE
+TRELLIS_PROGRAMS_BUILT=1 cargo test --workspace $OFFLINE
 
 echo "==> cargo doc (-D warnings)"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps $OFFLINE

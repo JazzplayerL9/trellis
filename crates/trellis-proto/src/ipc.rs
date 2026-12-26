@@ -16,6 +16,7 @@ use crate::error::ProtoError;
 use crate::power::{AudioState, PowerState};
 use crate::state::{PrivacyState, StateDelta, StateSnapshot, VoiceState, WmState};
 use crate::terminal_command::CommandRequest;
+use crate::web::WebEvent;
 use crate::workshop_call::WorkshopCall;
 
 /// Hard maximum byte length of any single IPC JSON frame (1 MiB, excluding trailing `\n`).
@@ -133,7 +134,7 @@ pub enum IpcRequest {
     PublishVoiceState(VoiceState),
     /// Publish what the AI chat does while its window is closed (shell role only). Refused with
     /// `privacy_blackout` or `session_locked` while either is on; both take back what was
-    /// published, and so does the end of the connection. Added in protocol 0.1.7.
+    /// published, and so does the end of the connection. Added in protocol 0.1.8.
     PublishChatPresence(crate::chat_presence::ChatPresence),
     /// Show the user a command to approve ([`ClientRole::AiActions`] only); answered with
     /// [`IpcResponse::Action`] once it is shown or refused, not when the user decides. Added in
@@ -174,6 +175,18 @@ pub enum IpcRequest {
         /// nothing can be allowed for longer than once.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chat: Option<String>,
+        /// What of the user's messages a web lookup for this question may use, the question
+        /// itself first: see [`crate::web`]. Empty if that one was not typed. Added in protocol
+        /// 0.1.7, like [`Self::WebLookup`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        typed: Vec<String>,
+    },
+    /// Look something up on the web for the user ([`ClientRole::AiActions`] only); answered with
+    /// [`IpcResponse::Action`] when it is done, which may take minutes. It says for which
+    /// question and nothing else: what is looked up is in [`Self::ShowOffers`].
+    WebLookup {
+        /// The token of the question.
+        question: String,
     },
     /// The conversation is over although its question goes on: what the user allowed for it ends
     /// ([`ClientRole::Shell`] only, on the connection that sent [`Self::ShowOffers`]). Added in
@@ -254,6 +267,8 @@ pub enum SupervisorEvent {
         /// The file's name, without its folder.
         name: String,
     },
+    /// What a web lookup is doing. Sent like [`Self::Offer`].
+    Web(WebEvent),
     /// Notice sent immediately before the supervisor disconnects a client due to Privacy Blackout.
     PrivacyBlackoutDisconnect,
 }

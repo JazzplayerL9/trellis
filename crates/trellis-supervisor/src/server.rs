@@ -19,7 +19,7 @@ use crate::broker::presence::Owner;
 
 use crate::actions::ServingLink;
 use crate::broker::{SupervisorBroker, denied};
-use crate::confirm::{Asking, ConfirmingPanel};
+use crate::confirm::{Asking, ConfirmingPanel, ShownQuestion};
 use crate::error::SupervisorError;
 use crate::role_verify::RoleVerifier;
 
@@ -398,8 +398,20 @@ async fn respond(
             let owner = *session.chat.get_or_insert_with(Owner::unique);
             broker.publish_chat_presence(role, chat, owner).await
         }
-        (IpcRequest::ShowOffers { question, chat }, ClientRole::Shell) => {
-            match broker.show_offers(question, chat).await {
+        (
+            IpcRequest::ShowOffers {
+                question,
+                chat,
+                typed,
+            },
+            ClientRole::Shell,
+        ) => {
+            let shown = ShownQuestion {
+                token: question,
+                chat,
+                typed,
+            };
+            match broker.show_offers(shown).await {
                 Ok(panel) => {
                     session.confirming = Some(panel);
                     IpcResponse::Ok

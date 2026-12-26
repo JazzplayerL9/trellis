@@ -211,6 +211,14 @@ impl Desktop for LiveDesktop {
         self.widget_tool(snapshot, tool, args)
     }
 
+    fn web_lookup(&mut self) -> ActionResult {
+        let question = self.question.clone().unwrap_or_default();
+        self.runtime.block_on(trellis_client::web_lookup(
+            &self.supervisor_socket,
+            question,
+        ))
+    }
+
     fn apps(&mut self) -> Vec<InstalledApp> {
         list_apps(&application_dirs())
     }

@@ -24,6 +24,7 @@
 //! | [`confirm`], `card` | what the AI proposes: the user's decision, how it is shown |
 //! | [`listen`], `listening` | push to talk: recording, local recognition; its place in the panel |
 //! | `hold` | talking approves nothing |
+//! | [`typed`], `web_notes` | web lookups: what the user typed for one, what they see of it |
 //! | [`voice`] | speaking replies (`[ai.voice]`), with the built-in voice or a command |
 //! | [`workshop`] | `/workshop FOLDER` and `/chat`: which kind of conversation this is |
 //! | [`sentences`], [`resident`] | sentences of a reply as they complete; the `trellis-speak` process |
@@ -51,7 +52,7 @@
 
 pub mod app;
 mod card;
-pub mod clean;
+pub use trellis_proto::clean_text as clean;
 pub mod confirm;
 pub mod control;
 pub mod editor;
@@ -77,7 +78,9 @@ pub mod sentences;
 mod settings;
 pub mod thread;
 mod thread_bar;
+pub mod typed;
 pub mod voice;
+mod web_notes;
 pub mod workshop;
 
 pub use app::{ChatError, run_chat_panel};

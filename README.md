@@ -4,7 +4,9 @@ Trellis is a small Wayland desktop for Linux, written in Rust. It tiles your win
 an AI built in that you can ask about what is on your screen and that can arrange windows, open
 apps and change the volume for you. One key turns the AI off and keeps it off.
 
-![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
+![A desktop with one terminal. The chat panel opens, "Make me a countdown to 5 PM, top left" is typed, and a running countdown appears on the desktop. "Make it orange" turns it orange. Then trellis-conjure, typed in the terminal, adds a widget with processor and memory use.](./docs/screenshots/trellis-ai-demo.gif)
+
+*Asking for small desktop widgets, in the chat panel and in a terminal. The answers are Claude's own; waiting time is shortened.*
 
 > **State: an experiment that is used every day, on one laptop** (Arch Linux).
 > The tiling desktop, bar, launcher, lock screen and in-place upgrades work there. The AI
@@ -40,6 +42,8 @@ apps and change the volume for you. One key turns the AI off and keeps it off.
   lock screen with fingerprint, idle lock, stay-awake, startup programs, X11 apps, and a
   wallpaper that changes at sunset.
 
+![Three terminals tiled by Trellis, with the bar on top](./docs/screenshots/trellis-desktop-tiling.png)
+
 ![The chat panel answering a question](./docs/screenshots/trellis-chat-panel.png)
 
 ## Install
@@ -73,7 +77,7 @@ place of `Super`:
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
     trellis-workbench-mcp \
-    trellis-sandbox-exec trellis-boot-guard trellis-rescue-tui; do
+    trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
     sudo install -Dm755 "target/release/$bin" "/usr/bin/$bin"
 done
 sudo install -Dm755 -t /usr/bin systemd/trellis-session systemd/trellis-reload
@@ -93,6 +97,7 @@ sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
 | `xorg-xwayland` | X11 apps. |
 | `wireplumber`, `brightnessctl`, `playerctl` | Volume, brightness and media keys. |
 | `upower`, `power-profiles-daemon` | Battery and power profile in the bar. |
+| `curl` | Opening a web page for the AI whose address you typed. |
 | `fprintd` | Unlocking with a fingerprint. |
 | `claude`, `agy`, or a llama.cpp server | The AI: Claude Code, Google's Antigravity CLI, or a model of your own. |
 
@@ -198,7 +203,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | System tray | Icons seen working on hardware; menus and clicks only tested |
 | `trellis-ai` with Claude (windows, screenshots) | Tried live; the other providers are not |
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
-| Widgets made by the AI (`trellis-conjure`) | Tested, with a stand-in for the AI; new |
+| Widgets made by the AI (`trellis-conjure`) | Used live with Claude; new |
 | Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
 | AI memory | Tested, not yet used with a real model; new |
 | Power menu | Tested, not yet used on hardware; new |
@@ -296,6 +301,13 @@ name. SolidCraft needs [an entry in `mcp.toml`](./docs/CONFIGURATION.md#mcp-serv
 
 `gemini` is a plain chat: it gets your words only, no window list, no screenshots and no actions.
 
+**Looking things up on the web** is off by default ([`[ai.web]`](./docs/CONFIGURATION.md#web-lookups)). If you turn it on, the AI can
+have Trellis search for what you typed in the chat panel, or open a page whose address you typed. It cannot choose the
+words, so it cannot send away what it saw on your screen or remembers. The panel shows the words, where they went and the
+pages. What comes back is marked for the AI as text from strangers, and from then on, for the rest of that conversation, more of what
+it does asks you first and some is refused. That lowers the risk of a page that tries to steer it; it does not
+remove it: it can still give you a wrong answer.
+
 **What a widget can do.** The AI writes its script, so the script is treated as untrusted. It can
 read what widgets show (see above) and its own few stored values, nothing else: no files, network,
 programs, keyboard or window titles. Time, size and memory are limited. It could still show
@@ -305,12 +317,13 @@ widgets, or set `enabled = false` under `[conjure]` to hide them all.
 
 **What leaves your computer.** Your question goes to the provider that answers: Anthropic for
 `claude`, Google for `gemini`. What the AI looked at, the window list and screenshots, goes to
-`claude` only. With `local`, everything goes to the server address you configured,
+`claude` only. With web lookups on, your typed messages also go to the search you chose, and a site
+whose address you type sees a visit from you. With `local`, everything goes to the server address you configured,
 over plain HTTP. If the first provider is unavailable, the next in
 your list is asked, so remove those you do not want: `providers = ["claude"]`. Spoken replies are
 made on your computer. Trellis itself sends no usage data.
 
-`claude` gets no other tools: no files, no web, no commands of its own, none of your Claude Code settings.
+`claude` gets no other tools: no files, no web beyond those lookups, no commands of its own, none of your Claude Code settings.
 If a Claude Code update adds a tool Trellis does not know, Trellis stops that run. The web search
 of `gemini` cannot be turned off, which is why it is not shown the desktop.
 

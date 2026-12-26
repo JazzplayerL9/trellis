@@ -1,5 +1,6 @@
 //! The user's settings that decide what the panel may do: what the AI may ask the user about
-//! (`[ai.actions]`), `[ai.voice]` and `[ai.workflow]`.
+//! (`[ai.actions]`), whether it may look things up (`[ai.web]`), `[ai.voice]` and
+//! `[ai.workflow]`.
 //!
 //! They are read when the panel opens, for each question and each time the user starts to talk,
 //! so that a change in the file counts at once, as it does for `trellis-ai`, which reads the
@@ -34,6 +35,8 @@ pub(super) struct Settings {
     pub(super) idle_minutes: u16,
     /// The file could not be used.
     pub(super) broken: bool,
+    /// Web lookups are on (`[ai.web] search`).
+    pub(super) web: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +51,7 @@ impl Default for Settings {
             workflow: AiWorkflowConfig::default(),
             idle_minutes: AiConfig::default().idle_minutes,
             broken: true,
+            web: false,
         }
     }
 }
@@ -81,6 +85,7 @@ impl Settings {
             workflow: config.ai.workflow,
             idle_minutes: config.ai.idle_minutes,
             broken: false,
+            web: config.ai.web.is_on(),
         })
     }
 
@@ -89,9 +94,12 @@ impl Settings {
         self.idle_minutes = Self::read().idle_minutes;
     }
 
-    /// Whether the AI may ask the user about something: a command or a document.
+    /// Whether the AI may need the user's connection: to ask about a command or a document, or
+    /// for a web lookup.
     pub(super) fn asks(&self) -> bool {
-        self.actions.allows(ActionGroup::Terminal) || self.actions.allows(ActionGroup::Open)
+        self.web
+            || self.actions.allows(ActionGroup::Terminal)
+            || self.actions.allows(ActionGroup::Open)
     }
 
     /// Why the user cannot talk, if so.

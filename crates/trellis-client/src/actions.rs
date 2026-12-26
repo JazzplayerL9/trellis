@@ -23,6 +23,9 @@ use crate::{ClientError, converse};
 /// How long an action may take, waiting behind others included.
 pub const ACT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a web lookup may take. The supervisor ends it first; this is for one that hangs.
+const LOOKUP_TIMEOUT: Duration = Duration::from_mins(3);
+
 /// How long to wait for the user's decision. The supervisor ends the wait first; this is for
 /// one that hangs.
 const DECISION_TIMEOUT: Duration = OFFER_LIFETIME.saturating_add(ACT_TIMEOUT);
@@ -59,6 +62,16 @@ pub async fn propose(socket: &Path, question: String, command: String) -> Action
 /// As for [`act`].
 pub async fn open_document(socket: &Path, question: String, what: OpenRequest) -> ActionResult {
     request(socket, IpcRequest::OpenDocument { question, what }).await
+}
+
+/// Asks the supervisor at `socket` to look up on the web what the user typed for `question`, and
+/// waits. The summary is what was found, marked as text from strangers. See
+/// [`trellis_proto::web`].
+///
+/// # Errors
+/// As for [`act`].
+pub async fn web_lookup(socket: &Path, question: String) -> ActionResult {
+    request_for(socket, IpcRequest::WebLookup { question }, LOOKUP_TIMEOUT).await
 }
 
 /// Asks the user, through the supervisor at `socket`, about `call`, a step of the workshop chat
@@ -113,7 +126,11 @@ fn unreachable_desktop(err: &ClientError) -> ActionError {
 }
 
 async fn request(socket: &Path, request: IpcRequest) -> ActionResult {
-    match converse(socket, &[hello(), request], ACT_TIMEOUT, |event| {
+    request_for(socket, request, ACT_TIMEOUT).await
+}
+
+async fn request_for(socket: &Path, request: IpcRequest, limit: Duration) -> ActionResult {
+    match converse(socket, &[hello(), request], limit, |event| {
         Ok(outcome(event))
     })
     .await
