@@ -26,12 +26,11 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
+use trellis_proto::runtime_paths::write_private_atomic;
 
 use crate::awake_reload::HOLD_TIMEOUT;
 use crate::logind::LogindBus;
-use crate::stay_awake::{
-    InhibitCall, SleepBlocker as _, ThreadedSleepBlocker, read_capped, write_private_atomic,
-};
+use crate::stay_awake::{InhibitCall, SleepBlocker as _, ThreadedSleepBlocker, read_capped};
 
 /// What the lock covers.
 pub const POWER_KEY_WHAT: &str = "handle-power-key";

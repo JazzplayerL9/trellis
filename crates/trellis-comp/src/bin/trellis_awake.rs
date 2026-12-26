@@ -1,10 +1,11 @@
 //! # `trellis-awake` — keep Trellis Desktop awake on demand
 //!
-//! `trellis-awake [on | sleep | off | toggle | toggle-sleep | status]` asks the running
+//! `trellis-awake [on | sleep | off | toggle | toggle-sleep | blank | lock | status]`, with
+//! `--for 1h` after `on` or `sleep` for a level that ends by itself, asks the running
 //! compositor to hold off automatic idle actions (`on`), and also suspend and lid-close sleep
 //! (`sleep`), or reports what is keeping the machine awake (`status`, the default).
 //!
-//! It owns nothing itself: it writes a one-word trigger file into the private
+//! It owns nothing itself: it writes a one-line trigger file into the private
 //! `$XDG_RUNTIME_DIR/trellis/` directory and reads back the status file the compositor
 //! writes, both through [`trellis_comp::stay_awake::run_cli`]. The compositor holds the
 //! `systemd-logind` inhibitor, so it ends with the session, never with this command.
@@ -13,7 +14,7 @@ use std::io::Write as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
-/// How long to wait for the compositor (it polls every 250 ms).
+/// How long to wait for the compositor (it looks at least every 250 ms).
 const WAIT: Duration = Duration::from_secs(3);
 
 fn main() -> ExitCode {
