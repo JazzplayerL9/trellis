@@ -170,13 +170,22 @@ impl PrintFile {
             })
     }
 
-    fn describe(&self, by_ai: Option<bool>, card: &mut CardText) {
+    fn describe(&self, by_ai: Option<bool>, minutes: Option<u32>, card: &mut CardText) {
         let by = match by_ai {
-            Some(true) => "the AI, in this project",
-            Some(false) => "not the AI",
-            None => "not known; it could be the AI",
+            Some(true) => "by the AI",
+            Some(false) => "not by the AI",
+            None => "not known, maybe by the AI",
         };
-        card.facts.push(("Written by", by.to_owned()));
+        let mut written = by.to_owned();
+        if let Some(minutes) = minutes {
+            let (hours, minutes) = (minutes / 60, minutes % 60);
+            // Whoever made the file can write anything into its comments.
+            let _ = write!(
+                written,
+                "; a comment in it says it takes {hours} h {minutes} min"
+            );
+        }
+        card.facts.push(("Written", written));
         let degrees = |most: Option<u16>| most.map_or_else(|| "?".to_owned(), |c| format!("{c} C"));
         let mut heat = match (self.nozzle, self.bed) {
             (None, None) => "not said in the file".to_owned(),
@@ -303,7 +312,7 @@ impl PrinterCall {
                     let old = format!("a file of {old} bytes, which is lost");
                     card.facts.push(("Replaces there", old));
                 }
-                does.describe(*by_ai, card);
+                does.describe(*by_ai, None, card);
                 card.warnings
                     .push("This only stores the file. Printing it asks again.");
             }
@@ -313,15 +322,10 @@ impl PrinterCall {
                 by_ai,
                 ..
             } => {
-                if let Some(minutes) = minutes {
-                    let time = format!("about {} h {} min", minutes / 60, minutes % 60);
-                    card.facts.push(("Takes, says a comment in the file", time));
-                }
-                does.describe(*by_ai, card);
+                does.describe(*by_ai, *minutes, card);
                 card.warnings.push(
                     "It heats and moves by itself until it is done. Look that the bed is empty, \
-                     and stay near. Trellis checked the temperatures in the file, not its moves \
-                     or the printer's macros.",
+                     and stay near. Trellis did not check its moves or the printer's macros.",
                 );
             }
             PrinterAct::Pause { job } => {
@@ -540,8 +544,10 @@ mod tests {
                 "nozzle 245 C, bed ?; macros may heat further",
             ),
             (&[], "nozzle 245 C, bed ?"),
-            (&[], "about 2 h 15 min"),
-            (&[], "the AI, in this project"),
+            (
+                &[],
+                "by the AI; a comment in it says it takes 2 h 15 min",
+            ),
         ] {
             let card = call(print("lamp.gcode", own)).card_text();
             assert_eq!(card.title, "Start this print now?");
@@ -560,7 +566,7 @@ mod tests {
         };
         assert!(warnings(heat(60)).concat().contains("burn"));
         assert_eq!(warnings(heat(0)), Vec::<&str>::new());
-        assert!(warnings(print("a", &[])).concat().contains("not its moves"));
+        assert!(warnings(print("a", &[])).concat().contains("did not check its moves"));
     }
 
     #[test]
