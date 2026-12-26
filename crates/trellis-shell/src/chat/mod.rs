@@ -73,6 +73,8 @@ pub mod resident;
 pub mod runner;
 pub mod sentences;
 mod settings;
+pub mod thread;
+mod thread_bar;
 pub mod voice;
 pub mod workshop;
 

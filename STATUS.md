@@ -17,7 +17,10 @@ use on the laptop, and `cargo mutants` and Miri on the parts listed under Sessio
 Being built on branches, not in `dev`:
 
 - 3D printers in workshop chats, against stand-ins only
-- Conversations that end after 30 idle minutes, with a key to continue
+- Talking to the AI without its panel opening
+- Daily-driver track, in this order: moving and resizing with the mouse, primary selection and pointer constraints; screenshots of an area; screen sharing; configurable keys and keyboard layouts; touch and gestures, then fractional scaling
+- A plan for using Trellis in pieces, including standard protocols for workspaces and windows (`ext-workspace-v1`), so that the shell runs on other compositors
+- Web search for the AI
 
 ## Completed
 
@@ -58,6 +61,7 @@ On 2026-12-25, on the same laptop, the package of `658f4f1`:
 
 ### Not yet confirmed on hardware
 
+- Idle conversations across real sleep and a reload
 - Opening a folder in a terminal, Dolphin or Gwenview; the card with three buttons at the real scale; a folder synced by Insync
 - Workshop chats with SolidCraft and a real model; systemd scope, process namespace and the real SolidCraft together
 - Opening documents: the first card, an office file, a real old `.doc`, the focus, a stutter with files near 50 MiB
@@ -99,7 +103,6 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - Settings accepted without effect: `input.xkb_layout`, `input.three_finger_tag_swipe`, `tiling.focus_policy`, `tiling.warp_pointer`. `bar.enabled = false` does not hide the bar of `trellis-shell`.
 
 **Shell**
-- After making a widget the AI is told that windows cover it as soon as any window is on the workspace, also a small floating one elsewhere (`widgets/tool.rs`), and repeats that to the user. Seen in the README recording.
 - Tray: no SVG icons, tooltips, menu icons or shortcuts; no `org.freedesktop` watcher name; a hung app can stall updates for up to 2 s per call; apps started before the watcher exists may be missed.
 - Notifications: no sounds, SVG icons or inline reply; the history is lost when the shell restarts.
 - Note popup: no key repeat or paste.
@@ -150,7 +153,11 @@ checked. The full text of Session 19 and earlier is in the
 
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
-| README animation: `scripts/record-demo.sh` plays a storyboard (`crates/trellis-shell/examples/readme_demo`) in a headless desktop of its own and makes a GIF of the chat panel and `trellis-conjure` with real Claude; `--rehearse` uses a stand-in | frames looked at one by one; clippy and tests of `trellis-shell`; not the full `verify.sh` | branch `readme-demo` |
+| README animation: `scripts/record-demo.sh` plays a storyboard (`crates/trellis-shell/examples/readme_demo`) in a headless desktop of its own and makes a GIF of the chat panel and `trellis-conjure` with real Claude; `--rehearse` uses a stand-in | frames looked at one by one; full `verify.sh` | branch `readme-demo` |
+| Terminal output of `trellis-ai` and `trellis-conjure` breaks lines between words (`trellis_ai::terminal`) and shows a reply while it is written; code, paths and links are never cut, and a pipe gets the text as it was | on pseudoterminals of several widths, with a change of width; changes made on purpose were caught; full `verify.sh` | branch `readme-demo` |
+| The AI is told that windows cover a widget only if they do, at its actual place, wholly or partly | changes made on purpose were caught; full `verify.sh` | branch `readme-demo` |
+| Idle conversations: the next question after 30 idle minutes starts a new conversation, said beforehand; Ctrl+O continues the old one, kept for 24 hours. "For this chat" ends with it. Independent security review; two rare mix-ups with a terminal starting a conversation at the same time are open | full `verify.sh` on `a2a2f29`; 29 of 31 breaks caught, the other two cover for each other; not tried on hardware | `5379186` to `a2a2f29` |
+| Microphone tests: the CI failure of `2e8a302` was a flaw in the test (it counted other connections); letting go during a slow start is tested in every order now | full `verify.sh` | `a47c52d`, `6bf3e25` |
 | Opening things elsewhere: documents outside the two folders, and foot, kitty, Dolphin and Gwenview in a folder, each with a card that can allow the same application and folder for the rest of the chat; synced folders ask every time. Independent security review, its two code findings fixed | full `verify.sh` on `fbe98c9`; 50 breaks caught; not tried on hardware | `2310807` to `a452324` |
 | Workshop chats: `/workshop FOLDER` starts a separate chat with one project folder and a confined SolidCraft; overwriting, deleting and files that run by themselves need a card, old versions are kept. Two rounds of independent security review; its four low findings fixed. SolidCraft runs in a process namespace, because a child that ignores signals outlived the systemd scope | full `verify.sh` on `75fd52a`; real SolidCraft 0.72.0 in an isolated home; not tried on the desktop or with a real model | `45cce73`, `4c4233c`, `1b31261` |
 | Opening documents: the AI opens text, PDF and pictures in `~/Projects` and `~/TrellisWorkspace` after the user agreed once; office files, formulas and remote pictures get a card each time; programs, scripts and macros are refused. Three rounds of independent security review, all findings fixed | full `verify.sh`; all breaks of the last round (28) caught; not tried on hardware | `c8be900` to `1d75d51` |

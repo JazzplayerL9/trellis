@@ -20,6 +20,8 @@ pub enum Command {
     Stop,
     /// Start a new conversation.
     New,
+    /// Go on with the other conversation ([`super::thread`]).
+    Switch,
     /// Copy the newest reply.
     Copy,
     /// Insert the clipboard.
@@ -136,6 +138,7 @@ const fn control(sym: u32) -> Option<Command> {
         k::KEY_space => C::Talk,
         k::KEY_period => C::Stop,
         k::KEY_n | k::KEY_N => C::New,
+        k::KEY_o | k::KEY_O => C::Switch,
         k::KEY_c | k::KEY_C => C::Copy,
         k::KEY_v | k::KEY_V => C::Paste,
         k::KEY_a | k::KEY_A => C::Move(Motion::LineStart),

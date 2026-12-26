@@ -182,6 +182,8 @@ pub(super) struct App {
     view: View,
     theme: LiveTheme,
     pub(super) settings: Settings,
+    /// When [`Self::look_at_thread`] last looked.
+    pub(super) thread_seen: Option<Clock>,
     body: Arc<TextRenderer>,
     /// Loaded after the first frame, so looking the font up never delays opening.
     mono: Option<Arc<TextRenderer>>,
@@ -257,6 +259,9 @@ impl App {
         if let Err(why) = self.speaker.prepare(&self.settings.voice) {
             self.model.set_notice(&why);
         }
+        // Looked at before the first frame, which then says where a question goes.
+        self.thread_seen = None;
+        self.forget_old_threads();
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
@@ -435,6 +440,7 @@ impl App {
                 self.run = None;
                 self.model.run_ended(&why);
                 self.end_question_if_done();
+                self.show_thread();
             }
         }
     }
@@ -601,6 +607,11 @@ impl App {
         self.hold.settle(quiet, Instant::now());
     }
 
+    /// Whether a proposal waits.
+    pub(super) const fn has_card(&self) -> bool {
+        self.card.is_some()
+    }
+
     /// Whether a proposal waits, or did at some time since the user began to talk.
     pub(super) fn card_met_talk(&self) -> bool {
         self.card.is_some() || (self.card_gone.is_some() && self.card_gone >= self.talk_since)
@@ -616,7 +627,7 @@ impl App {
         });
     }
 
-    fn say(&mut self, notice: &str) {
+    pub(super) fn say(&mut self, notice: &str) {
         self.dirty = true;
         self.model.set_notice(notice);
     }
@@ -631,6 +642,9 @@ impl App {
         }
         // Before the new question is there: the card belongs to the old one.
         if self.model.phase() == Phase::Idle && !self.model.editor.text().trim().is_empty() {
+            if !self.thread_is_told() {
+                return;
+            }
             self.end_question();
         }
         let Some(ask) = self.model.submit() else {
@@ -801,6 +815,7 @@ impl App {
             Command::Talk => self.talk(Talk::Press),
             Command::Stop => self.click(Hit::Stop),
             Command::New => self.click(Hit::New),
+            Command::Switch => self.switch_thread(),
             Command::Copy => self.copy(None),
             Command::Paste => self.paste(),
             Command::MemoryUndo => self.memory(vec!["undo".to_owned()], None),
@@ -845,6 +860,7 @@ impl App {
                 self.talk(Talk::Press);
             }
             Hit::Unmute => self.unmute(),
+            Hit::Switch => self.switch_thread(),
             Hit::Copy(id) => self.copy(Some(id)),
             // Only for the command that is on screen now.
             Hit::Run(id) | Hit::ForChat(id) | Hit::Cancel(id) => {
@@ -1031,6 +1047,9 @@ impl App {
             let run = Hit::Run(card.id());
             card.drawn(now, self.areas.iter().any(|a| a.hit == run));
         }
+        if self.card.is_none() && !self.model.blackout() {
+            self.model.thread.shown();
+        }
         // From here the offer's note, as it reads now, is on its way to the screen.
         self.model.offer_painted(now);
         Ok(())
@@ -1090,14 +1109,12 @@ pub fn run_chat_panel(
         })
         .map_err(|e| ChatError::Loop(e.to_string()))?;
     app.on_signal(request);
+    app.forget_threads_hourly();
 
     let result = loop {
-        let offer = app.offer_wait();
+        let (offer, thread) = (app.offer_wait(), app.thread_wait());
         let wait = app.draw_if_due().or_else(|| app.idle_wait());
-        let wait = match (wait, offer) {
-            (Some(wait), Some(offer)) => Some(wait.min(offer)),
-            (wait, offer) => wait.or(offer),
-        };
+        let wait = [wait, offer, thread].into_iter().flatten().min();
         if let Err(err) = event_loop.dispatch(wait, &mut app) {
             break Err(ChatError::Loop(err.to_string()));
         }
@@ -1159,6 +1176,7 @@ fn connect(
         view: View::default(),
         theme: LiveTheme::new(trellis_proto::config::ThemeConfig::default()),
         settings: Settings::default(),
+        thread_seen: None,
         fonts: Fonts::new(Arc::clone(&body), Arc::clone(&body), 16.0, 1),
         body,
         mono: None,

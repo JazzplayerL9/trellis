@@ -17,8 +17,8 @@ impl Desk {
         let _ = std::fs::remove_file(&said);
         configure(&self.h.dir, config)?;
         self.h.type_text("no")?;
-        self.h.key(ENTER)?;
-        assert!(wait_until(|| self.h.lines("asked").len() == n), "asked");
+        let asked = || self.h.lines("asked").len() == n;
+        assert!(press_until(|| self.h.key(ENTER), asked), "asked");
         assert!(wait_until(|| token.exists()));
         thread::sleep(Duration::from_millis(500));
         assert!(self.h.is_open(), "all in the same panel");

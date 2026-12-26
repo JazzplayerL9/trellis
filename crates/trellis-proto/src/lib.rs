@@ -44,6 +44,7 @@
 //!   `cargo mutants`.
 
 pub mod ai_actions;
+pub mod ai_conversation;
 pub mod ai_events;
 pub mod ai_memory_config;
 pub mod ai_voice_config;

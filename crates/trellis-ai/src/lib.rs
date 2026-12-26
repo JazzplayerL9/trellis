@@ -31,6 +31,7 @@ pub mod chain;
 pub mod claude;
 pub mod conjure_cli;
 pub mod conjure_tools;
+pub mod conversations;
 pub mod desktop;
 pub mod desktop_client;
 pub mod events;
