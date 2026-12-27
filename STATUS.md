@@ -74,6 +74,7 @@ On 2026-12-26, on the same laptop, the package of `8583553`:
 
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
+- Qt programs (Dolphin, KeePassXC) dark after a fresh login, as chosen in KDE's settings; the portal starting anew at each login, in both directions
 - Programs other than Firefox keeping the screen on while they play; those that only know `org.freedesktop.ScreenSaver` cannot yet
 - Web lookups: a typed address, Stop, a spoken question refused
 - The stay-awake cup: click, menu, a time running out, across a reload

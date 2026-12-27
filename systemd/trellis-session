@@ -44,15 +44,46 @@ export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
 # by `trellis-comp --session`), so they survive reloads instead of being relaunched.
 export QT_WAYLAND_RECONNECT="${QT_WAYLAND_RECONNECT:-1}"
 
+# Qt programs look up colours, icons and fonts through a "platform theme", which they choose by
+# the desktop's name. They don't know Trellis and would all be light grey. With KDE's theme
+# plugin installed they follow the look chosen in KDE's settings, dark mode included.
+if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
+    # TRELLIS_QT_PLUGINS: for an unusual folder, and for the tests.
+    # shellcheck disable=SC2086
+    for plugins in ${TRELLIS_QT_PLUGINS:-/usr/lib/qt6/plugins /usr/lib64/qt6/plugins /usr/lib/*/qt6/plugins}; do
+        if [ -e "$plugins/platformthemes/KDEPlasmaPlatformTheme6.so" ]; then
+            export QT_QPA_PLATFORMTHEME=kde
+            # What a KDE theme brings along (its icons, for one) is kept here; KDE adds it too.
+            kdedefaults="${XDG_CONFIG_HOME:-$HOME/.config}/kdedefaults"
+            if [ -d "$kdedefaults" ]; then
+                export XDG_CONFIG_DIRS="$kdedefaults:${XDG_CONFIG_DIRS:-/etc/xdg}"
+            fi
+            break
+        fi
+    done
+fi
+
 # Every variable this session exports into systemd/D-Bus, so cleanup can remove them all.
 SESSION_VARS="WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION XDG_SESSION_TYPE \
 MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM QT_WAYLAND_RECONNECT ELECTRON_OZONE_PLATFORM_HINT \
 GDK_BACKEND SDL_VIDEODRIVER"
+for var in QT_QPA_PLATFORMTHEME XDG_CONFIG_DIRS; do
+    # Only those that are set: importing an unset one is an error.
+    if printenv "$var" >/dev/null; then SESSION_VARS="$SESSION_VARS $var"; fi
+done
 
 HAS_SYSTEMD_USER=0
 if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
     HAS_SYSTEMD_USER=1
 fi
+
+# The user's services outlive a logout, so the portal of the desktop before would go on answering
+# with that desktop's settings (light or dark, which program does what). It is started again by
+# the first program that asks.
+stop_portals() {
+    timeout 5 systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service \
+        plasma-xdg-desktop-portal-kde.service >/dev/null 2>&1 || true
+}
 
 cleanup() {
     if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
@@ -60,6 +91,7 @@ cleanup() {
         # DISPLAY is pushed by trellis-comp once XWayland is ready.
         # shellcheck disable=SC2086
         systemctl --user unset-environment $SESSION_VARS DISPLAY >/dev/null 2>&1 || true
+        stop_portals
     fi
 }
 
@@ -73,6 +105,10 @@ fi
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     # shellcheck disable=SC2086
     dbus-update-activation-environment --systemd $SESSION_VARS >/dev/null 2>&1 || true
+fi
+
+if [ "$HAS_SYSTEMD_USER" -eq 1 ]; then
+    stop_portals
 fi
 
 # Unlock KDE Wallet silently when logged in via SDDM/PAM (`pam_kwallet5`) so

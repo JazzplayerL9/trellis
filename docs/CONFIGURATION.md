@@ -856,6 +856,16 @@ values, and the macros your printer has, 6 different ones at most, as the card s
 a file of yours is refused, the answer names the command.
 You can still print it yourself.
 
+## Dark or light programs
+
+Trellis has no switch of its own yet; programs follow the desktop settings they know.
+
+- **GTK programs and browsers** ask the portal, which reads
+  `gsettings set org.gnome.desktop.interface color-scheme prefer-dark` (or `prefer-light`).
+- **Qt programs** follow the look chosen in KDE's settings if its theme plugin (package
+  `plasma-integration`) is installed: `trellis-session` then sets `QT_QPA_PLATFORMTHEME=kde`. A value
+  that is already set stays, for example `qt6ct`.
+
 ## Keys without an effect
 
 These keys are accepted, but nothing uses them yet:
