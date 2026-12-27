@@ -11,6 +11,7 @@ settings. A page that needs a manual is a wrong page.
 ## First: missing and hurting now
 | What | Today | Wanted |
 |---|---|---|
+| Sleep, then hibernate | the power menu's Sleep leaves it to logind (`SleepOperation=`: suspend-then-hibernate where possible). Closing the lid is logind's `HandleLidSwitch=`, plain suspend by default; the delay is `HibernateDelaySec=`; no setting for any of it | a settings page: what the lid, idle time and the menu do, separately for battery and mains (nothing, lock, sleep, sleep then hibernate, hibernate, off), and after how long it hibernates. Says so if hibernation isn't set up (swap, resume) instead of offering it |
 | Low battery warning | only the icon's colour at 20 %; a message only while stay-awake blocks sleep. At 2 % UPower acts | message at 20 % and 10 %, sleep or hibernate at 5 %, amounts can be set; never twice for one descent |
 | Sleep when idle | screen off and lock only; the laptop never sleeps by itself while open | after a time, separately for battery and mains; stay-awake and players respected |
 | Power mode by source | by hand only | balanced or fast on mains, saver at low battery; what the lid does; charge limit where the firmware has one |
