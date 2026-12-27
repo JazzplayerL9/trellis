@@ -25,6 +25,9 @@ Workaround for Brave: `--password-store=kwallet6` in `~/.config/brave-flags.conf
 - Qt programs choose their colours by the desktop's name and got none. `trellis-session` now sets `QT_QPA_PLATFORMTHEME=kde` if that plugin is installed.
 - Still to do: one switch for dark, light or by the time of day in Trellis' own settings, for GTK, Qt and the portal together, without KDE installed as well.
 
+## Found 2026-12-27: the same loss without a switch, from a terminal
+Shells kept by shpool get no `DBUS_SESSION_BUS_ADDRESS`. A Chromium browser started there (a clicked link is enough) turns D-Bus off, cannot reach the password store even with `--password-store`, and deletes every cookie it can't read. Reproduced with an empty profile. **Trellis has to pass the session's environment on to its terminals** (shpool's `forward_env`, or a config file of its own), and that comes before the setting below. Workaround: `forward_env` in `~/.config/shpool/config.toml`; it only helps new terminals.
+
 ## To build
 1. One setting, "Passwords are kept in": found by itself at first start (which store already holds the browser's key), KWallet, GNOME Keyring, or another Secret Service. Never changed silently afterwards.
 2. Trellis passes the choice to Chromium browsers and Electron programs, without changing other programs' files unasked. Compare: flags files (differ by distribution), the desktop entries Trellis starts, or offering the same key in both stores (needs the user's yes, it copies a secret).
