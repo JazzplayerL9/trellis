@@ -1,6 +1,6 @@
 # Trellis Desktop: tracker and hand-off
 
-Everything needed to continue Trellis from any computer, with any AI model or none. Updated 2026-12-26.
+Everything needed to continue Trellis from any computer, with any AI model or none. Updated 2026-12-27.
 This branch (`handoff`) holds the tracker, builders' notes, plans and release scripts. Finished code is in
 [`dev`](https://github.com/JazzplayerL9/trellis/tree/dev), stable code in `main`, unfinished code in the `wip/*` branches ([CODE.md](CODE.md)).
 
@@ -23,6 +23,7 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 1 | Talk to the AI without its window; profiles quiet, standard, silent | installed (f4d00ed, all checks passed, security review done) | dev, notes/voice.md | confirmed on the laptop 2026-12-26 (talking, typing meanwhile, approval announced); before any wake word: split the "keys are down" flag in chat/quiet.rs |
 | 1 | Web search for the AI, provider swappable, off by default | installed (cbc2750, all checks passed, security review done) | dev | typed search confirmed on the laptop 2026-12-26; later: tighten three small points (session file without a number, mark decided once per question, unreadable mark list) |
 | 1 | The AI configures Trellis: one card per change, undo, reset, history; same by command line | after web search | notes/ai-actions.md | security review |
+| 1 | Switching between Trellis and another desktop loses nothing. Bug: Chromium browsers are signed out by every switch, because they keep the key for their cookies elsewhere under Trellis | cause proven, workaround known; the setting is not built | plans/switching-desktops.md | security review (password stores); a real switch there and back |
 | 1 | Spoken questions may search the web: words shown or read back, a tap of the same keys confirms, never by voice or time-out | next to be built, first in line | notes/voice.md ("Later step") | security review |
 | 1 | Talk key ignored after the chat was opened by a click in the bar; the AI gets date and time with each message | installed (f833065, all checks passed, security review done), confirmed on the laptop 2026-12-26; later: warn only once about a request file that cannot be removed, for this and the stay-awake one | dev | done |
 | 2 | Stay-awake cup always in the bar; click cycles, right click has levels and timers | installed (c5e219a, all checks passed) | dev | try on hardware |
