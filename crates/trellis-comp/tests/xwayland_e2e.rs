@@ -17,6 +17,7 @@
 //!    is never waited for, because X11 clients need not redraw after a shrink).
 //! 7. X11 windows can be fullscreen, asked for before or after they map.
 //! 8. A floating X11 window is moved and resized with the mouse when it asks to be.
+//! 9. Typed keys reach the X11 window that has the focus, and no other.
 //!
 //! Both tests skip (pass trivially) when `Xwayland`, `xmessage`, or `kill` is not installed.
 
@@ -27,9 +28,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use smithay::backend::input::ButtonState;
 use smithay::reexports::x11rb::connection::Connection as _;
+use smithay::reexports::x11rb::protocol::Event;
 use smithay::reexports::x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux,
-    EventMask, PropMode, WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
+    ConnectionExt as _, CreateWindowAux, EventMask, PropMode, WindowClass,
 };
 use smithay::reexports::x11rb::rust_connection::RustConnection;
 use smithay::reexports::x11rb::wrapper::ConnectionExt as _;
@@ -983,5 +985,100 @@ fn an_x11_program_keeps_the_pointer_in_its_window() -> TestResult {
     server.handle_pointer_delta(100.0, 0.0)?;
     let (x, _) = server.state().pointer_position();
     assert!(x > right, "Super did not free the pointer: {x}");
+    Ok(())
+}
+
+/// evdev code of the letter A, and the X11 keycode it arrives as.
+const KEY_A: (u32, u8) = (30, 38);
+
+/// Gives window `class` the keyboard, types an A, and returns which windows of `client` got it
+/// and which were told to take the focus themselves (`WM_TAKE_FOCUS`).
+fn type_into(
+    fx: &mut Fixture,
+    client: &X11Client,
+    class: &str,
+) -> Result<(Vec<u32>, Vec<u32>), Box<dyn Error>> {
+    let id = x11_window(fx.server()?, class).ok_or("no such window")?.id;
+    let state = fx.server.as_mut().ok_or("torn down")?.state_mut();
+    state.core.focus_window(Some(id));
+    state.sync_keyboard_focus();
+    let _ = fx.pump_until(Duration::from_millis(200), |_| false)?;
+    for pressed in [true, false] {
+        let server = fx.server.as_mut().ok_or("torn down")?;
+        server.inject_evdev_key(KEY_A.0, pressed)?;
+        let _ = fx.pump_until(Duration::from_millis(100), |_| false)?;
+    }
+    let (mut typed, mut told) = (Vec::new(), Vec::new());
+    while let Some(event) = client.connection.poll_for_event()? {
+        match event {
+            Event::KeyPress(key) if key.detail == KEY_A.1 => typed.push(key.event),
+            Event::ClientMessage(message) => told.push(message.window),
+            _ => {}
+        }
+    }
+    Ok((typed, told))
+}
+
+/// `Xwayland` has the keys as soon as its surface has the keyboard, but gives them only to the
+/// window with the X11 input focus: a browser and a game could not be typed into.
+#[test]
+fn keys_reach_the_x11_window_with_the_focus() -> TestResult {
+    if !x11_tools_available() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-keys")?;
+    let client = X11Client::connect(&fx.display)?;
+    let mut ids = Vec::new();
+    for class in ["trellis-one", "trellis-two", "trellis-asks"] {
+        let id = client.open(class, false)?;
+        let keys = ChangeWindowAttributesAux::new().event_mask(EventMask::KEY_PRESS);
+        client.connection.change_window_attributes(id, &keys)?;
+        client.connection.flush()?;
+        let mapped = fx.pump_until(Duration::from_secs(10), |s| {
+            x11_window(s, class).is_some_and(|w| s.state().window_shm_buffer(w.id).is_some())
+        })?;
+        assert!(mapped, "{class}: {}", fx.windows_debug());
+        ids.push(id);
+    }
+    let [one, two, asks] = ids[..] else {
+        return Err("three windows".into());
+    };
+    // This one takes the focus itself when told (as Wine's windows do): no input hint, but
+    // the protocol.
+    let atom = |name: &[u8]| -> Result<u32, Box<dyn Error>> {
+        Ok(client.connection.intern_atom(false, name)?.reply()?.atom)
+    };
+    let (protocols, take) = (atom(b"WM_PROTOCOLS")?, atom(b"WM_TAKE_FOCUS")?);
+    let set = |property: u32, kind: AtomEnum, data: &[u32]| {
+        client
+            .connection
+            .change_property32(PropMode::REPLACE, asks, property, kind, data)
+            .map(|_| ())
+    };
+    set(protocols, AtomEnum::ATOM, &[take])?;
+    let input_hint = 1;
+    set(
+        AtomEnum::WM_HINTS.into(),
+        AtomEnum::WM_HINTS,
+        &[input_hint, 0, 0, 0, 0, 0, 0, 0, 0],
+    )?;
+    client.connection.flush()?;
+
+    assert_eq!(
+        type_into(&mut fx, &client, "trellis-one")?,
+        (vec![one], vec![])
+    );
+    assert_eq!(
+        type_into(&mut fx, &client, "trellis-two")?,
+        (vec![two], vec![])
+    );
+    assert_eq!(
+        type_into(&mut fx, &client, "trellis-asks")?,
+        (vec![], vec![asks])
+    );
+    assert_eq!(
+        type_into(&mut fx, &client, "trellis-one")?,
+        (vec![one], vec![])
+    );
     Ok(())
 }

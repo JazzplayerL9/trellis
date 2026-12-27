@@ -469,7 +469,7 @@ impl HeadlessWaylandState {
         }
         self.warn_about_undrawn_grabbers();
         let wanted = self.keyboard_layer();
-        let current = self.keyboard.current_focus();
+        let current = self.keyboard_surface();
         let holds = |s: &Option<WlSurface>| {
             s.as_ref()
                 .is_some_and(|s| self.layer_surfaces.iter().any(|ls| ls.wl_surface() == s))

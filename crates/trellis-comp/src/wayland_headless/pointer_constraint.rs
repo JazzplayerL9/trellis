@@ -176,7 +176,7 @@ impl HeadlessWaylandState {
     /// the part of it that is visible.
     fn focused_under_pointer(&self) -> Option<(WlSurface, Point<f64, Logical>, Rect)> {
         let focus = self.pointer.current_focus()?;
-        if self.keyboard.current_focus().as_ref() != Some(&focus) {
+        if self.keyboard_surface().as_ref() != Some(&focus) {
             return None;
         }
         let hit = self.hit_under_pointer()?;
@@ -238,7 +238,7 @@ impl HeadlessWaylandState {
     /// Brings constraints in line with where the pointer and the keyboard are. Called whenever
     /// one of them changes, and once per pump for what clients did.
     pub(super) fn refresh_constraint(&mut self) {
-        let keyboard = self.keyboard.current_focus();
+        let keyboard = self.keyboard_surface();
         if self
             .constraints
             .freed_from

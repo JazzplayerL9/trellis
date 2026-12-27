@@ -140,6 +140,7 @@ mod daylight_state;
 mod frame_pacing;
 mod fullscreen;
 mod idle_inhibit;
+mod keyboard_focus;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
@@ -162,6 +163,7 @@ pub use capture_protocol::{
 };
 pub(crate) use content::x11_rect;
 pub use frame_pacing::HIDDEN_FRAME_INTERVAL;
+pub use keyboard_focus::KeyboardFocus;
 pub use pointer_constraint::PointerMotion;
 pub(crate) use pointer_drag::DragRequest;
 pub use scene::{NodeKind, SceneNode, SceneSurface, SurfaceContent};
@@ -711,8 +713,9 @@ impl HeadlessWaylandState {
     /// Synchronizes `wl_keyboard`, `X11Wm` activation, and selection (clipboard, primary) focus
     /// with [`CompositorCore`]'s currently focused window.
     pub fn sync_keyboard_focus(&mut self) {
-        let focused_surface = if self.session_locked {
-            self.lock_surfaces.last().map(|ls| ls.wl_surface().clone())
+        let focus = if self.session_locked {
+            let lock = self.lock_surfaces.last();
+            lock.map(|ls| KeyboardFocus::Wayland(ls.wl_surface().clone()))
         } else {
             let focused_id = self.core.export_wm_state().focused_window_id;
             for x11 in self.x11_windows.values() {
@@ -725,29 +728,32 @@ impl HeadlessWaylandState {
             // keyboard over any window, and so does an `on_demand` one the user chose (the chat
             // panel); see `layer_shell`.
             let layer = self.keyboard_layer();
-            layer.or_else(|| {
+            layer.map(KeyboardFocus::Wayland).or_else(|| {
                 focused_id.and_then(|wid| {
                     self.toplevels
                         .values()
                         .find(|t| t.window_id == wid)
-                        .map(|t| t.surface.wl_surface().clone())
+                        .map(|t| KeyboardFocus::Wayland(t.surface.wl_surface().clone()))
                         .or_else(|| {
                             self.x11_windows
                                 .values()
                                 .find(|x| x.window_id == Some(wid))
-                                .and_then(|x| x.surface.wl_surface())
+                                .and_then(|x| Some((x.surface.clone(), x.surface.wl_surface()?)))
+                                .map(|(window, surface)| {
+                                    KeyboardFocus::X11(Box::new(window), surface)
+                                })
                         })
                 })
             })
         };
-        let focused_client = focused_surface
+        let focused_client = focus
             .as_ref()
-            .and_then(|surf| self.display_handle.get_client(surf.id()).ok());
+            .and_then(|focus| self.display_handle.get_client(focus.surface().id()).ok());
         selections::set_selection_focus(&self.display_handle, &self.seat, focused_client);
 
         let serial = self.alloc_serial();
         let keyboard = self.keyboard.clone();
-        keyboard.set_focus(self, focused_surface, serial);
+        keyboard.set_focus(self, focus, serial);
         self.refresh_constraint();
     }
 
@@ -921,7 +927,7 @@ impl HeadlessWaylandState {
         let time = self.elapsed_ms();
         let keyboard = self.keyboard.clone();
         if state == KeyState::Pressed {
-            self.note_press_goes_to(keyboard.current_focus(), serial);
+            self.note_press_goes_to(self.keyboard_surface(), serial);
         }
         let _ = keyboard.input(self, xkb_keycode.into(), state, serial, time, |_, _, _| {
             FilterResult::<()>::Forward
@@ -2458,7 +2464,7 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        let had_keyboard = self.keyboard.current_focus().as_ref() == Some(surface.wl_surface());
+        let had_keyboard = self.keyboard_surface().as_ref() == Some(surface.wl_surface());
         self.purge_surface_tree_buffers(surface.wl_surface());
         self.layer_surfaces.retain(|s| s != &surface);
         self.recompute_layer_insets();
@@ -2471,7 +2477,7 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
 }
 
 impl SeatHandler for HeadlessWaylandState {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = KeyboardFocus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
