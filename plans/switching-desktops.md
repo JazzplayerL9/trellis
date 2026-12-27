@@ -16,7 +16,7 @@ Reproduced with an empty Brave 1.101.68 profile, one cookie, one restart:
 | KDE | Trellis with `--password-store=kwallet6` | kept |
 | Trellis with `--password-store=kwallet6` | KDE | kept |
 
-The second session's environment was imitated inside KDE; a real switch is still to be confirmed. Unlocking KWallet at login (`trellis-session`) is needed, but not enough: the browser has to be told to use it.
+The second session's environment was imitated inside KDE. A real switch from KDE to Trellis with the option kept every cookie, and KWallet opened without a question (2026-12-27); the way back is still to be confirmed. Unlocking KWallet at login (`trellis-session`) is needed, but not enough: the browser has to be told to use it.
 
 Workaround for Brave: `--password-store=kwallet6` in `~/.config/brave-flags.conf`.
 
