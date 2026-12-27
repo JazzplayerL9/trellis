@@ -23,8 +23,8 @@
 //! else took the focus it stays where it is.
 //!
 //! # Known limits
-//! Constraints on a subsurface never hold, because Trellis sends pointer events to the main
-//! surface of a window only.
+//! Constraints on a subsurface never hold, because the keyboard is always at the main surface of
+//! a window.
 //!
 //! # Research (Rule #5; see `ATTRIBUTION.md`), read 2026-12-25
 //! **pointer-constraints-unstable-v1** and **relative-pointer-unstable-v1** (MIT): the

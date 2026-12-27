@@ -88,6 +88,20 @@ impl CompositorCore {
         })
     }
 
+    /// Where window `id` is, and where its menus may be: the part of its output that the bar
+    /// leaves free, or all of it if the window is fullscreen.
+    #[must_use]
+    pub fn room_around(&self, id: u64) -> Option<(Rect, Rect)> {
+        let win = self.windows.get(&id)?;
+        let out = self.outputs.get(&win.output)?;
+        let room = if win.is_fullscreen() {
+            out.geometry
+        } else {
+            self.work_area_for(out.geometry, out.insets)
+        };
+        Some((win.geometry, room))
+    }
+
     fn output_rect_of(&self, id: u64) -> Option<Rect> {
         let win = self.windows.get(&id)?;
         self.outputs.get(&win.output).map(|out| out.geometry)

@@ -78,6 +78,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
+- A browser at the edge of the screen: its submenus open to the other side; bubbles such as "Save address?" take clicks
 - Typing into X11 programs: a game from Steam, a browser in X11 mode, Reaper and Wine
 - Programs other than Firefox keeping the screen on while they play; those that only know `org.freedesktop.ScreenSaver` cannot yet
 - Web lookups: a typed address, Stop, a spoken question refused

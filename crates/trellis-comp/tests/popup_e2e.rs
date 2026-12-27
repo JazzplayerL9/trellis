@@ -7,6 +7,10 @@
 //! 2. The pointer over the popup targets the popup (it is hit-tested above its window).
 //! 3. A click outside every popup sends `xdg_popup.popup_done` (menus close).
 //!
+//! 4. A menu that would leave the screen is turned around or moved, submenus included.
+//! 5. The pointer is given to a bubble inside the window, but not to a picture that lets it
+//!    through.
+//!
 //! It also checks stacking: of two overlapping floating windows, the one painted on top is the
 //! one that receives focus when clicked.
 
@@ -25,14 +29,16 @@ use trellis_comp::wayland_headless::NodeKind;
 use trellis_proto::config::RgbaColor;
 use trellis_proto::{Rect, TrellisConfig};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface,
-    wl_surface,
+    wl_buffer, wl_compositor, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
 
+/// x, y, width and height.
+type Place = (i32, i32, i32, i32);
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Default)]
@@ -41,8 +47,13 @@ struct Client {
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     subcompositor: Option<wl_subcompositor::WlSubcompositor>,
+    seat: Option<wl_seat::WlSeat>,
+    /// The surface the pointer entered last, and where on it.
+    pointer_on: Option<(wl_surface::WlSurface, f64, f64)>,
     popup_done: bool,
     popup_configured: bool,
+    /// Where the last popup was put: x, y, width, height, relative to its parent.
+    placed: Option<Place>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
@@ -60,6 +71,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             match interface.as_str() {
                 "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
+                "wl_seat" => state.seat = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, 2, qh, ())),
                 "wl_subcompositor" => state.subcompositor = Some(registry.bind(name, 1, qh, ())),
@@ -87,6 +99,8 @@ ignore_events!(
     xdg_toplevel::XdgToplevel,
     wl_subcompositor::WlSubcompositor,
     wl_subsurface::WlSubsurface,
+    wl_seat::WlSeat,
+    wl_region::WlRegion,
 );
 
 impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Client {
@@ -119,6 +133,37 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Client {
     }
 }
 
+impl Dispatch<wl_pointer::WlPointer, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                surface,
+                surface_x,
+                surface_y,
+                ..
+            } => state.pointer_on = Some((surface, surface_x, surface_y)),
+            wl_pointer::Event::Leave { .. } => state.pointer_on = None,
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                if let Some((_, x, y)) = &mut state.pointer_on {
+                    (*x, *y) = (surface_x, surface_y);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<xdg_popup::XdgPopup, ()> for Client {
     fn event(
         state: &mut Self,
@@ -129,7 +174,15 @@ impl Dispatch<xdg_popup::XdgPopup, ()> for Client {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_popup::Event::Configure { .. } => state.popup_configured = true,
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                state.popup_configured = true;
+                state.placed = Some((x, y, width, height));
+            }
             xdg_popup::Event::PopupDone => state.popup_done = true,
             _ => {}
         }
@@ -538,6 +591,180 @@ fn popup_content_committed_before_configure_ack_never_flashes_at_window_origin()
         );
         let at_origin = fb.get_pixel(u32::try_from(win_x + 5)?, u32::try_from(win_y + 5)?);
         assert_eq!(at_origin, Some(rgb(255, 0, 0)));
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// A menu of 200x150 at the right edge of `anchor`, as a browser opens its submenus.
+fn open_menu(
+    client: &mut Client,
+    queue: &mut wayland_client::EventQueue<Client>,
+    parent: &xdg_surface::XdgSurface,
+    anchor: Place,
+    may: xdg_positioner::ConstraintAdjustment,
+) -> Result<(xdg_surface::XdgSurface, Place), Box<dyn std::error::Error>> {
+    let qh = queue.handle();
+    let wm_base = client.wm_base.clone().ok_or("no xdg_wm_base")?;
+    let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+    let positioner = wm_base.create_positioner(&qh, ());
+    positioner.set_size(200, 150);
+    positioner.set_anchor_rect(anchor.0, anchor.1, anchor.2, anchor.3);
+    positioner.set_anchor(xdg_positioner::Anchor::TopRight);
+    positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+    positioner.set_constraint_adjustment(may);
+    let surface = compositor.create_surface(&qh, ());
+    let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
+    let _popup = xdg.get_popup(Some(parent), &positioner, &qh, ());
+    surface.commit();
+    client.placed = None;
+    queue.roundtrip(client)?;
+    surface.commit();
+    queue.roundtrip(client)?;
+    Ok((xdg, client.placed.ok_or("no place for the menu")?))
+}
+
+/// The history submenu of a browser at the right edge of the screen opened outside of it.
+#[test]
+fn menus_stay_on_the_screen() -> TestResult {
+    use xdg_positioner::ConstraintAdjustment as May;
+    let dir = runtime_dir();
+    let config = still(TrellisConfig::default());
+    let server =
+        HeadlessWaylandServer::bind_in_dir(&dir, "wayland-trellis-edge-0", config, 1280, 800)?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+        let shm = client.shm.clone().ok_or("no wl_shm")?;
+        let wm_base = client.wm_base.clone().ok_or("no xdg_wm_base")?;
+        let window = compositor.create_surface(&qh, ());
+        let window_xdg = wm_base.get_xdg_surface(&window, &qh, ());
+        let _toplevel = window_xdg.get_toplevel(&qh, ());
+        window.commit();
+        queue.roundtrip(&mut client)?;
+        let red = solid_buffer(&shm, &qh, &dir, (1200, 700), RED)?;
+        window.attach(Some(&red), 0, 0);
+        window.commit();
+        queue.roundtrip(&mut client)?;
+        let wm = srv.lock().map_err(|_| "server mutex poisoned")?.wm_state();
+        let frame = wm.windows.first().ok_or("no window")?.geometry;
+        // The right and the lower edge of the screen, as the window's client counts.
+        let (right, bottom) = (1280 - frame.x - 2, 800 - frame.y - 2);
+        let both = May::FlipX | May::SlideX | May::SlideY;
+        let mut open =
+            |parent: &_, anchor, may| open_menu(&mut client, &mut queue, parent, anchor, may);
+
+        let (_, place) = open(&window_xdg, (100, 50, 20, 20), both)?;
+        assert_eq!(
+            place,
+            (120, 50, 200, 150),
+            "it fits: where it was asked for"
+        );
+        let near = (right - 120, 50, 20, 20);
+        let (_, place) = open(&window_xdg, near, May::empty())?;
+        assert_eq!(place, (right - 100, 50, 200, 150), "nothing may be changed");
+        let (menu, place) = open(&window_xdg, near, May::SlideX)?;
+        assert_eq!(place, (right - 200, 50, 200, 150), "moved along");
+        // The submenu's anchor is an entry as wide as the menu; it goes to the other side.
+        let (_, place) = open(&menu, (0, 30, 200, 20), both)?;
+        assert_eq!(place, (-200, 30, 200, 150), "a submenu, turned around");
+        let (_, place) = open(&window_xdg, (100, bottom - 60, 20, 20), both)?;
+        assert_eq!(place, (120, bottom - 150, 200, 150), "moved up");
+        Ok(())
+    })();
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = pump.join();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// Browsers build bubbles such as "Save address?" as a subsurface of their window. Its buttons
+/// did nothing, because every click went to the page below.
+#[test]
+fn a_bubble_inside_the_window_gets_the_pointer() -> TestResult {
+    let dir = runtime_dir();
+    let config = still(TrellisConfig::default());
+    let server =
+        HeadlessWaylandServer::bind_in_dir(&dir, "wayland-trellis-bubble-0", config, 1280, 800)?;
+    let socket = server.socket_path().to_path_buf();
+    let srv = Arc::new(Mutex::new(server));
+    let (stop, pump) = spawn_pump(&srv);
+
+    let outcome = (|| -> TestResult {
+        let conn = Connection::from_socket(UnixStream::connect(&socket)?)?;
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut client = Client::default();
+        let _registry = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut client)?;
+        let compositor = client.compositor.clone().ok_or("no wl_compositor")?;
+        let shm = client.shm.clone().ok_or("no wl_shm")?;
+        let wm_base = client.wm_base.clone().ok_or("no xdg_wm_base")?;
+        let subs = client.subcompositor.clone().ok_or("no wl_subcompositor")?;
+        let _pointer = client
+            .seat
+            .clone()
+            .ok_or("no wl_seat")?
+            .get_pointer(&qh, ());
+
+        let page = compositor.create_surface(&qh, ());
+        let page_xdg = wm_base.get_xdg_surface(&page, &qh, ());
+        let _toplevel = page_xdg.get_toplevel(&qh, ());
+        page.commit();
+        queue.roundtrip(&mut client)?;
+        let red = solid_buffer(&shm, &qh, &dir, (600, 500), RED)?;
+        let green = solid_buffer(&shm, &qh, &dir, (100, 80), GREEN)?;
+        // Side by side: a bubble, and a picture with an empty input region. In the bubble, at
+        // its (50, 40), another one that sticks out of it.
+        let bubble = compositor.create_surface(&qh, ());
+        let picture = compositor.create_surface(&qh, ());
+        let button = compositor.create_surface(&qh, ());
+        let nothing = compositor.create_region(&qh, ());
+        picture.set_input_region(Some(&nothing));
+        for (surface, parent, at) in [
+            (&bubble, &page, (200, 100)),
+            (&picture, &page, (400, 100)),
+            (&button, &bubble, (50, 40)),
+        ] {
+            let sub = subs.get_subsurface(surface, parent, &qh, ());
+            sub.set_position(at.0, at.1);
+            sub.set_desync();
+            surface.attach(Some(&green), 0, 0);
+            surface.commit();
+        }
+        bubble.commit();
+        page.attach(Some(&red), 0, 0);
+        page.commit();
+        queue.roundtrip(&mut client)?;
+
+        let mut at = |x: i32, y: i32| -> Result<_, Box<dyn std::error::Error>> {
+            let mut s = srv.lock().map_err(|_| "server mutex poisoned")?;
+            let frame = s.wm_state().windows.first().ok_or("no window")?.geometry;
+            let (x, y) = (frame.x + 2 + x, frame.y + 2 + y);
+            s.handle_pointer_absolute(f64::from(x), f64::from(y))?;
+            drop(s);
+            queue.roundtrip(&mut client)?;
+            Ok(client.pointer_on.clone())
+        };
+        assert_eq!(at(20, 20)?, Some((page.clone(), 20.0, 20.0)));
+        assert_eq!(at(210, 105)?, Some((bubble, 10.0, 5.0)), "the bubble");
+        assert_eq!(at(260, 150)?, Some((button.clone(), 10.0, 10.0)), "on top");
+        assert_eq!(at(340, 210)?, Some((button, 90.0, 70.0)), "sticking out");
+        assert_eq!(at(410, 105)?, Some((page, 410.0, 105.0)), "through it");
         Ok(())
     })();
 

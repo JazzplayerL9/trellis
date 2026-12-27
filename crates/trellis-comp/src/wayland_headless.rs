@@ -146,6 +146,8 @@ mod layout_txn;
 mod motion_state;
 mod pointer_constraint;
 mod pointer_drag;
+mod pointer_target;
+mod popup_place;
 mod power_menu;
 mod power_press;
 mod scene;
@@ -1074,12 +1076,7 @@ impl HeadlessWaylandState {
                     && py >= y0
                     && px < x0 + f64::from(geo.size.w.max(0))
                     && py < y0 + f64::from(geo.size.h.max(0));
-                inside.then(|| {
-                    (
-                        surface,
-                        Point::from((f64::from(origin.x), f64::from(origin.y))),
-                    )
-                })
+                inside.then(|| self.surface_under_pointer(surface, origin))
             })
     }
 
@@ -1376,7 +1373,7 @@ impl HeadlessWaylandState {
         let origin = Point::<i32, Logical>::from((client.x, client.y)) - geometry_offset;
         PointerHit {
             window: Some(window),
-            surface: contains(client, px, py).then(|| (root, origin.to_f64())),
+            surface: contains(client, px, py).then(|| self.surface_under_pointer(root, origin)),
         }
     }
 
@@ -1746,7 +1743,7 @@ impl HeadlessWaylandState {
 struct PointerHit {
     /// The window, if it is one: what a click or focus-follows-mouse focuses.
     window: Option<u64>,
-    /// The root surface to send pointer events to and its origin; `None` on a border.
+    /// The surface to send pointer events to and its origin; `None` on a border.
     surface: Option<(WlSurface, Point<f64, Logical>)>,
 }
 
@@ -2389,8 +2386,9 @@ impl XdgShellHandler for HeadlessWaylandState {
         if let Err(err) = self.popups.track_popup(PopupKind::Xdg(surface.clone())) {
             warn!(error = ?err, "failed tracking xdg_popup");
         }
+        let geometry = self.place_popup(&surface, positioner);
         surface.with_pending_state(|state| {
-            state.geometry = positioner.get_geometry();
+            state.geometry = geometry;
         });
         let _ = surface.send_configure();
     }
@@ -2403,8 +2401,9 @@ impl XdgShellHandler for HeadlessWaylandState {
         positioner: PositionerState,
         token: u32,
     ) {
+        let geometry = self.place_popup(&surface, positioner);
         surface.with_pending_state(|state| {
-            state.geometry = positioner.get_geometry();
+            state.geometry = geometry;
         });
         surface.send_repositioned(token);
         let _ = surface.send_configure();
