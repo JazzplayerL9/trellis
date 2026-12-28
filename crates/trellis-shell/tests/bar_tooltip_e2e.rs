@@ -1,8 +1,8 @@
 //! Isolated end-to-end test of the bar's hover tooltips: the real layer-shell bar in an
 //! in-process headless `trellis-comp`, with a simulated pointer.
 //!
-//! Only the AI and tray-free parts of the bar are ever clicked here: a click on the volume,
-//! power or tools widget would run a host program.
+//! Nothing is clicked with the left button here: on the AI, volume, power or tools widget that
+//! would run a program of the host.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -244,8 +244,9 @@ fn a_click_hides_the_tooltip_until_another_item() -> TestResult {
     d.until("the tooltip", |d| d.bar.tooltip_open())?;
     {
         let mut guard = d.srv.lock().map_err(|_| "compositor mutex poisoned")?;
-        guard.handle_pointer_button(0x110, ButtonState::Pressed)?;
-        guard.handle_pointer_button(0x110, ButtonState::Released)?;
+        // The middle button: the left one would start the chat.
+        guard.handle_pointer_button(0x112, ButtonState::Pressed)?;
+        guard.handle_pointer_button(0x112, ButtonState::Released)?;
     }
     d.until("the click to close it", |d| !d.bar.tooltip_open())?;
     d.point(ai + 2.0, 14.0)?;

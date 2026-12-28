@@ -35,8 +35,17 @@ done
 echo "==> cargo build (programs that tests run)"
 cargo build $OFFLINE -p trellis-sandbox -p trellis-web --bins
 
+echo "==> cargo test (build)"
+cargo test --workspace --no-run $OFFLINE
+
+# A test must never reach the desktop it is run from. Should one start a program without giving
+# it a display of its own, that program finds neither a display nor the session bus here.
 echo "==> cargo test"
-TRELLIS_PROGRAMS_BUILT=1 cargo test --workspace $OFFLINE
+NOWHERE="$(mktemp -d)"
+trap 'rm -rf "$NOWHERE"' EXIT
+env -u DISPLAY -u WAYLAND_SOCKET WAYLAND_DISPLAY="$NOWHERE/no-display" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$NOWHERE/no-bus" XDG_RUNTIME_DIR="$NOWHERE" \
+    TRELLIS_PROGRAMS_BUILT=1 cargo test --workspace $OFFLINE
 
 echo "==> cargo doc (-D warnings)"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps $OFFLINE
