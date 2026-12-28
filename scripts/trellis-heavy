@@ -11,6 +11,9 @@ export TRELLIS_HEAVY=1 CARGO_BUILD_JOBS=2
 if [ -z "${RUSTC_WRAPPER:-}" ] && systemctl --user is-active --quiet sccache.service; then
     export RUSTC_WRAPPER=sccache SCCACHE_IGNORE_SERVER_IO_ERROR=1
 fi
+# Tests must not find the user's desktop (a chat window opened there on 2026-12-27).
+unset DISPLAY WAYLAND_SOCKET
+export WAYLAND_DISPLAY=/nonexistent/no-display DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/no-bus
 # This shell holds the lock on fd 9 and the command does not inherit it (9>&-), so a process
 # left behind by a test can never keep a lane busy.
 # Ordinary jobs line up at a turnstile (fd 8): one at a time looks for a free lane, the others
