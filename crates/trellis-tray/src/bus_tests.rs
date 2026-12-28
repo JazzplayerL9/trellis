@@ -468,3 +468,49 @@ fn watcher_is_served_only_when_the_name_is_free() -> TestResult {
         Ok(())
     })
 }
+
+/// KDE's `kded6` takes over the watcher's name when the bar restarts, and programs that did not
+/// notice are missing from it.
+#[test]
+fn an_item_an_external_watcher_does_not_know_is_registered() -> TestResult {
+    use super::watcher::serve_watcher;
+
+    let bus = PrivateBus::start("forgotten")?;
+    let rt = runtime()?;
+    let app = |title: &str| FakeItem {
+        title: title.to_owned(),
+        argb: [255, 255, 0, 0],
+        is_menu: false,
+        status: Arc::new(Mutex::new("Active".to_owned())),
+        menu: None,
+        calls: Arc::default(),
+    };
+    let (_watcher, known, _forgotten) = rt.block_on(async {
+        let connect = || async {
+            zbus::connection::Builder::address(bus.address())?
+                .build()
+                .await
+        };
+        let watcher = connect().await?;
+        serve_watcher(&watcher).await?;
+        let (known, forgotten) = (connect().await?, connect().await?);
+        let server = known.object_server();
+        server.at("/StatusNotifierItem", app("Known")).await?;
+        known.request_name("org.example.Known").await?;
+        register(&known, "org.example.Known").await?;
+        let server = forgotten.object_server();
+        server.at("/StatusNotifierItem", app("Forgotten")).await?;
+        Ok::<_, zbus::Error>((watcher, known, forgotten))
+    })?;
+
+    let tray = spawn_tray_on(Some(bus.address().to_owned()), empty_search(), || {});
+    let titles = |m: &TrayModel| m.items.iter().map(|i| i.title.clone()).collect::<Vec<_>>();
+    wait_model(&tray, "both items", |m| m.items.len() >= 2)?;
+    // Nothing is there twice, not even if registered under its bus name and its connection.
+    let connection = known.unique_name().ok_or("no name")?.to_string();
+    rt.block_on(register(&known, &connection))?;
+    std::thread::sleep(Duration::from_millis(200));
+    let model = wait_model(&tray, "the model", |_| true)?;
+    assert_eq!(titles(&model), ["Known", "Forgotten"]);
+    Ok(())
+}

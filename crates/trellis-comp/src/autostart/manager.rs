@@ -32,9 +32,9 @@ pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
 /// is given up on for the rest of the login.
 pub const CRASH_LOOP_LIMIT: u32 = 3;
 
-/// An app that exited this shortly before the compositor's own exit was noticed went down
-/// with it (its connection closes while the compositor is still shutting down); it was not
-/// quit by the user.
+/// An app that exited this shortly before the compositor began to reload, or later, went down
+/// with it; it was not quit by the user. Without a known beginning it counts from the
+/// compositor's own exit.
 pub const RELOAD_EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// How often apps known only by their scope (the first process exited after forking) are
@@ -487,15 +487,18 @@ impl AutostartManager {
 
     /// The compositor exited for a reload: remember which apps were running at that moment,
     /// so the next [`Self::on_compositor_ready`] restarts exactly those that died with it.
-    /// An app gone since at most [`RELOAD_EXIT_GRACE`] counts as running.
-    pub fn on_compositor_exit(&mut self, runner: &mut dyn AppRunner, now: Instant) {
+    /// The compositor needed `took` from agreeing to reload until it was gone. It closes its
+    /// connections early on, so an app that went in that time, or at most
+    /// [`RELOAD_EXIT_GRACE`] before, counts as running.
+    pub fn on_compositor_exit(&mut self, runner: &mut dyn AppRunner, now: Instant, took: Duration) {
         self.reap(runner, now);
+        let grace = RELOAD_EXIT_GRACE.saturating_add(took);
         for entry in &mut self.entries {
             entry.was_running = match entry.status {
                 EntryStatus::Running => true,
                 EntryStatus::Exited => entry
                     .ended_at
-                    .is_some_and(|t| now.saturating_duration_since(t) < RELOAD_EXIT_GRACE),
+                    .is_some_and(|t| now.saturating_duration_since(t) < grace),
                 _ => false,
             };
         }

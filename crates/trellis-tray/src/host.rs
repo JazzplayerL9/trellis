@@ -11,7 +11,8 @@
 //!    signals, matched by the signal's sender (the item's unique name) and object path;
 //! 4. if the watcher's name loses its owner, forget every item and start over (claiming the
 //!    watcher name this time if it is free; items re-register when a watcher appears, as the
-//!    spec requires them to).
+//!    spec requires them to);
+//! 5. with an external watcher, register the items it does not know (`adopt.rs`).
 //!
 //! # The event loop never waits for a peer
 //! zbus reads the socket only while every signal stream has room (64 messages each), and a
@@ -40,6 +41,7 @@ use zbus::message::Type as MessageType;
 use zbus::zvariant::{OwnedStructure, OwnedValue, Value};
 use zbus::{Connection, MatchRule, Message, MessageStream};
 
+use super::adopt::register_forgotten_items;
 use super::icon::{
     IconImage, IconLookup, IconSearch, argb_pixmap_to_image, choose_size, load_png, scale_to_fit,
 };
@@ -263,7 +265,7 @@ enum SessionEnd {
 }
 
 /// Runs `f` with [`CALL_TIMEOUT`], folding a timeout into a D-Bus error.
-async fn bounded<T>(f: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
+pub(crate) async fn bounded<T>(f: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
     tokio::time::timeout(CALL_TIMEOUT, f)
         .await
         .unwrap_or_else(|_| Err(zbus::Error::Failure("timed out".to_owned())))
@@ -301,6 +303,12 @@ async fn register_and_list(conn: &Connection, host_name: &str) -> zbus::Result<V
         &(host_name,),
     ))
     .await?;
+    // A watcher without a readable list still announces new items.
+    Ok(registered_items(conn).await.unwrap_or_default())
+}
+
+/// The ids of the watcher's items, or `None` if it does not say.
+pub(crate) async fn registered_items(conn: &Connection) -> Option<Vec<String>> {
     let reply = bounded(conn.call_method(
         Some(WATCHER_NAME),
         WATCHER_PATH,
@@ -308,13 +316,10 @@ async fn register_and_list(conn: &Connection, host_name: &str) -> zbus::Result<V
         "Get",
         &(WATCHER_NAME, "RegisteredStatusNotifierItems"),
     ))
-    .await;
-    // A watcher without a readable list still announces new items.
-    Ok(reply
-        .ok()
-        .and_then(|m| m.body().deserialize::<OwnedValue>().ok())
-        .and_then(|v| Vec::<String>::try_from(v).ok())
-        .unwrap_or_default())
+    .await
+    .ok()?;
+    let value = reply.body().deserialize::<OwnedValue>().ok()?;
+    Vec::<String>::try_from(value).ok()
 }
 
 /// The unique name owning `bus` and all item properties at `path`.
@@ -444,6 +449,15 @@ impl Host {
         loop {
             let role = serve_watcher(&self.conn).await?;
             tracing::info!(?role, "system tray host started");
+            if role == WatcherRole::External {
+                let conn = self.conn.clone();
+                self.tasks.spawn(async move {
+                    if let Err(err) = register_forgotten_items(&conn).await {
+                        tracing::debug!(error = %err, "could not look for forgotten tray items");
+                    }
+                    Done::Nothing
+                });
+            }
             match self.session(&host_name, cmds).await? {
                 SessionEnd::Shutdown => return Ok(()),
                 SessionEnd::WatcherLost => {
@@ -582,12 +596,30 @@ impl Host {
         });
     }
 
+    /// Whether item `seq`, owned by `owner`, is shown already: a program can be registered
+    /// under its bus name and under its connection.
+    fn is_duplicate(&self, seq: u64, owner: &str) -> bool {
+        let path = self.items.iter().find(|t| t.seq == seq).map(|t| &t.path);
+        self.items.iter().any(|t| {
+            t.seq != seq
+                && t.props.is_some()
+                && t.owner.as_deref() == Some(owner)
+                && Some(&t.path) == path
+        })
+    }
+
     /// An item's properties were read (or could not be: a new item is then dropped, a known
     /// one keeps what it had).
     fn on_props(&mut self, seq: u64, result: zbus::Result<(String, ItemProps)>) {
         let Some(idx) = self.items.iter().position(|t| t.seq == seq) else {
             return;
         };
+        if let Ok((owner, _)) = &result
+            && self.is_duplicate(seq, owner)
+        {
+            self.items.remove(idx);
+            return;
+        }
         let Some(t) = self.items.get_mut(idx) else {
             return;
         };

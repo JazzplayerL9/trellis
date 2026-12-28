@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use trellis_proto::TrellisConfig;
 
@@ -115,9 +115,9 @@ impl SessionApps for LiveAutostart {
         self.manager.poll(&mut self.runner, Instant::now());
     }
 
-    fn compositor_exited(&mut self) {
+    fn compositor_exited(&mut self, took: Duration) {
         self.manager
-            .on_compositor_exit(&mut self.runner, Instant::now());
+            .on_compositor_exit(&mut self.runner, Instant::now(), took);
     }
 
     fn session_ended(&mut self) {

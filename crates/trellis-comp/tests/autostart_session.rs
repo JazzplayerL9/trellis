@@ -209,7 +209,7 @@ fn a_login_with_reloads_restarts_only_what_the_compositor_took_down()
 
     // trellis-reload: the GTK app dies with the compositor, KeePassXC (Qt6) reconnects.
     let t1 = t0 + Duration::from_secs(300);
-    mgr.on_compositor_exit(&mut spawner, t1);
+    mgr.on_compositor_exit(&mut spawner, t1, Duration::ZERO);
     spawner.kill("protonvpn-app");
     mgr.set_env(session_env(
         env.iter()
@@ -250,7 +250,7 @@ fn a_login_with_reloads_restarts_only_what_the_compositor_took_down()
     let mut now = t1;
     for _ in 0..3 {
         now += Duration::from_secs(5);
-        mgr.on_compositor_exit(&mut spawner, now);
+        mgr.on_compositor_exit(&mut spawner, now, Duration::ZERO);
         spawner.kill("protonvpn-app");
         let _ = mgr.on_compositor_ready(&mut spawner, now);
     }

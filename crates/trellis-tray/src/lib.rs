@@ -63,6 +63,7 @@
 //! of the watcher is served (not `org.freedesktop`); menu
 //! icons and shortcuts are not drawn.
 
+mod adopt;
 pub mod host;
 pub use trellis_draw::icon;
 pub mod item;

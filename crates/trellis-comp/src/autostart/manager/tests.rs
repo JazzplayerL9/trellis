@@ -155,7 +155,7 @@ fn reload_restarts_only_what_died_with_the_compositor() {
     runner.kill("insync");
     mgr.poll(&mut runner, t0 + Duration::from_secs(100));
     let t1 = t0 + Duration::from_secs(600);
-    mgr.on_compositor_exit(&mut runner, t1);
+    mgr.on_compositor_exit(&mut runner, t1, Duration::ZERO);
     // The GTK app loses its Wayland connection; the Qt6 one reconnects and stays.
     runner.kill("protonvpn-app");
     let decisions = mgr.on_compositor_ready(&mut runner, t1 + Duration::from_secs(2));
@@ -212,7 +212,7 @@ fn the_polkit_agent_is_always_restarted_with_a_growing_bounded_pause() {
     // One that is down when a reload completes is started at once.
     now += Duration::from_secs(2);
     runner.kill("agent");
-    mgr.on_compositor_exit(&mut runner, now);
+    mgr.on_compositor_exit(&mut runner, now, Duration::ZERO);
     let _ = mgr.on_compositor_ready(&mut runner, now);
     assert_eq!(runner.starts_of("agent"), starts + 2);
     // Ordinary apps are never restarted by polling.
@@ -244,7 +244,7 @@ fn a_forked_app_the_user_quit_stays_stopped_after_a_reload() {
     mgr.poll(&mut runner, t0 + Duration::from_secs(100));
     assert_eq!(mgr.status("xdg:insync"), Some(EntryStatus::Exited));
     let t1 = t0 + Duration::from_secs(200);
-    mgr.on_compositor_exit(&mut runner, t1);
+    mgr.on_compositor_exit(&mut runner, t1, Duration::ZERO);
     let d = mgr.on_compositor_ready(&mut runner, t1 + Duration::from_secs(1));
     assert!(d.contains(&("xdg:insync".to_owned(), ReloadDecision::StayStopped)));
     assert_eq!(runner.starts_of("insync"), 1);
@@ -262,7 +262,7 @@ fn an_app_that_died_while_the_compositor_was_shutting_down_is_restarted() {
     mgr.poll(&mut runner, insync_quit);
     runner.kill("protonvpn-app");
     mgr.poll(&mut runner, insync_quit + RELOAD_EXIT_GRACE / 2);
-    mgr.on_compositor_exit(&mut runner, t1);
+    mgr.on_compositor_exit(&mut runner, t1, Duration::ZERO);
     let _ = mgr.on_compositor_ready(&mut runner, t1 + Duration::from_secs(1));
     assert_eq!(runner.starts_of("protonvpn-app"), 2);
     assert_eq!(
@@ -270,6 +270,27 @@ fn an_app_that_died_while_the_compositor_was_shutting_down_is_restarted() {
         1,
         "gone before the grace period"
     );
+}
+
+/// The compositor closes its connections and then needs a while to let go of the graphics
+/// card: Proton VPN went down at once and was taken for quit.
+#[test]
+fn a_slow_reload_restarts_what_it_closed() {
+    let mut runner = FakeRunner::default();
+    let mut mgr = AutostartManager::new(laptop_apps(), BTreeMap::new(), None);
+    let t0 = Instant::now();
+    let _ = mgr.on_compositor_ready(&mut runner, t0);
+    let quit = t0 + Duration::from_secs(100);
+    let reload = quit + RELOAD_EXIT_GRACE;
+    runner.kill("insync");
+    mgr.poll(&mut runner, quit);
+    runner.kill("protonvpn-app");
+    mgr.poll(&mut runner, reload + Duration::from_millis(100));
+    let took = Duration::from_secs(8);
+    mgr.on_compositor_exit(&mut runner, reload + took, took);
+    let _ = mgr.on_compositor_ready(&mut runner, reload + took * 2);
+    assert_eq!(runner.starts_of("protonvpn-app"), 2);
+    assert_eq!(runner.starts_of("insync"), 1, "quit before the reload");
 }
 
 #[test]
@@ -287,7 +308,7 @@ fn the_session_end_stops_exactly_the_scopes_still_running() {
     runner.active_scopes.insert(old_vpn.clone());
     let t1 = t0 + Duration::from_secs(100);
     mgr.poll(&mut runner, t1);
-    mgr.on_compositor_exit(&mut runner, t1 + Duration::from_secs(5));
+    mgr.on_compositor_exit(&mut runner, t1 + Duration::from_secs(5), Duration::ZERO);
     assert!(runner.stopped.is_empty(), "a reload stops nothing");
     let _ = mgr.on_compositor_ready(&mut runner, t1 + Duration::from_secs(6));
     assert!(runner.stopped.is_empty(), "a reload stops nothing");
@@ -307,7 +328,7 @@ fn a_crash_loop_is_given_up_after_three_quick_exits() {
     let _ = mgr.on_compositor_ready(&mut runner, now);
     for round in 1..=CRASH_LOOP_LIMIT {
         now += Duration::from_secs(10);
-        mgr.on_compositor_exit(&mut runner, now);
+        mgr.on_compositor_exit(&mut runner, now, Duration::ZERO);
         runner.kill("protonvpn-app");
         let decisions = mgr.on_compositor_ready(&mut runner, now + Duration::from_secs(1));
         let want = if round < CRASH_LOOP_LIMIT {
@@ -325,7 +346,7 @@ fn a_crash_loop_is_given_up_after_three_quick_exits() {
     assert_eq!(starts, usize::try_from(CRASH_LOOP_LIMIT).unwrap_or(0));
     // Given up stays given up.
     now += Duration::from_secs(600);
-    mgr.on_compositor_exit(&mut runner, now);
+    mgr.on_compositor_exit(&mut runner, now, Duration::ZERO);
     let _ = mgr.on_compositor_ready(&mut runner, now);
     assert_eq!(runner.starts_of("protonvpn-app"), starts);
 }
@@ -339,7 +360,7 @@ fn a_long_run_resets_the_crash_count() {
     for _ in 0..(CRASH_LOOP_LIMIT * 2) {
         // Each instance lives exactly CRASH_WINDOW: not a quick exit.
         now += CRASH_WINDOW;
-        mgr.on_compositor_exit(&mut runner, now);
+        mgr.on_compositor_exit(&mut runner, now, Duration::ZERO);
         runner.kill("protonvpn-app");
         let _ = mgr.on_compositor_ready(&mut runner, now);
     }
@@ -368,12 +389,12 @@ fn a_forked_app_is_tracked_by_its_scope() {
         Some(EntryStatus::Running),
         "scope still active"
     );
-    mgr.on_compositor_exit(&mut runner, t0 + Duration::from_secs(100));
+    mgr.on_compositor_exit(&mut runner, t0 + Duration::from_secs(100), Duration::ZERO);
     let d = mgr.on_compositor_ready(&mut runner, t0 + Duration::from_secs(101));
     assert!(d.contains(&("xdg:insync".to_owned(), ReloadDecision::KeepRunning)));
     // Now the forked process dies too: the scope goes away and the next reload restarts it.
     runner.active_scopes.remove(&unit);
-    mgr.on_compositor_exit(&mut runner, t0 + Duration::from_secs(200));
+    mgr.on_compositor_exit(&mut runner, t0 + Duration::from_secs(200), Duration::ZERO);
     let d = mgr.on_compositor_ready(&mut runner, t0 + Duration::from_secs(201));
     assert!(
         d.contains(&("xdg:insync".to_owned(), ReloadDecision::Restart)),
@@ -393,7 +414,7 @@ fn start_failures_are_recorded_and_only_the_agent_is_retried() {
     assert_eq!(mgr.status("xdg:insync"), Some(EntryStatus::FailedToStart));
     assert_eq!(mgr.status("polkit-agent"), Some(EntryStatus::FailedToStart));
     runner.fail.clear();
-    mgr.on_compositor_exit(&mut runner, t0 + Duration::from_secs(5));
+    mgr.on_compositor_exit(&mut runner, t0 + Duration::from_secs(5), Duration::ZERO);
     let _ = mgr.on_compositor_ready(&mut runner, t0 + Duration::from_secs(6));
     assert_eq!(mgr.status("xdg:insync"), Some(EntryStatus::FailedToStart));
     assert_eq!(mgr.status("polkit-agent"), Some(EntryStatus::Running));

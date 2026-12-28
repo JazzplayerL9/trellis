@@ -316,8 +316,8 @@ pub trait SessionApps {
     fn display_ready(&mut self, x11_display: &str);
     /// Called periodically while the compositor runs.
     fn poll(&mut self);
-    /// The compositor exited for a reload.
-    fn compositor_exited(&mut self);
+    /// The compositor exited for a reload, `took` after it had agreed to it.
+    fn compositor_exited(&mut self, took: Duration);
     /// The session is over: stop the apps.
     fn session_ended(&mut self);
 }
@@ -383,7 +383,9 @@ fn run_compositors(
             info!(code, "trellis-comp exited; ending session");
             return Ok(code);
         }
-        apps.compositor_exited();
+        // The marker is in the same folder as the answer to `trellis-reload`.
+        let folder = marker.parent().unwrap_or(marker);
+        apps.compositor_exited(crate::reload_guard::reloading_for(folder));
         let now = Instant::now();
         reloads.retain(|t| now.duration_since(*t) < RELOAD_BURST_WINDOW);
         reloads.push(now);
@@ -637,7 +639,7 @@ mod tests {
             self.0.push(format!("display {x11_display}"));
         }
         fn poll(&mut self) {}
-        fn compositor_exited(&mut self) {
+        fn compositor_exited(&mut self, _: Duration) {
             self.0.push("reload".to_owned());
         }
         fn session_ended(&mut self) {

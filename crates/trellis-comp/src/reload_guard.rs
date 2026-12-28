@@ -289,10 +289,34 @@ pub enum ReloadReply<'a> {
     Locked,
 }
 
+/// The reply's file name.
+const REPLY_FILE: &str = "reload.reply";
+
+/// The whole reply when a reload begins.
+const RELOADING: &str = "reloading\n";
+
 /// Where the reply to `trellis-reload` is written.
 #[must_use]
 pub fn reply_path(runtime_dir: &Path) -> PathBuf {
-    runtime_dir.join("trellis").join("reload.reply")
+    runtime_dir.join("trellis").join(REPLY_FILE)
+}
+
+/// How long ago the compositor agreed to reload, by the reply in `folder` (that of
+/// [`reply_path`]). Zero without such a reply, or if it is too old to be about this reload.
+#[must_use]
+pub fn reloading_for(folder: &Path) -> Duration {
+    /// Closing browsers and sessions takes a few seconds, on a busy computer longer.
+    const LONGEST: Duration = Duration::from_secs(60);
+    let path = folder.join(REPLY_FILE);
+    if !std::fs::read_to_string(&path).is_ok_and(|text| text == RELOADING) {
+        return Duration::ZERO;
+    }
+    std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok())
+        .filter(|took| *took <= LONGEST)
+        .unwrap_or_default()
 }
 
 /// Writes `reply` for the script: one word on the first line, then one line per program.
@@ -305,7 +329,7 @@ pub fn write_reply(runtime_dir: &Path, reply: ReloadReply<'_>) -> std::io::Resul
         trellis_proto::runtime_paths::ensure_private_dir(parent)?;
     }
     let text = match reply {
-        ReloadReply::Reloading => "reloading\n".to_owned(),
+        ReloadReply::Reloading => RELOADING.to_owned(),
         ReloadReply::Locked => "locked\n".to_owned(),
         ReloadReply::Refused(losses) => format!("refused\n{}\n", losses.join("\n")),
     };
@@ -333,6 +357,25 @@ mod tests {
 
     fn lost(children: &[ProcessNode]) -> Vec<String> {
         running_programs("/usr/bin/foot", children)
+    }
+
+    #[test]
+    fn the_reply_tells_how_long_a_reload_has_been_going() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("trellis-reloading-{}", std::process::id()));
+        let folder = dir.join("trellis");
+        assert_eq!(reloading_for(&folder), Duration::ZERO, "no reply");
+        let aged = |reply, secs| -> std::io::Result<Duration> {
+            write_reply(&dir, reply)?;
+            let at = std::time::SystemTime::now() - Duration::from_secs(secs);
+            std::fs::File::open(reply_path(&dir))?.set_modified(at)?;
+            Ok(reloading_for(&folder))
+        };
+        let took = aged(ReloadReply::Reloading, 5)?;
+        assert!(took >= Duration::from_secs(5) && took < Duration::from_secs(30));
+        assert_eq!(aged(ReloadReply::Reloading, 600)?, Duration::ZERO, "old");
+        assert_eq!(aged(ReloadReply::Locked, 5)?, Duration::ZERO);
+        assert_eq!(aged(ReloadReply::Refused(&[]), 5)?, Duration::ZERO);
+        std::fs::remove_dir_all(&dir)
     }
 
     #[test]

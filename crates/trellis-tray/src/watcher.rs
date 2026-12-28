@@ -85,7 +85,7 @@ pub fn split_item_id(id: &str) -> Option<(String, String)> {
 }
 
 /// The unique name currently owning `name` (itself, when it already is unique).
-async fn owner_of(conn: &Connection, name: &str) -> fdo::Result<String> {
+pub(crate) async fn owner_of(conn: &Connection, name: &str) -> fdo::Result<String> {
     if name.starts_with(':') {
         return Ok(name.to_owned());
     }

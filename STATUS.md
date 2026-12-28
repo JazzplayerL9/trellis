@@ -79,6 +79,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
+- After a `trellis-reload`, every autostarted program is back, and every tray icon, with Dolphin's `kded6` running too
 - A new terminal knows the session bus and Wayland: a browser started there keeps its logins
 - Typing into X11 programs other than games: a browser in X11 mode, Reaper and Wine
 - Programs other than Firefox keeping the screen on while they play; those that only know `org.freedesktop.ScreenSaver` cannot yet
