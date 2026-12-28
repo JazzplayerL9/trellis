@@ -149,14 +149,18 @@ pub fn is_trellis_session_name(name: &str) -> bool {
     })
 }
 
-/// Arguments that make terminal `terminal_bin` run `shpool attach` for `session`.
+/// Arguments that make terminal `terminal_bin` run `shpool attach` for `session`. `attach` is
+/// [`crate::shpool_config::attach_command`].
 ///
 /// `-f` takes over the session even if a dead terminal from before the reload is still
 /// registered as attached; `--dir .` starts a *new* shell in the terminal's working directory
 /// (ignored when re-attaching to an existing session).
 #[must_use]
-pub fn terminal_args_for_session(terminal_bin: &str, session: &str) -> Vec<String> {
-    let attach = ["shpool", "attach", "-f", "--dir", ".", session].map(str::to_owned);
+pub fn terminal_args_for_session(
+    terminal_bin: &str,
+    attach: Vec<String>,
+    session: &str,
+) -> Vec<String> {
     let name = Path::new(terminal_bin)
         .file_name()
         .and_then(|n| n.to_str())
@@ -169,6 +173,7 @@ pub fn terminal_args_for_session(terminal_bin: &str, session: &str) -> Vec<Strin
         _ => vec!["-e".to_owned()],
     };
     args.extend(attach);
+    args.extend(["-f", "--dir", ".", session].map(str::to_owned));
     args
 }
 
@@ -567,12 +572,13 @@ mod tests {
     #[test]
     fn terminal_args_wrap_shpool_attach_per_terminal_convention() {
         let tail = ["shpool", "attach", "-f", "--dir", ".", "trellis-1-0"];
-        let foot = terminal_args_for_session("foot", "trellis-1-0");
+        let attach = || vec!["shpool".to_owned(), "attach".to_owned()];
+        let foot = terminal_args_for_session("foot", attach(), "trellis-1-0");
         assert_eq!(foot.first().map(String::as_str), Some("-e"));
         assert_eq!(foot.get(1..), Some(&tail.map(str::to_owned)[..]));
-        let kitty = terminal_args_for_session("/usr/bin/kitty", "trellis-1-0");
+        let kitty = terminal_args_for_session("/usr/bin/kitty", attach(), "trellis-1-0");
         assert_eq!(kitty.first().map(String::as_str), Some("--"));
-        let wez = terminal_args_for_session("wezterm", "trellis-1-0");
+        let wez = terminal_args_for_session("wezterm", attach(), "trellis-1-0");
         assert_eq!(
             wez.get(..2),
             Some(&["start".to_owned(), "--".to_owned()][..])

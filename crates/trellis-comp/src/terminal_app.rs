@@ -65,18 +65,21 @@ pub fn shpool_command(command: &[OsString]) -> Option<String> {
     words.filter(|w| !w.is_empty()).map(|w| w.join(" "))
 }
 
-/// The arguments for `foot` that show `command` under `title`: in shpool session `session`, or
+/// The arguments for `foot` that show `command` under `title`: in shpool session `session` (with
+/// [`crate::shpool_config::attach_command`]), or
 /// directly if there is none or shpool cannot be given the command.
 #[must_use]
-pub fn terminal_args(title: &str, command: &[OsString], session: Option<&str>) -> Vec<OsString> {
+pub fn terminal_args(
+    title: &str,
+    command: &[OsString],
+    session: Option<(Vec<String>, &str)>,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-T", title, "-e"].map(OsString::from).to_vec();
     match session.zip(shpool_command(command)) {
-        Some((session, cmd)) => args.extend(
-            [
-                "shpool", "attach", "-f", "--dir", ".", "--cmd", &cmd, session,
-            ]
-            .map(OsString::from),
-        ),
+        Some(((attach, session), cmd)) => {
+            args.extend(attach.into_iter().map(OsString::from));
+            args.extend(["-f", "--dir", ".", "--cmd", &cmd, session].map(OsString::from));
+        }
         None => args.extend(command.iter().cloned()),
     }
     args
@@ -89,6 +92,19 @@ fn parse_args(args: Vec<OsString>) -> Option<(String, Vec<OsString>)> {
     (args.next()? == "--").then_some(())?;
     let command: Vec<OsString> = args.collect();
     (!command.is_empty()).then_some((title, command))
+}
+
+/// See [`crate::shpool_config::attach_command`]; without a runtime directory, plain `shpool`.
+fn attach_command() -> Vec<String> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(plain_attach, |dir| {
+            crate::shpool_config::attach_command(Path::new(&dir))
+        })
+}
+
+fn plain_attach() -> Vec<String> {
+    ["shpool", "attach"].map(str::to_owned).to_vec()
 }
 
 /// Replaces this process with a terminal running the command in `args` (what follows
@@ -108,8 +124,9 @@ pub fn exec(args: Vec<OsString>) -> std::io::Error {
         *program = found.into();
     }
     let session = shpool_available().then(new_session_name);
+    let session = session.as_deref().map(|name| (attach_command(), name));
     Command::new(TERMINAL)
-        .args(terminal_args(&title, &command, session.as_deref()))
+        .args(terminal_args(&title, &command, session))
         .exec()
 }
 
@@ -123,7 +140,7 @@ pub fn session_of_terminal(cmdline: &[u8]) -> Option<String> {
         .map(|a| std::str::from_utf8(a).ok())
         .collect();
     let args = args?;
-    let attaches = args.windows(2).any(|w| w == ["shpool", "attach"]);
+    let attaches = crate::shpool_config::is_attach(&args);
     let terminal = args.first().is_some_and(|t| {
         let name = Path::new(t).file_name().and_then(|n| n.to_str());
         name.is_some_and(terminal_supports_sessions)
@@ -179,7 +196,11 @@ mod tests {
         for bad in ["{workspace}", "a{", "}"] {
             assert_eq!(shpool_command(&os(&["prog", bad])), None);
             assert_eq!(
-                terminal_args("T", &os(&["prog", bad]), Some("trellis-1-2-3")),
+                terminal_args(
+                    "T",
+                    &os(&["prog", bad]),
+                    Some((plain_attach(), "trellis-1-2-3"))
+                ),
                 os(&["-T", "T", "-e", "prog", bad])
             );
         }
@@ -192,11 +213,13 @@ mod tests {
 
     #[test]
     fn the_session_is_recognized_from_the_terminals_command_line() {
+        let attach = ["shpool", "--config-file", "/f", "attach"];
+        let attach = attach.map(str::to_owned).to_vec();
         let mut argv = os(&["/usr/bin/foot"]);
         argv.extend(terminal_args(
             "--Odd",
             &os(&["btop", "x y"]),
-            Some("trellis-1-2-3"),
+            Some((attach, "trellis-1-2-3")),
         ));
         let cmdline = |argv: &[OsString]| {
             argv.iter()

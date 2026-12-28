@@ -444,6 +444,7 @@ Surveyed per Rule #5; notes are in the `//!` docs of the modules named. No code 
 | **`org.freedesktop.login1(5)`** (`SetLockedHint`, `session/auto`), **GNOME Shell** (`js/ui/screenShield.js`) and **KDE `kscreenlocker`** | LGPL-2.1-or-later / GPL-2.0-or-later *(public D-Bus API; behavior reference only, zero code copied)* | Telling logind whether the session is locked, from the lock screen's real state: `crates/trellis-comp/src/locked_hint.rs`. |
 | **`bemenu`** | GPL-3.0-or-later / LGPL-3.0-or-later *(run by the launcher; only its look is followed)* | The menu's layout and colors, as Trellis themes the launcher. |
 | **shpool** (`SHPOOL_SESSION_NAME`) | Apache-2.0 *(run as a program)* | Finding the programs inside a kept terminal by the session name in their environment. |
+| **shpool** (`--config-file`, `forward_env`) | Apache-2.0 *(run as a program)* | How its settings files are combined and which variables a new shell gets, for Trellis' own file (`shpool_config`). |
 | **wlr-layer-shell-unstable-v1** | MIT *(public protocol)* | An `overlay` surface with the exclusive keyboard, above fullscreen windows. |
 
 ## Opening documents for the AI (`trellis-comp`, 2026-12-25)

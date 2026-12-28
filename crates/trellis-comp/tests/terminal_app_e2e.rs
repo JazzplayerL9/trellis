@@ -145,6 +145,7 @@ fn install_launcher(sandbox: &Sandbox) -> TestResult {
         "shpool",
         concat!(
             "echo \"$*\" >> @DIR@/shpool.log\n",
+            "[ \"$1\" = --config-file ] && shift 2\n",
             "[ \"$1\" = attach ] || exit 0\n",
             "while [ \"$1\" != --cmd ]; do shift; done\n",
             "eval \"set -- $2\"\n",
@@ -215,6 +216,17 @@ fn a_launched_terminal_program_gets_a_session_that_ends_with_it() -> TestResult 
         "<a b><$(touch pwned)><; touch pwned><it's>"
     );
     assert!(!sandbox.path("home/pwned").exists());
+    // The terminal knows its session, see `shpool_config`.
+    assert!(
+        sandbox
+            .read("shpool.log")
+            .contains("/run/trellis/shpool.toml attach ")
+    );
+    assert!(
+        sandbox
+            .read("run/trellis/shpool.toml")
+            .contains("DBUS_SESSION_BUS_ADDRESS")
+    );
     // A reload reattaches it, so nothing would be lost.
     assert_eq!(server.reload_losses(), Vec::<String>::new());
     let saved = server.build_reload_checkpoint();

@@ -3797,10 +3797,7 @@ impl HeadlessWaylandServer {
             return None;
         }
         let bin = saved.argv.first()?;
-        let runtime_dir = self
-            .socket_path
-            .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
+        let runtime_dir = self.session_runtime_dir();
         let mut cmd = Command::new(bin);
         cmd.args(saved.argv.iter().skip(1))
             .env("WAYLAND_DISPLAY", &self.socket_name)
@@ -3852,10 +3849,7 @@ impl HeadlessWaylandServer {
         if self.spawns_frozen {
             return;
         }
-        let runtime_dir = self
-            .socket_path
-            .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
+        let runtime_dir = self.session_runtime_dir();
         let path_var = std::env::var_os("PATH");
         let usage_log = crate::launcher::usage_log_path(
             std::env::var_os("XDG_STATE_HOME").as_deref(),
@@ -3936,10 +3930,7 @@ impl HeadlessWaylandServer {
         if self.spawns_frozen || self.state.core.privacy_gate().is_active() {
             return;
         }
-        let runtime_dir = self
-            .socket_path
-            .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
+        let runtime_dir = self.session_runtime_dir();
         let args = crate::actions::note_popup_args(
             target,
             &self.state.core.config().workshop.note_command,
@@ -3992,10 +3983,7 @@ impl HeadlessWaylandServer {
         if self.spawns_frozen {
             return;
         }
-        let runtime_dir = self
-            .socket_path
-            .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
+        let runtime_dir = self.session_runtime_dir();
         let mut cmd = Command::new(&self.chat_panel_program);
         cmd.arg(option)
             .env("WAYLAND_DISPLAY", &self.socket_name)
@@ -4038,10 +4026,7 @@ impl HeadlessWaylandServer {
     }
 
     fn spawn_locker_binary(&mut self, bin: &Path) -> bool {
-        let runtime_dir = self
-            .socket_path
-            .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
+        let runtime_dir = self.session_runtime_dir();
         let mut cmd = Command::new(bin);
         cmd.arg("--lock")
             .env("WAYLAND_DISPLAY", &self.socket_name)
@@ -4095,10 +4080,7 @@ impl HeadlessWaylandServer {
         if self.spawns_frozen {
             return;
         }
-        let runtime_dir = self
-            .socket_path
-            .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
+        let runtime_dir = self.session_runtime_dir();
         let mut cmd = Command::new("foot");
         cmd.args([
             "-a",
@@ -4139,10 +4121,7 @@ impl HeadlessWaylandServer {
 
     /// `bin` with the environment of this compositor's clients and no standard streams.
     fn terminal_command(&self, bin: &str) -> Command {
-        let runtime_dir = self
-            .socket_path
-            .parent()
-            .unwrap_or_else(|| Path::new("/tmp"));
+        let runtime_dir = self.session_runtime_dir();
         let mut cmd = Command::new(bin);
         cmd.env("WAYLAND_DISPLAY", &self.socket_name)
             .env("XDG_RUNTIME_DIR", runtime_dir)
@@ -4160,6 +4139,18 @@ impl HeadlessWaylandServer {
             cmd.env("DISPLAY", disp);
         }
         cmd
+    }
+
+    /// The folder of this session's Wayland socket: `$XDG_RUNTIME_DIR` of what runs in it.
+    fn session_runtime_dir(&self) -> &Path {
+        self.socket_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"))
+    }
+
+    /// See [`crate::shpool_config::attach_command`].
+    fn attach_command(&self) -> Vec<String> {
+        crate::shpool_config::attach_command(self.session_runtime_dir())
     }
 
     /// Spawns a terminal, returning its PID.
@@ -4198,7 +4189,10 @@ impl HeadlessWaylandServer {
             let session_name = wanted_session.clone().filter(|_| supports);
             let mut cmd = self.terminal_command(&bin);
             if let Some(ref name) = session_name {
-                cmd.args(crate::persistence::terminal_args_for_session(&bin, name));
+                let attach = self.attach_command();
+                cmd.args(crate::persistence::terminal_args_for_session(
+                    &bin, attach, name,
+                ));
             }
             if let Some(dir) = cwd {
                 cmd.current_dir(dir);

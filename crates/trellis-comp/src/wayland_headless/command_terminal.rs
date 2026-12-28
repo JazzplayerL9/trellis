@@ -39,10 +39,10 @@ fn quoted(word: &str) -> String {
 }
 
 /// The arguments that make terminal `bin` run `command` in `shell`, inside shpool session
-/// `session` if given. `None` for a terminal this is not known to work with.
+/// `session` (with the command that attaches to one) if given. `None` for a terminal this is not known to work with.
 fn terminal_args(
     bin: &str,
-    session: Option<&str>,
+    session: Option<(Vec<String>, &str)>,
     shell: &str,
     command: &str,
 ) -> Option<Vec<String>> {
@@ -54,12 +54,10 @@ fn terminal_args(
     };
     let script = ["/bin/sh", "-c", SCRIPT, shell, options, command];
     let mut args = vec![(*run).to_owned()];
-    if let Some(session) = session {
+    if let Some((attach, session)) = session {
         let script = script.map(quoted).join(" ");
-        let attach = [
-            "shpool", "attach", "-f", "--dir", ".", "--cmd", &script, session,
-        ];
-        args.extend(attach.map(str::to_owned));
+        args.extend(attach);
+        args.extend(["-f", "--dir", ".", "--cmd", &script, session].map(str::to_owned));
     } else {
         args.extend(script.map(str::to_owned));
     }
@@ -107,7 +105,8 @@ impl HeadlessWaylandServer {
             .terminal_persistence
             .then(crate::persistence::new_session_name);
         for bin in terminals {
-            let Some(args) = terminal_args(&bin, session.as_deref(), &shell, &what.command) else {
+            let kept = session.as_deref().map(|name| (self.attach_command(), name));
+            let Some(args) = terminal_args(&bin, kept, &shell, &what.command) else {
                 continue;
             };
             let mut cmd = self.terminal_command(&bin);
@@ -161,7 +160,9 @@ mod tests {
                 HOSTILE
             ]
         );
-        let args = terminal_args("kitty", Some("trellis-1"), "/bin/zsh", HOSTILE).ok_or("kitty")?;
+        let attach = vec!["shpool".to_owned(), "attach".to_owned()];
+        let kept = Some((attach, "trellis-1"));
+        let args = terminal_args("kitty", kept, "/bin/zsh", HOSTILE).ok_or("kitty")?;
         let [
             "--",
             "shpool",
