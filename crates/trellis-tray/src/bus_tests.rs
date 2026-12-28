@@ -477,14 +477,7 @@ fn an_item_an_external_watcher_does_not_know_is_registered() -> TestResult {
 
     let bus = PrivateBus::start("forgotten")?;
     let rt = runtime()?;
-    let app = |title: &str| FakeItem {
-        title: title.to_owned(),
-        argb: [255, 255, 0, 0],
-        is_menu: false,
-        status: Arc::new(Mutex::new("Active".to_owned())),
-        menu: None,
-        calls: Arc::default(),
-    };
+    let app = plain_item;
     let (_watcher, known, _forgotten) = rt.block_on(async {
         let connect = || async {
             zbus::connection::Builder::address(bus.address())?
@@ -512,5 +505,36 @@ fn an_item_an_external_watcher_does_not_know_is_registered() -> TestResult {
     std::thread::sleep(Duration::from_millis(200));
     let model = wait_model(&tray, "the model", |_| true)?;
     assert_eq!(titles(&model), ["Known", "Forgotten"]);
+    Ok(())
+}
+
+/// An active item without a menu.
+fn plain_item(title: &str) -> FakeItem {
+    FakeItem {
+        title: title.to_owned(),
+        argb: [255, 255, 0, 0],
+        is_menu: false,
+        status: Arc::new(Mutex::new("Active".to_owned())),
+        menu: None,
+        calls: Arc::default(),
+    }
+}
+
+/// Proton VPN registers once and never again, so it was gone after the bar restarted.
+#[test]
+fn an_item_that_does_not_register_again_is_shown() -> TestResult {
+    let bus = PrivateBus::start("silent")?;
+    let rt = runtime()?;
+    let _silent = rt.block_on(async {
+        let conn = zbus::connection::Builder::address(bus.address())?
+            .serve_at("/StatusNotifierItem", plain_item("Silent"))?
+            .build()
+            .await?;
+        Ok::<_, zbus::Error>(conn)
+    })?;
+    let tray = spawn_tray_on(Some(bus.address().to_owned()), empty_search(), || {});
+    wait_model(&tray, "the item", |m| {
+        m.items.first().is_some_and(|i| i.title == "Silent")
+    })?;
     Ok(())
 }

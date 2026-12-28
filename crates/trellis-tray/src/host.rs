@@ -12,7 +12,7 @@
 //! 4. if the watcher's name loses its owner, forget every item and start over (claiming the
 //!    watcher name this time if it is free; items re-register when a watcher appears, as the
 //!    spec requires them to);
-//! 5. with an external watcher, register the items it does not know (`adopt.rs`).
+//! 5. register the items the watcher does not know (`adopt.rs`).
 //!
 //! # The event loop never waits for a peer
 //! zbus reads the socket only while every signal stream has room (64 messages each), and a
@@ -449,15 +449,13 @@ impl Host {
         loop {
             let role = serve_watcher(&self.conn).await?;
             tracing::info!(?role, "system tray host started");
-            if role == WatcherRole::External {
-                let conn = self.conn.clone();
-                self.tasks.spawn(async move {
-                    if let Err(err) = register_forgotten_items(&conn).await {
-                        tracing::debug!(error = %err, "could not look for forgotten tray items");
-                    }
-                    Done::Nothing
-                });
-            }
+            let conn = self.conn.clone();
+            self.tasks.spawn(async move {
+                if let Err(err) = register_forgotten_items(&conn).await {
+                    tracing::debug!(error = %err, "could not look for forgotten tray items");
+                }
+                Done::Nothing
+            });
             match self.session(&host_name, cmds).await? {
                 SessionEnd::Shutdown => return Ok(()),
                 SessionEnd::WatcherLost => {

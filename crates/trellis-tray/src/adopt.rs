@@ -4,10 +4,10 @@
 //! programs notice a new one only if the name was free in between. KDE's helper `kded6`, which
 //! starts together with Dolphin and other KDE programs, waits in the queue for the name
 //! instead: when the bar restarts, the name goes straight from Trellis to `kded6`, and
-//! running Qt programs such as `KeePassXC` stay out of the tray until they are restarted.
+//! running Qt programs such as `KeePassXC` stay out of the tray until they are restarted. Others,
+//! such as Proton VPN, never register again at all.
 //!
-//! So with a watcher that is not Trellis' own, the host looks for such items and registers
-//! them itself. Only the place the specification gives them ([`DEFAULT_ITEM_PATH`]) is looked
+//! So whenever it starts, the host looks for such items and registers them itself. Only the place the specification gives them ([`DEFAULT_ITEM_PATH`]) is looked
 //! at. `libappindicator`, which uses others, does notice a direct change of the owner.
 //!
 //! # Research (Rule #5; see `ATTRIBUTION.md`), read 2026-12-27

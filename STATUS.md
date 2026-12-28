@@ -74,12 +74,14 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 
 - From KDE to Trellis and back: Brave stays signed in (with `--password-store=kwallet6`), Qt programs and the portal stay dark
 - Typing into a game from Steam; a browser at the edge of the screen: submenus open to the other side, the buttons of a bubble (the bookmark one) take clicks
+- After a `trellis-reload`, every autostarted program is back, and its tray icon
+- The lid: sleep, hibernation after an hour, and the session as it was
 
 ### Not yet confirmed on hardware
 
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
-- After a `trellis-reload`, every autostarted program is back, and every tray icon, with Dolphin's `kded6` running too
+- After a restart of the bar alone (`trellis-reload --shell`) every tray icon is back, and with KDE's `kded6` running too
 - A new terminal knows the session bus and Wayland: a browser started there keeps its logins
 - Typing into X11 programs other than games: a browser in X11 mode, Reaper and Wine
 - Programs other than Firefox keeping the screen on while they play; those that only know `org.freedesktop.ScreenSaver` cannot yet
