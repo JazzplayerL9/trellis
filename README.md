@@ -54,7 +54,8 @@ A desktop with a capable assistant at its centre: it sees what it's allowed to s
 | 2 | Other gaps against a full desktop: USB sticks, dark mode for programs, touch and pen, night light, window switcher, settings pages with search | listed, not started | plans/settings-map.md | - |
 | 2 | Several monitors: extend instead of copy, own tags, remembered sets, settings page | planned; today a second screen only shows a copy | plans/monitors.md | lock and Privacy Blackout on every screen; security review |
 | 2 | Changeable shortcuts, another main key than Super (Alt, Caps Lock, Ctrl+Alt), keyboard layouts | planned, not started | plans/shortcuts.md | no setting may lock the user out |
-| 4 | Screen sharing (portal), touch and gestures, fractional scaling | not started | - | - |
+| 2 | Fractional scaling (125 %, 150 %): sharp text and right sizes in programs, the bar and widgets too; choose it in Settings and see it at once, with a countdown that goes back by itself | not started; first of the large Wayland steps | plans/wayland.md, plans/monitors.md | none |
+| 4 | Screen sharing (portal), touch and gestures | not started | - | - |
 | 4 | More settings pages, own routines, automatic profiles, wake word, phone | not started | - | - |
 
 Known bugs and small items: `STATUS.md`, "Open problems". New since: `input.xkb_layout` is accepted but does nothing; `Super+Shift+E` logs out without asking; the default provider list falls through to the next provider without asking; `trellis-comp --headless` sends no frame callbacks; tray programs started by hand are lost on reload; the AI says a new widget is covered by windows even when it isn't (being fixed).
