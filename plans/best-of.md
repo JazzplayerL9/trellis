@@ -8,7 +8,7 @@ KWin, Plasma, Awesome, GNOME and niri are GPL: model the behaviour, copy no code
 | # | Behaviour | Model | Trellis today (87c6987) | Wanted |
 |---|---|---|---|---|
 | 1 | Many tiling layouts | Awesome `lib/awful/layout/suit` | three: tile, monocle, floating | the whole family: tile on each side, fair, spiral, dwindle, magnifier, corner, max, fullscreen; choose per workspace, with a small picture in the bar |
-| 2 | Layouts others can add | Awesome (a table with `arrange`), Hyprland (layout plugins) | compiled in | a layout is a small script (Rhai, as the widgets): gets windows and room, returns rectangles; no access to anything else, a time limit, falls back to tile. The AI can write one with a preview |
+| 2 | Layouts others can add | Awesome (a table with `arrange`), Hyprland (layout plugins) | compiled in | a layout is a small script (Rhai, as the widgets): gets windows and room, returns rectangles; no access to anything else, runs beside the loop (`loop.md`), falls back to tile. The AI can write one with a preview |
 | 3 | Start menu | Awesome `awful.menu`, `menubar` and menu plugins; Plasma Kickoff | launcher on a key only | a button in the bar, at any corner: programs by category, search, favourites, power; own entries |
 | 4 | System settings with everything in it | KDE System Settings | one small window: voice and look | one program, pages, search, defaults and undo; `plans/settings-map.md` |
 | 5 | The AI inside the settings | new | knows settings only through its tools | ask where something is: it tells you, takes you to the page and marks the control, or changes it (one card, undo) and shows it there |
@@ -30,7 +30,7 @@ KWin, Plasma, Awesome, GNOME and niri are GPL: model the behaviour, copy no code
 | Broken file | syntax checked first, old settings stay; an error while running comes after the old ones were cleared, so part can be missing; error shown on screen; no keys left: emergency keys | whole file checked first, old settings stay, the AI may only look; error only in the log | keep ours, show the error on screen |
 | Restart on purpose | none found in `start/` or `src/` | `trellis-reload`: saves the session, new compositor on the same socket, programs reconnect or are started again | keep ours |
 | Crash | `start-hyprland` starts it again in safe mode, with a choice: load my settings, open the report; locked before: starts locked. It does not hold the socket, so windows are lost | session ends, back to the login screen | restart, safe mode, locked if it was locked, plus our kept socket; a limit on repeats (theirs has none). Security review |
-| Layouts as scripts | Lua, 50 ms limit per call, examples of a few lines | none | same shape in Rhai |
+| Layouts as scripts | Lua, 50 ms limit per call, examples of a few lines | none | same shape in Rhai, but outside the loop: `loop.md` |
 
 ## Order
 1. Compare tiling (rows 1, 2; also least sizes, placement of new windows, moving, groups, focus) and write down who does what best.
