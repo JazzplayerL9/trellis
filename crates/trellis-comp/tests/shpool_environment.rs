@@ -77,6 +77,7 @@ fn a_terminal_knows_the_session_bus_and_wayland() -> TestResult {
         .args(["--dir", "."])
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere/bus")
         .env("WAYLAND_DISPLAY", "wayland-test")
+        .env("COLORTERM", "truecolor")
         .env("NOT_FORWARDED", "1")
         .status()?;
     assert!(status.success());
@@ -88,6 +89,7 @@ fn a_terminal_knows_the_session_bus_and_wayland() -> TestResult {
         "{env}"
     );
     assert!(has("WAYLAND_DISPLAY=wayland-test"), "{env}");
+    assert!(has("COLORTERM=truecolor"), "{env}");
     assert!(!env.contains("NOT_FORWARDED"), "{env}");
     Ok(())
 }

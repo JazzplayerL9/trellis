@@ -342,7 +342,8 @@ at the next login. It needs `shpool` and `loginctl enable-linger`.
 
 With `shpool` installed, terminals survive a `trellis-reload`. Trellis tells each new one about the
 session (its message bus, Wayland, the desktop's name), so programs started there behave as if
-started from the launcher. Your `~/.config/shpool/config.toml` still counts and is not changed: a
+started from the launcher, and passes on the terminal's `COLORTERM`, without which `ls` prints no
+color in foot. Your `~/.config/shpool/config.toml` still counts and is not changed: a
 list in `forward_env` gets these variables added, `true` or `false` is left as it is. With `false`,
 a Chromium browser started from a terminal signs you out everywhere, because it cannot reach its
 password store.

@@ -26,9 +26,13 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 use tracing::warn;
 
-/// The variables a terminal needs to know which session it is in. `shpool` itself adds
-/// `TERM`, `DISPLAY`, `LANG` and `SSH_AUTH_SOCK`, and sets `XDG_RUNTIME_DIR`.
-pub const FORWARDED: [&str; 15] = [
+/// The variables a terminal needs to know which session it is in, and `COLORTERM`.
+///
+/// The terminal sets `COLORTERM`: `ls` does not know `TERM=foot` and prints no color without
+/// it. `shpool` itself adds `TERM`, `DISPLAY`, `LANG` and `SSH_AUTH_SOCK`, and sets
+/// `XDG_RUNTIME_DIR`.
+pub const FORWARDED: [&str; 16] = [
+    "COLORTERM",
     "DBUS_SESSION_BUS_ADDRESS",
     "WAYLAND_DISPLAY",
     "XAUTHORITY",
