@@ -26,6 +26,11 @@ Written 2026-12-29. Model: the real-time loop and model flow of NI VeriStand (be
   The watchdog runs outside the piece it watches. The time starts anew after waking from sleep, or everything would trip at once.
 - **Results for another state:** a layout computed for windows that have changed since
   is thrown away, not applied; until the new one arrives a built-in layout places the new window.
+- **Reloading:** a changed piece is started beside the old one and takes over between two ticks, after its first good result; if none comes,
+  the old one stays. Pieces outside the compositor's process go on while it restarts. The named values are saved with the session, with
+  their times, and count as old until renewed; permissions and secrets are never among them. The loop has a watchdog too, in
+  `trellis-session`: a compositor that hangs is restarted like one that crashed (`best-of.md`, reloading), locked if it was locked.
+  Not solved by this: a program that cannot reconnect loses its windows when the compositor restarts.
 - An idle desktop stays idle: no tick without a reason, or the battery pays for it.
 
 This replaces "call the script in the loop with a time limit" (Hyprland's 50 ms) in `best-of.md`, row 2.
