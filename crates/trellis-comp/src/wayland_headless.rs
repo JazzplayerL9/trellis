@@ -118,7 +118,6 @@ use crate::reload::{
     ReloadCheckpoint, SavedGuiApp, SavedTerminal, resolve_client_cmdline, resolve_client_cwd,
     resolve_direct_cwd,
 };
-use crate::rules::WindowKind;
 use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
@@ -137,6 +136,7 @@ pub use chat_panel::PointerLoss;
 mod command_terminal;
 mod content;
 mod daylight_state;
+mod dialogs;
 mod frame_pacing;
 mod fullscreen;
 mod idle_inhibit;
@@ -312,6 +312,7 @@ struct TrackedToplevel {
     window_id: u64,
     surface: ToplevelSurface,
     restored: bool,
+    sizing: dialogs::Sizing,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1397,8 +1398,11 @@ impl HeadlessWaylandState {
                 let h = i32::try_from(content.height).unwrap_or(0);
                 let is_focused = wm.focused_window_id == Some(tracked.window_id);
                 let is_tiled = !summary.floating && !summary.fullscreen;
+                let chooses_size = tracked.sizing == dialogs::Sizing::Asked
+                    && summary.floating
+                    && !summary.fullscreen;
                 tracked.surface.with_pending_state(|state| {
-                    state.size = Some(Size::from((w, h)));
+                    state.size = (!chooses_size).then(|| Size::from((w, h)));
                     pointer_drag::set_resizing(state, is_resizing);
                     if is_focused {
                         state.states.set(xdg_toplevel::State::Activated);
@@ -1970,24 +1974,31 @@ impl HeadlessWaylandState {
             self.release_on_demand_layer();
         }
 
+        let kind = dialogs::kind_of(&surface);
         let window_id = self.core.map_window_with_focus(
             NewWindowSpec {
                 app_id: app_id.unwrap_or_default(),
                 title: title.unwrap_or_default(),
                 initial_size: (640, 480),
-                kind: WindowKind::Normal,
+                kind,
                 parent_terminal_id: None,
             },
             may_focus && !restored_now,
         );
         self.note_window_owner(window_id, owner);
         let wants_fullscreen = self.fullscreen_on_map.remove(&surf_id);
+        let sizing = dialogs::Sizing::on_map(
+            kind,
+            self.core.floats(window_id),
+            restored_now || wants_fullscreen,
+        );
         self.toplevels.insert(
             surf_id,
             TrackedToplevel {
                 window_id,
                 surface,
                 restored: restored_now,
+                sizing,
             },
         );
 
@@ -2266,6 +2277,7 @@ impl CompositorHandler for HeadlessWaylandState {
         }
         self.note_window_commit(surface);
         self.note_resize_commit(surface);
+        self.note_dialog_commit(surface);
 
         // Recompute layer-shell configure & exclusive zones if this surface is a tracked layer surface.
         if let Some(ls) = self

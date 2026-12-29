@@ -123,6 +123,7 @@ Surveyed 2026-12-23 per Rule #5 from the upstream sources before writing `crates
 | Project | Upstream License | What Inspired Trellis |
 | :--- | :--- | :--- |
 | **`dwl`** (`dwl.c`: `createnotify`, `commitnotify`, `mapnotify`) | GPL-3.0-only *(behavior reference only; zero code copied)* | Window rules (`applyrules`) run on the toplevel's `initial_commit`, when `app_id` is known, and again at map; creation only attaches listeners. Trellis now maps a toplevel into `CompositorCore` at its initial commit, so rule-floated popups never briefly tile and resize their neighbours. |
+| **sway** (`sway/desktop/xdg_shell.c`: `wants_floating`, `handle_commit`) and **GTK** 3 (`gdkwindow-wayland.c`: size limits sent with the first buffer) | MIT / LGPL-2.1-or-later *(behavior reference only; zero code copied)* | A toplevel floats if it names a parent or if its least and greatest width or height are the same; a floating one chooses its size and its frame follows later changes. sway decides when the first buffer arrives; Trellis maps earlier, so it looks again until then. |
 | **Niri** (`src/handlers/xdg_shell.rs`: `unmapped_windows`, `send_initial_configure`) | GPL-3.0-or-later *(behavior reference only; zero code copied)* | New toplevels wait outside the layout as "unmapped"; window rules are resolved and the first configure sent only after the initial commit. Trellis follows the same order (and, like niri, sizes the first configure from the real layout). |
 
 ## The AI loop: `trellis-ai` and `trellis-desktop-mcp` (2026-12-23)

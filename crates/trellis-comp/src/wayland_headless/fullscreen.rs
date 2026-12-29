@@ -40,6 +40,25 @@ fn centered(area: Rect, size: (u32, u32)) -> Rect {
     }
 }
 
+/// The logical size `root`'s client gives its window: the window geometry, else the viewport.
+fn declared_client_size(root: &WlSurface) -> Option<(u32, u32)> {
+    let sides = |w: i32, h: i32| {
+        let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+        (w > 0 && h > 0).then_some((w, h))
+    };
+    with_states(root, |states| {
+        let mut window = states.cached_state.get::<SurfaceCachedState>();
+        let geometry = window.current().geometry;
+        drop(window);
+        let mut viewport = states.cached_state.get::<ViewportCachedState>();
+        let shown = viewport.current().dst;
+        drop(viewport);
+        geometry
+            .and_then(|geo| sides(geo.size.w, geo.size.h))
+            .or_else(|| shown.and_then(|dst| sides(dst.w, dst.h)))
+    })
+}
+
 impl HeadlessWaylandState {
     /// The fullscreen window in the core's layout, whether or not it has drawn anything.
     pub(super) fn core_cover(&self) -> Option<u64> {
@@ -94,23 +113,7 @@ impl HeadlessWaylandState {
         };
         // The window geometry belongs to the live buffer, not to one kept by a transaction.
         let live = (!self.saved_buffers.contains_key(&id))
-            .then(|| {
-                with_states(root, |states| {
-                    let geometry = states
-                        .cached_state
-                        .get::<SurfaceCachedState>()
-                        .current()
-                        .geometry;
-                    let viewport = states
-                        .cached_state
-                        .get::<ViewportCachedState>()
-                        .current()
-                        .dst;
-                    geometry
-                        .and_then(|geo| sides(geo.size.w, geo.size.h))
-                        .or_else(|| viewport.and_then(|dst| sides(dst.w, dst.h)))
-                })
-            })
+            .then(|| declared_client_size(root))
             .flatten();
         live.or_else(|| {
             if let Some(buf) = self.shm_for(&id) {
@@ -123,6 +126,13 @@ impl HeadlessWaylandState {
             let scale = committed.buffer_scale.max(1);
             Some((w / scale, h / scale))
         })
+    }
+
+    /// Logical size of what the client of `root` drew last, even if a layout transaction still
+    /// shows an older picture.
+    pub(super) fn drawn_client_size(&self, root: &WlSurface) -> Option<(u32, u32)> {
+        let buffer = self.committed_logical_size(&root.id())?;
+        Some(declared_client_size(root).unwrap_or(buffer))
     }
 
     /// Answers `xdg_toplevel.set_fullscreen` and `unset_fullscreen`.

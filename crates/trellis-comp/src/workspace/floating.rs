@@ -22,6 +22,7 @@ use trellis_proto::{LayoutKind, Rect};
 use super::{CompositorCore, ManagedWindow};
 use crate::headless_render::Framebuffer;
 use crate::layout::center_rect;
+use crate::rules::WindowKind;
 
 /// How much of a floating window stays on its output, whoever moves it.
 const VISIBLE: i32 = 32;
@@ -270,6 +271,66 @@ impl CompositorCore {
         }
     }
 
+    /// Floats window `id`, which turned out to be a dialog after it was mapped. `false` if a rule
+    /// tiles it all the same, or if it is fullscreen.
+    pub fn float_as_dialog(&mut self, id: u64) -> bool {
+        let Some(win) = self.windows.get(&id).filter(|win| !win.is_fullscreen()) else {
+            return false;
+        };
+        let kind = WindowKind::DialogOrModal;
+        if !self.rules.evaluate(&win.app_id, &win.title, kind).floating {
+            return false;
+        }
+        self.set_own_floating(id, true);
+        self.relayout_all();
+        true
+    }
+
+    /// Puts the dialog `id` with a frame of `size` over the middle of `parent`, or of the work
+    /// area, and wholly inside that area. `true` if it moved or changed its size.
+    pub fn place_dialog(&mut self, id: u64, size: (u32, u32), parent: Option<u64>) -> bool {
+        let Some(area) = self.work_area_of(id) else {
+            return false;
+        };
+        let parent = parent
+            .filter(|&parent| self.is_on_display(parent))
+            .filter(|&parent| self.output_rect_of(parent) == self.output_rect_of(id))
+            .and_then(|parent| self.windows.get(&parent));
+        let mut place = center_rect(area, size.0.min(area.width), size.1.min(area.height));
+        if let Some(over) = parent.map(|parent| parent.geometry) {
+            place.x = middle_of(over.x, over.width, place.width);
+            place.y = middle_of(over.y, over.height, place.height);
+        }
+        self.set_dialog_frame(id, place, area)
+    }
+
+    /// The client of the dialog `id` drew it at another size: its frame, now `size`, stays
+    /// where it is as far as it fits. `true` if anything changed.
+    pub fn resize_dialog(&mut self, id: u64, size: (u32, u32)) -> bool {
+        let (Some(area), Some(win)) = (self.work_area_of(id), self.windows.get(&id)) else {
+            return false;
+        };
+        let now = win.geometry;
+        let size = (size.0.min(area.width), size.1.min(area.height));
+        // Tiled by the user, or nothing new; its place, maybe half off the screen, is the user's.
+        if win.is_fullscreen() || !self.is_floating(win) || (now.width, now.height) == size {
+            return false;
+        }
+        let place = Rect {
+            width: size.0,
+            height: size.1,
+            ..now
+        };
+        self.set_dialog_frame(id, place, area)
+    }
+
+    fn set_dialog_frame(&mut self, id: u64, mut place: Rect, area: Rect) -> bool {
+        place.x = kept_within(place.x, place.width, area.x, area.width);
+        place.y = kept_within(place.y, place.height, area.y, area.height);
+        let before = self.windows.get(&id).map(|win| win.geometry);
+        self.set_floating_geometry(id, place) != before
+    }
+
     /// Puts window `id` on top of the other floating ones. `true` if that changes the picture.
     pub fn raise_window(&mut self, id: u64) -> bool {
         if !self.windows.contains_key(&id) || self.stacking.last() == Some(&id) {
@@ -290,13 +351,25 @@ impl CompositorCore {
     }
 }
 
+/// Where something `len` long starts to have the same middle as `over_len` from `over` on.
+fn middle_of(over: i32, over_len: u32, len: u32) -> i32 {
+    let half = |len: u32| i32::try_from(len / 2).unwrap_or(0);
+    over.saturating_add(half(over_len))
+        .saturating_sub(half(len))
+}
+
+/// The start nearest to `at` that keeps `len` inside the `room` from `from` on.
+fn kept_within(at: i32, len: u32, from: i32, room: u32) -> i32 {
+    let spare = i32::try_from(room.saturating_sub(len)).unwrap_or(0);
+    at.clamp(from, from.saturating_add(spare))
+}
+
 #[cfg(test)]
 mod tests {
     use trellis_proto::{ProtoError, TrellisConfig};
 
     use super::*;
     use crate::actions::{ActionOutcome, CompositorAction};
-    use crate::rules::WindowKind;
     use crate::tags::TagMask;
     use crate::workspace::NewWindowSpec;
 

@@ -48,7 +48,7 @@ impl HeadlessWaylandState {
     }
 
     /// The window that `id` is a dialog of, by its own account.
-    fn parent_window(&self, id: u64) -> Option<u64> {
+    pub(super) fn parent_window(&self, id: u64) -> Option<u64> {
         if let Some(tracked) = self.toplevels.values().find(|t| t.window_id == id) {
             let parent = tracked.surface.parent()?;
             return self.toplevels.get(&parent.id()).map(|t| t.window_id);
