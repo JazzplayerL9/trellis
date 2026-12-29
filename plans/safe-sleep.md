@@ -33,6 +33,9 @@ of it. So "before" needs one of two things: be the one who starts the sleep, or 
    claimed, as in hyprlock. This needs an own D-Bus client in `trellis-lock` instead of `fprintd-verify`, which always releases it.
 4. Hardware that needs help (a USB reset of a reader) stays outside Trellis, as a system service; a hook folder is not planned.
 
+5. **Faster after waking:** measured 2026-12-29: the reader is claimed 2.6 s after the lid opens, 2 s of it a fixed pause that waits for
+   the USB reset. Wait for the end of that service, or for `fprintd` to answer, instead of a fixed time. Goal: under 1 s.
+
 ## Tests
 A pretend logind and a pretend fprintd on a private bus that refuses to close while suspended, as the real one does. Every combination
 of: locked or not, a check running or not, lid / menu / idle / foreign command, sleep / hibernate, mains / battery. An entry that hangs.
