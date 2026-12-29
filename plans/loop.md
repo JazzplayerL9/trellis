@@ -33,4 +33,28 @@ Written 2026-12-29. Model: the real-time loop and model flow of NI VeriStand (be
   Not solved by this: a program that cannot reconnect loses its windows when the compositor restarts.
 - An idle desktop stays idle: no tick without a reason, or the battery pays for it.
 
+## Using all cores: Rayon
+Today (c8d5fb1): no Rayon; own threads for waiting work; windows are drawn by the GPU; the compositor uses about 0.2 % of a core at rest.
+Rayon (MIT or Apache-2.0) splits **computing** over the cores. It is not for **waiting** (network, printers, D-Bus, the AI): a waiting job
+blocks one of its few threads. Waiting stays with threads or async code.
+
+| Work | How |
+|---|---|
+| wallpaper: scale, fade pictures; previews for the wallpaper page and window switcher | `par_chunks` over rows, one job per picture |
+| screenshots and recordings: convert, scale, compress | rows; strips for PNG |
+| all widgets and bar items due in the same tick | one job per piece; each has its own script engine |
+| layouts as pictures to choose from; an AI layout tried on many window counts and screen sizes before it is offered | one job per case |
+| searching files, notes, settings | one job per part |
+| software drawing without a GPU (tests, safe mode) | rows |
+
+Rules:
+- The loop never waits for a pool, with one exception: drawing in software. Results come between two ticks, as everything else.
+- Own pools, never Rayon's global one: a small one for what the next frame wants, one with low priority for the rest, so that a big job
+  cannot hold up a small one. At most the physical cores less one; half of that on battery or when hot.
+- Small work stays on one thread: placing 20 windows takes less time than handing it out.
+- Measured before and after (time, and energy for work that repeats). No gain: it goes out again. Results must not depend on the number of threads.
+- Pools live in one small crate, so that a piece asks for "soon" or "whenever" and knows nothing of threads.
+
+First: the wallpaper and screenshots, as they exist and can be measured.
+
 This replaces "call the script in the loop with a time limit" (Hyprland's 50 ms) in `best-of.md`, row 2.
