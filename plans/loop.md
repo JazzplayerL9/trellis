@@ -31,6 +31,14 @@ Written 2026-12-29. Model: the real-time loop and model flow of NI VeriStand (be
   their times, and count as old until renewed; permissions and secrets are never among them. The loop has a watchdog too, in
   `trellis-session`: a compositor that hangs is restarted like one that crashed (`best-of.md`, reloading), locked if it was locked.
   Not solved by this: a program that cannot reconnect loses its windows when the compositor restarts.
+- **Only when something has changed**, at three levels:
+  1. *Run*: a script runs when a value it has read changes, not by the clock, except if it asked for the time. The host sees which values it reads.
+  2. *Draw*: the new list of shapes is compared with the last; only the areas of those that differ are painted and reported as damage.
+     Today (c8d5fb1) only the whole card is compared: one new digit paints all of it.
+  3. *Compose*: the compositor draws only the damaged part, and nothing for a widget that is covered.
+  Values are rounded to what is shown before they are compared: 41.2 % and 41.4 % are both "41 %".
+  egui builds its whole picture anew for each frame and does not fit this. The widgets do not use it; the settings program does, which is fine
+  for a window that is open for a minute, as long as it draws only on input.
 - An idle desktop stays idle: no tick without a reason, or the battery pays for it.
 
 ## Using all cores: Rayon
