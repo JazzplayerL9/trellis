@@ -22,6 +22,16 @@ KWin, Plasma, Awesome, GNOME and niri are GPL: model the behaviour, copy no code
 
 "Mostly batteries included": what a normal day needs works after installing, without looking for programs. Each part can be left out.
 
+## Reloading and restarting: Hyprland 0.57.0 (70901dc) against Trellis (87c6987), read 2026-12-29
+| | Hyprland | Trellis | Take |
+|---|---|---|---|
+| Settings saved | inotify, applied at once; `hyprctl reload` | file looked at once a second | inotify, and a command |
+| What a reload covers | everything in the Lua file: keys, rules, monitors, layouts, animations | everything in `trellis.toml`; keys and layouts are not in it yet | keys and layouts belong in it |
+| Broken file | syntax checked first, old settings stay; an error while running comes after the old ones were cleared, so part can be missing; error shown on screen; no keys left: emergency keys | whole file checked first, old settings stay, the AI may only look; error only in the log | keep ours, show the error on screen |
+| Restart on purpose | none found in `start/` or `src/` | `trellis-reload`: saves the session, new compositor on the same socket, programs reconnect or are started again | keep ours |
+| Crash | `start-hyprland` starts it again in safe mode, with a choice: load my settings, open the report; locked before: starts locked. It does not hold the socket, so windows are lost | session ends, back to the login screen | restart, safe mode, locked if it was locked, plus our kept socket; a limit on repeats (theirs has none). Security review |
+| Layouts as scripts | Lua, 50 ms limit per call, examples of a few lines | none | same shape in Rhai |
+
 ## Order
 1. Compare tiling (rows 1, 2; also least sizes, placement of new windows, moving, groups, focus) and write down who does what best.
 2. Quick and felt every day: night light (9), Show Desktop (7).
