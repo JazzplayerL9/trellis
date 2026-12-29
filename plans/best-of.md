@@ -19,6 +19,7 @@ KWin, Plasma, Awesome, GNOME and niri are GPL: model the behaviour, copy no code
 | 10 | Wallpaper editor | Plasma wallpaper page | a path in the settings file | choose from pictures with previews, day and night picture, fit, position, colour, slideshow, per screen |
 | 11 | Bluetooth | Plasma Bluetooth (BlueZ) | none | pair, connect, forget, battery of devices, in the bar and the settings |
 | 12 | Scaling | KWin, also for X11 programs | whole numbers only | 125 %, 150 %; X11 programs sharp where they can scale themselves, else choose per program |
+| 13 | Clipboard history | Klipper | nothing is kept | `plans/clipboard.md` |
 
 "Mostly batteries included": what a normal day needs works after installing, without looking for programs. Each part can be left out.
 
