@@ -227,9 +227,13 @@ fn a_dialog_stays_above_the_window_it_belongs_to() -> TestResult {
     scene.answer(&main, RED)?;
     layout(&mut scene, 'f')?;
     let dialog = scene.open_with("dialog", |top| top.set_parent(Some(&main.toplevel)))?;
-    scene.answer(&dialog, GREEN)?;
+    // Asked for its size, as every dialog is.
+    let (serial, w, h) = scene.latest_configure(&dialog)?;
+    check((w, h) == (0, 0), format!("told {w}x{h}"))?;
+    dialog.xdg.ack_configure(serial);
+    scene.draw(&dialog, (400, 300), GREEN)?;
     let (below, above) = (scene.geometry("main")?, scene.geometry("dialog")?);
-    check(above.width < below.width, "a new window has a smaller size")?;
+    check(above.width < below.width, "a dialog has its own size")?;
     let middle = (above.x + 100, above.y + 100);
     expect_top(&scene, middle, GREEN, "opened")?;
     point(&mut scene, (below.x + 10, below.y + 10))?;
