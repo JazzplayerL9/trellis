@@ -34,7 +34,7 @@ Written 2026-12-29. Model: the real-time loop and model flow of NI VeriStand (be
 - An idle desktop stays idle: no tick without a reason, or the battery pays for it.
 
 ## Using all cores: Rayon
-Today (c8d5fb1): no Rayon; own threads for waiting work; windows are drawn by the GPU; the compositor uses about 0.2 % of a core at rest.
+Today (c8d5fb1): no Rayon; own threads for waiting work; windows are drawn by the GPU; all of Trellis used about 14 % of one core while hardly anything happened (2026-12-29, 40 s: widgets 9 %, compositor 4.6 %), which is too much.
 Rayon (MIT or Apache-2.0) splits **computing** over the cores. It is not for **waiting** (network, printers, D-Bus, the AI): a waiting job
 blocks one of its few threads. Waiting stays with threads or async code.
 
@@ -48,6 +48,9 @@ blocks one of its few threads. Waiting stays with threads or async code.
 | software drawing without a GPU (tests, safe mode) | rows |
 
 Rules:
+- **The computer is there for the user's work; the desktop takes what is left.** Work that can wait runs at the lowest priority
+  (`SCHED_IDLE`) and pauses while programs compete for the processor (Linux tells: `/proc/pressure/cpu`). Only input and the next frame go
+  first. What Trellis uses, at rest and at work, processor and memory, is measured per version; more than before needs a reason.
 - The loop never waits for a pool, with one exception: drawing in software. Results come between two ticks, as everything else.
 - Own pools, never Rayon's global one: a small one for what the next frame wants, one with low priority for the rest, so that a big job
   cannot hold up a small one. At most the physical cores less one; half of that on battery or when hot.
