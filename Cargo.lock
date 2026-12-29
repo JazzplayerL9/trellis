@@ -4099,7 +4099,6 @@ dependencies = [
  "png",
  "smithay-client-toolkit",
  "thiserror 2.0.21",
- "tracing",
  "tracing-subscriber",
  "trellis-comp",
  "trellis-draw",

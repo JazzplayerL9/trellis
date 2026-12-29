@@ -489,8 +489,12 @@ pub fn reader_lost_notice(lost_in_row: u32) -> Option<FprintEvent> {
     }
 }
 
-/// How often to look whether the computer has slept.
-const SLEEP_CHECK: Duration = Duration::from_secs(1);
+/// The pause leaves time for what a system does with the reader when it wakes up (a USB reset,
+/// a restart of `fprintd`): a `fprintd-verify` whose daemon ends waits for ever.
+const SLEEP_PACE: SleepPace = SleepPace {
+    look: Duration::from_secs(1),
+    settle: Duration::from_secs(2),
+};
 
 /// How long the computer has slept since it started: the clock that counts sleep minus the one
 /// that does not.
@@ -513,25 +517,44 @@ fn time_asleep() -> Duration {
     with_sleep.saturating_sub(read(libc::CLOCK_MONOTONIC))
 }
 
-/// Ends the running `fprintd-verify` whenever the computer wakes up, until `done` is dropped.
+/// How the watcher deals with sleep.
+#[derive(Debug, Clone, Copy)]
+struct SleepPace {
+    /// How often to look whether the computer has slept.
+    look: Duration,
+    /// Pause between waking up and the next attempt.
+    settle: Duration,
+}
+
+/// Whether the computer has woken up since the watcher last asked, and the running attempt.
+#[derive(Debug, Default)]
+struct Attempts {
+    child: Mutex<Option<Child>>,
+    woke: AtomicBool,
+}
+
+/// Has the watcher start afresh whenever the computer wakes up, until `done` is dropped.
 ///
-/// A check that starts while the reader is already asleep never answers, not even after the
-/// computer wakes up, and the watcher would wait for it for the rest of the lock.
-fn end_stuck_attempts(
-    child: &Mutex<Option<Child>>,
+/// An attempt from before the sleep may never end. And if one ends while `fprintd` prepares for
+/// the sleep, `fprintd` 1.94.5 cannot close the reader (`fp_device_close` refuses while
+/// suspended) but forgets that it is open: every later claim fails with "already open" until
+/// the daemon ends. The failures before the sleep must not slow down the attempts after it.
+fn start_afresh_after_sleep(
+    attempts: &Attempts,
     done: &mpsc::Receiver<()>,
-    every: Duration,
+    look: Duration,
     asleep: impl Fn() -> Duration,
 ) {
     let mut before = asleep();
-    while done.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+    while done.recv_timeout(look) == Err(RecvTimeoutError::Timeout) {
         let now = asleep();
-        if now.saturating_sub(before) >= Duration::from_secs(1)
-            && let Ok(mut guard) = child.lock()
-            && let Some(child) = guard.as_mut()
-        {
-            tracing::info!("woke up: starting the fingerprint check again");
-            let _ = child.kill();
+        if now.saturating_sub(before) >= Duration::from_secs(1) {
+            attempts.woke.store(true, Ordering::Release);
+            if let Ok(mut guard) = attempts.child.lock()
+                && let Some(child) = guard.as_mut()
+            {
+                let _ = child.kill();
+            }
         }
         before = now;
     }
@@ -540,7 +563,7 @@ fn end_stuck_attempts(
 /// Background `fprintd-verify` monitor killed automatically when the lock screen exits.
 #[derive(Debug)]
 pub struct FprintdWatcher {
-    child: Arc<Mutex<Option<Child>>>,
+    attempts: Arc<Attempts>,
     stop: Arc<AtomicBool>,
     reader_thread: Option<JoinHandle<()>>,
     /// Dropped to end the thread that looks for sleep.
@@ -558,19 +581,19 @@ impl FprintdWatcher {
     #[must_use]
     pub fn spawn(username: &str, finger: Option<&str>, tx: &Sender<FprintEvent>) -> Self {
         let args = fprintd_verify_args(username, finger);
-        Self::run("fprintd-verify".into(), args, tx, SLEEP_CHECK, time_asleep)
+        Self::run("fprintd-verify".into(), args, tx, SLEEP_PACE, time_asleep)
     }
 
     fn run(
         program: PathBuf,
         args: Vec<String>,
         tx: &Sender<FprintEvent>,
-        every: Duration,
+        pace: SleepPace,
         asleep: impl Fn() -> Duration + Send + 'static,
     ) -> Self {
-        let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let attempts = Arc::new(Attempts::default());
         let stop = Arc::new(AtomicBool::new(false));
-        let worker_child = Arc::clone(&child_slot);
+        let worker = Arc::clone(&attempts);
         let worker_stop = Arc::clone(&stop);
         let worker_tx = tx.clone();
 
@@ -597,7 +620,7 @@ impl FprintdWatcher {
                     break;
                 };
 
-                if let Ok(mut guard) = worker_child.lock() {
+                if let Ok(mut guard) = worker.child.lock() {
                     *guard = Some(child);
                 } else {
                     let _ = child.kill();
@@ -608,7 +631,8 @@ impl FprintdWatcher {
                 let (matched, saw_any_event, saw_unavailable, channel_open) =
                     stream_fprintd_attempt(stdout, &worker_tx, &worker_stop);
 
-                let exit_ok = worker_child
+                let exit_ok = worker
+                    .child
                     .lock()
                     .ok()
                     .and_then(|mut guard| guard.take().and_then(|mut proc| proc.wait().ok()))
@@ -641,21 +665,28 @@ impl FprintdWatcher {
                     }
                 };
 
-                // Pause before re-arming, waking early to stop.
-                let wake = Instant::now() + pause;
-                while Instant::now() < wake && !worker_stop.load(Ordering::Acquire) {
+                // Pause before re-arming, but not to stop, nor for a sleep that has just ended.
+                let mut until = Instant::now() + pause;
+                while !worker_stop.load(Ordering::Acquire) {
+                    if worker.woke.swap(false, Ordering::AcqRel) {
+                        lost_in_row = 0;
+                        until = Instant::now() + pace.settle;
+                    }
+                    if Instant::now() >= until {
+                        break;
+                    }
                     thread::sleep(Duration::from_millis(50));
                 }
             }
         });
 
         let (awake, done) = mpsc::channel();
-        let watched = Arc::clone(&child_slot);
+        let watched = Arc::clone(&attempts);
         let sleep_thread =
-            thread::spawn(move || end_stuck_attempts(&watched, &done, every, asleep));
+            thread::spawn(move || start_afresh_after_sleep(&watched, &done, pace.look, asleep));
 
         Self {
-            child: child_slot,
+            attempts,
             stop,
             reader_thread: Some(handle),
             awake: Some(awake),
@@ -706,7 +737,7 @@ impl Drop for FprintdWatcher {
         if let Some(handle) = self.sleep_thread.take() {
             let _ = handle.join();
         }
-        if let Ok(mut guard) = self.child.lock()
+        if let Ok(mut guard) = self.attempts.child.lock()
             && let Some(mut child) = guard.take()
         {
             let _ = child.kill();
@@ -721,14 +752,15 @@ impl Drop for FprintdWatcher {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, mpsc};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::{
-        FprintAttempt, FprintEvent, FprintNext, FprintdWatcher, REARM_PAUSE, fprint_next,
-        fprintd_verify_args, parse_fprintd_line, reader_lost_notice, select_pam_service_in,
-        zeroize_string,
+        FprintAttempt, FprintEvent, FprintNext, FprintdWatcher, REARM_PAUSE, SleepPace,
+        fprint_next, fprintd_verify_args, parse_fprintd_line, reader_lost_notice,
+        select_pam_service_in, zeroize_string,
     };
 
     #[test]
@@ -740,37 +772,87 @@ mod tests {
         assert_ne!(reader_lost_notice(0), reader_lost_notice(3));
     }
 
-    /// The first check hangs, as one does that was started while the reader was asleep.
-    #[test]
-    fn a_check_that_hangs_over_a_sleep_is_started_again() -> Result<(), Box<dyn std::error::Error>>
-    {
+    /// A watcher of a shell script that gets a folder of its own as `$1`, and the hours slept.
+    fn watch_script(name: &str, script: &str) -> Result<Watched, Box<dyn std::error::Error>> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let dir = std::env::temp_dir().join(format!("trellis-fprint-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("trellis-fprint-{name}-{nanos}"));
         fs::create_dir_all(&dir)?;
-        let script = dir.join("verify.sh");
-        let text = "if mkdir \"$1/hung\"; then echo 'Place your finger'; exec sleep 60; fi\n\
-                    echo 'Verify result: verify-match (done)'\n";
-        fs::write(&script, text)?;
-        let args = [&script, &dir].map(|path| path.display().to_string());
+        let path = dir.join("verify.sh");
+        fs::write(&path, script)?;
+        let args = [&path, &dir].map(|path| path.display().to_string());
         let slept = Arc::new(AtomicU64::new(5));
         let clock = Arc::clone(&slept);
         let (tx, events) = mpsc::channel();
-        let watcher = FprintdWatcher::run(
-            "/bin/sh".into(),
-            args.to_vec(),
-            &tx,
-            Duration::from_millis(10),
-            move || Duration::from_secs(clock.load(Ordering::Relaxed)),
-        );
+        let pace = SleepPace {
+            look: Duration::from_millis(10),
+            settle: Duration::from_millis(20),
+        };
+        let watcher = FprintdWatcher::run("/bin/sh".into(), args.to_vec(), &tx, pace, move || {
+            Duration::from_secs(3600 * clock.load(Ordering::Relaxed))
+        });
+        Ok(Watched {
+            _watcher: watcher,
+            events,
+            slept,
+            dir,
+        })
+    }
+
+    struct Watched {
+        _watcher: FprintdWatcher,
+        events: mpsc::Receiver<FprintEvent>,
+        slept: Arc<AtomicU64>,
+        dir: PathBuf,
+    }
+
+    impl Drop for Watched {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_check_that_hangs_over_a_sleep_is_started_again() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let script = "if mkdir \"$1/hung\"; then echo 'Place your finger'; exec sleep 60; fi\n\
+                      echo 'Verify result: verify-match (done)'\n";
+        let watched = watch_script("hangs", script)?;
         let wait = Duration::from_secs(5);
-        assert!(matches!(events.recv_timeout(wait)?, FprintEvent::Prompt(_)));
+        let first = watched.events.recv_timeout(wait)?;
+        assert!(matches!(first, FprintEvent::Prompt(_)));
         // Without a sleep it is left alone: some readers wait for a finger for ever.
-        assert!(events.recv_timeout(Duration::from_millis(900)).is_err());
-        slept.store(3600, Ordering::Relaxed);
-        assert_eq!(events.recv_timeout(wait)?, FprintEvent::Matched);
-        drop(watcher);
-        fs::remove_dir_all(&dir)?;
+        let quiet = watched.events.recv_timeout(Duration::from_millis(900));
+        assert!(quiet.is_err());
+        watched.slept.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(watched.events.recv_timeout(wait)?, FprintEvent::Matched);
         Ok(())
+    }
+
+    /// The reader fails at once while the computer goes to sleep. Those failures lengthen the
+    /// pauses; whoever opens the lid must not have to sit one out.
+    #[test]
+    fn failures_before_a_sleep_do_not_delay_the_check_after_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let script = "if [ -e \"$1/awake\" ]; then echo 'Verify result: verify-match (done)'\n\
+                      else echo x >> \"$1/tries\"; exit 1; fi\n";
+        let watched = watch_script("fails", script)?;
+        let tries = || {
+            fs::read_to_string(watched.dir.join("tries")).map_or(0, |tries| tries.lines().count())
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while tries() < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(tries(), 3, "the next pause is four seconds");
+        fs::write(watched.dir.join("awake"), "")?;
+        watched.slept.fetch_add(1, Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if watched.events.recv_timeout(left)? == FprintEvent::Matched {
+                return Ok(());
+            }
+        }
     }
 
     #[test]

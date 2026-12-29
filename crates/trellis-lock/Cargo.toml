@@ -22,7 +22,6 @@ clap.workspace = true
 libc.workspace = true
 smithay-client-toolkit.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true
 trellis-draw = { workspace = true, features = ["text"] }
 trellis-proto.workspace = true
