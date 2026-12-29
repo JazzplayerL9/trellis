@@ -349,6 +349,10 @@ impl Authenticator for PamAuthenticator {
 /// Incremental status emitted by the concurrent `fprintd-verify` fingerprint watcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FprintEvent {
+    /// The reader has started to look for a finger.
+    Ready,
+    /// The reader went away; [`Self::Ready`] follows when it is back.
+    ReaderLost(String),
     /// Device is ready for a finger touch or swipe.
     Prompt(String),
     /// Scan was unclear and the user should retry.
@@ -388,6 +392,8 @@ pub fn parse_fprintd_line(line: &str) -> Option<FprintEvent> {
         || lower.contains("command not found")
     {
         Some(FprintEvent::Unavailable)
+    } else if lower.starts_with("verify started") {
+        Some(FprintEvent::Ready)
     } else if lower.contains("place your ") || lower.contains("swipe your ") {
         Some(FprintEvent::Prompt(trimmed.to_owned()))
     } else {
@@ -416,7 +422,7 @@ pub fn fprintd_verify_args(username: &str, finger: Option<&str>) -> Vec<String> 
 pub struct FprintAttempt {
     /// It reported a match.
     pub matched: bool,
-    /// It printed anything this module understands.
+    /// It printed anything this module understands, other than that it has started.
     pub saw_any_event: bool,
     /// It said fingerprint unlock cannot work (no reader, nothing enrolled).
     pub saw_unavailable: bool,
@@ -473,16 +479,16 @@ pub fn fprint_next(attempt: FprintAttempt, lost_in_row: u32) -> FprintNext {
 /// What to tell the user when the reader was lost after `lost_in_row` earlier losses in a row.
 ///
 /// "Restarting" the first time, and once, after a few failed restarts, that
-/// the reader is not available. Between and after those it stays quiet (the retries go on), so
+/// the reader is not available. [`FprintEvent::Ready`] takes either back. Between and after those it stays quiet (the retries go on), so
 /// a dead reader neither repeats a message every few seconds nor keeps covering the password
 /// prompt's own messages.
 #[must_use]
 pub fn reader_lost_notice(lost_in_row: u32) -> Option<FprintEvent> {
     match lost_in_row {
-        0 => Some(FprintEvent::Retry(String::from(
+        0 => Some(FprintEvent::ReaderLost(String::from(
             "Fingerprint reader restarting...",
         ))),
-        3 => Some(FprintEvent::Retry(String::from(
+        3 => Some(FprintEvent::ReaderLost(String::from(
             "Fingerprint reader not responding - use your password",
         ))),
         _ => None,
@@ -711,11 +717,16 @@ fn stream_fprintd_attempt(
             break;
         }
         if let Some(event) = parse_fprintd_line(&line) {
-            saw_any_event = true;
+            // A daemon that starts and then crashes is still a lost reader.
+            saw_any_event |= event != FprintEvent::Ready;
             match &event {
                 FprintEvent::Matched => matched = true,
                 FprintEvent::Unavailable => saw_unavailable = true,
-                FprintEvent::Prompt(_) | FprintEvent::Retry(_) | FprintEvent::Failed(_) => {}
+                FprintEvent::Ready
+                | FprintEvent::ReaderLost(_)
+                | FprintEvent::Prompt(_)
+                | FprintEvent::Retry(_)
+                | FprintEvent::Failed(_) => {}
             }
             if worker_tx.send(event).is_err() {
                 channel_open = false;
@@ -825,6 +836,31 @@ mod tests {
         assert!(quiet.is_err());
         watched.slept.fetch_add(1, Ordering::Relaxed);
         assert_eq!(watched.events.recv_timeout(wait)?, FprintEvent::Matched);
+        Ok(())
+    }
+
+    /// The lines are those of `fprintd-verify` 1.94.5, which never asks for a finger.
+    #[test]
+    fn a_reader_that_comes_back_says_so() -> Result<(), Box<dyn std::error::Error>> {
+        let script = "echo 'Using device /net/reactivated/Fprint/Device/0'\n\
+                      if mkdir \"$1/lost\"; then echo 'failed to claim device: busy'; exit 1; fi\n\
+                      echo 'Verify started!'; echo 'Verifying: right-index-finger'; exec sleep 60\n";
+        let watched = watch_script("returns", script)?;
+        let wait = Duration::from_secs(5);
+        let lost = watched.events.recv_timeout(wait)?;
+        assert!(matches!(lost, FprintEvent::ReaderLost(_)), "{lost:?}");
+        assert_eq!(watched.events.recv_timeout(wait)?, FprintEvent::Ready);
+        Ok(())
+    }
+
+    #[test]
+    fn a_reader_that_starts_and_crashes_is_a_lost_reader() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let watched = watch_script("crashes", "echo 'Verify started!'; exit 1\n")?;
+        let wait = Duration::from_secs(5);
+        assert_eq!(watched.events.recv_timeout(wait)?, FprintEvent::Ready);
+        let lost = watched.events.recv_timeout(wait)?;
+        assert!(matches!(lost, FprintEvent::ReaderLost(_)), "{lost:?}");
         Ok(())
     }
 

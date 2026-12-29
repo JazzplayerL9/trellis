@@ -18,6 +18,11 @@ Before modifying any code:
 
 ## 2. Engineering Rules & Modus Operandi
 
+### Rule #0: Take the Best Behavior There Is, and Credit It
+- This rule comes before all others. For **every behavior and every bug fix**, not only new subsystems, first read how the popular Linux desktops do it: **KDE**, **GNOME**, **Hyprland**, **Awesome**, **sway**, **niri**. Read their source, not your memory.
+- Decide which does it best, say why, and model Trellis on it. Start with Awesome and Hyprland for tiling, with KDE for how a whole desktop fits together.
+- Credit it in [`ATTRIBUTION.md`](./ATTRIBUTION.md). Code may be reused only where the license allows it (Hyprland BSD-3-Clause, sway MIT, each with its notice). Awesome, KWin, GNOME and niri are GPL: model the behavior, copy no code. Rule #5 has the details for new subsystems.
+
 ### Rule #1: Code Reads Like a Manual
 - Every crate root (`lib.rs` / `main.rs`) MUST have module-level `//!` documentation explaining **what the crate owns, why it exists, what it intentionally does NOT own, and how it fits into Trellis**.
 - Every public module, struct, enum, variant, trait, and function MUST have `///` rustdoc explaining **why** and **how**, invariants, edge cases, and `# Errors` / `# Panics` sections where applicable.

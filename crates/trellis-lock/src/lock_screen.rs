@@ -106,6 +106,8 @@ pub struct LockUiState {
     pub attempts: u32,
     /// Formatted `HH:MM` / date string shown above the prompt.
     pub clock_label: String,
+    /// Shown instead of `fprint_status` until the reader is back.
+    reader_lost: Option<String>,
     password: String,
     dirty: bool,
 }
@@ -120,6 +122,7 @@ impl LockUiState {
             auth_state: AuthVisualState::Idle,
             attempts: 0,
             clock_label: current_clock_label(),
+            reader_lost: None,
             password: String::new(),
             dirty: true,
         }
@@ -208,7 +211,11 @@ impl LockUiState {
 
     /// Applies a fingerprint reader event from [`FprintdWatcher`].
     pub fn apply_fprint_event(&mut self, event: FprintEvent) {
+        self.reader_lost = None;
         match event {
+            FprintEvent::ReaderLost(msg) => self.reader_lost = Some(msg),
+            // Only the loss is over: "did not match" stays, or nobody could read it.
+            FprintEvent::Ready => {}
             FprintEvent::Prompt(msg) | FprintEvent::Retry(msg) => {
                 self.fprint_status = Some(msg);
             }
@@ -226,6 +233,14 @@ impl LockUiState {
             }
         }
         self.dirty = true;
+    }
+
+    /// What the lock card says about the reader.
+    #[must_use]
+    pub fn reader_line(&self) -> Option<&str> {
+        self.reader_lost
+            .as_deref()
+            .or(self.fprint_status.as_deref())
     }
 
     fn refresh_clock(&mut self) {
@@ -427,14 +442,14 @@ fn status_line_text_and_color(ui: &LockUiState, theme: &ResolvedTheme) -> (Strin
                 (trimmed.to_owned(), theme.urgent)
             }
         }
-        AuthVisualState::Idle => ui.fprint_status.as_ref().map_or_else(
+        AuthVisualState::Idle => ui.reader_line().map_or_else(
             || {
                 (
                     String::from("Enter your password and press Enter"),
                     theme.muted,
                 )
             },
-            |fp| (fp.clone(), theme.muted),
+            |line| (line.to_owned(), theme.muted),
         ),
     }
 }
@@ -1203,6 +1218,27 @@ mod tests {
 
         ui.apply_fprint_event(FprintEvent::Matched);
         assert!(ui.is_unlocked());
+    }
+
+    #[test]
+    fn a_returned_reader_takes_back_only_the_message_about_its_loss() {
+        let lost = |text: &str| FprintEvent::ReaderLost(text.to_owned());
+        let mut ui = LockUiState::new("alice", Some(String::from("Touch sensor")));
+        ui.apply_fprint_event(lost("restarting"));
+        ui.apply_fprint_event(lost("not responding"));
+        assert_eq!(ui.reader_line(), Some("not responding"));
+        ui.apply_fprint_event(FprintEvent::Ready);
+        assert_eq!(ui.reader_line(), Some("Touch sensor"));
+
+        ui.apply_fprint_event(FprintEvent::Failed(String::from("did not match")));
+        ui.apply_fprint_event(FprintEvent::Ready);
+        assert_eq!(ui.reader_line(), Some("did not match"));
+
+        // Something else was said since: the old text does not come back.
+        ui.apply_fprint_event(lost("restarting"));
+        ui.apply_fprint_event(FprintEvent::Retry(String::from("again")));
+        ui.apply_fprint_event(FprintEvent::Ready);
+        assert_eq!(ui.reader_line(), Some("again"));
     }
 
     #[test]
