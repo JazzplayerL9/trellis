@@ -15,7 +15,16 @@ Written 2026-12-29. Model: the real-time loop and model flow of NI VeriStand (be
 
 - **Late** has a meaning only for the first two. It is counted per piece and can be seen. Late again and again: the piece is moved to async;
   if that makes no sense for it, it is switched off and the user is told. A layout falls back to a built-in one.
-- **Old results:** each async value has an age after which it is shown as old. A layout computed for windows that have changed since
+- **Old values and watchdogs:** the loop always goes on with the last value; it never waits and never judges. Beside it, each async piece
+  has a watchdog, which the piece resets with every finished result. When it runs out, it does what the piece declared beforehand:
+  | What it is | When the watchdog runs out |
+  |---|---|
+  | clock, weather, mail count | shown as old |
+  | AI answer, download | says so, offers to stop or try again |
+  | a widget or script that hangs | ended and started again; after a few times switched off, and the user is told |
+  | printer temperature, battery | no longer shown as a number that looks valid; a warning. Trellis sends nothing to a machine by itself: its own firmware is responsible for safety |
+  The watchdog runs outside the piece it watches. The time starts anew after waking from sleep, or everything would trip at once.
+- **Results for another state:** a layout computed for windows that have changed since
   is thrown away, not applied; until the new one arrives a built-in layout places the new window.
 - An idle desktop stays idle: no tick without a reason, or the battery pays for it.
 
