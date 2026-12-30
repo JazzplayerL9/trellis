@@ -157,6 +157,7 @@ mod shm_store;
 mod stacking;
 mod terminal_apps;
 mod wake_fds;
+mod window_keys;
 
 pub use base_frame::BaseFrame;
 pub use capture_protocol::{
@@ -416,6 +417,8 @@ pub struct HeadlessWaylandState {
     lock_surfaces: Vec<LockSurface>,
     /// Whether an `ext-session-lock-v1` lock is currently active (fail-closed until unlock).
     session_locked: bool,
+    /// Held shortcut keys and the `Super+Tab` cycle; see `window_keys`.
+    window_keys: window_keys::WindowKeyState,
     /// The lock we confirmed with `locked`; only it may end the session lock.
     confirmed_lock: Option<ConfirmedSessionLock>,
     /// Whether at least one lock surface has committed a frame during the active lock.
@@ -560,6 +563,7 @@ impl HeadlessWaylandState {
             popups: PopupManager::default(),
             lock_surfaces: Vec::new(),
             session_locked: false,
+            window_keys: window_keys::WindowKeyState::default(),
             confirmed_lock: None,
             lock_surface_committed: false,
             idle_tracker: IdleTracker::new(),
@@ -920,6 +924,9 @@ impl HeadlessWaylandState {
     ///
     /// A key that wakes a dark screen is swallowed (see [`crate::screen_power`]).
     pub fn forward_key_event(&mut self, xkb_keycode: u32, state: KeyState) {
+        if self.keeps_back_key(xkb_keycode, state) {
+            return;
+        }
         if state == KeyState::Pressed {
             self.note_press();
         }
@@ -938,6 +945,7 @@ impl HeadlessWaylandState {
         if state == KeyState::Pressed {
             self.key_may_free_pointer();
         }
+        self.window_switch_follows_keys();
     }
 
     /// Applies relative pointer motion `(dx, dy)` (e.g., from `libinput` on `--drm`) and
@@ -3182,11 +3190,20 @@ impl HeadlessWaylandServer {
             // toggle, launcher…); keys fall through to the lock surface instead.
             return Ok(None);
         }
+        if self.state.window_switch_gives_up(key) {
+            self.display.flush_clients()?;
+            return Ok(Some(ActionOutcome::RelayoutRequired));
+        }
         let Some(action) = resolve_keybind(mods, key) else {
             return Ok(None);
         };
         let moves_focus = action.moves_focus();
-        let outcome = self.state.core.execute_action(action);
+        let outcome = match action {
+            crate::actions::CompositorAction::Window(action) => {
+                self.state.run_window_action(action)
+            }
+            action => self.state.core.execute_action(action),
+        };
         match outcome {
             ActionOutcome::RelayoutRequired => {
                 if moves_focus && self.state.core.focused_window_id().is_some() {
