@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tracing::warn;
 use trellis_layout::{Fill, Gaps, Info, Memory, Params, Registry, Request, Tile};
 use trellis_proto::config::{MasterFill, TilingConfig};
+use trellis_proto::layout_request::{LayoutChange, LayoutRequest};
 use trellis_proto::{LayoutId, Rect};
 
 use super::{CompositorCore, ManagedOutput};
@@ -194,12 +195,14 @@ impl CompositorCore {
     /// than two tiles all look alike, and none is passed over, so that a layout can be chosen
     /// before the windows open; nor is `floating`, which means something else in the same place.
     pub fn step_layout(&mut self, forward: bool) -> bool {
-        let Some(current) = self
-            .focused_output
-            .as_ref()
-            .and_then(|name| self.outputs.get(name))
-            .map(|out| out.layout)
-        else {
+        self.focused_output
+            .clone()
+            .is_some_and(|output| self.step_layout_on(&output, forward))
+    }
+
+    /// [`Self::step_layout`] for the workspace shown on `output`.
+    pub fn step_layout_on(&mut self, output: &str, forward: bool) -> bool {
+        let Some(current) = self.outputs.get(output).map(|out| out.layout) else {
             return false;
         };
         let registry = &self.layouts.registry;
@@ -213,13 +216,13 @@ impl CompositorCore {
         let Some(first) = registry.step(current, &cycle, forward) else {
             return false;
         };
-        let before = self.tiles_in_view();
+        let before = self.tiles_in_view(output);
         let choosy = before.len() > 1 && current != LayoutId::FLOATING;
         let mut tried = vec![current];
         let mut next = first;
         while choosy && !tried.contains(&next) {
-            self.set_layout(next);
-            if next == LayoutId::FLOATING || self.tiles_in_view() != before {
+            self.set_layout_on(output, next);
+            if next == LayoutId::FLOATING || self.tiles_in_view(output) != before {
                 return true;
             }
             tried.push(next);
@@ -228,17 +231,28 @@ impl CompositorCore {
             };
             next = after;
         }
-        self.set_layout(first);
+        self.set_layout_on(output, first);
         true
     }
 
-    /// The tiles in view on the focused output: which, where, and whether drawn on top.
-    fn tiles_in_view(&self) -> Vec<(u64, Rect, bool)> {
-        let Some(out) = self
-            .focused_output
-            .as_ref()
-            .and_then(|name| self.outputs.get(name))
-        else {
+    /// Does what the bar asks for. The layout may be written in any way
+    /// [`Registry::resolve`] knows. `false` if nothing changed.
+    pub fn change_layout(&mut self, request: &LayoutRequest) -> bool {
+        let output = request.output.as_str();
+        match request.change {
+            LayoutChange::Set(wanted) => self
+                .layouts
+                .registry
+                .resolve(wanted.as_str())
+                .is_some_and(|layout| self.set_layout_on(output, layout)),
+            LayoutChange::Next => self.step_layout_on(output, true),
+            LayoutChange::Previous => self.step_layout_on(output, false),
+        }
+    }
+
+    /// The tiles in view on `output`: which, where, and whether drawn on top.
+    fn tiles_in_view(&self, output: &str) -> Vec<(u64, Rect, bool)> {
+        let Some(out) = self.outputs.get(output) else {
             return Vec::new();
         };
         self.window_order
@@ -341,6 +355,52 @@ mod tests {
         assert_eq!(layout_of(&core), LayoutId::TILE);
         core.view_tags(tag(2));
         assert_eq!(layout_of(&core), LayoutId::TILE, "visited, nothing chosen");
+        Ok(())
+    }
+
+    #[test]
+    fn a_request_changes_the_output_it_names_and_no_other() -> Result<(), ProtoError> {
+        let mut core = core("")?;
+        let right = Rect { x: 1920, ..SCREEN };
+        core.connect_output("HDMI-A-1", right);
+        let focused = core.focused_output.clone();
+        assert_eq!(focused.as_deref(), Some("eDP-1"));
+        let layouts = |core: &CompositorCore| -> Vec<(String, String)> {
+            let outputs = core.export_wm_state().outputs.into_iter();
+            outputs
+                .map(|out| (out.name, out.layout.to_string()))
+                .collect()
+        };
+        let both = |edp: &str, hdmi: &str| {
+            vec![
+                ("HDMI-A-1".to_owned(), hdmi.to_owned()),
+                ("eDP-1".to_owned(), edp.to_owned()),
+            ]
+        };
+        let mut ask = |change, output: &str| {
+            let output = output.to_owned();
+            let changed = core.change_layout(&LayoutRequest { change, output });
+            (changed, layouts(&core))
+        };
+        let max = LayoutChange::Set(LayoutId::literal("max"));
+        assert_eq!(ask(max, "HDMI-A-1"), (true, both("tile", "monocle")));
+        assert_eq!(
+            ask(LayoutChange::Previous, "eDP-1"),
+            (true, both("floating", "monocle"))
+        );
+        assert_eq!(
+            ask(LayoutChange::Next, "HDMI-A-1"),
+            (true, both("floating", "fullscreen"))
+        );
+        let nonesuch = LayoutChange::Set(LayoutId::literal("nonesuch"));
+        for (change, output) in [
+            (max, "DP-9"),
+            (LayoutChange::Next, "DP-9"),
+            (nonesuch, "eDP-1"),
+        ] {
+            assert_eq!(ask(change, output), (false, both("floating", "fullscreen")));
+        }
+        assert_eq!(core.focused_output, focused);
         Ok(())
     }
 

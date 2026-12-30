@@ -14,6 +14,7 @@
 //! It opens during Privacy Blackout: it shows nothing of the user's, and it is where the way out
 //! of the blackout is written.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use smithay::reexports::wayland_server::Resource as _;
 use tracing::{info, warn};
+use trellis_proto::LayoutId;
 use trellis_proto::key_sheet::{KEY_SHEET_NAMESPACE, KeySheet, encode};
 
 use super::{CapturedShmBuffer, HeadlessWaylandServer, layer_shell};
@@ -121,13 +123,22 @@ impl HeadlessWaylandServer {
             .into_iter()
             .find(|program| crate::launcher::program_on_path(program, path.as_deref()));
         let launcher = self.state.core.config().launcher.command.as_ref();
-        let nested = self.state.alt_is_super();
         self.state.shortcuts.table.sheet(&SheetNames {
-            main_key: if nested { "Alt" } else { "Super" },
-            whole_machine: !nested,
+            main_key: self.state.main_key(),
+            whole_machine: !self.state.alt_is_super(),
             terminal: terminal.as_deref(),
             launcher: launcher.and_then(|argv| argv.first()).map(String::as_str),
         })
+    }
+
+    /// The shortcuts of the layouts, for the bar's layout menu ([`WmState::layout_keys`]).
+    ///
+    /// [`WmState::layout_keys`]: trellis_proto::WmState::layout_keys
+    pub(super) fn layout_keys(&self) -> BTreeMap<LayoutId, String> {
+        self.state
+            .shortcuts
+            .table
+            .layout_chords(self.state.main_key())
     }
 
     /// Opens the shortcut list, or closes it.

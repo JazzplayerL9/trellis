@@ -5,7 +5,7 @@
 //! When Privacy Blackout Mode is active, `trellis-supervisor` revokes AI subscriptions
 //! while keeping local UI subscriptions flowing uninterrupted.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
@@ -199,6 +199,10 @@ pub struct WmState {
     pub outputs: Vec<OutputState>,
     /// Summary of all mapped windows across outputs.
     pub windows: Vec<WindowSummary>,
+    /// The shortcut of each layout that has one, as people read it (`Super+T`), from the
+    /// compositor's table in effect. Added in protocol 0.2.1; empty from older compositors.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layout_keys: BTreeMap<LayoutId, String>,
 }
 
 impl WmState {

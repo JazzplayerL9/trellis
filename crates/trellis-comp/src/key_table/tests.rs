@@ -525,3 +525,37 @@ fn a_shortcut_from_the_settings_wins_over_ordinary_ones_only()
     assert_eq!(problems.len(), 2, "{problems:?}");
     Ok(())
 }
+
+/// What the bar's layout menu writes beside each layout is what the table does.
+#[test]
+fn the_shortcuts_told_to_the_bar_are_the_ones_in_effect() -> Result<(), trellis_proto::ProtoError> {
+    let told = |table: &KeyTable, main_key: &str| -> Vec<(String, String)> {
+        let chords = table.layout_chords(main_key).into_iter();
+        chords.map(|(id, chord)| (id.to_string(), chord)).collect()
+    };
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        let list = list.iter();
+        list.map(|(id, chord)| ((*id).to_owned(), (*chord).to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        told(&KeyTable::built_in(), "Alt"),
+        pairs(&[
+            ("floating", "Alt+F"),
+            ("monocle", "Alt+M"),
+            ("tile", "Alt+T")
+        ])
+    );
+    // `fair` takes the chord of `tile`, which has none then; the one for `center` is refused.
+    let (table, _) =
+        with_keys("fair = \"Super+T\"\nmax = \"Super+Alt+M\"\ncenter = \"Super+Shift+L\"\n")?;
+    assert_eq!(
+        told(&table, "Super"),
+        pairs(&[
+            ("fair", "Super+T"),
+            ("floating", "Super+F"),
+            ("monocle", "Super+Alt+M")
+        ])
+    );
+    Ok(())
+}

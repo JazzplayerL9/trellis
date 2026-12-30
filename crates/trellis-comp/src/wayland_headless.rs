@@ -134,6 +134,7 @@ mod chat_panel;
 mod client_cursor;
 #[doc(hidden)]
 pub use chat_panel::PointerLoss;
+mod bar_request;
 mod command_terminal;
 mod content;
 mod daylight_state;
@@ -3201,7 +3202,8 @@ impl HeadlessWaylandServer {
         self.state.layout_txn.set_timeout(timeout);
     }
 
-    /// Exports the current [`WmState`] snapshot, with each window's client process id.
+    /// Exports the current [`WmState`] snapshot, with each window's client process id and the
+    /// shortcuts of the layouts.
     #[must_use]
     pub fn wm_state(&self) -> WmState {
         let mut wm = self.state.core.export_wm_state();
@@ -3211,6 +3213,7 @@ impl HeadlessWaylandServer {
                 .and_then(|pid| u32::try_from(pid).ok())
                 .filter(|pid| *pid > 0);
         }
+        wm.layout_keys = self.layout_keys();
         wm
     }
 
@@ -4460,6 +4463,7 @@ impl HeadlessWaylandServer {
         self.sync_chat_panel();
         self.sync_power_menu();
         self.sync_key_sheet();
+        self.take_layout_request();
         self.poll_stay_awake_trigger();
         self.state.tick_night_light();
         self.state.refresh_idle_inhibit();

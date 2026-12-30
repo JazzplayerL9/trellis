@@ -83,6 +83,7 @@ pub mod keys;
 pub mod known_apps;
 pub mod launcher_config;
 pub mod layout_id;
+pub mod layout_request;
 #[cfg(feature = "tokio")]
 pub mod line_reader;
 pub mod look_config;
