@@ -83,13 +83,33 @@ impl<'a> Canvas<'a> {
         let y_end = y.saturating_add(h).min(self.height);
         let bgra = [color.b(), color.g(), color.r(), color.a()];
         for py in y..y_end {
-            for px in x..x_end {
-                if let Some(idx) = self.offset(i64::from(px), i64::from(py))
-                    && let Some(dst) = self.pixels.get_mut(idx..idx.saturating_add(4))
-                {
-                    dst.copy_from_slice(&bgra);
-                }
-            }
+            self.copy_span(x, x_end, py, bgra);
+        }
+    }
+
+    /// Overwrites the pixels `x..x_end` of row `y`, which is a memory fill and so far cheaper
+    /// than going pixel by pixel. `x_end` must not be past the canvas.
+    fn copy_span(&mut self, x: u32, x_end: u32, y: u32, bgra: [u8; 4]) {
+        let len = usize::try_from(x_end.saturating_sub(x)).unwrap_or(0);
+        let Some(start) = self.offset(i64::from(x), i64::from(y)) else {
+            return;
+        };
+        let end = start
+            .saturating_add(len.saturating_mul(4))
+            .min(self.pixels.len());
+        if let Some(row) = self.pixels.get_mut(start..end) {
+            row.as_chunks_mut::<4>().0.fill(bgra);
+        }
+    }
+
+    /// [`Self::blend`] at full coverage for the pixels `x..x_end` of row `y`.
+    fn blend_span(&mut self, x: u32, x_end: u32, y: u32, color: Color32) {
+        if color.a() == u8::MAX {
+            self.copy_span(x, x_end, y, [color.b(), color.g(), color.r(), color.a()]);
+            return;
+        }
+        for px in x..x_end {
+            self.blend(i64::from(px), i64::from(y), color, u8::MAX);
         }
     }
 
@@ -141,8 +161,24 @@ impl<'a> Canvas<'a> {
         };
         let x_end = left.saturating_add(rect_w).min(self.width);
         let y_end = top.saturating_add(rect_h).min(self.height);
+        // Only the columns and rows of the corners need the distance below.
+        // At most half of a `u32` by the clamp above.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let bend = corner.ceil() as u32;
+        let straight = |at: u32, from: u32, size: u32| {
+            at >= from.saturating_add(bend) && at < from.saturating_add(size.saturating_sub(bend))
+        };
+        let inner = left.saturating_add(bend).min(x_end);
+        let inner_end = left
+            .saturating_add(rect_w.saturating_sub(bend))
+            .clamp(inner, x_end);
         for py in top..y_end {
-            for px in left..x_end {
+            if straight(py, top, rect_h) {
+                self.blend_span(left, x_end, py, color);
+                continue;
+            }
+            self.blend_span(inner, inner_end, py, color);
+            for px in (left..inner).chain(inner_end..x_end) {
                 // Distance from the pixel centre to the nearest point of the inner (unrounded)
                 // rectangle; inside a corner region this is the distance to the corner centre.
                 let cx = f64::from(px) + 0.5 - f64::from(left);
@@ -212,6 +248,53 @@ mod tests {
 
     fn bgra(c: Color32) -> [u8; 4] {
         [c.b(), c.g(), c.r(), c.a()]
+    }
+
+    /// The rounded rectangle as first written: every pixel measures its distance. Slow, and
+    /// what the faster one must look like.
+    fn plainly(canvas: &mut Canvas<'_>, at: [u32; 4], radius: f64, color: Color32) {
+        let [left, top, w, h] = at;
+        let (fw, fh) = (f64::from(w), f64::from(h));
+        let corner = radius.clamp(0.0, fw.min(fh) / 2.0);
+        for y in top..(top + h).min(canvas.height()) {
+            for x in left..(left + w).min(canvas.width()) {
+                let cx = f64::from(x) + 0.5 - f64::from(left);
+                let cy = f64::from(y) + 0.5 - f64::from(top);
+                let dx = (corner - cx).max(cx - (fw - corner)).max(0.0);
+                let dy = (corner - cy).max(cy - (fh - corner)).max(0.0);
+                let coverage = if dx > 0.0 && dy > 0.0 {
+                    (corner - dx.hypot(dy) + 0.5).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                canvas.blend(i64::from(x), i64::from(y), color, unit_to_u8(coverage));
+            }
+        }
+    }
+
+    #[test]
+    fn a_rounded_rectangle_looks_as_if_every_pixel_measured_its_distance() {
+        let glass = RED.gamma_multiply(0.4);
+        for size in [[0, 0], [1, 1], [2, 9], [7, 7], [12, 5], [33, 20], [60, 60]] {
+            for corner in [[0, 0], [3, 5], [30, 25]] {
+                for radius in [0.0_f32, 0.4, 1.0, 3.5, 6.0, 9.7, 400.0] {
+                    for color in [RED, glass] {
+                        let at = [corner[0], corner[1], size[0], size[1]];
+                        let (mut fast, mut plain) =
+                            (vec![70_u8; 40 * 32 * 4], vec![70; 40 * 32 * 4]);
+                        let mut canvas = Canvas::new(&mut fast, 40, 32);
+                        canvas.fill_rounded_rect(at[0], at[1], at[2], at[3], radius, color);
+                        plainly(
+                            &mut Canvas::new(&mut plain, 40, 32),
+                            at,
+                            f64::from(radius),
+                            color,
+                        );
+                        assert_eq!(fast, plain, "{at:?} radius {radius} {color:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

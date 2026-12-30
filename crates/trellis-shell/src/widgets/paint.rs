@@ -4,6 +4,8 @@
 //! Coverage comes from the distance between a pixel's centre and the shape's edge, the method
 //! [`Canvas::fill_rounded_rect`] uses for its corners.
 
+use std::collections::BTreeMap;
+
 use egui::Color32;
 
 use crate::canvas::Canvas;
@@ -121,32 +123,21 @@ impl Ring {
 pub fn polyline(canvas: &mut Canvas<'_>, points: &[Point], width: f64, color: Color32) {
     let half = width / 2.0;
     let reach = half + 1.0;
-    // One pass over the joint bounding box, so where segments meet nothing is drawn twice.
-    let fold = |pick: fn(&Point) -> f64, start: f64, with: fn(f64, f64) -> f64| {
-        points.iter().map(pick).fold(start, with)
-    };
-    let low = (
-        fold(|p| p.0, f64::INFINITY, f64::min) - reach,
-        fold(|p| p.1, f64::INFINITY, f64::min) - reach,
-    );
-    let high = (
-        fold(|p| p.0, f64::NEG_INFINITY, f64::max) + reach,
-        fold(|p| p.1, f64::NEG_INFINITY, f64::max) + reach,
-    );
-    let mut marks = Vec::new();
-    pixels(canvas, low, high, &mut |x, y, p| {
-        let distance = points
-            .array_windows::<2>()
-            // Segments run left to right in charts, so most can be skipped cheaply.
-            .filter(|[a, b]| a.0.min(b.0) - reach <= p.0 && p.0 <= a.0.max(b.0) + reach)
-            .map(|[a, b]| segment_distance(p, *a, *b))
-            .fold(f64::INFINITY, f64::min);
-        let cover = coverage(half - distance + 0.5);
-        if cover > 0 {
-            marks.push((x, y, cover));
-        }
-    });
-    for (x, y, cover) in marks {
+    // Collected first, so that nothing is drawn twice where segments meet.
+    // Each segment looks only at the pixels around itself; the nearest one decides.
+    let mut covers: BTreeMap<(i64, i64), u8> = BTreeMap::new();
+    for [a, b] in points.array_windows::<2>() {
+        let from = (a.0.min(b.0) - reach, a.1.min(b.1) - reach);
+        let to = (a.0.max(b.0) + reach, a.1.max(b.1) + reach);
+        pixels(canvas, from, to, &mut |x, y, p| {
+            let cover = coverage(half - segment_distance(p, *a, *b) + 0.5);
+            if cover > 0 {
+                let most = covers.entry((y, x)).or_default();
+                *most = cover.max(*most);
+            }
+        });
+    }
+    for ((y, x), cover) in covers {
         canvas.blend(x, y, color, cover);
     }
 }
@@ -157,15 +148,22 @@ pub fn area(canvas: &mut Canvas<'_>, points: &[Point], floor: f64, color: Color3
         return;
     };
     let top = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    // Where the line is depends on the column alone.
+    let lines: Vec<Option<f64>> = (0..canvas.width())
+        .map(|x| {
+            let x = f64::from(x) + 0.5;
+            points
+                .array_windows::<2>()
+                .find(|[a, b]| a.0 <= x && x <= b.0)
+                .map(|[a, b]| {
+                    let t = (x - a.0) / (b.0 - a.0).max(f64::EPSILON);
+                    t.mul_add(b.1 - a.1, a.1)
+                })
+        })
+        .collect();
     let mut marks = Vec::new();
     pixels(canvas, (first.0, top), (last.0, floor), &mut |x, y, p| {
-        let line = points
-            .array_windows::<2>()
-            .find(|[a, b]| a.0 <= p.0 && p.0 <= b.0)
-            .map(|[a, b]| {
-                let t = (p.0 - a.0) / (b.0 - a.0).max(f64::EPSILON);
-                t.mul_add(b.1 - a.1, a.1)
-            });
+        let line = usize::try_from(x).ok().and_then(|x| *lines.get(x)?);
         if let Some(line) = line {
             marks.push((x, y, coverage(p.1 - line + 0.5)));
         }
@@ -181,6 +179,53 @@ mod tests {
 
     const INK: Color32 = Color32::from_rgb(255, 0, 0);
     const TRACK: Color32 = Color32::from_rgb(0, 0, 255);
+
+    /// The line and the area as first written: every pixel asks every segment. Slow, and what
+    /// the faster ones must look like.
+    fn plainly(canvas: &mut Canvas<'_>, points: &[Point], width: f64, floor: f64) {
+        let whole = (f64::from(canvas.width()), f64::from(canvas.height()));
+        let mut marks = Vec::new();
+        pixels(canvas, (0.0, 0.0), whole, &mut |x, y, p| {
+            let under = points
+                .array_windows::<2>()
+                .find(|[a, b]| a.0 <= p.0 && p.0 <= b.0)
+                .map(|[a, b]| ((p.0 - a.0) / (b.0 - a.0)).mul_add(b.1 - a.1, a.1))
+                .filter(|_| p.1 < floor)
+                .map_or(0, |line| coverage(p.1 - line + 0.5));
+            let distance = points
+                .array_windows::<2>()
+                .map(|[a, b]| segment_distance(p, *a, *b))
+                .fold(f64::INFINITY, f64::min);
+            marks.push((x, y, under, coverage(width / 2.0 - distance + 0.5)));
+        });
+        for (x, y, under, on) in marks {
+            canvas.blend(x, y, TRACK, under);
+            canvas.blend(x, y, INK, on);
+        }
+    }
+
+    #[test]
+    fn a_chart_looks_as_if_every_pixel_asked_every_segment() {
+        let points: Vec<Point> = (0..60_u32)
+            .map(|i| {
+                (
+                    f64::from(i).mul_add(2.3, 4.0),
+                    22.0_f64.mul_add((f64::from(i) * 0.9).sin(), 30.0),
+                )
+            })
+            .collect();
+        let size = 150 * 70 * 4;
+        for width in [1.0, 3.0, 4.5] {
+            let (mut fast, mut plain) = (vec![90_u8; size], vec![90_u8; size]);
+            let mut canvas = Canvas::new(&mut fast, 150, 70);
+            area(&mut canvas, &points, 60.0, TRACK);
+            polyline(&mut canvas, &points, width, INK);
+            plainly(&mut Canvas::new(&mut plain, 150, 70), &points, width, 60.0);
+            let most = fast.iter().zip(&plain).map(|(a, b)| a.abs_diff(*b)).max();
+            // One step of 255 for the rounding of the two ways to interpolate.
+            assert!(most.is_some_and(|most| most <= 1), "{most:?} at {width}");
+        }
+    }
 
     fn drawn(draw: impl Fn(&mut Canvas<'_>)) -> impl Fn(u32, u32) -> Option<[u8; 4]> {
         let mut pixels = vec![0_u8; 40 * 40 * 4];
