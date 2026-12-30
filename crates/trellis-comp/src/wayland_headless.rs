@@ -134,6 +134,7 @@ mod chat_panel;
 mod client_cursor;
 #[doc(hidden)]
 pub use chat_panel::PointerLoss;
+mod bar_request;
 mod command_terminal;
 mod content;
 mod daylight_state;
@@ -524,6 +525,7 @@ impl HeadlessWaylandState {
         let output = create_headless_output(dh, phys_width, phys_height, scale);
 
         Ok(Self {
+            shortcuts: key_sheet::Shortcuts::of(&core),
             core,
             display_handle: dh.clone(),
             compositor_state,
@@ -573,7 +575,6 @@ impl HeadlessWaylandState {
             lock_surfaces: Vec::new(),
             session_locked: false,
             window_keys: window_keys::WindowKeyState::default(),
-            shortcuts: key_sheet::Shortcuts::default(),
             confirmed_lock: None,
             lock_surface_committed: false,
             idle_tracker: IdleTracker::new(),
@@ -797,7 +798,7 @@ impl HeadlessWaylandState {
         let repeat_rate = i32::from(config.input.repeat_rate);
         let repeat_delay = i32::from(config.input.repeat_delay_ms);
         self.core.apply_config(config)?;
-        self.shortcuts.settings_applied = true;
+        self.shortcuts.follow_settings(&self.core);
         self.ask_for_light();
         self.night_light.look_again();
         self.keyboard.change_repeat_info(repeat_rate, repeat_delay);
@@ -3201,7 +3202,8 @@ impl HeadlessWaylandServer {
         self.state.layout_txn.set_timeout(timeout);
     }
 
-    /// Exports the current [`WmState`] snapshot, with each window's client process id.
+    /// Exports the current [`WmState`] snapshot, with each window's client process id and the
+    /// shortcuts of the layouts.
     #[must_use]
     pub fn wm_state(&self) -> WmState {
         let mut wm = self.state.core.export_wm_state();
@@ -3211,6 +3213,7 @@ impl HeadlessWaylandServer {
                 .and_then(|pid| u32::try_from(pid).ok())
                 .filter(|pid| *pid > 0);
         }
+        wm.layout_keys = self.layout_keys();
         wm
     }
 
@@ -4460,6 +4463,7 @@ impl HeadlessWaylandServer {
         self.sync_chat_panel();
         self.sync_power_menu();
         self.sync_key_sheet();
+        self.take_layout_request();
         self.poll_stay_awake_trigger();
         self.state.tick_night_light();
         self.state.refresh_idle_inhibit();

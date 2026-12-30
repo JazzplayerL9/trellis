@@ -264,8 +264,9 @@ impl CompositorCore {
             config.privacy.blackout_on_screen_lock,
             config.privacy.mask_clipboard_after_blackout,
         );
-        self.config = config;
+        let before = std::mem::replace(&mut self.config, config);
         self.rules = rules;
+        self.follow_changed_layouts(&before.tiling);
         self.relayout_all();
         Ok(())
     }
@@ -767,17 +768,24 @@ impl CompositorCore {
     /// Changes the active layout on the focused output's current workspace. A layout that does
     /// not exist changes nothing.
     pub fn set_layout(&mut self, layout: LayoutId) {
-        let Some(ref out_name) = self.focused_output.clone() else {
-            return;
-        };
+        if let Some(output) = self.focused_output.clone() {
+            self.set_layout_on(&output, layout);
+        }
+    }
+
+    /// [`Self::set_layout`] for the workspace shown on `output`. `false`, having changed
+    /// nothing, if there is no such output or layout.
+    pub fn set_layout_on(&mut self, output: &str, layout: LayoutId) -> bool {
         if !self.layouts.registry.contains(layout) {
-            return;
+            return false;
         }
-        if let Some(out) = self.outputs.get_mut(out_name) {
-            out.layout = layout;
-            out.save_current_tag_layout();
-        }
+        let Some(out) = self.outputs.get_mut(output) else {
+            return false;
+        };
+        out.layout = layout;
+        out.save_current_tag_layout();
         self.relayout_all();
+        true
     }
 
     /// Adjusts `mfact` on the focused output's current workspace by `delta`, clamped to `0.1..=0.9`.
@@ -1175,6 +1183,8 @@ impl CompositorCore {
             focused_window_id: self.focused_window,
             outputs,
             windows,
+            // The core knows no shortcuts; the server layer fills this in.
+            layout_keys: std::collections::BTreeMap::new(),
         }
     }
 

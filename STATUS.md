@@ -89,6 +89,7 @@ On 2026-12-30, on the same laptop, `dev` at `44c0420`:
 - The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)
 - The tiling layouts (`Super+]`, `Super+[`), their picture in the bar, and a layout switch with animations on
 - The list of shortcuts (`Super+S`, `Super+F1`)
+- Shortcuts for single layouts (`[keys.layouts]`), and `tag_layouts` changed while running
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
 - After a restart of the bar alone (`trellis-reload --shell`) every tray icon is back, and with KDE's `kded6` running too

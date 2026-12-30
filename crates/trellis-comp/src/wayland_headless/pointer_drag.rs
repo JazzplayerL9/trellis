@@ -197,6 +197,11 @@ impl HeadlessWaylandState {
         self.drag.alt_is_super
     }
 
+    /// What is printed on the key the shortcuts call `Super`.
+    pub(super) const fn main_key(&self) -> &'static str {
+        if self.alt_is_super() { "Alt" } else { "Super" }
+    }
+
     /// Exactly Super is held.
     fn super_held(&self) -> bool {
         let mods = self.keyboard.modifier_state();

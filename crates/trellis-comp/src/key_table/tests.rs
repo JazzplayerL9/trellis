@@ -374,7 +374,7 @@ fn the_list_has_every_line_of_the_table_that_has_a_text() -> Result<(), serde_js
         .iter()
         .filter(|line| !line.text.is_empty())
     {
-        let entry = (shortcut.chord("Super"), shortcut.text.to_owned());
+        let entry = (shortcut.chord("Super"), shortcut.text.to_string());
         assert!(shown.contains(&entry), "{entry:?}");
         expected += 1;
     }
@@ -431,4 +431,131 @@ fn a_nested_session_names_its_own_key_and_leaves_out_the_hosts() {
         shown.iter().all(|(chord, _)| chord.starts_with("Alt")),
         "{shown:?}"
     );
+}
+
+/// The table with `text` as the `[keys.layouts]` section.
+fn with_keys(text: &str) -> Result<(KeyTable, Vec<String>), trellis_proto::ProtoError> {
+    let text = format!("[keys.layouts]\n{text}");
+    let config = trellis_proto::TrellisConfig::parse_and_validate(&text)?;
+    Ok(KeyTable::with_settings(&config.keys, &Registry::builtin()))
+}
+
+fn layout_of(table: &KeyTable, mods: KeyModifiers, letter: char) -> Option<LayoutId> {
+    match table.resolve(mods, KeySymbol::Letter(letter)) {
+        Some(CompositorAction::SetLayout(id)) => Some(id),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_layout_gets_the_shortcut_of_the_settings_and_the_list_shows_it()
+-> Result<(), trellis_proto::ProtoError> {
+    let super_alt = KeyModifiers::SUPER.with_alt();
+    let (table, problems) = with_keys("fair = \"Super+Alt+F\"\nmax = \"Super+Alt+M\"\n")?;
+    assert!(problems.is_empty(), "{problems:?}");
+    let fair = layout_of(&table, super_alt, 'F');
+    assert_eq!(fair.map(|id| id.to_string()).as_deref(), Some("fair"));
+    // An alias is understood, and the shortcut the layout came with is gone.
+    assert_eq!(layout_of(&table, super_alt, 'm'), Some(LayoutId::MONOCLE));
+    assert_eq!(layout_of(&table, KeyModifiers::SUPER, 'm'), None);
+    assert_eq!(
+        layout_of(&table, KeyModifiers::SUPER, 't'),
+        Some(LayoutId::TILE)
+    );
+    let shown = entries(&table.sheet(&NAMES));
+    for (chord, text) in [
+        ("Super+Alt+F", "Fair layout: a grid, column after column"),
+        ("Super+Alt+M", "One window at a time"),
+    ] {
+        assert!(
+            shown.contains(&(chord.to_owned(), text.to_owned())),
+            "{shown:?}"
+        );
+    }
+    let (same, _) = with_keys("")?;
+    assert_eq!(
+        entries(&same.sheet(&NAMES)),
+        entries(&KeyTable::built_in().sheet(&NAMES))
+    );
+    Ok(())
+}
+
+#[test]
+fn two_layouts_can_exchange_their_shortcuts() -> Result<(), trellis_proto::ProtoError> {
+    let (table, problems) = with_keys("tile = \"Super+F\"\nfloating = \"Super+T\"\n")?;
+    assert!(problems.is_empty(), "{problems:?}");
+    let on = |letter| layout_of(&table, KeyModifiers::SUPER, letter);
+    assert_eq!(
+        (on('f'), on('t')),
+        (Some(LayoutId::TILE), Some(LayoutId::FLOATING))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shortcut_from_the_settings_wins_over_ordinary_ones_only()
+-> Result<(), trellis_proto::ProtoError> {
+    // Lock, the digits and the arrows stay; so does the shortcut the layout came with.
+    for (chord, says) in [
+        ("Super+Shift+L", "Lock"),
+        ("Super+3", "Show a tag"),
+        ("Super+Left", "Window on that side"),
+    ] {
+        let (table, problems) = with_keys(&format!("tile = \"{chord}\"\n"))?;
+        assert!(
+            matches!(problems.as_slice(), [one] if one.contains(says)),
+            "{problems:?}"
+        );
+        assert_eq!(
+            layout_of(&table, KeyModifiers::SUPER, 't'),
+            Some(LayoutId::TILE)
+        );
+        assert_eq!(
+            entries(&table.sheet(&NAMES)),
+            entries(&KeyTable::built_in().sheet(&NAMES))
+        );
+    }
+    let (table, problems) = with_keys("rows = \"Super+R\"\nnonesuch = \"Super+Alt+N\"\n")?;
+    assert!(layout_of(&table, KeyModifiers::SUPER, 'r').is_some());
+    assert!(
+        !entries(&table.sheet(&NAMES))
+            .iter()
+            .any(|(_, text)| text == "Launcher")
+    );
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    Ok(())
+}
+
+/// What the bar's layout menu writes beside each layout is what the table does.
+#[test]
+fn the_shortcuts_told_to_the_bar_are_the_ones_in_effect() -> Result<(), trellis_proto::ProtoError> {
+    let told = |table: &KeyTable, main_key: &str| -> Vec<(String, String)> {
+        let chords = table.layout_chords(main_key).into_iter();
+        chords.map(|(id, chord)| (id.to_string(), chord)).collect()
+    };
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        let list = list.iter();
+        list.map(|(id, chord)| ((*id).to_owned(), (*chord).to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        told(&KeyTable::built_in(), "Alt"),
+        pairs(&[
+            ("floating", "Alt+F"),
+            ("monocle", "Alt+M"),
+            ("tile", "Alt+T")
+        ])
+    );
+    // `fair` takes the chord of `tile`, which has none then; the one for `center` is refused.
+    let (table, _) =
+        with_keys("fair = \"Super+T\"\nmax = \"Super+Alt+M\"\ncenter = \"Super+Shift+L\"\n")?;
+    assert_eq!(
+        told(&table, "Super"),
+        pairs(&[
+            ("fair", "Super+T"),
+            ("floating", "Super+F"),
+            ("monocle", "Super+Alt+M")
+        ])
+    );
+    Ok(())
 }

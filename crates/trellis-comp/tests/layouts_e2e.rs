@@ -6,6 +6,7 @@
 //!   it;
 //! - `Super+]` and `Super+[` walk through the layouts of the settings, wrapping, and the windows
 //!   are placed by each; with no master window and three columns the windows stand in columns.
+//! - a layout has the shortcut the settings give it, from the start and after a change.
 
 mod scene_support;
 
@@ -225,5 +226,47 @@ fn no_master_window_and_three_columns_put_the_windows_in_columns() -> TestResult
     check(
         (scene.geometry("left")?, scene.geometry("right")?) == (one, other),
         "Super+D did not take the master area away",
+    )
+}
+
+#[test]
+fn a_layout_has_the_shortcut_of_the_settings_from_the_start_and_after_a_change() -> TestResult {
+    let mut config = plain_config();
+    let _ = config
+        .keys
+        .layouts
+        .insert(LayoutId::parse("rows")?, "Super+Alt+R".parse()?);
+    let mut scene = Scene::start("layouts-keys", config.clone())?;
+    let (left, right) = scene.two_tiled()?;
+    let super_alt = KeyModifiers::SUPER.with_alt();
+    chord(&mut scene, super_alt, KeySymbol::Letter('r'))?;
+    scene.answer(&left, RED)?;
+    scene.answer(&right, BLUE)?;
+    check(
+        layout_of(&scene)?.1 == "=-=",
+        "Super+Alt+R did not go to rows",
+    )?;
+    let (top, bottom) = (scene.geometry("left")?, scene.geometry("right")?);
+    check(
+        top.x == bottom.x && top.y < bottom.y,
+        "rows does not put one window above the other",
+    )?;
+
+    config.keys.layouts.clear();
+    let _ = config
+        .keys
+        .layouts
+        .insert(LayoutId::parse("columns")?, "Super+Alt+C".parse()?);
+    scene.server()?.state_mut().apply_config(config)?;
+    chord(&mut scene, KeyModifiers::SUPER, KeySymbol::Letter('t'))?;
+    chord(&mut scene, super_alt, KeySymbol::Letter('r'))?;
+    check(
+        layout_of(&scene)?.0 == LayoutId::TILE,
+        "the old shortcut still works after the settings changed",
+    )?;
+    chord(&mut scene, super_alt, KeySymbol::Letter('c'))?;
+    check(
+        layout_of(&scene)?.1 == "|||",
+        "the new shortcut does not work",
     )
 }

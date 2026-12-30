@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tracing::warn;
 use trellis_layout::{Fill, Gaps, Info, Memory, Params, Registry, Request, Tile};
 use trellis_proto::config::{MasterFill, TilingConfig};
+use trellis_proto::layout_request::{LayoutChange, LayoutRequest};
 use trellis_proto::{LayoutId, Rect};
 
 use super::{CompositorCore, ManagedOutput};
@@ -94,6 +95,28 @@ impl CompositorCore {
         known
     }
 
+    /// After the settings changed: workspaces for which they name another layout than `before`
+    /// get it now. One where a key had chosen a layout keeps it if only the general default
+    /// changed, but follows an entry of its own in `tag_layouts`.
+    pub(super) fn follow_changed_layouts(&mut self, before: &TilingConfig) {
+        let registry = &self.layouts.registry;
+        let now = &self.config.tiling;
+        let follow = |tags: u16, layout: &mut LayoutId| {
+            let was = starting_layout(before, registry, tags);
+            let is = starting_layout(now, registry, tags);
+            let own = now.own_layout_for_tags(tags).is_some();
+            if was != is && (own || *layout == was) {
+                *layout = is;
+            }
+        };
+        for out in self.outputs.values_mut() {
+            follow(out.selected_tags.bits(), &mut out.layout);
+            for (tags, saved) in &mut out.per_tag_layout {
+                follow(*tags, &mut saved.layout);
+            }
+        }
+    }
+
     /// Asks the layout of `out` where its tiles `ids` (in tiling order) go inside `work_area`,
     /// and remembers which of them is drawn on top. Empty for a layout that places nothing.
     pub(super) fn arrange_tiles(
@@ -165,13 +188,21 @@ impl CompositorCore {
     /// Moves the focused output's workspace to the next (`forward`) or previous layout of
     /// `tiling.layout_cycle` (all layouts if that is empty), wrapping round. From a layout that
     /// is not in the list it goes to the list's first or last. `false` if nothing changed.
+    ///
+    /// Layouts that would leave every window where it is are passed over: with two windows,
+    /// `center`, `dwindle` and others look exactly like `tile`, and a key that seems to do
+    /// nothing seems broken. (Awesome, Hyprland and dwm go to them all the same.) With fewer
+    /// than two tiles all look alike, and none is passed over, so that a layout can be chosen
+    /// before the windows open; nor is `floating`, which means something else in the same place.
     pub fn step_layout(&mut self, forward: bool) -> bool {
-        let Some(current) = self
-            .focused_output
-            .as_ref()
-            .and_then(|name| self.outputs.get(name))
-            .map(|out| out.layout)
-        else {
+        self.focused_output
+            .clone()
+            .is_some_and(|output| self.step_layout_on(&output, forward))
+    }
+
+    /// [`Self::step_layout`] for the workspace shown on `output`.
+    pub fn step_layout_on(&mut self, output: &str, forward: bool) -> bool {
+        let Some(current) = self.outputs.get(output).map(|out| out.layout) else {
             return false;
         };
         let registry = &self.layouts.registry;
@@ -182,13 +213,60 @@ impl CompositorCore {
             .iter()
             .filter_map(|id| registry.resolve(id.as_str()))
             .collect();
-        match registry.step(current, &cycle, forward) {
-            Some(next) if next != current => {
-                self.set_layout(next);
-                true
+        let Some(first) = registry.step(current, &cycle, forward) else {
+            return false;
+        };
+        let before = self.tiles_in_view(output);
+        let choosy = before.len() > 1 && current != LayoutId::FLOATING;
+        let mut tried = vec![current];
+        let mut next = first;
+        while choosy && !tried.contains(&next) {
+            self.set_layout_on(output, next);
+            if next == LayoutId::FLOATING || self.tiles_in_view(output) != before {
+                return true;
             }
-            _ => false,
+            tried.push(next);
+            let Some(after) = self.layouts.registry.step(next, &cycle, forward) else {
+                break;
+            };
+            next = after;
         }
+        self.set_layout_on(output, first);
+        true
+    }
+
+    /// Does what the bar asks for. The layout may be written in any way
+    /// [`Registry::resolve`] knows. `false` if nothing changed.
+    pub fn change_layout(&mut self, request: &LayoutRequest) -> bool {
+        let output = request.output.as_str();
+        match request.change {
+            LayoutChange::Set(wanted) => self
+                .layouts
+                .registry
+                .resolve(wanted.as_str())
+                .is_some_and(|layout| self.set_layout_on(output, layout)),
+            LayoutChange::Next => self.step_layout_on(output, true),
+            LayoutChange::Previous => self.step_layout_on(output, false),
+        }
+    }
+
+    /// The tiles in view on `output`: which, where, and whether drawn on top.
+    fn tiles_in_view(&self, output: &str) -> Vec<(u64, Rect, bool)> {
+        let Some(out) = self.outputs.get(output) else {
+            return Vec::new();
+        };
+        self.window_order
+            .iter()
+            .filter_map(|id| self.windows.get(id).map(|window| (*id, window)))
+            .filter(|(_, window)| {
+                window.output == out.name
+                    && !window.floating
+                    && window.swallowed_by.is_none()
+                    && !window.is_scratchpad_hidden()
+                    && window.tags.intersects(out.selected_tags)
+            })
+            .map(|(id, window)| (id, window.windowed_geometry(), self.is_top_tile(id)))
+            .collect()
     }
 
     /// Forgets what was kept for an output that is gone.
@@ -269,14 +347,14 @@ mod tests {
         core.view_tags(tag(3));
         assert_eq!(layout_of(&core), LayoutId::FLOATING);
 
-        // New settings reach the workspaces that were not visited yet.
+        // New settings reach the workspaces where nothing was chosen.
         let mut config = core.config().clone();
         config.tiling.default_layout = LayoutId::TILE;
         core.apply_config(config)?;
         core.view_tags(tag(5));
         assert_eq!(layout_of(&core), LayoutId::TILE);
         core.view_tags(tag(2));
-        assert_eq!(layout_of(&core), LayoutId::MONOCLE, "visited before: kept");
+        assert_eq!(layout_of(&core), LayoutId::TILE, "visited, nothing chosen");
         Ok(())
     }
 
@@ -389,6 +467,80 @@ mod tests {
         assert!(core.is_top_tile(b));
         core.disconnect_output("eDP-1");
         assert!(!core.is_top_tile(b), "its output is gone");
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_setting_counts_at_once_and_only_where_it_changed() -> Result<(), ProtoError> {
+        let mut core = core("")?;
+        core.set_layout(LayoutId::MONOCLE);
+        core.view_tags(tag(2));
+        core.set_layout(LayoutId::FLOATING);
+        core.view_tags(tag(3));
+        let mut config = core.config().clone();
+        for (tag, layout) in [("2", "rows"), ("3", "fair")] {
+            let id = LayoutId::parse(layout).unwrap_or(LayoutId::TILE);
+            let _ = config.tiling.tag_layouts.insert(tag.to_owned(), id);
+        }
+        core.apply_config(config.clone())?;
+        assert_eq!(layout_of(&core).as_str(), "fair", "the workspace in view");
+        core.view_tags(tag(2));
+        assert_eq!(layout_of(&core).as_str(), "rows", "one seen before");
+        core.view_tags(tag(1));
+        assert_eq!(layout_of(&core), LayoutId::MONOCLE, "not named: as it was");
+        // Another general default does not touch what was chosen with a key.
+        config.tiling.default_layout = LayoutId::FLOATING;
+        core.apply_config(config.clone())?;
+        assert_eq!(layout_of(&core), LayoutId::MONOCLE, "chosen with a key");
+        // The same settings again change nothing.
+        core.view_tags(tag(3));
+        core.set_layout(LayoutId::TILE);
+        core.apply_config(config)?;
+        assert_eq!(layout_of(&core), LayoutId::TILE);
+        Ok(())
+    }
+
+    #[test]
+    fn the_keys_pass_over_layouts_that_would_change_nothing() -> Result<(), ProtoError> {
+        let mut core =
+            core("[tiling]\nlayout_cycle = [\"tile\", \"dwindle\", \"spiral\", \"rows\"]")?;
+        // One window: all look alike, and every one can be chosen.
+        let _ = open(&mut core, "one");
+        assert!(core.step_layout(true));
+        assert_eq!(layout_of(&core).as_str(), "dwindle");
+        assert!(core.step_layout(false));
+        // Two and three: dwindle and spiral are tile; both ways.
+        for app in ["two", "three"] {
+            let _ = open(&mut core, app);
+            assert!(core.step_layout(true));
+            assert_eq!(layout_of(&core).as_str(), "rows", "{app}");
+            assert!(core.step_layout(true));
+            assert_eq!(layout_of(&core), LayoutId::TILE, "{app}: wraps");
+            assert!(core.step_layout(false));
+            assert_eq!(layout_of(&core).as_str(), "rows", "{app}: back");
+            assert!(core.step_layout(true));
+        }
+        // Four: dwindle looks different now.
+        let _ = open(&mut core, "four");
+        assert!(core.step_layout(true));
+        assert_eq!(layout_of(&core).as_str(), "dwindle");
+        Ok(())
+    }
+
+    #[test]
+    fn floating_is_never_passed_over_and_a_list_of_lookalikes_still_steps() -> Result<(), ProtoError>
+    {
+        let mut floats = core("[tiling]\nlayout_cycle = [\"tile\", \"floating\"]")?;
+        let mut alike = core("[tiling]\nlayout_cycle = [\"tile\", \"dwindle\", \"spiral\"]")?;
+        for core in [&mut floats, &mut alike] {
+            let _ = open(core, "one");
+            let _ = open(core, "two");
+            assert!(core.step_layout(true));
+        }
+        assert_eq!(layout_of(&floats), LayoutId::FLOATING);
+        assert!(floats.step_layout(true));
+        assert_eq!(layout_of(&floats), LayoutId::TILE);
+        assert_eq!(layout_of(&alike).as_str(), "dwindle");
         Ok(())
     }
 

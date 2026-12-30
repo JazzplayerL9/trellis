@@ -1,10 +1,14 @@
 //! Every keyboard shortcut of the compositor, in one table.
 //!
 //! [`KeyTable`] is a value: the compositor holds one, resolves every chord with it
-//! ([`KeyTable::resolve`]) and shows the same one to the user. It is built from
-//! [`KeyTable::built_in`] today; when keys can be changed in the settings, the changes go into
-//! that value, and everything that reads it follows. `README.md` is checked against it by a
-//! test.
+//! ([`KeyTable::resolve`]) and shows the same one to the user. It is [`KeyTable::built_in`] with
+//! the user's own shortcuts put in ([`KeyTable::with_settings`]; layouts only so far), made anew
+//! when the settings change, and everything that reads it follows. `README.md` is checked
+//! against the built-in one by a test.
+//!
+//! # A shortcut from the settings that is taken already
+//! It wins over an ordinary shortcut, which then has none: the user wrote it down, and the list
+//! shows what is in effect. It never wins over an escape hatch, the digits or the arrows.
 //!
 //! One line of [`KeyTable::built_in`] is one shortcut. To add one, add a line; its place in the
 //! group is its place in the list the user sees. A line without a text works but is not listed.
@@ -28,8 +32,13 @@
 //! bindings that are in effect. A binding without a description is left out, and bindings with
 //! the same description share a line.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use trellis_layout::Registry;
 use trellis_proto::LayoutId;
 use trellis_proto::key_sheet::{KeySheet, SheetGroup, SheetLine};
+use trellis_proto::keys::{Chord, ChordKey, KeysConfig};
 use trellis_proto::stay_awake::StayAwakeLevel;
 
 use crate::actions::{CompositorAction, KeyModifiers, KeySymbol};
@@ -88,7 +97,7 @@ pub struct Shortcut {
     /// The keys, and what they do.
     pub keys: Keys,
     /// What it does, in a few words. Empty: not listed.
-    pub text: &'static str,
+    pub text: Cow<'static, str>,
     /// An escape hatch: resolved before all others.
     pub fixed: bool,
 }
@@ -127,7 +136,7 @@ impl Shortcut {
             .and_then(|program| std::path::Path::new(program).file_name())
             .map(|name| name.to_string_lossy());
         name.map_or_else(
-            || self.text.to_owned(),
+            || self.text.to_string(),
             |name| {
                 let name: String = name.chars().filter(|c| !c.is_control()).take(24).collect();
                 format!("{} ({name})", self.text)
@@ -158,6 +167,46 @@ impl Shortcut {
         }
         held.join("+")
     }
+}
+
+/// `chord` as the keyboard reports it.
+const fn symbols(chord: Chord) -> (KeyModifiers, KeySymbol) {
+    let mut mods = KeyModifiers::SUPER;
+    if chord.ctrl {
+        mods = mods.with_ctrl();
+    }
+    if chord.alt {
+        mods = mods.with_alt();
+    }
+    if chord.shift {
+        mods = mods.with_shift();
+    }
+    let key = match chord.key {
+        ChordKey::Letter(letter) => KeySymbol::Letter(letter),
+        ChordKey::Digit(digit) => KeySymbol::Digit(digit),
+        ChordKey::Function(number) => KeySymbol::Function(number),
+        ChordKey::Space => KeySymbol::Space,
+        ChordKey::Enter => KeySymbol::Return,
+        ChordKey::Escape => KeySymbol::Escape,
+        ChordKey::Tab => KeySymbol::Tab,
+        ChordKey::Left => KeySymbol::Left,
+        ChordKey::Right => KeySymbol::Right,
+        ChordKey::Up => KeySymbol::Up,
+        ChordKey::Down => KeySymbol::Down,
+        ChordKey::BracketLeft => KeySymbol::BracketLeft,
+        ChordKey::BracketRight => KeySymbol::BracketRight,
+    };
+    (mods, key)
+}
+
+/// What the list says for a layout: "Fair layout: a grid, column after column".
+fn layout_text(layouts: &Registry, id: LayoutId) -> String {
+    let Some(info) = layouts.info(id) else {
+        return format!("{id} layout");
+    };
+    let more = info.name.split_once(':').map(|(_, more)| more);
+    let more = more.map_or_else(String::new, |more| format!(":{more}"));
+    format!("{} layout{more}", info.short_name())
 }
 
 /// What is printed on `key`.
@@ -210,7 +259,7 @@ const fn row(group: KeyGroup, mods: KeyModifiers, keys: Keys, text: &'static str
         group,
         mods,
         keys,
-        text,
+        text: Cow::Borrowed(text),
         fixed: false,
     }
 }
@@ -221,7 +270,7 @@ const fn hatch(group: KeyGroup, mods: KeyModifiers, keys: Keys, text: &'static s
         group,
         mods,
         keys,
-        text,
+        text: Cow::Borrowed(text),
         fixed: true,
     }
 }
@@ -315,6 +364,69 @@ impl KeyTable {
         &self.shortcuts
     }
 
+    /// The built-in shortcuts with the user's own put in, and what could not be done, in words
+    /// for the log.
+    #[must_use]
+    pub fn with_settings(keys: &KeysConfig, layouts: &Registry) -> (Self, Vec<String>) {
+        let mut table = Self::built_in();
+        let mut problems = Vec::new();
+        let mut wanted = Vec::new();
+        for (name, chord) in &keys.layouts {
+            let Some(id) = layouts.resolve(name.as_str()) else {
+                problems.push(format!("{chord}: there is no layout `{name}`"));
+                continue;
+            };
+            let (mods, key) = symbols(*chord);
+            let taken = table.shortcuts.iter().find(|line| {
+                let whole = line.fixed || !matches!(line.keys, Keys::One(..));
+                whole && line.action(mods, key).is_some()
+            });
+            if let Some(line) = taken {
+                problems.push(format!(
+                    "{chord} cannot be the shortcut of layout `{name}`: it stays with \"{}\"",
+                    line.text
+                ));
+                continue;
+            }
+            wanted.push((id, mods, key));
+        }
+        // First all that go, so that two layouts can exchange their shortcuts.
+        let mut texts = Vec::new();
+        for (id, ..) in &wanted {
+            let own = |line: &Shortcut| matches!(&line.keys, Keys::One(_, CompositorAction::SetLayout(of)) if of == id);
+            let text = table.shortcuts.iter().find(|line| own(line));
+            texts.push(text.map_or_else(
+                || Cow::Owned(layout_text(layouts, *id)),
+                |line| line.text.clone(),
+            ));
+            table.shortcuts.retain(|line| !own(line));
+        }
+        for ((id, mods, key), text) in wanted.into_iter().zip(texts) {
+            table.shortcuts.retain(|line| {
+                let clash = line.action(mods, key).is_some();
+                if clash {
+                    problems.push(format!(
+                        "\"{}\" has no shortcut now: layout `{id}` has taken it",
+                        line.text
+                    ));
+                }
+                !clash
+            });
+            let next =
+                |line: &Shortcut| matches!(line.keys, Keys::One(_, CompositorAction::NextLayout));
+            let at = table.shortcuts.iter().position(next);
+            let line = Shortcut {
+                group: KeyGroup::Windows,
+                mods,
+                keys: Keys::One(key, CompositorAction::SetLayout(id)),
+                text,
+                fixed: false,
+            };
+            table.shortcuts.insert(at.unwrap_or(0), line);
+        }
+        (table, problems)
+    }
+
     /// The action of chord `mods + key`: an escape hatch if it is one, else the first line that
     /// has it.
     #[must_use]
@@ -330,6 +442,19 @@ impl KeyTable {
                 .find_map(|shortcut| shortcut.action(mods, key))
         };
         first(true).or_else(|| first(false))
+    }
+
+    /// The shortcut of every layout that has one, as people read it; `main_key` as in
+    /// [`Shortcut::chord`].
+    #[must_use]
+    pub fn layout_chords(&self, main_key: &str) -> BTreeMap<LayoutId, String> {
+        let mut chords = BTreeMap::new();
+        for line in &self.shortcuts {
+            if let Keys::One(_, CompositorAction::SetLayout(id)) = &line.keys {
+                chords.entry(*id).or_insert_with(|| line.chord(main_key));
+            }
+        }
+        chords
     }
 
     /// The table as a list for people. Neighbours that do the same share an entry.

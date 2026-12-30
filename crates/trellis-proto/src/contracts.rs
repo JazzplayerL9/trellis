@@ -16,10 +16,12 @@ use crate::state::{PrivacyState, WmState};
 /// 0.2.0: [`crate::state::OutputState::layout`] is an open [`crate::LayoutId`] instead of one of
 /// three names, so a client built for 0.1 could meet a name it cannot read. Pre-1.0 the minor
 /// number says so and the handshake refuses the pair.
+///
+/// 0.2.1: [`crate::state::WmState::layout_keys`]; empty from older compositors.
 pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 0,
     minor: 2,
-    patch: 0,
+    patch: 1,
 };
 
 /// Semantic version negotiated during [`crate::ipc::IpcRequest::Hello`] handshakes.

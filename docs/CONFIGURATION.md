@@ -177,10 +177,14 @@ the arrow goes on to the screen beside it. The gaps may be as wide as `inner_gap
 
 A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`, or `Super+]` and `Super+[` for the
 next and previous one) stays on that workspace until you
-log out, also over a reload, and wins over these settings. A name that is no layout is reported
+log out, also over a reload. Changing `tag_layouts` in the
+file counts at once for the workspaces it names, and `default_layout` for those where no layout
+was chosen. A name that is no layout is reported
 in the compositor's log and `tile` is used. `outer_gap_px` is what stays free at the edge of
 the screen and `inner_gap_px` what stays free between two windows; the master area's share is
 counted from the middle of the gap beside it.
+The two keys pass over layouts that would leave every window where it is: with two or three
+windows several of them look exactly like `tile`.
 
 The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one as text):
 
@@ -206,6 +210,27 @@ A window is fullscreen when its program asks for it (a video, `F11`, a game) or 
 `Super+Shift+F`; there is nothing to configure. It covers the bar. Notifications, the volume
 display, the launcher and the power menu still appear above it. A new tiled window, or moving the
 focus to one, ends fullscreen; a floating window that opens stays above it.
+
+### Shortcuts for layouts
+
+```toml
+[keys.layouts]
+fair = "Super+Alt+F"
+center = "Super+Alt+C"
+tile = "Super+Alt+T"            # instead of Super+T
+```
+
+One shortcut for each layout, by the names in the table above. Layouts without one are reached
+with `Super+]` and `Super+[`; `tile`, `monocle` and `floating` keep `Super+T`, `Super+M` and
+`Super+F` unless they get another here. A shortcut is `Super`, if wanted `Ctrl`, `Alt` and
+`Shift`, and one key: a letter, a digit, `F1` to `F12`, `Space`, `Enter`, `Escape`, `Tab`, `Left`,
+`Right`, `Up`, `Down`, `[` or `]`. Trellis itself uses none with `Super+Alt`, so all of those are
+free. (In a session inside another desktop, where `Alt` stands for `Super`, they do not work.)
+
+A change counts at once, and the list of shortcuts (`Super+S`) shows it. A shortcut that
+something else has goes to the layout, and the other one is without; the log says so. Tags,
+arrow keys, lock, Privacy Blackout, log out, reload, safe mode and the AI keys cannot be taken.
+The same shortcut for two layouts, or a text that is no shortcut, is an error in the file.
 
 ## Input
 
