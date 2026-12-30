@@ -35,6 +35,7 @@ drm-libseat = [
 rustix.workspace = true
 chrono.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 png.workspace = true
 regex.workspace = true
 serde.workspace = true

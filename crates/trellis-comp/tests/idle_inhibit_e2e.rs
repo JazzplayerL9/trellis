@@ -341,6 +341,99 @@ fn a_fullscreen_window_holds_off_the_idle_lock() -> TestResult {
     Ok(())
 }
 
+/// Waits until an app keeps the screen on, or none does.
+fn wait_active(h: &Harness, active: bool) -> TestResult {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.status()?.client_inhibitor_active != active {
+        if Instant::now() > deadline {
+            return Err(format!("never became {active}: {:?}", h.status()?).into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+/// Two videos in one browser. It drops its only Wayland inhibitor when the first one ends, but
+/// over D-Bus each video has a request of its own.
+#[test]
+fn over_the_bus_a_second_video_holds_off_the_idle_lock_after_the_first_ended() -> TestResult {
+    let bus = trellis_test_support::PrivateBus::start("screensaver")?;
+    let h = Harness::start("bus")?;
+    let (mut queue, mut client, surface) = map_window(&h, "browser-stable")?;
+    let manager = client.inhibit_manager.clone().ok_or("no inhibit manager")?;
+    h.with(|s| s.serve_screensaver(Some(bus.address().to_owned())))?;
+
+    let runtime = tokio::runtime::Runtime::new()?;
+    let connect = || async {
+        zbus::connection::Builder::address(bus.address())?
+            .build()
+            .await
+    };
+    let browser = runtime.block_on(connect())?;
+    let name = "org.freedesktop.ScreenSaver";
+    let ask = |path: &'static str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let asked = runtime.block_on(browser.call_method(
+                Some(name),
+                path,
+                Some(name),
+                "Inhibit",
+                &("/opt/a/browser", "Playing video"),
+            ));
+            match asked {
+                // The service is still starting.
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                asked => return asked.and_then(|m| m.body().deserialize::<u32>()),
+            }
+        }
+    };
+    let end = |cookie: u32| {
+        runtime.block_on(browser.call_method(
+            Some(name),
+            "/org/freedesktop/ScreenSaver",
+            Some(name),
+            "UnInhibit",
+            &cookie,
+        ))
+    };
+
+    let first = ask("/org/freedesktop/ScreenSaver")?;
+    let second = ask("/ScreenSaver")?;
+    assert_ne!(first, second);
+    let inhibitor = manager.create_inhibitor(&surface, &queue.handle(), ());
+    queue.roundtrip(&mut client)?;
+    let status = h.status()?;
+    assert_eq!(
+        status.client_app_ids,
+        vec!["browser-stable".to_owned()],
+        "one program, named once"
+    );
+
+    // The first video ends, and the browser's only inhibitor with it.
+    h.user_input()?;
+    let before = h.lock_requests()?;
+    inhibitor.destroy();
+    end(first)?;
+    settle(&mut queue, &mut client, Duration::from_millis(1300))?;
+    let status = h.status()?;
+    assert!(status.client_inhibitor_active, "{status:?}");
+    assert_eq!(status.client_app_ids, vec!["browser".to_owned()]);
+    assert_eq!(h.lock_requests()?, before, "locked during the second video");
+
+    end(second)?;
+    wait_active(&h, false)?;
+    assert!(end(second).is_err(), "taken back twice");
+
+    // A browser that crashes holds nothing.
+    ask("/ScreenSaver")?;
+    wait_active(&h, true)?;
+    runtime.block_on(browser.close())?;
+    wait_active(&h, false)
+}
+
 #[test]
 fn an_inhibitor_counts_on_every_tag_and_ends_with_its_client() -> TestResult {
     let mut h = Harness::start("visible")?;
