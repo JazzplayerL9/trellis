@@ -12,10 +12,10 @@ use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipboard_support::lock::Lock;
-use clipboard_support::{Desktop, HINT, HTML, Running, TEXT, TestResult, check, types_of};
+use clipboard_support::{DISPLAY, Desktop, HINT, HTML, Running, TEXT, TestResult, check, types_of};
 use trellis_clip::channel::Channel;
 use trellis_clip::history::History;
 use trellis_clip::keeper::Session;
@@ -779,4 +779,52 @@ fn locking_ends_a_paste_that_is_under_way() -> TestResult {
     let mut rest = Vec::new();
     from.read_to_end(&mut rest)?;
     check(rest.len() + 1 < long.len(), "the paste went on")
+}
+
+/// `Ctrl+C` and `Ctrl+V` in many terminal programs run `wl-copy` and `wl-paste`, which open a
+/// window for the keyboard and never draw.
+#[test]
+fn the_real_wl_copy_and_wl_paste_resize_no_window() -> TestResult {
+    let mut desktop = Desktop::start("wl-paste")?;
+    let mut app = desktop.open()?;
+    desktop.copy(&mut app, &[(TEXT, "no flicker")])?;
+    // Long enough for the window to be in the layout on screen.
+    let _ = desktop.work(&mut app, Duration::from_millis(300), |_, _| false)?;
+    let told = app.app.told.clone();
+    for tool in [&["wl-paste", "--no-newline"][..], &["wl-copy", "copied"]] {
+        let Some((program, args)) = tool.split_first() else {
+            continue;
+        };
+        let spawned = std::process::Command::new(program)
+            .args(args)
+            .env("XDG_RUNTIME_DIR", &desktop.dir)
+            .env("WAYLAND_DISPLAY", DISPLAY)
+            .env_remove("DISPLAY")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::fs::File::create(desktop.dir.join("pasted"))?)
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait()?.is_none() {
+            desktop.settle(&mut app)?;
+            if Instant::now() > deadline {
+                child.kill()?;
+                child.wait()?;
+                return Err(format!("{program} never ended").into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if program == &"wl-paste" {
+            let pasted = std::fs::read_to_string(desktop.dir.join("pasted"))?;
+            assert_eq!(pasted, "no flicker");
+        }
+        let _ = desktop.work(&mut app, Duration::from_millis(300), |_, _| false)?;
+        assert_eq!(app.app.told, told, "{program} resized the window");
+    }
+    // `wl-copy` stays to serve pastes; another copy ends it.
+    desktop.copy(&mut app, &[(TEXT, "the end")])
 }

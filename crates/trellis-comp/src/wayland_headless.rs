@@ -149,6 +149,7 @@ mod keyboard_focus;
 mod layer_shell;
 mod layout_txn;
 mod motion_state;
+mod newcomer;
 mod night_light_state;
 mod pointer_constraint;
 mod pointer_drag;
@@ -334,6 +335,8 @@ struct TrackedToplevel {
     surface: ToplevelSurface,
     restored: bool,
     sizing: dialogs::Sizing,
+    /// Set until it draws, if it came into the tiled layout.
+    newcomer: Option<newcomer::Newcomer>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1176,9 +1179,20 @@ impl HeadlessWaylandState {
             .then(|| self.hit_under_pointer())
             .flatten()
             .and_then(|hit| hit.surface);
+        let pointer = self.pointer.clone();
+        let telling = focus.clone().map(|(to, at)| (to, at, (cx, cy)));
+        // A client is not told of a motion that did not happen (as in wlroots, MIT,
+        // `wlr_seat_pointer_send_motion`): with a button held it would take a click for a drag.
+        if motion.is_none()
+            && telling == self.drag.last_told
+            && pointer.current_focus() == focus.as_ref().map(|(to, _)| to.clone())
+        {
+            self.refresh_constraint();
+            return;
+        }
+        self.drag.last_told = telling;
         let serial = self.alloc_serial();
         let time = self.elapsed_ms();
-        let pointer = self.pointer.clone();
         pointer.motion(
             self,
             focus,
@@ -1458,6 +1472,9 @@ impl HeadlessWaylandState {
         let wm = self.core.export_wm_state();
         let mut waits: HashMap<u64, ReadyWhen> = HashMap::new();
         for tracked in self.toplevels.values() {
+            if self.holds_neighbour(tracked.window_id) {
+                continue;
+            }
             if let Some(summary) = wm.windows.iter().find(|w| w.id == tracked.window_id) {
                 let content = self.content_rect(self.configured_frame(summary));
                 let is_resizing = self.is_resizing(summary.id);
@@ -1471,26 +1488,18 @@ impl HeadlessWaylandState {
                 tracked.surface.with_pending_state(|state| {
                     state.size = (!chooses_size).then(|| Size::from((w, h)));
                     pointer_drag::set_resizing(state, is_resizing);
-                    if is_focused {
-                        state.states.set(xdg_toplevel::State::Activated);
-                    } else {
-                        state.states.unset(xdg_toplevel::State::Activated);
-                    }
-                    if summary.fullscreen {
-                        state.states.set(xdg_toplevel::State::Fullscreen);
-                    } else {
-                        state.states.unset(xdg_toplevel::State::Fullscreen);
-                    }
-                    for edge in [
-                        xdg_toplevel::State::TiledLeft,
-                        xdg_toplevel::State::TiledRight,
-                        xdg_toplevel::State::TiledTop,
-                        xdg_toplevel::State::TiledBottom,
+                    for (is, on) in [
+                        (xdg_toplevel::State::Activated, is_focused),
+                        (xdg_toplevel::State::Fullscreen, summary.fullscreen),
+                        (xdg_toplevel::State::TiledLeft, is_tiled),
+                        (xdg_toplevel::State::TiledRight, is_tiled),
+                        (xdg_toplevel::State::TiledTop, is_tiled),
+                        (xdg_toplevel::State::TiledBottom, is_tiled),
                     ] {
-                        if is_tiled {
-                            state.states.set(edge);
+                        if on {
+                            state.states.set(is);
                         } else {
-                            state.states.unset(edge);
+                            state.states.unset(is);
                         }
                     }
                 });
@@ -1508,7 +1517,7 @@ impl HeadlessWaylandState {
             }
         }
         for x11 in self.x11_windows.values() {
-            let Some(win_id) = x11.window_id else {
+            let Some(win_id) = x11.window_id.filter(|id| !self.holds_neighbour(*id)) else {
                 continue;
             };
             if let Some(summary) = wm.windows.iter().find(|w| w.id == win_id) {
@@ -2042,6 +2051,7 @@ impl HeadlessWaylandState {
         }
 
         let kind = dialogs::kind_of(&surface);
+        let focused_before = self.core.focused_window_id();
         let window_id = self.core.map_window_with_focus(
             NewWindowSpec {
                 app_id: app_id.unwrap_or_default(),
@@ -2066,6 +2076,8 @@ impl HeadlessWaylandState {
                 surface,
                 restored: restored_now,
                 sizing,
+                newcomer: (!self.core.floats(window_id) && !restored_now && !wants_fullscreen)
+                    .then(|| newcomer::Newcomer::now(focused_before)),
             },
         );
 
@@ -2342,6 +2354,7 @@ impl CompositorHandler for HeadlessWaylandState {
         if !unmapped_now && let Some(toplevel) = self.unmapped_toplevels.remove(&surf_id) {
             self.map_toplevel_on_initial_commit(toplevel);
         }
+        self.newcomer_may_have_drawn(surface);
         self.note_window_commit(surface);
         self.note_resize_commit(surface);
         self.note_dialog_commit(surface);

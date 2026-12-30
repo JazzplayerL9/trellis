@@ -221,7 +221,7 @@ pub enum CompositorAction {
     FocusPrev,
     /// Adjust master-area fraction `mfact` by `delta` (clamped safely to `0.1..=0.9`).
     AdjustMfact(f32),
-    /// Adjust master window count `nmaster` by `delta` (clamped safely to `0..=16`).
+    /// Adjust master window count `nmaster` by `delta` (clamped safely to `1..=16`).
     IncNmaster(i8),
     /// Switch the focused output's tiling layout.
     SetLayout(LayoutId),

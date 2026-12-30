@@ -620,3 +620,28 @@ fn a_dragged_window_does_not_lag_behind_in_an_animation() -> TestResult {
         "a resize is animated",
     )
 }
+
+/// `OrcaSlicer` takes any motion with a button held for a drag, and then neither selects nor
+/// deselects.
+#[test]
+fn a_click_without_a_motion_tells_the_client_of_none() -> TestResult {
+    let (mut scene, win, rect) = floating("click")?;
+    point(&mut scene, at(rect, 60, 60))?;
+    scene.client.pointer_moves = 0;
+    scene.client.buttons.clear();
+    press(&mut scene, LEFT)?;
+    // It draws in answer, as a program that shows what is selected does.
+    let size = asked(&scene, &win)?;
+    scene.draw(&win, size, BLUE)?;
+    release(&mut scene, LEFT)?;
+    let told: Vec<bool> = scene.client.buttons.iter().map(|b| b.2).collect();
+    assert_eq!(told, [true, false]);
+    assert_eq!(scene.client.pointer_moves, 0, "nobody moved the pointer");
+    // A real drag arrives.
+    press(&mut scene, LEFT)?;
+    point(&mut scene, at(rect, 75, 60))?;
+    assert_eq!(scene.client.pointer_moves, 1);
+    release(&mut scene, LEFT)?;
+    assert_eq!(scene.client.pointer_moves, 1);
+    Ok(())
+}

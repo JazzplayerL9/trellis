@@ -803,15 +803,19 @@ impl CompositorCore {
         self.relayout_all();
     }
 
-    /// Adjusts `nmaster` on the focused output's current workspace by `delta`, clamped to `0..=16`.
-    /// With 0 there is no master area.
+    /// Adjusts `nmaster` on the focused output's current workspace by `delta`, clamped to `1..=16`.
+    ///
+    /// No master area (0) only if the settings start with that: every window at full width
+    /// looks broken to someone who hit the key (`Super+D`, one modifier away from "show
+    /// desktop") by accident. (dwm and Awesome always let the key go to 0.)
     pub fn inc_nmaster(&mut self, delta: i8) {
         let Some(ref out_name) = self.focused_output.clone() else {
             return;
         };
+        let least = i16::from(self.config.tiling.nmaster.min(1));
         if let Some(out) = self.outputs.get_mut(out_name) {
             let next = i16::from(out.nmaster).saturating_add(i16::from(delta));
-            out.nmaster = u8::try_from(next.clamp(0, 16)).unwrap_or(1);
+            out.nmaster = u8::try_from(next.clamp(least, 16)).unwrap_or(1);
             out.save_current_tag_layout();
         }
         self.relayout_all();

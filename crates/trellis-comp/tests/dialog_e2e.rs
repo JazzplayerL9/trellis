@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use trellis_comp::HeadlessWaylandServer;
 use trellis_proto::config::WindowRuleConfig;
@@ -374,5 +374,37 @@ fn a_rule_can_tile_a_dialog() -> TestResult {
     desk.draw(&dialog, (420, 260))?;
     assert!(!desk.window("settings")?.floating);
     assert!(desk.window("main")?.geometry.width < tile.width);
+    Ok(())
+}
+
+#[test]
+fn a_new_window_moves_its_neighbour_when_it_draws() -> TestResult {
+    let mut desk = Desk::start("newcomer", TrellisConfig::default())?;
+    let (_main, _) = desk.main_window()?;
+    let whole = desk.last_told(1).ok_or("not configured")?;
+    let started = Instant::now();
+    let second = desk.open("second", None)?;
+    let size = desk.last_told(2).ok_or("it is told its size at once")?;
+    let told = desk.last_told(1);
+    // On a machine too busy to get here in time the wait is over, rightly.
+    if started.elapsed() < Duration::from_millis(80) {
+        assert_eq!(told, Some(whole), "nothing to see yet");
+    }
+    desk.draw(&second, size)?;
+    let beside = desk.last_told(1).ok_or("not configured")?;
+    assert!(beside.0 < whole.0, "{beside:?} beside a new window");
+    Ok(())
+}
+
+#[test]
+fn a_window_slow_to_draw_is_waited_for_only_briefly() -> TestResult {
+    let mut desk = Desk::start("slow", TrellisConfig::default())?;
+    let (_main, _) = desk.main_window()?;
+    let whole = desk.last_told(1).ok_or("not configured")?;
+    let _slow = desk.open("slow", None)?;
+    std::thread::sleep(Duration::from_millis(250));
+    desk.sync()?;
+    let beside = desk.last_told(1).ok_or("not configured")?;
+    assert!(beside.0 < whole.0, "{beside:?}");
     Ok(())
 }

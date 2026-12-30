@@ -436,7 +436,8 @@ fn a_new_or_focused_tiled_window_ends_fullscreen() -> TestResult {
 
     key(&mut scene, KeyModifiers::SUPER, KeySymbol::Letter('j'))?;
     go_fullscreen(&mut scene, &right, GREEN)?;
-    scene.open("new")?;
+    let new = scene.open("new")?;
+    scene.answer(&new, RED)?;
     check(!has(&scene, &right, State::Fullscreen), "covers a new one")?;
     expect_cover(&scene, None, "with a new window")
 }

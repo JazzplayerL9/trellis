@@ -127,6 +127,8 @@ Later on 2026-12-30, the packages of `66ab0f8` and `939da62`:
 - Fullscreen: an X11 game, and what shows above a fullscreen window
 - Show desktop (`Super+Ctrl+D`): widgets hidden with `Super+Shift+W` shown for the widgets step; a browser video keeping the screen on behind it; an open X11 menu
 - The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; `LockedHint` with the real logind
+- Clicks in `OrcaSlicer`'s 3D view: selecting, deselecting, moving a part
+- No flicker at copy and paste in a terminal
 
 ## Open problems
 
@@ -195,6 +197,17 @@ Technical follow-ups:
 Newest first. One short entry per piece of work: what changed, what is not done, how it was
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
+
+### 2026-12-30 — Three bugs from daily use (branch `chat-starter`)
+
+| Bug | Fix | Checked |
+| :-- | :-- | :-- |
+| The screen flickered at each copy and paste: `wl-copy` and `wl-paste` open a window for some milliseconds and never draw; the terminal beside it was made smaller and larger again | Neighbours keep their size until a new window draws, 100 ms at most (`wayland_headless::newcomer`) | the real tools, headless, 12 runs; seen failing without it |
+| All windows at full width, one above the other: `Super+D` went to no master window since the layouts came | The key stops at 1, unless the settings start with `nmaster = 0` | unit and end-to-end test |
+| Clicks in the 3D view of `OrcaSlicer` did nothing: each press and release came with a motion that never happened, which it takes for a drag | No motion without a change of place, as in wlroots | end to end, headless; seen failing without it. Not tried with the real `OrcaSlicer` |
+
+- Not done: a copy or paste in a fullscreen terminal very likely still ends its fullscreen, because
+  a new tiled window does so when it maps, not when it draws.
 
 ### 2026-12-30 — Stay-awake keeps the screen on too (branch `chat-starter`)
 
