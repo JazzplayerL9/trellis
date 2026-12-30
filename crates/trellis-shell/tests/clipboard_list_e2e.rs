@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use clipboard_support::lock::Lock;
 use clipboard_support::{Desktop, HINT, Keeper, Running, TEXT, TestResult, check};
+use smithay::backend::input::ButtonState;
 use trellis_comp::{CaptureTarget, KeyModifiers, KeySymbol};
 use trellis_test_support::install_executable;
 
@@ -223,6 +224,100 @@ fn typing_searches_and_delete_drops_one_or_all() -> TestResult {
     check(!desktop.is_offered(&mut run)?, "something came back")
 }
 
+/// A PNG picture of `side` by `side` pixels in this color.
+fn png(side: u32, rgb: [u8; 3]) -> Checked<Vec<u8>> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, side, side);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&rgb.repeat(usize::try_from(side * side)?))?;
+    writer.finish()?;
+    Ok(file)
+}
+
+/// Where the chosen row and the end of the panel are, for a panel whose left edge is at `x`:
+/// top and height of the row, and right and bottom edge of the panel.
+fn places(desktop: &Desktop, x: u32) -> Checked<(u32, u32, u32, u32)> {
+    let shown = desktop.server.clipboard_list_buffer().ok_or("no list")?;
+    let pixel = |x: u32, y: u32| {
+        let at = usize::try_from((y * shown.width + x) * 4).ok()?;
+        shown.rgba.get(at..at + 4)
+    };
+    let edge: Vec<u32> = (0..shown.height)
+        .filter(|y| pixel(x, *y).is_some_and(|p| p.get(3) != Some(&0)))
+        .collect();
+    let (top, bottom) = (
+        *edge.first().ok_or("no panel")?,
+        *edge.last().ok_or("no panel")?,
+    );
+    let accent = pixel(x, top);
+    let right = (x..shown.width)
+        .take_while(|x| pixel(*x, top) == accent)
+        .last()
+        .ok_or("no edge")?;
+    let row: Vec<u32> = (top + 4..bottom - 4)
+        .filter(|y| pixel(x + 5, *y) == accent)
+        .collect();
+    let first = *row.first().ok_or("no row is chosen")?;
+    Ok((first, u32::try_from(row.len())?, right, bottom))
+}
+
+fn click(desktop: &mut Desktop, run: &mut Running, x: u32, y: u32) -> TestResult {
+    desktop
+        .server
+        .handle_pointer_absolute(f64::from(x), f64::from(y))?;
+    desktop.settle(run)?;
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        desktop.server.handle_pointer_button(0x110, state)?;
+    }
+    desktop.settle(run)
+}
+
+#[test]
+fn clicks_take_an_entry_clear_all_or_close() -> TestResult {
+    let (mut desktop, _keeper) = start("l9", "")?;
+    desktop.server.handle_pointer_absolute(100.0, 100.0)?;
+    let mut run = copied(&mut desktop, &["one", "two", "three"])?;
+    let _ = open(&mut desktop, &mut run)?;
+    let (y, height, right, _) = places(&desktop, 100)?;
+    // The row below the chosen one.
+    click(&mut desktop, &mut run, right - 20, y + height + height / 2)?;
+    let text = pasted(&mut desktop, &mut run)?;
+    check(text == "one", &format!("took {text:?}"))?;
+
+    desktop.server.handle_pointer_absolute(100.0, 100.0)?;
+    let _ = open(&mut desktop, &mut run)?;
+    click(&mut desktop, &mut run, 50, 50)?;
+    let text = pasted(&mut desktop, &mut run)?;
+    check(text == "one", "a click outside took an entry")?;
+
+    desktop.server.handle_pointer_absolute(100.0, 100.0)?;
+    let _ = open(&mut desktop, &mut run)?;
+    let (_, height, right, bottom) = places(&desktop, 100)?;
+    click(&mut desktop, &mut run, right - height, bottom - height - 2)?;
+    gone(&mut desktop, &mut run)?;
+    let _ = desktop.work(&mut run, Duration::from_millis(200), |_, _| false)?;
+    check(run.app.offered.is_none(), "the button cleared nothing")
+}
+
+#[test]
+fn a_copied_picture_is_shown_small() -> TestResult {
+    let (mut desktop, _keeper) = start("l10", "")?;
+    let mut run = desktop.open()?;
+    let picture_file = png(400, [250, 0, 250])?;
+    desktop.copy_and_wait(&mut run, &[("image/png", picture_file)], 1)?;
+    desktop.copy_and_wait(&mut run, &[(TEXT, "one")], 1)?;
+    let _ = open(&mut desktop, &mut run)?;
+    let count = |desktop: &Desktop| {
+        let shown = picture(desktop).unwrap_or_default();
+        let color = [250, 0, 250, 255];
+        shown.chunks_exact(4).filter(|p| **p == color).count()
+    };
+    let shown = desktop.work(&mut run, WAIT, |desktop, _| count(desktop) > 200)?;
+    check(shown, "there is no picture")?;
+    check(count(&desktop) < 160 * 160, "it is not small")
+}
+
 #[test]
 fn a_password_is_not_in_it_and_one_tap_leads_to_the_copy_before() -> TestResult {
     let (mut desktop, _keeper) = start("l5", "")?;
@@ -333,6 +428,10 @@ fn pictures() -> TestResult {
             (TEXT, "git status"),
         ] {
             desktop.copy_and_wait(&mut run, &[(kind, content)], 1)?;
+            if content.contains("Report") {
+                let image = png(300, [90, 140, 220])?;
+                desktop.copy_and_wait(&mut run, &[("image/png", image)], 1)?;
+            }
         }
         let _ = open(&mut desktop, &mut run)?;
         for code in typed {

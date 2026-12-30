@@ -77,6 +77,7 @@ use trellis_proto::clipboard::{KeeperMessage, KeeperOrder, ListOrder};
 use trellis_proto::clipboard_config::ClipboardConfig;
 
 use super::selection_policy::Choice;
+use super::selections::offer_to_x11;
 use super::{HeadlessWaylandServer, HeadlessWaylandState, TrellisClientData};
 
 /// How many clients have disconnected, on any server of this process. A server compares it
@@ -267,7 +268,7 @@ impl HeadlessWaylandState {
         if drop_all && std::mem::take(&mut link.owns_clipboard) {
             clear_data_device_selection(&self.display_handle, &self.seat);
             if let Some(xwm) = &mut self.xwm
-                && let Err(err) = xwm.new_selection(SelectionTarget::Clipboard, None)
+                && let Err(err) = offer_to_x11(xwm, SelectionTarget::Clipboard, None)
             {
                 debug!(error = %err, "X11 programs were not told of the empty clipboard");
             }

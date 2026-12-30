@@ -14,7 +14,7 @@ use clipboard_support::{Desktop, HINT, HTML, Running, TEXT, TestResult, check, t
 use trellis_clip::channel::Channel;
 use trellis_comp::{KeyModifiers, KeySymbol};
 use wayland_client::protocol::{wl_registry, wl_seat};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, event_created_child};
+use wayland_client::{Connection, Dispatch, QueueHandle, event_created_child};
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
     ext_data_control_manager_v1::ExtDataControlManagerV1,

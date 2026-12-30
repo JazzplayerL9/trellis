@@ -55,7 +55,7 @@ pub struct App {
     /// What it can paste now, with its types.
     pub offered: Option<(wl_data_offer::WlDataOffer, Vec<String>)>,
     /// What it copied: type and content.
-    pub copied: BTreeMap<String, String>,
+    pub copied: BTreeMap<String, Vec<u8>>,
     /// The types it was asked to deliver, in order.
     pub asked: Vec<String>,
 }
@@ -159,7 +159,7 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for App {
     ) {
         if let wl_data_source::Event::Send { mime_type, fd } = event {
             if let Some(content) = app.copied.get(&mime_type) {
-                let _ = std::fs::File::from(fd).write_all(content.as_bytes());
+                let _ = std::fs::File::from(fd).write_all(content);
             }
             app.asked.push(mime_type);
         }
@@ -418,7 +418,7 @@ impl Desktop {
 
     /// Copies in the program that has the keyboard, for a key it just got: each type with
     /// its content.
-    pub fn copy(&mut self, run: &mut Running, what: &[(&str, &str)]) -> TestResult {
+    pub fn copy<C: AsRef<[u8]>>(&mut self, run: &mut Running, what: &[(&str, C)]) -> TestResult {
         self.server.inject_evdev_key(KEY_A, true)?;
         self.server.inject_evdev_key(KEY_A, false)?;
         self.settle(run)?;
@@ -426,7 +426,7 @@ impl Desktop {
         run.app.asked.clear();
         run.app.copied = what
             .iter()
-            .map(|(ty, content)| ((*ty).to_owned(), (*content).to_owned()))
+            .map(|(ty, content)| ((*ty).to_owned(), content.as_ref().to_vec()))
             .collect();
         let qh = run.queue.handle();
         let manager = run.app.manager.as_ref().ok_or("no manager")?;
@@ -458,10 +458,10 @@ impl Desktop {
     }
 
     /// Copies and waits until the keeper asked for `types` types.
-    pub fn copy_and_wait(
+    pub fn copy_and_wait<C: AsRef<[u8]>>(
         &mut self,
         run: &mut Running,
-        what: &[(&str, &str)],
+        what: &[(&str, C)],
         types: usize,
     ) -> TestResult {
         self.copy(run, what)?;

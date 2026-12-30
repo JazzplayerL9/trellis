@@ -361,7 +361,7 @@ impl View {
             room = room.saturating_sub(used);
         }
         let badge = match (entry.kind, entry.lines) {
-            (ListKind::Files, _) => "file".to_owned(),
+            (ListKind::Files, _) => "files".to_owned(),
             (ListKind::Text, lines) if lines > 1 => format!("{lines} lines"),
             _ => String::new(),
         };
