@@ -408,7 +408,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-workbench` | The tools of a workshop chat: one project folder, and SolidCraft. |
 | `trellis-mcp`, `trellis-sandbox` | MCP client, and the sandbox its servers run in. |
 | `trellis-shot` | Screenshots from the command line. |
-| `trellis-clip` | The clipboard keeper: what was copied stays when its program closes. Works on any compositor with `ext-data-control-v1`. |
+| `trellis-clip` | The clipboard keeper: what was copied stays when its program closes. The session starts it; it also works on any compositor with `ext-data-control-v1`. |
 | `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |
 | `trellis-layout` | The tiling layouts: windows and an area go in, rectangles come out. With the list of layouts, the rule for gaps and an example that draws a layout as text. Works without the rest of Trellis. |
 | `trellis-rhai-host` | The sandbox for widget scripts, and where widgets are stored. |

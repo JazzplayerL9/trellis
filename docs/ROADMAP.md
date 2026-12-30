@@ -115,7 +115,7 @@ For the AI, in this order:
 - [x] Privacy Blackout, what exists today: AI connections cut, running replies and Workshop batches stopped, screen capture and window list refused, note popup refused, automatic while locked
 - [ ] Privacy Blackout, the rest: PipeWire microphone teardown, cgroup v2 freezer, AT-SPI cutoff and clipboard masking (once the AI can use either)
 - [x] Launcher (`Super+R`, bemenu), system tray, notifications, volume and brightness overlay, bar icons with tooltips, startup programs in `systemd --user` scopes with a polkit agent, `trellis-shot` screenshots
-- [x] The clipboard keeps what was copied when its program closes (`trellis-clip`; first step of the clipboard history; not yet reviewed for security)
+- [x] The clipboard keeps what was copied when its program closes (`trellis-clip`; first step of the clipboard history; the findings of the first security review are fixed)
 - [ ] Running-app switcher, Quick Settings, clipboard history (the list on `Super+V`), screen recording, XDG portals, Trellis's own polkit dialog
 - [x] In-session reload (`trellis-comp --session`): Wayland socket held across compositor restarts (Qt6 apps reconnect), `shpool`-backed terminals reattach with their shells still running, GUI apps relaunched once their old instance exits, fail-closed checkpoint, `trellis-reload` restarts only what changed
 - [x] Arch Linux packaging (`../TrellisDesktop-pkgbuilds` sibling folder: `trellis-desktop-local` & `trellis-desktop-git` `PKGBUILD`s) + `systemd/trellis-session` login/logout wrapper for display managers (SDDM/GDM/greetd/Ly)

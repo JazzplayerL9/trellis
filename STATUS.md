@@ -14,7 +14,7 @@ use on the laptop, and `cargo mutants` and Miri on the parts listed under Sessio
 
 ## Active Work in Progress
 
-Nothing is being built on a branch right now. Started or agreed:
+On branch `clipboard`: the clipboard keeper, see the newest log entry. Started or agreed:
 
 - 3D printers in workshop chats: in `dev`, tried against stand-ins only; guided set-up and slicing are not started
 - Daily-driver track, in this order: screenshots of an area; screen sharing; configurable keys and keyboard layouts; touch and gestures, then fractional scaling
@@ -89,6 +89,7 @@ On 2026-12-30, on the same laptop, `dev` at `44c0420`:
 - The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)
 - The tiling layouts (`Super+]`, `Super+[`), their picture in the bar, and a layout switch with animations on
 - The list of shortcuts (`Super+S`, `Super+F1`)
+- The clipboard keeper: a copy staying after its program closed, across a `trellis-reload`, gone after a lock and after `wl-copy --clear`
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
 - After a restart of the bar alone (`trellis-reload --shell`) every tray icon is back, and with KDE's `kded6` running too
@@ -130,7 +131,7 @@ Collected from all entries. Remove a line only when it is fixed or decided.
 - Programs of the same user outside a sandbox can use the capture socket and can defeat the supervisor's check of who is connecting (`role_verify.rs`).
 - Window ids start again after a compositor restart.
 - Of the deliberate breaks prepared for the AI actions (62 left) and the chat panel (33 of 34 left), the rest had not been reported as run.
-- Privacy Blackout does not freeze helper processes (cgroups), mute the microphone, cut the network or stop other programs. `PrivacyGate` has rules for clipboard observation (data-control) and synthetic input (virtual keyboard and pointer), but the compositor offers neither protocol, so nothing uses those rules yet; whoever adds the protocols must connect them. `trellis-sandbox` sets no memory, CPU or process limits.
+- Privacy Blackout does not freeze helper processes (cgroups), mute the microphone, cut the network or stop other programs. `PrivacyGate` has rules for clipboard observation (data-control) and synthetic input (virtual keyboard and pointer), but the compositor offers data control only to its own clipboard keeper and no protocol for input, so nothing uses those rules yet; whoever adds the protocols must connect them. `trellis-sandbox` sets no memory, CPU or process limits.
 
 **Compositor**
 - Fullscreen is not kept across a reload and has no direct scanout; the output a client asks for is ignored.
@@ -188,6 +189,30 @@ Technical follow-ups:
 Newest first. One short entry per piece of work: what changed, what is not done, how it was
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
+
+### 2026-12-30 — Clipboard keeper (branch `clipboard`)
+
+What was copied stays when its program closes (`trellis-clip`), and the findings of its first
+security review are fixed.
+
+| Work | Checked | Commits |
+| :-- | :-- | :-- |
+| The keeper with one entry; the rules for a longer list exist without keys or surface | end to end with Wayland and X11 programs, headless | `2a18e7c`, `f67ac35` |
+| An empty or hidden password hint counts, a slow reload loses nothing, no older copy after a password, a foreign offer with the keeper's mark, old Nautilus "cut", the blackout mask fails closed | a test for each | `3962f34` |
+| No socket in the file system: `trellis-comp --session` starts the keeper and holds a private channel to it (`clipboard_process`); it lives through a reload and ends with the session; it confines itself; its systemd unit is gone | the real program against the headless compositor (`trellis-clip/tests/process.rs`) | `c5b504e` |
+| Locking drops what is kept; nothing is read while locked or in Privacy Blackout; a clear on purpose stays clear | end to end, headless | `112ebdd` |
+
+- Checked: clippy for `trellis-proto`, `-clip` and `-comp`; most new end-to-end tests seen failing
+  with the code broken. `verify.sh` as a whole not run. mutants NOT RUN: asked not to on this
+  branch.
+- **Needs one new login after the package is installed.** The process that starts the keeper is the
+  one a `trellis-reload` keeps, so after a reload alone there is no keeper. Going back to an older
+  package needs a new login too: an older `trellis-comp` does not know `--clip-fd`, and a reload
+  into it would end the session.
+- Not done: clears by X11 programs are not recognised (Smithay does not pass on the reason); content
+  beyond `RLIMIT_MEMLOCK` can be swapped; no switch to turn it off; the capture socket still has
+  the weakness this one had. After a reload the keeper is still the old program until the next login.
+- Next: a second look at `c5b504e` and `112ebdd`, then step 2 of the plan (the list on `Super+V`).
 
 ### 2026-12-30 — List of shortcuts (branch `key-sheet`)
 
