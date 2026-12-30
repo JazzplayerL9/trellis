@@ -319,6 +319,31 @@ fn a_copied_picture_is_shown_small() -> TestResult {
 }
 
 #[test]
+fn another_shortcut_closes_it_and_runs_and_takes_nothing() -> TestResult {
+    let (mut desktop, _keeper) = start("l11", "")?;
+    let mut run = copied(&mut desktop, &["one", "two"])?;
+    let _ = open(&mut desktop, &mut run)?;
+    let tags = |desktop: &Desktop| {
+        desktop
+            .server
+            .wm_state()
+            .outputs
+            .first()
+            .map(|output| output.selected_tags)
+    };
+    let before = tags(&desktop);
+    for tag in [2, 1] {
+        let _ = desktop
+            .server
+            .simulate_key(KeyModifiers::SUPER, KeySymbol::Digit(tag))?;
+        gone(&mut desktop, &mut run)?;
+        check((tags(&desktop) == before) == (tag == 1), "it did not run")?;
+    }
+    let text = pasted(&mut desktop, &mut run)?;
+    check(text == "two", &format!("took {text:?}"))
+}
+
+#[test]
 fn a_password_is_not_in_it_and_one_tap_leads_to_the_copy_before() -> TestResult {
     let (mut desktop, _keeper) = start("l5", "")?;
     let mut run = copied(&mut desktop, &["one", "two"])?;
