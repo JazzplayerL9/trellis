@@ -82,6 +82,8 @@ package() {
     install -Dm755 "${target_dir}/trellis-awake" "${pkgdir}/usr/bin/trellis-awake"
     # Warmer screen at night (`trellis-night on|off|pause|warm|toggle|status`).
     install -Dm755 "${target_dir}/trellis-night" "${pkgdir}/usr/bin/trellis-night"
+    # Keeps what was copied when its program closes; only trellis-comp starts it.
+    install -Dm755 "${target_dir}/trellis-clip" "${pkgdir}/usr/bin/trellis-clip"
     install -Dm755 "${target_dir}/trellis-supervisor" "${pkgdir}/usr/bin/trellis-supervisor"
     # Sandbox launcher for AI/MCP helpers; trellis-supervisor looks for it in its own directory.
     install -Dm755 "${target_dir}/trellis-sandbox-exec" "${pkgdir}/usr/bin/trellis-sandbox-exec"
