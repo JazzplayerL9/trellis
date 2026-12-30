@@ -45,8 +45,8 @@ ALLOW = {
     "trellis-comp": {"trellis-layout", "trellis-pointer", "trellis-proto"},
     "trellis-settings": {"trellis-proto", "trellis-speak"},
     "trellis-shell": {
-        "trellis-draw", "trellis-lock", "trellis-notify", "trellis-proto", "trellis-rhai-host",
-        "trellis-tray",
+        "trellis-draw", "trellis-layout", "trellis-lock", "trellis-notify", "trellis-proto",
+        "trellis-rhai-host", "trellis-tray",
     },
     "trellis-supervisor": {"trellis-proto", "trellis-sandbox", "trellis-web"},
     "trellis-workshop": {"trellis-client", "trellis-proto", "trellis-shot"},

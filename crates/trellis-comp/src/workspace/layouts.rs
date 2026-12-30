@@ -418,7 +418,7 @@ mod tests {
             "[tiling]\nmaster_fill = \"keep\"\ncolumn_count = 2\ninner_gap_px = 0\nouter_gap_px = 0\n",
         )?;
         let one = open(&mut core, "one");
-        let alone = geometry(&core, one).ok_or(ProtoError::Validation {
+        let alone = geometry(&core, one).ok_or_else(|| ProtoError::Validation {
             field: "test".to_owned(),
             reason: "no geometry".to_owned(),
         })?;

@@ -185,7 +185,8 @@ checked. The full text of Session 19 and earlier is in the
   protocol 0.2.0. Old settings and reload checkpoints load.
 - Settings: `tiling.default_layout`, `tiling.tag_layouts`, `column_count`, `master_fill`,
   `layout_cycle`, `nmaster = 0`. Keys: `Super+]` and `Super+[` for the next and previous layout.
-- Not done: the bar still shows the symbol as text (no picture, no chooser); `fullscreen` does
+- The bar shows the active layout as a small picture that the layout itself draws.
+- Not done: no chooser on a click on that picture; `fullscreen` does
   not cover the bar; column count and fill have no keys and are not per workspace; no weights
   per window, least sizes, scripts, groups or tree.
 - Checked: unit tests and invariants of the crate (0 to 9 windows, tiny and odd areas),

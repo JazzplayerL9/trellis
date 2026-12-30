@@ -58,6 +58,7 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 
+use self::layout_picture::layout_picture;
 use crate::bar::{TagVisual, tag_visual_state};
 use crate::canvas::Canvas;
 use crate::controls::{next_power_profile_name, set_power_profile_detached, spawn_detached};
@@ -69,6 +70,7 @@ use crate::tray::icon::{readable_on, scale_to_fit};
 use crate::tray::{ItemStatus, TrayButton, TrayCommand, TrayHandle, TrayItemView, click_command};
 
 mod awake_menu;
+mod layout_picture;
 mod popups;
 mod segments;
 mod tooltip;
@@ -349,6 +351,10 @@ const TAG_START_X: u32 = 12;
 const TAG_PILL_PAD_X: u32 = 3;
 const TAG_PILL_WIDTH: u32 = 22;
 const TAG_PITCH: u32 = 26;
+/// Width of the picture of the active layout.
+const LAYOUT_PICTURE_WIDTH: u32 = 22;
+/// Space above and below the picture of the active layout.
+const LAYOUT_PICTURE_INSET_Y: u32 = 6;
 /// Space above and below every pill (tags, Tools, Privacy).
 const PILL_INSET_Y: u32 = 4;
 /// Corner radius of the pills.
@@ -476,7 +482,7 @@ impl BarPainter<'_, '_> {
 /// spans are in **logical** pixels (pointer coordinates are logical).
 ///
 /// Layout, left to right: the nine tag pills (focused tag as an accent pill, urgent as an
-/// urgent pill, occupied tags in the foreground colour, empty ones muted), the layout symbol,
+/// urgent pill, occupied tags in the foreground colour, empty ones muted), the layout's picture,
 /// and the focused window title (ellipsized to the free space). Right to left: the clock,
 /// the tray icons, the notification bell, battery, audio, the stay-awake cup, the `Tools` drawer
 /// pill, AI status, and the Privacy Blackout pill while it is active. Secondary segments use the muted colour unless they carry an alert.
@@ -555,7 +561,7 @@ pub fn render_bar_bgra(
     }
 }
 
-/// Paints the tag pills and the layout symbol; returns the buffer x where the title starts.
+/// Paints the tag pills and the layout's picture (its symbol if it has none); returns the buffer x where the title starts.
 fn paint_tags_and_layout(
     p: &mut BarPainter<'_, '_>,
     active_out: &trellis_proto::OutputState,
@@ -590,9 +596,43 @@ fn paint_tags_and_layout(
         .saturating_add(9_u32.saturating_mul(TAG_PITCH))
         .saturating_sub(TAG_PILL_PAD_X));
     let sym_x = tags_end.saturating_add(p.px(SEGMENT_GAP) / 2);
-    let sym = active_out.layout_label();
-    let w = p.label(sym_x, sym, theme.muted);
+    let w = paint_layout_picture(p, sym_x, active_out.layout).unwrap_or_else(|| {
+        let sym = active_out.layout_label();
+        p.label(sym_x, sym, theme.muted)
+    });
     sym_x.saturating_add(w).saturating_add(p.px(SEGMENT_GAP))
+}
+
+/// Paints the picture of `layout` at buffer `x` ([`layout_picture`]): the master, or the window
+/// the layout puts in front, in the foreground colour and the others muted. Returns its width
+/// in buffer pixels, or `None`, having painted nothing, if the layout has no picture.
+fn paint_layout_picture(
+    p: &mut BarPainter<'_, '_>,
+    x: u32,
+    layout: trellis_proto::LayoutId,
+) -> Option<u32> {
+    let inset = p.px(LAYOUT_PICTURE_INSET_Y);
+    let width = p.px(LAYOUT_PICTURE_WIDTH);
+    let area = trellis_proto::Rect {
+        x: i32::try_from(x).ok()?,
+        y: i32::try_from(inset).ok()?,
+        width,
+        height: p.canvas.height().checked_sub(inset.saturating_mul(2))?,
+    };
+    let gap = u16::try_from(p.scale).unwrap_or(1);
+    let (rects, strong) = layout_picture(layout, area, gap)?;
+    let (muted, foreground) = (p.theme.muted, p.theme.foreground);
+    let mut order: Vec<usize> = (0..rects.len()).filter(|at| *at != strong).collect();
+    order.push(strong);
+    for at in order {
+        if let Some(rect) = rects.get(at)
+            && let (Ok(rx), Ok(ry)) = (u32::try_from(rect.x), u32::try_from(rect.y))
+        {
+            let color = if at == strong { foreground } else { muted };
+            p.canvas.fill_rect(rx, ry, rect.width, rect.height, color);
+        }
+    }
+    Some(width)
 }
 
 /// Paints the right-hand segments; returns the left edge of the leftmost one (buffer px) and
@@ -1562,6 +1602,64 @@ mod tests {
             width: w,
             regions,
         }
+    }
+
+    #[test]
+    fn the_active_layout_is_a_picture_drawn_by_the_layout_itself() -> Result<(), TextError> {
+        let text = test_renderer()?;
+        let mut snap = sample_snapshot();
+        let theme = ResolvedTheme::from_config(&snap.config.theme);
+        let (strong, muted, back) = (
+            bgra(theme.foreground),
+            bgra(theme.muted),
+            bgra(theme.background),
+        );
+        let set = |snap: &mut StateSnapshot, name: &str| {
+            if let Some(out) = snap.wm.outputs.first_mut() {
+                out.layout = trellis_proto::LayoutId::literal(name);
+            }
+        };
+        for scale in [1_u32, 2] {
+            // The picture spans logical x 251..273, y 6..22 of the 28 px bar.
+            let at = |x: u32, y: u32| ((251 + x) * scale, (6 + y) * scale);
+            set(&mut snap, "tile");
+            let tile = render(&snap, &text, scale);
+            let px = |f: &Frame, (x, y): (u32, u32)| f.px(x, y);
+            assert_eq!(px(&tile, at(4, 8)), Some(strong), "the master on the left");
+            assert_eq!(px(&tile, at(17, 2)), Some(muted), "the first of the others");
+            assert_eq!(px(&tile, at(17, 14)), Some(muted), "the last of the others");
+            assert_eq!(tile.px(250 * scale, 14 * scale), Some(back), "before it");
+            assert_eq!(tile.px(274 * scale, 14 * scale), Some(back), "after it");
+
+            set(&mut snap, "tile_left");
+            let mirrored = render(&snap, &text, scale);
+            assert_eq!(
+                px(&mirrored, at(17, 8)),
+                Some(strong),
+                "the master on the right"
+            );
+            assert_eq!(px(&mirrored, at(4, 2)), Some(muted));
+
+            set(&mut snap, "monocle");
+            let monocle = render(&snap, &text, scale);
+            assert_eq!(px(&monocle, at(4, 8)), Some(strong));
+            assert_eq!(
+                px(&monocle, at(17, 2)),
+                Some(strong),
+                "one window has it all"
+            );
+
+            // No picture: the symbol is written as before, so something is drawn there.
+            set(&mut snap, "floating");
+            let floating = render(&snap, &text, scale);
+            let inked = (0..22_u32)
+                .flat_map(|x| (0..16_u32).map(move |y| (x, y)))
+                .filter(|(x, y)| px(&floating, at(*x, *y)) != Some(back))
+                .count();
+            assert!(inked > 0, "the symbol of the floating layout is missing");
+            assert_ne!(px(&floating, at(4, 8)), Some(strong), "a picture was drawn");
+        }
+        Ok(())
     }
 
     #[test]
