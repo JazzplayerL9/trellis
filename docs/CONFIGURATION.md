@@ -208,8 +208,8 @@ The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one
 | `floating` | `><>` | No tiling: every window keeps its place. |
 
 Names are forgiving: `Tile-Left`, `centre` and `max` (for `monocle`) are understood.
-`nmaster = 0` (`Super+D` goes below 1 only if it is set here) leaves out the master area: with `column_count = 3` that gives three equal
-columns. `fullscreen` does not cover the bar yet; until then it is `monocle` without gaps.
+`nmaster` is what each workspace starts with; there is no key for it, but the AI can change it.
+`nmaster = 0` leaves out the master area: with `column_count = 3` that gives three equal columns. `fullscreen` does not cover the bar yet; until then it is `monocle` without gaps.
 
 A window is fullscreen when its program asks for it (a video, `F11`, a game) or with
 `Super+Shift+F`; there is nothing to configure. It covers the bar. Notifications, the volume

@@ -315,8 +315,6 @@ impl KeyTable {
             hatch(Windows, SS, One(Space, A::ToggleFloating), "Float or tile the window"),
             row(Windows, S, key('h', A::AdjustMfact(-0.05)), "Master area narrower"),
             row(Windows, S, key('l', A::AdjustMfact(0.05)), "Master area wider"),
-            row(Windows, S, key('i', A::IncNmaster(1)), "One more master window"),
-            row(Windows, S, key('d', A::IncNmaster(-1)), "One fewer master window"),
             row(Windows, S, key('t', A::SetLayout(LayoutId::TILE)), "Tiled layout"),
             row(Windows, S, key('m', A::SetLayout(LayoutId::MONOCLE)), "One window at a time"),
             row(Windows, S, key('f', A::SetLayout(LayoutId::FLOATING)), "Floating layout"),

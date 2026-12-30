@@ -88,8 +88,6 @@ fn old_resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false, KeySymbol::Letter('k' | 'K')) => Some(CompositorAction::FocusPrev),
         (false, false, KeySymbol::Letter('h' | 'H')) => Some(CompositorAction::AdjustMfact(-0.05)),
         (false, false, KeySymbol::Letter('l' | 'L')) => Some(CompositorAction::AdjustMfact(0.05)),
-        (false, false, KeySymbol::Letter('i' | 'I')) => Some(CompositorAction::IncNmaster(1)),
-        (false, false, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::IncNmaster(-1)),
         (false, false, KeySymbol::Letter('t' | 'T')) => {
             Some(CompositorAction::SetLayout(LayoutId::TILE))
         }
@@ -246,8 +244,8 @@ fn every_chord_does_what_it_did_before_the_table() {
             bound += usize::from(old.is_some());
         }
     }
-    // Letters count twice, in both cases: 32 chords with one, 27 with digits, 18 with others.
-    assert_eq!(bound, 32 * 2 + 27 + 18);
+    // Letters count twice, in both cases: 30 chords with one, 27 with digits, 18 with others.
+    assert_eq!(bound, 30 * 2 + 27 + 18);
 }
 
 #[test]

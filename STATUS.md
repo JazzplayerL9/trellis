@@ -203,7 +203,7 @@ checked. The full text of Session 19 and earlier is in the
 | Bug | Fix | Checked |
 | :-- | :-- | :-- |
 | The screen flickered at each copy and paste: `wl-copy` and `wl-paste` open a window for some milliseconds and never draw; the terminal beside it was made smaller and larger again | Neighbours keep their size until a new window draws, 100 ms at most (`wayland_headless::newcomer`) | the real tools, headless, 12 runs; seen failing without it |
-| All windows at full width, one above the other: `Super+D` went to no master window since the layouts came | The key stops at 1, unless the settings start with `nmaster = 0` | unit and end-to-end test |
+| All windows at full width, one above the other: `Super+D` went to no master window since the layouts came | `Super+I` and `Super+D` are gone (decided by the user: with the layouts to choose from they only caused accidents); the number comes from the setting `nmaster` or the AI's tool, and a 0 left over from the key is put right at the reload | unit and end-to-end test |
 | Clicks in the 3D view of `OrcaSlicer` did nothing: each press and release came with a motion that never happened, which it takes for a drag | No motion without a change of place, as in wlroots | end to end, headless; seen failing without it. Not tried with the real `OrcaSlicer` |
 
 - Not done: a copy or paste in a fullscreen terminal very likely still ends its fullscreen, because

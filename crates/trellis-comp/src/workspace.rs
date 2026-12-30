@@ -803,24 +803,6 @@ impl CompositorCore {
         self.relayout_all();
     }
 
-    /// Adjusts `nmaster` on the focused output's current workspace by `delta`, clamped to `1..=16`.
-    ///
-    /// No master area (0) only if the settings start with that: every window at full width
-    /// looks broken to someone who hit the key (`Super+D`, one modifier away from "show
-    /// desktop") by accident. (dwm and Awesome always let the key go to 0.)
-    pub fn inc_nmaster(&mut self, delta: i8) {
-        let Some(ref out_name) = self.focused_output.clone() else {
-            return;
-        };
-        let least = i16::from(self.config.tiling.nmaster.min(1));
-        if let Some(out) = self.outputs.get_mut(out_name) {
-            let next = i16::from(out.nmaster).saturating_add(i16::from(delta));
-            out.nmaster = u8::try_from(next.clamp(least, 16)).unwrap_or(1);
-            out.save_current_tag_layout();
-        }
-        self.relayout_all();
-    }
-
     /// Moves the currently focused window onto `tags` (ignoring empty masks) and relayouts.
     pub fn send_focused_to_tags(&mut self, tags: TagMask) {
         if tags.is_empty() {
@@ -945,10 +927,6 @@ impl CompositorCore {
             }
             CompositorAction::AdjustMfact(delta) => {
                 self.adjust_mfact(delta);
-                ActionOutcome::RelayoutRequired
-            }
-            CompositorAction::IncNmaster(delta) => {
-                self.inc_nmaster(delta);
                 ActionOutcome::RelayoutRequired
             }
             CompositorAction::SetLayout(layout) => {
@@ -1093,6 +1071,8 @@ impl CompositorCore {
             // A corrupt/empty mask must not overwrite the current workspace's layout.
             return;
         }
+        // None at all is only for the settings: older versions had a key that went there.
+        let least = self.config.tiling.nmaster.min(1);
         if let Some(out) = self.outputs.get_mut(&out_name) {
             out.per_tag_layout.clear();
             for (&mask, &state) in per_tag_layouts {
@@ -1102,7 +1082,7 @@ impl CompositorCore {
                         TagLayoutState {
                             layout: layouts::known_or_tile(&self.layouts.registry, state.layout),
                             mfact: state.mfact.clamp(0.1, 0.9),
-                            nmaster: state.nmaster.clamp(0, 16),
+                            nmaster: state.nmaster.clamp(least, 16),
                         },
                     );
                 }
@@ -1110,7 +1090,7 @@ impl CompositorCore {
             out.selected_tags = selected_tags;
             out.layout = layouts::known_or_tile(&self.layouts.registry, layout);
             out.mfact = mfact.clamp(0.1, 0.9);
-            out.nmaster = nmaster.clamp(0, 16);
+            out.nmaster = nmaster.clamp(least, 16);
             out.save_current_tag_layout();
         }
         self.ensure_focus_visible();
@@ -1587,6 +1567,10 @@ mod tests {
             core.primary_output_view(),
             (0b10, LayoutId::MONOCLE, 0.8, 3)
         );
+        // An older version could save none at all, by a key hit by accident.
+        let tag = TagMask::from_raw(0b10);
+        core.restore_output_view(tag, LayoutId::TILE, 0.8, 0, &BTreeMap::new());
+        assert_eq!(core.primary_output_view().3, 1);
         Ok(())
     }
 
@@ -2032,7 +2016,7 @@ mod tests {
 
         // Adjust workspace 1 split width and layout.
         core.adjust_mfact(0.15); // 0.55 -> 0.70
-        core.inc_nmaster(1); // 1 -> 2
+        assert!(core.arrange_tags("eDP-1", TagMask::TAG_ONE, None, Some(2)));
         core.set_layout(LayoutId::MONOCLE);
         let (_, l1, m1, n1) = core.primary_output_view();
         assert_eq!(l1, LayoutId::MONOCLE);

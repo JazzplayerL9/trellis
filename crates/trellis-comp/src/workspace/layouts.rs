@@ -632,13 +632,10 @@ mod tests {
             .collect();
         assert_eq!(ys, [Some(0), Some(0), Some(0)]);
 
-        core.inc_nmaster(-1);
-        assert_eq!(core.primary_output_view().3, 1, "the key stops at one");
-        let mut config = core.config().clone();
-        config.tiling.nmaster = 0;
-        core.apply_config(config)?;
-        core.inc_nmaster(-1);
-        assert_eq!(core.primary_output_view().3, 0, "none, as in the settings");
+        for out in core.outputs.values_mut() {
+            out.nmaster = 0;
+        }
+        core.relayout_all();
         let widths: Vec<Option<u32>> = [one, two, three]
             .iter()
             .map(|id| geometry(&core, *id).map(|rect| rect.width))
