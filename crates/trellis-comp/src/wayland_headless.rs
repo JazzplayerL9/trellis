@@ -109,9 +109,10 @@ use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
 use crate::actions::{
     ActionOutcome, CompositorAction, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID,
-    WIDGETS_SHORTCUT, resolve_keybind,
+    WIDGETS_SHORTCUT,
 };
 use crate::headless_render::hit_test_bar_tag;
+use crate::key_table::KeyTable;
 use crate::locked_hint::LockedHint;
 use crate::logind::LogindBus;
 use crate::reload::{
@@ -422,6 +423,8 @@ pub struct HeadlessWaylandState {
     session_locked: bool,
     /// Held shortcut keys and the `Super+Tab` cycle; see `window_keys`.
     window_keys: window_keys::WindowKeyState,
+    /// The keyboard shortcuts in effect.
+    key_table: KeyTable,
     /// The lock we confirmed with `locked`; only it may end the session lock.
     confirmed_lock: Option<ConfirmedSessionLock>,
     /// Whether at least one lock surface has committed a frame during the active lock.
@@ -570,6 +573,7 @@ impl HeadlessWaylandState {
             lock_surfaces: Vec::new(),
             session_locked: false,
             window_keys: window_keys::WindowKeyState::default(),
+            key_table: KeyTable::built_in(),
             confirmed_lock: None,
             lock_surface_committed: false,
             idle_tracker: IdleTracker::new(),
@@ -3228,7 +3232,7 @@ impl HeadlessWaylandServer {
             self.display.flush_clients()?;
             return Ok(Some(ActionOutcome::RelayoutRequired));
         }
-        let Some(action) = resolve_keybind(mods, key) else {
+        let Some(action) = self.state.key_table.resolve(mods, key) else {
             return Ok(None);
         };
         let moves_focus = action.moves_focus();

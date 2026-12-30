@@ -1,0 +1,296 @@
+//! Every keyboard shortcut of the compositor, in one table.
+//!
+//! [`KeyTable`] is a value: the compositor holds one, resolves every chord with it
+//! ([`KeyTable::resolve`]) and shows the same one to the user. It is built from
+//! [`KeyTable::built_in`] today; when keys can be changed in the settings, the changes go into
+//! that value, and everything that reads it follows. `README.md` is checked against it by a
+//! test.
+//!
+//! One line of [`KeyTable::built_in`] is one shortcut. To add one, add a line; its place in the
+//! group is its place in the list the user sees. A line without a text works but is not listed.
+//!
+//! # Two sorts of lines
+//! - **Resolved here:** a key, the digits `1` to `9` or the four arrows, with exactly these
+//!   modifiers.
+//! - **Listed only** ([`Keys::Elsewhere`]): what is not a chord of this table but belongs in a
+//!   list for people: dragging with the mouse, the media keys, the power button, switching to
+//!   another virtual terminal. They are handled where they were before; [`KeyTable::resolve`]
+//!   never answers with one.
+//!
+//! # Escape hatches
+//! Privacy Blackout, safe mode, lock, log out, reload and the AI keys are `fixed`:
+//! [`KeyTable::resolve`] looks at them before all others, so no other line can take their
+//! chord, whatever its place in the table.
+//!
+//! # Research (Rule #0; see `ATTRIBUTION.md`)
+//! **Awesome** (`awful.key`, `lib/awful/hotkeys_popup`; GPL, behaviour only): a key binding is
+//! declared together with its group and description, and the help window is made from the
+//! bindings that are in effect. A binding without a description is left out, and bindings with
+//! the same description share a line.
+
+use trellis_proto::LayoutKind;
+use trellis_proto::stay_awake::StayAwakeLevel;
+
+use crate::actions::{CompositorAction, KeyModifiers, KeySymbol};
+use crate::direction::Direction;
+use crate::window_keys::WindowAction;
+
+/// The heading a shortcut is listed under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KeyGroup {
+    /// Choosing, moving and arranging windows.
+    Windows,
+    /// The nine tags.
+    Tags,
+    /// Opening programs and panels.
+    Open,
+    /// The session, the screen and the machine.
+    Session,
+}
+
+impl KeyGroup {
+    /// Every group, in the order shown.
+    pub const ALL: [Self; 4] = [Self::Windows, Self::Tags, Self::Open, Self::Session];
+
+    /// The heading.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Windows => "Windows",
+            Self::Tags => "Tags",
+            Self::Open => "Open",
+            Self::Session => "Session",
+        }
+    }
+}
+
+/// The key or keys of a [`Shortcut`], and what they do.
+#[derive(Debug, Clone)]
+pub enum Keys {
+    /// One key. Letters are lowercase here and match in either case.
+    One(KeySymbol, CompositorAction),
+    /// The digits `1` to `9`; the action gets the digit.
+    Digits(fn(u8) -> CompositorAction),
+    /// The four arrows; the action gets the direction.
+    Arrows(fn(Direction) -> WindowAction),
+    /// Handled elsewhere and only listed: what to write after the modifiers.
+    Elsewhere(&'static str),
+}
+
+/// One line of the table.
+#[derive(Debug, Clone)]
+pub struct Shortcut {
+    /// Where it is listed.
+    pub group: KeyGroup,
+    /// Exactly the modifiers to hold.
+    pub mods: KeyModifiers,
+    /// The keys, and what they do.
+    pub keys: Keys,
+    /// What it does, in a few words. Empty: not listed.
+    pub text: &'static str,
+    /// An escape hatch: resolved before all others.
+    pub fixed: bool,
+}
+
+impl Shortcut {
+    /// The action of `mods + key` if it is this shortcut. `key` is lowercase.
+    fn action(&self, mods: KeyModifiers, key: KeySymbol) -> Option<CompositorAction> {
+        if self.mods != mods {
+            return None;
+        }
+        match (&self.keys, key) {
+            (Keys::One(own, action), key) if *own == key => Some(action.clone()),
+            (Keys::Digits(action), KeySymbol::Digit(digit @ 1..=9)) => Some(action(digit)),
+            (Keys::Arrows(action), key) => {
+                let direction = match key {
+                    KeySymbol::Left => Direction::Left,
+                    KeySymbol::Right => Direction::Right,
+                    KeySymbol::Up => Direction::Up,
+                    KeySymbol::Down => Direction::Down,
+                    _ => return None,
+                };
+                Some(CompositorAction::Window(action(direction)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The chord as people read it, with `main_key` as the name of the `Super` key:
+    /// `Super+Shift+F`, `Super+1 … 9`.
+    #[must_use]
+    pub fn chord(&self, main_key: &str) -> String {
+        let mut held = Vec::new();
+        for (down, name) in [
+            (self.mods.super_key(), main_key),
+            (self.mods.ctrl(), "Ctrl"),
+            (self.mods.alt(), "Alt"),
+            (self.mods.shift(), "Shift"),
+        ] {
+            if down {
+                held.push(name.to_owned());
+            }
+        }
+        match &self.keys {
+            Keys::One(key, _) => held.push(key_name(*key)),
+            Keys::Digits(_) => held.push("1 … 9".to_owned()),
+            Keys::Arrows(_) => held.push("←/→/↑/↓".to_owned()),
+            Keys::Elsewhere(what) => return format!("{}{what}", held.join("+")),
+        }
+        held.join("+")
+    }
+}
+
+/// What is printed on `key`.
+fn key_name(key: KeySymbol) -> String {
+    match key {
+        KeySymbol::Letter(letter) => letter.to_ascii_uppercase().to_string(),
+        KeySymbol::Digit(digit) => digit.to_string(),
+        KeySymbol::Space => "Space".to_owned(),
+        KeySymbol::Return => "Enter".to_owned(),
+        KeySymbol::Escape => "Escape".to_owned(),
+        KeySymbol::Tab => "Tab".to_owned(),
+        KeySymbol::Left => "←".to_owned(),
+        KeySymbol::Right => "→".to_owned(),
+        KeySymbol::Up => "↑".to_owned(),
+        KeySymbol::Down => "↓".to_owned(),
+    }
+}
+
+/// The shortcuts in effect.
+#[derive(Debug, Clone)]
+pub struct KeyTable {
+    shortcuts: Vec<Shortcut>,
+}
+
+impl Default for KeyTable {
+    fn default() -> Self {
+        Self::built_in()
+    }
+}
+
+const fn row(group: KeyGroup, mods: KeyModifiers, keys: Keys, text: &'static str) -> Shortcut {
+    Shortcut {
+        group,
+        mods,
+        keys,
+        text,
+        fixed: false,
+    }
+}
+
+/// An escape hatch.
+const fn hatch(group: KeyGroup, mods: KeyModifiers, keys: Keys, text: &'static str) -> Shortcut {
+    Shortcut {
+        group,
+        mods,
+        keys,
+        text,
+        fixed: true,
+    }
+}
+
+const fn key(letter: char, action: CompositorAction) -> Keys {
+    Keys::One(KeySymbol::Letter(letter), action)
+}
+
+impl KeyTable {
+    /// The shortcuts Trellis comes with. One line each, so that two branches that add one do
+    /// not touch each other's.
+    #[must_use]
+    #[rustfmt::skip]
+    pub fn built_in() -> Self {
+        use CompositorAction as A;
+        use KeyGroup::{Open, Session, Tags, Windows};
+        use KeySymbol::{Escape, Return, Space, Tab};
+        use Keys::{Arrows, Digits, Elsewhere, One};
+        use WindowAction as W;
+        const NONE: KeyModifiers = KeyModifiers::NONE;
+        const S: KeyModifiers = KeyModifiers::SUPER;
+        const SS: KeyModifiers = KeyModifiers::SUPER_SHIFT;
+        const SC: KeyModifiers = KeyModifiers::SUPER_CTRL;
+        const SCS: KeyModifiers = KeyModifiers::SUPER_CTRL_SHIFT;
+        const CA: KeyModifiers = KeyModifiers::NONE.with_ctrl().with_alt();
+        let shortcuts = vec![
+            row(Windows, S, key('j', A::FocusNext), "Next window"),
+            row(Windows, S, key('k', A::FocusPrev), "Previous window"),
+            row(Windows, S, Arrows(W::Focus), "Window on that side, or the next screen"),
+            row(Windows, S, One(Tab, A::Window(W::Switch { backward: false })), "Window used before; hold and tap on for more"),
+            row(Windows, SS, One(Tab, A::Window(W::Switch { backward: true })), "The same, backwards"),
+            row(Windows, S, key('u', A::Window(W::FocusUrgent)), "Window that asks for attention"),
+            row(Windows, SS, Arrows(W::Swap), "Swap with the window on that side"),
+            row(Windows, SS, key('j', A::Window(W::SwapNext)), "Swap with the next window"),
+            row(Windows, SS, key('k', A::Window(W::SwapPrev)), "Swap with the previous window"),
+            row(Windows, SC, One(Return, A::Window(W::Promote)), "Make it the master window"),
+            row(Windows, S, key('o', A::Window(W::SendToNextOutput)), "Send to the next screen"),
+            row(Windows, S, key('c', A::CloseFocused), "Close the window"),
+            row(Windows, SS, key('c', A::CloseFocused), "Close the window"),
+            row(Windows, SS, key('q', A::CloseFocused), "Close the window"),
+            row(Windows, SS, key('f', A::ToggleFullscreen), "Fullscreen on or off"),
+            hatch(Windows, SS, One(Space, A::ToggleFloating), "Float this window, or tile it again"),
+            row(Windows, S, key('h', A::AdjustMfact(-0.05)), "Master area narrower"),
+            row(Windows, S, key('l', A::AdjustMfact(0.05)), "Master area wider"),
+            row(Windows, S, key('i', A::IncNmaster(1)), "One more window in the master area"),
+            row(Windows, S, key('d', A::IncNmaster(-1)), "One fewer window in the master area"),
+            row(Windows, S, key('t', A::SetLayout(LayoutKind::Tile)), "Tiled layout"),
+            row(Windows, S, key('m', A::SetLayout(LayoutKind::Monocle)), "One window at a time"),
+            row(Windows, S, key('f', A::SetLayout(LayoutKind::Floating)), "Floating layout"),
+            row(Windows, SC, key('d', A::ShowDesktop), "Show the desktop; hold and tap on for more"),
+            row(Windows, S, Elsewhere(" + left mouse button"), "Move a window"),
+            row(Windows, S, Elsewhere(" + right mouse button"), "Resize a window"),
+            row(Windows, S, Elsewhere(", alone"), "Free the pointer from a game"),
+            row(Tags, S, Digits(A::ViewTag), "Show a tag"),
+            row(Tags, SC, Digits(A::ToggleViewTag), "Add a tag to the view, or remove it"),
+            row(Tags, SS, Digits(A::SendFocusedToTag), "Send the window to a tag"),
+            row(Tags, SC, One(Tab, A::Window(W::ViewLastTags)), "Tags shown before"),
+            row(Open, S, One(Return, A::SpawnTerminal), "Terminal"),
+            row(Open, S, key('r', A::SpawnLauncher), "Launcher"),
+            hatch(Open, S, One(Space, A::ToggleAiConsole), "AI chat panel"),
+            hatch(Open, SC, One(Space, A::TalkToAi), "Talk to the AI while held"),
+            row(Open, S, key('n', A::OpenNotePopup), "Note about this window"),
+            row(Open, SS, key('d', A::SpawnDrawer), "Drawer with your widgets"),
+            row(Open, SS, key('w', A::ToggleWidgets), "Hide or show all widgets"),
+            row(Open, SS, One(Return, A::ToggleScratchpad("terminal".to_owned())), "Scratchpad terminal"),
+            hatch(Open, SS, key('g', A::ModifyOrGraftFocusedApp), ""),
+            hatch(Session, SS, key('p', A::TogglePrivacyBlackout), "Privacy Blackout on or off"),
+            hatch(Session, SS, key('l', A::LockSession), "Lock"),
+            row(Session, SS, key('a', A::ToggleStayAwake(StayAwakeLevel::Idle)), "Stay awake: no idle lock"),
+            row(Session, SC, key('a', A::ToggleStayAwake(StayAwakeLevel::Sleep)), "Stay awake: no sleep either"),
+            row(Session, SS, key('b', A::BlankScreens), "Screen off now"),
+            row(Session, SS, key('n', A::ToggleNightLight), "Night light on or off"),
+            row(Session, S, One(Escape, A::OpenPowerMenu), "Power menu"),
+            row(Session, NONE, Elsewhere("Power button"), "Power menu"),
+            hatch(Session, SC, key('r', A::ReloadSession), "Reload Trellis"),
+            hatch(Session, SCS, key('r', A::EnterSafeModeRollback), "Safe mode"),
+            hatch(Session, SS, key('e', A::ExitSession), "Log out at once"),
+            row(Session, CA, Elsewhere("+F1 … F12"), "Another virtual terminal"),
+            row(Session, NONE, Elsewhere("Volume, mute, microphone mute, brightness, play, next, previous, stop"), "What the key says"),
+        ];
+        Self { shortcuts }
+    }
+
+    /// Every line, in the order shown within its group.
+    #[must_use]
+    pub fn shortcuts(&self) -> &[Shortcut] {
+        &self.shortcuts
+    }
+
+    /// The action of chord `mods + key`: an escape hatch if it is one, else the first line that
+    /// has it.
+    #[must_use]
+    pub fn resolve(&self, mods: KeyModifiers, key: KeySymbol) -> Option<CompositorAction> {
+        let key = match key {
+            KeySymbol::Letter(letter) => KeySymbol::Letter(letter.to_ascii_lowercase()),
+            other => other,
+        };
+        let first = |fixed: bool| {
+            self.shortcuts
+                .iter()
+                .filter(|shortcut| shortcut.fixed == fixed)
+                .find_map(|shortcut| shortcut.action(mods, key))
+        };
+        first(true).or_else(|| first(false))
+    }
+}
+
+#[cfg(test)]
+mod tests;

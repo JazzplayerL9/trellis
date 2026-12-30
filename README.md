@@ -142,7 +142,7 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+J` / `Super+Shift+K` | Swap the window with the next / previous one |
 | `Super+Ctrl+Enter` | Make the window the master; on the master, bring the second one up |
 | `Super+O` | Send the window to the next screen |
-| `Super+Tab` | The window used before; tap again to go back. Keep `Super` down and tap on to go through all windows on screen, most recently used first (`Super+Shift+Tab` goes backwards, `Escape` gives up) |
+| `Super+Tab` / `Super+Shift+Tab` | The window used before; tap again to go back. Keep `Super` down and tap on to go through all windows on screen, most recently used first (with `Shift` backwards; `Escape` gives up) |
 | `Super+U` | The window that asks for attention |
 | `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
