@@ -1,6 +1,6 @@
 # Maintainer: Trellis Desktop Contributors
 pkgname=trellis-desktop-local
-pkgver=0.1.0.r604.gc4323b2
+pkgver=0.1.0.r610.g44c0420
 pkgrel=1
 pkgdesc="Exploratory Rust + Wayland living desktop environment (local checkout build)"
 arch=('x86_64' 'aarch64')
@@ -80,6 +80,8 @@ package() {
     install -Dm755 "${target_dir}/trellis-comp" "${pkgdir}/usr/bin/trellis-comp"
     # Stay awake on demand (`trellis-awake on|sleep|off|toggle|status`).
     install -Dm755 "${target_dir}/trellis-awake" "${pkgdir}/usr/bin/trellis-awake"
+    # Warmer screen at night (`trellis-night on|off|pause|warm|toggle|status`).
+    install -Dm755 "${target_dir}/trellis-night" "${pkgdir}/usr/bin/trellis-night"
     install -Dm755 "${target_dir}/trellis-supervisor" "${pkgdir}/usr/bin/trellis-supervisor"
     # Sandbox launcher for AI/MCP helpers; trellis-supervisor looks for it in its own directory.
     install -Dm755 "${target_dir}/trellis-sandbox-exec" "${pkgdir}/usr/bin/trellis-sandbox-exec"

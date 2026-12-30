@@ -4,10 +4,9 @@ Each branch is one snapshot on top of `dev`, uncommitted files included.
 
 | Branch | Last work | Commits ahead of dev | Uncommitted files |
 |---|---|---|---|
-| wip/chat-starter | fix: with two videos in one browser, ending one no longer lets the screen lock | 1 | 0 |
-| wip/clipboard | fix: with two videos in one browser, ending one no longer lets the screen lock | 1 | 0 |
-| wip/layouts | perf: rectangles and chart lines are drawn without asking every pixel | 0 | 32 |
-| wip/window-keys | perf: rectangles and chart lines are drawn without asking every pixel | 0 | 18 |
-| wip/night-light | fix: an app that asks to stay awake is heard on every workspace | 1 | 32 |
-| wip/show-desktop | fix: an app that asks to stay awake is heard on every workspace | 1 | 40 |
+| wip/key-sheet | test: the list of shortcuts must filter and close for the right reason | 3 | 2 |
+| wip/clipboard | wip: clipboard history, the rules of the list only (step 2 is NOT finished) | 2 | 0 |
+| wip/layouts | feat(bar): the active layout as a small picture drawn by the layout itself | 3 | 0 |
+| wip/night-light | feat: night light, a warmer screen from sunset to sunrise | 2 | 0 |
+| wip/show-desktop | feat: Super+Ctrl+D shows the desktop, and walks on while held | 2 | 0 |
 | wip/voice-profiles | WIP: tone part, lint and wording | 16 | 0 |
