@@ -4,16 +4,14 @@
 //! A request goes into the trigger file beside the status file the bar reads, the same way
 //! `trellis-awake` asks, and the compositor's answer comes back through the status file.
 
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::seat::pointer::{BTN_LEFT, BTN_RIGHT};
 use trellis_proto::chat_signal::chat_request_path;
-use trellis_proto::runtime_paths::write_private_atomic;
 use trellis_proto::stay_awake::{AwakeCommand, AwakeStatus, trigger_path};
 
+use super::LayerBarState;
 use super::tray_menu::MenuOwner;
-use super::{LayerBarState, LayerShellClient};
 use crate::controls::spawn_detached;
 use crate::stay_awake::{self, boot_secs};
 use crate::tray::menu_ui::MenuAction;
@@ -25,8 +23,6 @@ const ANSWER_DUE: Duration = Duration::from_secs(1);
 /// What the bar keeps about the cup.
 #[derive(Default)]
 pub(super) struct Cup {
-    /// Where requests go; `None`: clicks do nothing.
-    trigger: Option<PathBuf>,
     /// The last request for a level, and when, until the compositor has carried it out.
     asked: Option<(AwakeCommand, Instant)>,
     /// Serial of the newest menu.
@@ -43,14 +39,6 @@ impl Cup {
             })
         };
         self.asked = self.asked.take().filter(|asked| !done(asked));
-    }
-}
-
-impl LayerShellClient {
-    /// Lets the cup send requests to the compositor that writes `status`
-    /// ([`trellis_proto::stay_awake::status_path`]). Without this its clicks do nothing.
-    pub fn set_stay_awake_status(&mut self, status: &Path) {
-        self.state.cup.trigger = status.parent().and_then(Path::parent).map(trigger_path);
     }
 }
 
@@ -95,37 +83,20 @@ impl LayerBarState {
     }
 
     fn ask_awake(&mut self, command: AwakeCommand) {
-        let Some(trigger) = &self.cup.trigger else {
-            return;
-        };
-        if let Err(err) = write_private_atomic(trigger, command.to_text().as_bytes()) {
-            tracing::warn!(error = %err, "could not ask the compositor to stay awake");
-            return;
-        }
-        if command.sets_level() {
+        if self.ask_compositor(trigger_path, &command.to_text()) && command.sets_level() {
             self.cup.asked = Some((command, Instant::now()));
         }
-        // The compositor looks for the file whenever a client wakes it: this commit does.
-        self.draw();
     }
 
     /// Has the compositor open or close the chat. It has to be the one that starts it: the chat
     /// takes `Super+Ctrl+Space` only from the process that did. On another compositor, which has
     /// no such key, the bar starts the chat itself.
     pub(super) fn ask_for_chat(&mut self) {
-        let request = self.cup.trigger.as_deref().and_then(Path::parent);
-        let request = request.and_then(Path::parent).map(chat_request_path);
-        // Only Trellis's compositor reports whether it stays awake.
-        let Some(request) = request.filter(|_| self.awake_status().is_some()) else {
+        if self.compositor_listens() {
+            self.ask_compositor(chat_request_path, "toggle\n");
+        } else {
             spawn_detached("trellis-shell", &["--chat"]);
-            return;
-        };
-        if let Err(err) = write_private_atomic(&request, b"toggle\n") {
-            tracing::warn!(error = %err, "could not ask the compositor for the chat");
-            return;
         }
-        // As for the cup: this commit makes the compositor look.
-        self.draw();
     }
 
     /// Brings an open cup menu up to date with the status.
@@ -145,20 +116,13 @@ impl LayerBarState {
 
     /// Something happened in the open cup menu.
     pub(super) fn awake_menu_action(&mut self, action: MenuAction) {
-        match action {
-            MenuAction::None => {}
-            MenuAction::Redraw | MenuAction::OpenedSubmenu(_) => self.draw_menu(),
-            MenuAction::Close => self.close_menu(false),
-            MenuAction::Clicked(id) => {
-                // Gone before the screen is, and before a locker takes the keyboard.
-                self.close_menu(false);
-                let command = self
-                    .awake_status()
-                    .and_then(|(status, _)| stay_awake::menu_command(id, &status, boot_secs()));
-                if let Some(command) = command {
-                    self.ask_awake(command);
-                }
-            }
+        // The menu is gone before the screen is, and before a locker takes the keyboard.
+        let command = self.own_menu_choice(action).and_then(|id| {
+            let (status, _) = self.awake_status()?;
+            stay_awake::menu_command(id, &status, boot_secs())
+        });
+        if let Some(command) = command {
+            self.ask_awake(command);
         }
     }
 

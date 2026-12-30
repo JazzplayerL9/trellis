@@ -22,13 +22,16 @@
 //! `Left` closes one, `Escape` closes one level (the whole menu at the top), `Enter`/`Space`
 //! activate. A panel with more rows than fit the screen scrolls by whole rows: the wheel moves
 //! it, keyboard selection keeps the selected row in view, and a small arrow at the top or
-//! bottom edge shows that rows are hidden there. Coordinates here are **buffer pixels** (logical × scale).
+//! bottom edge shows that rows are hidden there. The bar's own menus use the same panels; their
+//! rows can have a layout's picture and a note at the right edge ([`RowExtra`]). Coordinates here are **buffer pixels** (logical × scale).
 
 use egui::Color32;
 use trellis_proto::config::BarEdge;
+use trellis_proto::{LayoutId, Rect};
 
 use super::{MenuNode, MenuSnapshot, MenuToggle};
 use crate::canvas::Canvas;
+use crate::layer_shell::layout_picture;
 use crate::text::TextRenderer;
 use crate::theme::ResolvedTheme;
 
@@ -44,6 +47,12 @@ const PAD_X: u32 = 12;
 const TOGGLE_W: u32 = 22;
 /// Extra right column for submenu arrows when a panel has any (logical px).
 const ARROW_W: u32 = 18;
+/// Size of a layout's picture, the same as in the bar, and the gap after it (logical px).
+const PICTURE_W: u32 = 22;
+const PICTURE_H: u32 = 16;
+const PICTURE_GAP: u32 = 10;
+/// Least gap between a label and the note at the right edge (logical px).
+const NOTE_GAP: u32 = 24;
 /// Narrowest and widest panel (logical px).
 const MIN_W: u32 = 140;
 const MAX_W: u32 = 420;
@@ -87,6 +96,45 @@ impl MenuKey {
     }
 }
 
+/// A row for a menu of the bar's own.
+pub(crate) fn own_row(id: i32, label: impl Into<String>, toggle: MenuToggle) -> MenuNode {
+    MenuNode {
+        id,
+        label: label.into(),
+        enabled: true,
+        separator: false,
+        toggle,
+        submenu: false,
+        children: Vec::new(),
+    }
+}
+
+/// A menu of the bar's own with these rows, opened at logical `anchor_x`. `serial` is new for
+/// every opening.
+pub(crate) fn own_menu(key: &str, rows: Vec<MenuNode>, anchor_x: i32, serial: u64) -> MenuSnapshot {
+    MenuSnapshot {
+        item_key: key.to_owned(),
+        anchor_x,
+        root: MenuNode {
+            children: rows,
+            ..own_row(0, "", MenuToggle::None)
+        },
+        serial,
+        revision: 0,
+    }
+}
+
+/// What a row of the first panel shows besides its label. Tray menus have none of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RowExtra {
+    /// A layout whose picture is drawn before the label.
+    pub layout: Option<LayoutId>,
+    /// What to write there if that layout has no picture.
+    pub symbol: String,
+    /// Muted words at the right edge, such as a shortcut.
+    pub note: String,
+}
+
 /// One laid-out row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowRect {
@@ -115,6 +163,8 @@ pub struct PanelRect {
     pub toggles: bool,
     /// Whether the arrow column is shown.
     pub arrows: bool,
+    /// Whether the column of layout pictures is shown.
+    pub pictures: bool,
     /// Whether rows are hidden above the first visible one.
     pub more_above: bool,
     /// Whether rows are hidden below the last visible one.
@@ -189,6 +239,8 @@ pub struct MenuUi {
     hover: Option<(usize, usize)>,
     /// First visible row of each level (0 where missing).
     first: Vec<usize>,
+    /// By row of the first panel.
+    extras: Vec<RowExtra>,
 }
 
 impl MenuUi {
@@ -203,7 +255,21 @@ impl MenuUi {
             open: Vec::new(),
             hover: None,
             first: Vec::new(),
+            extras: Vec::new(),
         }
+    }
+
+    /// Sets what the rows of the first panel show besides their labels, one entry per row.
+    /// Whether that is a change.
+    pub fn set_extras(&mut self, extras: Vec<RowExtra>) -> bool {
+        let changed = self.extras != extras;
+        self.extras = extras;
+        changed
+    }
+
+    /// The extras of panel `level`.
+    fn extras(&self, level: usize) -> &[RowExtra] {
+        if level == 0 { &self.extras } else { &[] }
     }
 
     /// Applies a newer snapshot: a different `serial` (another menu) resets the state; the
@@ -273,7 +339,13 @@ impl MenuUi {
             let Some(nodes) = self.level(level) else {
                 break;
             };
-            let mut panel = panel_shape(nodes, self.first_row(level), place, measure);
+            let mut panel = panel_shape(
+                nodes,
+                self.extras(level),
+                self.first_row(level),
+                place,
+                measure,
+            );
             let (left, top) = self.panel_origin(level, &panels, &panel, place);
             panel.x = left;
             panel.y = top;
@@ -598,7 +670,10 @@ impl MenuUi {
                     continue;
                 }
                 let hovered = self.hover == Some((level, i)) || self.open.get(level) == Some(&i);
-                self.render_row(canvas, panel, node, *row, hovered, theme, text, size_px, s);
+                let extra = self.extras(level).get(i);
+                self.render_row(
+                    canvas, panel, node, extra, *row, hovered, theme, text, size_px, s,
+                );
             }
         }
     }
@@ -609,6 +684,7 @@ impl MenuUi {
         canvas: &mut Canvas<'_>,
         panel: &PanelRect,
         node: &MenuNode,
+        extra: Option<&RowExtra>,
         row: RowRect,
         hovered: bool,
         theme: &ResolvedTheme,
@@ -650,52 +726,45 @@ impl MenuUi {
         };
         let mut x = panel.x.saturating_add(px(PAD_X));
         if panel.toggles {
-            let mark = px(MARK);
-            let my = row.y.saturating_add(row.h.saturating_sub(mark) / 2);
-            #[allow(clippy::cast_precision_loss)]
-            let (outer_r, inner_r) = match node.toggle {
-                MenuToggle::Radio(_) => (mark as f32 / 2.0, (mark - px(4)) as f32 / 2.0),
-                _ => (px(2) as f32, px(1) as f32),
+            let behind = if hovered && node.enabled {
+                theme.accent
+            } else {
+                theme.panel_surface()
             };
-            if node.toggle != MenuToggle::None {
-                canvas.fill_rounded_rect(x, my, mark, mark, outer_r, fg);
-                let on = matches!(
-                    node.toggle,
-                    MenuToggle::Check(true) | MenuToggle::Radio(true)
-                );
-                let inner_bg = if hovered && node.enabled {
-                    theme.accent
-                } else {
-                    theme.panel_surface()
-                };
-                canvas.fill_rounded_rect(
-                    x + s,
-                    my + s,
-                    mark - 2 * s,
-                    mark - 2 * s,
-                    inner_r,
-                    inner_bg,
-                );
-                if on {
-                    canvas.fill_rounded_rect(
-                        x + px(3),
-                        my + px(3),
-                        mark - px(6),
-                        mark - px(6),
-                        inner_r,
-                        fg,
-                    );
-                }
-            }
+            paint_toggle(canvas, node.toggle, x, row, s, [fg, behind]);
             x = x.saturating_add(px(TOGGLE_W));
         }
-        let right = panel
+        let baseline = text.metrics(size_px).centered_baseline(row.y, row.h);
+        let weak = if hovered { fg } else { theme.muted };
+        if panel.pictures {
+            if let Some(extra) = extra {
+                // On the highlight, the others are the highlight seen through the ink.
+                let others = if hovered { mix(fg, theme.accent) } else { weak };
+                let drawn = extra
+                    .layout
+                    .is_some_and(|layout| paint_layout(canvas, layout, x, row, s, [fg, others]));
+                if !drawn {
+                    // It may reach into the gap, but not into the label.
+                    let widest = px(PICTURE_W + PICTURE_GAP / 2);
+                    let symbol = text.ellipsize(&extra.symbol, size_px, widest);
+                    text.draw(canvas, x, baseline, &symbol, size_px, weak);
+                }
+            }
+            x = x.saturating_add(px(PICTURE_W + PICTURE_GAP));
+        }
+        let mut right = panel
             .x
             .saturating_add(panel.w)
             .saturating_sub(px(PAD_X))
             .saturating_sub(if panel.arrows { px(ARROW_W) } else { 0 });
+        if let Some(note) = extra.map(|extra| extra.note.as_str())
+            && !note.is_empty()
+        {
+            right = right.saturating_sub(text.measure(note, size_px));
+            text.draw(canvas, right, baseline, note, size_px, weak);
+            right = right.saturating_sub(px(NOTE_GAP) / 2);
+        }
         let label = text.ellipsize(&node.label, size_px, right.saturating_sub(x));
-        let baseline = text.metrics(size_px).centered_baseline(row.y, row.h);
         text.draw(canvas, x, baseline, &label, size_px, fg);
         if node.submenu {
             // A small right-pointing triangle.
@@ -713,6 +782,63 @@ impl MenuUi {
             }
         }
     }
+}
+
+/// Draws the checkbox or radio mark of a row at `x`, in `ink` on `behind`.
+fn paint_toggle(
+    canvas: &mut Canvas<'_>,
+    toggle: MenuToggle,
+    x: u32,
+    row: RowRect,
+    s: u32,
+    [ink, behind]: [Color32; 2],
+) {
+    let px = |l: u32| l.saturating_mul(s);
+    let mark = px(MARK);
+    let my = row.y.saturating_add(row.h.saturating_sub(mark) / 2);
+    #[allow(clippy::cast_precision_loss)]
+    let (outer_r, inner_r) = match toggle {
+        MenuToggle::None => return,
+        MenuToggle::Radio(_) => (mark as f32 / 2.0, (mark - px(4)) as f32 / 2.0),
+        MenuToggle::Check(_) => (px(2) as f32, px(1) as f32),
+    };
+    canvas.fill_rounded_rect(x, my, mark, mark, outer_r, ink);
+    let inner = mark - 2 * s;
+    canvas.fill_rounded_rect(x + s, my + s, inner, inner, inner_r, behind);
+    if matches!(toggle, MenuToggle::Check(true) | MenuToggle::Radio(true)) {
+        let dot = mark - px(6);
+        canvas.fill_rounded_rect(x + px(3), my + px(3), dot, dot, inner_r, ink);
+    }
+}
+
+/// Draws the picture of `layout` at `x` in a row; `false` if it has none.
+fn paint_layout(
+    canvas: &mut Canvas<'_>,
+    layout: LayoutId,
+    x: u32,
+    row: RowRect,
+    s: u32,
+    colors: [Color32; 2],
+) -> bool {
+    let height = PICTURE_H.saturating_mul(s);
+    let top = row.y.saturating_add(row.h.saturating_sub(height) / 2);
+    let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(top)) else {
+        return false;
+    };
+    let area = Rect {
+        x,
+        y,
+        width: PICTURE_W.saturating_mul(s),
+        height,
+    };
+    let gap = u16::try_from(s).unwrap_or(1);
+    layout_picture::paint(canvas, layout, area, gap, colors)
+}
+
+/// The colour halfway between two.
+fn mix(a: Color32, b: Color32) -> Color32 {
+    let half = |a: u8, b: u8| u8::midpoint(a, b);
+    Color32::from_rgb(half(a.r(), b.r()), half(a.g(), b.g()), half(a.b(), b.b()))
 }
 
 /// Height of the "more rows" arrows (logical px); fits in [`PAD_Y`].
@@ -775,6 +901,7 @@ fn last_first_row(nodes: &[MenuNode], place: MenuPlacement) -> usize {
 /// panel).
 fn panel_shape(
     nodes: &[MenuNode],
+    extras: &[RowExtra],
     first: usize,
     place: MenuPlacement,
     measure: &dyn Fn(&str) -> u32,
@@ -785,7 +912,16 @@ fn panel_shape(
     let toggles = nodes.iter().any(|n| n.toggle != MenuToggle::None);
     let arrows = nodes.iter().any(|n| n.submenu);
     let label_w = nodes.iter().map(|n| measure(&n.label)).max().unwrap_or(0);
+    let pictures = extras.iter().any(|extra| extra.layout.is_some());
+    let shortcuts = extras.iter().map(|extra| measure(&extra.note)).max();
+    let shortcuts = shortcuts.filter(|width| *width > 0);
     let extra = px(PAD_X * 2)
+        .saturating_add(if pictures {
+            px(PICTURE_W + PICTURE_GAP)
+        } else {
+            0
+        })
+        .saturating_add(shortcuts.map_or(0, |width| width.saturating_add(px(NOTE_GAP))))
         .saturating_add(if toggles { px(TOGGLE_W) } else { 0 })
         .saturating_add(if arrows { px(ARROW_W) } else { 0 });
     let width = label_w
@@ -812,6 +948,7 @@ fn panel_shape(
         rows,
         toggles,
         arrows,
+        pictures,
         more_above: first > 0,
         more_below,
     }
@@ -998,6 +1135,31 @@ mod tests {
     fn visible(panel: &PanelRect) -> Vec<usize> {
         let rows = panel.rows.iter().enumerate();
         rows.filter(|(_, r)| r.h > 0).map(|(i, _)| i).collect()
+    }
+
+    #[test]
+    fn pictures_and_notes_get_room_beside_the_labels() -> TestResult {
+        let mut ui = long_menu(2)?;
+        let plain = ui.layout(place(2), &measure);
+        let extra = RowExtra {
+            layout: Some(LayoutId::TILE),
+            symbol: "[]=".to_owned(),
+            note: "Super+T".to_owned(),
+        };
+        assert!(ui.set_extras(vec![extra.clone(), RowExtra::default()]));
+        assert!(!ui.set_extras(vec![extra, RowExtra::default()]));
+        let wide = ui.layout(place(2), &measure);
+        let (plain, wide) = (plain.first().ok_or("panel")?, wide.first().ok_or("panel")?);
+        assert!(wide.pictures && !plain.pictures);
+        let label = ui.level(0).and_then(|rows| rows.first()).ok_or("row")?;
+        let columns = 2 * (PAD_X * 2 + PICTURE_W + PICTURE_GAP + NOTE_GAP);
+        let toggle = if wide.toggles { 2 * TOGGLE_W } else { 0 };
+        assert_eq!(
+            wide.w,
+            (columns + toggle + measure(&label.label) + measure("Super+T")).max(2 * MIN_W)
+        );
+        assert_eq!(wide.rows, plain.rows, "the same lines");
+        Ok(())
     }
 
     #[test]

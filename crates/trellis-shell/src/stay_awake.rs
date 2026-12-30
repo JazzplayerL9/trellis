@@ -30,6 +30,7 @@ use trellis_proto::stay_awake::{AwakeCommand, AwakeStatus, StayAwakeLevel, span_
 
 use crate::status_icons::AwakeIcon;
 use crate::theme::ResolvedTheme;
+use crate::tray::menu_ui::{own_menu, own_row};
 use crate::tray::{MenuNode, MenuSnapshot, MenuToggle};
 
 /// The menu's item key; tray items are named after bus names, so none can be called this.
@@ -198,23 +199,11 @@ pub fn tooltip(status: Option<&AwakeStatus>, hide: bool, boot_secs: u64) -> Stri
     lines.join("\n")
 }
 
-fn row(id: i32, label: impl Into<String>, toggle: MenuToggle) -> MenuNode {
-    MenuNode {
-        id,
-        label: label.into(),
-        enabled: true,
-        separator: false,
-        toggle,
-        submenu: false,
-        children: Vec::new(),
-    }
-}
-
 /// A row that only says something.
 fn note(label: impl Into<String>, toggle: MenuToggle) -> MenuNode {
     MenuNode {
         enabled: false,
-        ..row(0, label, toggle)
+        ..own_row(0, label, toggle)
     }
 }
 
@@ -251,27 +240,18 @@ pub fn menu(
         (NO_LOCK, "Don't lock when idle", StayAwakeLevel::Idle),
         (NO_SLEEP, "Don't lock or sleep", StayAwakeLevel::Sleep),
     ] {
-        rows.push(row(id, words, radio(level == of)));
+        rows.push(own_row(id, words, radio(level == of)));
     }
     rows.push(separator());
     let left = time_left(status, boot_secs);
     let no_end = level != StayAwakeLevel::Off && left.is_none();
     rows.extend(left.map(|left| note(left, radio(true))));
-    rows.extend(TIMES.map(|(id, words, _)| row(id, words, radio(false))));
-    rows.push(row(NO_END, "Until I turn it off", radio(no_end)));
+    rows.extend(TIMES.map(|(id, words, _)| own_row(id, words, radio(false))));
+    rows.push(own_row(NO_END, "Until I turn it off", radio(no_end)));
     rows.push(separator());
-    rows.push(row(SCREEN_OFF, "Screen off now", MenuToggle::None));
-    rows.push(row(LOCK, "Lock now", MenuToggle::None));
-    MenuSnapshot {
-        item_key: MENU_KEY.to_owned(),
-        anchor_x,
-        root: MenuNode {
-            children: rows,
-            ..row(0, "", MenuToggle::None)
-        },
-        serial,
-        revision: 0,
-    }
+    rows.push(own_row(SCREEN_OFF, "Screen off now", MenuToggle::None));
+    rows.push(own_row(LOCK, "Lock now", MenuToggle::None));
+    own_menu(MENU_KEY, rows, anchor_x, serial)
 }
 
 /// What the menu row `id` asks for; `None` for a row that only says something.

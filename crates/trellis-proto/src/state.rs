@@ -5,7 +5,7 @@
 //! When Privacy Blackout Mode is active, `trellis-supervisor` revokes AI subscriptions
 //! while keeping local UI subscriptions flowing uninterrupted.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
@@ -199,6 +199,10 @@ pub struct WmState {
     pub outputs: Vec<OutputState>,
     /// Summary of all mapped windows across outputs.
     pub windows: Vec<WindowSummary>,
+    /// The shortcut of each layout that has one, as people read it (`Super+T`), from the
+    /// compositor's table in effect. Added in protocol 0.2.1; empty from older compositors.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layout_keys: BTreeMap<LayoutId, String>,
 }
 
 impl WmState {
@@ -455,6 +459,22 @@ pub enum StateDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_shortcuts_travel_and_may_be_missing() -> Result<(), serde_json::Error> {
+        let mut wm = WmState::default();
+        let old = serde_json::to_string(&wm)?;
+        assert!(!old.contains("layout_keys"), "nothing new without any");
+        assert_eq!(serde_json::from_str::<WmState>(&old)?, wm);
+        wm.layout_keys.insert(LayoutId::TILE, "Super+T".to_owned());
+        let json = serde_json::to_string(&wm)?;
+        assert!(
+            json.contains(r#""layout_keys":{"tile":"Super+T"}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<WmState>(&json)?, wm);
+        Ok(())
+    }
 
     #[test]
     fn a_state_from_before_open_layout_names_still_reads() -> Result<(), serde_json::Error> {

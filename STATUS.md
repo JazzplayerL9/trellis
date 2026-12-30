@@ -89,6 +89,7 @@ On 2026-12-30, on the same laptop, `dev` at `44c0420`:
 - The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)
 - The tiling layouts (`Super+]`, `Super+[`), their picture in the bar, and a layout switch with animations on
 - The list of shortcuts (`Super+S`, `Super+F1`)
+- The list of layouts in the bar (click on the layout's picture) and the wheel on the picture
 - Shortcuts for single layouts (`[keys.layouts]`), and `tag_layouts` changed while running
 - The clipboard keeper: a copy staying after its program closed, across a `trellis-reload`, gone after a lock and after `wl-copy --clear`
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
@@ -250,6 +251,20 @@ other held shortcuts too. Protocol 0.1.9: `wm.outputs[].show_desktop`.
 - Seen on the way, not looked into: in the new `popup_e2e` test the pointer over the open menu
   is given to the parent window, not to the menu.
 
+### 2026-12-30 — Layout menu in the bar (branch `layout-menu`)
+
+A click on the layout's picture opens a list of all layouts with picture, name and shortcut; the
+wheel steps. The bar writes `layout.trigger`, the compositor checks it (`trellis-proto::layout_request`,
+`wayland_headless::bar_request`, `CompositorCore::change_layout`). Protocol 0.2.1: `wm.layout_keys`.
+Commits: `cab7554` compositor and protocol; the bar, its tests and these documents after it.
+
+- Checked: tests of `trellis-proto`, `-layout`, `-comp` and `-shell`; six headless end-to-end tests
+  with the real bar in `bar_layout_e2e`; clippy for the four crates. `verify.sh` not run on this
+  branch. mutants NOT RUN: `layout_request.rs`, `workspace/layouts.rs` are the files to run it on.
+- Not done: the bar is on one screen and shows the focused one's layout, so the list is about that
+  one; layouts that only a later compositor knows would not be listed.
+- Not tried on hardware.
+
 ### 2026-12-30 — Tiling layouts (branch `layouts`)
 
 - New crate `trellis-layout`: the `Layout` trait, the `Registry`, the gap rule and 19 layouts
@@ -259,7 +274,7 @@ other held shortcuts too. Protocol 0.1.9: `wm.outputs[].show_desktop`.
 - Settings: `tiling.default_layout`, `tiling.tag_layouts`, `column_count`, `master_fill`,
   `layout_cycle`, `nmaster = 0`. Keys: `Super+]` and `Super+[` for the next and previous layout.
 - The bar shows the active layout as a small picture that the layout itself draws.
-- Not done: no chooser on a click on that picture; `fullscreen` does
+- Not done: `fullscreen` does
   not cover the bar; column count and fill have no keys and are not per workspace; no weights
   per window, least sizes, scripts, groups or tree.
 - Checked: unit tests and invariants of the crate (0 to 9 windows, tiny and odd areas),

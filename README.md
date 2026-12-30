@@ -148,7 +148,7 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
 | `Super+I` / `Super+D` | One more / one fewer window in the master area (none at all is allowed) |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
-| `Super+]` / `Super+[` | The next / previous layout of this workspace (19 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags |
+| `Super+]` / `Super+[` | The next / previous layout of this workspace (19 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags: click it for a list of all layouts, scroll on it for the next or previous one |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super+Shift+Space` | Float this window, or put it back into the tiling |
 | `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto |

@@ -265,7 +265,7 @@ pub struct Change {
 pub struct Info {
     /// What settings and requests call it.
     pub id: LayoutId,
-    /// What a person reads in a menu.
+    /// What a person reads in a menu: a short name, and after a colon what it does.
     pub name: String,
     /// A few ASCII characters for a bar that cannot draw a picture, like `dwm`'s `[]=`.
     pub symbol: String,
@@ -301,6 +301,16 @@ impl Info {
             single: false,
             covers_output: false,
         }
+    }
+
+    /// [`Self::name`] without the explanation after its colon: `Fair` of `Fair: a grid, column
+    /// after column`.
+    #[must_use]
+    pub fn short_name(&self) -> &str {
+        self.name
+            .split_once(':')
+            .map_or(self.name.as_str(), |(short, _)| short)
+            .trim()
     }
 
     /// The same with [`Self::needs_focus`] set.

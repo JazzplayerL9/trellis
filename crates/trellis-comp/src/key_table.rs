@@ -33,6 +33,7 @@
 //! the same description share a line.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use trellis_layout::Registry;
 use trellis_proto::LayoutId;
@@ -200,11 +201,12 @@ const fn symbols(chord: Chord) -> (KeyModifiers, KeySymbol) {
 
 /// What the list says for a layout: "Fair layout: a grid, column after column".
 fn layout_text(layouts: &Registry, id: LayoutId) -> String {
-    let name = layouts.info(id).map_or(id.as_str(), |info| &info.name);
-    name.split_once(':').map_or_else(
-        || format!("{name} layout"),
-        |(short, more)| format!("{short} layout:{more}"),
-    )
+    let Some(info) = layouts.info(id) else {
+        return format!("{id} layout");
+    };
+    let more = info.name.split_once(':').map(|(_, more)| more);
+    let more = more.map_or_else(String::new, |more| format!(":{more}"));
+    format!("{} layout{more}", info.short_name())
 }
 
 /// What is printed on `key`.
@@ -440,6 +442,19 @@ impl KeyTable {
                 .find_map(|shortcut| shortcut.action(mods, key))
         };
         first(true).or_else(|| first(false))
+    }
+
+    /// The shortcut of every layout that has one, as people read it; `main_key` as in
+    /// [`Shortcut::chord`].
+    #[must_use]
+    pub fn layout_chords(&self, main_key: &str) -> BTreeMap<LayoutId, String> {
+        let mut chords = BTreeMap::new();
+        for line in &self.shortcuts {
+            if let Keys::One(_, CompositorAction::SetLayout(id)) = &line.keys {
+                chords.entry(*id).or_insert_with(|| line.chord(main_key));
+            }
+        }
+        chords
     }
 
     /// The table as a list for people. Neighbours that do the same share an entry.
