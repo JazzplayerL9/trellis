@@ -4,8 +4,9 @@
 //!
 //! An app inhibitor counts while its surface (or the root of its subsurface tree) is a mapped
 //! toplevel, on whichever tag, or a layer-shell surface, and the session is not locked. Why
-//! the tag does not matter is in [`crate::stay_awake`]. Smithay only reports an explicit `destroy`, so dead surfaces are
-//! dropped on every refresh, as niri does.
+//! the tag does not matter is in [`crate::stay_awake`]. Requests over D-Bus
+//! ([`crate::screensaver_bus`]) count the same. Smithay only reports an explicit `destroy`, so
+//! dead surfaces are dropped on every refresh, as niri does.
 
 use std::collections::BTreeSet;
 use std::os::fd::OwnedFd;
@@ -25,6 +26,7 @@ use trellis_proto::stay_awake::{
 use super::{HeadlessWaylandServer, HeadlessWaylandState};
 use crate::awake_battery::{BatteryEvent, BatteryRead};
 use crate::screen_power::wakes_locked;
+use crate::screensaver_bus::ScreenSaverBus;
 use crate::stay_awake::SleepBlocker;
 
 /// Deepest subsurface nesting followed when looking for an inhibitor's root surface.
@@ -79,6 +81,13 @@ impl HeadlessWaylandState {
             } else if self.layer_surfaces.iter().any(|l| *l.wl_surface() == root) {
                 any = true;
                 ids.insert("layer-shell".to_owned());
+            }
+        }
+        for app in self.screensaver.iter().flat_map(ScreenSaverBus::apps) {
+            any = true;
+            // A browser asks both ways: `browser` here, `browser-stable` for its window.
+            if app.is_empty() || !ids.iter().any(|id| id.starts_with(&app)) {
+                ids.insert(sanitize_app_id(&app));
             }
         }
         any.then(|| ids.into_iter().take(MAX_REPORTED_APP_IDS).collect())
@@ -194,6 +203,16 @@ impl HeadlessWaylandServer {
             .stay_awake
             .enable_files(runtime_dir, default_level);
         self.state.refresh_idle_inhibit();
+    }
+
+    /// Hears programs that ask over D-Bus to keep the screen on, on the bus at `address` or on
+    /// the session bus. Live backends only. If it cannot start, programs can still ask over
+    /// Wayland.
+    pub fn serve_screensaver(&mut self, address: Option<String>) {
+        match ScreenSaverBus::start(address) {
+            Ok(bus) => self.state.screensaver = Some(bus),
+            Err(err) => warn!(error = %err, "org.freedesktop.ScreenSaver cannot be served"),
+        }
     }
 
     /// Watches the battery with `read` while the `sleep` level is on

@@ -118,6 +118,7 @@ use crate::reload::{
     ReloadCheckpoint, SavedGuiApp, SavedTerminal, resolve_client_cmdline, resolve_client_cwd,
     resolve_direct_cwd,
 };
+use crate::screensaver_bus::ScreenSaverBus;
 use crate::scroll::Scroll;
 use crate::tags::TagMask;
 use crate::transaction::{LayoutTransactions, ReadyWhen};
@@ -427,6 +428,8 @@ pub struct HeadlessWaylandState {
     /// Surfaces with a live `zwp_idle_inhibitor_v1` (one entry per inhibitor; see the
     /// `idle_inhibit` submodule).
     idle_inhibitors: Vec<WlSurface>,
+    /// Requests over D-Bus to keep the screen on; live backends only.
+    screensaver: Option<ScreenSaverBus>,
     /// Manual stay-awake level and its logind sleep blocker ([`crate::stay_awake`]).
     stay_awake: crate::stay_awake::StayAwake,
     /// Whether the displays are dark, and the input swallowed while waking them.
@@ -565,6 +568,7 @@ impl HeadlessWaylandState {
             idle_tracker: IdleTracker::new(),
             _idle_inhibit_state: idle_inhibit_state,
             idle_inhibitors: Vec::new(),
+            screensaver: None,
             stay_awake: crate::stay_awake::StayAwake::default(),
             screen: crate::screen_power::ScreenPower::new(Instant::now()),
             idle_lock_requests: 0,
