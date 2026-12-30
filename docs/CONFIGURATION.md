@@ -181,6 +181,8 @@ log out, also over a reload, and wins over these settings. A name that is no lay
 in the compositor's log and `tile` is used. `outer_gap_px` is what stays free at the edge of
 the screen and `inner_gap_px` what stays free between two windows; the master area's share is
 counted from the middle of the gap beside it.
+The two keys pass over layouts that would leave every window where it is: with two or three
+windows several of them look exactly like `tile`.
 
 The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one as text):
 

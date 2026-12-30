@@ -165,6 +165,12 @@ impl CompositorCore {
     /// Moves the focused output's workspace to the next (`forward`) or previous layout of
     /// `tiling.layout_cycle` (all layouts if that is empty), wrapping round. From a layout that
     /// is not in the list it goes to the list's first or last. `false` if nothing changed.
+    ///
+    /// Layouts that would leave every window where it is are passed over: with two windows,
+    /// `center`, `dwindle` and others look exactly like `tile`, and a key that seems to do
+    /// nothing seems broken. (Awesome, Hyprland and dwm go to them all the same.) With fewer
+    /// than two tiles all look alike, and none is passed over, so that a layout can be chosen
+    /// before the windows open; nor is `floating`, which means something else in the same place.
     pub fn step_layout(&mut self, forward: bool) -> bool {
         let Some(current) = self
             .focused_output
@@ -182,13 +188,49 @@ impl CompositorCore {
             .iter()
             .filter_map(|id| registry.resolve(id.as_str()))
             .collect();
-        match registry.step(current, &cycle, forward) {
-            Some(next) if next != current => {
-                self.set_layout(next);
-                true
+        let Some(first) = registry.step(current, &cycle, forward) else {
+            return false;
+        };
+        let before = self.tiles_in_view();
+        let choosy = before.len() > 1 && current != LayoutId::FLOATING;
+        let mut tried = vec![current];
+        let mut next = first;
+        while choosy && !tried.contains(&next) {
+            self.set_layout(next);
+            if next == LayoutId::FLOATING || self.tiles_in_view() != before {
+                return true;
             }
-            _ => false,
+            tried.push(next);
+            let Some(after) = self.layouts.registry.step(next, &cycle, forward) else {
+                break;
+            };
+            next = after;
         }
+        self.set_layout(first);
+        true
+    }
+
+    /// The tiles in view on the focused output: which, where, and whether drawn on top.
+    fn tiles_in_view(&self) -> Vec<(u64, Rect, bool)> {
+        let Some(out) = self
+            .focused_output
+            .as_ref()
+            .and_then(|name| self.outputs.get(name))
+        else {
+            return Vec::new();
+        };
+        self.window_order
+            .iter()
+            .filter_map(|id| self.windows.get(id).map(|window| (*id, window)))
+            .filter(|(_, window)| {
+                window.output == out.name
+                    && !window.floating
+                    && window.swallowed_by.is_none()
+                    && !window.is_scratchpad_hidden()
+                    && window.tags.intersects(out.selected_tags)
+            })
+            .map(|(id, window)| (id, window.windowed_geometry(), self.is_top_tile(id)))
+            .collect()
     }
 
     /// Forgets what was kept for an output that is gone.
@@ -389,6 +431,50 @@ mod tests {
         assert!(core.is_top_tile(b));
         core.disconnect_output("eDP-1");
         assert!(!core.is_top_tile(b), "its output is gone");
+        Ok(())
+    }
+
+    #[test]
+    fn the_keys_pass_over_layouts_that_would_change_nothing() -> Result<(), ProtoError> {
+        let mut core =
+            core("[tiling]\nlayout_cycle = [\"tile\", \"dwindle\", \"spiral\", \"rows\"]")?;
+        // One window: all look alike, and every one can be chosen.
+        let _ = open(&mut core, "one");
+        assert!(core.step_layout(true));
+        assert_eq!(layout_of(&core).as_str(), "dwindle");
+        assert!(core.step_layout(false));
+        // Two and three: dwindle and spiral are tile; both ways.
+        for app in ["two", "three"] {
+            let _ = open(&mut core, app);
+            assert!(core.step_layout(true));
+            assert_eq!(layout_of(&core).as_str(), "rows", "{app}");
+            assert!(core.step_layout(true));
+            assert_eq!(layout_of(&core), LayoutId::TILE, "{app}: wraps");
+            assert!(core.step_layout(false));
+            assert_eq!(layout_of(&core).as_str(), "rows", "{app}: back");
+            assert!(core.step_layout(true));
+        }
+        // Four: dwindle looks different now.
+        let _ = open(&mut core, "four");
+        assert!(core.step_layout(true));
+        assert_eq!(layout_of(&core).as_str(), "dwindle");
+        Ok(())
+    }
+
+    #[test]
+    fn floating_is_never_passed_over_and_a_list_of_lookalikes_still_steps() -> Result<(), ProtoError>
+    {
+        let mut floats = core("[tiling]\nlayout_cycle = [\"tile\", \"floating\"]")?;
+        let mut alike = core("[tiling]\nlayout_cycle = [\"tile\", \"dwindle\", \"spiral\"]")?;
+        for core in [&mut floats, &mut alike] {
+            let _ = open(core, "one");
+            let _ = open(core, "two");
+            assert!(core.step_layout(true));
+        }
+        assert_eq!(layout_of(&floats), LayoutId::FLOATING);
+        assert!(floats.step_layout(true));
+        assert_eq!(layout_of(&floats), LayoutId::TILE);
+        assert_eq!(layout_of(&alike).as_str(), "dwindle");
         Ok(())
     }
 
