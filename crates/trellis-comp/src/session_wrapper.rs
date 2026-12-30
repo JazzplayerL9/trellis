@@ -837,7 +837,6 @@ mod tests {
         name: &str,
         script: &str,
     ) -> Result<(i32, Vec<String>), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = scratch(name);
         let _ = std::fs::remove_dir_all(&dir);
         let bound = bind_display(&dir, "wayland-test-3")?;
@@ -847,8 +846,10 @@ mod tests {
         let script = script
             .replace("DIR", &dir.display().to_string())
             .replace("CHANNEL", &channel.as_raw_fd().to_string());
-        std::fs::write(&exe, format!("#!/bin/sh\n{script}\n"))?;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+        trellis_test_support::install_executable(
+            &exe,
+            format!("#!/bin/sh\n{script}\n").as_bytes(),
+        )?;
         let mut spawn = |keeper: Keeper| {
             let channel = (keeper == Keeper::Offered).then_some(&channel);
             spawn_drm(&exe, "wayland-test-3", &bound.listener, channel, &[])

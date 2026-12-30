@@ -11,9 +11,10 @@
 //! | An app's idle inhibitor or D-Bus request, on any workspace | held | held | held (except `ignore_inhibit` input-idle notifications) | **not** held |
 //! | `trellis-awake on` (`idle` level) | held | after `screen_off_awake_secs`, wakes unlocked | held | not held |
 //! | `trellis-awake sleep` (`sleep` level) | held | after `screen_off_awake_secs`, wakes unlocked | held | **held** (logind block inhibitor on `sleep:idle:handle-lid-switch`) |
+//! | `trellis-awake screen` (`screen` level) | held | held | held | **held**, as `sleep` |
 //!
 //! When the displays go dark and how they wake is decided in [`crate::screen_power`]. On
-//! battery, [`crate::awake_battery`] turns the `sleep` level off before the laptop runs flat.
+//! battery, [`crate::awake_battery`] turns the `sleep` and `screen` levels off before the laptop runs flat.
 //!
 //! Only *automatic* actions are affected: `Super+Shift+L` and `trellis-shell --lock` still
 //! lock, and the lock screen still powers the displays off after
@@ -670,8 +671,9 @@ fn handed_over(runtime_dir: &Path) -> Option<(StayAwakeLevel, Option<u64>)> {
 
 /// `trellis-awake --help` text.
 pub const CLI_USAGE: &str = "\
-Usage: trellis-awake [on | sleep] [--for TIME]
-       trellis-awake [off | toggle | toggle-sleep | blank | lock | status]
+Usage: trellis-awake [on | sleep | screen] [--for TIME]
+       trellis-awake [off | toggle | toggle-sleep | toggle-screen | blank | lock
+                      | status]
 
 Keep Trellis Desktop awake on demand. The cup on the bar does the same: click
 it, or right-click it for times.
@@ -681,10 +683,12 @@ it, or right-click it for times.
   sleep         Also block suspend and lid-close sleep with a logind inhibitor
                 (Super+Ctrl+A). On battery it turns itself off when the charge
                 falls to [privacy] awake_battery_release_pct.
+  screen        As sleep, and the screen stays on too.
   --for TIME    Turn off by itself after TIME: 45m, 1h, 1h30m (at most 168h).
   off           Back to normal idle and sleep behaviour.
   toggle        off -> on; anything else -> off.
   toggle-sleep  off -> sleep; anything else -> off.
+  toggle-screen off -> screen; anything else -> off.
   blank         Turn the screen off now (Super+Shift+B). Any input wakes it:
                 unlocked while stay-awake is on, otherwise locked.
   lock          Lock the screen now (Super+Shift+L).
@@ -1325,6 +1329,7 @@ mod tests {
             ("toggle-sleep", "stay awake: sleep"),
             ("off", "stay awake: off"),
             ("sleep", "stay awake: sleep"),
+            ("screen", "stay awake: screen"),
         ];
         for (word, want) in steps {
             let out = run_cli(&args(&[word]), &dir, wait);

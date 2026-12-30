@@ -5,7 +5,8 @@
 //! compositor reports and never what was asked for, so it cannot claim that sleep is blocked
 //! when `systemd-logind` refused.
 //!
-//! A left click goes round: off, no idle lock, no sleep either, off. A right click opens the
+//! A left click goes round: off, no idle lock, no sleep either, the screen stays on
+//! too, off. A right click opens the
 //! menu with the same levels, an end for them, and "Screen off now" and "Lock now". A click or a
 //! level chosen in the menu keeps an end that is already running; a time chosen while everything
 //! is off starts with the level that only holds off the idle lock.
@@ -45,6 +46,7 @@ const NO_SLEEP: i32 = 3;
 const NO_END: i32 = 4;
 const SCREEN_OFF: i32 = 5;
 const LOCK: i32 = 6;
+const SCREEN_ON: i32 = 7;
 /// The times in the menu: row id, words, seconds.
 const TIMES: [(i32, &str, u64); 3] = [
     (10, "For 30 minutes", 30 * 60),
@@ -68,8 +70,11 @@ pub const fn icon(status: Option<&AwakeStatus>) -> AwakeIcon {
     };
     match s.level {
         StayAwakeLevel::Sleep if s.sleep_inhibitor_held => AwakeIcon::NoSleep,
-        StayAwakeLevel::Sleep if s.sleep_inhibitor_error.is_some() => AwakeIcon::Refused,
-        StayAwakeLevel::Sleep | StayAwakeLevel::Idle => AwakeIcon::Idle,
+        StayAwakeLevel::Screen if s.sleep_inhibitor_held => AwakeIcon::ScreenOn,
+        StayAwakeLevel::Sleep | StayAwakeLevel::Screen if s.sleep_inhibitor_error.is_some() => {
+            AwakeIcon::Refused
+        }
+        StayAwakeLevel::Screen | StayAwakeLevel::Sleep | StayAwakeLevel::Idle => AwakeIcon::Idle,
         StayAwakeLevel::Off if s.client_inhibitor_active => AwakeIcon::App,
         StayAwakeLevel::Off => AwakeIcon::Off,
     }
@@ -81,7 +86,7 @@ pub const fn color(icon: AwakeIcon, theme: &ResolvedTheme) -> Color32 {
     match icon {
         AwakeIcon::Off => theme.muted,
         AwakeIcon::Refused => theme.urgent,
-        AwakeIcon::Idle | AwakeIcon::NoSleep | AwakeIcon::App => theme.accent,
+        AwakeIcon::Idle | AwakeIcon::NoSleep | AwakeIcon::ScreenOn | AwakeIcon::App => theme.accent,
     }
 }
 
@@ -105,7 +110,8 @@ pub fn click(status: &AwakeStatus) -> AwakeCommand {
     let next = match status.level {
         StayAwakeLevel::Off => StayAwakeLevel::Idle,
         StayAwakeLevel::Idle => StayAwakeLevel::Sleep,
-        StayAwakeLevel::Sleep => StayAwakeLevel::Off,
+        StayAwakeLevel::Sleep => StayAwakeLevel::Screen,
+        StayAwakeLevel::Screen => StayAwakeLevel::Off,
     };
     keep_end(next, status)
 }
@@ -169,8 +175,9 @@ pub fn tooltip(status: Option<&AwakeStatus>, hide: bool, boot_secs: u64) -> Stri
         }
         (AwakeIcon::Off, _, None) => "Stay awake is off: locks and sleeps as usual".to_owned(),
         (AwakeIcon::NoSleep, ..) => "Won't lock or sleep, even with the lid closed".to_owned(),
+        (AwakeIcon::ScreenOn, ..) => "Won't lock or sleep, and the screen stays on".to_owned(),
         (AwakeIcon::Refused, ..) => "Won't lock, but the system refused to block sleep".to_owned(),
-        (AwakeIcon::Idle, ..) if s.level == StayAwakeLevel::Sleep => {
+        (AwakeIcon::Idle, ..) if s.level.blocks_sleep() => {
             "Won't lock; asking the system to block sleep".to_owned()
         }
         (AwakeIcon::Idle, ..) => "Won't lock when idle; can still sleep".to_owned(),
@@ -193,7 +200,8 @@ pub fn tooltip(status: Option<&AwakeStatus>, hide: bool, boot_secs: u64) -> Stri
         (StayAwakeLevel::Off, AwakeIcon::App) => "don't lock, even without it",
         (StayAwakeLevel::Off, _) => "don't lock when idle",
         (StayAwakeLevel::Idle, _) => "don't sleep either",
-        (StayAwakeLevel::Sleep, _) => "turn stay awake off",
+        (StayAwakeLevel::Sleep, _) => "keep the screen on too",
+        (StayAwakeLevel::Screen, _) => "turn stay awake off",
     };
     lines.push(format!("Click: {next} \u{b7} Right-click: times and more"));
     lines.join("\n")
@@ -239,6 +247,7 @@ pub fn menu(
         (OFF, "Off: lock and sleep as usual", StayAwakeLevel::Off),
         (NO_LOCK, "Don't lock when idle", StayAwakeLevel::Idle),
         (NO_SLEEP, "Don't lock or sleep", StayAwakeLevel::Sleep),
+        (SCREEN_ON, "Keep the screen on too", StayAwakeLevel::Screen),
     ] {
         rows.push(own_row(id, words, radio(level == of)));
     }
@@ -260,12 +269,13 @@ pub fn menu_command(id: i32, status: &AwakeStatus, boot_secs: u64) -> Option<Awa
     // A time alone means the gentler level.
     let on = match status.level {
         StayAwakeLevel::Off | StayAwakeLevel::Idle => StayAwakeLevel::Idle,
-        StayAwakeLevel::Sleep => StayAwakeLevel::Sleep,
+        level @ (StayAwakeLevel::Sleep | StayAwakeLevel::Screen) => level,
     };
     Some(match id {
         OFF => AwakeCommand::Set(StayAwakeLevel::Off),
         NO_LOCK => keep_end(StayAwakeLevel::Idle, status),
         NO_SLEEP => keep_end(StayAwakeLevel::Sleep, status),
+        SCREEN_ON => keep_end(StayAwakeLevel::Screen, status),
         NO_END => AwakeCommand::Set(on),
         SCREEN_OFF => AwakeCommand::Blank,
         LOCK => AwakeCommand::Lock,

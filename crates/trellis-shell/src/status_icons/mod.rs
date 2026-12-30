@@ -77,6 +77,8 @@ pub enum AwakeIcon {
     Idle,
     /// `trellis-awake sleep`: no sleep either. A full cup that steams.
     NoSleep,
+    /// `trellis-awake screen`: the screen stays on too. A full cup under a small sun.
+    ScreenOn,
     /// An app (a video player) holds an idle inhibitor. An empty cup with a window badge.
     App,
     /// `trellis-awake sleep`, but logind refused to block sleep. A cup with an exclamation mark.

@@ -1,9 +1,9 @@
 //! # `trellis-awake` — keep Trellis Desktop awake on demand
 //!
-//! `trellis-awake [on | sleep | off | toggle | toggle-sleep | blank | lock | status]`, with
-//! `--for 1h` after `on` or `sleep` for a level that ends by itself, asks the running
+//! `trellis-awake [on | sleep | screen | off | toggle | toggle-sleep | toggle-screen | blank | lock |
+//! status]`, with `--for 1h` after a level for a level that ends by itself, asks the running
 //! compositor to hold off automatic idle actions (`on`), and also suspend and lid-close sleep
-//! (`sleep`), or reports what is keeping the machine awake (`status`, the default).
+//! (`sleep`), and the screen from going dark (`screen`), or reports what is keeping the machine awake (`status`, the default).
 //!
 //! It owns nothing itself: it writes a one-line trigger file into the private
 //! `$XDG_RUNTIME_DIR/trellis/` directory and reads back the status file the compositor

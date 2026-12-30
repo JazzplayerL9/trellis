@@ -129,7 +129,6 @@ impl Drop for Fetch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -158,9 +157,7 @@ mod tests {
             script.display()
         );
         for (file, text) in [("curl", format!("#!/bin/sh\n{curl}\n")), ("setup", wrapper)] {
-            std::fs::write(bin.join(file), text)?;
-            let all = std::fs::Permissions::from_mode(0o700);
-            std::fs::set_permissions(bin.join(file), all)?;
+            trellis_test_support::install_executable(&bin.join(file), text.as_bytes())?;
         }
         let fetch = Fetch::new(bin.join("setup"), Some(models));
         Ok((Dir(dir), fetch))

@@ -92,14 +92,11 @@ impl Shop {
         let program = self.fx.root.join("notify");
         if !program.exists() {
             let to = self.fx.root.join("notices");
-            std::fs::write(
-                &program,
-                format!(
-                    "#!/bin/sh\nprintf '%s|%s\\n' \"$4\" \"$5\" >> '{}'\n",
-                    to.display()
-                ),
-            )?;
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+            let script = format!(
+                "#!/bin/sh\nprintf '%s|%s\\n' \"$4\" \"$5\" >> '{}'\n",
+                to.display()
+            );
+            trellis_test_support::install_executable(&program, script.as_bytes())?;
         }
         Ok(program)
     }
