@@ -28,7 +28,11 @@ pub const MIN_MFACT: f32 = 0.1;
 /// Maximum supported master-area fraction in master-stack tiling.
 pub const MAX_MFACT: f32 = 0.9;
 /// Minimum supported number of master windows.
-pub const MIN_NMASTER: u8 = 1;
+pub const MIN_NMASTER: u8 = 0;
+/// The most columns beside the master area (`tiling.column_count`).
+pub const MAX_COLUMN_COUNT: u8 = 8;
+/// The most entries of `tiling.layout_cycle`.
+pub const MAX_LAYOUT_CYCLE: usize = 64;
 /// Maximum supported number of master windows.
 pub const MAX_NMASTER: u8 = 16;
 /// Minimum supported status bar height in logical pixels.
@@ -647,14 +651,35 @@ pub enum FocusPolicy {
     ClickToFocus,
 }
 
+/// What master windows do while no other window is beside them (`tiling.master_fill`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MasterFill {
+    /// Take all the room.
+    #[default]
+    Expand,
+    /// Keep the width of the master area, in the middle.
+    Keep,
+}
+
 /// `dwl`-inspired tiling layout and ergonomic settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TilingConfig {
     /// Default fraction of output width occupied by the master stack (`0.1..=0.9`).
     pub mfact: f32,
-    /// Default number of windows in the master stack (`1..=16`).
+    /// Default number of windows in the master stack (`0..=16`). With 0 there is no master
+    /// area and the other windows have all the room.
     pub nmaster: u8,
+    /// In how many columns (rows, for the layouts that stack them) the windows beside the
+    /// master area stand (`1..=8`).
+    pub column_count: u8,
+    /// What the master windows do while there are no others: take all the room, or keep their
+    /// usual width in the middle.
+    pub master_fill: MasterFill,
+    /// The layouts the next and previous layout keys walk through, in this order. Empty: all
+    /// of them. A name the compositor does not have is skipped.
+    pub layout_cycle: Vec<LayoutId>,
     /// The layout a workspace starts in, unless [`Self::tag_layouts`] names another for it. A
     /// layout id such as `tile`, `monocle` or `floating`; one the compositor does not have is
     /// reported in its log and `tile` is used.
@@ -681,6 +706,9 @@ impl Default for TilingConfig {
         Self {
             mfact: 0.55,
             nmaster: 1,
+            column_count: 1,
+            master_fill: MasterFill::Expand,
+            layout_cycle: Vec::new(),
             default_layout: LayoutId::TILE,
             tag_layouts: BTreeMap::new(),
             inner_gap_px: 8,
@@ -719,13 +747,28 @@ impl TilingConfig {
                 ),
             });
         }
-        if self.nmaster < MIN_NMASTER || self.nmaster > MAX_NMASTER {
+        if !(MIN_NMASTER..=MAX_NMASTER).contains(&self.nmaster) {
             return Err(ProtoError::Validation {
                 field: "tiling.nmaster".to_owned(),
                 reason: format!(
                     "nmaster {} must be within {MIN_NMASTER}..={MAX_NMASTER}",
                     self.nmaster
                 ),
+            });
+        }
+        if self.column_count < 1 || self.column_count > MAX_COLUMN_COUNT {
+            return Err(ProtoError::Validation {
+                field: "tiling.column_count".to_owned(),
+                reason: format!(
+                    "column_count {} must be within 1..={MAX_COLUMN_COUNT}",
+                    self.column_count
+                ),
+            });
+        }
+        if self.layout_cycle.len() > MAX_LAYOUT_CYCLE {
+            return Err(ProtoError::Validation {
+                field: "tiling.layout_cycle".to_owned(),
+                reason: format!("at most {MAX_LAYOUT_CYCLE} layouts"),
             });
         }
         for tag in self.tag_layouts.keys() {
@@ -1844,6 +1887,40 @@ mod tests {
     }
 
     #[test]
+    fn columns_fill_and_the_cycle_come_from_the_settings() -> Result<(), ProtoError> {
+        let cfg = TrellisConfig::parse_and_validate(
+            "[tiling]\nnmaster = 0\ncolumn_count = 3\nmaster_fill = \"keep\"\nlayout_cycle = [\"tile\", \"Fair\", \"corner-nw\"]\n",
+        )?;
+        assert_eq!(cfg.tiling.nmaster, 0);
+        assert_eq!(cfg.tiling.column_count, 3);
+        assert_eq!(cfg.tiling.master_fill, MasterFill::Keep);
+        let cycle: Vec<&str> = cfg
+            .tiling
+            .layout_cycle
+            .iter()
+            .map(LayoutId::as_str)
+            .collect();
+        assert_eq!(cycle, ["tile", "fair", "corner_nw"]);
+        let old = TrellisConfig::parse_and_validate("[tiling]\nnmaster = 2\n")?;
+        assert_eq!(
+            (old.tiling.column_count, old.tiling.master_fill),
+            (1, MasterFill::Expand)
+        );
+        assert_eq!(old.tiling.layout_cycle, Vec::<LayoutId>::new());
+        for bad in [
+            "column_count = 0",
+            "column_count = 9",
+            "master_fill = \"wide\"",
+        ] {
+            assert!(
+                TrellisConfig::parse_and_validate(&format!("[tiling]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn tiling_bounds_enforce_exact_edges() {
         let mut cfg = TrellisConfig::default();
         cfg.tiling.mfact = MIN_MFACT;
@@ -1865,7 +1942,7 @@ mod tests {
             ));
         }
 
-        for bad_nmaster in [0, 17] {
+        for bad_nmaster in [17, 255] {
             let mut c = TrellisConfig::default();
             c.tiling.nmaster = bad_nmaster;
             assert!(matches!(

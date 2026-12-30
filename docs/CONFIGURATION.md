@@ -109,8 +109,11 @@ not hide the bar of a running `trellis-shell` yet.
 ```toml
 [tiling]
 mfact = 0.55                    # width of the master area, 0.1 to 0.9
-nmaster = 1                     # windows in the master area, 1 to 16
+nmaster = 1                     # windows in the master area, 0 to 16
 default_layout = "tile"         # the layout a workspace starts in; the names are in the table below
+column_count = 1                # columns beside the master area, 1 to 8 (rows in tile_bottom and tile_top)
+master_fill = "expand"          # masters without others: "expand" takes all the room, "keep" keeps their width in the middle
+layout_cycle = []               # what Super+] and Super+[ walk through, e.g. ["tile", "fair", "monocle"]; empty: all layouts
 inner_gap_px = 8                # 0 to 128
 outer_gap_px = 10
 enable_window_swallowing = true # an app started in a terminal takes the terminal's place
@@ -120,7 +123,8 @@ enable_window_swallowing = true # an app started in a terminal takes the termina
 9 = "floating"
 ```
 
-A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`) stays on that workspace until you
+A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`, or `Super+]` and `Super+[` for the
+next and previous one) stays on that workspace until you
 log out, also over a reload, and wins over these settings. A name that is no layout is reported
 in the compositor's log and `tile` is used. `outer_gap_px` is what stays free at the edge of
 the screen and `inner_gap_px` what stays free between two windows; the master area's share is
@@ -143,6 +147,8 @@ The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one
 | `floating` | `><>` | No tiling: every window keeps its place. |
 
 Names are forgiving: `Tile-Left`, `centre` and `max` (for `monocle`) are understood.
+`nmaster = 0` leaves out the master area: with `column_count = 3` that gives three equal
+columns. `fullscreen` does not cover the bar yet; until then it is `monocle` without gaps.
 
 A window is fullscreen when its program asks for it (a video, `F11`, a game) or with
 `Super+Shift+F`; there is nothing to configure. It covers the bar. Notifications, the volume

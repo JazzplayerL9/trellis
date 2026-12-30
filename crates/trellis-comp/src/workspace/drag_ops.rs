@@ -3,7 +3,7 @@
 //! The geometry is worked out by `trellis-pointer` and the drag itself lives in the Wayland
 //! frontend (`wayland_headless::pointer_drag`); this part only answers and applies.
 
-use trellis_proto::{LayoutId, Rect};
+use trellis_proto::Rect;
 
 use super::CompositorCore;
 
@@ -16,7 +16,7 @@ impl CompositorCore {
     }
 
     /// Whether window `id` is a tile among others on screen that could take its place. The
-    /// floating layout has none.
+    /// floating layout has none, and the layouts that show one window at a time neither.
     fn is_shown_tile(&self, id: u64) -> bool {
         self.windows.get(&id).is_some_and(|win| {
             !win.floating
@@ -25,7 +25,8 @@ impl CompositorCore {
                 && self
                     .outputs
                     .get(&win.output)
-                    .is_some_and(|out| out.layout == LayoutId::TILE)
+                    .and_then(|out| self.layout_info(out.layout))
+                    .is_some_and(|info| !info.floating && !info.single)
         })
     }
 
@@ -99,7 +100,7 @@ impl CompositorCore {
 
 #[cfg(test)]
 mod tests {
-    use trellis_proto::{ProtoError, TrellisConfig};
+    use trellis_proto::{LayoutId, ProtoError, TrellisConfig};
 
     use super::*;
     use crate::rules::WindowKind;
