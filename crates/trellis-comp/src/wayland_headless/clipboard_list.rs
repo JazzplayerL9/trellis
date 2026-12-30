@@ -182,6 +182,8 @@ impl HeadlessWaylandServer {
         if self.clipboard_list_must_not_show() {
             return;
         }
+        // The end of a pause is told once per pump, and a paused keeper opens no list.
+        self.state.tell_keeper(false);
         let instead = if !self.state.core.config().clipboard.enabled {
             Some("The clipboard list is switched off ([clipboard] enabled = false).")
         } else if !self.clipboard_keeper_connected() {

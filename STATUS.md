@@ -201,7 +201,7 @@ survives locking, and copy and paste are off while locked.
 | Work | Checked | Commits |
 | :-- | :-- | :-- |
 | The keeper holds a list (`[clipboard] entries`, `enabled`, `clear_on_lock`) and serves it to a window; it may replace only an empty clipboard, its own offer, or what the user chose to replace: the race of the second review is gone. Nobody is offered or can set a selection while locked, X11 included | end to end with Wayland and X11 programs, headless | `1409d28` |
-| The window: `trellis-shell --clipboard`, one tap or hold and walk, search, `Delete`, "Clear all", small pictures; left out of captures | 11 end-to-end tests with the real window and keeper, headless; looked at as a picture | `fc53181` |
+| The window: `trellis-shell --clipboard`, one tap or hold and walk, search, `Delete`, "Clear all", small pictures; left out of captures | 12 end-to-end tests with the real window and keeper, headless; looked at as a picture | `fc53181` |
 | X11 programs hear of a new selection at once. Before, a paste in an X11 program could find nothing until other X11 traffic came along (Smithay 0.7 does not flush the request); older than this branch | 48 runs under load without a failure, about 1 in 15 before | `f2dd9bd` |
 
 - Each new end-to-end test was seen failing with the code broken, by hand. mutants NOT RUN: asked not

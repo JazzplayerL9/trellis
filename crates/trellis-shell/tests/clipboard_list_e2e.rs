@@ -421,6 +421,20 @@ fn switched_off_it_says_so_and_keeps_nothing() -> TestResult {
     check(run.app.offered.is_some(), "the program's own copy is gone")
 }
 
+#[test]
+fn without_a_keeper_it_says_so() -> TestResult {
+    let (mut desktop, mut keeper) = start("l12", "")?;
+    let mut run = desktop.open()?;
+    keeper.stop();
+    let away = desktop.work(&mut run, WAIT, |desktop, _| {
+        !desktop.server.clipboard_keeper_connected()
+    })?;
+    check(away, "the keeper is still there")?;
+    let _ = open(&mut desktop, &mut run)?;
+    press(&mut desktop, &mut run, ESCAPE)?;
+    gone(&mut desktop, &mut run)
+}
+
 /// Writes the window as it looks with this machine's fonts to `$CLIPBOARD_LIST_PNG`-`NAME`.png:
 /// `cargo test -p trellis-shell --test clipboard_list_e2e -- --ignored pictures`.
 #[test]
