@@ -6,8 +6,8 @@
 //!
 //! Both follow the same rules. A client is offered a selection only while it has the keyboard,
 //! and an X11 program can read one only while an X11 window has it; nobody at all while the
-//! session is locked. Who may set one is in `selection_policy`. Data goes straight from one program to the other; the
-//! compositor does not keep any.
+//! session is locked. Who may set one is in `selection_policy`. Data goes straight from one
+//! program to the other; the compositor does not keep any.
 //!
 //! One rule differs: copying lifts the mask that Privacy Blackout leaves on the clipboard for
 //! the AI ([`crate::PrivacyGate`]); selecting text does not, as it happens by accident all the
@@ -22,6 +22,7 @@ use std::os::unix::io::OwnedFd;
 
 use smithay::input::Seat;
 use smithay::reexports::wayland_server::{Client, DisplayHandle};
+use smithay::reexports::x11rb::errors::ReplyOrIdError;
 use smithay::wayland::selection::data_device::{
     clear_data_device_selection, current_data_device_selection_userdata,
     request_data_device_client_selection, set_data_device_focus, set_data_device_selection,
@@ -32,6 +33,7 @@ use smithay::wayland::selection::primary_selection::{
     set_primary_selection,
 };
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
+use smithay::xwayland::{X11Surface, X11Wm};
 use tracing::{debug, warn};
 
 use super::HeadlessWaylandState;
@@ -66,6 +68,21 @@ impl X11Selections {
             SelectionTarget::Primary => &mut self.primary,
         }
     }
+}
+
+/// Offers `types` to X11 programs, or nothing.
+///
+/// Smithay only queues the request (`X11Wm::new_selection` in 0.7.0 does not flush), so without
+/// other X11 traffic the X server did not know of the offer for a second and more, and a paste
+/// found nothing. Restacking no windows changes nothing and flushes.
+pub(super) fn offer_to_x11(
+    xwm: &mut X11Wm,
+    ty: SelectionTarget,
+    types: Option<Vec<String>>,
+) -> Result<(), ReplyOrIdError> {
+    xwm.new_selection(ty, types)?;
+    xwm.update_stacking_order_upwards(std::iter::empty::<&X11Surface>())?;
+    Ok(())
 }
 
 /// Offers both selections to `client`, which got the keyboard, and to nobody else.
@@ -135,7 +152,7 @@ impl HeadlessWaylandState {
             .is_some();
             self.on_x11_cleared_selection(ty);
             if let Some(xwm) = &mut self.xwm
-                && let Err(err) = xwm.new_selection(ty, types.filter(|_| !by_x11))
+                && let Err(err) = offer_to_x11(xwm, ty, types.filter(|_| !by_x11))
             {
                 debug!(error = %err, selection = ?ty, "X11 programs kept a selection from the lock");
             }
@@ -238,7 +255,7 @@ impl SelectionHandler for HeadlessWaylandState {
         if !self.session_locked
             && self.x11_display.is_some()
             && let Some(ref mut xwm) = self.xwm
-            && let Err(err) = xwm.new_selection(ty, mimes)
+            && let Err(err) = offer_to_x11(xwm, ty, mimes)
         {
             debug!(error = %err, selection = ?ty, "failed forwarding a selection to X11Wm");
         }

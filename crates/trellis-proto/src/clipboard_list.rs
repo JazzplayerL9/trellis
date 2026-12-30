@@ -16,7 +16,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// `wlr-layer-shell` namespace of the window's surface.
+/// `wlr-layer-shell` namespace of the window's surface. A name for people who look at it: any
+/// program can use it, so nothing is decided by it.
 pub const CLIPBOARD_LIST_NAMESPACE: &str = "trellis-clipboard";
 
 /// The version of the messages. The keeper may be older than the window after an upgrade.

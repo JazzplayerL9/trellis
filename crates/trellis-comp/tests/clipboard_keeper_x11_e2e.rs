@@ -241,6 +241,30 @@ fn an_x11_program_cannot_change_the_clipboard_while_locked() -> TestResult {
 }
 
 #[test]
+fn what_a_second_x11_program_copies_while_locked_is_taken_from_it_again() -> TestResult {
+    if !can_run() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start()?;
+    let mut xclip = fx.xclip();
+    // The clipboard is an X11 program's all the time, so only the unlocking can tell the
+    // second program's copy from the first one's.
+    let mut first = fx.copy(&mut xclip, "before")?;
+    let lock = Lock::close(&mut fx.server)?;
+    let mut second = fx.copy(&mut xclip, "while locked")?;
+    lock.open(&mut fx.server)?;
+    fx.wait(Duration::from_millis(1000))?;
+    let pasted = (fx.wayland_paste(), fx.x11_paste());
+    for program in [&mut first, &mut second] {
+        let _ = program.kill();
+        let _ = program.wait();
+    }
+    assert_eq!(pasted.0?, "before", "to Wayland");
+    assert_eq!(pasted.1?, "before", "to X11");
+    Ok(())
+}
+
+#[test]
 fn copies_stay_when_their_program_closes_from_and_to_x11() -> TestResult {
     if !can_run() {
         return Ok(());

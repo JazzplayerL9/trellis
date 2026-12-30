@@ -4255,6 +4255,7 @@ dependencies = [
  "tracing-subscriber",
  "trellis-ai",
  "trellis-client",
+ "trellis-clip",
  "trellis-comp",
  "trellis-draw",
  "trellis-layout",
@@ -4267,6 +4268,7 @@ dependencies = [
  "trellis-tray",
  "vello_cpu",
  "wayland-client",
+ "wayland-protocols",
  "xkbcommon",
  "zbus",
 ]

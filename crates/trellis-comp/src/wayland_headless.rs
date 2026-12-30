@@ -211,6 +211,9 @@ pub struct TrellisClientData {
     /// ([`HeadlessWaylandServer::enable_clipboard_keeper`]), which shares it with the server.
     /// See `clipboard_keeper`.
     clipboard_keeper: Option<Arc<clipboard_keeper::Connection>>,
+    /// Set only for the connection made for the window with the clipboard list, which gets it
+    /// as it is started. See `clipboard_list`.
+    clipboard_list: bool,
 }
 
 impl TrellisClientData {
@@ -2534,6 +2537,7 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
         // (after `set_anchor`, `set_size`, and `set_exclusive_zone`) before sending configure.
         self.output.enter(surface.wl_surface());
         layer_shell::record_layer_namespace(&surface, &namespace);
+        clipboard_list::record_surface(&surface);
         debug!(%namespace, "registered wlr-layer-shell surface (awaiting initial commit)");
         self.layer_surfaces.push(surface);
     }
