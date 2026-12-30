@@ -555,3 +555,17 @@ No code was copied.
 | **`terminal_size`** (`github.com/eminence/terminal-size`), through `clap`'s `wrap_help` | MIT OR Apache-2.0 *(dependency)* | `clap` wraps the `--help` texts of `trellis-ai` to the terminal. |
 | **`textwrap`** (`github.com/mgeisler/textwrap`) | MIT *(evaluated, not used)* | Wraps a complete text. A reply arrives in pieces, and code spans, code blocks and tables must stay whole, which would have to be built around it. |
 | **CommonMark 0.31** | CC-BY-SA 4.0 *(public documentation)* | What a fenced or indented code block, a code span and a list item is. |
+
+## Tiling layouts (`trellis-layout`; `trellis-comp`: `workspace::layouts`, 2026-12-30)
+
+How others do it was read from their source on 2026-12-30 and written down as rules in our own
+words (the notes are in the `//!` docs of `trellis-layout` and of each layout). The crate was
+built from those rules. No code was copied, and no GPL source was opened while it was written.
+
+| Project | Upstream License | What Inspired Trellis |
+| :--- | :--- | :--- |
+| **Awesome** (`lib/awful/layout/init.lua`, `suit/tile.lua`, `tag.lua`) | GPL-2.0-or-later *(behavior only; zero code copied)* | A layout is a function from the windows and an area to rectangles and knows nothing about gaps: the host shrinks the area first and every rectangle afterwards. A layout that fails changes nothing. Each tag has its own layout, master share, master count and column count; the others are spread over columns in order, and room that is not needed can be kept free. |
+| **Hyprland** (`src/layout/algorithm/`, `src/config/lua/layout/`) | BSD-3-Clause *(behavior reference only; zero code copied)* | A layout is registered under a name and gets helpers that cut rectangles; an answer that cannot be used falls back to a built-in layout; a workspace rule names the layout a workspace starts in; layouts take messages. |
+| **`dwm`** / **`dwl`** | MIT / GPL-3.0-only *(behavior only; zero code copied)* | Master and stack, monocle with the focused window on top, and the symbols `[]=`, `[M]`, `><>`. |
+| **sway** (`sway/tree/arrange.c`) | MIT *(read for comparison; nothing used)* | Gaps shrink before tiles vanish: noted for the later step on sizes that do not fit. |
+

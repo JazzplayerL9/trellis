@@ -1,0 +1,274 @@
+//! `tile`: master windows in a block on one side, the others beside it.
+//!
+//! The rule (`dwm` and `dwl`'s tile; Awesome's `tile` for the columns, the fill policy and a
+//! master count of zero; written down from how they behave, no code of theirs):
+//!
+//! With `n` windows, `k = min(master_count, n)` are masters and `r = n - k` are the others.
+//! - The masters stand one above the other in a block on the left. The block is
+//!   `master_share` of the width while there are others. Without others it is the whole width
+//!   ([`Fill::Expand`]) or keeps its usual width in the middle ([`Fill::Keep`]). With `k = 0`
+//!   there is no block.
+//! - The others get the rest of the width in `min(column_count, r)` columns of equal width.
+//!   Windows go to the columns in order; of the `q` columns still to fill, the next takes
+//!   `left / q` windows rounded down, so the last columns get the extra ones.
+//! - Inside the block and inside a column the height is shared by weight.
+
+use trellis_proto::{LayoutId, Rect};
+
+use crate::geometry::{Axis, centered, share_px, split, stack, stack_equal};
+use crate::registry::Layout;
+use crate::types::{Fill, Info, Input, LayoutError, Placement, Tile};
+
+/// The `tile` layout; see the [module docs](self).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MasterStack;
+
+/// Arranges with the masters on the left of `area`.
+pub(crate) fn masters_left(area: Rect, input: &Input<'_>) -> Vec<Rect> {
+    let tiles = input.tiles;
+    let count = tiles.len();
+    let masters = usize::from(input.params.master_count).min(count);
+    let others = count.saturating_sub(masters);
+    let weights = |tiles: &[Tile]| tiles.iter().map(|tile| tile.weight).collect::<Vec<f32>>();
+    let (master_tiles, other_tiles) = tiles.split_at(masters);
+
+    let block_width = share_px(area.width, input.params.master_share);
+    let (block, rest) = if masters == 0 {
+        split(area, Axis::Horizontal, 0)
+    } else if others > 0 {
+        split(area, Axis::Horizontal, block_width)
+    } else if input.params.fill == Fill::Keep {
+        (centered(area, block_width, area.height), area)
+    } else {
+        (area, area)
+    };
+
+    let mut rects = stack(block, Axis::Vertical, &weights(master_tiles));
+    let columns = usize::from(input.params.column_count).clamp(1, others.max(1));
+    let mut left = other_tiles;
+    for (index, column) in stack_equal(rest, Axis::Horizontal, columns)
+        .into_iter()
+        .enumerate()
+    {
+        let still_to_fill = columns.saturating_sub(index).max(1);
+        let (here, later) = left.split_at(left.len() / still_to_fill);
+        rects.extend(stack(column, Axis::Vertical, &weights(here)));
+        left = later;
+    }
+    rects
+}
+
+impl Layout for MasterStack {
+    fn info(&self) -> Info {
+        Info::new(LayoutId::TILE, "Tile: master on the left", "[]=")
+    }
+
+    fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {
+        Ok(Placement {
+            rects: masters_left(input.area, input),
+            top: None,
+            memory: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Memory, Params};
+
+    const AREA: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 600,
+    };
+
+    fn arrange(count: u64, params: &Params) -> Result<Vec<Rect>, LayoutError> {
+        let tiles: Vec<Tile> = (0..count).map(Tile::new).collect();
+        let memory = Memory::default();
+        let placed = MasterStack.arrange(&Input {
+            area: AREA,
+            output: AREA,
+            tiles: &tiles,
+            focused: None,
+            params,
+            memory: &memory,
+        })?;
+        assert_eq!(placed.top, None);
+        Ok(placed.rects)
+    }
+
+    const fn rect(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn one_master_and_a_stack() -> Result<(), LayoutError> {
+        let params = Params::default();
+        assert_eq!(arrange(0, &params)?, []);
+        assert_eq!(arrange(1, &params)?, [AREA]);
+        assert_eq!(
+            arrange(2, &params)?,
+            [rect(0, 0, 550, 600), rect(550, 0, 450, 600)]
+        );
+        assert_eq!(
+            arrange(4, &params)?,
+            [
+                rect(0, 0, 550, 600),
+                rect(550, 0, 450, 200),
+                rect(550, 200, 450, 200),
+                rect(550, 400, 450, 200),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn several_masters_share_the_block() -> Result<(), LayoutError> {
+        let params = Params {
+            master_count: 2,
+            master_share: 0.5,
+            ..Params::default()
+        };
+        assert_eq!(
+            arrange(2, &params)?,
+            [rect(0, 0, 1000, 300), rect(0, 300, 1000, 300)],
+            "no others: the masters have the whole width"
+        );
+        assert_eq!(
+            arrange(3, &params)?,
+            [
+                rect(0, 0, 500, 300),
+                rect(0, 300, 500, 300),
+                rect(500, 0, 500, 600)
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn no_master_gives_the_others_the_whole_width() -> Result<(), LayoutError> {
+        let params = Params {
+            master_count: 0,
+            ..Params::default()
+        };
+        assert_eq!(arrange(1, &params)?, [AREA]);
+        assert_eq!(
+            arrange(3, &params)?,
+            [
+                rect(0, 0, 1000, 200),
+                rect(0, 200, 1000, 200),
+                rect(0, 400, 1000, 200)
+            ]
+        );
+        let two_columns = Params {
+            master_count: 0,
+            column_count: 2,
+            ..Params::default()
+        };
+        assert_eq!(
+            arrange(2, &two_columns)?,
+            [rect(0, 0, 500, 600), rect(500, 0, 500, 600)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_others_fill_columns_in_order_and_the_last_get_the_extra() -> Result<(), LayoutError> {
+        let params = Params {
+            column_count: 2,
+            master_share: 0.4,
+            ..Params::default()
+        };
+        // Three others in two columns: one in the first, two in the second.
+        assert_eq!(
+            arrange(4, &params)?,
+            [
+                rect(0, 0, 400, 600),
+                rect(400, 0, 300, 600),
+                rect(700, 0, 300, 300),
+                rect(700, 300, 300, 300),
+            ]
+        );
+        // Fewer others than columns: as many columns as others.
+        assert_eq!(
+            arrange(2, &params)?,
+            [rect(0, 0, 400, 600), rect(400, 0, 600, 600)]
+        );
+        let three = Params {
+            column_count: 3,
+            master_share: 0.4,
+            ..Params::default()
+        };
+        // Seven others in three columns: 2, 2, 3.
+        let rects = arrange(8, &three)?;
+        let in_column = |x: i32| rects.iter().filter(|r| r.x == x).count();
+        assert_eq!((in_column(400), in_column(600), in_column(800)), (2, 2, 3));
+        assert_eq!(rects.get(1), Some(&rect(400, 0, 200, 300)));
+        assert_eq!(rects.get(7), Some(&rect(800, 400, 200, 200)));
+        Ok(())
+    }
+
+    #[test]
+    fn keeping_the_size_centres_masters_that_are_alone() -> Result<(), LayoutError> {
+        let keep = Params {
+            fill: Fill::Keep,
+            master_share: 0.6,
+            master_count: 2,
+            ..Params::default()
+        };
+        assert_eq!(arrange(1, &keep)?, [rect(200, 0, 600, 600)]);
+        assert_eq!(
+            arrange(2, &keep)?,
+            [rect(200, 0, 600, 300), rect(200, 300, 600, 300)]
+        );
+        // With others beside them there is nothing to keep free.
+        assert_eq!(
+            arrange(3, &keep)?,
+            [
+                rect(0, 0, 600, 300),
+                rect(0, 300, 600, 300),
+                rect(600, 0, 400, 600)
+            ]
+        );
+        // And without masters the others still take everything.
+        let none = Params {
+            master_count: 0,
+            ..keep
+        };
+        assert_eq!(arrange(1, &none)?, [AREA]);
+        Ok(())
+    }
+
+    #[test]
+    fn weights_share_the_height_inside_a_column() -> Result<(), LayoutError> {
+        let mut tiles: Vec<Tile> = (0..3).map(Tile::new).collect();
+        if let Some(last) = tiles.last_mut() {
+            last.weight = 2.0;
+        }
+        let (params, memory) = (Params::default(), Memory::default());
+        let placed = MasterStack.arrange(&Input {
+            area: AREA,
+            output: AREA,
+            tiles: &tiles,
+            focused: None,
+            params: &params,
+            memory: &memory,
+        })?;
+        assert_eq!(
+            placed.rects,
+            [
+                rect(0, 0, 550, 600),
+                rect(550, 0, 450, 200),
+                rect(550, 200, 450, 400)
+            ]
+        );
+        Ok(())
+    }
+}
