@@ -210,6 +210,9 @@ survives locking, and copy and paste are off while locked.
   content while locked (Smithay hands that through), and X11 programs can among themselves; the
   window's memory can be swapped; pictures other than PNG have no small copy; the GPU path of
   leaving the list out of captures has no end-to-end test. Not tried on hardware.
+- A `trellis-reload` is enough in a session that already runs a keeper: the old one does not understand
+  the new orders and ends, and the session starts the installed one (read in the code, not tried).
+  The copy it kept is lost then. In a session from before the keeper, log in once.
 - Next: a security review of this branch, then hardware.
 
 ### 2026-12-30 — Clipboard keeper (branch `clipboard`)
