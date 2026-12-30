@@ -318,8 +318,9 @@ What you copied stays when its program closes: `trellis-clip` (started with the 
 `trellis-clip.service`) reads each copy and offers it again once its program is gone. There is
 nothing to set up and nothing to configure yet.
 
-- It keeps the newest copy only, in memory. Nothing is written to disk or to a log, and the AI does
-  not see it. After a `trellis-reload` the copy is still there; after the keeper itself was
+- It keeps the newest copy only, in memory. The list of earlier copies to walk through and to
+  clear (`Super+V`) is not built yet, and until it is nothing older is held. Nothing is written to
+  disk or to a log, and the AI does not see it. After a `trellis-reload` the copy is still there; after the keeper itself was
   restarted (`systemctl --user restart trellis-clip`) it starts empty, which is also how to clear it.
 - A copy that a password manager marks as secret (`x-kde-passwordManagerHint`, set by KeePassXC and
   others) is never read or kept. This cannot be switched off. A password copied from a program that

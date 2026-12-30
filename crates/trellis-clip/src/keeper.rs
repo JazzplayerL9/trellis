@@ -6,12 +6,12 @@
 //!
 //! # What happens when
 //! - **A program copies.** The offer's types arrive. If the password hint is among them, it
-//!   is read first and alone; a secret copy is not read, and what was kept before is dropped,
-//!   so that nothing is offered when that program closes. Otherwise the types worth keeping
+//!   is read first and alone; a secret copy is not read, and nothing is offered when that
+//!   program closes: an older entry never comes back in place of a password. Otherwise the types worth keeping
 //!   are read one after another, within [`COPY_TIME_LIMIT`] and the size limit; what arrived
-//!   whole by then is kept.
-//! - **The clipboard goes empty** (the program closed, or cleared it). The keeper offers what
-//!   it kept, as the new owner. Programs paste from it as from any other.
+//!   whole by then goes on top of the list ([`crate::history`]).
+//! - **The clipboard goes empty** (the program closed, or cleared it). The keeper offers the
+//!   newest entry, if that is the copy that was current, as the new owner. Programs paste from it as from any other.
 //! - **The keeper's own offer comes back** from the compositor: known by its mark, not read.
 //! - **Another program copies:** the keeper's offer is cancelled and the new copy is read.
 
@@ -33,6 +33,7 @@ use crate::entry::{
     Entry, EntryBuilder, Kind, MAX_OFFERED_TYPES, MAX_TYPE_NAME, PASSWORD_HINT, has_password_hint,
     hint_says_secret, is_own, types_to_keep,
 };
+use crate::history::History;
 use crate::transfer::{ReadStep, Reading, Writing};
 
 /// How long a program has to deliver one copy, all types together.
@@ -90,7 +91,11 @@ struct State {
     /// Offers announced and not yet named as the selection, with their types so far.
     announced: Vec<(offer::ExtDataControlOfferV1, Vec<String>)>,
     copying: Option<Copying>,
-    kept: Option<Entry>,
+    history: History,
+    /// Whether the newest entry is the current copy, the one to offer when the clipboard
+    /// goes empty. Not so after a copy that was not kept (a password, or one that never
+    /// arrived): then nothing is offered until the next copy.
+    current: bool,
     /// The keeper's own source while it owns the clipboard.
     owned: Option<source::ExtDataControlSourceV1>,
     pastes: Vec<(Writing, Instant)>,
@@ -120,9 +125,9 @@ impl State {
             offer.destroy();
             return;
         }
-        // A new copy by a program. What was kept is of the past now, whatever becomes of
+        // A new copy by a program. The newest entry is of the past now, whatever becomes of
         // this one.
-        self.kept = None;
+        self.current = false;
         let mut copying = Copying {
             offer,
             queue: types_to_keep(&types).into(),
@@ -183,8 +188,16 @@ impl State {
     /// The copy is over: what arrived whole is kept.
     fn finish(&mut self, copying: Copying) {
         copying.offer.destroy();
-        self.kept = copying.builder.finish();
-        tracing::debug!(kept = ?self.kept, "a copy was read");
+        if let Some(entry) = copying.builder.finish() {
+            tracing::debug!(kept = ?entry, "a copy was read");
+            self.history.add(entry);
+            self.current = true;
+        }
+    }
+
+    /// The entry that is the current copy, if the newest one is.
+    fn current_entry(&self) -> Option<&Entry> {
+        self.history.top().filter(|_| self.current)
     }
 
     /// Offers what is kept, as the owner of the clipboard, if there is something and it is
@@ -193,7 +206,8 @@ impl State {
         if self.owned.is_some() {
             return;
         }
-        let (Some(entry), Some(manager), Some(device)) = (&self.kept, &self.manager, &self.device)
+        let (Some(entry), Some(manager), Some(device)) =
+            (self.current_entry(), &self.manager, &self.device)
         else {
             return;
         };
@@ -207,7 +221,10 @@ impl State {
 
     /// A program pastes from the keeper.
     fn paste(&mut self, name: &str, fd: OwnedFd) {
-        let Some(content) = self.kept.as_ref().and_then(|entry| entry.content_for(name)) else {
+        let Some(content) = self
+            .current_entry()
+            .and_then(|entry| entry.content_for(name))
+        else {
             return;
         };
         if self.pastes.len() >= MAX_PASTES {
@@ -412,7 +429,7 @@ impl std::fmt::Debug for Session {
     /// Never content: whether something is kept, and its shape.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session")
-            .field("kept", &self.state.kept)
+            .field("history", &self.state.history)
             .field("owns", &self.state.owned.is_some())
             .finish_non_exhaustive()
     }
@@ -420,14 +437,14 @@ impl std::fmt::Debug for Session {
 
 impl Session {
     /// Connects to the Wayland socket at `socket` and starts following the clipboard.
-    /// `kept` is what an earlier connection held; it is offered at once if the clipboard is
-    /// empty.
+    /// `history` is what an earlier connection held; its newest entry is offered at once if
+    /// the clipboard is empty.
     ///
     /// # Errors
     /// [`KeeperError::Connect`] if the socket cannot be reached, [`KeeperError::NotOffered`]
-    /// if the compositor does not offer `ext-data-control-v1` on it (`kept` is dropped then),
+    /// if the compositor does not offer `ext-data-control-v1` on it (`history` is dropped then),
     /// [`KeeperError::Lost`] if the connection breaks at once.
-    pub fn connect(socket: &Path, kept: Option<Entry>) -> Result<Self, KeeperError> {
+    pub fn connect(socket: &Path, history: History) -> Result<Self, KeeperError> {
         let stream =
             UnixStream::connect(socket).map_err(|err| KeeperError::Connect(err.to_string()))?;
         let conn =
@@ -436,7 +453,8 @@ impl Session {
         let qh = queue.handle();
         let _registry = conn.display().get_registry(&qh, ());
         let mut state = State {
-            kept,
+            current: !history.is_empty(),
+            history,
             ..State::default()
         };
         queue
@@ -454,7 +472,7 @@ impl Session {
     ///
     /// # Errors
     /// [`KeeperError::Lost`] when the connection is over; what is kept can be carried to the
-    /// next one with [`Self::into_kept`].
+    /// next one with [`Self::into_history`].
     pub fn turn(&mut self, wait: Duration) -> Result<(), KeeperError> {
         let lost = |err: &dyn std::fmt::Display| KeeperError::Lost(err.to_string());
         self.queue
@@ -540,15 +558,21 @@ impl Session {
         self.state.owned.is_some()
     }
 
-    /// The kinds and sizes of what is kept. No content.
+    /// The kinds and sizes of the current copy, if it is kept. No content.
     #[must_use]
     pub fn kept_shape(&self) -> Option<Vec<(Kind, usize)>> {
-        self.state.kept.as_ref().map(Entry::shape)
+        self.state.current_entry().map(Entry::shape)
     }
 
-    /// Ends the connection and hands out what is kept, for the next connection.
+    /// How many entries the list holds.
     #[must_use]
-    pub fn into_kept(self) -> Option<Entry> {
-        self.state.kept
+    pub const fn history_len(&self) -> usize {
+        self.state.history.len()
+    }
+
+    /// Ends the connection and hands out the list, for the next connection.
+    #[must_use]
+    pub fn into_history(self) -> History {
+        self.state.history
     }
 }

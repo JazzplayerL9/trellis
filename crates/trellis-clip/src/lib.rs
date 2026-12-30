@@ -3,12 +3,16 @@
 //! On Wayland a copy is a promise: the program that copied hands the data over only when
 //! another one pastes. When it closes, the promise is gone and the clipboard is empty. The
 //! keeper is a small process that reads each copy while its program lives and offers it
-//! again afterwards. It is the first step of the clipboard history (a list to cycle through
-//! and to clear); today it keeps one entry, the newest.
+//! again afterwards. The rules for the list of earlier copies, the base of the clipboard
+//! history, are here too ([`history`]); the keys and the surface that show the list and let
+//! the user walk through it and clear it are not built yet, and until they are the keeper
+//! holds one entry, the newest: nothing is kept that the user cannot see and remove.
 //!
 //! # What this crate owns
 //! - [`entry`]: the rules for one copy, as plain data without Wayland: which of the offered
 //!   types are kept, the size limit, the password hint, "cut" becoming "copy".
+//! - [`history`]: the list of entries: the same copy twice is one entry, walking through the
+//!   list reorders nothing, clearing overwrites, limits on entries and bytes.
 //! - [`transfer`]: pipes that never block, with a size limit.
 //! - [`keeper`]: the Wayland client (`ext-data-control-v1`) and its loop.
 //! - [`run`] and [`harden_process`]: what the program `trellis-clip` does.
@@ -67,6 +71,7 @@
 //! No code was copied from any of them.
 
 pub mod entry;
+pub mod history;
 pub mod keeper;
 pub mod transfer;
 
@@ -74,7 +79,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use keeper::{KeeperError, Session};
+use keeper::Session;
+
+/// How many entries [`run`] keeps: one, the newest, until the list can be seen and cleared by
+/// the user. Nothing is held that the user cannot find and remove. The list for a hundred
+/// ([`history::DEFAULT_ENTRIES`]) is ready for the day the keys and the surface exist.
+const ENTRIES_FOR_NOW: usize = 1;
 
 /// How long [`run`] waits before it tries the socket again.
 const RETRY_EVERY: Duration = Duration::from_millis(500);
@@ -87,13 +97,13 @@ const TURN: Duration = Duration::from_millis(250);
 /// When the connection ends (the compositor restarts, or is not there yet), what is kept
 /// stays in memory and the socket is tried again every half second. A compositor that
 /// answers but does not offer clipboard control (another keeper is connected) is tried again
-/// as well; what is kept is dropped then, as it may be out of date by the time this keeper
+/// as well; what was kept is dropped then, as it may be out of date by the time this keeper
 /// gets in.
 pub fn run(socket: &Path, stop: &AtomicBool) {
-    let mut kept = None;
+    let mut kept = history::History::new(ENTRIES_FOR_NOW, history::DEFAULT_BYTES);
     let mut told = false;
     while !stop.load(Ordering::SeqCst) {
-        match Session::connect(socket, kept.take()) {
+        match Session::connect(socket, std::mem::take(&mut kept)) {
             Ok(mut session) => {
                 tracing::info!("keeping the clipboard");
                 told = false;
@@ -106,15 +116,12 @@ pub fn run(socket: &Path, stop: &AtomicBool) {
                     }
                 };
                 tracing::info!(reason = %lost, "connection ended; what is kept stays");
-                kept = session.into_kept();
+                kept = session.into_history();
             }
             Err(err) => {
                 if !told {
                     tracing::info!(reason = %err, "waiting for the compositor");
                     told = true;
-                }
-                if matches!(err, KeeperError::NotOffered) {
-                    kept = None;
                 }
             }
         }

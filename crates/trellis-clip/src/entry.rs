@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use zeroize::Zeroizing;
 
@@ -147,9 +148,28 @@ struct Part {
     data: Rc<Zeroizing<Vec<u8>>>,
 }
 
+/// Gives every entry a number of its own, so that a list can follow one while it moves.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// One copy as it is kept. Its content is zeroed when the last holder lets go of it.
 pub struct Entry {
     parts: Vec<Part>,
+    id: u64,
+    pinned: bool,
+}
+
+/// What a list shows of an entry: never more of the copy than fits one row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Label {
+    /// The first line with something on it, cut to the asked length, without control
+    /// characters; for a picture or files, what it is.
+    pub text: String,
+    /// How many lines the text has (1 for anything that is not text).
+    pub lines: usize,
+    /// What the entry mainly is. Text is shown in a fixed-width font: most of it is commands.
+    pub kind: Kind,
+    /// Whether the entry survives clearing.
+    pub pinned: bool,
 }
 
 impl fmt::Debug for Entry {
@@ -194,6 +214,87 @@ impl Entry {
                 }
             })
             .map(|part| Rc::clone(&part.data))
+    }
+
+    /// The number of this entry; no other entry of this process has it.
+    #[must_use]
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Takes over the number of `old`, which this entry replaces in a list.
+    pub const fn keep_id_of(&mut self, old: &Self) {
+        self.id = old.id;
+    }
+
+    /// Whether the entry survives clearing.
+    #[must_use]
+    pub const fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    /// Pins or unpins the entry.
+    pub const fn set_pinned(&mut self, pinned: bool) {
+        self.pinned = pinned;
+    }
+
+    /// How many bytes of content the entry holds.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.parts
+            .iter()
+            .fold(0, |sum, part| sum.saturating_add(part.data.len()))
+    }
+
+    /// Whether `other` is the same copy: its main part (the first kept one) has the same kind
+    /// and the same content. The other types may differ, as when the same text is copied from
+    /// a terminal and from a browser.
+    #[must_use]
+    pub fn same_copy(&self, other: &Self) -> bool {
+        match (self.parts.first(), other.parts.first()) {
+            (Some(mine), Some(theirs)) => mine.kind == theirs.kind && mine.data == theirs.data,
+            _ => false,
+        }
+    }
+
+    /// What a list shows of this entry, in at most `max_chars` characters.
+    #[must_use]
+    pub fn label(&self, max_chars: usize) -> Label {
+        let (kind, text, lines) = self.parts.first().map_or_else(
+            || (Kind::Text, String::new(), 1),
+            |part| match part.kind {
+                Kind::Text | Kind::Html => {
+                    let whole = String::from_utf8_lossy(&part.data);
+                    let first = whole.lines().find(|line| !line.trim().is_empty());
+                    let shown = first
+                        .unwrap_or_default()
+                        .trim()
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(max_chars)
+                        .collect();
+                    (part.kind, shown, whole.lines().count().max(1))
+                }
+                Kind::UriList | Kind::GnomeFiles | Kind::KdeCut => {
+                    let whole = String::from_utf8_lossy(&part.data);
+                    let files = whole
+                        .lines()
+                        .filter(|line| line.contains(':') && !line.starts_with('#'))
+                        .count();
+                    (part.kind, format!("{files} file(s)"), 1)
+                }
+                Kind::Picture => {
+                    let kib = part.data.len().div_ceil(1024);
+                    (part.kind, format!("picture, {kib} KiB"), 1)
+                }
+            },
+        );
+        Label {
+            text,
+            lines,
+            kind,
+            pinned: self.pinned,
+        }
     }
 
     /// The kinds and sizes of what is kept, for tests and counters. No content.
@@ -241,7 +342,11 @@ impl EntryBuilder {
     #[must_use]
     pub fn finish(self) -> Option<Entry> {
         let has_content = self.parts.iter().any(|part| part.kind != Kind::KdeCut);
-        has_content.then_some(Entry { parts: self.parts })
+        has_content.then(|| Entry {
+            parts: self.parts,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            pinned: false,
+        })
     }
 }
 
@@ -394,6 +499,78 @@ mod tests {
         assert!(!builder.add("text/plain".to_owned(), Kind::Text, too_big));
         assert!(builder.add(KDE_CUT.to_owned(), Kind::KdeCut, bytes("1")));
         assert!(builder.finish().is_none(), "a cut mark alone is no entry");
+    }
+
+    fn entry(parts: &[(&str, Kind, &str)]) -> Option<Entry> {
+        let mut builder = EntryBuilder::default();
+        for (name, kind, content) in parts {
+            assert!(builder.add((*name).to_owned(), *kind, bytes(content)));
+        }
+        builder.finish()
+    }
+
+    #[test]
+    fn a_label_shows_one_short_line_and_counts_the_rest() {
+        let label = |parts: &[(&str, Kind, &str)], max| entry(parts).map(|e| e.label(max));
+        let script = "\n  for f in *.rs; do\n    wc -l \"$f\"\ndone\n";
+        assert_eq!(
+            label(&[("text/plain", Kind::Text, script)], 12),
+            Some(Label {
+                text: "for f in *.r".to_owned(),
+                lines: 4,
+                kind: Kind::Text,
+                pinned: false,
+            })
+        );
+        // Control characters never reach a surface; nothing but blank lines shows nothing.
+        let escape = label(&[("text/plain", Kind::Text, "ls\u{1b}[31m\u{7}x")], 40);
+        assert_eq!(escape.map(|l| l.text), Some("ls[31mx".to_owned()));
+        let blank = label(&[("text/plain", Kind::Text, " \n\t\n")], 40);
+        assert_eq!(blank.map(|l| (l.text, l.lines)), Some((String::new(), 2)));
+        let none = label(&[("text/plain", Kind::Text, "abc")], 0);
+        assert_eq!(none.map(|l| l.text), Some(String::new()));
+        // Characters, not bytes.
+        let wide = label(&[("text/plain", Kind::Text, "äöüß")], 2);
+        assert_eq!(wide.map(|l| l.text), Some("äö".to_owned()));
+
+        let files = "# comment\r\nfile:///a\r\nfile:///b\r\n";
+        let listed = label(&[(URI_LIST, Kind::UriList, files)], 40);
+        assert_eq!(
+            listed.map(|l| (l.text, l.lines)),
+            Some(("2 file(s)".to_owned(), 1))
+        );
+        let picture = label(&[("image/png", Kind::Picture, &"x".repeat(1025))], 40);
+        assert_eq!(picture.map(|l| l.text), Some("picture, 2 KiB".to_owned()));
+    }
+
+    #[test]
+    fn the_same_copy_is_told_by_its_main_part() {
+        let plain = entry(&[("text/plain", Kind::Text, "ls -la")]);
+        let rich = entry(&[
+            ("UTF8_STRING", Kind::Text, "ls -la"),
+            (HTML, Kind::Html, "<pre>ls -la</pre>"),
+        ]);
+        let other = entry(&[("text/plain", Kind::Text, "ls -la ")]);
+        let html = entry(&[(HTML, Kind::Html, "ls -la")]);
+        let same = |a: &Option<Entry>, b: &Option<Entry>| {
+            a.as_ref().zip(b.as_ref()).map(|(a, b)| a.same_copy(b))
+        };
+        assert_eq!(same(&plain, &rich), Some(true));
+        assert_eq!(same(&rich, &plain), Some(true));
+        assert_eq!(same(&plain, &other), Some(false));
+        assert_eq!(
+            same(&plain, &html),
+            Some(false),
+            "another kind is another copy"
+        );
+        // Each entry has a number of its own, and a size.
+        let ids = plain
+            .as_ref()
+            .zip(rich.as_ref())
+            .map(|(a, b)| a.id() != b.id());
+        assert_eq!(ids, Some(true));
+        assert_eq!(rich.as_ref().map(Entry::bytes), Some(6 + 17));
+        assert_eq!(plain.as_ref().map(Entry::pinned), Some(false));
     }
 
     #[test]
