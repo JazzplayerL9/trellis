@@ -206,13 +206,16 @@ security review are fixed.
   with the code broken. `verify.sh` as a whole not run. mutants NOT RUN: asked not to on this
   branch.
 - **Needs one new login after the package is installed.** The process that starts the keeper is the
-  one a `trellis-reload` keeps, so after a reload alone there is no keeper. Going back to an older
-  package needs a new login too: an older `trellis-comp` does not know `--clip-fd`, and a reload
-  into it would end the session.
-- Not done: clears by X11 programs are not recognised (Smithay does not pass on the reason); content
+  one a `trellis-reload` keeps, so after a reload alone there is no keeper. After going back to
+  an older package, a reload starts the older `trellis-comp`, which rejects `--clip-fd`, once more
+  without it: the session goes on without a keeper.
+- The second security review passed; its robustness points are fixed. Known race, to be solved
+  before the list: a new copy in the instant the keeper takes over is replaced by the kept one
+  (nothing leaks).
+- Not done: a clear by an X11 program is undone (Smithay does not pass on the reason); content
   beyond `RLIMIT_MEMLOCK` can be swapped; no switch to turn it off; the capture socket still has
   the weakness this one had. After a reload the keeper is still the old program until the next login.
-- Next: a second look at `c5b504e` and `112ebdd`, then step 2 of the plan (the list on `Super+V`).
+- Next: try it on hardware, then the race above and step 2 of the plan (the list on `Super+V`).
 
 ### 2026-12-30 — List of shortcuts (branch `key-sheet`)
 

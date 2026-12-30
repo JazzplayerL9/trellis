@@ -423,7 +423,12 @@ to configure yet.
 - After a `trellis-reload` the copy is still there. **Locking the screen drops it**, and nothing is
   read while the screen is locked or in Privacy Blackout.
 - To clear it: `wl-copy --clear`. A program that clears the clipboard by itself, as password managers
-  do after some seconds, clears the kept copy too (not yet for X11 programs).
+  do after some seconds, clears the kept copy too. Not yet for X11 programs: what they clear comes
+  back.
+- Rarely, a copy made in the very moment another program closes is replaced by that program's copy.
+  Copy again then.
+- It relies on `kernel.yama.ptrace_scope` being 1 or more (the default on Arch). At 0, any of your
+  programs can look into the others, and so read the clipboard too.
 - A copy that a password manager marks as secret (`x-kde-passwordManagerHint`, set by KeePassXC and
   others) is never read or kept. This cannot be switched off. A password copied from a program that
   sets no such mark cannot be told from other text.
