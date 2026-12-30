@@ -57,7 +57,11 @@ fn by_columns(area: Rect, count: usize) -> Vec<Rect> {
 impl Layout for Fair {
     fn info(&self) -> Info {
         if self.horizontal {
-            Info::new(FAIR_HORIZONTAL, "Fair: a grid, row after row", "===")
+            Info::new(
+                FAIR_HORIZONTAL,
+                "Fair horizontal: a grid, row after row",
+                "===",
+            )
         } else {
             Info::new(FAIR, "Fair: a grid, column after column", "###")
         }

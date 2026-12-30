@@ -265,7 +265,7 @@ pub struct Change {
 pub struct Info {
     /// What settings and requests call it.
     pub id: LayoutId,
-    /// What a person reads in a menu.
+    /// What a person reads in a menu: a short name, and after a colon what it does.
     pub name: String,
     /// A few ASCII characters for a bar that cannot draw a picture, like `dwm`'s `[]=`.
     pub symbol: String,

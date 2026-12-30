@@ -461,6 +461,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn layout_shortcuts_travel_and_may_be_missing() -> Result<(), serde_json::Error> {
+        let mut wm = WmState::default();
+        let old = serde_json::to_string(&wm)?;
+        assert!(!old.contains("layout_keys"), "nothing new without any");
+        assert_eq!(serde_json::from_str::<WmState>(&old)?, wm);
+        wm.layout_keys.insert(LayoutId::TILE, "Super+T".to_owned());
+        let json = serde_json::to_string(&wm)?;
+        assert!(
+            json.contains(r#""layout_keys":{"tile":"Super+T"}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<WmState>(&json)?, wm);
+        Ok(())
+    }
+
+    #[test]
     fn a_state_from_before_open_layout_names_still_reads() -> Result<(), serde_json::Error> {
         // What protocol 0.1.8 sent: a closed name, no symbol and no list of layouts.
         let old = r#"{"focused_output":"eDP-1","focused_window_id":null,"outputs":[{"name":"eDP-1",

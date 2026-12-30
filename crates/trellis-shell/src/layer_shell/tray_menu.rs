@@ -16,7 +16,7 @@ use super::{LayerBarState, MAX_BUFFER_SCALE, TextSource};
 use crate::canvas::Canvas;
 use crate::text::{TextRenderer, font_px};
 use crate::theme::ResolvedTheme;
-use crate::tray::menu_ui::{MenuAction, MenuKey, MenuPlacement, MenuUi, PanelRect};
+use crate::tray::menu_ui::{MenuAction, MenuKey, MenuPlacement, MenuUi, PanelRect, RowExtra};
 use crate::tray::{MenuSnapshot, TrayCommand};
 
 /// Layer-shell namespace of the menu surface.
@@ -29,6 +29,8 @@ pub(super) enum MenuOwner {
     Tray,
     /// The stay-awake cup's (`layer_shell/awake_menu.rs`).
     Cup,
+    /// The list of layouts (`layer_shell/layout_menu.rs`).
+    Layouts,
 }
 
 /// The open menu's surface and state.
@@ -162,6 +164,32 @@ impl LayerBarState {
             place: None,
             scroll_rest: 0.0,
         });
+    }
+
+    /// Shows `extras` beside the rows of the open menu.
+    pub(super) fn decorate_menu(&mut self, extras: Vec<RowExtra>) {
+        if self
+            .menu
+            .as_mut()
+            .is_some_and(|menu| menu.ui.set_extras(extras))
+        {
+            self.draw_menu();
+        }
+    }
+
+    /// Does what `action` means in a menu of the bar's own. Returns the id of the chosen row,
+    /// with the menu closed.
+    pub(super) fn own_menu_choice(&mut self, action: MenuAction) -> Option<i32> {
+        match action {
+            MenuAction::None => {}
+            MenuAction::Redraw | MenuAction::OpenedSubmenu(_) => self.draw_menu(),
+            MenuAction::Close => self.close_menu(false),
+            MenuAction::Clicked(id) => {
+                self.close_menu(false);
+                return Some(id);
+            }
+        }
+        None
     }
 
     /// Destroys the menu surface; `notify` tells the tray thread (the user dismissed it).
@@ -322,13 +350,10 @@ impl LayerBarState {
     }
 
     fn apply_menu_action(&mut self, action: MenuAction) {
-        if self
-            .menu
-            .as_ref()
-            .is_some_and(|m| m.owner == MenuOwner::Cup)
-        {
-            self.awake_menu_action(action);
-            return;
+        match self.menu.as_ref().map(MenuSurface::owner) {
+            Some(MenuOwner::Cup) => return self.awake_menu_action(action),
+            Some(MenuOwner::Layouts) => return self.layout_menu_action(action),
+            Some(MenuOwner::Tray) | None => {}
         }
         let key = self.menu.as_ref().map(|m| m.ui.item_key.clone());
         let (Some(key), Some(tray)) = (key, self.tray.clone()) else {

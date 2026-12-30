@@ -24,9 +24,10 @@
 //! `[bar] style` picks the look of the right-hand widgets: icons ([`crate::status_icons`],
 //! placed by `layer_shell/segments.rs`, with hover tooltips from `layer_shell/tooltip.rs`) or
 //! words (this module). The stay-awake cup is always there and takes clicks
-//! (`layer_shell/awake_menu.rs`, [`crate::stay_awake`]).
+//! (`layer_shell/awake_menu.rs`, [`crate::stay_awake`]). So does the picture of the layout, which
+//! opens a list of all layouts (`layer_shell/layout_menu.rs`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::Local;
@@ -58,7 +59,6 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 
-use self::layout_picture::layout_picture;
 use crate::bar::{TagVisual, tag_visual_state};
 use crate::canvas::Canvas;
 use crate::controls::{next_power_profile_name, set_power_profile_detached, spawn_detached};
@@ -70,8 +70,10 @@ use crate::tray::icon::{readable_on, scale_to_fit};
 use crate::tray::{ItemStatus, TrayButton, TrayCommand, TrayHandle, TrayItemView, click_command};
 
 mod awake_menu;
-mod layout_picture;
+mod layout_menu;
+pub(crate) mod layout_picture;
 mod popups;
+mod requests;
 mod segments;
 mod tooltip;
 mod tray_menu;
@@ -125,6 +127,8 @@ pub struct BarHitRegions {
     pub ai: Option<(u32, u32)>,
     /// Horizontal span of the stay-awake cup: click for the next level, right click for the menu.
     pub awake: Option<(u32, u32)>,
+    /// The picture of the active layout: click for the list of layouts, scroll for the next.
+    pub layout: Option<(u32, u32)>,
     /// Tray icons, left to right.
     pub tray: Vec<TraySpan>,
     /// The notification bell.
@@ -243,6 +247,10 @@ struct LayerBarState {
     hover: tooltip::Hover,
     /// The stay-awake cup's requests.
     cup: awake_menu::Cup,
+    /// The picture of the layout and its list.
+    picture: layout_menu::Picture,
+    /// Where requests to the compositor go (`layer_shell/requests.rs`); `None`: nowhere.
+    runtime_dir: Option<PathBuf>,
 }
 
 impl LayerBarState {
@@ -509,18 +517,13 @@ pub fn render_bar_bgra(
     };
 
     let default_out = trellis_proto::OutputState::default();
-    let active_out = snapshot
-        .wm
-        .focused_output
-        .as_deref()
-        .and_then(|n| snapshot.wm.outputs.iter().find(|o| o.name == n))
-        .or_else(|| snapshot.wm.outputs.first())
-        .unwrap_or(&default_out);
+    let active_out = shown_output(&snapshot.wm).unwrap_or(&default_out);
 
-    let left_end = if snapshot.config.bar.has_module(BarModule::Tags) {
-        paint_tags_and_layout(&mut p, active_out)
+    let (left_end, layout) = if snapshot.config.bar.has_module(BarModule::Tags) {
+        let (end, span) = paint_tags_and_layout(&mut p, active_out);
+        (end, Some(span))
     } else {
-        p.px(EDGE_PAD)
+        (p.px(EDGE_PAD), None)
     };
 
     let (right_start, regions) = paint_right_segments(&mut p, snapshot, clock, &frame);
@@ -548,6 +551,7 @@ pub fn render_bar_bgra(
         tools: to_logical(regions.tools),
         ai: to_logical(regions.ai),
         awake: to_logical(regions.awake),
+        layout: to_logical(layout),
         tray: regions
             .tray
             .into_iter()
@@ -561,11 +565,20 @@ pub fn render_bar_bgra(
     }
 }
 
-/// Paints the tag pills and the layout's picture (its symbol if it has none); returns the buffer x where the title starts.
+/// The output whose tags, layout and title the bar shows: the focused one.
+fn shown_output(wm: &trellis_proto::WmState) -> Option<&trellis_proto::OutputState> {
+    let focused = wm.focused_output.as_deref();
+    focused
+        .and_then(|name| wm.outputs.iter().find(|out| out.name == name))
+        .or_else(|| wm.outputs.first())
+}
+
+/// Paints the tag pills and the layout's picture (its symbol if it has none); returns the buffer
+/// x where the title starts, and the span to click for the layout.
 fn paint_tags_and_layout(
     p: &mut BarPainter<'_, '_>,
     active_out: &trellis_proto::OutputState,
-) -> u32 {
+) -> (u32, (u32, u32)) {
     let theme = *p.theme;
     for tag in 1..=9_u8 {
         let visual = tag_visual_state(active_out, tag);
@@ -600,10 +613,12 @@ fn paint_tags_and_layout(
         let sym = active_out.layout_label();
         p.label(sym_x, sym, theme.muted)
     });
-    sym_x.saturating_add(w).saturating_add(p.px(SEGMENT_GAP))
+    let (end, slop) = (sym_x.saturating_add(w), p.px(HIT_SLOP));
+    let span = (sym_x.saturating_sub(slop), end.saturating_add(slop));
+    (end.saturating_add(p.px(SEGMENT_GAP)), span)
 }
 
-/// Paints the picture of `layout` at buffer `x` ([`layout_picture`]): the master, or the window
+/// Paints the picture of `layout` at buffer `x` ([`layout_picture::paint`]): the master, or the window
 /// the layout puts in front, in the foreground colour and the others muted. Returns its width
 /// in buffer pixels, or `None`, having painted nothing, if the layout has no picture.
 fn paint_layout_picture(
@@ -620,19 +635,8 @@ fn paint_layout_picture(
         height: p.canvas.height().checked_sub(inset.saturating_mul(2))?,
     };
     let gap = u16::try_from(p.scale).unwrap_or(1);
-    let (rects, strong) = layout_picture(layout, area, gap)?;
-    let (muted, foreground) = (p.theme.muted, p.theme.foreground);
-    let mut order: Vec<usize> = (0..rects.len()).filter(|at| *at != strong).collect();
-    order.push(strong);
-    for at in order {
-        if let Some(rect) = rects.get(at)
-            && let (Ok(rx), Ok(ry)) = (u32::try_from(rect.x), u32::try_from(rect.y))
-        {
-            let color = if at == strong { foreground } else { muted };
-            p.canvas.fill_rect(rx, ry, rect.width, rect.height, color);
-        }
-    }
-    Some(width)
+    let colors = [p.theme.foreground, p.theme.muted];
+    layout_picture::paint(p.canvas, layout, area, gap, colors).then_some(width)
 }
 
 /// Paints the right-hand segments; returns the left edge of the leftmost one (buffer px) and
@@ -1102,6 +1106,7 @@ impl PointerHandler for LayerBarState {
                         self.dismiss_tooltip();
                     }
                     let taken = cup
+                        || self.layout_press(ev.position.0, button)
                         || self.bell_press(ev.position.0, button)
                         || self.tray_press(ev.position.0, button);
                     if !taken && button == BTN_LEFT {
@@ -1113,7 +1118,9 @@ impl PointerHandler for LayerBarState {
                     horizontal,
                     ..
                 } => {
-                    if self.tray_scroll(ev.position.0, vertical, horizontal) {
+                    if self.layout_scroll(ev.position.0, vertical)
+                        || self.tray_scroll(ev.position.0, vertical, horizontal)
+                    {
                         continue;
                     }
                     if hit_test_bar_widgets(ev.position.0, &self.hit_regions)
@@ -1377,6 +1384,8 @@ impl LayerShellClient {
             dismissed_menu: None,
             hover: tooltip::Hover::default(),
             cup: awake_menu::Cup::default(),
+            picture: layout_menu::Picture::default(),
+            runtime_dir: None,
         };
 
         Ok(Self { queue, state })
@@ -1460,7 +1469,7 @@ impl LayerShellClient {
         self.state.tooltip_open()
     }
 
-    /// Whether a menu surface, of a tray icon or the stay-awake cup, is currently open.
+    /// Whether a menu surface, of a tray icon, the stay-awake cup or the layouts, is currently open.
     #[must_use]
     pub const fn tray_menu_open(&self) -> bool {
         self.state.menu.is_some()

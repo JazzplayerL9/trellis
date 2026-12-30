@@ -93,10 +93,26 @@ fn north_west(input: &Input<'_>) -> Vec<Rect> {
 impl Layout for CornerLayout {
     fn info(&self) -> Info {
         match self.0 {
-            Corner::NorthWest => Info::new(CORNER_NW, "Corner: master at the top left", "[`]"),
-            Corner::NorthEast => Info::new(CORNER_NE, "Corner: master at the top right", "[']"),
-            Corner::SouthWest => Info::new(CORNER_SW, "Corner: master at the bottom left", "[,]"),
-            Corner::SouthEast => Info::new(CORNER_SE, "Corner: master at the bottom right", "[.]"),
+            Corner::NorthWest => Info::new(
+                CORNER_NW,
+                "Corner top left: the others beside and below",
+                "[`]",
+            ),
+            Corner::NorthEast => Info::new(
+                CORNER_NE,
+                "Corner top right: the others beside and below",
+                "[']",
+            ),
+            Corner::SouthWest => Info::new(
+                CORNER_SW,
+                "Corner bottom left: the others beside and above",
+                "[,]",
+            ),
+            Corner::SouthEast => Info::new(
+                CORNER_SE,
+                "Corner bottom right: the others beside and above",
+                "[.]",
+            ),
         }
     }
 

@@ -10,11 +10,14 @@
 
 use std::sync::LazyLock;
 
+use egui::Color32;
 use trellis_layout::{Gaps, Memory, Params, Registry, Request, Tile};
 use trellis_proto::{LayoutId, Rect};
 
+use crate::canvas::Canvas;
+
 /// The layouts a picture can be drawn from.
-static LAYOUTS: LazyLock<Registry> = LazyLock::new(Registry::builtin);
+pub static LAYOUTS: LazyLock<Registry> = LazyLock::new(Registry::builtin);
 
 /// Sample windows in the picture: enough to tell the layouts apart at this size.
 const WINDOWS: u64 = 4;
@@ -47,6 +50,32 @@ pub fn layout_picture(layout: LayoutId, area: Rect, gap: u16) -> Option<(Vec<Rec
         return None;
     }
     Some((arranged.rects, arranged.top.unwrap_or(0)))
+}
+
+/// Paints the picture of `layout` into `area`: the window [`layout_picture`] singles out in
+/// `strong`, the others in `weak`. `false`, having painted nothing, if there is none.
+#[must_use]
+pub fn paint(
+    canvas: &mut Canvas<'_>,
+    layout: LayoutId,
+    area: Rect,
+    gap: u16,
+    [strong, weak]: [Color32; 2],
+) -> bool {
+    let Some((rects, front)) = layout_picture(layout, area, gap) else {
+        return false;
+    };
+    let mut order: Vec<usize> = (0..rects.len()).filter(|at| *at != front).collect();
+    order.push(front);
+    for at in order {
+        if let Some(rect) = rects.get(at)
+            && let (Ok(x), Ok(y)) = (u32::try_from(rect.x), u32::try_from(rect.y))
+        {
+            let color = if at == front { strong } else { weak };
+            canvas.fill_rect(x, y, rect.width, rect.height, color);
+        }
+    }
+    true
 }
 
 #[cfg(test)]

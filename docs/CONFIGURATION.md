@@ -176,13 +176,18 @@ left and up go to the previous window and right and down to the next. At the edg
 the arrow goes on to the screen beside it. The gaps may be as wide as `inner_gap_px` allows.
 
 A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`, or `Super+]` and `Super+[` for the
-next and previous one) stays on that workspace until you
+next and previous one) or in the bar stays on that workspace until you
 log out, also over a reload. Changing `tag_layouts` in the
 file counts at once for the workspaces it names, and `default_layout` for those where no layout
 was chosen. A name that is no layout is reported
 in the compositor's log and `tile` is used. `outer_gap_px` is what stays free at the edge of
 the screen and `inner_gap_px` what stays free between two windows; the master area's share is
 counted from the middle of the gap beside it.
+A click on the small picture of the layout in the bar opens a list of all layouts, also of those
+that are not in `layout_cycle`, with their shortcuts; the active one is marked. Click one, or use
+the arrow keys and `Enter`; `Escape` or a click elsewhere closes the list. The wheel on the
+picture does what `Super+]` and `Super+[` do.
+
 The two keys pass over layouts that would leave every window where it is: with two or three
 windows several of them look exactly like `tile`.
 
@@ -221,7 +226,7 @@ tile = "Super+Alt+T"            # instead of Super+T
 ```
 
 One shortcut for each layout, by the names in the table above. Layouts without one are reached
-with `Super+]` and `Super+[`; `tile`, `monocle` and `floating` keep `Super+T`, `Super+M` and
+with `Super+]` and `Super+[` or from the list in the bar, which shows these shortcuts too; `tile`, `monocle` and `floating` keep `Super+T`, `Super+M` and
 `Super+F` unless they get another here. A shortcut is `Super`, if wanted `Ctrl`, `Alt` and
 `Shift`, and one key: a letter, a digit, `F1` to `F12`, `Space`, `Enter`, `Escape`, `Tab`, `Left`,
 `Right`, `Up`, `Down`, `[` or `]`. Trellis itself uses none with `Super+Alt`, so all of those are
