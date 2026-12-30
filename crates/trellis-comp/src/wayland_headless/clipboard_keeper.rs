@@ -21,7 +21,8 @@
 //! - **Cleared on purpose stays cleared.** A program that sets an empty selection
 //!   (`wl-copy --clear`, a password manager after its time is up) means it, one that is gone
 //!   does not; only the compositor can tell, and tells the keeper. Not covered: X11 programs,
-//!   where Smithay reports both the same way; their copy stays.
+//!   where Smithay reports both the same way: a clear by one of them is undone, and the kept
+//!   copy comes back.
 //! - All of this goes over the channel ([`KeeperOrder`]), and before the change of the
 //!   clipboard it is about, so the keeper never acts on that first.
 //! - **A copy whose program is gone is gone at once.** Smithay notices a dead owner only at
@@ -32,6 +33,14 @@
 //!   next change of focus, as before.
 //! - Clients on the normal socket, the capture socket and `XWayland` never see the global, so
 //!   `wl-paste --watch`, a Flatpak program or an AI tool cannot follow the clipboard.
+//!
+//! # Known gaps
+//! - **A copy in the instant of the take-over is lost.** If a program copies after another one
+//!   closed and before the keeper's offer has arrived, that offer replaces the new copy with the
+//!   kept one. Nothing leaks: the keeper offers only what was the current copy a moment before.
+//!   To be solved before the list of earlier copies comes.
+//! - A keeper started again after a blackout reads what the clipboard holds then, also if it
+//!   was copied during the blackout.
 //!
 //! What a program of the same user could still do is in the docs of
 //! [`crate::clipboard_process`].

@@ -24,9 +24,10 @@
 //! it does to shield itself is in `trellis-clip`'s `shield` module.
 //!
 //! # What this does not protect against
-//! A program of the same user that may trace the compositor or the wrapper (as root, or with
-//! Yama's `ptrace_scope` at 0) can take their descriptors, and one that can write to the folder
-//! of the programs can replace them.
+//! With Yama's `ptrace_scope` at 0 every program of the same user may trace the compositor and
+//! the wrapper, so any of them can take their end of the channel and with it read every copy
+//! (Arch's default is 1, which allows it to root and to parents only). A program that can
+//! write to the folder of the programs can replace them.
 //!
 //! # Research (Rule #5; see `ATTRIBUTION.md`)
 //! Mutter starts its own helpers with a connected socket (`WAYLAND_SOCKET`) and knows them by

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use clipboard_support::{Channels, Desktop, TEXT, TestResult, check};
 use trellis_comp::clipboard_process::KeeperProcess;
+use trellis_comp::{KeyModifiers, KeySymbol};
 
 #[path = "../../trellis-comp/tests/clipboard_support/mod.rs"]
 mod clipboard_support;
@@ -115,4 +116,32 @@ fn the_keeper_ends_when_the_compositors_side_is_gone() -> TestResult {
     let _ = child.kill();
     let status = child.wait()?;
     check(ended && status.success(), "the keeper outlived the session")
+}
+
+#[test]
+fn a_copy_in_a_blackout_that_was_over_before_the_keeper_looked_is_not_read() -> TestResult {
+    use rustix::process::{Pid, Signal, kill_process};
+    let (mut desktop, keeper) = start("p3")?;
+    let pid = keeper.pid().ok_or("the keeper does not run")?;
+    let pid = Pid::from_raw(i32::try_from(pid)?).ok_or("no pid")?;
+    let mut writer = desktop.open()?;
+
+    // The keeper stands still, so it finds all of it at once: on, copy, off.
+    kill_process(pid, Signal::STOP)?;
+    let toggle = |desktop: &mut Desktop| {
+        desktop
+            .server
+            .simulate_key(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter('p'))
+    };
+    toggle(&mut desktop)?;
+    desktop.copy(&mut writer, &[(TEXT, "in private")])?;
+    toggle(&mut desktop)?;
+    desktop.idle(Duration::from_millis(50), |_| false)?;
+    kill_process(pid, Signal::CONT)?;
+    let _ = desktop.work(&mut writer, Duration::from_millis(500), |_, _| false)?;
+    check(writer.app.asked.is_empty(), "the private copy was read")?;
+
+    // The pause is over all the same.
+    desktop.copy_and_wait(&mut writer, &[(TEXT, "in public")], 1)?;
+    check(writer.app.asked == [TEXT], "nothing is read after it")
 }

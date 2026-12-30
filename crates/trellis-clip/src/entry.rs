@@ -118,7 +118,10 @@ impl OfferedTypes {
 /// kept: a hint that could not be read, or says nothing, counts as secret.
 #[must_use]
 pub fn hint_says_secret(content: Option<&[u8]>) -> bool {
-    content.is_none_or(|bytes| matches!(bytes.trim_ascii(), b"" | b"secret"))
+    content.is_none_or(|bytes| {
+        let hint = bytes.trim_ascii();
+        hint.is_empty() || hint.eq_ignore_ascii_case(b"secret")
+    })
 }
 
 /// Which of the offered types are read and kept, in the order of reading: one name for plain
@@ -449,6 +452,7 @@ mod tests {
     fn the_hint_counts_as_secret_unless_it_clearly_says_otherwise() {
         assert!(hint_says_secret(Some(b"secret")));
         assert!(hint_says_secret(Some(b"secret\n")));
+        assert!(hint_says_secret(Some(b"Secret")));
         assert!(hint_says_secret(None));
         assert!(!hint_says_secret(Some(b"public")));
         assert!(hint_says_secret(Some(b"")), "an empty hint says nothing");

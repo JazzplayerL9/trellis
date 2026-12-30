@@ -35,6 +35,8 @@ pub enum ChannelError {
 pub struct News {
     /// Whether to read copies from now on; `None` if no order came.
     pub paused: Option<bool>,
+    /// Whether any of the orders was to pause, even if a later one ended it.
+    pub paused_meanwhile: bool,
     /// Whether to drop what is kept.
     pub forget: bool,
     /// The newest Wayland connection. An older one that waited too is closed: it belongs to a
@@ -88,6 +90,7 @@ impl Channel {
             let order = KeeperOrder::from_bytes(message.get(..bytes).unwrap_or_default())
                 .ok_or(ChannelError::NotUnderstood)?;
             news.paused = Some(order.paused);
+            news.paused_meanwhile |= order.paused;
             news.forget |= order.forget;
             for part in control.drain() {
                 if let RecvAncillaryMessage::ScmRights(fds) = part {
@@ -174,6 +177,7 @@ mod tests {
         let news = keeper.take()?;
         // The last order says whether to pause; an order to forget is never lost.
         assert_eq!((news.paused, news.forget), (Some(false), true));
+        assert!(news.paused_meanwhile, "the pause in between is lost");
         let mut connection = news.connection.ok_or("no connection came")?;
         new.write_all(b"x")?;
         let mut got = [0_u8; 1];
