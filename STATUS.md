@@ -84,7 +84,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 - After a restart of the bar alone (`trellis-reload --shell`) every tray icon is back, and with KDE's `kded6` running too
 - A new terminal knows the session bus and Wayland: a browser started there keeps its logins
 - Typing into X11 programs other than games: a browser in X11 mode, Reaper and Wine
-- Programs other than Firefox keeping the screen on while they play; those that only know `org.freedesktop.ScreenSaver` cannot yet
+- Programs other than browsers keeping the screen on while they play (Wayland or `org.freedesktop.ScreenSaver`)
 - Web lookups: a typed address, Stop, a spoken question refused
 - The stay-awake cup: click, menu, a time running out, across a reload
 - Moving the divider between tiles with the mouse works (2026-12-25), but not smoothly with Firefox

@@ -1393,6 +1393,7 @@ fn initialize_wayland_for_drm(
         runtime_dir,
         Box::new(crate::stay_awake::ThreadedSleepBlocker::logind()),
     );
+    server.serve_screensaver(None);
     server.set_battery_reader(crate::awake_battery::sysfs_battery());
     server.enable_power_actions(
         crate::logind::LogindBus::system(),

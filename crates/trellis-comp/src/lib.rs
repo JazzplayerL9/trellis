@@ -53,6 +53,7 @@
 //! - [`power_button`]: what a press of the power button does; [`power_key_lock`] keeps logind from
 //!   powering off meanwhile, [`logind`] makes the calls, [`power_losses`] names what an action
 //!   would close, and the `power_menu` submodule of [`wayland_headless`] runs the menu.
+//! - [`screensaver_bus`]: programs that ask over D-Bus to keep the screen on.
 //! - [`locked_hint`]: tells logind whether the session is locked.
 //!
 //! **Cheap redraws:** `wl_shm` commits copy and upload only their damage (the
@@ -102,6 +103,7 @@ pub mod reload_guard;
 pub mod rules;
 pub mod runtime_config;
 pub mod screen_power;
+pub mod screensaver_bus;
 pub mod scroll;
 #[cfg(feature = "drm-libseat")]
 pub mod session_wrapper;

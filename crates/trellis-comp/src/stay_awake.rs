@@ -8,7 +8,7 @@
 //! # What is held off, and when
 //! | Source | Idle lock | Idle screen-off | `ext-idle-notify` "idled" | Suspend / lid close |
 //! | :--- | :---: | :---: | :---: | :---: |
-//! | An app's idle inhibitor, on any workspace | held | held | held (except `ignore_inhibit` input-idle notifications) | **not** held |
+//! | An app's idle inhibitor or D-Bus request, on any workspace | held | held | held (except `ignore_inhibit` input-idle notifications) | **not** held |
 //! | `trellis-awake on` (`idle` level) | held | after `screen_off_awake_secs`, wakes unlocked | held | not held |
 //! | `trellis-awake sleep` (`sleep` level) | held | after `screen_off_awake_secs`, wakes unlocked | held | **held** (logind block inhibitor on `sleep:idle:handle-lid-switch`) |
 //!
@@ -38,6 +38,9 @@
 //! On KDE and GNOME browsers can ask over D-Bus instead (`org.freedesktop.ScreenSaver`,
 //! `org.gnome.SessionManager`), which has no window and so holds everywhere. The price: a video
 //! that plays out of sight keeps the screen on. The bar's cup says which app it is.
+//!
+//! The browser also gives that one inhibitor up when any of its videos ends, so Trellis serves
+//! the D-Bus way too, where every video asks for itself ([`crate::screensaver_bus`]).
 //!
 //! # Research (Rule #5)
 //! - **sway** (`sway/desktop/idle_inhibit_v1.c`, `sway_idle_inhibit_v1_is_active` /
