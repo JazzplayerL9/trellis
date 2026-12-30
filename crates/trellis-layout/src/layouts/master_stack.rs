@@ -92,9 +92,9 @@ impl Layout for MasterStack {
     fn info(&self) -> Info {
         match self.0 {
             Side::Right => Info::new(LayoutId::TILE, "Tile: master on the left", "[]="),
-            Side::Left => Info::new(TILE_LEFT, "Tile: master on the right", "=[]"),
-            Side::Bottom => Info::new(TILE_BOTTOM, "Tile: master at the top", "TTT"),
-            Side::Top => Info::new(TILE_TOP, "Tile: master at the bottom", "LLL"),
+            Side::Left => Info::new(TILE_LEFT, "Tile left: master on the right", "=[]"),
+            Side::Bottom => Info::new(TILE_BOTTOM, "Tile bottom: master at the top", "TTT"),
+            Side::Top => Info::new(TILE_TOP, "Tile top: master at the bottom", "LLL"),
         }
     }
 

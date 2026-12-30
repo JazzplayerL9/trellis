@@ -52,7 +52,9 @@ use trellis_proto::chat_signal::{
     CHAT_PANEL_NAMESPACE, ChatAction, ChatSignal, chat_request_path, event_ms, socket_path,
 };
 
-use super::{CapturedShmBuffer, HeadlessWaylandServer, HeadlessWaylandState, layer_shell};
+use super::{
+    CapturedShmBuffer, HeadlessWaylandServer, HeadlessWaylandState, bar_request, layer_shell,
+};
 
 /// How long after starting the panel its state is re-sent until it arrives: a blackout or lock
 /// may begin after the process was spawned but before its socket exists.
@@ -61,9 +63,8 @@ const ANNOUNCE_WINDOW: Duration = Duration::from_secs(10);
 /// How long the panel may take to close before it loses the keyboard.
 const CLOSE_LIMIT: Duration = Duration::from_millis(500);
 
-/// How old a click in the bar may be when it is noticed. An older one was made for a compositor
-/// that is gone.
-const REQUEST_LASTS: Duration = Duration::from_secs(5);
+/// Longest request for the chat, in bytes. That it is there says it all.
+const MAX_CHAT_REQUEST_BYTES: u64 = 64;
 
 /// XKB keycode of the space bar (`KEY_SPACE` 57 + 8).
 const SPACE_KEYCODE: u32 = 65;
@@ -260,25 +261,8 @@ impl HeadlessWaylandServer {
         let Some(runtime_dir) = self.socket_path.parent() else {
             return;
         };
-        let path = chat_request_path(runtime_dir);
-        let Ok(found) = std::fs::symlink_metadata(&path) else {
-            return;
-        };
-        if let Some(dir) = path.parent()
-            && let Err(err) = trellis_proto::runtime_paths::verify_private_dir(dir)
-        {
-            warn!(error = %err, "ignoring a request for the chat in a non-private directory");
-            return;
-        }
-        // One that cannot be removed would open and close the panel for ever.
-        if let Err(err) = std::fs::remove_file(&path) {
-            warn!(error = %err, "ignoring a request for the chat that cannot be removed");
-            return;
-        }
-        let fresh = found
-            .modified()
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < REQUEST_LASTS));
-        if !fresh || self.state.session_locked {
+        let asked = bar_request::take(&chat_request_path(runtime_dir), MAX_CHAT_REQUEST_BYTES);
+        if asked.is_none() || self.state.session_locked {
             return;
         }
         if !self.signal_chat_panel(ChatAction::Toggle) && !self.spawns_frozen {
@@ -667,7 +651,7 @@ mod tests {
         // Made before this compositor ran.
         click(&rig)?;
         let long_ago = std::time::SystemTime::now()
-            .checked_sub(REQUEST_LASTS)
+            .checked_sub(bar_request::REQUEST_LASTS)
             .ok_or("the clock is at its start")?;
         std::fs::File::options()
             .write(true)
