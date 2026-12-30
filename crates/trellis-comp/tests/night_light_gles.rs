@@ -76,10 +76,15 @@ fn screen_and_capture(
     Ok((shown, capture.rgba().to_vec()))
 }
 
+#[allow(clippy::print_stderr, reason = "a skipped test must say so")]
+fn eprintln_skip() {
+    eprintln!("skipped: no software EGL device on this machine");
+}
+
 #[test]
 fn the_screen_is_warm_and_the_capture_is_not() -> TestResult {
     let Some(mut renderer) = software_renderer()? else {
-        eprintln!("skipped: no software EGL device on this machine");
+        eprintln_skip();
         return Ok(());
     };
     let mut scene = Scene::start("night-gles", TrellisConfig::default())?;
@@ -96,8 +101,10 @@ fn the_screen_is_warm_and_the_capture_is_not() -> TestResult {
     )?;
     check(
         capture
-            .chunks_exact(4)
-            .any(|px| px.get(2).is_some_and(|b| *b > 200)),
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|[_, _, blue, _]| *blue > 200),
         "the scene has no blue to lose",
     )?;
 
@@ -107,14 +114,13 @@ fn the_screen_is_warm_and_the_capture_is_not() -> TestResult {
         let (shown, capture) = screen_and_capture(&scene, &mut renderer, &mut pass, Some(factors))?;
         check(shown.len() == capture.len(), "different sizes")?;
         let mut worst = 0.0_f32;
-        for (warm, neutral) in shown.chunks_exact(4).zip(capture.chunks_exact(4)) {
-            for (channel, factor) in factors.iter().enumerate() {
-                let (Some(warm), Some(neutral)) = (warm.get(channel), neutral.get(channel)) else {
-                    return Err("short pixel".into());
-                };
-                worst = worst.max((f32::from(*warm) - f32::from(*neutral) * factor).abs());
+        let pixels = shown.as_chunks::<4>().0.iter();
+        for (warm, neutral) in pixels.zip(capture.as_chunks::<4>().0) {
+            for ((warm, neutral), factor) in warm.iter().zip(neutral).zip(factors) {
+                let wanted = f32::from(*neutral) * factor;
+                worst = worst.max((f32::from(*warm) - wanted).abs());
             }
-            check(warm.get(3) == Some(&255), "the screen is opaque")?;
+            check(warm[3] == 255, "the screen is opaque")?;
         }
         // Every pixel is its captured self times the factor: the same picture, the same way up.
         check(worst <= 2.0, format!("{kelvin} K: off by {worst}"))?;
