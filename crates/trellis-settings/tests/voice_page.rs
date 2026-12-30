@@ -280,8 +280,7 @@ fn missing_files_are_one_click_away_and_said_beforehand() -> TestResult {
         "#!/bin/sh\nuntil [ -e '{}' ]; do sleep 0.02; done\n",
         go.display()
     );
-    std::fs::write(&script, text)?;
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    trellis_test_support::install_executable(&script, text.as_bytes())?;
     let mut window = rig.open_with(&script.display().to_string(), &ThemeConfig::default());
     assert!(
         window.reads("120 MB from github.com"),

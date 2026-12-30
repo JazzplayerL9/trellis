@@ -2,7 +2,6 @@
 //! programs find in their environment, and that nothing of the desktop before is left running.
 
 use std::error::Error;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,8 +32,10 @@ impl Fake {
             ("trellis-comp", "echo comp >> \"$LOG\"; env > \"$LOG.env\""),
         ] {
             let path = bin.join(program);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            trellis_test_support::install_executable(
+                &path,
+                format!("#!/bin/sh\n{body}\n").as_bytes(),
+            )?;
         }
         Ok(fake)
     }

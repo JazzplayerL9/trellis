@@ -176,7 +176,6 @@ impl Drop for KeeperProcess {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
     use super::*;
@@ -193,8 +192,10 @@ mod tests {
             std::fs::create_dir_all(&dir)?;
             let text = script.replace("DIR", &dir.display().to_string());
             let program = dir.join(KEEPER_BINARY);
-            std::fs::write(&program, format!("#!/bin/sh\n{text}\n"))?;
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
+            trellis_test_support::install_executable(
+                &program,
+                format!("#!/bin/sh\n{text}\n").as_bytes(),
+            )?;
             Ok(Self(dir))
         }
 

@@ -4227,6 +4227,7 @@ dependencies = [
  "serde_json",
  "trellis-proto",
  "trellis-speak",
+ "trellis-test-support",
 ]
 
 [[package]]
