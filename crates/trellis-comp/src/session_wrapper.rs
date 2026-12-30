@@ -327,7 +327,6 @@ pub fn run_session(
 ) -> Result<i32, SessionWrapperError> {
     let bound = bind_display(runtime_dir, display)?;
     let exe = child_executable()?;
-    let fd = bound.listener.as_raw_fd().to_string();
     info!(socket = %bound.socket_path.display(), "trellis session wrapper holding Wayland socket");
 
     let config = crate::runtime_config::load_config_or_default(
@@ -337,28 +336,18 @@ pub fn run_session(
     let keeper = KeeperProcess::new(exe.with_file_name(KEEPER_BINARY))
         .map_err(|err| warn!(error = %err, "no clipboard keeper"))
         .ok();
-    let channel = keeper
-        .as_ref()
-        .map(|keeper| keeper.compositors_end().try_clone_to_owned())
-        .transpose()
-        .map_err(io_err("duplicate the clipboard keeper's channel"))?;
+    let (keeper, channel) = with_channel(keeper, |keeper| {
+        keeper.compositors_end().try_clone_to_owned()
+    });
     let mut session = LiveSession {
         autostart: LiveAutostart::new(runtime_dir, display, &config),
         keeper,
     };
     let marker = ready_marker_path(runtime_dir);
 
-    let mut spawn = || {
-        let mut command = Command::new(&exe);
-        command
-            .args(["--drm", "--wayland-display", display, "--wayland-fd", &fd])
-            .args(extra_child_args);
-        let mut sockets = vec![bound.listener.as_fd()];
-        if let Some(channel) = &channel {
-            command.args(["--clip-fd", &channel.as_raw_fd().to_string()]);
-            sockets.push(channel.as_fd());
-        }
-        spawn_compositor(&mut command, &sockets)
+    let mut spawn = |keeper: Keeper| {
+        let channel = channel.as_ref().filter(|_| keeper == Keeper::Offered);
+        spawn_drm(&exe, display, &bound.listener, channel, extra_child_args)
     };
     drive_session(
         &mut spawn,
@@ -367,6 +356,68 @@ pub fn run_session(
         &mut restart_user_services,
         &termination_flag(),
     )
+}
+
+/// Pairs `keeper` with the end of its channel for the compositors. Without that end the keeper
+/// is of no use, so both are given up, with a warning; the session goes on.
+fn with_channel<K>(
+    keeper: Option<K>,
+    channel: impl FnOnce(&K) -> std::io::Result<OwnedFd>,
+) -> (Option<K>, Option<OwnedFd>) {
+    let Some(keeper) = keeper else {
+        return (None, None);
+    };
+    match channel(&keeper) {
+        Ok(channel) => (Some(keeper), Some(channel)),
+        Err(err) => {
+            warn!(error = %err, "no channel to the clipboard keeper; going on without it");
+            (None, None)
+        }
+    }
+}
+
+/// Whether a compositor may be given the channel to the clipboard keeper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keeper {
+    /// Yes, if there is one.
+    Offered,
+    /// No: it did not understand the argument.
+    Withheld,
+}
+
+/// A compositor that was started.
+struct Started {
+    child: Child,
+    /// Whether it was given `--clip-fd`.
+    has_channel: bool,
+}
+
+/// Exit code of a program that does not understand its arguments (`clap`'s).
+const EXIT_USAGE: i32 = 2;
+
+/// Starts `exe` as the compositor on `listener`, with `--clip-fd` if there is a `channel`.
+/// What is not handed over stays close-on-exec.
+fn spawn_drm(
+    exe: &Path,
+    display: &str,
+    listener: &UnixListener,
+    channel: Option<&OwnedFd>,
+    extra_args: &[String],
+) -> Result<Started, SessionWrapperError> {
+    let mut command = Command::new(exe);
+    command
+        .args(["--drm", "--wayland-display", display, "--wayland-fd"])
+        .arg(listener.as_raw_fd().to_string())
+        .args(extra_args);
+    let mut sockets = vec![listener.as_fd()];
+    if let Some(channel) = channel {
+        command.args(["--clip-fd", &channel.as_raw_fd().to_string()]);
+        sockets.push(channel.as_fd());
+    }
+    Ok(Started {
+        child: spawn_compositor(&mut command, &sockets)?,
+        has_channel: channel.is_some(),
+    })
 }
 
 /// The apps that belong to the session, as the wrapper sees them (live:
@@ -419,7 +470,7 @@ fn termination_flag() -> Arc<AtomicBool> {
 
 /// Runs compositors from `spawn` until the session ends, then stops `apps` (however it ends).
 fn drive_session(
-    spawn: &mut dyn FnMut() -> Result<Child, SessionWrapperError>,
+    spawn: &mut dyn FnMut(Keeper) -> Result<Started, SessionWrapperError>,
     marker: &Path,
     apps: &mut dyn SessionApps,
     on_reload: &mut dyn FnMut(),
@@ -432,7 +483,7 @@ fn drive_session(
 
 /// The reload loop; returns the session's exit code.
 fn run_compositors(
-    spawn: &mut dyn FnMut() -> Result<Child, SessionWrapperError>,
+    spawn: &mut dyn FnMut(Keeper) -> Result<Started, SessionWrapperError>,
     marker: &Path,
     apps: &mut dyn SessionApps,
     on_reload: &mut dyn FnMut(),
@@ -441,8 +492,17 @@ fn run_compositors(
     let mut reloads: Vec<Instant> = Vec::new();
     loop {
         let _ = std::fs::remove_file(marker);
-        let mut child = spawn()?;
-        let code = supervise_child(&mut child, marker, apps, terminate)?;
+        let mut started = spawn(Keeper::Offered)?;
+        let mut code = supervise_child(&mut started.child, marker, apps, terminate)?;
+        if code == EXIT_USAGE
+            && started.has_channel
+            && read_ready_marker(marker, started.child.id()).is_none()
+        {
+            // An older trellis-comp, after going back to an older package.
+            warn!("trellis-comp does not know --clip-fd; starting it without a clipboard keeper");
+            started = spawn(Keeper::Withheld)?;
+            code = supervise_child(&mut started.child, marker, apps, terminate)?;
+        }
         if code != i32::from(EXIT_CODE_RELOAD) {
             info!(code, "trellis-comp exited; ending session");
             return Ok(code);
@@ -729,7 +789,7 @@ mod tests {
     /// spawn); returns the outcome and what the apps were told.
     fn drive(codes: &[i32]) -> (Result<i32, SessionWrapperError>, Vec<String>) {
         let mut left = codes.iter();
-        let mut spawn = || {
+        let mut spawn = |_| {
             let code = left
                 .next()
                 .ok_or(SessionWrapperError::NotASocket(-1))?
@@ -737,6 +797,10 @@ mod tests {
             Command::new("/bin/sh")
                 .args(["-c", &format!("exit {code}")])
                 .spawn()
+                .map(|child| Started {
+                    child,
+                    has_channel: false,
+                })
                 .map_err(io_err("sh"))
         };
         let mut apps = Recorder::default();
@@ -767,12 +831,97 @@ mod tests {
         assert_eq!(told, ["reload", "end"]);
     }
 
+    /// Drives a session with the program `script` as compositor, handed a real channel.
+    /// Returns its exit code and the lines the program wrote to `DIR/log`.
+    fn drive_program(
+        name: &str,
+        script: &str,
+    ) -> Result<(i32, Vec<String>), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        let bound = bind_display(&dir, "wayland-test-3")?;
+        let (channel, _keepers_end) = crate::clipboard_process::keeper_channel()?;
+        let exe = dir.join("old-comp");
+        let marker = dir.join("marker");
+        let script = script
+            .replace("DIR", &dir.display().to_string())
+            .replace("CHANNEL", &channel.as_raw_fd().to_string());
+        std::fs::write(&exe, format!("#!/bin/sh\n{script}\n"))?;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+        let mut spawn = |keeper: Keeper| {
+            let channel = (keeper == Keeper::Offered).then_some(&channel);
+            spawn_drm(&exe, "wayland-test-3", &bound.listener, channel, &[])
+        };
+        let mut apps = Recorder::default();
+        let code = drive_session(
+            &mut spawn,
+            &marker,
+            &mut apps,
+            &mut || {},
+            &AtomicBool::new(false),
+        )?;
+        let log = std::fs::read_to_string(dir.join("log"))?;
+        drop(bound);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok((code, log.lines().map(ToOwned::to_owned).collect()))
+    }
+
+    #[test]
+    fn an_older_compositor_is_started_again_without_the_keepers_channel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const LOG: &str = "test -e /proc/self/fd/CHANNEL && fd=open || fd=closed\n\
+                           case \"$*\" in *--clip-fd*) arg=given;; *) arg=none;; esac\n\
+                           echo $arg $fd >> DIR/log\n";
+        // It rejects the argument, then runs, is reloaded into, and logs out at last.
+        let old = format!(
+            "{LOG}test $arg = given && exit 2\n\
+             test $(wc -l < DIR/log) -lt 4 && exit {EXIT_CODE_RELOAD}\nexit 0"
+        );
+        let (code, log) = drive_program("old", &old)?;
+        assert_eq!(code, 0, "the session ended");
+        // After the reload it may be a newer one, so the channel is offered again.
+        assert_eq!(
+            log,
+            ["given open", "none closed", "given open", "none closed"]
+        );
+
+        // One that fails without the argument too is not tried for ever.
+        let (code, log) = drive_program("broken", &format!("{LOG}exit 2"))?;
+        assert_eq!((code, log.len()), (2, 2));
+        // Another exit code, and code 2 from one that had been ready, end the session.
+        let (code, log) = drive_program("crash", &format!("{LOG}exit 3"))?;
+        assert_eq!((code, log.len()), (3, 1));
+        let ready =
+            format!("{LOG}echo '{{\"pid\":'$$',\"x11_display\":null}}' > DIR/marker\nexit 2");
+        let (code, log) = drive_program("ready", &ready)?;
+        assert_eq!((code, log.len()), (2, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_starts_without_a_keeper_when_its_channel_cannot_be_copied()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let failed = with_channel(Some(()), |()| Err(std::io::ErrorKind::Other.into()));
+        assert!(matches!(failed, (None, None)));
+        let (end, _other) = crate::clipboard_process::keeper_channel()?;
+        assert!(matches!(
+            with_channel(Some(()), |()| Ok(end)),
+            (Some(()), Some(_))
+        ));
+        Ok(())
+    }
+
     #[test]
     fn a_termination_signal_ends_the_compositor_and_the_apps() {
-        let mut spawn = || {
+        let mut spawn = |_| {
             Command::new("sleep")
                 .arg("30")
                 .spawn()
+                .map(|child| Started {
+                    child,
+                    has_channel: false,
+                })
                 .map_err(io_err("sleep"))
         };
         let mut apps = Recorder::default();
