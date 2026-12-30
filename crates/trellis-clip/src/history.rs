@@ -13,13 +13,15 @@
 //! - **Limits:** a number of entries and a number of bytes; the oldest unpinned entries go
 //!   first. A new entry too big for the list by itself is not kept at all.
 //!
-//! What is shown of an entry ([`Entry::label`]) is cut short here, so that a surface that
+//! What is shown of an entry ([`Entry::listed`]) is cut short here, so that a surface that
 //! draws the list never holds more of a copy than it shows.
+
+use trellis_proto::clipboard_config::DEFAULT_CLIPBOARD_ENTRIES;
 
 use crate::entry::Entry;
 
 /// How many entries the list holds unless told otherwise.
-pub const DEFAULT_ENTRIES: usize = 100;
+pub const DEFAULT_ENTRIES: usize = DEFAULT_CLIPBOARD_ENTRIES as usize;
 
 /// How many bytes the list holds unless told otherwise, all entries together.
 pub const DEFAULT_BYTES: usize = 64 * 1024 * 1024;
@@ -33,6 +35,17 @@ pub enum Step {
     Newer,
 }
 
+/// How the list was before an entry was taken.
+#[derive(Debug, Clone, Copy)]
+struct BeforeTake {
+    /// Where the entry was.
+    at: usize,
+    /// Whether the newest entry was the current copy.
+    current: bool,
+    /// [`History::changes`] right after; with another number it cannot be undone.
+    changes: u64,
+}
+
 /// The entries, newest first, and where the user is while walking through them.
 #[derive(Debug)]
 pub struct History {
@@ -43,6 +56,10 @@ pub struct History {
     cursor: Option<usize>,
     /// Whether the newest entry is the current copy.
     current: bool,
+    /// Goes up with every change of the entries or their order.
+    changes: u64,
+    /// How to undo the last [`Self::take`].
+    before_take: Option<BeforeTake>,
 }
 
 impl Default for History {
@@ -61,7 +78,32 @@ impl History {
             max_bytes,
             cursor: None,
             current: false,
+            changes: 0,
+            before_take: None,
         }
+    }
+
+    /// Another number after every change of the entries or their order; walking changes none.
+    #[must_use]
+    pub const fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    const fn changed(&mut self) {
+        self.changes = self.changes.wrapping_add(1);
+    }
+
+    /// How many entries are held at most.
+    #[must_use]
+    pub const fn max_entries(&self) -> usize {
+        self.max_entries
+    }
+
+    /// Changes how many entries are held at most (at least one); the oldest unpinned go.
+    pub fn set_max_entries(&mut self, max_entries: usize) {
+        self.max_entries = max_entries.max(1);
+        self.trim();
+        self.cursor = self.cursor.filter(|at| *at < self.entries.len());
     }
 
     /// Puts a new copy on top. An entry with the same content is replaced by it (and its pin
@@ -84,6 +126,7 @@ impl History {
             entry.keep_id_of(&old);
         }
         self.entries.insert(0, entry);
+        self.changed();
         self.current = true;
         self.trim();
         self.cursor = on.and_then(|id| self.entries.iter().position(|entry| entry.id() == id));
@@ -109,6 +152,7 @@ impl History {
                 return;
             };
             drop(self.entries.remove(oldest));
+            self.changed();
         }
     }
 
@@ -158,7 +202,8 @@ impl History {
     }
 
     /// One step through the list, around the ends. The first step [`Step::Older`] goes to
-    /// the entry before the current copy (the second one), as that is what one wants back;
+    /// the entry before the current copy (the second one), as that is what one wants back, or
+    /// to the newest if the clipboard holds something else (a password, or nothing);
     /// the first step [`Step::Newer`] goes to the oldest. Nothing is reordered. Returns
     /// where the user is now, `None` for an empty list.
     pub fn step(&mut self, step: Step) -> Option<usize> {
@@ -169,7 +214,7 @@ impl History {
         }
         let last = len.saturating_sub(1);
         let next = match (self.cursor, step) {
-            (None, Step::Older) => 1.min(last),
+            (None, Step::Older) => usize::from(self.current).min(last),
             (None | Some(0), Step::Newer) => last,
             (Some(at), Step::Older) if at >= last => 0,
             (Some(at), Step::Older) => at.saturating_add(1),
@@ -186,6 +231,35 @@ impl History {
         self.cursor
     }
 
+    /// Puts the user on the entry with this number; `false`, changing nothing, if it is gone.
+    pub fn go_to_id(&mut self, id: u64) -> bool {
+        let at = self.entries.iter().position(|entry| entry.id() == id);
+        self.cursor = at.or(self.cursor);
+        at.is_some()
+    }
+
+    /// Drops the entry with this number, pinned or not. The user, if on it, is on the one that
+    /// takes its place. Returns whether it was the current copy; no entry is that then.
+    pub fn remove(&mut self, id: u64) -> bool {
+        let Some(at) = self.entries.iter().position(|entry| entry.id() == id) else {
+            return false;
+        };
+        drop(self.entries.remove(at));
+        self.changed();
+        self.cursor = self.cursor.and_then(|on| {
+            let on = if on > at { on.saturating_sub(1) } else { on };
+            self.entries.len().checked_sub(1).map(|last| on.min(last))
+        });
+        at == 0 && std::mem::take(&mut self.current)
+    }
+
+    /// The clipboard was cleared on purpose: drops the current copy, if an entry is that.
+    pub fn drop_current(&mut self) {
+        if let Some(id) = self.current().map(Entry::id) {
+            let _ = self.remove(id);
+        }
+    }
+
     /// Ends the walk by taking the entry the user is on: it moves to the top and is
     /// returned, to become the current copy. `None` if no walk was going on.
     pub fn take(&mut self) -> Option<&Entry> {
@@ -195,8 +269,30 @@ impl History {
         }
         let entry = self.entries.remove(at);
         self.entries.insert(0, entry);
+        self.changed();
+        self.before_take = Some(BeforeTake {
+            at,
+            current: self.current,
+            changes: self.changes,
+        });
         self.current = true;
         self.entries.first()
+    }
+
+    /// What [`Self::take`] took did not become the clipboard: the entry goes back to its
+    /// place, and the current copy is the one from before. If the entries have changed since,
+    /// they stay as they are and none is current.
+    pub fn undo_take(&mut self) {
+        self.current = false;
+        let Some(before) = self.before_take.take() else {
+            return;
+        };
+        if before.changes == self.changes && before.at < self.entries.len() {
+            let entry = self.entries.remove(0);
+            self.entries.insert(before.at, entry);
+            self.changed();
+            self.current = before.current;
+        }
     }
 
     /// Ends the walk and leaves everything as it was.
@@ -212,9 +308,10 @@ impl History {
     }
 
     /// Drops everything, pinned or not; the content is overwritten as it goes. For a session
-    /// that is locked, or a clipboard that was cleared on purpose.
+    /// that is locked with `clear_on_lock`, or a list that is switched off.
     pub fn forget(&mut self) {
         self.entries.clear();
+        self.changed();
         self.cursor = None;
         self.current = false;
     }
@@ -224,6 +321,7 @@ impl History {
     pub fn clear(&mut self) -> usize {
         let before = self.entries.len();
         self.entries.retain(Entry::pinned);
+        self.changed();
         self.cursor = None;
         self.current = false;
         before.saturating_sub(self.entries.len())
@@ -249,11 +347,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_choice_that_was_refused_is_undone() {
+        for current in [true, false] {
+            let mut history = filled(&["one", "two", "three"]);
+            if !current {
+                history.set_all_past();
+            }
+            history.go_to(2);
+            assert!(history.take().is_some());
+            assert_eq!(labels(&history), ["one", "three", "two"]);
+            history.undo_take();
+            assert_eq!(labels(&history), ["three", "two", "one"]);
+            assert_eq!(history.current().is_some(), current);
+            history.undo_take();
+            assert_eq!(labels(&history), ["three", "two", "one"], "undone twice");
+        }
+        let mut history = filled(&["one", "two"]);
+        history.go_to(1);
+        assert!(history.take().is_some());
+        add(&mut history, "three");
+        history.undo_take();
+        assert_eq!(labels(&history), ["three", "one", "two"]);
+        assert!(history.current().is_none());
+    }
+
     fn labels(history: &History) -> Vec<String> {
         history
             .entries()
             .iter()
-            .map(|entry| entry.label(40).text)
+            .map(|entry| entry.listed(40).text)
             .collect()
     }
 
@@ -276,7 +399,8 @@ mod tests {
         // Not the same: one more space.
         add(&mut history, "ls ");
         assert_eq!(history.len(), 4);
-        // The label is trimmed; the content is not.
+        // The label says so.
+        assert_eq!(labels(&history).first().map(String::as_str), Some("ls·"));
         assert_eq!(history.top().map(Entry::bytes), Some(3));
     }
 
@@ -312,7 +436,7 @@ mod tests {
         assert_eq!(history.step(Step::Older), Some(0));
         assert_eq!(history.step(Step::Newer), Some(0));
         assert_eq!(
-            history.take().map(|entry| entry.label(9).text),
+            history.take().map(|entry| entry.listed(9).text),
             Some("only".into())
         );
     }
@@ -322,14 +446,14 @@ mod tests {
         let mut history = filled(&["a", "b", "c", "d"]);
         let _ = history.step(Step::Older);
         let _ = history.step(Step::Older);
-        let taken = history.take().map(|entry| entry.label(9).text);
+        let taken = history.take().map(|entry| entry.listed(9).text);
         assert_eq!(taken, Some("b".into()));
         assert_eq!(labels(&history), ["b", "d", "c", "a"]);
         assert_eq!(history.cursor(), None);
         assert!(history.take().is_none(), "the walk is over");
         assert_eq!(history.go_to(99), Some(3));
         assert_eq!(
-            history.take().map(|entry| entry.label(9).text),
+            history.take().map(|entry| entry.listed(9).text),
             Some("a".into())
         );
     }
@@ -345,6 +469,90 @@ mod tests {
         add(&mut history, "b");
         assert_eq!(history.cursor(), Some(0));
         assert_eq!(labels(&history), ["b", "new", "c", "a"]);
+    }
+
+    #[test]
+    fn the_first_step_goes_to_the_newest_if_something_else_was_copied_since() {
+        let mut history = filled(&["a", "b"]);
+        history.set_all_past();
+        assert_eq!(history.step(Step::Older), Some(0));
+        assert_eq!(history.step(Step::Older), Some(1));
+    }
+
+    #[test]
+    fn one_entry_can_be_dropped_and_the_user_stays_close() {
+        let mut history = filled(&["a", "b", "c", "d"]);
+        let id = |history: &History, at: usize| history.entries().get(at).map_or(0, Entry::id);
+        assert!(history.go_to_id(id(&history, 1)));
+        // The one the user is on: the next takes its place.
+        assert!(!history.remove(id(&history, 1)));
+        assert_eq!(
+            (labels(&history), history.cursor()),
+            (vec!["d".into(), "b".into(), "a".into()], Some(1))
+        );
+        // One above it, which is the current copy.
+        assert!(history.current().is_some());
+        assert!(history.remove(id(&history, 0)));
+        assert_eq!(
+            (labels(&history), history.cursor()),
+            (vec!["b".into(), "a".into()], Some(0))
+        );
+        assert!(
+            history.current().is_none(),
+            "the next one does not become current"
+        );
+        assert!(!history.remove(id(&history, 0)));
+        assert!(!history.remove(12_345_678_901));
+        assert!(!history.go_to_id(12_345_678_901));
+        assert_eq!(history.cursor(), Some(0));
+        assert!(!history.remove(id(&history, 0)));
+        assert_eq!((history.len(), history.cursor()), (0, None));
+    }
+
+    #[test]
+    fn a_clear_on_purpose_drops_the_current_copy_and_no_other() {
+        let mut history = filled(&["a", "b"]);
+        history.drop_current();
+        assert_eq!(labels(&history), ["a"]);
+        history.drop_current();
+        assert_eq!(labels(&history), ["a"], "it is not the current copy");
+    }
+
+    #[test]
+    fn a_smaller_list_drops_the_oldest_and_changes_are_counted() {
+        let mut history = filled(&["a", "b", "c"]);
+        let before = history.changes();
+        let _ = history.go_to(2);
+        history.set_all_past();
+        assert_eq!(history.changes(), before, "nothing in the list changed");
+        history.set_max_entries(2);
+        assert_eq!(
+            (labels(&history), history.cursor()),
+            (vec!["c".into(), "b".into()], None)
+        );
+        assert_ne!(history.changes(), before);
+        history.set_max_entries(0);
+        assert_eq!(labels(&history), ["c"]);
+        let mut last = history.changes();
+        for change in [
+            (|h| add(h, "c")) as fn(&mut History),
+            |h| {
+                let _ = h.go_to(0);
+                let _ = h.take();
+            },
+            |h| {
+                let top = h.top().map_or(0, Entry::id);
+                let _ = h.remove(top);
+            },
+            History::forget,
+            |h| {
+                h.clear();
+            },
+        ] {
+            change(&mut history);
+            assert_ne!(history.changes(), last);
+            last = history.changes();
+        }
     }
 
     #[test]

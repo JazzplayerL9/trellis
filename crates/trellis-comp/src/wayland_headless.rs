@@ -31,7 +31,6 @@
 //! only they get a frame callback per drawn frame; the others get one about once a second.
 
 use std::collections::HashMap;
-use std::os::unix::io::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -77,7 +76,6 @@ use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
-use smithay::wayland::selection::SelectionTarget;
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
 use smithay::wayland::session_lock::{
     LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
@@ -98,7 +96,7 @@ use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::{X11Wm, XWaylandClientData};
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_layer_shell,
+    delegate_compositor, delegate_dmabuf, delegate_layer_shell,
     delegate_output, delegate_seat, delegate_session_lock, delegate_shm, delegate_viewporter,
     delegate_xdg_decoration, delegate_xdg_shell, delegate_xwayland_shell,
 };
@@ -133,6 +131,7 @@ mod capture_protocol;
 mod chat_panel;
 mod client_cursor;
 mod clipboard_keeper;
+mod clipboard_list;
 #[doc(hidden)]
 pub use chat_panel::PointerLoss;
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
@@ -159,6 +158,7 @@ mod power_menu;
 mod power_press;
 mod scene;
 mod screen_power;
+mod selection_policy;
 mod selections;
 mod shm_store;
 mod show_desktop;
@@ -211,6 +211,9 @@ pub struct TrellisClientData {
     /// ([`HeadlessWaylandServer::enable_clipboard_keeper`]), which shares it with the server.
     /// See `clipboard_keeper`.
     clipboard_keeper: Option<Arc<clipboard_keeper::Connection>>,
+    /// Set only for the connection made for the window with the clipboard list, which gets it
+    /// as it is started. See `clipboard_list`.
+    clipboard_list: bool,
 }
 
 impl TrellisClientData {
@@ -367,6 +370,8 @@ pub struct HeadlessWaylandState {
     /// The channel to the clipboard keeper, once
     /// [`HeadlessWaylandServer::enable_clipboard_keeper`] was given it.
     keeper: Option<clipboard_keeper::KeeperLink>,
+    /// The selections as far as X11 programs have a part in them.
+    pub(crate) x11_selections: selections::X11Selections,
     seat_state: SeatState<Self>,
     seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
@@ -384,10 +389,6 @@ pub struct HeadlessWaylandState {
     pub(crate) x11_display: Option<String>,
     /// Our own X11 connection, for what Smithay's window manager does not read.
     pub(crate) x11_reader: Option<crate::xwayland_bridge::X11Reader>,
-    /// Bounded queue of Wayland-client paste requests targeting an X11 clipboard owner,
-    /// drained on the `XWayland` calloop thread inside [`crate::XWaylandRuntime::dispatch`]
-    /// so [`HeadlessWaylandState`] stays `Send`.
-    pub(crate) pending_x11_selection_sends: Vec<(SelectionTarget, String, OwnedFd)>,
     /// Virtual `HEADLESS-0` output handle kept alive for clients.
     pub(crate) output: Output,
     /// Logical output dimensions `(width, height)` (`physical / output_scale`).
@@ -551,6 +552,7 @@ impl HeadlessWaylandState {
             primary_selection_state: PrimarySelectionState::new::<Self>(dh),
             data_control_state: clipboard_keeper::new_data_control_state(dh),
             keeper: None,
+            x11_selections: selections::X11Selections::default(),
             seat_state,
             seat,
             keyboard,
@@ -564,7 +566,6 @@ impl HeadlessWaylandState {
             xwm: None,
             x11_display: None,
             x11_reader: None,
-            pending_x11_selection_sends: Vec::new(),
             output,
             output_size: (logical_width, logical_height),
             output_scale: scale,
@@ -741,6 +742,7 @@ impl HeadlessWaylandState {
         self.idle_tracker.last_input_activity = Instant::now();
         self.idle_tracker.lock_triggered = false;
         self.light_unlocked_screens();
+        self.settle_x11_selections();
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
         self.surface_dirty = true;
@@ -794,8 +796,10 @@ impl HeadlessWaylandState {
                 })
             })
         };
+        // While locked nobody is offered a selection, the lock screen neither.
         let focused_client = focus
             .as_ref()
+            .filter(|_| !self.session_locked)
             .and_then(|focus| self.display_handle.get_client(focus.surface().id()).ok());
         selections::set_selection_focus(&self.display_handle, &self.seat, focused_client);
 
@@ -2533,6 +2537,7 @@ impl WlrLayerShellHandler for HeadlessWaylandState {
         // (after `set_anchor`, `set_size`, and `set_exclusive_zone`) before sending configure.
         self.output.enter(surface.wl_surface());
         layer_shell::record_layer_namespace(&surface, &namespace);
+        clipboard_list::record_surface(&surface);
         debug!(%namespace, "registered wlr-layer-shell surface (awaiting initial commit)");
         self.layer_surfaces.push(surface);
     }
@@ -2654,7 +2659,6 @@ delegate_compositor!(HeadlessWaylandState);
 delegate_shm!(HeadlessWaylandState);
 delegate_dmabuf!(HeadlessWaylandState);
 delegate_viewporter!(HeadlessWaylandState);
-delegate_data_device!(HeadlessWaylandState);
 delegate_seat!(HeadlessWaylandState);
 delegate_output!(HeadlessWaylandState);
 delegate_xdg_shell!(HeadlessWaylandState);
@@ -2928,6 +2932,8 @@ pub struct HeadlessWaylandServer {
     power_menu: power_menu::PowerMenuLink,
     /// The list of shortcuts, while it is open.
     key_sheet: key_sheet::KeySheetLink,
+    /// The clipboard list ([`clipboard_list`]).
+    clipboard_list: clipboard_list::ClipboardListLink,
     power_press: power_press::ButtonLink,
     /// Tells logind whether the session is locked; live backends only.
     locked_hint: Option<LockedHint>,
@@ -3065,6 +3071,7 @@ impl HeadlessWaylandServer {
             locker_program: PathBuf::from("trellis-shell"),
             power_menu: power_menu::PowerMenuLink::default(),
             key_sheet: key_sheet::KeySheetLink::default(),
+            clipboard_list: clipboard_list::ClipboardListLink::default(),
             power_press: power_press::ButtonLink::default(),
             locked_hint: None,
         })
@@ -3256,11 +3263,18 @@ impl HeadlessWaylandServer {
             self.display.flush_clients()?;
             return Ok(Some(ActionOutcome::RelayoutRequired));
         }
+        if self.clipboard_list_takes_key(mods, key) {
+            self.display.flush_clients()?;
+            return Ok(Some(ActionOutcome::NoOp));
+        }
         let Some(action) = self.state.shortcuts.table.resolve(mods, key) else {
             return Ok(None);
         };
         if action != CompositorAction::ToggleKeySheet {
             self.close_key_sheet();
+        }
+        if !matches!(action, CompositorAction::ClipboardList { .. }) {
+            self.close_clipboard_list();
         }
         let moves_focus = action.moves_focus();
         let outcome = match action {
@@ -3314,6 +3328,7 @@ impl HeadlessWaylandServer {
             ActionOutcome::NightLightRequested(cmd) => self.state.apply_night_light(cmd),
             ActionOutcome::PowerMenuRequested => self.open_power_menu(),
             ActionOutcome::KeySheetRequested => self.toggle_key_sheet(),
+            ActionOutcome::ClipboardListRequested { older } => self.clipboard_list_tap(older),
             ActionOutcome::ShellSignal("toggle_ai_console") => self.toggle_chat_panel(),
             ActionOutcome::ShellSignal("talk_to_ai") => self.talk_to_chat_panel(),
             ActionOutcome::ShellSignal("safe_mode") => {
@@ -4483,6 +4498,7 @@ impl HeadlessWaylandServer {
         self.sync_chat_panel();
         self.sync_power_menu();
         self.sync_key_sheet();
+        self.sync_clipboard_list();
         self.take_layout_request();
         self.poll_stay_awake_trigger();
         self.state.tick_night_light();

@@ -3,16 +3,17 @@
 //! On Wayland a copy is a promise: the program that copied hands the data over only when
 //! another one pastes. When it closes, the promise is gone and the clipboard is empty. The
 //! keeper is a small process that reads each copy while its program lives and offers it
-//! again afterwards. The rules for the list of earlier copies, the base of the clipboard
-//! history, are here too ([`history`]); the keys and the surface that show the list and let
-//! the user walk through it and clear it are not built yet, and until they are the keeper
-//! holds one entry, the newest: nothing is kept that the user cannot see and remove.
+//! again afterwards. It also holds the list of earlier copies, which the user walks through
+//! with `Super+V`; the window that shows it is `trellis-shell --clipboard`.
 //!
 //! # What this crate owns
 //! - [`entry`]: the rules for one copy, as plain data without Wayland: which of the offered
 //!   types are kept, the size limit, the password hint, "cut" becoming "copy".
 //! - [`history`]: the list of entries: the same copy twice is one entry, walking through the
 //!   list reorders nothing, clearing overwrites, limits on entries and bytes.
+//! - [`label`] and [`picture`]: what the list shows of an entry, one line or a small picture.
+//! - [`offers`]: what the keeper offered as the clipboard, and whether it was accepted.
+//! - [`open_list`]: the socket to the window with the list, and what the user does there.
 //! - [`transfer`]: pipes that never block, with a size limit.
 //! - [`keeper`]: the Wayland client (`ext-data-control-v1`) and its loop.
 //! - [`channel`]: the private channel to the compositor that started the keeper.
@@ -30,13 +31,15 @@
 //! # Promises about what was copied
 //! - In memory only: nothing on disk, nothing in a log (log lines and `Debug` output hold
 //!   kinds and sizes, never content), nothing for the AI. No other program can ask the keeper
-//!   for anything; it has no socket of its own and no D-Bus name.
+//!   for anything; it has no socket of its own and no D-Bus name. The window with the list gets
+//!   its socket from the compositor, and one line of each entry.
 //! - A copy marked with the password hint (`x-kde-passwordManagerHint` = `secret`) is never
 //!   read beyond the hint. This cannot be switched off. A password copied from a program
 //!   that sets no hint cannot be told from other text.
-//! - What is kept is dropped when the session is locked, and when the clipboard is cleared on
-//!   purpose. Nothing is read while it is locked or in Privacy Blackout. (Under Trellis, which
-//!   says so on the channel.)
+//! - The current copy is dropped when the clipboard is cleared on purpose, all when the user
+//!   clears the list, and, with `[clipboard] clear_on_lock`, when the session is locked.
+//!   Nothing is read while it is locked or in Privacy Blackout. (Under Trellis, which says so on
+//!   the channel.)
 //! - Content is overwritten with zeros when it is dropped; the process writes no core dump
 //!   and cannot be read with a debugger by another program of the user; under Trellis it can
 //!   open no file and no socket. Content is locked in memory, out of swap, as far as the
@@ -81,6 +84,10 @@ pub mod channel;
 pub mod entry;
 pub mod history;
 pub mod keeper;
+pub mod label;
+pub mod offers;
+pub mod open_list;
+pub mod picture;
 pub mod shield;
 pub mod transfer;
 
@@ -90,11 +97,11 @@ use std::time::Duration;
 
 use channel::{Channel, ChannelError, News};
 use keeper::{KeeperError, Session};
+use trellis_proto::clipboard::KeeperOrder;
 
-/// How many entries [`run`] keeps: one, the newest, until the list can be seen and cleared by
-/// the user. Nothing is held that the user cannot find and remove. The list for a hundred
-/// ([`history::DEFAULT_ENTRIES`]) is ready for the day the keys and the surface exist.
-const ENTRIES_FOR_NOW: usize = 1;
+/// How many entries [`run`] keeps: one, the newest. The list is opened by Trellis's compositor;
+/// on another one the user could not find and remove what is held.
+const ENTRIES_WITHOUT_LIST: usize = 1;
 
 /// How long the keeper waits after a connection ended or failed, before the next one.
 const RETRY_EVERY: Duration = Duration::from_millis(500);
@@ -111,7 +118,7 @@ const TURN: Duration = Duration::from_millis(250);
 /// stays in memory and the socket is tried again every half second. A compositor that
 /// answers but does not offer clipboard control is tried again as well.
 pub fn run(socket: &Path, stop: &AtomicBool) {
-    let mut kept = history::History::new(ENTRIES_FOR_NOW, history::DEFAULT_BYTES);
+    let mut kept = history::History::new(ENTRIES_WITHOUT_LIST, history::DEFAULT_BYTES);
     let mut told = false;
     while !stop.load(Ordering::SeqCst) {
         match Session::connect(socket, &mut kept) {
@@ -153,15 +160,15 @@ pub fn run(socket: &Path, stop: &AtomicBool) {
 /// [`channel::ChannelError`] when the channel failed or speaks another version. The end of the
 /// session is no error.
 pub fn run_handed_over(channel: &Channel, stop: &AtomicBool) -> Result<(), ChannelError> {
-    let mut kept = history::History::new(ENTRIES_FOR_NOW, history::DEFAULT_BYTES);
-    let mut paused = false;
+    let mut kept = history::History::default();
+    let mut order = KeeperOrder::default();
     let mut next = None;
     while !stop.load(Ordering::SeqCst) {
         let Some(connection) = next.take() else {
             channel.wait(TURN)?;
             match channel.take() {
                 Ok(news) => {
-                    paused = news.paused.unwrap_or(paused);
+                    order = news.order.unwrap_or(order);
                     if news.forget {
                         kept.forget();
                     }
@@ -175,7 +182,8 @@ pub fn run_handed_over(channel: &Channel, stop: &AtomicBool) -> Result<(), Chann
         match Session::on(connection, &mut kept) {
             Ok(mut session) => {
                 session.obey(&News {
-                    paused: Some(paused),
+                    order: Some(order),
+                    paused_meanwhile: order.paused,
                     ..News::default()
                 });
                 tracing::info!("keeping the clipboard");
@@ -194,7 +202,7 @@ pub fn run_handed_over(channel: &Channel, stop: &AtomicBool) -> Result<(), Chann
                         Err(err) => break Some(err),
                     }
                 };
-                paused = session.paused();
+                order = session.order();
                 if let Some(reason) = ended {
                     tracing::info!(%reason, "connection ended; what is kept stays");
                 }

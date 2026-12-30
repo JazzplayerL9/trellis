@@ -1,5 +1,7 @@
-//! The private channel on which Trellis's compositor hands the keeper its Wayland connection
-//! and tells it when to pause and when to forget (see [`trellis_proto::clipboard`]).
+//! The private channel from Trellis's compositor to the keeper.
+//!
+//! The compositor hands the keeper its Wayland connection on it, and tells it when to pause,
+//! when to forget and what the user does with the list (see [`trellis_proto::clipboard`]).
 //!
 //! The keeper gets its end from the process that starts it and never opens anything itself.
 //! Whoever holds the other end decides, so it is close-on-exec everywhere but in the
@@ -14,7 +16,7 @@ use std::time::Duration;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
-use trellis_proto::clipboard::{KEEPER_ORDER_BYTES, KeeperOrder};
+use trellis_proto::clipboard::{KEEPER_MESSAGE_BYTES, KeeperMessage, KeeperOrder, ListOrder};
 
 /// Why nothing more comes from the channel. In every case the keeper ends.
 #[derive(Debug, thiserror::Error)]
@@ -33,12 +35,18 @@ pub enum ChannelError {
 /// Everything that waited on the channel, taken together.
 #[derive(Debug, Default)]
 pub struct News {
-    /// Whether to read copies from now on; `None` if no order came.
-    pub paused: Option<bool>,
+    /// How to behave from now on; `None` if no such order came. What is to be dropped is
+    /// below, as an earlier order may have asked for it.
+    pub order: Option<KeeperOrder>,
     /// Whether any of the orders was to pause, even if a later one ended it.
     pub paused_meanwhile: bool,
     /// Whether to drop what is kept.
     pub forget: bool,
+    /// Whether a program is clearing the clipboard on purpose.
+    pub cleared: bool,
+    /// What the user did with the list, in order, with the socket to its window for
+    /// [`ListOrder::Open`].
+    pub list: Vec<(ListOrder, Option<UnixStream>)>,
     /// The newest Wayland connection. An older one that waited too is closed: it belongs to a
     /// compositor that is gone.
     pub connection: Option<UnixStream>,
@@ -63,12 +71,16 @@ impl Channel {
 
     /// Takes everything that waits, without blocking.
     ///
+    /// Everything, even after a message that is not understood: the keeper ends then, and what
+    /// is left would end the one that is started next.
+    ///
     /// # Errors
     /// [`ChannelError`] when nothing more can come.
     pub fn take(&self) -> Result<News, ChannelError> {
         let mut news = News::default();
+        let mut understood = true;
         loop {
-            let mut message = [0_u8; KEEPER_ORDER_BYTES + 1];
+            let mut message = [0_u8; KEEPER_MESSAGE_BYTES + 1];
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
             let mut control = RecvAncillaryBuffer::new(&mut space);
             let received = recvmsg(
@@ -79,7 +91,8 @@ impl Channel {
             );
             let bytes = match received {
                 Ok(received) => received.bytes,
-                Err(Errno::AGAIN) => return Ok(news),
+                Err(Errno::AGAIN) if understood => return Ok(news),
+                Err(Errno::AGAIN) => return Err(ChannelError::NotUnderstood),
                 Err(Errno::INTR) => continue,
                 Err(Errno::CONNRESET) => return Err(ChannelError::Ended),
                 Err(err) => return Err(err.into()),
@@ -87,17 +100,23 @@ impl Channel {
             if bytes == 0 {
                 return Err(ChannelError::Ended);
             }
-            let order = KeeperOrder::from_bytes(message.get(..bytes).unwrap_or_default())
-                .ok_or(ChannelError::NotUnderstood)?;
-            news.paused = Some(order.paused);
-            news.paused_meanwhile |= order.paused;
-            news.forget |= order.forget;
+            let message = KeeperMessage::from_bytes(message.get(..bytes).unwrap_or_default());
+            let mut with = None;
             for part in control.drain() {
                 if let RecvAncillaryMessage::ScmRights(fds) = part {
-                    for fd in fds {
-                        news.connection = Some(UnixStream::from(fd));
-                    }
+                    with = fds.last().map(UnixStream::from);
                 }
+            }
+            match message {
+                None => understood = false,
+                Some(KeeperMessage::State(order)) => {
+                    news.order = Some(order);
+                    news.paused_meanwhile |= order.paused;
+                    news.forget |= order.forget;
+                    news.cleared |= order.cleared;
+                    news.connection = with.or(news.connection);
+                }
+                Some(KeeperMessage::List(order)) => news.list.push((order, with)),
             }
         }
     }
@@ -158,7 +177,7 @@ mod tests {
     fn what_waited_is_taken_together_and_the_newest_connection_wins() -> TestResult {
         let (compositor, keeper) = pair()?;
         let news = keeper.take()?;
-        assert_eq!((news.paused, news.forget), (None, false));
+        assert_eq!((news.order, news.forget), (None, false));
         assert!(news.connection.is_none());
 
         let (mut old, old_theirs) = UnixStream::pair()?;
@@ -166,17 +185,21 @@ mod tests {
         let forget = KeeperOrder {
             paused: true,
             forget: true,
+            cleared: true,
+            ..KeeperOrder::default()
         };
-        send(&compositor, &forget.to_bytes(), Some(&old_theirs))?;
-        send(
-            &compositor,
-            &KeeperOrder::default().to_bytes(),
-            Some(&new_theirs),
-        )?;
+        let last = KeeperOrder {
+            entries: 7,
+            ..KeeperOrder::default()
+        };
+        let state = |order| KeeperMessage::State(order).to_bytes();
+        send(&compositor, &state(forget), Some(&old_theirs))?;
+        send(&compositor, &state(last), Some(&new_theirs))?;
         drop((old_theirs, new_theirs));
         let news = keeper.take()?;
         // The last order says whether to pause; an order to forget is never lost.
-        assert_eq!((news.paused, news.forget), (Some(false), true));
+        assert_eq!(news.order, Some(last));
+        assert!(news.forget && news.cleared);
         assert!(news.paused_meanwhile, "the pause in between is lost");
         let mut connection = news.connection.ok_or("no connection came")?;
         new.write_all(b"x")?;
@@ -190,12 +213,44 @@ mod tests {
     }
 
     #[test]
+    fn messages_of_another_version_end_one_keeper_and_not_the_next() -> TestResult {
+        let (compositor, keeper) = pair()?;
+        for _ in 0..3 {
+            send(&compositor, &[1, 0], None)?;
+        }
+        assert!(matches!(keeper.take(), Err(ChannelError::NotUnderstood)));
+        assert_eq!(keeper.take()?.order, None, "the next keeper ends too");
+        Ok(())
+    }
+
+    #[test]
+    fn what_the_user_does_with_the_list_stays_in_order() -> TestResult {
+        let (compositor, keeper) = pair()?;
+        let (mut window, theirs) = UnixStream::pair()?;
+        let list = |order| KeeperMessage::List(order).to_bytes();
+        send(&compositor, &list(ListOrder::Open), Some(&theirs))?;
+        send(&compositor, &list(ListOrder::Older), None)?;
+        send(&compositor, &list(ListOrder::Take), None)?;
+        drop(theirs);
+        let news = keeper.take()?;
+        assert!(news.connection.is_none(), "a window is no compositor");
+        let orders: Vec<_> = news.list.iter().map(|(order, _)| *order).collect();
+        assert_eq!(orders, [ListOrder::Open, ListOrder::Older, ListOrder::Take]);
+        let mut list = news.list.into_iter().find_map(|(_, with)| with);
+        window.write_all(b"x")?;
+        let mut got = [0_u8; 1];
+        list.as_mut().ok_or("no socket")?.read_exact(&mut got)?;
+        assert_eq!(&got, b"x");
+        Ok(())
+    }
+
+    #[test]
     fn a_closed_channel_and_a_strange_message_end_it() -> TestResult {
         let (compositor, keeper) = pair()?;
-        send(&compositor, &[9, 0], None)?;
+        send(&compositor, &[9, 0, 0, 1, 0], None)?;
         assert!(matches!(keeper.take(), Err(ChannelError::NotUnderstood)));
         // Too long is not cut to something that is understood.
-        send(&compositor, &[1, 0, 0, 0], None)?;
+        send(&compositor, &[2, 0, 0, 1, 0, 0], None)?;
         assert!(matches!(keeper.take(), Err(ChannelError::NotUnderstood)));
         drop(compositor);
         keeper.wait(Duration::from_secs(10))?;

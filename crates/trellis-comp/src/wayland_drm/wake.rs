@@ -281,7 +281,9 @@ impl DrmRuntime {
             unsent_state: self.unsent_state,
             ai_action: self.ai_actions.is_busy(),
             chat_panel: self.server.chat_panel_needs_ticks(),
-            power_menu: self.server.power_menu_needs_ticks() || self.server.key_sheet_open(),
+            power_menu: self.server.power_menu_needs_ticks()
+                || self.server.key_sheet_open()
+                || self.server.clipboard_list_open(),
             window_drag: state.drag_needs_ticks(),
             night_light: state.night_light_fading() && self.active && !self.power.off,
             polling: self.wake.polling,

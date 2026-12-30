@@ -170,6 +170,8 @@ enabled = true                             # speak replies; choose the voice in 
 | `Super+Shift+W` | Hide all widgets, or bring them back |
 | `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |
 | `Super+S` / `Super+F1` | All these shortcuts as a list; type to search it, `Escape` closes it |
+| `Super+V` | What was copied before, as a list: arrows or `Super+V` to move, `Enter` to take one, type to search, `Delete` to drop one, `Shift+Delete` for all. Held and tapped on: let go to take |
+| `Super+Shift+V` | The same, from the oldest |
 | **Session** | |
 | `Super+Shift+P` | Privacy Blackout on or off |
 | `Super+Shift+L` | Lock |
@@ -223,7 +225,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Chat panel, AI desktop actions, undo | Used live with Claude; new |
 | Widgets made by the AI (`trellis-conjure`) | Used live with Claude; new |
 | Privacy Blackout, screenshots with `trellis-shot` | Checked on hardware |
-| What was copied stays when its program closes (`trellis-clip`) | Tested, not yet used on hardware; new |
+| What was copied stays when its program closes (`trellis-clip`), and the list of earlier copies on `Super+V` | Tested, not yet used on hardware; new |
 | AI memory | Tested, not yet used with a real model; new |
 | Power menu | Tested, not yet used on hardware; new |
 | Spoken replies (`trellis-speak`) | Used on hardware |
@@ -375,8 +377,9 @@ It does **not** stop other programs that are already running: a coding agent in 
 still read your files. It does not mute the microphone or cut the network, copy and paste between
 your apps keeps working, and what was already sent stays sent. (No program but Trellis's own clipboard
 keeper, `trellis-clip`, can watch the clipboard, and none can fake key presses, with or without
-Blackout. The keeper holds the newest copy in memory, so that it is still there when its program
-closes; it writes nothing to disk or to a log and gives nothing to the AI.)
+Blackout. The keeper holds the last 100 copies in memory, for the list on `Super+V`, and reads nothing
+during Blackout; it writes nothing to disk or to a log and gives nothing to the AI. While the screen
+is locked, copy and paste do not work at all.)
 
 **Limits you should know:**
 

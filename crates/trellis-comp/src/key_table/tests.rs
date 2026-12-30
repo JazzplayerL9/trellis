@@ -180,7 +180,27 @@ fn old_resolve_window_key(mods: KeyModifiers, key: KeySymbol) -> Option<WindowAc
 }
 
 /// The chords added since then, which had no meaning before.
-const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 5] = [
+const NEW: [(KeyModifiers, KeySymbol, CompositorAction); 9] = [
+    (
+        KeyModifiers::SUPER,
+        KeySymbol::Letter('v'),
+        CompositorAction::ClipboardList { older: true },
+    ),
+    (
+        KeyModifiers::SUPER,
+        KeySymbol::Letter('V'),
+        CompositorAction::ClipboardList { older: true },
+    ),
+    (
+        KeyModifiers::SUPER_SHIFT,
+        KeySymbol::Letter('v'),
+        CompositorAction::ClipboardList { older: false },
+    ),
+    (
+        KeyModifiers::SUPER_SHIFT,
+        KeySymbol::Letter('V'),
+        CompositorAction::ClipboardList { older: false },
+    ),
     (
         KeyModifiers::SUPER,
         KeySymbol::Letter('s'),

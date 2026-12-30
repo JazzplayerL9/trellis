@@ -14,7 +14,7 @@ use on the laptop, and `cargo mutants` and Miri on the parts listed under Sessio
 
 ## Active Work in Progress
 
-On branch `clipboard`: the clipboard keeper, see the newest log entry. Started or agreed:
+On branch `clipboard-list`: the list of earlier copies, see the newest log entry. Started or agreed:
 
 - 3D printers in workshop chats: in `dev`, tried against stand-ins only; guided set-up and slicing are not started
 - Daily-driver track, in this order: screenshots of an area; screen sharing; configurable keys and keyboard layouts; touch and gestures, then fractional scaling
@@ -84,14 +84,18 @@ On 2026-12-30, on the same laptop, `dev` at `44c0420`:
 - Night light through the display's gamma table: `trellis-night warm` and `trellis-night off`
 - Two browser videos on two workspaces keep the screen on; ending one of them does not end that
 
+Later on 2026-12-30, the packages of `66ab0f8` and `939da62`:
+
+- The tiling layouts by key (`Super+]`, `Super+[`), the list of layouts in the bar and the wheel on their picture
+- The list of shortcuts
+- The clipboard keeper: a copy stays after its program closed, and was dropped by a lock (the rule of that version)
+
 ### Not yet confirmed on hardware
 
 - The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)
-- The tiling layouts (`Super+]`, `Super+[`), their picture in the bar, and a layout switch with animations on
-- The list of shortcuts (`Super+S`, `Super+F1`)
-- The list of layouts in the bar (click on the layout's picture) and the wheel on the picture
 - Shortcuts for single layouts (`[keys.layouts]`), and `tag_layouts` changed while running
-- The clipboard keeper: a copy staying after its program closed, across a `trellis-reload`, gone after a lock and after `wl-copy --clear`
+- The clipboard keeper: a copy staying across a `trellis-reload` and, since the list, a lock; gone after `wl-copy --clear`
+- The clipboard list (`Super+V`): one tap and `Enter`, holding `Super` and tapping on, search, `Delete`, "Clear all", a copied picture; no copy and paste while locked
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
 - After a restart of the bar alone (`trellis-reload --shell`) every tray icon is back, and with KDE's `kded6` running too
@@ -99,7 +103,7 @@ On 2026-12-30, on the same laptop, `dev` at `44c0420`:
 - Typing into X11 programs other than games: a browser in X11 mode, Reaper and Wine
 - Programs other than browsers keeping the screen on while they play (Wayland or `org.freedesktop.ScreenSaver`)
 - Web lookups: a typed address, Stop, a spoken question refused
-- The stay-awake cup: click, menu, a time running out, across a reload
+- The stay-awake cup: click, menu, a time running out, across a reload; the third level (the screen stays on)
 - Moving the divider between tiles with the mouse works (2026-12-25), but not smoothly with Firefox
 - Floating windows: a click raises, places kept after `Super+T` and a reload; `Super+Shift+Space` floating one window and back; middle-click paste between Wayland and X11 programs; pointer lock in a real game, freed by Super; a clicked link raising the browser on another tag
 - Idle conversations across real sleep and a reload
@@ -191,6 +195,48 @@ Technical follow-ups:
 Newest first. One short entry per piece of work: what changed, what is not done, how it was
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
+
+### 2026-12-30 — Stay-awake keeps the screen on too (branch `chat-starter`)
+
+A third level, `screen`: as `sleep`, and an unlocked screen never goes dark by itself. The cup goes
+off, no idle lock, no sleep, screen on, off; `trellis-awake screen` and `toggle-screen`;
+`stay_awake_default = "screen"`. Commit `bac963c`.
+
+- Checked: the tables of `screen_power` for every level, a headless end-to-end test in
+  `screen_power_e2e`, the cup's icon at three scales. No key of its own. Not tried on hardware.
+
+### 2026-12-30 — Clipboard list (branch `clipboard-list`)
+
+`Super+V` shows the earlier copies (step 2 of the clipboard history). Decided by the user: the list
+survives locking, and copy and paste are off while locked.
+
+| Work | Checked | Commits |
+| :-- | :-- | :-- |
+| The keeper holds a list (`[clipboard] entries`, `enabled`, `clear_on_lock`) and serves it to a window; it may replace only an empty clipboard, its own offer, or what the user chose to replace: the race of the second review is gone. Nobody is offered or can set a selection while locked, X11 included | end to end with Wayland and X11 programs, headless | `1409d28` |
+| The window: `trellis-shell --clipboard`, one tap or hold and walk, search, `Delete`, "Clear all", small pictures; left out of captures | end-to-end tests with the real window and keeper, headless; looked at as a picture | `fc53181` |
+| X11 programs hear of a new selection at once. Before, a paste in an X11 program could find nothing until other X11 traffic came along (Smithay 0.7 does not flush the request); older than this branch | 48 runs under load without a failure, about 1 in 15 before | `f2dd9bd` |
+
+- Each new end-to-end test was seen failing with the code broken, by hand (two of them only after the
+  security review). Not caught by any test, as each is a second barrier: the list's own check for the
+  lock (locking turns on Privacy Blackout too) and the keeper's wait for the unlocking (the compositor
+  waits as well). mutants NOT RUN: asked not
+  to on this branch. `verify.sh` as a whole not run.
+- Not done: a program that got an offer before the lock can still ask a *living* program for its
+  content while locked (Smithay hands that through), and X11 programs can among themselves; the
+  window's memory can be swapped; pictures other than PNG have no small copy; the GPU path of
+  leaving the list out of captures has no end-to-end test. Not tried on hardware.
+- A `trellis-reload` is enough in a session that already runs a keeper: the old one does not understand
+  the new orders and ends, and the session starts the installed one (read in the code, not tried).
+  The copy it kept is lost then. In a session from before the keeper, log in once.
+- Security review of the list: "ship after fixes". Fixed: the window gets its Wayland connection as it
+  is started instead of looking for the socket; it is known by that and not by a namespace, so no other
+  program can hide from captures; text that comes with files is shown; a choice that the compositor
+  refuses changes nothing; clicks go by what was drawn; locking ends pastes under way; three small ones.
+  Documented only: hibernation writes the copies to disk. **Open:** any unsandboxed program of the
+  user can read windows' shared memory through `/proc/<pid>/fd` of `trellis-comp`; making it
+  non-dumpable is a step of its own, as it may affect `trellis-reload`. The other windows that
+  the compositor starts (power menu, list of shortcuts, chat) still connect by path.
+- Next: hardware.
 
 ### 2026-12-30 — Clipboard keeper (branch `clipboard`)
 

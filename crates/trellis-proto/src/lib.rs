@@ -45,6 +45,9 @@
 //!   `[ai.actions]` permission groups, and the audit-log entry.
 //! - **Power menu ([`power_menu`]):** the lines between the compositor and its power menu.
 //! - **Own shortcuts ([`keys`]):** the `[keys]` section and how a chord is written.
+//! - **Clipboard ([`clipboard`], [`clipboard_list`], [`clipboard_config`]):** what the compositor
+//!   tells the clipboard keeper, what the keeper and the window with its list say to each other,
+//!   and the settings.
 //! - **List of shortcuts ([`key_sheet`]):** what the compositor hands to the window that shows them.
 //! - **Installed applications ([`desktop_apps`]):** finding an application by desktop-file id.
 //!
@@ -67,6 +70,8 @@ pub mod chat_signal;
 pub mod claude_cli;
 pub mod clean_text;
 pub mod clipboard;
+pub mod clipboard_config;
+pub mod clipboard_list;
 pub mod clock;
 pub mod config;
 pub mod confirm;

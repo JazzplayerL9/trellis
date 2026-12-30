@@ -276,6 +276,36 @@ pub fn composite_frame_gles(
     privacy_border: (u32, RgbaColor),
     draw_cursor: bool,
 ) -> Result<SyncPoint, String> {
+    composite_scene_gles(
+        renderer,
+        target,
+        phys_size,
+        output_transform,
+        base_tex,
+        shm_cache,
+        state,
+        state.scene(),
+        privacy_active,
+        privacy_border,
+        draw_cursor,
+    )
+}
+
+/// [`composite_frame_gles`] with the scene to draw.
+#[allow(clippy::too_many_arguments)]
+fn composite_scene_gles(
+    renderer: &mut GlesRenderer,
+    target: &mut GlesTarget<'_>,
+    phys_size: Size<i32, Physical>,
+    output_transform: Transform,
+    base_tex: Option<&GlesTexture>,
+    shm_cache: &mut ShmTextureCache,
+    state: &HeadlessWaylandState,
+    scene: Vec<SceneNode<'_>>,
+    privacy_active: bool,
+    privacy_border: (u32, RgbaColor),
+    draw_cursor: bool,
+) -> Result<SyncPoint, String> {
     let full_rect: Rectangle<i32, Physical> = Rectangle::from_size(phys_size);
     let output = Rect {
         x: 0,
@@ -285,7 +315,7 @@ pub fn composite_frame_gles(
     };
     let locked = state.is_session_locked();
     shm_cache.look.prepare(renderer);
-    let scene = import_scene(renderer, shm_cache, state.scene());
+    let scene = import_scene(renderer, shm_cache, scene);
     let (cursor_tex, cursor_x, cursor_y) = shm_cache.get_or_upload_cursor(renderer, state)?;
     shm_cache.prune(|id| state.has_shm_buffer(id));
 
@@ -406,7 +436,7 @@ fn capture_texture(
 }
 
 /// Renders the whole output as it is on screen (same passes as [`composite_frame_gles`],
-/// without the Privacy Blackout frame) into an offscreen texture and reads it back.
+/// without the Privacy Blackout frame and the clipboard list) into an offscreen texture and reads it back.
 ///
 /// Callers must have checked that capture is allowed; this function only draws.
 ///
@@ -433,7 +463,7 @@ pub fn render_output_capture_gles(
             a: 0,
         },
     );
-    let sync = composite_frame_gles(
+    let sync = composite_scene_gles(
         renderer,
         &mut target,
         phys_size,
@@ -441,6 +471,7 @@ pub fn render_output_capture_gles(
         base_tex,
         shm_cache,
         state,
+        state.capture_scene(),
         false,
         no_border,
         draw_cursor,

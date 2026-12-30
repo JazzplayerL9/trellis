@@ -31,7 +31,8 @@ use trellis_proto::{Rect, WindowSummary, WmState};
 use super::layout_txn::{ClosingSnapshot, SnapshotContent};
 use super::{
     CapturedShmBuffer, DmabufSurfacePlacement, HeadlessWaylandState, build_dmabuf_placement,
-    layer_shell, shm_physical_size_from_states, subsurface_loc, xdg_geometry_offset,
+    clipboard_list, layer_shell, shm_physical_size_from_states, subsurface_loc,
+    xdg_geometry_offset,
 };
 use crate::headless_render::Framebuffer;
 use crate::look::motion::Pose;
@@ -264,6 +265,22 @@ impl HeadlessWaylandState {
         self.x11_menu_nodes(&mut nodes);
         self.popup_nodes(&look.for_popup(), &mut nodes);
         nodes.extend(layers);
+        nodes
+    }
+
+    /// [`Self::scene`] as screenshots, screen sharing and the AI get it: without the clipboard
+    /// list, which shows a line of everything that was copied. Only the window that this
+    /// compositor started for it is left out; no other program can hide something that way.
+    #[must_use]
+    pub fn capture_scene(&self) -> Vec<SceneNode<'_>> {
+        let private: Vec<ObjectId> = self
+            .layer_surfaces
+            .iter()
+            .filter(|surface| clipboard_list::is_the_list(surface))
+            .map(|surface| surface.wl_surface().id())
+            .collect();
+        let mut nodes = self.scene();
+        nodes.retain(|node| !node.surfaces.iter().any(|s| private.contains(&s.id)));
         nodes
     }
 
@@ -704,7 +721,12 @@ impl HeadlessWaylandState {
     /// Draws the scene's `wl_shm` surfaces onto `fb` without the pointer. Windows that only
     /// have GPU buffers are skipped (there are no pixels for the CPU to read).
     pub fn composite_shm_windows_only(&self, fb: &mut Framebuffer) {
-        for node in self.scene() {
+        Self::composite_shm_nodes(self.scene(), fb);
+    }
+
+    /// Draws the `wl_shm` surfaces of `nodes` onto `fb`.
+    pub(super) fn composite_shm_nodes(nodes: Vec<SceneNode<'_>>, fb: &mut Framebuffer) {
+        for node in nodes {
             if !node.surfaces.iter().any(SceneSurface::is_shm) {
                 continue;
             }

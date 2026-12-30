@@ -4052,6 +4052,7 @@ name = "trellis-clip"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "png",
  "rustix 1.1.6",
  "thiserror 2.0.21",
  "tracing",
@@ -4255,6 +4256,7 @@ dependencies = [
  "tracing-subscriber",
  "trellis-ai",
  "trellis-client",
+ "trellis-clip",
  "trellis-comp",
  "trellis-draw",
  "trellis-layout",
@@ -4267,6 +4269,7 @@ dependencies = [
  "trellis-tray",
  "vello_cpu",
  "wayland-client",
+ "wayland-protocols",
  "xkbcommon",
  "zbus",
 ]
