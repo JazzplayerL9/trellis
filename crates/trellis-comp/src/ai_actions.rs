@@ -60,8 +60,8 @@ use trellis_proto::desktop_apps::{InstalledApp, application_dirs, find_app};
 use trellis_proto::documents::DocumentStep;
 use trellis_proto::terminal_command::TerminalCommand;
 use trellis_proto::{
-    ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, DesktopAction,
-    LayoutKind, SupervisorEvent,
+    ActionError, ActionErrorCode, ActionGroup, ActionReport, ActionResult, DesktopAction, LayoutId,
+    SupervisorEvent,
 };
 
 use crate::autostart::{AppRunner as _, SystemdScopeRunner, escape_unit_component, session_env};
@@ -739,7 +739,7 @@ fn arrange(core: &mut CompositorCore, wanted: &Arrangement) -> ActionResult {
             master_count: Some(before.nmaster),
         })
     });
-    let note = if after.layout == LayoutKind::Tile {
+    let note = if after.layout == LayoutId::TILE {
         ""
     } else {
         " This tag is not in the tiling layout, so it shows once the user switches back to it."

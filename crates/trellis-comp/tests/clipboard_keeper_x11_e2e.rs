@@ -55,7 +55,8 @@ impl Fixture {
             std::env::temp_dir().join(format!("trellis-wl-cx-{}-{nanos}", std::process::id()));
         let mut server =
             HeadlessWaylandServer::bind_in_dir(&dir, DISPLAY, TrellisConfig::default(), 1280, 720)?;
-        let clip_socket = server.enable_clipboard_socket()?;
+        let (compositors_end, keepers_end) = trellis_comp::clipboard_process::keeper_channel()?;
+        server.enable_clipboard_keeper(compositors_end);
         let mut xwl = server.enable_xwayland(false).ok_or("no Xwayland")?;
         let x_display = server
             .wait_xwayland_ready(&mut xwl, Duration::from_secs(10))
@@ -71,7 +72,10 @@ impl Fixture {
             .spawn()?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        let keeper = std::thread::spawn(move || trellis_clip::run(&clip_socket, &flag));
+        let keeper = std::thread::spawn(move || {
+            let channel = trellis_clip::channel::Channel::new(keepers_end);
+            let _ = trellis_clip::run_handed_over(&channel, &flag);
+        });
         let mut fixture = Self {
             dir,
             server,

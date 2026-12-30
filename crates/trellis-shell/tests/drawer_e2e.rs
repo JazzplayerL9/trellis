@@ -398,7 +398,7 @@ impl Harness {
         self.lines("drawers").iter().any(|pid| {
             std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
                 stat.rsplit_once(')')
-                    .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+                    .is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
             })
         })
     }

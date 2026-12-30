@@ -37,6 +37,7 @@
 //! - [`gallery`]: the `Super+Shift+D` drawer (`--drawer`), the home of the user's widgets.
 //! - [`controls`]: programs the bar's pills start.
 //! - [`power_menu`]: the power button's menu (`--power-menu`), started by `trellis-comp`.
+//! - [`key_sheet`]: the list of keyboard shortcuts (`--keys`, `Super+S`), started by `trellis-comp`.
 //! - [`widgets`]: desktop widgets (`--widgets`), a resident process that runs sandboxed scripts
 //!   and draws them on the desktop.
 
@@ -47,6 +48,7 @@ pub mod controls;
 pub mod desktop_source;
 pub mod gallery;
 pub mod ipc_client;
+pub mod key_sheet;
 pub mod launcher;
 pub mod layer_shell;
 pub mod note_popup;

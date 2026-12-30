@@ -53,7 +53,10 @@ impl HeadlessWaylandState {
     pub fn base_frame(&self, privacy: PrivacyState, ai: AiStatusState) -> BaseFrame {
         let config = self.core.config();
         let mut wm = self.presented_wm_state();
-        let tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         wm.windows.retain(|w| {
             (w.tag_mask & tags) != 0
                 && !self.toplevels.values().any(|t| t.window_id == w.id)

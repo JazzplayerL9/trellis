@@ -1,4 +1,4 @@
-use trellis_proto::{LayoutKind, ProtoError, TrellisConfig};
+use trellis_proto::{LayoutId, ProtoError, TrellisConfig};
 
 use super::*;
 use crate::actions::{ActionOutcome, CompositorAction};
@@ -272,7 +272,7 @@ fn every_layout_covers_and_the_place_in_the_tiling_is_kept() -> Result<(), Proto
     let mut core = core()?;
     let (_, b, _) = (tiled(&mut core), tiled(&mut core), tiled(&mut core));
     core.focus_window(Some(b));
-    for layout in [LayoutKind::Tile, LayoutKind::Monocle, LayoutKind::Floating] {
+    for layout in [LayoutId::TILE, LayoutId::MONOCLE, LayoutId::FLOATING] {
         core.set_layout(layout);
         assert!(core.set_fullscreen(b, true));
         assert_eq!(geometry(&core, b), Some(SCREEN), "{layout:?}");

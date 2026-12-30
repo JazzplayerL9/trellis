@@ -19,7 +19,8 @@ that every part of the desktop reads the same file.
 The definitions, with every limit, are in
 [`crates/trellis-proto/src/config.rs`](../crates/trellis-proto/src/config.rs).
 
-Contents: [look](#look) · [day and night](#day-and-night) · [display](#display) ·
+Contents: [look](#look) · [day and night](#day-and-night) · [night light](#night-light) ·
+[display](#display) ·
 [bar](#bar) · [tiling](#tiling) · [input](#input) · [window rules](#window-rules) ·
 [launcher](#launcher) · [notifications](#notifications) · [system tray](#system-tray) ·
 [lock, screen and stay-awake](#lock-screen-and-stay-awake) · [startup programs](#startup-programs) ·
@@ -78,6 +79,42 @@ The two pictures fade into each other in the minute after sunrise or sunset, and
 switch halfway through. After a resume, or on a dark or locked screen, the change is immediate.
 Two crops of the same scene with the same width or height are lined up with each other.
 
+## Night light
+
+```toml
+[night_light]
+enabled = false                 # true: a warmer screen from sunset to sunrise
+temperature = 4500              # kelvin at night, 1700 to 6500; lower is warmer, 6500 changes nothing
+transition_minutes = 30         # 1 to 180
+```
+
+Day and night are those of `[theme.daylight]` above: the same sunset turns the wallpaper and
+starts the night light. From sunset the screen gets warmer for `transition_minutes`, from
+sunrise it gets cooler again for as long. Red is never reduced, so no value makes the screen
+dark; at 1700 K there is no blue left and half of the green.
+
+A changed `temperature` shows as soon as the file is saved, faded at about 1000 K a second
+and never switched. The same goes for everything else that moves the colour at once: the
+commands below, a laptop opened after sunset.
+
+| Command | Key | Effect |
+| :-- | :-- | :-- |
+| `trellis-night on` | `Super+Shift+N` | Follow the clock from now on, also if `enabled` is `false`. |
+| `trellis-night off` | the same key again | Neutral colours until `on`. |
+| `trellis-night pause` | | Neutral colours until the next morning. |
+| `trellis-night warm` | | The night's temperature now, until the next sunrise: for choosing one by day. |
+| `trellis-night status` | | What it is doing and what the screen is set to. |
+
+A command lasts for the session, also across `trellis-reload`; a new login starts from
+`enabled`, and so does a change of `enabled` in the file.
+
+With `trellis-comp --drm` the colour is set in the display's gamma table: screenshots and
+screen capture stay neutral, the lock screen is warm too, and an idle screen costs nothing. A
+display without a gamma table is drawn warm instead (`trellis-night status` says which), which
+costs a little on every frame. Logging out sets the screen back to neutral. After a crash of
+the compositor the screen stays warm until Trellis or another desktop starts. In a window on
+another desktop (`--nested`) the night light does nothing.
+
 ## Display
 
 ```toml
@@ -109,11 +146,61 @@ not hide the bar of a running `trellis-shell` yet.
 ```toml
 [tiling]
 mfact = 0.55                    # width of the master area, 0.1 to 0.9
-nmaster = 1                     # windows in the master area, 1 to 16
+nmaster = 1                     # windows in the master area, 0 to 16
+default_layout = "tile"         # the layout a workspace starts in; the names are in the table below
+column_count = 1                # columns beside the master area, 1 to 8 (rows in tile_bottom and tile_top)
+master_fill = "expand"          # masters without others: "expand" takes all the room, "keep" keeps their width in the middle
+layout_cycle = []               # what Super+] and Super+[ walk through, e.g. ["tile", "fair", "monocle"]; empty: all layouts
 inner_gap_px = 8                # 0 to 128
 outer_gap_px = 10
 enable_window_swallowing = true # an app started in a terminal takes the terminal's place
+new_window = "end"              # where a new tiled window goes: "end", "master" or "after_focused"
+
+[tiling.tag_layouts]            # other layouts for single tags, 1 to 9
+3 = "monocle"
+9 = "floating"
 ```
+
+`new_window` is the place of a new window in the order of the tiles: `"end"` puts it last,
+`"master"` first (it becomes the master and the others move down), `"after_focused"` right after
+the window that has the focus, if that one is tiled, on the same screen and shares a tag with the
+new one; otherwise last. Windows that do not open as tiles are not concerned: dialogs and other
+floating windows, scratchpads, and an app that takes its terminal's place. Windows that come
+back after a reload keep the order they had. Any other word is an error in the file.
+
+The keys that move the focus and the windows by direction (`Super` + arrow keys and the others
+in the [key table](../README.md#key-bindings)) need no settings. An arrow goes to the tile that
+shares part of the edge on that side; of several, to the one used last. Floating windows are
+reached when no tile is on that side, by where their middles lie. With one window at a time,
+left and up go to the previous window and right and down to the next. At the edge of a screen
+the arrow goes on to the screen beside it. The gaps may be as wide as `inner_gap_px` allows.
+
+A layout chosen with a key (`Super+T`, `Super+M`, `Super+F`, or `Super+]` and `Super+[` for the
+next and previous one) stays on that workspace until you
+log out, also over a reload, and wins over these settings. A name that is no layout is reported
+in the compositor's log and `tile` is used. `outer_gap_px` is what stays free at the edge of
+the screen and `inner_gap_px` what stays free between two windows; the master area's share is
+counted from the middle of the gap beside it.
+
+The layouts (`cargo run -p trellis-layout --example arrange -- fair 5` draws one as text):
+
+| Name | Bar | What it does |
+| :--- | :--- | :--- |
+| `tile` | `[]=` | Master windows on the left, the others in a column on the right. |
+| `tile_left`, `tile_bottom`, `tile_top` | `=[]` `TTT` `LLL` | The same with the others on the left, at the bottom or at the top. |
+| `center` | `\|M\|` | The master in the middle, the others alternating left and right. With fewer than two others it is `tile`. |
+| `fair`, `fair_horizontal` | `###` `===` | A grid in which every window has about the same room, filled column after column or row after row. |
+| `dwindle`, `spiral` | `[\]` `[@]` | Every window takes half of what the one before left, toward the bottom right corner or winding inward. |
+| `corner_nw`, `corner_ne`, `corner_sw`, `corner_se` | ``[`]`` `[']` `[,]` `[.]` | The master in that corner, the others in a column beside it and a row under or over it. |
+| `magnifier` | `[+]` | The focused window large in the middle, the others in strips behind it. |
+| `monocle` | `[M]` | One window at a time, as large as the work area. |
+| `fullscreen` | `[F]` | One window at a time, over the bar too, without gaps. |
+| `columns`, `rows` | `\|\|\|` `=-=` | All windows side by side, or one above the other. |
+| `floating` | `><>` | No tiling: every window keeps its place. |
+
+Names are forgiving: `Tile-Left`, `centre` and `max` (for `monocle`) are understood.
+`nmaster = 0` leaves out the master area: with `column_count = 3` that gives three equal
+columns. `fullscreen` does not cover the bar yet; until then it is `monocle` without gaps.
 
 A window is fullscreen when its program asks for it (a video, `F11`, a game) or with
 `Super+Shift+F`; there is nothing to configure. It covers the bar. Notifications, the volume
@@ -165,6 +252,17 @@ frame and its tag in the bar change to the `urgent` colour, and you stay where y
 A game or 3D program can keep the pointer in its window or in place. Press `Super` to get it back;
 click in the window to return it. The lock screen, a menu, the chat panel and switching windows free
 it too.
+
+### Keyboard shortcuts
+
+`Super+S` or `Super+F1` lists all shortcuts, grouped, in a window over the screen. Type to search
+by what they do or by key; `Escape`, the same shortcut or a click outside closes it. Another
+shortcut closes it too, and runs; one that chooses or moves a window has to be pressed again.
+What does not fit scrolls with the wheel, the arrow keys, `Page Up` and `Page Down`.
+
+The list comes from the running compositor, so it shows what is in effect: the terminal that
+opens, the launcher set in `[launcher] command`, and `Alt` in place of `Super` in a nested
+session. The shortcuts themselves cannot be changed yet.
 
 ### Power button
 
@@ -314,21 +412,25 @@ it. If the system refuses to block sleep, the cup shows an exclamation mark and 
 
 ## Clipboard
 
-What you copied stays when its program closes: `trellis-clip` (started with the session by
-`trellis-clip.service`) reads each copy and offers it again once its program is gone. There is
-nothing to set up and nothing to configure yet.
+What you copied stays when its program closes: `trellis-clip`, which the session starts by itself,
+reads each copy and offers it again once its program is gone. There is nothing to set up and nothing
+to configure yet.
 
 - It keeps the newest copy only, in memory. The list of earlier copies to walk through and to
   clear (`Super+V`) is not built yet, and until it is nothing older is held. Nothing is written to
-  disk or to a log, and the AI does not see it. After a `trellis-reload` the copy is still there; after the keeper itself was
-  restarted (`systemctl --user restart trellis-clip`) it starts empty, which is also how to clear it.
+  disk or to a log, and the AI does not see it. (A large picture may be swapped out, if the system
+  limits locked memory; see `ulimit -l`.)
+- After a `trellis-reload` the copy is still there. **Locking the screen drops it**, and nothing is
+  read while the screen is locked or in Privacy Blackout.
+- To clear it: `wl-copy --clear`. A program that clears the clipboard by itself, as password managers
+  do after some seconds, clears the kept copy too (not yet for X11 programs).
 - A copy that a password manager marks as secret (`x-kde-passwordManagerHint`, set by KeePassXC and
   others) is never read or kept. This cannot be switched off. A password copied from a program that
   sets no such mark cannot be told from other text.
 - Of one copy it keeps the text, HTML, links to files and one picture format, up to 16 MB together,
   and waits at most 5 seconds for a program to deliver them.
 - Files that were *cut* come back as *copied*: pasting a kept copy never moves files.
-- To do without it: `systemctl --user mask trellis-clip`. The clipboard then works as before.
+- It cannot be switched off yet.
 
 ## Startup programs
 
@@ -619,6 +721,17 @@ they are, hidden widgets run nothing, and one that is conjured or shown meanwhil
 hidden across `trellis-reload`, and are back after you log in again. Like all of Trellis' keys this
 one cannot be changed yet.
 
+`Super+Ctrl+D` shows the desktop. Pressed and let go of, it takes every window of the screen out
+of view, so that the widgets can be seen and used, and the next press brings the windows back,
+each where it was and with the focus where it was. While `Super+Ctrl` stay down, each further tap
+of `D` goes one step on instead: from the widgets to the bare wallpaper, then back to the windows,
+and round again. Letting go changes nothing, and the next press after that always goes back to the
+windows. Widgets hidden with `Super+Shift+W` are shown for the step with the widgets and hidden
+again after it. The bar stays. Nothing is minimised and no window changes: opening a window,
+going to a window or a tag, or a program that brings its window forward for you (a click on a
+link, a notification's button) ends it. Windows out of view get no input and draw at most once a
+second; a video in one keeps the screen on.
+
 With `step_aside`, floating widgets leave the screen once a window has covered all of it for a fifth
 of a second, and return 0.7 seconds after it no longer does. A window counts if it is fullscreen, or
 floating and as large as the screen. Only the screen that the widgets are on matters.
@@ -907,3 +1020,6 @@ These keys are accepted, but nothing uses them yet:
 
 Set `TRELLIS_PERF_LOG=1` in the environment of `trellis-comp --drm` to log every ten seconds how often it
 woke, how many frames it drew and how much it copied and uploaded.
+
+Set `TRELLIS_NIGHT_LIGHT_SHADER=1` there to have the [night light](#night-light) drawn instead of
+set in the display's gamma table, to try that way on a display that has one.

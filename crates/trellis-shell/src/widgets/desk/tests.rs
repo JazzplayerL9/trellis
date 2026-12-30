@@ -683,6 +683,53 @@ fn hidden_widgets_run_nothing_and_are_otherwise_as_they_were() -> TestResult {
 }
 
 #[test]
+fn looking_at_the_desktop_shows_hidden_widgets_and_forgets_nothing() -> TestResult {
+    let mut f = Fixture::new("peek")?;
+    let script = "refresh_every(1);\nui_label(format_time(\"%S\"))";
+    let clock = f.add("Clock", script)?;
+    let float = f.add("Float", "ui_label(1)")?;
+    act(&mut f, float, &Act::Float(true))?;
+    f.run(0);
+    let shown = |f: &Fixture| -> Vec<i64> {
+        let items = f.desk.items().iter();
+        items
+            .filter(|i| f.desk.is_shown(i))
+            .map(|i| i.widget.id)
+            .collect()
+    };
+    assert_eq!(f.desk.hide_all(), 2);
+    let hidden = f.desk.away().clone();
+    assert_eq!(shown(&f), Vec::<i64>::new());
+    assert_eq!(f.next(), None);
+
+    f.desk.set_peek(true);
+    assert_eq!(shown(&f), [clock, float]);
+    assert_eq!(*f.desk.away(), hidden, "they are still the hidden ones");
+    // A widget that is seen runs.
+    f.run(5000);
+    assert_eq!(f.text(clock), "10");
+    // One that makes way for a window still does, and one off the screen stays off it.
+    f.desk.set_aside(true);
+    assert_eq!(shown(&f), [clock]);
+    f.desk.set_aside(false);
+    act(&mut f, float, &Act::Close)?;
+    assert_eq!(shown(&f), [clock]);
+
+    f.desk.set_peek(false);
+    assert_eq!(shown(&f), Vec::<i64>::new());
+    assert!(f.desk.away().contains(&clock));
+    assert_eq!(f.next(), None);
+
+    // Nothing was hidden: looking changes nothing, before or after.
+    f.desk.bring_back();
+    f.desk.set_peek(true);
+    assert_eq!(shown(&f), [clock]);
+    f.desk.set_peek(false);
+    assert_eq!(shown(&f), [clock]);
+    Ok(())
+}
+
+#[test]
 fn only_floating_widgets_make_way() -> TestResult {
     let mut f = Fixture::new("aside")?;
     let float = f.add("Float", "refresh_every(1); ui_label(1)")?;

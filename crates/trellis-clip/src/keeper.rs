@@ -13,6 +13,13 @@
 //! - **The clipboard goes empty** (the program closed, or cleared it). The keeper offers the
 //!   newest entry, if that is the copy that was current, as the new owner. Programs paste from it as from any other.
 //! - **The keeper's own offer comes back** from the compositor: known by its mark, not read.
+//! - **The session is locked:** what is kept is dropped, a copy on its way in too, and nothing
+//!   is read until it is unlocked. **Privacy Blackout:** nothing is read; what was kept stays.
+//!   A copy made meanwhile is not read later either.
+//! - **The clipboard is cleared on purpose** (`wl-copy --clear`, a password manager after its
+//!   time is up): what is kept is dropped, so it does not come back. The compositor says so on
+//!   the channel; the protocol alone does not tell this from a program that closed, so on
+//!   another compositor the newest entry comes back.
 //! - **Another program copies:** the keeper's offer is cancelled and the new copy is read.
 
 use std::collections::VecDeque;
@@ -29,9 +36,9 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_offer_v1 as offer, ext_data_control_source_v1 as source,
 };
 
+use crate::channel::{Channel, ChannelError, News};
 use crate::entry::{
-    Entry, EntryBuilder, Kind, MAX_OFFERED_TYPES, MAX_TYPE_NAME, PASSWORD_HINT, has_password_hint,
-    hint_says_secret, is_own, types_to_keep,
+    Entry, EntryBuilder, Kind, OfferedTypes, PASSWORD_HINT, hint_says_secret, is_own, types_to_keep,
 };
 use crate::history::History;
 use crate::transfer::{ReadStep, Reading, Writing};
@@ -63,6 +70,9 @@ pub enum KeeperError {
     /// The connection broke.
     #[error("the connection to the compositor ended: {0}")]
     Lost(String),
+    /// The channel to the compositor that started this keeper is over, and so is the keeper.
+    #[error(transparent)]
+    Channel(#[from] ChannelError),
 }
 
 /// One type being read: its name, what it is (`None` for the password hint), and the pipe.
@@ -89,13 +99,9 @@ struct State {
     seat: Option<wl_seat::WlSeat>,
     device: Option<device::ExtDataControlDeviceV1>,
     /// Offers announced and not yet named as the selection, with their types so far.
-    announced: Vec<(offer::ExtDataControlOfferV1, Vec<String>)>,
+    announced: Vec<(offer::ExtDataControlOfferV1, OfferedTypes)>,
     copying: Option<Copying>,
     history: History,
-    /// Whether the newest entry is the current copy, the one to offer when the clipboard
-    /// goes empty. Not so after a copy that was not kept (a password, or one that never
-    /// arrived): then nothing is offered until the next copy.
-    current: bool,
     /// The keeper's own source while it owns the clipboard.
     owned: Option<source::ExtDataControlSourceV1>,
     pastes: Vec<(Writing, Instant)>,
@@ -103,9 +109,27 @@ struct State {
     handed_over: Vec<OwnedFd>,
     /// The compositor ended the device.
     finished: bool,
+    /// No copy is read: the session is locked, or in Privacy Blackout.
+    paused: bool,
 }
 
 impl State {
+    /// Follows the orders in `news`.
+    fn obey(&mut self, news: &News) {
+        self.paused = news.paused.unwrap_or(self.paused);
+        if (self.paused || news.forget)
+            && let Some(copying) = self.copying.take()
+        {
+            copying.offer.destroy();
+        }
+        if news.forget {
+            // The compositor takes the clipboard from the keeper itself, if it is the owner. A
+            // paste that comes before that gets nothing.
+            self.history.forget();
+            self.pastes.clear();
+        }
+    }
+
     /// The clipboard changed: `offer` is what it holds now.
     fn selection(&mut self, offer: Option<offer::ExtDataControlOfferV1>, qh: &QueueHandle<Self>) {
         if let Some(copying) = self.copying.take() {
@@ -121,21 +145,27 @@ impl State {
             .position(|(announced, _)| announced == &offer)
             .map(|at| self.announced.swap_remove(at).1)
             .unwrap_or_default();
-        if is_own(&types) {
+        // The mark alone proves nothing, any program can offer it: it is the keeper's own only
+        // while the keeper owns the clipboard.
+        if self.owned.is_some() && is_own(types.names()) {
             offer.destroy();
             return;
         }
         // A new copy by a program. The newest entry is of the past now, whatever becomes of
         // this one.
-        self.current = false;
+        self.history.set_all_past();
+        if self.paused {
+            offer.destroy();
+            return;
+        }
         let mut copying = Copying {
             offer,
-            queue: types_to_keep(&types).into(),
+            queue: types_to_keep(types.names()).into(),
             arriving: None,
             builder: EntryBuilder::default(),
             deadline: Instant::now() + COPY_TIME_LIMIT,
         };
-        if has_password_hint(&types) {
+        if types.has_password_hint() {
             copying.deadline = Instant::now() + HINT_TIME_LIMIT;
             copying.arriving =
                 self.ask_for(&copying.offer, PASSWORD_HINT.to_owned(), None, HINT_BYTES);
@@ -191,13 +221,7 @@ impl State {
         if let Some(entry) = copying.builder.finish() {
             tracing::debug!(kept = ?entry, "a copy was read");
             self.history.add(entry);
-            self.current = true;
         }
-    }
-
-    /// The entry that is the current copy, if the newest one is.
-    fn current_entry(&self) -> Option<&Entry> {
-        self.history.top().filter(|_| self.current)
     }
 
     /// Offers what is kept, as the owner of the clipboard, if there is something and it is
@@ -207,7 +231,7 @@ impl State {
             return;
         }
         let (Some(entry), Some(manager), Some(device)) =
-            (self.current_entry(), &self.manager, &self.device)
+            (self.history.current(), &self.manager, &self.device)
         else {
             return;
         };
@@ -222,7 +246,8 @@ impl State {
     /// A program pastes from the keeper.
     fn paste(&mut self, name: &str, fd: OwnedFd) {
         let Some(content) = self
-            .current_entry()
+            .history
+            .current()
             .and_then(|entry| entry.content_for(name))
         else {
             return;
@@ -355,7 +380,7 @@ impl Dispatch<device::ExtDataControlDeviceV1, ()> for State {
                     let (old, _) = state.announced.remove(0);
                     old.destroy();
                 }
-                state.announced.push((id, Vec::new()));
+                state.announced.push((id, OfferedTypes::default()));
             }
             device::Event::Selection { id } => state.selection(id, qh),
             // The keeper asked for the clipboard only; an offer for anything else is let go.
@@ -383,14 +408,12 @@ impl Dispatch<offer::ExtDataControlOfferV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         if let offer::Event::Offer { mime_type } = event
-            && mime_type.len() <= MAX_TYPE_NAME
             && let Some((_, types)) = state
                 .announced
                 .iter_mut()
                 .find(|(announced, _)| announced == offer)
-            && types.len() < MAX_OFFERED_TYPES
         {
-            types.push(mime_type);
+            types.note(mime_type);
         }
     }
 }
@@ -418,6 +441,22 @@ impl Dispatch<source::ExtDataControlSourceV1, ()> for State {
     }
 }
 
+/// Loads the Wayland library, for a process that can open no file later on
+/// ([`crate::shield::confine`]).
+///
+/// Depending on how the program was built, `libwayland-client` is opened with the first
+/// connection. So one is made here, to nobody.
+///
+/// # Errors
+/// [`KeeperError::Connect`] if the library cannot be loaded.
+pub fn load_wayland() -> Result<(), KeeperError> {
+    UnixStream::pair()
+        .map_err(|err| err.to_string())
+        .and_then(|(end, _)| Connection::from_socket(end).map_err(|err| err.to_string()))
+        .map(|_| ())
+        .map_err(KeeperError::Connect)
+}
+
 /// One connection of the keeper to a compositor.
 pub struct Session {
     conn: Connection,
@@ -436,27 +475,33 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    /// Connects to the Wayland socket at `socket` and starts following the clipboard.
-    /// `history` is what an earlier connection held; its newest entry is offered at once if
-    /// the clipboard is empty.
+    /// Connects to the Wayland socket at `socket`; otherwise as [`Self::on`].
     ///
     /// # Errors
-    /// [`KeeperError::Connect`] if the socket cannot be reached, [`KeeperError::NotOffered`]
-    /// if the compositor does not offer `ext-data-control-v1` on it (`history` is dropped then),
-    /// [`KeeperError::Lost`] if the connection breaks at once.
-    pub fn connect(socket: &Path, history: History) -> Result<Self, KeeperError> {
+    /// [`KeeperError::Connect`] if the socket cannot be reached, or as [`Self::on`].
+    pub fn connect(socket: &Path, history: &mut History) -> Result<Self, KeeperError> {
         let stream =
             UnixStream::connect(socket).map_err(|err| KeeperError::Connect(err.to_string()))?;
+        Self::on(stream, history)
+    }
+
+    /// Starts following the clipboard on a connected Wayland socket.
+    ///
+    /// `history` is what an earlier connection held; if its newest entry was the current copy,
+    /// it is offered at once when the clipboard is empty. It is taken only when the connection
+    /// stands: after an error it is still with the caller, for the next attempt.
+    ///
+    /// # Errors
+    /// [`KeeperError::NotOffered`] if the compositor does not offer `ext-data-control-v1`
+    /// here, [`KeeperError::Connect`] or [`KeeperError::Lost`] if the connection breaks at
+    /// once.
+    pub fn on(stream: UnixStream, history: &mut History) -> Result<Self, KeeperError> {
         let conn =
             Connection::from_socket(stream).map_err(|err| KeeperError::Connect(err.to_string()))?;
         let mut queue = conn.new_event_queue::<State>();
         let qh = queue.handle();
         let _registry = conn.display().get_registry(&qh, ());
-        let mut state = State {
-            current: !history.is_empty(),
-            history,
-            ..State::default()
-        };
+        let mut state = State::default();
         queue
             .roundtrip(&mut state)
             .map_err(|err| KeeperError::Lost(err.to_string()))?;
@@ -464,6 +509,7 @@ impl Session {
             return Err(KeeperError::NotOffered);
         };
         state.device = Some(manager.get_data_device(seat, &qh, ()));
+        state.history = std::mem::take(history);
         Ok(Self { conn, queue, state })
     }
 
@@ -474,6 +520,20 @@ impl Session {
     /// [`KeeperError::Lost`] when the connection is over; what is kept can be carried to the
     /// next one with [`Self::into_history`].
     pub fn turn(&mut self, wait: Duration) -> Result<(), KeeperError> {
+        self.turn_with(wait, None).map(|_| ())
+    }
+
+    /// As [`Self::turn`], and follows the orders on `channel`. Returns the next Wayland
+    /// connection if one came: the compositor of this one is gone, whether or not that has
+    /// been noticed here.
+    ///
+    /// # Errors
+    /// As [`Self::turn`], and [`KeeperError::Channel`] when the keeper should end.
+    pub fn turn_with(
+        &mut self,
+        wait: Duration,
+        channel: Option<&Channel>,
+    ) -> Result<Option<UnixStream>, KeeperError> {
         let lost = |err: &dyn std::fmt::Display| KeeperError::Lost(err.to_string());
         self.queue
             .dispatch_pending(&mut self.state)
@@ -486,7 +546,7 @@ impl Session {
         self.state.handed_over.clear();
 
         let Some(guard) = self.queue.prepare_read() else {
-            return Ok(());
+            return Ok(None);
         };
         let now = Instant::now();
         let wait = self
@@ -508,6 +568,9 @@ impl Session {
                     arriving.reading.fd(),
                     PollFlags::IN,
                 ));
+            }
+            if let Some(channel) = channel {
+                fds.push(PollFd::from_borrowed_fd(channel.fd(), PollFlags::IN));
             }
             for (writing, _) in &self.state.pastes {
                 fds.push(PollFd::from_borrowed_fd(writing.fd(), PollFlags::OUT));
@@ -532,11 +595,22 @@ impl Session {
         } else {
             drop(guard);
         }
+        // Before the events that were just read are looked at: the compositor sends an order
+        // before the change of the clipboard that it is about.
+        let next = match channel {
+            Some(channel) => {
+                let news = channel.take()?;
+                self.state.obey(&news);
+                news.connection
+            }
+            None => None,
+        };
         self.queue
             .dispatch_pending(&mut self.state)
             .map_err(|err| lost(&err))?;
         self.state.step_pipes(Instant::now());
-        self.flush()
+        self.flush()?;
+        Ok(next)
     }
 
     /// Sends what is waiting to go out. A full socket is not an error; the rest goes later.
@@ -561,13 +635,24 @@ impl Session {
     /// The kinds and sizes of the current copy, if it is kept. No content.
     #[must_use]
     pub fn kept_shape(&self) -> Option<Vec<(Kind, usize)>> {
-        self.state.current_entry().map(Entry::shape)
+        self.state.history.current().map(Entry::shape)
     }
 
     /// How many entries the list holds.
     #[must_use]
     pub const fn history_len(&self) -> usize {
         self.state.history.len()
+    }
+
+    /// Follows orders that came before this connection was made.
+    pub fn obey(&mut self, news: &News) {
+        self.state.obey(news);
+    }
+
+    /// Whether it reads no copies now.
+    #[must_use]
+    pub const fn paused(&self) -> bool {
+        self.state.paused
     }
 
     /// Ends the connection and hands out the list, for the next connection.

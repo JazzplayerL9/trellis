@@ -6,7 +6,8 @@
 //! keeper's, which drops a transfer when its time is up.
 //!
 //! Buffers never leave stale copies behind: they grow into a fresh allocation and zero the
-//! old one, and are zeroed when dropped.
+//! old one, and are zeroed when dropped. They are kept out of swap where the system allows
+//! ([`crate::shield::buffer`]).
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::rc::Rc;
@@ -38,7 +39,7 @@ fn append(buf: &mut Zeroizing<Vec<u8>>, chunk: &[u8]) {
     let needed = buf.len().saturating_add(chunk.len());
     if needed > buf.capacity() {
         let roomy = needed.max(buf.capacity().saturating_mul(2)).max(4096);
-        let mut bigger = Zeroizing::new(Vec::with_capacity(roomy));
+        let mut bigger = crate::shield::buffer(roomy);
         bigger.extend_from_slice(buf);
         *buf = bigger;
     }

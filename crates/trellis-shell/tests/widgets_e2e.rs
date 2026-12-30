@@ -474,6 +474,91 @@ fn a_blackout_or_a_lost_supervisor_hides_everything() -> TestResult {
     Ok(())
 }
 
+/// `Super+Ctrl+D` held and tapped on the real compositor, with the real widget process: widgets
+/// the user had hidden are there for the step that is about seeing the widgets, gone at the
+/// next, and hidden as before at the end, also when a reload of the widget process comes in
+/// between.
+#[test]
+fn showing_the_desktop_shows_hidden_widgets_for_one_step_and_hides_them_again() -> TestResult {
+    use trellis_comp::actions::{KeyModifiers, KeySymbol};
+    use trellis_proto::ShowDesktop;
+    use trellis_shell::gallery::wire::{Request, ask, socket_path};
+
+    let mut h = Harness::start("desktop")?;
+    h.add("Test", "ui_label(\"hello\")")?;
+    h.run()?;
+    assert!(wait_until(|| h.at(FIRST)));
+    let gone = |h: &Harness| h.pixel(FIRST.0 + 130, FIRST.1 + 4) == Some(EMPTY);
+    // What the compositor's bridge does in a session after every change.
+    let step = |h: &Harness| -> Result<ShowDesktop, Box<dyn std::error::Error>> {
+        let mut guard = h.srv.lock().map_err(|_| "poisoned")?;
+        guard.simulate_key(KeyModifiers::SUPER_CTRL, KeySymbol::Letter('d'))?;
+        // The letter goes up and Super+Ctrl stay down: every call is one more tap of one hold.
+        guard.inject_evdev_key(32, false)?;
+        let wm = guard.wm_state();
+        drop(guard);
+        let now = wm.outputs.first().map(|o| o.show_desktop);
+        let publish = IpcRequest::PublishWmState(wm);
+        let answer = h
+            .runtime
+            .block_on(h.broker.handle_request(ClientRole::Compositor, publish));
+        assert!(matches!(answer, IpcResponse::Ok), "{answer:?}");
+        now.ok_or_else(|| "no output".into())
+    };
+
+    // Shown widgets: there, gone with the wallpaper step, there again.
+    assert_eq!(step(&h)?, ShowDesktop::Widgets);
+    thread::sleep(Duration::from_millis(300));
+    assert!(h.at(FIRST));
+    assert_eq!(step(&h)?, ShowDesktop::Wallpaper);
+    assert!(gone(&h), "the compositor takes them out of view at once");
+    assert_eq!(step(&h)?, ShowDesktop::Off);
+    assert!(h.at(FIRST), "and shows them again at once");
+
+    // The user hides them (`Super+Shift+W`).
+    let display = h.dir.join("wayland-w");
+    let socket = socket_path(&h.dir, &display.to_string_lossy());
+    let look = Request::Look {
+        want: Vec::new(),
+        open: None,
+        scale: 1,
+    };
+    let said = ask(&socket, &Request::HideAll(Some(true)))?;
+    assert!(said.hidden, "{said:?}");
+    assert!(wait_until(|| gone(&h)));
+
+    assert_eq!(step(&h)?, ShowDesktop::Widgets);
+    assert!(
+        wait_until(|| h.at(FIRST)),
+        "hidden widgets are shown to be looked at"
+    );
+    assert!(ask(&socket, &look).is_ok_and(|reply| reply.hidden));
+    assert_eq!(step(&h)?, ShowDesktop::Wallpaper);
+    assert!(gone(&h));
+    // The widget process puts them away again behind that, so none shows on the way back.
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(step(&h)?, ShowDesktop::Off);
+    assert!(gone(&h));
+    thread::sleep(Duration::from_millis(500));
+    assert!(gone(&h), "they are hidden as they were");
+
+    // A new widget process in the middle of it (a reload) still knows what was hidden.
+    assert_eq!(step(&h)?, ShowDesktop::Widgets);
+    assert!(wait_until(|| h.at(FIRST)));
+    h.end();
+    assert!(wait_until(|| gone(&h)));
+    h.run()?;
+    assert!(
+        wait_until(|| h.at(FIRST)),
+        "still the step for looking at them"
+    );
+    let _ = step(&h)?;
+    assert_eq!(step(&h)?, ShowDesktop::Off);
+    assert!(wait_until(|| gone(&h)));
+    assert!(ask(&socket, &look).is_ok_and(|reply| reply.hidden));
+    Ok(())
+}
+
 #[test]
 fn a_still_widget_costs_nothing_and_a_broken_one_harms_no_other() -> TestResult {
     let mut h = Harness::start("idle")?;

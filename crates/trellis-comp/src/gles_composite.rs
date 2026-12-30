@@ -5,7 +5,8 @@
 //! ([`HeadlessWaylandState::scene`]): `wl_shm` surfaces through a per-surface texture cache and
 //! `zwp_linux_dmabuf_v1` surfaces zero-copy via `GlesRenderer::import_dmabuf`, each window with
 //! the corners, border and shadow of [`crate::look`]; then the Privacy Blackout frame and the
-//! software pointer cursor.
+//! software pointer cursor. [`TintPass`] is the night light's fallback: the finished frame once
+//! more, with its channels scaled.
 
 use std::collections::HashMap;
 
@@ -36,6 +37,9 @@ use crate::wayland_headless::{
 };
 
 mod shm_upload;
+mod tint;
+
+pub use tint::TintPass;
 
 /// Per-surface GPU texture cache for `wl_shm` windows and the software pointer cursor.
 ///

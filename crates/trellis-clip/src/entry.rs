@@ -77,21 +77,48 @@ pub fn is_own(offered: &[String]) -> bool {
     offered.iter().any(|ty| ty == OWN_MARK)
 }
 
-/// Whether an offer with these types carries the password hint, which must then be read
-/// before anything else.
-#[must_use]
-pub fn has_password_hint(offered: &[String]) -> bool {
-    offered.iter().any(|ty| ty == PASSWORD_HINT)
+/// The types of one offer, as they are announced one by one.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OfferedTypes {
+    names: Vec<String>,
+    password_hint: bool,
+}
+
+impl OfferedTypes {
+    /// Notes one type. Names beyond [`MAX_OFFERED_TYPES`] or longer than [`MAX_TYPE_NAME`] are
+    /// ignored, but the password hint is noted wherever in the offer it stands: a long list in
+    /// front of it must not hide it.
+    pub fn note(&mut self, name: String) {
+        if name == PASSWORD_HINT {
+            self.password_hint = true;
+        }
+        if self.names.len() < MAX_OFFERED_TYPES && name.len() <= MAX_TYPE_NAME {
+            self.names.push(name);
+        }
+    }
+
+    /// The names that are listened to.
+    #[must_use]
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// Whether the offer carries the password hint, which must then be read before anything
+    /// else.
+    #[must_use]
+    pub const fn has_password_hint(&self) -> bool {
+        self.password_hint
+    }
 }
 
 /// Whether the hint marks the copy as secret. `content` is what was read of the hint, `None`
 /// if it could not be read in time.
 ///
 /// Only a hint that was read and clearly says something else than `secret` lets the copy be
-/// kept: a hint that could not be read counts as secret.
+/// kept: a hint that could not be read, or says nothing, counts as secret.
 #[must_use]
 pub fn hint_says_secret(content: Option<&[u8]>) -> bool {
-    content.is_none_or(|bytes| bytes.trim_ascii() == b"secret")
+    content.is_none_or(|bytes| matches!(bytes.trim_ascii(), b"" | b"secret"))
 }
 
 /// Which of the offered types are read and kept, in the order of reading: one name for plain
@@ -119,25 +146,49 @@ pub fn types_to_keep(offered: &[String]) -> Vec<(String, Kind)> {
     keep
 }
 
+/// The first line of a list of files that older Nautilus versions put into plain text; the
+/// next line says `copy` or `cut`.
+const NAUTILUS_MARK: &[u8] = b"x-special/nautilus-clipboard";
+
+/// The first line of `data` and what follows it, line break included.
+fn first_line(data: &[u8]) -> (&[u8], &[u8]) {
+    let end = data
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(data.len());
+    data.split_at_checked(end).unwrap_or((data, &[]))
+}
+
 /// Turns "cut" into "copy": pasting a kept entry must never move files, least of all a
-/// second time.
+/// second time. Spaces and line breaks around the word do not hide it.
 fn cut_becomes_copy(kind: Kind, data: &mut Zeroizing<Vec<u8>>) {
-    match kind {
-        Kind::GnomeFiles => {
-            if data.starts_with(b"cut\n") || data.as_slice() == b"cut" {
-                let mut copy = Zeroizing::new(Vec::with_capacity(data.len().saturating_add(1)));
-                copy.extend_from_slice(b"copy");
-                copy.extend_from_slice(data.get(3..).unwrap_or_default());
-                *data = copy;
+    let copied = match kind {
+        Kind::GnomeFiles | Kind::Text => {
+            let (first, after) = first_line(data.trim_ascii_start());
+            let marked = first.trim_ascii() == NAUTILUS_MARK;
+            let (word, rest) = if marked {
+                first_line(after.trim_ascii_start())
+            } else {
+                (first, after)
+            };
+            // Plain text without the mark is text, whatever it starts with.
+            if word.trim_ascii() != b"cut" || (kind == Kind::Text && !marked) {
+                return;
             }
-        }
-        Kind::KdeCut => {
-            if data.as_slice() == b"1" {
-                *data = Zeroizing::new(b"0".to_vec());
+            let room = data.len().saturating_add(2);
+            let mut copy = crate::shield::buffer(room);
+            if marked {
+                copy.extend_from_slice(NAUTILUS_MARK);
+                copy.push(b'\n');
             }
+            copy.extend_from_slice(b"copy");
+            copy.extend_from_slice(rest);
+            copy
         }
-        Kind::Text | Kind::Html | Kind::UriList | Kind::Picture => {}
-    }
+        Kind::KdeCut if data.trim_ascii() == b"1" => Zeroizing::new(b"0".to_vec()),
+        Kind::KdeCut | Kind::Html | Kind::UriList | Kind::Picture => return,
+    };
+    *data = copied;
 }
 
 /// One kept type of a copy.
@@ -396,15 +447,74 @@ mod tests {
 
     #[test]
     fn the_hint_counts_as_secret_unless_it_clearly_says_otherwise() {
-        assert!(has_password_hint(&names(&["text/plain", PASSWORD_HINT])));
-        assert!(!has_password_hint(&names(&["text/plain"])));
-        assert!(!has_password_hint(&names(&["x-kde-passwordmanagerhint"])));
         assert!(hint_says_secret(Some(b"secret")));
         assert!(hint_says_secret(Some(b"secret\n")));
         assert!(hint_says_secret(None));
         assert!(!hint_says_secret(Some(b"public")));
-        assert!(!hint_says_secret(Some(b"")));
+        assert!(hint_says_secret(Some(b"")), "an empty hint says nothing");
+        assert!(hint_says_secret(Some(b" \n")));
         assert!(!hint_says_secret(Some(b"secrets")));
+    }
+
+    #[test]
+    fn the_password_hint_is_noted_wherever_it_stands() {
+        let noted = |list: &[String]| {
+            let mut offered = OfferedTypes::default();
+            for name in list {
+                offered.note(name.clone());
+            }
+            offered
+        };
+        assert!(noted(&names(&["text/plain", PASSWORD_HINT])).has_password_hint());
+        assert!(!noted(&names(&["text/plain"])).has_password_hint());
+        assert!(!noted(&names(&["x-kde-passwordmanagerhint"])).has_password_hint());
+
+        // Behind more types than are listened to.
+        let mut long: Vec<String> = (0..MAX_OFFERED_TYPES).map(|n| format!("a/{n}")).collect();
+        long.push(PASSWORD_HINT.to_owned());
+        let offered = noted(&long);
+        assert!(offered.has_password_hint());
+        assert_eq!(offered.names().len(), MAX_OFFERED_TYPES);
+
+        // A name that is too long is ignored; one as long as allowed is not.
+        let edge = "x".repeat(MAX_TYPE_NAME);
+        let offered = noted(&[format!("{edge}x"), edge.clone()]);
+        assert_eq!(offered.names(), [edge]);
+    }
+
+    #[test]
+    fn a_cut_is_found_behind_spaces_and_in_the_plain_text_of_old_nautilus() {
+        let kept = |kind, text: &str| {
+            let mut data = bytes(text);
+            cut_becomes_copy(kind, &mut data);
+            String::from_utf8_lossy(&data).into_owned()
+        };
+        let old = "x-special/nautilus-clipboard\ncut\nfile:///a\n";
+        let copied = "x-special/nautilus-clipboard\ncopy\nfile:///a\n";
+        assert_eq!(kept(Kind::Text, old), copied);
+        assert_eq!(kept(Kind::GnomeFiles, old), copied);
+        assert_eq!(kept(Kind::Text, copied), copied);
+        assert_eq!(
+            kept(
+                Kind::Text,
+                "x-special/nautilus-clipboard\r\ncut\r\nfile:///a"
+            ),
+            "x-special/nautilus-clipboard\ncopy\nfile:///a"
+        );
+        assert_eq!(kept(Kind::GnomeFiles, "cut"), "copy");
+        assert_eq!(
+            kept(Kind::GnomeFiles, "\n cut \nfile:///a"),
+            "copy\nfile:///a"
+        );
+        assert_eq!(kept(Kind::GnomeFiles, "cute\nfile:///a"), "cute\nfile:///a");
+        assert_eq!(kept(Kind::KdeCut, "1\n"), "0");
+        assert_eq!(kept(Kind::KdeCut, "0"), "0");
+        // Text about cutting is only text.
+        assert_eq!(kept(Kind::Text, "cut\nhere"), "cut\nhere");
+        assert_eq!(
+            kept(Kind::Text, "see x-special/nautilus-clipboard\ncut\n"),
+            "see x-special/nautilus-clipboard\ncut\n"
+        );
     }
 
     #[test]
