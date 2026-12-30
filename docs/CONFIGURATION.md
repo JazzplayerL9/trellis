@@ -435,6 +435,33 @@ login stay-awake starts from `stay_awake_default`. Clicking the cup or picking a
 menu keeps a time that is running; the keys and `trellis-awake on` or `sleep` without `--for` end
 it. If the system refuses to block sleep, the cup shows an exclamation mark and says so.
 
+## Clipboard
+
+What you copied stays when its program closes: `trellis-clip`, which the session starts by itself,
+reads each copy and offers it again once its program is gone. There is nothing to set up and nothing
+to configure yet.
+
+- It keeps the newest copy only, in memory. The list of earlier copies to walk through and to
+  clear (`Super+V`) is not built yet, and until it is nothing older is held. Nothing is written to
+  disk or to a log, and the AI does not see it. (A large picture may be swapped out, if the system
+  limits locked memory; see `ulimit -l`.)
+- After a `trellis-reload` the copy is still there. **Locking the screen drops it**, and nothing is
+  read while the screen is locked or in Privacy Blackout.
+- To clear it: `wl-copy --clear`. A program that clears the clipboard by itself, as password managers
+  do after some seconds, clears the kept copy too. Not yet for X11 programs: what they clear comes
+  back.
+- Rarely, a copy made in the very moment another program closes is replaced by that program's copy.
+  Copy again then.
+- It relies on `kernel.yama.ptrace_scope` being 1 or more (the default on Arch). At 0, any of your
+  programs can look into the others, and so read the clipboard too.
+- A copy that a password manager marks as secret (`x-kde-passwordManagerHint`, set by KeePassXC and
+  others) is never read or kept. This cannot be switched off. A password copied from a program that
+  sets no such mark cannot be told from other text.
+- Of one copy it keeps the text, HTML, links to files and one picture format, up to 16 MB together,
+  and waits at most 5 seconds for a program to deliver them.
+- Files that were *cut* come back as *copied*: pasting a kept copy never moves files.
+- It cannot be switched off yet.
+
 ## Startup programs
 
 ```toml

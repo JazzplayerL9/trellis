@@ -66,6 +66,7 @@ pub mod chat_presence;
 pub mod chat_signal;
 pub mod claude_cli;
 pub mod clean_text;
+pub mod clipboard;
 pub mod clock;
 pub mod config;
 pub mod confirm;

@@ -132,8 +132,10 @@ mod buffer_ingest;
 mod capture_protocol;
 mod chat_panel;
 mod client_cursor;
+mod clipboard_keeper;
 #[doc(hidden)]
 pub use chat_panel::PointerLoss;
+use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 mod command_terminal;
 mod content;
 mod daylight_state;
@@ -203,6 +205,10 @@ pub struct TrellisClientData {
     /// ([`HeadlessWaylandServer::enable_capture_socket`]); the capture globals' `can_view`
     /// filters check it. It is fixed when the connection is accepted and never changes.
     capture_trusted: bool,
+    /// Set only for the connection made for the clipboard keeper
+    /// ([`HeadlessWaylandServer::enable_clipboard_keeper`]), which shares it with the server.
+    /// See `clipboard_keeper`.
+    clipboard_keeper: Option<Arc<clipboard_keeper::Connection>>,
 }
 
 impl TrellisClientData {
@@ -217,7 +223,12 @@ impl TrellisClientData {
 
 impl ClientData for TrellisClientData {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        if let Some(connection) = &self.clipboard_keeper {
+            connection.ended();
+        }
+        clipboard_keeper::note_client_gone();
+    }
 }
 
 /// RGBA8 pixel snapshot captured from a committed client `wl_shm` buffer.
@@ -350,6 +361,10 @@ pub struct HeadlessWaylandState {
     _viewporter_state: ViewporterState,
     data_device_state: DataDeviceState,
     primary_selection_state: PrimarySelectionState,
+    data_control_state: clipboard_keeper::DataControlState,
+    /// The channel to the clipboard keeper, once
+    /// [`HeadlessWaylandServer::enable_clipboard_keeper`] was given it.
+    keeper: Option<clipboard_keeper::KeeperLink>,
     seat_state: SeatState<Self>,
     seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
@@ -432,7 +447,7 @@ pub struct HeadlessWaylandState {
     /// Tracks `ext-idle-notify-v1` subscriptions and inactivity auto-lock state (`Send`-safe).
     idle_tracker: IdleTracker,
     /// `zwp_idle_inhibit_manager_v1` global (kept alive for clients).
-    _idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
+    _idle_inhibit_state: IdleInhibitManagerState,
     /// Surfaces with a live `zwp_idle_inhibitor_v1` (one entry per inhibitor; see the
     /// `idle_inhibit` submodule).
     idle_inhibitors: Vec<WlSurface>,
@@ -517,8 +532,6 @@ impl HeadlessWaylandState {
         let xdg_shell_state = XdgShellState::new::<Self>(dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(dh, |_client| true);
         let _idle_notifier_global = dh.create_global::<Self, ExtIdleNotifierV1, _>(2, ());
-        let idle_inhibit_state =
-            smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
         let capture = capture_protocol::CaptureProtocolState::new(dh);
 
         let output = create_headless_output(dh, phys_width, phys_height, scale);
@@ -534,6 +547,8 @@ impl HeadlessWaylandState {
             _viewporter_state: ViewporterState::new::<Self>(dh),
             data_device_state: DataDeviceState::new::<Self>(dh),
             primary_selection_state: PrimarySelectionState::new::<Self>(dh),
+            data_control_state: clipboard_keeper::new_data_control_state(dh),
+            keeper: None,
             seat_state,
             seat,
             keyboard,
@@ -577,7 +592,7 @@ impl HeadlessWaylandState {
             confirmed_lock: None,
             lock_surface_committed: false,
             idle_tracker: IdleTracker::new(),
-            _idle_inhibit_state: idle_inhibit_state,
+            _idle_inhibit_state: IdleInhibitManagerState::new::<Self>(dh),
             idle_inhibitors: Vec::new(),
             screensaver: None,
             stay_awake: crate::stay_awake::StayAwake::default(),
@@ -2573,6 +2588,7 @@ impl SessionLockHandler for HeadlessWaylandState {
         // Engage compositor-authoritative screen-lock Privacy Blackout BEFORE confirming lock.
         let _ = self.core.privacy_gate_mut().set_screen_locked(true);
         self.session_locked = true;
+        self.tell_keeper(false);
         // The lock screen gets its full time lit, however long the idle time that led here.
         self.screen.restart_idle(Instant::now());
         self.lock_surface_committed = false;
@@ -4449,6 +4465,9 @@ impl HeadlessWaylandServer {
             }
         }
         let _ = self.display.dispatch_clients(&mut self.state)?;
+        self.state.tell_keeper(false);
+        self.connect_clipboard_keeper();
+        self.drop_copies_of_closed_programs();
         self.state.tick_layout_transaction(Instant::now());
         self.state.resolve_pending_unlock();
         if let Some(hint) = &mut self.locked_hint {

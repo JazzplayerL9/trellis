@@ -15,6 +15,7 @@
 //!   submodule; the `perf` submodule logs what the loop costs (`TRELLIS_PERF_LOG=1`).
 
 use std::collections::{HashMap, HashSet};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1324,8 +1325,17 @@ fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
 struct DrmSocket<'a> {
     runtime_dir: &'a Path,
     wayland_display: &'a str,
-    /// Socket held by `trellis-comp --session` (survives reloads), or `None` to bind our own.
-    inherited_listener: Option<UnixListener>,
+    inherited: Inherited,
+}
+
+/// What `trellis-comp --session`, which outlives every reload, hands to each compositor.
+#[derive(Debug, Default)]
+pub struct Inherited {
+    /// The Wayland socket, or `None` to bind our own.
+    pub listener: Option<UnixListener>,
+    /// The channel to the clipboard keeper ([`crate::clipboard_process`]), or `None` for a
+    /// session without one.
+    pub clip_channel: Option<OwnedFd>,
 }
 
 /// Deterministic primary output (sets the logical size and `HiDPI` scale): the built-in panel
@@ -1372,7 +1382,7 @@ fn initialize_wayland_for_drm(
     let DrmSocket {
         runtime_dir,
         wayland_display,
-        inherited_listener,
+        inherited,
     } = socket;
     let (primary_w, primary_h, mm_w, mm_h) = primary_output(outputs)
         .map_or((1920, 1080, 0, 0), |o| {
@@ -1387,7 +1397,7 @@ fn initialize_wayland_for_drm(
         primary_h, mm_w, mm_h, output_scale, "selected DRM HiDPI output scale"
     );
 
-    let mut server = match inherited_listener {
+    let mut server = match inherited.listener {
         // Socket held by `trellis-comp --session`: it survives this compositor's reloads.
         Some(listener) => HeadlessWaylandServer::from_listener(
             runtime_dir,
@@ -1415,6 +1425,10 @@ fn initialize_wayland_for_drm(
     server.set_capture_rendering(CaptureRendering::Backend);
     if let Err(err) = server.enable_capture_socket() {
         warn!(error = %err, "screen capture socket unavailable");
+    }
+    // The clipboard keeper (`trellis-clip`), started by the wrapper.
+    if let Some(channel) = inherited.clip_channel {
+        server.enable_clipboard_keeper(channel);
     }
     let xwayland = server.start_xwayland(true, Duration::from_millis(600));
 
@@ -1465,7 +1479,7 @@ pub fn run_drm_session(
     wayland_display: &str,
     config: &TrellisConfig,
     scale_override: Option<u32>,
-    inherited_listener: Option<UnixListener>,
+    inherited: Inherited,
 ) -> Result<SessionExit, DrmBackendError> {
     let power_button =
         power_button::ButtonState::start(runtime_dir, config.input.power_button_menu);
@@ -1506,7 +1520,7 @@ pub fn run_drm_session(
         DrmSocket {
             runtime_dir,
             wayland_display,
-            inherited_listener,
+            inherited,
         },
         config,
         main_device,
