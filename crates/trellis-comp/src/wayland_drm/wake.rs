@@ -91,7 +91,8 @@ pub(super) struct TickActivity {
     pub(super) ai_action: bool,
     /// The chat panel is closing or being told the privacy state.
     pub(super) chat_panel: bool,
-    /// The power menu is open, or an action chosen in it is under way.
+    /// The power menu or the list of shortcuts is open, or an action chosen in the menu is under
+    /// way.
     pub(super) power_menu: bool,
     /// A window is dragged with the mouse, or its client has yet to answer the last step.
     pub(super) window_drag: bool,
@@ -280,7 +281,7 @@ impl DrmRuntime {
             unsent_state: self.unsent_state,
             ai_action: self.ai_actions.is_busy(),
             chat_panel: self.server.chat_panel_needs_ticks(),
-            power_menu: self.server.power_menu_needs_ticks(),
+            power_menu: self.server.power_menu_needs_ticks() || self.server.key_sheet_open(),
             window_drag: state.drag_needs_ticks(),
             night_light: state.night_light_fading() && self.active && !self.power.off,
             polling: self.wake.polling,

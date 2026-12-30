@@ -1,11 +1,6 @@
-//! The keys that choose and move windows: what they are called as actions, and which chords
-//! they have.
-//!
-//! One table, [`WINDOW_KEYS`], says it all; [`resolve_window_key`] reads it, the README lists
-//! it, and tests hold the three together. The actions are ordinary [`CompositorAction`]s
-//! (`CompositorAction::Window(..)`), so a later key-binding setting can give them other keys.
-//! They are consulted only for chords that have no other meaning, so none of them can take a
-//! key away from an older binding.
+//! What the keys do that choose and move windows. Which chords they have is in
+//! [`crate::key_table`], with all others. The actions are ordinary [`CompositorAction`]s
+//! (`CompositorAction::Window(..)`).
 //!
 //! What each one does is in `workspace::window_keys` (the windows) and
 //! `wayland_headless::window_keys` (when they may run, and what the keyboard sees).
@@ -22,7 +17,6 @@
 //!
 //! [`CompositorAction`]: crate::actions::CompositorAction
 
-use crate::actions::{KeyModifiers, KeySymbol};
 use crate::direction::Direction;
 
 /// Something the keyboard does to the focused window, or to which window that is.
@@ -65,106 +59,13 @@ impl WindowAction {
     }
 }
 
-/// One line of [`WINDOW_KEYS`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WindowKey {
-    /// The chord as the documentation writes it.
-    pub chord: &'static str,
-    /// Its modifiers, exactly.
-    pub mods: KeyModifiers,
-    /// Its key.
-    pub key: KeySymbol,
-    /// What it does.
-    pub action: WindowAction,
-}
-
-const fn line(
-    chord: &'static str,
-    mods: KeyModifiers,
-    key: KeySymbol,
-    action: WindowAction,
-) -> WindowKey {
-    WindowKey {
-        chord,
-        mods,
-        key,
-        action,
-    }
-}
-
-/// Every window key.
-pub const WINDOW_KEYS: [WindowKey; 16] = {
-    use Direction::{Down, Left, Right, Up};
-    use WindowAction as A;
-    const S: KeyModifiers = KeyModifiers::SUPER;
-    const SS: KeyModifiers = KeyModifiers::SUPER_SHIFT;
-    const SC: KeyModifiers = KeyModifiers::SUPER_CTRL;
-    [
-        line("Super+Left", S, KeySymbol::Left, A::Focus(Left)),
-        line("Super+Right", S, KeySymbol::Right, A::Focus(Right)),
-        line("Super+Up", S, KeySymbol::Up, A::Focus(Up)),
-        line("Super+Down", S, KeySymbol::Down, A::Focus(Down)),
-        line("Super+Shift+Left", SS, KeySymbol::Left, A::Swap(Left)),
-        line("Super+Shift+Right", SS, KeySymbol::Right, A::Swap(Right)),
-        line("Super+Shift+Up", SS, KeySymbol::Up, A::Swap(Up)),
-        line("Super+Shift+Down", SS, KeySymbol::Down, A::Swap(Down)),
-        line("Super+Shift+J", SS, KeySymbol::Letter('j'), A::SwapNext),
-        line("Super+Shift+K", SS, KeySymbol::Letter('k'), A::SwapPrev),
-        line("Super+Ctrl+Enter", SC, KeySymbol::Return, A::Promote),
-        line("Super+O", S, KeySymbol::Letter('o'), A::SendToNextOutput),
-        line(
-            "Super+Tab",
-            S,
-            KeySymbol::Tab,
-            A::Switch { backward: false },
-        ),
-        line(
-            "Super+Shift+Tab",
-            SS,
-            KeySymbol::Tab,
-            A::Switch { backward: true },
-        ),
-        line("Super+Ctrl+Tab", SC, KeySymbol::Tab, A::ViewLastTags),
-        line("Super+U", S, KeySymbol::Letter('u'), A::FocusUrgent),
-    ]
-};
-
-/// The window action of chord `mods + key`, if it is one of [`WINDOW_KEYS`]. Letters count in
-/// either case.
-#[must_use]
-pub fn resolve_window_key(mods: KeyModifiers, key: KeySymbol) -> Option<WindowAction> {
-    let key = match key {
-        KeySymbol::Letter(letter) => KeySymbol::Letter(letter.to_ascii_lowercase()),
-        other => other,
-    };
-    WINDOW_KEYS
-        .iter()
-        .find(|line| line.mods == mods && line.key == key)
-        .map(|line| line.action)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::{CompositorAction, EvdevKeyTracker, resolve_keybind};
-
-    /// Every key the key table knows.
-    fn all_keys() -> Vec<KeySymbol> {
-        let mut keys: Vec<KeySymbol> = ('a'..='z').map(KeySymbol::Letter).collect();
-        keys.extend(('A'..='Z').map(KeySymbol::Letter));
-        keys.extend((0..=10).map(KeySymbol::Digit));
-        keys.extend([
-            KeySymbol::Space,
-            KeySymbol::Return,
-            KeySymbol::Escape,
-            KeySymbol::Tab,
-            KeySymbol::Left,
-            KeySymbol::Right,
-            KeySymbol::Up,
-            KeySymbol::Down,
-        ]);
-        keys
-    }
+    use crate::actions::{
+        CompositorAction, EvdevKeyTracker, KeyModifiers, KeySymbol, resolve_keybind,
+    };
+    use crate::key_table::{KeyTable, Keys};
 
     /// Every set of modifiers.
     fn all_mods() -> Vec<KeyModifiers> {
@@ -186,100 +87,6 @@ mod tests {
             all.push(mods);
         }
         all
-    }
-
-    #[test]
-    fn every_window_key_reaches_its_action_and_nothing_else_does() {
-        for line in WINDOW_KEYS {
-            assert_eq!(
-                resolve_keybind(line.mods, line.key),
-                Some(CompositorAction::Window(line.action)),
-                "{}",
-                line.chord
-            );
-        }
-        let mut window_chords = 0;
-        for mods in all_mods() {
-            for key in all_keys() {
-                let listed = WINDOW_KEYS.iter().any(|line| {
-                    let same_key = match (line.key, key) {
-                        (KeySymbol::Letter(a), KeySymbol::Letter(b)) => a == b.to_ascii_lowercase(),
-                        (a, b) => a == b,
-                    };
-                    line.mods == mods && same_key
-                });
-                let resolved = resolve_keybind(mods, key);
-                assert_eq!(
-                    matches!(resolved, Some(CompositorAction::Window(_))),
-                    listed,
-                    "{mods:?}+{key:?} gave {resolved:?}"
-                );
-                // No older binding hides a window key, and no window key an older binding.
-                assert_eq!(
-                    resolve_window_key(mods, key).map(CompositorAction::Window),
-                    resolved.filter(|action| matches!(action, CompositorAction::Window(_))),
-                    "{mods:?}+{key:?}"
-                );
-                window_chords += usize::from(listed);
-            }
-        }
-        // 12 chords on keys without a case, 4 on letters, which count in both cases.
-        assert_eq!(window_chords, 12 + 4 * 2);
-    }
-
-    #[test]
-    fn no_chord_is_listed_twice_and_the_names_say_what_the_chords_are() -> Result<(), &'static str>
-    {
-        for (index, line) in WINDOW_KEYS.iter().enumerate() {
-            for other in WINDOW_KEYS.iter().skip(index.saturating_add(1)) {
-                assert!(
-                    (line.mods, line.key) != (other.mods, other.key),
-                    "{} and {}",
-                    line.chord,
-                    other.chord
-                );
-                assert_ne!(line.chord, other.chord);
-                assert_ne!(line.action, other.action);
-            }
-            let (mods, key) = line.chord.rsplit_once('+').ok_or("no modifiers")?;
-            let mods = match mods {
-                "Super" => KeyModifiers::SUPER,
-                "Super+Shift" => KeyModifiers::SUPER_SHIFT,
-                "Super+Ctrl" => KeyModifiers::SUPER_CTRL,
-                _ => return Err("unknown modifiers"),
-            };
-            let key = match key {
-                "Left" => KeySymbol::Left,
-                "Right" => KeySymbol::Right,
-                "Up" => KeySymbol::Up,
-                "Down" => KeySymbol::Down,
-                "Tab" => KeySymbol::Tab,
-                "Enter" => KeySymbol::Return,
-                letter => KeySymbol::Letter(
-                    letter
-                        .chars()
-                        .next()
-                        .filter(|_| letter.len() == 1)
-                        .ok_or("unknown key")?
-                        .to_ascii_lowercase(),
-                ),
-            };
-            assert_eq!((mods, key), (line.mods, line.key), "{}", line.chord);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn the_readme_lists_every_window_key() {
-        let readme = include_str!("../../../README.md");
-        for line in WINDOW_KEYS {
-            // Written out, or as the last of a family: `Super+Shift+Left` or `` `Super+Shift` + arrow keys``.
-            let (mods, key) = line.chord.rsplit_once('+').unwrap_or(("", line.chord));
-            let arrow = matches!(key, "Left" | "Right" | "Up" | "Down");
-            let listed = readme.contains(&format!("`{}`", line.chord))
-                || (arrow && readme.contains(&format!("`{mods}+←/→/↑/↓`")));
-            assert!(listed, "README.md does not list {}", line.chord);
-        }
     }
 
     #[test]
@@ -337,21 +144,27 @@ mod tests {
 
     #[test]
     fn choosing_a_window_counts_as_moving_the_focus_and_moving_one_does_not() {
-        for line in WINDOW_KEYS {
+        let mut actions: Vec<WindowAction> = Vec::new();
+        for shortcut in KeyTable::built_in().shortcuts() {
+            match &shortcut.keys {
+                Keys::One(_, CompositorAction::Window(action)) => actions.push(*action),
+                Keys::Arrows(action) => {
+                    actions.extend([Direction::Left, Direction::Down].map(action));
+                }
+                _ => {}
+            }
+        }
+        assert!(actions.len() >= 12, "{actions:?}");
+        for action in actions {
             let chooses = matches!(
-                line.action,
+                action,
                 WindowAction::Focus(_)
                     | WindowAction::Switch { .. }
                     | WindowAction::ViewLastTags
                     | WindowAction::FocusUrgent
             );
-            assert_eq!(line.action.moves_focus(), chooses, "{}", line.chord);
-            assert_eq!(
-                CompositorAction::Window(line.action).moves_focus(),
-                chooses,
-                "{}",
-                line.chord
-            );
+            assert_eq!(action.moves_focus(), chooses, "{action:?}");
+            assert_eq!(CompositorAction::Window(action).moves_focus(), chooses);
         }
     }
 }

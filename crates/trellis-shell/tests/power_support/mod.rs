@@ -1,5 +1,6 @@
 //! A headless compositor whose power menu is the real one, a stand-in logind and a program with
-//! one window. Shared by the power menu and power button tests.
+//! one window. Shared by the tests of the power menu, the power button and the list of shortcuts,
+//! which the same program shows.
 //!
 //! Nothing here can reach the host: the runtime directory is a fresh one, the locker is a script
 //! that only leaves a note, and requests to sleep, restart or power off end in [`FakeLogind`].
@@ -99,6 +100,7 @@ impl Harness {
             SCREEN_W,
             SCREEN_H,
         )?;
+        server.set_key_sheet_program(menu.clone());
         server.set_power_menu_program(menu);
         server.set_locker_program(locker);
         server.enable_power_actions(LogindBus::at(bus.address()), false);
@@ -208,6 +210,11 @@ impl Harness {
     pub fn no_calls_for(&self, time: Duration) -> bool {
         thread::sleep(time);
         self.logind.power_calls().is_empty()
+    }
+
+    /// A file in this compositor's own folder, `$XDG_RUNTIME_DIR` for what it starts.
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
     }
 
     pub fn socket(&self) -> PathBuf {

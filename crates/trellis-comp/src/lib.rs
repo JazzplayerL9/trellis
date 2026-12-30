@@ -60,7 +60,8 @@
 //!   would close, and the `power_menu` submodule of [`wayland_headless`] runs the menu.
 //! - [`screensaver_bus`]: programs that ask over D-Bus to keep the screen on.
 //! - [`locked_hint`]: tells logind whether the session is locked.
-//! - [`window_keys`]: the keys that choose and move windows, as actions with their chords;
+//! - [`key_table`]: every keyboard shortcut, as one table that is resolved, shown and checked.
+//! - [`window_keys`]: what the keys do that choose and move windows;
 //!   [`direction`] is the geometry behind the arrow keys and [`hold_cycle`] the order behind
 //!   `Super+Tab`, both pure and usable by themselves.
 //!
@@ -95,6 +96,7 @@ pub mod gles_composite;
 pub mod headless_render;
 pub mod hold_cycle;
 pub mod hold_gesture;
+pub mod key_table;
 pub mod launcher;
 pub mod layer_geometry;
 pub mod layout;

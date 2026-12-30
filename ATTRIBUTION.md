@@ -651,3 +651,12 @@ built from those rules. No code was copied, and no GPL source was opened while i
 | **Hyprland** (master layout `orientation = center`; the example layout `columns`) | BSD-3-Clause *(behavior reference only; zero code copied)* | `center`: the master in the middle with the others alternating to both sides, and `tile` below a least number of others. `columns` and `rows`. |
 | **sway** (`sway/tree/arrange.c`) | MIT *(read for comparison; nothing used)* | Gaps shrink before tiles vanish: noted for the later step on sizes that do not fit. |
 
+---
+
+## The table of shortcuts and its window (`trellis-comp`: `key_table`, `wayland_headless::key_sheet`; `trellis-shell`: `key_sheet`, 2026-12-30)
+
+No code was copied.
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **Awesome** (`lib/awful/hotkeys_popup/widget.lua`, `awful.key`) | GPL-2.0-or-later *(behaviour only)* | The model followed: a shortcut is declared with its group and description, and the window is made from the shortcuts in effect. `Super+S` opens it, groups are in columns, a long group goes on in the next column, shortcuts with one description share an entry, one without a description is left out, a click closes it, and another shortcut closes it and runs. Different here: it scrolls instead of turning pages, and typing filters. |

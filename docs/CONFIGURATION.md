@@ -113,7 +113,7 @@ screen capture stay neutral, the lock screen is warm too, and an idle screen cos
 display without a gamma table is drawn warm instead (`trellis-night status` says which), which
 costs a little on every frame. Logging out sets the screen back to neutral. After a crash of
 the compositor the screen stays warm until Trellis or another desktop starts. In a window on
-another desktop (`--nested`) the night light does nothing. Not yet confirmed on hardware.
+another desktop (`--nested`) the night light does nothing.
 
 ## Display
 
@@ -252,6 +252,17 @@ frame and its tag in the bar change to the `urgent` colour, and you stay where y
 A game or 3D program can keep the pointer in its window or in place. Press `Super` to get it back;
 click in the window to return it. The lock screen, a menu, the chat panel and switching windows free
 it too.
+
+### Keyboard shortcuts
+
+`Super+S` or `Super+F1` lists all shortcuts, grouped, in a window over the screen. Type to search
+by what they do or by key; `Escape`, the same shortcut or a click outside closes it. Another
+shortcut closes it too, and runs; one that chooses or moves a window has to be pressed again.
+What does not fit scrolls with the wheel, the arrow keys, `Page Up` and `Page Down`.
+
+The list comes from the running compositor, so it shows what is in effect: the terminal that
+opens, the launcher set in `[launcher] command`, and `Alt` in place of `Super` in a nested
+session. The shortcuts themselves cannot be changed yet.
 
 ### Power button
 

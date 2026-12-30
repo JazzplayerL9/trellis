@@ -973,6 +973,7 @@ impl CompositorCore {
                 ActionOutcome::StayAwakeRequested(trellis_proto::stay_awake::AwakeCommand::Blank)
             }
             CompositorAction::OpenPowerMenu => ActionOutcome::PowerMenuRequested,
+            CompositorAction::ToggleKeySheet => ActionOutcome::KeySheetRequested,
             CompositorAction::Window(action) => self.execute_window_action(action),
             CompositorAction::ToggleNightLight => {
                 ActionOutcome::NightLightRequested(trellis_proto::night_light::NightCommand::Toggle)

@@ -77,9 +77,18 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 - After a `trellis-reload`, every autostarted program is back, and its tray icon
 - The lid: sleep, hibernation after an hour, and the session as it was
 
+On 2026-12-30, on the same laptop, `dev` at `44c0420`:
+
+- Show desktop (`Super+Ctrl+D`): a press and the next press, and holding `Super+Ctrl` while tapping `D` through all steps
+- `Super+Tab`: tapped twice, and held while tapping on; `Super` and `Super+Shift` with the arrow keys
+- Night light through the display's gamma table: `trellis-night warm` and `trellis-night off`
+- Two browser videos on two workspaces keep the screen on; ending one of them does not end that
+
 ### Not yet confirmed on hardware
 
-- The window keys (branch `window-keys`): `Super` + arrow keys, `Super+Shift` + arrow keys, `Super+Tab` tapped and held, on the laptop's keyboard and with a second screen; see the check list in the session log
+- The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)
+- The tiling layouts (`Super+]`, `Super+[`), their picture in the bar, and a layout switch with animations on
+- The list of shortcuts (`Super+S`, `Super+F1`)
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
 - After a restart of the bar alone (`trellis-reload --shell`) every tray icon is back, and with KDE's `kded6` running too
@@ -97,7 +106,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 - Rounded corners, shadows, animations and borders with dmabuf windows
 - Layout transactions with dmabuf windows
 - The wallpaper and accent change at sunrise and sunset
-- Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`): everything a display shows. The gamma table and the fade, a screenshot staying neutral, the lock screen, sleep and resume, a VT switch, a second screen plugged in, reload, logout, and the drawn way with `TRELLIS_NIGHT_LIGHT_SHADER=1`
+- Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`): a screenshot staying neutral, the change at sunset and sunrise, the lock screen, sleep and resume, a VT switch, a second screen plugged in, reload, logout, and the drawn way with `TRELLIS_NIGHT_LIGHT_SHADER=1`
 - Notification buttons and clicks in the history; volume and brightness overlay
 - Tray menus and clicks
 - A real `llama-server`
@@ -109,7 +118,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 - Each entry of the power menu. During the first reload into this version a press may still switch the computer off
 - The battery cost of the tools drawer, and timers of widgets kept only there
 - Fullscreen: an X11 game, and what shows above a fullscreen window
-- Show desktop (`Super+Ctrl+D`): a press and the next press; holding `Super+Ctrl` and tapping `D` through all three steps; the fade with real windows; widgets hidden with `Super+Shift+W` shown for the widgets step; a browser video keeping the screen on behind it; an open X11 menu
+- Show desktop (`Super+Ctrl+D`): widgets hidden with `Super+Shift+W` shown for the widgets step; a browser video keeping the screen on behind it; an open X11 menu
 - The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; `LockedHint` with the real logind
 
 ## Open problems
@@ -179,6 +188,13 @@ Technical follow-ups:
 Newest first. One short entry per piece of work: what changed, what is not done, how it was
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
+
+### 2026-12-30 — List of shortcuts (branch `key-sheet`)
+
+| Work | Checked | Commits |
+| :-- | :-- | :-- |
+| All shortcuts are one table, a value the compositor holds (`trellis-comp::key_table`); `resolve_keybind` and the README are checked against it. To add a shortcut, add one line there | every combination of modifiers and keys against the old code | `1182abb` |
+| `Super+S` / `Super+F1`: a window with that table (`trellis-shell --keys`), handed over by the compositor; type to filter, scrolls on small screens | tests of `trellis-proto`, `trellis-comp` and `trellis-shell`; end to end with the real window, headless. Not seen on hardware or in a nested session. Not done: changing shortcuts, a way in by mouse. mutants NOT RUN: the queue for heavy jobs is shared with other builders | `key-sheet` |
 
 ### 2026-12-30 — Window keys (branch `window-keys`)
 
