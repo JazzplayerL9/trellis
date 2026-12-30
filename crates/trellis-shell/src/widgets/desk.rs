@@ -114,6 +114,9 @@ pub struct Desk {
     away: BTreeSet<i64>,
     /// Whether floating widgets are making way for a window.
     aside: bool,
+    /// Whether the desktop is being shown so that the widgets can be seen: then the hidden ones
+    /// are seen too, and stay hidden as far as [`Self::away`] goes.
+    peek: bool,
     /// Widgets off the screen whose picture is on view, and until when to believe that.
     watched: Option<(Vec<i64>, Instant)>,
     /// For [`Self::fingerprint`].
@@ -139,6 +142,7 @@ impl Desk {
             steps: Vec::new(),
             away: BTreeSet::new(),
             aside: false,
+            peek: false,
             watched: None,
             hasher: RandomState::new(),
             alerts: Alerts::default(),
@@ -301,11 +305,19 @@ impl Desk {
         self.aside = aside;
     }
 
+    /// Sets whether the user is looking at the desktop to see the widgets ("show desktop",
+    /// `Super+Ctrl+D`, at its first step). While they are, the widgets hidden with
+    /// [`Self::hide_all`] are shown as well. What is hidden is neither changed nor forgotten, so
+    /// the same ones are hidden again afterwards, and a reload in between loses nothing.
+    pub const fn set_peek(&mut self, peek: bool) {
+        self.peek = peek;
+    }
+
     /// Whether `item` is to be seen on the screen now.
     #[must_use]
     pub fn is_shown(&self, item: &Item) -> bool {
         item.widget.on_screen
-            && !self.away.contains(&item.widget.id)
+            && (self.peek || !self.away.contains(&item.widget.id))
             && !(self.aside && item.widget.on_top)
     }
 

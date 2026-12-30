@@ -545,7 +545,7 @@ impl Tools {
         let above: Vec<Rect> = wm
             .windows
             .iter()
-            .filter(|w| w.output == output.name && w.tag_mask & output.selected_tags != 0)
+            .filter(|w| w.output == output.name && w.tag_mask & output.window_tags() != 0)
             .map(|w| w.geometry)
             .collect();
         if above.is_empty() || widget.on_top {

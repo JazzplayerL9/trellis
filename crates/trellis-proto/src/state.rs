@@ -55,6 +55,54 @@ impl LayoutKind {
     }
 }
 
+/// How far "show desktop" has cleared an output (`Super+Ctrl+D` steps through these in order).
+///
+/// It is a view of the output, like its tag selection, and not a state of any window: every
+/// window keeps its tags, geometry, layout slot, fullscreen state and stacking order, and is
+/// simply not shown, as if it were on another tag.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowDesktop {
+    /// The windows are shown as always.
+    #[default]
+    Off,
+    /// No window is shown, so that the widgets can be seen; widgets the user had hidden are
+    /// shown for as long as this lasts.
+    Widgets,
+    /// Neither windows nor widgets are shown: the wallpaper and the bar only.
+    Wallpaper,
+}
+
+impl ShowDesktop {
+    /// The step that `Super+Ctrl+D` goes to from this one.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Widgets,
+            Self::Widgets => Self::Wallpaper,
+            Self::Wallpaper => Self::Off,
+        }
+    }
+
+    /// Whether the windows of the output are out of view.
+    #[must_use]
+    pub const fn hides_windows(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Whether the widgets of the output are out of view too.
+    #[must_use]
+    pub const fn hides_widgets(self) -> bool {
+        matches!(self, Self::Wallpaper)
+    }
+
+    /// Whether this is [`Self::Off`] (for `skip_serializing_if`).
+    #[must_use]
+    pub const fn is_off(&self) -> bool {
+        matches!(self, Self::Off)
+    }
+}
+
 /// Read-only summary of a mapped window exposed over the State Graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowSummary {
@@ -104,6 +152,24 @@ pub struct OutputState {
     pub focused_title: Option<String>,
     /// Active window `app_id` on this output, if any.
     pub focused_app_id: Option<String>,
+    /// Whether the output shows its desktop instead of its windows (`Super+Ctrl+D`). Use
+    /// [`Self::window_tags`] to ask which windows are on view. Added in protocol 0.1.9; `Off`
+    /// from older compositors.
+    #[serde(default, skip_serializing_if = "ShowDesktop::is_off")]
+    pub show_desktop: ShowDesktop,
+}
+
+impl OutputState {
+    /// The tags whose windows are on view: [`Self::selected_tags`], or none while the output
+    /// shows its desktop. The bar keeps showing `selected_tags`, which do not change.
+    #[must_use]
+    pub const fn window_tags(&self) -> u16 {
+        if self.show_desktop.hides_windows() {
+            0
+        } else {
+            self.selected_tags
+        }
+    }
 }
 
 impl Default for OutputState {
@@ -122,6 +188,7 @@ impl Default for OutputState {
             layout: LayoutKind::Tile,
             focused_title: None,
             focused_app_id: None,
+            show_desktop: ShowDesktop::Off,
         }
     }
 }
@@ -141,14 +208,14 @@ pub struct WmState {
 
 impl WmState {
     /// The fullscreen window that covers `output` now, if there is one: it is on a tag shown
-    /// there. While it does, the bar and every `top` layer surface that takes no keyboard are
+    /// there, and the output is not showing its desktop. While it does, the bar and every `top` layer surface that takes no keyboard are
     /// hidden behind it. The compositor shows at most one such window per output.
     #[must_use]
     pub fn fullscreen_window_on(&self, output: &str) -> Option<u64> {
         let shown = self.outputs.iter().find(|o| o.name == output)?;
         self.windows
             .iter()
-            .find(|w| w.fullscreen && w.output == output && (w.tag_mask & shown.selected_tags) != 0)
+            .find(|w| w.fullscreen && w.output == output && (w.tag_mask & shown.window_tags()) != 0)
             .map(|w| w.id)
     }
 }
@@ -399,6 +466,69 @@ mod tests {
         assert_eq!(LayoutKind::Tile.symbol(), "[]=");
         assert_eq!(LayoutKind::Monocle.symbol(), "[M]");
         assert_eq!(LayoutKind::Floating.symbol(), "><>");
+    }
+
+    #[test]
+    fn show_desktop_steps_in_order_and_says_what_is_out_of_view() {
+        use ShowDesktop::{Off, Wallpaper, Widgets};
+        assert_eq!(
+            [Off.next(), Widgets.next(), Wallpaper.next()],
+            [Widgets, Wallpaper, Off]
+        );
+        for (step, windows, widgets) in [
+            (Off, false, false),
+            (Widgets, true, false),
+            (Wallpaper, true, true),
+        ] {
+            assert_eq!(step.hides_windows(), windows, "{step:?}");
+            assert_eq!(step.hides_widgets(), widgets, "{step:?}");
+            assert_eq!(step.is_off(), step == Off, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn an_output_showing_its_desktop_has_no_window_on_view() -> Result<(), serde_json::Error> {
+        let window: WindowSummary = serde_json::from_value(serde_json::json!({
+            "id": 7, "app_id": "", "title": "", "output": "default", "tag_mask": 1,
+            "floating": false, "fullscreen": true, "urgent": false,
+            "geometry": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+        }))?;
+        let mut wm = WmState {
+            outputs: vec![OutputState::default()],
+            windows: vec![window],
+            ..WmState::default()
+        };
+        assert_eq!(wm.outputs.first().map(OutputState::window_tags), Some(1));
+        assert_eq!(wm.fullscreen_window_on("default"), Some(7));
+        for step in [ShowDesktop::Widgets, ShowDesktop::Wallpaper] {
+            for out in &mut wm.outputs {
+                out.show_desktop = step;
+            }
+            assert_eq!(wm.outputs.first().map(OutputState::window_tags), Some(0));
+            // The tags the bar shows stay.
+            assert_eq!(wm.outputs.first().map(|o| o.selected_tags), Some(1));
+            assert_eq!(wm.fullscreen_window_on("default"), None, "{step:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn show_desktop_is_left_out_of_the_wire_while_off_and_read_as_off_when_missing()
+    -> Result<(), serde_json::Error> {
+        let mut out = OutputState::default();
+        let plain = serde_json::to_value(&out)?;
+        assert!(plain.get("show_desktop").is_none(), "{plain}");
+        // What an older compositor sends.
+        let old: OutputState = serde_json::from_value(plain)?;
+        assert_eq!(old.show_desktop, ShowDesktop::Off);
+        out.show_desktop = ShowDesktop::Wallpaper;
+        let sent = serde_json::to_value(&out)?;
+        assert_eq!(
+            sent.get("show_desktop"),
+            Some(&serde_json::json!("wallpaper"))
+        );
+        assert_eq!(serde_json::from_value::<OutputState>(sent)?, out);
+        Ok(())
     }
 
     #[test]

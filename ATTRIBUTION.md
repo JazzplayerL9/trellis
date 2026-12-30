@@ -620,3 +620,19 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+---
+
+## Show desktop (`trellis-comp`: `workspace::show_desktop`, `hold_gesture`, 2026-12-30)
+
+No code was copied; the GPL projects were read for behaviour only.
+
+| Project / Reference | License | Role / Influence in Trellis |
+| :--- | :--- | :--- |
+| **KWin** (`src/workspace.cpp` `setShowingDesktop`, `src/window.cpp` `setHiddenByShowDesktop`, `src/activation.cpp` `activateWindow`) | GPL-2.0-or-later *(behaviour only)* | What ends it: a new window, an activated window and a change of desktop bring the windows back, a menu or tooltip does not; the focus returns to the window that had it; docks stay. Followed. KWin keeps one state for the whole session; Trellis keeps one per output. |
+| **KWin** (`src/tabbox/tabbox.cpp`: `navigatingThroughWindows`, `areModKeysDepressed`, `modifiersReleased`) | GPL-2.0-or-later *(behaviour only)* | A held shortcut: further presses walk on while the modifiers stay down, and what is on screen when they are let go stays; a press after that is a new one. Followed for `Super+Ctrl+D`. KWin ends the hold when none of the shortcut's modifiers is down; Trellis ends it with the first that goes up. |
+| **Mutter** (`src/core/meta-workspace-manager.c` `meta_workspace_manager_show_desktop`; `src/core/window.c` `meta_window_showing_on_its_workspace`, `maybe_leave_show_desktop_mode`) | GPL-2.0-or-later *(behaviour only)* | State per workspace; windows are shown or hidden by one test of "showing on its workspace". The one test is followed (`is_window_visible_on`). Leaving the state by raising one window minimises the others there; not followed, because Trellis has no minimised windows. |
+| **Awesome** (`lib/awful/tag.lua`, `awful.tag.viewnone`) | GPL-2.0-or-later *(behaviour only)* | Showing the desktop is selecting no tag on one screen, and viewing a tag ends it. The model followed most closely: a view of the output, with the selected tags kept beside it instead of in a history. |
+| **Hyprland**, **sway**, **niri** | BSD-3-Clause, MIT, GPL-3.0-or-later *(read, nothing to follow)* | None has it: an empty workspace, the scratchpad or a special workspace stand in. They confirmed that a tiling compositor should do it by changing what is in view, not by a state per window. |
+| **EWMH** `_NET_SHOWING_DESKTOP`, **KDE** `org_kde_plasma_window_management.show_desktop` | *(specifications)* | The only published ways for a client to ask for it or learn of it. Not offered: X11 programs do not need it under a Wayland compositor, and the KDE protocol belongs to Plasma's shell. `wm.outputs[].show_desktop` in the state graph tells Trellis' own programs. |
+

@@ -108,8 +108,8 @@ use trellis_proto::config::{BarEdge, RgbaColor};
 use trellis_proto::{ProtoError, Rect, TrellisConfig, WmState};
 
 use crate::actions::{
-    ActionOutcome, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID, WIDGETS_SHORTCUT,
-    resolve_keybind,
+    ActionOutcome, CompositorAction, DRAWER_SHORTCUT, KeyModifiers, KeySymbol, NOTE_POPUP_APP_ID,
+    WIDGETS_SHORTCUT, resolve_keybind,
 };
 use crate::headless_render::hit_test_bar_tag;
 use crate::locked_hint::LockedHint;
@@ -156,6 +156,7 @@ mod scene;
 mod screen_power;
 mod selections;
 mod shm_store;
+mod show_desktop;
 mod stacking;
 mod terminal_apps;
 mod wake_fds;
@@ -476,6 +477,8 @@ pub struct HeadlessWaylandState {
     backdrop: crate::look::backdrop::Backdrop,
     /// The window being moved or resized with the mouse.
     drag: pointer_drag::PointerDrag,
+    /// Whether the modifiers of a shortcut that steps while they are held still are.
+    hold: crate::hold_gesture::HoldGesture,
     /// Requests of windows for the focus.
     activation: activation::Activation,
     /// Kept for its global.
@@ -592,6 +595,7 @@ impl HeadlessWaylandState {
             motion_clock: None,
             backdrop: crate::look::backdrop::Backdrop::default(),
             drag: pointer_drag::PointerDrag::default(),
+            hold: crate::hold_gesture::HoldGesture::default(),
             activation: activation::Activation::new(dh),
             _cursor_shapes: CursorShapeManagerState::new::<Self>(dh),
             constraints: pointer_constraint::Constraints::new(dh),
@@ -941,6 +945,11 @@ impl HeadlessWaylandState {
     ///
     /// A key that wakes a dark screen is swallowed (see [`crate::screen_power`]).
     pub fn forward_key_event(&mut self, xkb_keycode: u32, state: KeyState) {
+        if state == KeyState::Released {
+            // Before anything can swallow the key: a gesture must not outlive its modifiers,
+            // and the letter of a shortcut, kept back below, can be tapped again.
+            self.hold_sees_release(xkb_keycode);
+        }
         if self.keeps_back_key(xkb_keycode, state) {
             return;
         }
@@ -1037,7 +1046,10 @@ impl HeadlessWaylandState {
             return Vec::new();
         }
         let wm = self.core.export_wm_state();
-        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let active_tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         let cover = self.fullscreen_cover();
         let mut out = Vec::new();
         for level in [0, 1] {
@@ -1292,12 +1304,16 @@ impl HeadlessWaylandState {
             return Some(PointerHit::other(popup, origin));
         }
         let wm = self.core.export_wm_state();
-        let active_tags = wm.outputs.first().map_or(1_u16, |o| o.selected_tags);
+        let active_tags = wm
+            .outputs
+            .first()
+            .map_or(1_u16, trellis_proto::OutputState::window_tags);
         let cover = self.fullscreen_cover();
 
         // 1. Unmanaged X11 override-redirect popups/menus (e.g., VLC dropdown menus) sit topmost.
+        let menus_hidden = self.hides_x11_menus();
         for x11 in self.x11_windows.values() {
-            if !x11.override_redirect || !x11.surface.is_mapped() {
+            if menus_hidden || !x11.override_redirect || !x11.surface.is_mapped() {
                 continue;
             }
             let Some(wl) = x11.surface.wl_surface() else {
@@ -2569,7 +2585,8 @@ impl SessionLockHandler for HeadlessWaylandState {
         });
         confirmation.lock();
         // Release any held keys (e.g. Super+Shift from Super+Shift+L) and pull keyboard, pointer,
-        // and clipboard focus off the desktop immediately before the lock surface maps.
+        // and clipboard focus off the desktop immediately before the lock surface maps. A held
+        // shortcut (`hold_gesture`) ends with them: its keys go to the lock screen from here on.
         self.release_all_pressed_keys();
         self.sync_keyboard_focus();
         self.sync_pointer_focus();
@@ -3216,9 +3233,12 @@ impl HeadlessWaylandServer {
         };
         let moves_focus = action.moves_focus();
         let outcome = match action {
-            crate::actions::CompositorAction::Window(action) => {
-                self.state.run_window_action(action)
-            }
+            CompositorAction::ShowDesktop => match self.state.show_desktop_tap(mods, key) {
+                Some(outcome) => outcome,
+                // The keyboard repeats the letter: taken, and nothing happens.
+                None => return Ok(Some(ActionOutcome::NoOp)),
+            },
+            CompositorAction::Window(action) => self.state.run_window_action(action),
             action => self.state.core.execute_action(action),
         };
         match outcome {
@@ -3402,8 +3422,9 @@ impl HeadlessWaylandServer {
             let Some(pid) = self.client_pid_for_window(summary.id) else {
                 continue;
             };
-            let focused = wm.focused_window_id == Some(summary.id);
             let core = &self.state.core;
+            // Behind a shown desktop nobody has the focus; the one who had it gets it back.
+            let focused = core.focus_to_restore() == Some(summary.id);
             // Its own choice: the layout is saved by itself.
             let own = core.window_placement(summary.id);
             let floating = own.is_some_and(|placed| placed.floating);

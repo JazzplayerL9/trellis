@@ -37,7 +37,9 @@ use smithay::reexports::x11rb::rust_connection::RustConnection;
 use smithay::reexports::x11rb::wrapper::ConnectionExt as _;
 use smithay::reexports::x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT};
 use trellis_comp::headless_render::Framebuffer;
-use trellis_comp::{CaptureTarget, HeadlessWaylandServer, XWaylandRuntime};
+use trellis_comp::{
+    CaptureTarget, HeadlessWaylandServer, KeyModifiers, KeySymbol, XWaylandRuntime,
+};
 use trellis_proto::TrellisConfig;
 use trellis_proto::config::{RgbaColor, WindowRuleConfig};
 
@@ -1080,5 +1082,95 @@ fn keys_reach_the_x11_window_with_the_focus() -> TestResult {
         type_into(&mut fx, &client, "trellis-one")?,
         (vec![one], vec![])
     );
+    Ok(())
+}
+
+/// A menu of an X11 program is a window of its own that no window manager places
+/// (override-redirect). When its program's windows go out of view for the desktop
+/// (`Super+Ctrl+D`), it must not be left hanging there: not drawn, not under the pointer; and
+/// it is there again when they come back.
+#[test]
+fn an_x11_menu_goes_out_of_view_with_the_windows_when_the_desktop_is_shown() -> TestResult {
+    const ORANGE: u32 = 0x00ff_8800;
+    if !x11_tools_available() {
+        return Ok(());
+    }
+    let mut fx = Fixture::start("xwl-desktop")?;
+    let client = X11Client::connect(&fx.display)?;
+    let menu = client.connection.generate_id()?;
+    let look = CreateWindowAux::new()
+        .background_pixel(ORANGE)
+        .override_redirect(1)
+        .event_mask(EventMask::ENTER_WINDOW);
+    client.connection.create_window(
+        COPY_DEPTH_FROM_PARENT,
+        menu,
+        client.root,
+        300,
+        400,
+        200,
+        100,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        COPY_FROM_PARENT,
+        &look,
+    )?;
+    client.connection.map_window(menu)?;
+    client.connection.flush()?;
+
+    let orange_at = |s: &HeadlessWaylandServer| {
+        let (w, h) = s.state().output_size();
+        let mut fb = Framebuffer::new(
+            w,
+            h,
+            RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        );
+        s.state().composite_shm_windows_only(&mut fb);
+        fb.get_pixel(400, 450)
+            .is_some_and(|c| (c.r, c.g, c.b) == (0xff, 0x88, 0x00))
+    };
+    // Moves the pointer off the menu and onto it; `true` if the menu was told it came.
+    let enters = |fx: &mut Fixture| -> Result<bool, Box<dyn Error>> {
+        for at in [(1500.0, 900.0), (400.0, 450.0)] {
+            let server = fx.server.as_mut().ok_or("torn down")?;
+            server.handle_pointer_absolute(at.0, at.1)?;
+            let _ = fx.pump_until(Duration::from_millis(200), |_| false)?;
+        }
+        let mut entered = false;
+        while let Some(event) = client.connection.poll_for_event()? {
+            entered |= matches!(event, Event::EnterNotify(enter) if enter.event == menu);
+        }
+        Ok(entered)
+    };
+    let press = |fx: &mut Fixture| -> TestResult {
+        let server = fx.server.as_mut().ok_or("torn down")?;
+        let _ = server.simulate_key(KeyModifiers::SUPER_CTRL, KeySymbol::Letter('d'))?;
+        // The keys go up again: the next press is a new one.
+        for code in [32, 29, 125] {
+            server.inject_evdev_key(code, false)?;
+        }
+        Ok(())
+    };
+
+    let drawn = fx.pump_until(Duration::from_secs(10), orange_at)?;
+    assert!(drawn, "the menu is not drawn; {}", fx.windows_debug());
+    assert!(enters(&mut fx)?, "the menu does not get the pointer");
+
+    press(&mut fx)?;
+    assert!(fx.server()?.state().shown_desktop().hides_windows());
+    let gone = fx.pump_until(Duration::from_secs(5), |s| !orange_at(s))?;
+    assert!(gone, "the menu hangs over the desktop");
+    assert!(!enters(&mut fx)?, "a menu out of view got the pointer");
+
+    press(&mut fx)?;
+    assert!(!fx.server()?.state().shown_desktop().hides_windows());
+    let back = fx.pump_until(Duration::from_secs(5), orange_at)?;
+    assert!(back, "the menu did not come back");
+    assert!(enters(&mut fx)?, "the menu does not get the pointer again");
     Ok(())
 }

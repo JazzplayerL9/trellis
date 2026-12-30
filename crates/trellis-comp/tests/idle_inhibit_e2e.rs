@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use smithay::backend::input::KeyState;
 use trellis_comp::stay_awake::{HeldInhibitor, InhibitGuard, ThreadedSleepBlocker, write_trigger};
 use trellis_comp::{HeadlessWaylandServer, KeyModifiers, KeySymbol};
 use trellis_proto::TrellisConfig;
@@ -432,6 +433,42 @@ fn over_the_bus_a_second_video_holds_off_the_idle_lock_after_the_first_ended() -
     wait_active(&h, true)?;
     runtime.block_on(browser.close())?;
     wait_active(&h, false)
+}
+
+/// A video goes on playing behind a shown desktop (`Super+Ctrl+D`), at either step: the
+/// program that asks to stay awake is still heard, and the screen does not lock.
+#[test]
+fn an_inhibitor_counts_behind_a_shown_desktop() -> TestResult {
+    let h = Harness::start("desktop")?;
+    let (mut queue, mut client, surface) = map_window(&h, "firefox")?;
+    let qh = queue.handle();
+    let manager = client.inhibit_manager.clone().ok_or("no inhibit manager")?;
+    let _inhibitor = manager.create_inhibitor(&surface, &qh, ());
+    queue.roundtrip(&mut client)?;
+    assert_eq!(h.status()?.client_app_ids, vec!["firefox".to_owned()]);
+
+    // A further tap of the same hold each time: the keys are never seen going up here.
+    let d = KeySymbol::Letter('d');
+    for step in ["widgets", "wallpaper"] {
+        h.with(|s| s.simulate_key(KeyModifiers::SUPER_CTRL, d))??;
+        h.with(|s| s.forward_key_event(32 + 8, KeyState::Released))??;
+        settle(&mut queue, &mut client, Duration::from_millis(40))?;
+        let hidden = h.with(|s| s.state().shown_desktop().hides_windows())?;
+        assert!(hidden, "{step}: the windows are in view");
+        let status = h.status()?;
+        assert!(status.client_inhibitor_active, "{step}");
+        assert_eq!(status.client_app_ids, vec!["firefox".to_owned()], "{step}");
+        let before = h.lock_requests()?;
+        settle(&mut queue, &mut client, Duration::from_millis(1300))?;
+        assert_eq!(
+            h.lock_requests()?,
+            before,
+            "{step}: locked during the video"
+        );
+    }
+    let widgets_too = h.with(|s| s.state().shown_desktop().hides_widgets())?;
+    assert!(widgets_too, "the second tap did not walk on");
+    Ok(())
 }
 
 #[test]

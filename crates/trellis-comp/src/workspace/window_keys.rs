@@ -488,6 +488,13 @@ impl CompositorCore {
 
     /// Carries out a window key.
     pub fn execute_window_action(&mut self, action: WindowAction) -> ActionOutcome {
+        // As the older focus keys do: the windows come back first, and the next press goes on
+        // from there.
+        if matches!(action, WindowAction::Focus(_) | WindowAction::Switch { .. })
+            && self.end_show_desktop_in_focus()
+        {
+            return ActionOutcome::RelayoutRequired;
+        }
         let changed = match action {
             WindowAction::Focus(dir) => self.focus_in_direction(dir),
             WindowAction::Swap(dir) => self.swap_in_direction(dir),

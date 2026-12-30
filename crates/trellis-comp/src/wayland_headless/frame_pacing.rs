@@ -21,7 +21,8 @@
 //!   not show (another tag, a hidden scratchpad, a swallowed terminal) while no layout
 //!   transaction is pending and no animation runs (either may still draw them), and
 //!   everything but the lock surface while the session is locked. Layer surfaces, popups and
-//!   X11 menus always count as presented when unlocked.
+//!   X11 menus count as presented when unlocked, except what "show desktop" takes out of view
+//!   with the windows: X11 menus, and at its last step the widgets (see `show_desktop`).
 //! - Superseded GPU buffers are released after every drawn frame as before; that never
 //!   depends on who is presented.
 //!
@@ -112,6 +113,9 @@ impl HeadlessWaylandState {
                 .iter()
                 .any(|lock| lock.wl_surface().id() == id);
         }
+        if self.tree_is_out_of_view(&root) {
+            return false;
+        }
         self.window_id_for_surface_tree(&root)
             .is_none_or(|id| self.window_is_presented(id))
     }
@@ -142,14 +146,15 @@ impl HeadlessWaylandState {
         }
         for x11 in self.x11_windows.values() {
             if let Some(wl) = x11.surface.wl_surface() {
-                let presented = x11
-                    .window_id
-                    .map_or(unlocked, |id| self.window_is_presented(id));
+                let presented = x11.window_id.map_or_else(
+                    || unlocked && !self.tree_is_out_of_view(&wl),
+                    |id| self.window_is_presented(id),
+                );
                 send(&wl, presented);
             }
         }
         for ls in &self.layer_surfaces {
-            send(ls.wl_surface(), unlocked);
+            send(ls.wl_surface(), unlocked && !self.is_hidden_widget(ls));
         }
         for (popup, _) in self.visible_popups() {
             send(&popup, unlocked);

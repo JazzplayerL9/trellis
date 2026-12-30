@@ -22,6 +22,9 @@
 //! - [`transaction`]: Layout transactions: tiled windows change geometry on screen together,
 //!   once every resized client has answered or after a 200 ms timeout (sway-style).
 //! - [`actions`]: Hardcoded keybind table and [`CompositorAction`] dispatch.
+//! - [`hold_gesture`]: Whether a shortcut is tapped again while its modifiers are still held
+//!   (`Super+Ctrl+D`, which then steps through the views of the desktop; the `show_desktop`
+//!   submodule of [`workspace`] has what those are).
 //! - [`layer_geometry`]: Pure `wlr-layer-shell` sizing, placement and exclusive zones for
 //!   layer surfaces other than the Trellis bar (launcher menus, popups, other bars).
 //! - [`open_document`]: Which documents the AI may open, and with what.
@@ -91,6 +94,7 @@ pub mod direction;
 pub mod gles_composite;
 pub mod headless_render;
 pub mod hold_cycle;
+pub mod hold_gesture;
 pub mod launcher;
 pub mod layer_geometry;
 pub mod layout;

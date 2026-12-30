@@ -117,7 +117,7 @@ pub use power::{
 };
 pub use state::{
     AiProviderMode, AiStatusState, HealthEvent, HealthRingBuffer, HealthSeverity, LayoutKind,
-    OutputState, PrivacyState, PrivacyTrigger, Rect, StateDelta, StateSnapshot, VoiceState,
-    WindowSummary, WmState,
+    OutputState, PrivacyState, PrivacyTrigger, Rect, ShowDesktop, StateDelta, StateSnapshot,
+    VoiceState, WindowSummary, WmState,
 };
 pub use tool_lifecycle::{ConceptCard, ToolRecord, ToolRegistry, ToolStage, ToolSurfaceMode};

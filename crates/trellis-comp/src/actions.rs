@@ -105,6 +105,12 @@ impl KeyModifiers {
         Self(self.0 | Self::ALT_BIT)
     }
 
+    /// Returns `true` if `self` and `other` have a modifier in common.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
     /// Returns `true` if the Super / Logo modifier is held.
     #[must_use]
     pub const fn super_key(self) -> bool {
@@ -224,6 +230,11 @@ pub enum CompositorAction {
     SpawnDrawer,
     /// Hide every desktop widget or bring them back (`Super+Shift+W`).
     ToggleWidgets,
+    /// Get the windows of the focused output out of the way so that the widgets can be seen, or
+    /// bring them back (`Super+Ctrl+D`). Tapping `D` again while `Super+Ctrl` stays held goes
+    /// one step on instead: the widgets go too, then everything is back. See
+    /// [`crate::CompositorCore::toggle_show_desktop`] and [`crate::hold_gesture`].
+    ShowDesktop,
     /// Lock the active Wayland session via `trellis-shell --lock` (`Super+Shift+L`).
     LockSession,
     /// Toggle a named scratchpad slot.
@@ -308,6 +319,9 @@ pub const DRAWER_SHORTCUT: &str = "Super+Shift+D";
 /// The chord for [`CompositorAction::ToggleWidgets`], as log messages name it.
 pub const WIDGETS_SHORTCUT: &str = "Super+Shift+W";
 
+/// The chord for [`CompositorAction::ShowDesktop`], as the documentation names it.
+pub const SHOW_DESKTOP_SHORTCUT: &str = "Super+Ctrl+D";
+
 /// Resolves a physical or simulated `(KeyModifiers, KeySymbol)` chord into a
 /// [`CompositorAction`].
 ///
@@ -371,6 +385,7 @@ pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorA
         (false, false, KeySymbol::Letter('n' | 'N')) => Some(CompositorAction::OpenNotePopup),
         (false, true, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::SpawnDrawer),
         (false, true, KeySymbol::Letter('w' | 'W')) => Some(CompositorAction::ToggleWidgets),
+        (true, false, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::ShowDesktop),
         (false, true, KeySymbol::Letter('a' | 'A')) => {
             Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Idle))
         }
@@ -468,6 +483,18 @@ impl EvdevKeyTracker {
             Some(sym) => Some((self.modifiers(), sym)),
             None => None,
         }
+    }
+}
+
+/// The modifier that the Linux `evdev` scancode `evdev_code` is (left or right), if it is one.
+#[must_use]
+pub const fn evdev_to_modifier(evdev_code: u32) -> Option<KeyModifiers> {
+    match evdev_code {
+        125 | 126 => Some(KeyModifiers::SUPER),
+        42 | 54 => Some(KeyModifiers::NONE.with_shift()),
+        29 | 97 => Some(KeyModifiers::NONE.with_ctrl()),
+        56 | 100 => Some(KeyModifiers::NONE.with_alt()),
+        _ => None,
     }
 }
 
@@ -591,6 +618,7 @@ mod tests {
         for (shortcut, action) in [
             (DRAWER_SHORTCUT, CompositorAction::SpawnDrawer),
             (WIDGETS_SHORTCUT, CompositorAction::ToggleWidgets),
+            (SHOW_DESKTOP_SHORTCUT, CompositorAction::ShowDesktop),
         ] {
             let (mods, key) = shortcut.rsplit_once('+').ok_or("no modifiers")?;
             let mods = match mods {
@@ -630,6 +658,7 @@ mod tests {
             (s, Letter('n'), A::OpenNotePopup),
             (ss, Letter('d'), A::SpawnDrawer),
             (ss, Letter('w'), A::ToggleWidgets),
+            (sc, Letter('d'), A::ShowDesktop),
             (ss, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Idle)),
             (sc, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Sleep)),
             (ss, Letter('b'), A::BlankScreens),
@@ -641,6 +670,68 @@ mod tests {
         for (mods, key, want) in table {
             assert_eq!(resolve_keybind(mods, key), Some(want), "{mods:?}+{key:?}");
         }
+    }
+
+    #[test]
+    fn modifier_scancodes_are_known_on_both_sides_and_nothing_else_is() {
+        let ctrl = KeyModifiers::NONE.with_ctrl();
+        let shift = KeyModifiers::NONE.with_shift();
+        let alt = KeyModifiers::NONE.with_alt();
+        for (codes, modifier) in [
+            ([125, 126], KeyModifiers::SUPER),
+            ([29, 97], ctrl),
+            ([42, 54], shift),
+            ([56, 100], alt),
+        ] {
+            for code in codes {
+                assert_eq!(evdev_to_modifier(code), Some(modifier), "{code}");
+                assert_eq!(evdev_to_key_symbol(code), None, "{code}");
+            }
+        }
+        for code in [0, 32, 57, 124, 127, u32::MAX] {
+            assert_eq!(evdev_to_modifier(code), None, "{code}");
+        }
+        assert!(KeyModifiers::SUPER_CTRL.intersects(ctrl));
+        assert!(KeyModifiers::SUPER_CTRL.intersects(KeyModifiers::SUPER_SHIFT));
+        assert!(!KeyModifiers::SUPER_CTRL.intersects(shift));
+        assert!(!KeyModifiers::SUPER_CTRL.intersects(KeyModifiers::NONE));
+        assert!(!KeyModifiers::NONE.intersects(KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn show_desktop_has_one_chord_and_leaves_its_neighbours_alone() {
+        for key in [KeySymbol::Letter('d'), KeySymbol::Letter('D')] {
+            assert_eq!(
+                resolve_keybind(KeyModifiers::SUPER_CTRL, key),
+                Some(CompositorAction::ShowDesktop)
+            );
+        }
+        let d = KeySymbol::Letter('d');
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER, d),
+            Some(CompositorAction::IncNmaster(-1))
+        );
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER_SHIFT, d),
+            Some(CompositorAction::SpawnDrawer)
+        );
+        for mods in [
+            KeyModifiers::NONE.with_ctrl(),
+            KeyModifiers::SUPER_CTRL_SHIFT,
+            KeyModifiers::SUPER_CTRL.with_alt(),
+        ] {
+            assert_eq!(resolve_keybind(mods, d), None, "{mods:?}+D is unbound");
+        }
+        assert!(!CompositorAction::ShowDesktop.moves_focus());
+        // Evdev: LeftSuper (125) + LeftCtrl (29) + D (32).
+        let mut tracker = EvdevKeyTracker::default();
+        let _ = tracker.handle_evdev(125, true);
+        let _ = tracker.handle_evdev(29, true);
+        let chord = tracker.handle_evdev(32, true);
+        assert_eq!(
+            chord.and_then(|(m, k)| resolve_keybind(m, k)),
+            Some(CompositorAction::ShowDesktop)
+        );
     }
 
     #[test]
