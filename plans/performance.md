@@ -601,3 +601,11 @@ back, screen off by idle and wake by key, monitor hotplug, `trellis-reload`.
 - niri's exact throttle value and cosmic-comp's structure were recalled, not re-read.
 - Whether the panel supports selective self-refresh, and how many planes i915 offers here.
 - Step 7's constructor arguments were read from Smithay's signatures, not compiled.
+
+## Measured 2026-12-30 (0.1.0.r604)
+- Widgets: 4.8 % of one core before, 1.0 % after rectangles and chart lines stopped asking every pixel (45 s each).
+- Compositor: 3 to 5 %. No hot spot: about 43 wake-ups a second while a terminal animates, about 1 ms each, spread over many
+  small things. What every tick does although nothing changed: `stat` of two trigger files (`chat.trigger`, `awake.trigger`:
+  inotify instead), formatting the clock, exporting the window state, preparing shaders. Belongs to plans/loop.md ("changed only").
+- Finding names in a profile of the packaged program: the unstripped one of the same build has the same build id; `perf` gives
+  file offsets, `nm` addresses (add the difference of the text segment).
