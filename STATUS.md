@@ -77,8 +77,18 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 - After a `trellis-reload`, every autostarted program is back, and its tray icon
 - The lid: sleep, hibernation after an hour, and the session as it was
 
+On 2026-12-30, on the same laptop, `dev` at `44c0420`:
+
+- Show desktop (`Super+Ctrl+D`): a press and the next press, and holding `Super+Ctrl` while tapping `D` through all steps
+- `Super+Tab`: tapped twice, and held while tapping on; `Super` and `Super+Shift` with the arrow keys
+- Night light through the display's gamma table: `trellis-night warm` and `trellis-night off`
+- Two browser videos on two workspaces keep the screen on; ending one of them does not end that
+
 ### Not yet confirmed on hardware
 
+- The window keys across two screens, and the ones without arrows (`Super+Shift+J`/`K`, `Super+Ctrl+Enter`, `Super+O`, `Super+U`, `Super+Ctrl+Tab`)
+- The tiling layouts (`Super+]`, `Super+[`), their picture in the bar, and a layout switch with animations on
+- The list of shortcuts (`Super+S`, `Super+F1`)
 - Voices: "My voice" unchanged, the nine voices, a sentence of one's own, Stop, a sample while the AI speaks, a change heard in the next reply; file dialogs with the portal file
 - Talking without the chat window: six seconds are enough to notice a mishearing, "Speaking" ends with the voice
 - After a restart of the bar alone (`trellis-reload --shell`) every tray icon is back, and with KDE's `kded6` running too
@@ -96,6 +106,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 - Rounded corners, shadows, animations and borders with dmabuf windows
 - Layout transactions with dmabuf windows
 - The wallpaper and accent change at sunrise and sunset
+- Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`): a screenshot staying neutral, the change at sunset and sunrise, the lock screen, sleep and resume, a VT switch, a second screen plugged in, reload, logout, and the drawn way with `TRELLIS_NIGHT_LIGHT_SHADER=1`
 - Notification buttons and clicks in the history; volume and brightness overlay
 - Tray menus and clicks
 - A real `llama-server`
@@ -107,6 +118,7 @@ On 2026-12-27, on the same laptop, the package of `c1ddc73`:
 - Each entry of the power menu. During the first reload into this version a press may still switch the computer off
 - The battery cost of the tools drawer, and timers of widgets kept only there
 - Fullscreen: an X11 game, and what shows above a fullscreen window
+- Show desktop (`Super+Ctrl+D`): widgets hidden with `Super+Shift+W` shown for the widgets step; a browser video keeping the screen on behind it; an open X11 menu
 - The bar's new loop: idle wake-ups, brightness keys, the clock after suspend, changing tray icons; `LockedHint` with the real logind
 
 ## Open problems
@@ -176,6 +188,53 @@ Technical follow-ups:
 Newest first. One short entry per piece of work: what changed, what is not done, how it was
 checked. The full text of Session 19 and earlier is in the
 [archive](./docs/SESSION_LOG_ARCHIVE.md).
+
+### 2026-12-30 — List of shortcuts (branch `key-sheet`)
+
+| Work | Checked | Commits |
+| :-- | :-- | :-- |
+| All shortcuts are one table, a value the compositor holds (`trellis-comp::key_table`); `resolve_keybind` and the README are checked against it. To add a shortcut, add one line there | every combination of modifiers and keys against the old code | `1182abb` |
+| `Super+S` / `Super+F1`: a window with that table (`trellis-shell --keys`), handed over by the compositor; type to filter, scrolls on small screens | tests of `trellis-proto`, `trellis-comp` and `trellis-shell`; end to end with the real window, headless. Not seen on hardware or in a nested session. Not done: changing shortcuts, a way in by mouse. mutants NOT RUN: the queue for heavy jobs is shared with other builders | `key-sheet` |
+
+### 2026-12-30 — Window keys (branch `window-keys`)
+
+| Work | Checked | Commits |
+| :-- | :-- | :-- |
+| Windows by keyboard: `Super` + arrow keys focus the window on that side (Hyprland's rule: shared edge, then the one used last; tiles before floating; over the edge to the next screen), `Super+Shift` + arrow keys swap or send to that screen, `Super+Shift+J`/`K` swap with the next and previous, `Super+Ctrl+Enter` master, `Super+O` next screen, `Super+Tab` the window before and, held, on through all windows on screen (`Shift` backwards, `Escape` back), `Super+Ctrl+Tab` the tags before, `Super+U` the urgent window. `tiling.new_window` = `end`, `master` or `after_focused`. Arrow keys and Tab are in the key table; the release of a key that ran a shortcut no longer reaches the program | tests of `trellis-proto` and `trellis-comp`, clippy for both; 11 end-to-end tests with a client keyboard, each seen failing with the code broken once; two screens only in the core's tests (the headless Wayland side has one output); no real keyboard yet. Not done: moving a floating window by key, a window list on screen while `Super+Tab` is held. mutants NOT RUN: the queue for heavy jobs is shared with two other builders and a run over `workspace` takes hours | `window-keys` |
+
+### 2026-12-30 — Show desktop (branch `show-desktop`)
+
+`Super+Ctrl+D` takes the windows of the output out of view, the next press brings them back; with
+`Super+Ctrl` held, further taps of `D` walk on (widgets only, wallpaper only, windows). A view of
+the output, no state of any window (`workspace::show_desktop`); the hold is `hold_gesture`, made for
+other held shortcuts too. Protocol 0.1.9: `wm.outputs[].show_desktop`.
+
+- Checked: 11 end-to-end tests in `show_desktop_e2e`, one each in `frame_pacing_e2e`,
+  `idle_inhibit_e2e`, `capture_e2e`, `popup_e2e`, `xwayland_e2e` and the shell's `widgets_e2e`, and
+  unit tests in the core, `hold_gesture`, `actions`, `trellis-proto` and the shell; each new
+  end-to-end test seen failing once with the code broken (27 breaks, by hand). Clippy clean for
+  `trellis-proto`, `-comp`, `-shell`, `-ai`.
+- mutants NOT RUN: the package was waiting for this branch; `hold_gesture.rs` and
+  `workspace/show_desktop.rs` are the files to run it on. `verify.sh` not run on this branch.
+- Not done: more than one output in the server (the core keeps a step per output, the server has
+  one output); widget scripts keep running at the wallpaper step; nothing tried on hardware.
+- Seen on the way, not looked into: in the new `popup_e2e` test the pointer over the open menu
+  is given to the parent window, not to the menu.
+
+### 2026-12-30 — Tiling layouts (branch `layouts`)
+
+- New crate `trellis-layout`: the `Layout` trait, the `Registry`, the gap rule and 19 layouts
+  (tile on four sides, centre, fair, fair-horizontal, dwindle, spiral, four corners, magnifier,
+  monocle, fullscreen, columns, rows, floating). `LayoutKind` became the open `LayoutId`;
+  protocol 0.2.0. Old settings and reload checkpoints load.
+- Settings: `tiling.default_layout`, `tiling.tag_layouts`, `column_count`, `master_fill`,
+  `layout_cycle`, `nmaster = 0`. Keys: `Super+]` and `Super+[` for the next and previous layout.
+- The bar shows the active layout as a small picture that the layout itself draws.
+- Not done: no chooser on a click on that picture; `fullscreen` does
+  not cover the bar; column count and fill have no keys and are not per workspace; no weights
+  per window, least sizes, scripts, groups or tree.
+- Checked: unit tests and invariants of the crate (0 to 9 windows, tiny and odd areas),
+  headless end-to-end tests in `tests/layouts_e2e.rs`. Not confirmed on hardware.
 
 ### 2026-12-24, evening — Session 21 (branch `dev`)
 

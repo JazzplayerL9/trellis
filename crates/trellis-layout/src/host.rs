@@ -1,0 +1,623 @@
+//! What the window manager does around a layout: the gaps, and never trusting the answer.
+//!
+//! # The gap rule
+//! A layout tiles its area without gaps. The host shrinks the work area by `outer - inner / 2`
+//! on each side first and every rectangle by `inner / 2` on each side afterwards. The result is
+//! `outer` pixels between a window and the edge of the work area and `inner` pixels between two
+//! windows, and no layout has to know about gaps. An odd `inner` is split with the smaller half
+//! on the left and on top. (Where `outer` is less than half of `inner` the area grows instead,
+//! so the numbers still come out.) This is how Awesome does it; see the crate docs.
+//!
+//! # The answer is checked
+//! A wrong number of rectangles, an empty one or one that is nowhere on the output: the answer
+//! is thrown away, the built-in tile layout arranges instead, and [`Arranged::problem`] says why
+//! so that the host can tell the user once. Rectangles that stick out are cut to the output. No
+//! window is ever left without a place or with an empty one.
+
+use trellis_proto::{LayoutId, Rect};
+
+use crate::geometry::{clipped, union};
+use crate::layouts::MasterStack;
+use crate::registry::{Layout, Registry};
+use crate::types::{Info, Input, LayoutError, Memory, Params, Placement, Tile};
+
+/// The room left free around tiled windows, in logical pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Gaps {
+    /// Between two windows.
+    pub inner: u16,
+    /// Between a window and the edge of the work area.
+    pub outer: u16,
+}
+
+impl Gaps {
+    /// The part of `inner` on the left and top side of a window, and the part on the right and
+    /// bottom side.
+    fn halves(self) -> (i64, i64) {
+        let low = self.inner / 2;
+        (i64::from(low), i64::from(self.inner.saturating_sub(low)))
+    }
+
+    /// The area a layout tiles so that [`Self::around`] leaves `outer` at the edges of
+    /// `work_area`. Never empty.
+    #[must_use]
+    pub fn area(self, work_area: Rect) -> Rect {
+        let (low, high) = self.halves();
+        let outer = i64::from(self.outer);
+        let (near, far) = (outer.saturating_sub(low), outer.saturating_sub(high));
+        let width = i64::from(work_area.width)
+            .saturating_sub(near)
+            .saturating_sub(far);
+        let height = i64::from(work_area.height)
+            .saturating_sub(near)
+            .saturating_sub(far);
+        Rect {
+            x: shifted(work_area.x, near),
+            y: shifted(work_area.y, near),
+            width: u32::try_from(width.max(1)).unwrap_or(1),
+            height: u32::try_from(height.max(1)).unwrap_or(1),
+        }
+    }
+
+    /// A rectangle of the layout with its half of the inner gap taken off every side. Never
+    /// empty: a rectangle too small for the gap keeps one pixel.
+    #[must_use]
+    pub fn around(self, rect: Rect) -> Rect {
+        let (low, _) = self.halves();
+        let inner = u32::from(self.inner);
+        let side = |length: u32| -> (i64, u32) {
+            if length > inner {
+                (low, length.saturating_sub(inner))
+            } else {
+                (low.min(i64::from(length.saturating_sub(1))), 1)
+            }
+        };
+        let (dx, width) = side(rect.width);
+        let (dy, height) = side(rect.height);
+        Rect {
+            x: shifted(rect.x, dx),
+            y: shifted(rect.y, dy),
+            width,
+            height,
+        }
+    }
+}
+
+fn shifted(start: i32, by: i64) -> i32 {
+    let moved = i64::from(start).saturating_add(by);
+    i32::try_from(moved).unwrap_or(if moved < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// `rect` no larger than `within` and moved the shortest way so that it lies inside.
+fn moved_inside(rect: Rect, within: Rect) -> Rect {
+    let fit = |start: i32, length: u32, low: i32, room: u32| -> (i32, u32) {
+        let length = length.min(room);
+        let highest = i64::from(low) + i64::from(room) - i64::from(length);
+        let start = i64::from(start).clamp(i64::from(low), highest.max(i64::from(low)));
+        (i32::try_from(start).unwrap_or(low), length)
+    };
+    let (x, width) = fit(rect.x, rect.width, within.x, within.width);
+    let (y, height) = fit(rect.y, rect.height, within.y, within.height);
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// A rectangle that has at least one pixel.
+fn never_empty(rect: Rect) -> Rect {
+    Rect {
+        width: rect.width.max(1),
+        height: rect.height.max(1),
+        ..rect
+    }
+}
+
+/// What the host knows when it asks for an arrangement.
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    /// The output without bars and docks.
+    pub work_area: Rect,
+    /// The whole output.
+    pub output: Rect,
+    /// The tiled windows on screen, in tiling order.
+    pub tiles: &'a [Tile],
+    /// Index into `tiles` of the window with the keyboard, if it is one of them.
+    pub focused: Option<usize>,
+    /// The parameters of the workspace; brought inside their limits before the layout sees them.
+    pub params: &'a Params,
+    /// What the layout remembered for this workspace.
+    pub memory: &'a Memory,
+    /// The gaps to leave.
+    pub gaps: Gaps,
+}
+
+/// A checked arrangement: what the host can apply as it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arranged {
+    /// The layout that made [`Self::rects`]: the one asked for, or `tile` after a problem.
+    pub layout: LayoutId,
+    /// One rectangle per tile, gaps taken off, none empty. Empty if there are no tiles or the
+    /// layout places nothing ([`Info::floating`]).
+    pub rects: Vec<Rect>,
+    /// Index of the tile to draw above the others.
+    pub top: Option<usize>,
+    /// New memory of the layout, if it changed and fits [`Memory::MAX_BYTES`].
+    pub memory: Option<Memory>,
+    /// Why the layout that was asked for was not used.
+    pub problem: Option<LayoutError>,
+}
+
+impl Arranged {
+    const fn nothing(layout: LayoutId) -> Self {
+        Self {
+            layout,
+            rects: Vec::new(),
+            top: None,
+            memory: None,
+            problem: None,
+        }
+    }
+}
+
+/// Checks a layout's answer against `input` and cuts it to `limit`.
+fn checked(
+    answer: Result<Placement, LayoutError>,
+    input: &Input<'_>,
+    limit: Rect,
+) -> Result<Placement, LayoutError> {
+    let mut placement = answer?;
+    let expected = input.tiles.len();
+    if placement.rects.len() != expected {
+        return Err(LayoutError::WrongCount {
+            expected,
+            got: placement.rects.len(),
+        });
+    }
+    for (index, rect) in placement.rects.iter_mut().enumerate() {
+        if rect.width == 0 || rect.height == 0 {
+            return Err(LayoutError::EmptyRect { index });
+        }
+        *rect = clipped(*rect, limit).ok_or(LayoutError::OffScreen { index })?;
+    }
+    placement.top = placement.top.filter(|top| *top < expected);
+    placement.memory = placement.memory.filter(Memory::fits);
+    Ok(placement)
+}
+
+impl Registry {
+    /// Arranges the tiles of `request` with layout `id`, by the rules in the
+    /// [module docs](crate::host): gaps added, the answer checked, `tile` instead of an answer
+    /// that cannot be used. Always gives every tile a rectangle that is not empty, unless the
+    /// layout is a floating one.
+    #[must_use]
+    pub fn arrange(&self, id: LayoutId, request: &Request<'_>) -> Arranged {
+        let fallback = MasterStack::default();
+        let fallback_info = fallback.info();
+        let found = self.get(id).map(|layout| &**layout).zip(self.info(id));
+        let unknown = found.is_none().then_some(LayoutError::Unknown(id));
+        let (layout, info): (&dyn Layout, &Info) = found.unwrap_or((&fallback, &fallback_info));
+        if info.floating || request.tiles.is_empty() {
+            return Arranged {
+                problem: unknown,
+                ..Arranged::nothing(info.id)
+            };
+        }
+
+        let params = request.params.sanitized();
+        let output = never_empty(request.output);
+        let area_for = |info: &Info| {
+            if info.gaps {
+                request.gaps.area(request.work_area)
+            } else {
+                never_empty(request.work_area)
+            }
+        };
+        let input_for = |info: &Info| Input {
+            area: area_for(info),
+            output,
+            tiles: request.tiles,
+            focused: request.focused.filter(|at| *at < request.tiles.len()),
+            params: &params,
+            memory: request.memory,
+        };
+        let finish = |info: &Info, placement: Placement, problem: Option<LayoutError>| Arranged {
+            layout: info.id,
+            rects: placement
+                .rects
+                .into_iter()
+                .map(|rect| {
+                    if info.gaps {
+                        // Where the outer gap is smaller than half the inner one the area
+                        // reaches past the work area; a tile too small for its gap must not
+                        // stay out there, off the screen.
+                        moved_inside(
+                            request.gaps.around(rect),
+                            union(never_empty(request.work_area), output),
+                        )
+                    } else {
+                        rect
+                    }
+                })
+                .collect(),
+            top: placement.top,
+            memory: placement.memory,
+            problem,
+        };
+
+        let input = input_for(info);
+        let limit = union(input.area, output);
+        match checked(layout.arrange(&input), &input, limit) {
+            Ok(placement) => finish(info, placement, unknown),
+            Err(problem) => {
+                let input = input_for(&fallback_info);
+                let limit = union(input.area, output);
+                let placement = checked(fallback.arrange(&input), &input, limit).unwrap_or_else(
+                    // Cannot happen: the tile layout is tested for every input. Still, no
+                    // window is left without a place.
+                    |_| Placement {
+                        rects: vec![input.area; input.tiles.len()],
+                        top: input.focused,
+                        memory: None,
+                    },
+                );
+                finish(&fallback_info, placement, unknown.or(Some(problem)))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    const WORK: Rect = Rect {
+        x: 0,
+        y: 28,
+        width: 1920,
+        height: 1052,
+    };
+    const OUTPUT: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+
+    fn tiles(count: u64) -> Vec<Tile> {
+        (1..=count).map(Tile::new).collect()
+    }
+
+    fn request<'a>(
+        tiles: &'a [Tile],
+        params: &'a Params,
+        memory: &'a Memory,
+        gaps: Gaps,
+    ) -> Request<'a> {
+        Request {
+            work_area: WORK,
+            output: OUTPUT,
+            tiles,
+            focused: None,
+            params,
+            memory,
+            gaps,
+        }
+    }
+
+    /// A layout that answers whatever the test tells it to.
+    struct Fixed(&'static str, Result<Placement, LayoutError>);
+
+    impl Layout for Fixed {
+        fn info(&self) -> Info {
+            Info::new(
+                LayoutId::parse(self.0).unwrap_or_default(),
+                "A test layout",
+                "?",
+            )
+        }
+
+        fn arrange(&self, _: &Input<'_>) -> Result<Placement, LayoutError> {
+            self.1.clone()
+        }
+    }
+
+    fn registry_with(layout: Fixed) -> Result<(Registry, LayoutId), LayoutError> {
+        let mut registry = Registry::builtin();
+        let id = layout.info().id;
+        registry.register(Arc::new(layout))?;
+        Ok((registry, id))
+    }
+
+    #[test]
+    fn outer_is_left_at_the_edges_and_inner_between_windows() -> Result<(), String> {
+        for (inner, outer) in [
+            (8_u16, 10_u16),
+            (9, 10),
+            (10, 0),
+            (0, 0),
+            (0, 7),
+            (7, 3),
+            (1, 1),
+        ] {
+            let gaps = Gaps { inner, outer };
+            let (params, memory, windows) = (Params::default(), Memory::default(), tiles(3));
+            let got = Registry::builtin()
+                .arrange(LayoutId::TILE, &request(&windows, &params, &memory, gaps));
+            assert_eq!(got.problem, None);
+            let [master, upper, lower] = <[Rect; 3]>::try_from(got.rects)
+                .map_err(|rects| format!("three rectangles, got {rects:?}"))?;
+            let (inner, outer) = (i32::from(inner), i32::from(outer));
+            let right = |r: Rect| r.x + i32::try_from(r.width).unwrap_or(0);
+            let bottom = |r: Rect| r.y + i32::try_from(r.height).unwrap_or(0);
+            let label = format!("inner {inner}, outer {outer}");
+            // The edges of the work area.
+            assert_eq!(master.x, WORK.x + outer, "{label}: left");
+            assert_eq!(master.y, WORK.y + outer, "{label}: top");
+            assert_eq!(bottom(master), 1080 - outer, "{label}: bottom");
+            assert_eq!(right(upper), 1920 - outer, "{label}: right");
+            assert_eq!(upper.y, WORK.y + outer, "{label}: top of the stack");
+            assert_eq!(bottom(lower), 1080 - outer, "{label}: bottom of the stack");
+            // Between windows.
+            assert_eq!(upper.x - right(master), inner, "{label}: beside");
+            assert_eq!(lower.y - bottom(upper), inner, "{label}: below");
+            assert_eq!(lower.x, upper.x, "{label}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gaps_larger_than_the_screen_leave_every_window_a_pixel() {
+        let gaps = Gaps {
+            inner: 100,
+            outer: 100,
+        };
+        let tiny = Rect {
+            x: 0,
+            y: 0,
+            width: 5,
+            height: 5,
+        };
+        let (params, memory, windows) = (Params::default(), Memory::default(), tiles(4));
+        for work_area in [tiny, Rect::default()] {
+            let got = Registry::builtin().arrange(
+                LayoutId::TILE,
+                &Request {
+                    work_area,
+                    output: work_area,
+                    ..request(&windows, &params, &memory, gaps)
+                },
+            );
+            assert_eq!(got.rects.len(), 4);
+            assert!(got.rects.iter().all(|r| r.width >= 1 && r.height >= 1));
+        }
+        assert_eq!(
+            gaps.around(Rect {
+                x: 7,
+                y: 7,
+                width: 30,
+                height: 101
+            }),
+            Rect {
+                x: 36,
+                y: 57,
+                width: 1,
+                height: 1
+            }
+        );
+    }
+
+    #[test]
+    fn no_tiles_and_floating_layouts_place_nothing() {
+        let (params, memory) = (Params::default(), Memory::default());
+        let registry = Registry::builtin();
+        let none = registry.arrange(
+            LayoutId::MONOCLE,
+            &request(&[], &params, &memory, Gaps::default()),
+        );
+        assert_eq!(none, Arranged::nothing(LayoutId::MONOCLE));
+        let windows = tiles(3);
+        let floating = registry.arrange(
+            LayoutId::FLOATING,
+            &request(&windows, &params, &memory, Gaps::default()),
+        );
+        assert_eq!(floating, Arranged::nothing(LayoutId::FLOATING));
+    }
+
+    #[test]
+    fn an_unknown_layout_is_tile_and_says_so() -> Result<(), trellis_proto::LayoutIdError> {
+        let (params, memory, windows) = (Params::default(), Memory::default(), tiles(2));
+        let request = request(&windows, &params, &memory, Gaps::default());
+        let registry = Registry::builtin();
+        let missing = LayoutId::parse("nonesuch")?;
+        let got = registry.arrange(missing, &request);
+        assert_eq!(got.problem, Some(LayoutError::Unknown(missing)));
+        assert_eq!(got.layout, LayoutId::TILE);
+        assert_eq!(got.rects, registry.arrange(LayoutId::TILE, &request).rects);
+        // Also from a registry that has nothing at all.
+        let bare = Registry::new().arrange(LayoutId::TILE, &request);
+        assert_eq!(bare.problem, Some(LayoutError::Unknown(LayoutId::TILE)));
+        assert_eq!(bare.rects, got.rects);
+        Ok(())
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_used_is_replaced_by_tile() -> Result<(), LayoutError> {
+        let (params, memory, windows) = (Params::default(), Memory::default(), tiles(2));
+        let request = request(&windows, &params, &memory, Gaps::default());
+        let good = Rect {
+            x: 0,
+            y: 28,
+            width: 100,
+            height: 100,
+        };
+        let cases = [
+            (
+                Ok(Placement {
+                    rects: vec![good],
+                    ..Placement::default()
+                }),
+                LayoutError::WrongCount {
+                    expected: 2,
+                    got: 1,
+                },
+            ),
+            (
+                Ok(Placement {
+                    rects: vec![good; 3],
+                    ..Placement::default()
+                }),
+                LayoutError::WrongCount {
+                    expected: 2,
+                    got: 3,
+                },
+            ),
+            (
+                Ok(Placement {
+                    rects: vec![good, Rect { width: 0, ..good }],
+                    ..Placement::default()
+                }),
+                LayoutError::EmptyRect { index: 1 },
+            ),
+            (
+                Ok(Placement {
+                    rects: vec![Rect { height: 0, ..good }, good],
+                    ..Placement::default()
+                }),
+                LayoutError::EmptyRect { index: 0 },
+            ),
+            (
+                Ok(Placement {
+                    rects: vec![good, Rect { x: 1920, ..good }],
+                    ..Placement::default()
+                }),
+                LayoutError::OffScreen { index: 1 },
+            ),
+            (
+                Err(LayoutError::Refused("not today".to_owned())),
+                LayoutError::Refused("not today".to_owned()),
+            ),
+        ];
+        let tile = Registry::builtin().arrange(LayoutId::TILE, &request);
+        for (answer, problem) in cases {
+            let (registry, id) = registry_with(Fixed("fixed", answer))?;
+            let got = registry.arrange(id, &request);
+            assert_eq!(got.problem, Some(problem));
+            assert_eq!(got.layout, LayoutId::TILE);
+            assert_eq!(got.rects, tile.rects);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_usable_answer_is_cut_to_the_screen_and_its_extras_are_checked() -> Result<(), LayoutError>
+    {
+        let (params, windows) = (Params::default(), tiles(2));
+        let inside = Rect {
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 200,
+        };
+        let sticking_out = Rect {
+            x: 1820,
+            y: -50,
+            width: 400,
+            height: 100,
+        };
+        let mut heavy = Memory::default();
+        heavy.0.insert(
+            "blob".to_owned(),
+            crate::Value::Text("x".repeat(Memory::MAX_BYTES)),
+        );
+        let (registry, id) = registry_with(Fixed(
+            "fixed",
+            Ok(Placement {
+                rects: vec![inside, sticking_out],
+                top: Some(2),
+                memory: Some(heavy),
+            }),
+        ))?;
+        let memory = Memory::default();
+        let got = registry.arrange(id, &request(&windows, &params, &memory, Gaps::default()));
+        assert_eq!(got.problem, None);
+        assert_eq!(got.layout, id);
+        assert_eq!(
+            got.rects,
+            [
+                inside,
+                Rect {
+                    x: 1820,
+                    y: 0,
+                    width: 100,
+                    height: 50
+                }
+            ]
+        );
+        assert_eq!(got.top, None, "an index past the windows is dropped");
+        assert_eq!(got.memory, None, "memory over the limit is dropped");
+
+        let mut light = Memory::default();
+        light
+            .0
+            .insert("flipped".to_owned(), crate::Value::Bool(true));
+        let (registry, id) = registry_with(Fixed(
+            "fixed",
+            Ok(Placement {
+                rects: vec![inside, inside],
+                top: Some(1),
+                memory: Some(light.clone()),
+            }),
+        ))?;
+        let got = registry.arrange(id, &request(&windows, &params, &memory, Gaps::default()));
+        assert_eq!((got.top, got.memory), (Some(1), Some(light)));
+        Ok(())
+    }
+
+    #[test]
+    fn the_layout_sees_clean_parameters_and_a_focus_that_exists() -> Result<(), LayoutError> {
+        struct Probe;
+        impl Layout for Probe {
+            fn info(&self) -> Info {
+                Info::new(LayoutId::parse("probe").unwrap_or_default(), "Probe", "?")
+            }
+            fn arrange(&self, input: &Input<'_>) -> Result<Placement, LayoutError> {
+                let ok = input.focused.is_none()
+                    && (input.params.master_share - 0.9).abs() < f32::EPSILON
+                    && input.params.column_count == 1
+                    && input.area.width >= 1
+                    && input.output.height >= 1;
+                if ok {
+                    Ok(Placement {
+                        rects: vec![input.area; input.tiles.len()],
+                        ..Placement::default()
+                    })
+                } else {
+                    Err(LayoutError::Refused(format!("{input:?}")))
+                }
+            }
+        }
+        let mut registry = Registry::new();
+        registry.register(Arc::new(Probe))?;
+        let params = Params {
+            master_share: 3.0,
+            column_count: 0,
+            ..Params::default()
+        };
+        let (memory, windows) = (Memory::default(), tiles(2));
+        let got = registry.arrange(
+            LayoutId::parse("probe").unwrap_or_default(),
+            &Request {
+                focused: Some(2),
+                output: Rect::default(),
+                ..request(&windows, &params, &memory, Gaps::default())
+            },
+        );
+        assert_eq!(got.problem, None);
+        Ok(())
+    }
+}

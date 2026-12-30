@@ -6,6 +6,8 @@
 //! checks (color syntax, numeric bounds, regex validity, tag bounds) so a typo by a human or
 //! an AI agent can never leave the compositor or shell in an inconsistent state.
 
+use std::collections::BTreeMap;
+
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,7 @@ pub use crate::launcher_config::{
     DEFAULT_LAUNCHER_LINES, LauncherConfig, LauncherPosition, MAX_LAUNCHER_ARG_BYTES,
     MAX_LAUNCHER_ARGS, MAX_LAUNCHER_LINES,
 };
+use crate::layout_id::LayoutId;
 pub use crate::notifications_config::{NotificationPosition, NotificationsConfig};
 pub use crate::session_config::SessionConfig;
 
@@ -25,7 +28,11 @@ pub const MIN_MFACT: f32 = 0.1;
 /// Maximum supported master-area fraction in master-stack tiling.
 pub const MAX_MFACT: f32 = 0.9;
 /// Minimum supported number of master windows.
-pub const MIN_NMASTER: u8 = 1;
+pub const MIN_NMASTER: u8 = 0;
+/// The most columns beside the master area (`tiling.column_count`).
+pub const MAX_COLUMN_COUNT: u8 = 8;
+/// The most entries of `tiling.layout_cycle`.
+pub const MAX_LAYOUT_CYCLE: usize = 64;
 /// Maximum supported number of master windows.
 pub const MAX_NMASTER: u8 = 16;
 /// Minimum supported status bar height in logical pixels.
@@ -165,6 +172,8 @@ pub struct TrellisConfig {
     pub launcher: LauncherConfig,
     /// Desktop notification popups (`[notifications]`), shown by `trellis-shell`.
     pub notifications: NotificationsConfig,
+    /// A warmer screen from sunset to sunrise (`[night_light]`); off by default.
+    pub night_light: crate::night_light::NightLightConfig,
 }
 
 impl Default for TrellisConfig {
@@ -232,6 +241,7 @@ impl Default for TrellisConfig {
             conjure: crate::conjure::ConjureConfig::default(),
             launcher: LauncherConfig::default(),
             notifications: NotificationsConfig::default(),
+            night_light: crate::night_light::NightLightConfig::default(),
         }
     }
 }
@@ -283,6 +293,7 @@ impl TrellisConfig {
         self.conjure.validate()?;
         self.launcher.validate()?;
         self.notifications.validate()?;
+        self.night_light.validate()?;
         Ok(())
     }
 
@@ -644,14 +655,62 @@ pub enum FocusPolicy {
     ClickToFocus,
 }
 
+/// Where a new tiled window goes in the tiling order (`tiling.new_window`).
+///
+/// Modelled on Hyprland's master layout (`master:new_status`, `new_on_top`, `new_on_active`),
+/// reduced to the three choices people use. Windows that are not tiled when they open (dialogs,
+/// rule-floated windows, scratchpads), an app that takes its terminal's place, and windows put
+/// back after a reload are not affected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NewWindowPlacement {
+    /// After all other windows (the last place in the stack).
+    #[default]
+    End,
+    /// Before all other windows: it becomes the master, as in `dwl` and Awesome.
+    Master,
+    /// Right after the focused window, when that one is tiled on the same output and tag; else
+    /// as [`Self::End`].
+    AfterFocused,
+}
+
+/// What master windows do while no other window is beside them (`tiling.master_fill`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MasterFill {
+    /// Take all the room.
+    #[default]
+    Expand,
+    /// Keep the width of the master area, in the middle.
+    Keep,
+}
+
 /// `dwl`-inspired tiling layout and ergonomic settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TilingConfig {
     /// Default fraction of output width occupied by the master stack (`0.1..=0.9`).
     pub mfact: f32,
-    /// Default number of windows in the master stack (`1..=16`).
+    /// Default number of windows in the master stack (`0..=16`). With 0 there is no master
+    /// area and the other windows have all the room.
     pub nmaster: u8,
+    /// In how many columns (rows, for the layouts that stack them) the windows beside the
+    /// master area stand (`1..=8`).
+    pub column_count: u8,
+    /// What the master windows do while there are no others: take all the room, or keep their
+    /// usual width in the middle.
+    pub master_fill: MasterFill,
+    /// The layouts the next and previous layout keys walk through, in this order. Empty: all
+    /// of them. A name the compositor does not have is skipped.
+    pub layout_cycle: Vec<LayoutId>,
+    /// The layout a workspace starts in, unless [`Self::tag_layouts`] names another for it. A
+    /// layout id such as `tile`, `monocle` or `floating`; one the compositor does not have is
+    /// reported in its log and `tile` is used.
+    pub default_layout: LayoutId,
+    /// The layout single workspaces start in, by tag number (`"1"` to `"9"`), for example
+    /// `3 = "monocle"`. A layout chosen later with a key is remembered until the session ends
+    /// and wins over this.
+    pub tag_layouts: BTreeMap<String, LayoutId>,
     /// Inner gap between tiled windows in logical pixels (`0..=128`).
     pub inner_gap_px: u16,
     /// Outer gap between tiled windows and output edges in logical pixels (`0..=128`).
@@ -663,6 +722,8 @@ pub struct TilingConfig {
     pub warp_pointer: bool,
     /// Whether GUI applications launched from a terminal temporarily swallow that terminal tile.
     pub enable_window_swallowing: bool,
+    /// Where a new tiled window goes: `end` (the default), `master` or `after_focused`.
+    pub new_window: NewWindowPlacement,
 }
 
 impl Default for TilingConfig {
@@ -670,16 +731,34 @@ impl Default for TilingConfig {
         Self {
             mfact: 0.55,
             nmaster: 1,
+            column_count: 1,
+            master_fill: MasterFill::Expand,
+            layout_cycle: Vec::new(),
+            default_layout: LayoutId::TILE,
+            tag_layouts: BTreeMap::new(),
             inner_gap_px: 8,
             outer_gap_px: 10,
             focus_policy: FocusPolicy::FocusFollowsMouse,
             warp_pointer: false,
             enable_window_swallowing: true,
+            new_window: NewWindowPlacement::End,
         }
     }
 }
 
 impl TilingConfig {
+    /// The layout a workspace that shows `tag_mask` starts in: the entry of
+    /// [`Self::tag_layouts`] if exactly one tag is shown and it has one, else
+    /// [`Self::default_layout`].
+    #[must_use]
+    pub fn layout_for_tags(&self, tag_mask: u16) -> LayoutId {
+        let single = tag_mask.is_power_of_two() && tag_mask.trailing_zeros() < 9;
+        single
+            .then(|| tag_mask.trailing_zeros().saturating_add(1).to_string())
+            .and_then(|tag| self.tag_layouts.get(&tag).copied())
+            .unwrap_or(self.default_layout)
+    }
+
     /// Validates `mfact`, `nmaster`, and gap pixel limits.
     ///
     /// # Errors
@@ -694,7 +773,7 @@ impl TilingConfig {
                 ),
             });
         }
-        if self.nmaster < MIN_NMASTER || self.nmaster > MAX_NMASTER {
+        if !(MIN_NMASTER..=MAX_NMASTER).contains(&self.nmaster) {
             return Err(ProtoError::Validation {
                 field: "tiling.nmaster".to_owned(),
                 reason: format!(
@@ -702,6 +781,29 @@ impl TilingConfig {
                     self.nmaster
                 ),
             });
+        }
+        if self.column_count < 1 || self.column_count > MAX_COLUMN_COUNT {
+            return Err(ProtoError::Validation {
+                field: "tiling.column_count".to_owned(),
+                reason: format!(
+                    "column_count {} must be within 1..={MAX_COLUMN_COUNT}",
+                    self.column_count
+                ),
+            });
+        }
+        if self.layout_cycle.len() > MAX_LAYOUT_CYCLE {
+            return Err(ProtoError::Validation {
+                field: "tiling.layout_cycle".to_owned(),
+                reason: format!("at most {MAX_LAYOUT_CYCLE} layouts"),
+            });
+        }
+        for tag in self.tag_layouts.keys() {
+            if !matches!(tag.parse::<u8>(), Ok(1..=9)) || tag.len() != 1 {
+                return Err(ProtoError::Validation {
+                    field: format!("tiling.tag_layouts.{tag}"),
+                    reason: "the key is a tag number from 1 to 9".to_owned(),
+                });
+            }
         }
         if self.inner_gap_px > MAX_GAP_PX {
             return Err(ProtoError::Validation {
@@ -1594,6 +1696,34 @@ mod tests {
     }
 
     #[test]
+    fn new_window_placement_defaults_to_end_and_rejects_unknown_words()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let old: TrellisConfig = toml::from_str("[tiling]\nmfact = 0.5\n")?;
+        assert_eq!(old.tiling.new_window, NewWindowPlacement::End);
+        assert_eq!(NewWindowPlacement::default(), NewWindowPlacement::End);
+        for (word, want) in [
+            ("end", NewWindowPlacement::End),
+            ("master", NewWindowPlacement::Master),
+            ("after_focused", NewWindowPlacement::AfterFocused),
+        ] {
+            let text = format!("[tiling]\nnew_window = \"{word}\"\n");
+            let cfg: TrellisConfig = toml::from_str(&text)?;
+            assert_eq!(cfg.tiling.new_window, want, "{word}");
+            // What is written out is read back as the same choice.
+            let again = toml::to_string(&cfg)?;
+            assert!(
+                again.contains(&format!("new_window = \"{word}\"")),
+                "{again}"
+            );
+        }
+        for bad in ["\"Master\"", "\"top\"", "\"\"", "1"] {
+            let text = format!("[tiling]\nnew_window = {bad}\n");
+            assert!(toml::from_str::<TrellisConfig>(&text).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn bar_style_defaults_to_icons_and_rejects_unknown_words() -> Result<(), toml::de::Error> {
         // A config written before the key existed gets the icons.
         let old: TrellisConfig = toml::from_str("[bar]\nheight_px = 28\n")?;
@@ -1764,6 +1894,87 @@ mod tests {
     }
 
     #[test]
+    fn layouts_per_tag_come_from_the_settings_and_old_files_still_load() -> Result<(), ProtoError> {
+        // A file written before layouts could be chosen: only the keys of that time.
+        let old = TrellisConfig::parse_and_validate("[tiling]\nmfact = 0.6\nnmaster = 2\n")?;
+        assert_eq!(old.tiling.default_layout, LayoutId::TILE);
+        assert!(old.tiling.tag_layouts.is_empty());
+        assert_eq!(old.tiling.layout_for_tags(0b1), LayoutId::TILE);
+
+        let cfg = TrellisConfig::parse_and_validate(
+            "[tiling]\ndefault_layout = \"Monocle\"\n[tiling.tag_layouts]\n1 = \"tile\"\n9 = \"floating\"\n",
+        )?;
+        assert_eq!(cfg.tiling.default_layout, LayoutId::MONOCLE);
+        assert_eq!(cfg.tiling.layout_for_tags(0b1), LayoutId::TILE);
+        assert_eq!(cfg.tiling.layout_for_tags(0b10), LayoutId::MONOCLE);
+        assert_eq!(cfg.tiling.layout_for_tags(1 << 8), LayoutId::FLOATING);
+        // Two tags at once, no tag, and a bit that is no tag: the default.
+        assert_eq!(cfg.tiling.layout_for_tags(0b11), LayoutId::MONOCLE);
+        assert_eq!(cfg.tiling.layout_for_tags(0), LayoutId::MONOCLE);
+        assert_eq!(cfg.tiling.layout_for_tags(1 << 9), LayoutId::MONOCLE);
+
+        for bad_key in ["0", "10", "01", "one", "-1"] {
+            let text = format!("[tiling.tag_layouts]\n\"{bad_key}\" = \"tile\"\n");
+            assert!(
+                matches!(
+                    TrellisConfig::parse_and_validate(&text),
+                    Err(ProtoError::Validation { ref field, .. })
+                        if *field == format!("tiling.tag_layouts.{bad_key}")
+                ),
+                "{bad_key}"
+            );
+        }
+        for bad_name in ["", "two words", "../x"] {
+            let text = format!("[tiling]\ndefault_layout = \"{bad_name}\"\n");
+            assert!(
+                matches!(
+                    TrellisConfig::parse_and_validate(&text),
+                    Err(ProtoError::TomlParse(_))
+                ),
+                "{bad_name}"
+            );
+        }
+        // What is written back is read again.
+        let text = toml::to_string(&cfg)?;
+        assert_eq!(TrellisConfig::parse_and_validate(&text)?.tiling, cfg.tiling);
+        Ok(())
+    }
+
+    #[test]
+    fn columns_fill_and_the_cycle_come_from_the_settings() -> Result<(), ProtoError> {
+        let cfg = TrellisConfig::parse_and_validate(
+            "[tiling]\nnmaster = 0\ncolumn_count = 3\nmaster_fill = \"keep\"\nlayout_cycle = [\"tile\", \"Fair\", \"corner-nw\"]\n",
+        )?;
+        assert_eq!(cfg.tiling.nmaster, 0);
+        assert_eq!(cfg.tiling.column_count, 3);
+        assert_eq!(cfg.tiling.master_fill, MasterFill::Keep);
+        let cycle: Vec<&str> = cfg
+            .tiling
+            .layout_cycle
+            .iter()
+            .map(LayoutId::as_str)
+            .collect();
+        assert_eq!(cycle, ["tile", "fair", "corner_nw"]);
+        let old = TrellisConfig::parse_and_validate("[tiling]\nnmaster = 2\n")?;
+        assert_eq!(
+            (old.tiling.column_count, old.tiling.master_fill),
+            (1, MasterFill::Expand)
+        );
+        assert_eq!(old.tiling.layout_cycle, Vec::<LayoutId>::new());
+        for bad in [
+            "column_count = 0",
+            "column_count = 9",
+            "master_fill = \"wide\"",
+        ] {
+            assert!(
+                TrellisConfig::parse_and_validate(&format!("[tiling]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn tiling_bounds_enforce_exact_edges() {
         let mut cfg = TrellisConfig::default();
         cfg.tiling.mfact = MIN_MFACT;
@@ -1785,7 +1996,7 @@ mod tests {
             ));
         }
 
-        for bad_nmaster in [0, 17] {
+        for bad_nmaster in [17, 255] {
             let mut c = TrellisConfig::default();
             c.tiling.nmaster = bad_nmaster;
             assert!(matches!(

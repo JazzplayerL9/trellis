@@ -1,12 +1,18 @@
-//! Immutable escape hatches, classic `dwl` keybindings, and typed compositor actions.
+//! Immutable escape hatches, classic `dwl` keybindings, and typed compositor actions. Which
+//! chord does what is in [`crate::key_table`].
 //!
 //! Security invariant: **Immutable escape hatches** (Privacy Blackout toggle, Safe-Mode
 //! rollback chord, AI console, Workshop voice toggle, Modify/Graft focused app) are always
 //! evaluated *before* any user-configurable bindings so no misconfigured TOML file or AI
 //! tweak can ever trap the user or disable Privacy Blackout.
 
+use std::sync::LazyLock;
+
+use trellis_proto::night_light::NightCommand;
 use trellis_proto::stay_awake::{AwakeCommand, StayAwakeLevel};
-use trellis_proto::{LayoutKind, PrivacyState};
+use trellis_proto::{LayoutId, PrivacyState};
+
+use crate::key_table::KeyTable;
 
 /// Wayland `app_id` of the `Super+N` quick-note popup (`trellis-shell --note`).
 ///
@@ -104,6 +110,12 @@ impl KeyModifiers {
         Self(self.0 | Self::ALT_BIT)
     }
 
+    /// Returns `true` if `self` and `other` have a modifier in common.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
     /// Returns `true` if the Super / Logo modifier is held.
     #[must_use]
     pub const fn super_key(self) -> bool {
@@ -155,6 +167,22 @@ pub enum KeySymbol {
     Return,
     /// Escape key.
     Escape,
+    /// Tab key.
+    Tab,
+    /// Left arrow key.
+    Left,
+    /// Right arrow key.
+    Right,
+    /// Up arrow key.
+    Up,
+    /// Down arrow key.
+    Down,
+    /// `[`.
+    BracketLeft,
+    /// `]`.
+    BracketRight,
+    /// Function key `F1` to `F12`.
+    Function(u8),
 }
 
 /// Typed action dispatched to [`crate::CompositorCore`] or emitted to `trellis-supervisor`.
@@ -193,10 +221,14 @@ pub enum CompositorAction {
     FocusPrev,
     /// Adjust master-area fraction `mfact` by `delta` (clamped safely to `0.1..=0.9`).
     AdjustMfact(f32),
-    /// Adjust master window count `nmaster` by `delta` (clamped safely to `1..=16`).
+    /// Adjust master window count `nmaster` by `delta` (clamped safely to `0..=16`).
     IncNmaster(i8),
     /// Switch the focused output's tiling layout.
-    SetLayout(LayoutKind),
+    SetLayout(LayoutId),
+    /// The next layout of `tiling.layout_cycle` on the focused workspace (`Super+]`).
+    NextLayout,
+    /// The previous layout of `tiling.layout_cycle` on the focused workspace (`Super+[`).
+    PrevLayout,
     /// Make the focused window fullscreen, or end that (`Super+Shift+F`).
     ToggleFullscreen,
     /// Request graceful close (`xdg_toplevel::close`) on the currently focused window.
@@ -213,6 +245,11 @@ pub enum CompositorAction {
     SpawnDrawer,
     /// Hide every desktop widget or bring them back (`Super+Shift+W`).
     ToggleWidgets,
+    /// Get the windows of the focused output out of the way so that the widgets can be seen, or
+    /// bring them back (`Super+Ctrl+D`). Tapping `D` again while `Super+Ctrl` stays held goes
+    /// one step on instead: the widgets go too, then everything is back. See
+    /// [`crate::CompositorCore::toggle_show_desktop`] and [`crate::hold_gesture`].
+    ShowDesktop,
     /// Lock the active Wayland session via `trellis-shell --lock` (`Super+Shift+L`).
     LockSession,
     /// Toggle a named scratchpad slot.
@@ -226,6 +263,13 @@ pub enum CompositorAction {
     BlankScreens,
     /// Open the power menu (`Super+Escape`), as the power button does.
     OpenPowerMenu,
+    /// Choose or move a window from the keyboard (`Super+arrows`, `Super+Tab`, ...): see
+    /// [`crate::window_keys`] for the list and the chords.
+    Window(crate::window_keys::WindowAction),
+    /// Turn the night light on or off (`Super+Shift+N`). See [`crate::night_light`].
+    ToggleNightLight,
+    /// Open or close the list of all shortcuts (`Super+S`, `Super+F1`).
+    ToggleKeySheet,
 }
 
 impl CompositorAction {
@@ -233,14 +277,15 @@ impl CompositorAction {
     /// open chat panel.
     #[must_use]
     pub const fn moves_focus(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::FocusNext
-                | Self::FocusPrev
-                | Self::ViewTag(_)
-                | Self::ToggleViewTag(_)
-                | Self::ToggleScratchpad(_)
-        )
+            | Self::FocusPrev
+            | Self::ViewTag(_)
+            | Self::ToggleViewTag(_)
+            | Self::ToggleScratchpad(_) => true,
+            Self::Window(action) => action.moves_focus(),
+            _ => false,
+        }
     }
 }
 
@@ -279,6 +324,10 @@ pub enum ActionOutcome {
     StayAwakeRequested(AwakeCommand),
     /// Request the Wayland frontend to open the power menu (`Super+Escape`).
     PowerMenuRequested,
+    /// Apply this night light command in the Wayland frontend (`Super+Shift+N`).
+    NightLightRequested(NightCommand),
+    /// Request the Wayland frontend to open or close the list of all shortcuts (`Super+S`).
+    KeySheetRequested,
     /// Action had no effect (e.g., closing when no window is focused).
     NoOp,
 }
@@ -289,83 +338,16 @@ pub const DRAWER_SHORTCUT: &str = "Super+Shift+D";
 /// The chord for [`CompositorAction::ToggleWidgets`], as log messages name it.
 pub const WIDGETS_SHORTCUT: &str = "Super+Shift+W";
 
-/// Resolves a physical or simulated `(KeyModifiers, KeySymbol)` chord into a
-/// [`CompositorAction`].
+/// The chord for [`CompositorAction::ShowDesktop`], as the documentation names it.
+pub const SHOW_DESKTOP_SHORTCUT: &str = "Super+Ctrl+D";
+
+/// Resolves the chord `mods + key` with the built-in table ([`KeyTable::built_in`]).
 ///
-/// Immutable escape hatches are always checked first and cannot be overridden.
+/// A running compositor asks the table it holds instead; this is for callers without one.
 #[must_use]
 pub fn resolve_keybind(mods: KeyModifiers, key: KeySymbol) -> Option<CompositorAction> {
-    if !mods.super_key() || mods.alt() {
-        return None;
-    }
-
-    // 1. Immutable Escape Hatches (highest priority).
-    match (mods.ctrl(), mods.shift(), key) {
-        (false, true, KeySymbol::Letter('p' | 'P')) => {
-            return Some(CompositorAction::TogglePrivacyBlackout);
-        }
-        (true, true, KeySymbol::Letter('r' | 'R')) => {
-            return Some(CompositorAction::EnterSafeModeRollback);
-        }
-        (false, false, KeySymbol::Space) => return Some(CompositorAction::ToggleAiConsole),
-        (false, true, KeySymbol::Space) => return Some(CompositorAction::ToggleFloating),
-        (true, false, KeySymbol::Space) => return Some(CompositorAction::TalkToAi),
-        (false, true, KeySymbol::Letter('g' | 'G')) => {
-            return Some(CompositorAction::ModifyOrGraftFocusedApp);
-        }
-        (false, true, KeySymbol::Letter('e' | 'E')) => {
-            return Some(CompositorAction::ExitSession);
-        }
-        (true, false, KeySymbol::Letter('r' | 'R')) => {
-            return Some(CompositorAction::ReloadSession);
-        }
-        (false, true, KeySymbol::Letter('l' | 'L')) => {
-            return Some(CompositorAction::LockSession);
-        }
-        _ => {}
-    }
-
-    // 2. Classic `dwl` Window Manager Bindings.
-    match (mods.ctrl(), mods.shift(), key) {
-        (false, false, KeySymbol::Digit(d @ 1..=9)) => Some(CompositorAction::ViewTag(d)),
-        (true, false, KeySymbol::Digit(d @ 1..=9)) => Some(CompositorAction::ToggleViewTag(d)),
-        (false, true, KeySymbol::Digit(d @ 1..=9)) => Some(CompositorAction::SendFocusedToTag(d)),
-        (false, false, KeySymbol::Letter('j' | 'J')) => Some(CompositorAction::FocusNext),
-        (false, false, KeySymbol::Letter('k' | 'K')) => Some(CompositorAction::FocusPrev),
-        (false, false, KeySymbol::Letter('h' | 'H')) => Some(CompositorAction::AdjustMfact(-0.05)),
-        (false, false, KeySymbol::Letter('l' | 'L')) => Some(CompositorAction::AdjustMfact(0.05)),
-        (false, false, KeySymbol::Letter('i' | 'I')) => Some(CompositorAction::IncNmaster(1)),
-        (false, false, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::IncNmaster(-1)),
-        (false, false, KeySymbol::Letter('t' | 'T')) => {
-            Some(CompositorAction::SetLayout(LayoutKind::Tile))
-        }
-        (false, false, KeySymbol::Letter('m' | 'M')) => {
-            Some(CompositorAction::SetLayout(LayoutKind::Monocle))
-        }
-        (false, false, KeySymbol::Letter('f' | 'F')) => {
-            Some(CompositorAction::SetLayout(LayoutKind::Floating))
-        }
-        (false, true, KeySymbol::Letter('f' | 'F')) => Some(CompositorAction::ToggleFullscreen),
-        (false, false | true, KeySymbol::Letter('c' | 'C'))
-        | (false, true, KeySymbol::Letter('q' | 'Q')) => Some(CompositorAction::CloseFocused),
-        (false, false, KeySymbol::Letter('r' | 'R')) => Some(CompositorAction::SpawnLauncher),
-        (false, false, KeySymbol::Letter('n' | 'N')) => Some(CompositorAction::OpenNotePopup),
-        (false, true, KeySymbol::Letter('d' | 'D')) => Some(CompositorAction::SpawnDrawer),
-        (false, true, KeySymbol::Letter('w' | 'W')) => Some(CompositorAction::ToggleWidgets),
-        (false, true, KeySymbol::Letter('a' | 'A')) => {
-            Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Idle))
-        }
-        (true, false, KeySymbol::Letter('a' | 'A')) => {
-            Some(CompositorAction::ToggleStayAwake(StayAwakeLevel::Sleep))
-        }
-        (false, true, KeySymbol::Letter('b' | 'B')) => Some(CompositorAction::BlankScreens),
-        (false, false, KeySymbol::Escape) => Some(CompositorAction::OpenPowerMenu),
-        (false, false, KeySymbol::Return) => Some(CompositorAction::SpawnTerminal),
-        (false, true, KeySymbol::Return) => {
-            Some(CompositorAction::ToggleScratchpad("terminal".to_owned()))
-        }
-        _ => None,
-    }
+    static BUILT_IN: LazyLock<KeyTable> = LazyLock::new(KeyTable::built_in);
+    BUILT_IN.resolve(mods, key)
 }
 
 /// Stateful tracker translating raw Linux `evdev` scancodes (press/release) into
@@ -450,11 +432,28 @@ impl EvdevKeyTracker {
     }
 }
 
+/// The modifier that the Linux `evdev` scancode `evdev_code` is (left or right), if it is one.
+#[must_use]
+pub const fn evdev_to_modifier(evdev_code: u32) -> Option<KeyModifiers> {
+    match evdev_code {
+        125 | 126 => Some(KeyModifiers::SUPER),
+        42 | 54 => Some(KeyModifiers::NONE.with_shift()),
+        29 | 97 => Some(KeyModifiers::NONE.with_ctrl()),
+        56 | 100 => Some(KeyModifiers::NONE.with_alt()),
+        _ => None,
+    }
+}
+
 /// Converts a standard US-QWERTY Linux `evdev` scancode into a [`KeySymbol`].
 #[must_use]
 pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
     match evdev_code {
         1 => Some(KeySymbol::Escape),
+        15 => Some(KeySymbol::Tab),
+        103 => Some(KeySymbol::Up),
+        105 => Some(KeySymbol::Left),
+        106 => Some(KeySymbol::Right),
+        108 => Some(KeySymbol::Down),
         2 => Some(KeySymbol::Digit(1)),
         3 => Some(KeySymbol::Digit(2)),
         4 => Some(KeySymbol::Digit(3)),
@@ -474,6 +473,8 @@ pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
         23 => Some(KeySymbol::Letter('i')),
         24 => Some(KeySymbol::Letter('o')),
         25 => Some(KeySymbol::Letter('p')),
+        26 => Some(KeySymbol::BracketLeft),
+        27 => Some(KeySymbol::BracketRight),
         28 | 96 => Some(KeySymbol::Return),
         30 => Some(KeySymbol::Letter('a')),
         31 => Some(KeySymbol::Letter('s')),
@@ -492,6 +493,18 @@ pub const fn evdev_to_key_symbol(evdev_code: u32) -> Option<KeySymbol> {
         49 => Some(KeySymbol::Letter('n')),
         50 => Some(KeySymbol::Letter('m')),
         57 => Some(KeySymbol::Space),
+        59 => Some(KeySymbol::Function(1)),
+        60 => Some(KeySymbol::Function(2)),
+        61 => Some(KeySymbol::Function(3)),
+        62 => Some(KeySymbol::Function(4)),
+        63 => Some(KeySymbol::Function(5)),
+        64 => Some(KeySymbol::Function(6)),
+        65 => Some(KeySymbol::Function(7)),
+        66 => Some(KeySymbol::Function(8)),
+        67 => Some(KeySymbol::Function(9)),
+        68 => Some(KeySymbol::Function(10)),
+        87 => Some(KeySymbol::Function(11)),
+        88 => Some(KeySymbol::Function(12)),
         _ => None,
     }
 }
@@ -565,6 +578,7 @@ mod tests {
         for (shortcut, action) in [
             (DRAWER_SHORTCUT, CompositorAction::SpawnDrawer),
             (WIDGETS_SHORTCUT, CompositorAction::ToggleWidgets),
+            (SHOW_DESKTOP_SHORTCUT, CompositorAction::ShowDesktop),
         ] {
             let (mods, key) = shortcut.rsplit_once('+').ok_or("no modifiers")?;
             let mods = match mods {
@@ -595,18 +609,22 @@ mod tests {
             (s, Letter('l'), A::AdjustMfact(0.05)),
             (s, Letter('i'), A::IncNmaster(1)),
             (s, Letter('d'), A::IncNmaster(-1)),
-            (s, Letter('t'), A::SetLayout(LayoutKind::Tile)),
-            (s, Letter('m'), A::SetLayout(LayoutKind::Monocle)),
-            (s, Letter('f'), A::SetLayout(LayoutKind::Floating)),
+            (s, Letter('t'), A::SetLayout(LayoutId::TILE)),
+            (s, Letter('m'), A::SetLayout(LayoutId::MONOCLE)),
+            (s, Letter('f'), A::SetLayout(LayoutId::FLOATING)),
+            (s, KeySymbol::BracketRight, A::NextLayout),
+            (s, KeySymbol::BracketLeft, A::PrevLayout),
             (ss, Letter('f'), A::ToggleFullscreen),
             (ss, Letter('q'), A::CloseFocused),
             (s, Letter('r'), A::SpawnLauncher),
             (s, Letter('n'), A::OpenNotePopup),
             (ss, Letter('d'), A::SpawnDrawer),
             (ss, Letter('w'), A::ToggleWidgets),
+            (sc, Letter('d'), A::ShowDesktop),
             (ss, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Idle)),
             (sc, Letter('a'), A::ToggleStayAwake(StayAwakeLevel::Sleep)),
             (ss, Letter('b'), A::BlankScreens),
+            (ss, Letter('n'), A::ToggleNightLight),
             (s, KeySymbol::Escape, A::OpenPowerMenu),
             (s, Return, A::SpawnTerminal),
             (ss, Return, A::ToggleScratchpad("terminal".to_owned())),
@@ -614,6 +632,68 @@ mod tests {
         for (mods, key, want) in table {
             assert_eq!(resolve_keybind(mods, key), Some(want), "{mods:?}+{key:?}");
         }
+    }
+
+    #[test]
+    fn modifier_scancodes_are_known_on_both_sides_and_nothing_else_is() {
+        let ctrl = KeyModifiers::NONE.with_ctrl();
+        let shift = KeyModifiers::NONE.with_shift();
+        let alt = KeyModifiers::NONE.with_alt();
+        for (codes, modifier) in [
+            ([125, 126], KeyModifiers::SUPER),
+            ([29, 97], ctrl),
+            ([42, 54], shift),
+            ([56, 100], alt),
+        ] {
+            for code in codes {
+                assert_eq!(evdev_to_modifier(code), Some(modifier), "{code}");
+                assert_eq!(evdev_to_key_symbol(code), None, "{code}");
+            }
+        }
+        for code in [0, 32, 57, 124, 127, u32::MAX] {
+            assert_eq!(evdev_to_modifier(code), None, "{code}");
+        }
+        assert!(KeyModifiers::SUPER_CTRL.intersects(ctrl));
+        assert!(KeyModifiers::SUPER_CTRL.intersects(KeyModifiers::SUPER_SHIFT));
+        assert!(!KeyModifiers::SUPER_CTRL.intersects(shift));
+        assert!(!KeyModifiers::SUPER_CTRL.intersects(KeyModifiers::NONE));
+        assert!(!KeyModifiers::NONE.intersects(KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn show_desktop_has_one_chord_and_leaves_its_neighbours_alone() {
+        for key in [KeySymbol::Letter('d'), KeySymbol::Letter('D')] {
+            assert_eq!(
+                resolve_keybind(KeyModifiers::SUPER_CTRL, key),
+                Some(CompositorAction::ShowDesktop)
+            );
+        }
+        let d = KeySymbol::Letter('d');
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER, d),
+            Some(CompositorAction::IncNmaster(-1))
+        );
+        assert_eq!(
+            resolve_keybind(KeyModifiers::SUPER_SHIFT, d),
+            Some(CompositorAction::SpawnDrawer)
+        );
+        for mods in [
+            KeyModifiers::NONE.with_ctrl(),
+            KeyModifiers::SUPER_CTRL_SHIFT,
+            KeyModifiers::SUPER_CTRL.with_alt(),
+        ] {
+            assert_eq!(resolve_keybind(mods, d), None, "{mods:?}+D is unbound");
+        }
+        assert!(!CompositorAction::ShowDesktop.moves_focus());
+        // Evdev: LeftSuper (125) + LeftCtrl (29) + D (32).
+        let mut tracker = EvdevKeyTracker::default();
+        let _ = tracker.handle_evdev(125, true);
+        let _ = tracker.handle_evdev(29, true);
+        let chord = tracker.handle_evdev(32, true);
+        assert_eq!(
+            chord.and_then(|(m, k)| resolve_keybind(m, k)),
+            Some(CompositorAction::ShowDesktop)
+        );
     }
 
     #[test]
@@ -644,7 +724,7 @@ mod tests {
         );
         assert_eq!(
             resolve_keybind(KeyModifiers::SUPER, KeySymbol::Letter('m')),
-            Some(CompositorAction::SetLayout(LayoutKind::Monocle))
+            Some(CompositorAction::SetLayout(LayoutId::MONOCLE))
         );
         // The evdev path reaches the same action: LeftSuper (125) + N (49).
         let mut tracker = EvdevKeyTracker::default();
@@ -655,6 +735,39 @@ mod tests {
             chord.and_then(|(m, k)| resolve_keybind(m, k)),
             Some(CompositorAction::OpenNotePopup)
         );
+    }
+
+    #[test]
+    fn the_night_light_chord_is_exact_and_reaches_the_toggle_outcome()
+    -> Result<(), trellis_proto::ProtoError> {
+        for mods in [
+            KeyModifiers::SUPER_CTRL,
+            KeyModifiers::SUPER_CTRL_SHIFT,
+            KeyModifiers::SUPER_SHIFT.with_alt(),
+            KeyModifiers::NONE.with_shift(),
+        ] {
+            assert_eq!(resolve_keybind(mods, KeySymbol::Letter('n')), None);
+        }
+        let mut core = crate::CompositorCore::new(trellis_proto::TrellisConfig::default())?;
+        for key in ['n', 'N'] {
+            let action = resolve_keybind(KeyModifiers::SUPER_SHIFT, KeySymbol::Letter(key));
+            assert_eq!(action, Some(CompositorAction::ToggleNightLight));
+            assert_eq!(
+                action.map(|a| core.execute_action(a)),
+                Some(ActionOutcome::NightLightRequested(NightCommand::Toggle))
+            );
+        }
+        // The evdev path: LeftSuper (125) + LeftShift (42) + N (49).
+        let mut tracker = EvdevKeyTracker::default();
+        let _ = tracker.handle_evdev(125, true);
+        let _ = tracker.handle_evdev(42, true);
+        assert_eq!(
+            tracker
+                .handle_evdev(49, true)
+                .and_then(|(m, k)| resolve_keybind(m, k)),
+            Some(CompositorAction::ToggleNightLight)
+        );
+        Ok(())
     }
 
     #[test]

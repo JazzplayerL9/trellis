@@ -67,8 +67,9 @@ For the AI, in this order:
 - [x] Integration tests covering hot-reload, malformed TOML rejection, oversized frame defense, protocol mismatch, and Privacy Mode enforcement
 
 ### 1.3 `dwl`-Style Tiling Core, Compositor & Headless Self-Test Harness (`trellis-comp`)
-- [x] Pure-Rust `dwl` Window Manager core (`tags.rs`, `layout.rs`, `rules.rs`, `privacy.rs`, `workspace.rs`):
+- [x] Pure-Rust `dwl` Window Manager core (`tags.rs`, `rules.rs`, `privacy.rs`, `workspace.rs`):
   - [x] Master-stack (`nmaster`, `mfact`), monocle, and floating layout geometry solver with safe integer math & gaps
+  - [x] Layouts as a crate of their own (`trellis-layout`): open layout names, a registry, the gap rule in the host, and 19 layouts (tile on four sides, centre, fair, dwindle, spiral, corners, magnifier, monocle, fullscreen, columns, rows, floating); a default layout per tag in the settings
   - [x] 9-bitmask per-monitor tags (`1..=9`), multi-tag view (`1+3`), occupied & urgent indicators
   - [x] Smart dock/undock output migration remembering origin output IDs
   - [x] Hot-reloadable regex TOML window rules + auto-float/center for dialogs/modals/PiP
@@ -103,12 +104,14 @@ For the AI, in this order:
 - [x] `trellis-rescue-tui` minimal TTY recovery console (optional Btrfs/ZFS snapshot pairing still deferred)
 - [x] Live `PipeWire` audio graph bridge (`pw-dump --monitor` bounded JSON framer, incremental graph tracker, cubic volume & hot-mic detection wired into `trellis-supervisor`)
 - [x] Live `zbus 5.19` system bus bridge (`systemd-logind` `Inhibit("sleep", ..., "delay")` + `PrepareForSleep` zero-flash sleep-lock, `UPower`, `power-profiles-daemon`) wired into `trellis-supervisor`
-- [ ] Remaining `zbus` integrations: NetworkManager, BlueZ, AT-SPI semantic UI bridge, backlight, `wlr-gamma-control` night light, keyring
+- [ ] Remaining `zbus` integrations: NetworkManager, BlueZ, AT-SPI semantic UI bridge, backlight, keyring
 - [x] `ext-session-lock-v1` compositor protocol in `trellis-comp` (auto-Privacy Blackout + lock-surface commit tracking + isolated Wayland E2E)
 - [x] `ext-idle-notify-v1` + PAM/`fprintd` screen locker client + `trellis-safe-shell` fallback locker & recovery UI
+- [x] Show desktop (`Super+Ctrl+D`): a view of the output without its windows, then without its widgets; held, further taps walk on, and a new press goes back (headless-tested; hardware check pending)
 - [x] Stay awake: `zwp_idle_inhibit_manager_v1`, `trellis-awake`, `Super+Shift+A` / `Super+Ctrl+A`, logind block inhibitor for the `sleep` level, bar indicator (headless-tested; hardware check pending)
 - [x] The stay-awake cup always on the bar, with clicks and a menu, and levels that end by themselves (`trellis-awake on --for 1h`) (headless-tested; hardware check pending)
 - [x] Dark screen while awake (`privacy.screen_off_awake_secs`, `trellis-awake blank`, `Super+Shift+B`; wakes unlocked with stay-awake on, locked with it off) and the battery valve that turns the `sleep` level off (headless-tested; hardware check pending)
+- [x] Night light: `[night_light]`, `trellis-night`, `Super+Shift+N`; the display's gamma table with a drawn fallback, on the clock of the day and night wallpaper (tested without a screen; hardware check pending)
 - [x] Privacy Blackout, what exists today: AI connections cut, running replies and Workshop batches stopped, screen capture and window list refused, note popup refused, automatic while locked
 - [ ] Privacy Blackout, the rest: PipeWire microphone teardown, cgroup v2 freezer, AT-SPI cutoff and clipboard masking (once the AI can use either)
 - [x] Launcher (`Super+R`, bemenu), system tray, notifications, volume and brightness overlay, bar icons with tooltips, startup programs in `systemd --user` scopes with a polkit agent, `trellis-shot` screenshots

@@ -75,7 +75,7 @@ place of `Super`:
 
 ```sh
 for bin in trellis-comp trellis-supervisor trellis-shell trellis-safe-shell trellis-awake \
-    trellis-clip \
+    trellis-clip trellis-night \
     trellis-shot trellis-ai trellis-desktop-mcp trellis-speak trellis-workshop trellis-mcp \
     trellis-workbench-mcp trellis-printer-link trellis-settings \
     trellis-sandbox-exec trellis-web-text trellis-boot-guard trellis-rescue-tui; do
@@ -108,7 +108,7 @@ sudo install -Dm644 -t /usr/lib/systemd/user systemd/trellis-session.target \
 ## First steps
 
 1. Choose "Trellis Desktop" on the login screen.
-2. `Super+Enter` opens a terminal, `Super+R` the launcher.
+2. `Super+Enter` opens a terminal, `Super+R` the launcher, `Super+S` the list of all shortcuts.
 3. `Super+2` shows tag 2; `Super+Shift+2` sends the window there.
 4. For the AI, sign in to [Claude Code](https://claude.com/claude-code) once (run `claude` in a
    terminal), then press `Super+Space`. Read [Security and privacy](#security-and-privacy) first.
@@ -131,25 +131,35 @@ enabled = true                             # speak replies; choose the voice in 
 
 ## Key bindings
 
-These are fixed for now. Letters are positions on a US keyboard.
+`Super+S` shows them on screen, as they are in effect. They are fixed for now. Letters are positions on a US keyboard.
 
 | Keys | Action |
 | :-- | :-- |
 | **Windows** | |
 | `Super+J` / `Super+K` | Focus the next / previous window |
+| `Super+←/→/↑/↓` | Focus the window on that side; at the edge of the screen, the next screen |
+| `Super+Shift+←/→/↑/↓` | Swap the window with the one on that side; at the edge of the screen, send it to the next screen |
+| `Super+Shift+J` / `Super+Shift+K` | Swap the window with the next / previous one |
+| `Super+Ctrl+Enter` | Make the window the master; on the master, bring the second one up |
+| `Super+O` | Send the window to the next screen |
+| `Super+Tab` / `Super+Shift+Tab` | The window used before; tap again to go back. Keep `Super` down and tap on to go through all windows on screen, most recently used first (with `Shift` backwards; `Escape` gives up) |
+| `Super+U` | The window that asks for attention |
 | `Super+C`, `Super+Shift+C` or `Super+Shift+Q` | Close the window |
 | `Super+H` / `Super+L` | Make the master area narrower / wider |
-| `Super+I` / `Super+D` | One more / one fewer window in the master area |
+| `Super+I` / `Super+D` | One more / one fewer window in the master area (none at all is allowed) |
 | `Super+T` / `Super+M` / `Super+F` | Tiled / one window at a time / floating layout |
+| `Super+]` / `Super+[` | The next / previous layout of this workspace (19 layouts; `tiling.layout_cycle` chooses which). The bar shows the layout as a small picture beside the tags |
 | `Super+Shift+F` | The window fullscreen, or back to its place |
 | `Super+Shift+Space` | Float this window, or put it back into the tiling |
-| `Super` + left mouse button | Move a floating window; swap a tiled one with the tile you drag it onto |
-| `Super` + right mouse button | Resize a floating window at the nearest corner or side; between tiles, move the divider |
+| `Super` + left drag | Move a floating window; swap a tiled one with the tile you drag it onto |
+| `Super` + right drag | Resize a floating window at the nearest corner or side; between tiles, move the divider |
 | `Super`, alone | Free the pointer from a game that holds it; click the game to give it back |
+| `Super+Ctrl+D` | Show the desktop: the windows step out of view, and come back at the next press. Held, each further tap of `D` goes one step on: widgets only, wallpaper only, windows again |
 | **Tags** | |
 | `Super+1` … `9` | Show a tag |
 | `Super+Ctrl+1` … `9` | Add a tag to the view, or remove it |
 | `Super+Shift+1` … `9` | Send the window to a tag |
+| `Super+Ctrl+Tab` | The tags shown before; again to go back |
 | **Open** | |
 | `Super+Enter` | Terminal |
 | `Super+R` | Launcher |
@@ -159,18 +169,20 @@ These are fixed for now. Letters are positions on a US keyboard.
 | `Super+Shift+D` | The drawer with your widgets, open or close |
 | `Super+Shift+W` | Hide all widgets, or bring them back |
 | `Super+Shift+Enter` | Scratchpad named `terminal` (needs a [window rule](./docs/CONFIGURATION.md#window-rules)) |
+| `Super+S` / `Super+F1` | All these shortcuts as a list; type to search it, `Escape` closes it |
 | **Session** | |
 | `Super+Shift+P` | Privacy Blackout on or off |
 | `Super+Shift+L` | Lock |
 | `Super+Shift+A` | Stay awake: no idle lock |
 | `Super+Ctrl+A` | Stay awake: also no suspend, even with the lid closed |
 | `Super+Shift+B` | Screen off now |
+| `Super+Shift+N` | Night light on or off |
 | `Super+Ctrl+R` | Reload Trellis (press twice if it warns that a program would end) |
 | `Super+Ctrl+Shift+R` | Safe mode |
 | Power button / `Super+Escape` | Power menu: lock, sleep, restart, shut down, log out |
 | `Super+Shift+E` | Log out, at once and without asking |
 | `Ctrl+Alt+F1` … `F12` | Switch to another virtual terminal |
-| Volume, mute, microphone mute, brightness, play, next, previous, stop | What the key says, also while locked |
+| Media keys | Volume, mute, microphone mute, brightness, play, next, previous, stop; also while locked |
 | **On the cup in the bar** | |
 | Click | Stay awake: no idle lock, then no sleep either, then off |
 | Right-click | Its menu: for 30 minutes, 1 hour, 2 hours or no end; screen off; lock |
@@ -221,6 +233,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | Volume and brightness overlay | Tested; not confirmed on hardware |
 | Startup programs, polkit agent | Tested; not confirmed on hardware |
 | Day and night wallpaper | Night picture and colours seen on hardware; the change at sunrise and sunset only tested |
+| Night light (`[night_light]`, `trellis-night`, `Super+Shift+N`) | Warm and neutral by command seen on hardware; the change at sunset and sunrise only tested; off by default; new |
 | Rounded corners, shadows, animations | Run on hardware; windows drawn by the GPU not checked separately |
 | Partial redraws (only changed parts are copied to the GPU) | Runs on hardware, just merged |
 | Workshop (`Super+N`) | Notes tried live; the worker was tried once in a test project |
@@ -231,7 +244,7 @@ has not been confirmed in daily use. [STATUS.md](./STATUS.md) has the details an
 | `trellis-boot-guard` (falling back after a bad kernel update) | Library and commands only; not connected to booting |
 
 **Not there yet:** fractional scaling, keyboard layouts in the settings, touchpad gestures,
-configurable keys, screen sharing (XDG portals), night light, and Wi-Fi and
+configurable keys, screen sharing (XDG portals), and Wi-Fi and
 Bluetooth controls. A second screen only shows a copy of the first; extending the desktop is planned.
 
 **In progress:** see the [roadmap](./docs/ROADMAP.md).
@@ -259,6 +272,9 @@ changes in the same conversation.
 - `Super+Shift+W` hides all widgets and brings the same ones back. One you conjure meanwhile still
   appears. The drawer says that they are hidden and can bring them back too.
 - Floating widgets step aside while a window covers the whole screen, and return after it.
+- `Super+Ctrl+D` takes the windows out of the way, so the widgets can be seen and used, widgets
+  you had hidden included; they are hidden again afterwards. Keep `Super+Ctrl` down and tap `D`
+  again for the bare wallpaper.
 - A widget you do not keep closes 24 hours after its last change. The drawer lists it under
   "Recently closed", where you can bring it back or keep it.
 - Deleting is a button in the drawer, and can be undone for a day: deleted widgets are listed there
@@ -381,7 +397,7 @@ repository offers it, or by asking for a private contact in an issue without det
 
 | Crate | What it is |
 | :-- | :-- |
-| `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake`. |
+| `trellis-comp` | The compositor: windows, input, drawing, lock, Privacy Blackout. Also `trellis-awake` and `trellis-night`. |
 | `trellis-supervisor` | Holds the desktop's state, checks and logs AI actions, reads battery and audio. |
 | `trellis-shell` | Everything you see besides windows: bar, chat panel, note popup, drawer, widgets, and what the crates in the next row draw or do. Also `trellis-safe-shell`. |
 | `trellis-lock`, `trellis-tray`, `trellis-notify`, `trellis-draw` | The lock screen (also a program), the system tray, the notification service, and the drawing of text and shapes. Each works without the rest and has an example. |
@@ -394,6 +410,7 @@ repository offers it, or by asking for a private contact in an issue without det
 | `trellis-shot` | Screenshots from the command line. |
 | `trellis-clip` | The clipboard keeper: what was copied stays when its program closes. Works on any compositor with `ext-data-control-v1`. |
 | `trellis-pointer` | The arithmetic of moving, resizing and snapping windows, and of keeping a pointer in a region. Knows nothing of Trellis, so another window manager can use it. |
+| `trellis-layout` | The tiling layouts: windows and an area go in, rectangles come out. With the list of layouts, the rule for gaps and an example that draws a layout as text. Works without the rest of Trellis. |
 | `trellis-rhai-host` | The sandbox for widget scripts, and where widgets are stored. |
 | `trellis-boot-guard` | Boot fallback and the rescue console `trellis-rescue-tui`. |
 | `trellis-proto`, `trellis-client`, `trellis-test-support` | Shared types and settings, a small client, test helpers. |

@@ -40,6 +40,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 trellis-draw = { workspace = true, features = ["text"] }
 trellis-proto = { workspace = true, features = ["tokio"] }
+trellis-layout.workspace = true
 trellis-lock.workspace = true
 trellis-notify.workspace = true
 trellis-tray.workspace = true

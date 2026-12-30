@@ -1,7 +1,9 @@
 //! The one stacking order of windows, for drawing and for finding the window under the pointer:
 //! what is drawn on top also receives the click.
 //!
-//! Tiles are at the bottom, Wayland ones below X11 ones, in the order of the layout. Floating
+//! Tiles are at the bottom, Wayland ones below X11 ones, in the order of the layout; a tile the
+//! layout wants on top ([`crate::CompositorCore::is_top_tile`], the focused window in `monocle`)
+//! is above the other tiles. Floating
 //! windows follow in the order of [`crate::CompositorCore::stack_position`], whatever protocol
 //! they speak. A dialog is never below the window it belongs to, so raising an application's
 //! main window brings its dialogs along.
@@ -25,7 +27,8 @@ impl HeadlessWaylandState {
                 (true, highest, depth, self.core.stack_position(window.id))
             } else {
                 let is_x11 = !self.toplevels.values().any(|t| t.window_id == window.id);
-                (false, usize::from(is_x11), 0, 0)
+                let top = self.core.is_top_tile(window.id);
+                (false, usize::from(top), usize::from(is_x11), 0)
             }
         });
         windows

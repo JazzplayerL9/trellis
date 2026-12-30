@@ -138,11 +138,11 @@ pub(super) mod tests {
     use std::process::Stdio;
     use std::time::Instant;
 
-    /// Whether `pid` is a live (not zombie) process.
+    /// Whether `pid` is a live process: neither a zombie (`Z`) nor being removed (`X`).
     pub fn running(pid: &str) -> bool {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
             stat.rsplit_once(')')
-                .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+                .is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
         })
     }
 

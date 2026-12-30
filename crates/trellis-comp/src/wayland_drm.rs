@@ -30,8 +30,8 @@ use smithay::backend::input::{
     PointerButtonEvent as _, PointerMotionEvent as _,
 };
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
-use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
-use smithay::backend::renderer::{Bind as _, ImportDma as _};
+use smithay::backend::renderer::ImportDma as _;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session as _};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
@@ -69,6 +69,7 @@ use crate::wayland_headless::{
 use crate::workspace::NewWindowSpec;
 use crate::xwayland_bridge::XWaylandRuntime;
 
+mod night_light;
 mod perf;
 mod power_button;
 mod screen_power;
@@ -208,6 +209,32 @@ struct ActiveDrmOutput {
     flip_pending: bool,
     /// Seconds the pending flip has gone without completing (see the `screen_power` submodule).
     flip_waits: u8,
+    /// The night light on this output (see the `night_light` submodule).
+    night: night_light::OutputNight,
+}
+
+impl ActiveDrmOutput {
+    /// A display that has shown nothing yet. Sizes are pixels, then millimetres.
+    fn new(
+        name: String,
+        connector: connector::Handle,
+        (width, height): (u32, u32),
+        (mm_width, mm_height): (u32, u32),
+        surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
+    ) -> Self {
+        Self {
+            name,
+            connector,
+            width,
+            height,
+            mm_width,
+            mm_height,
+            surface,
+            flip_pending: false,
+            flip_waits: 0,
+            night: night_light::OutputNight::default(),
+        }
+    }
 }
 
 /// Pure reconciliation plan between currently active outputs and a fresh DRM connector scan.
@@ -364,6 +391,8 @@ impl DrmRuntime {
         self.wake_screens_after_suspend();
         self.tick_power_button();
         self.apply_screen_power();
+        // After the displays' power, before the frame: a screen that wakes is warm at once.
+        self.apply_night_light();
         self.render_all_outputs();
     }
 
@@ -439,6 +468,8 @@ impl DrmRuntime {
 
         self.sync_primary_output_to_wayland();
         self.mark_scene_dirty();
+        // A display plugged in at night shows its first frame warm.
+        self.apply_night_light();
         self.render_all_outputs();
     }
 
@@ -705,13 +736,10 @@ fn render_one_output(
     let out_h = i32::try_from(out.height).unwrap_or(1080);
     let phys_size: Size<i32, Physical> = Size::from((out_w, out_h));
 
-    let sync = {
-        let mut target = renderer
-            .bind(&mut dmabuf)
-            .map_err(|err| format!("bind dmabuf failed: {err}"))?;
+    let draw = |renderer: &mut GlesRenderer, target: &mut GlesTarget<'_>| {
         composite_frame_gles(
             renderer,
-            &mut target,
+            target,
             phys_size,
             Transform::Normal,
             base_tex,
@@ -720,8 +748,11 @@ fn render_one_output(
             privacy_active,
             privacy_border,
             true,
-        )?
+        )
     };
+    // Straight to the screen, or by way of the night light's pass on an output without a
+    // gamma table (the `night_light` submodule).
+    let sync = out.night.render(renderer, &mut dmabuf, phys_size, draw)?;
 
     out.surface
         .queue_buffer(Some(sync), None, ())
@@ -836,17 +867,13 @@ fn create_drm_output_for_connector(
     );
     Some((
         crtc_handle,
-        ActiveDrmOutput {
+        ActiveDrmOutput::new(
             name,
-            connector: conn_handle,
-            width,
-            height,
-            mm_width,
-            mm_height,
-            surface: gbm_surface,
-            flip_pending: false,
-            flip_waits: 0,
-        },
+            conn_handle,
+            (width, height),
+            (mm_width, mm_height),
+            gbm_surface,
+        ),
     ))
 }
 
@@ -979,17 +1006,13 @@ fn initialize_outputs(
         let _ = used_crtcs.insert(crtc_handle);
         let _ = outputs.insert(
             crtc_handle,
-            ActiveDrmOutput {
+            ActiveDrmOutput::new(
                 name,
-                connector: conn_handle,
-                width: u32::from(mw),
-                height: u32::from(mh),
-                mm_width,
-                mm_height,
-                surface: gbm_surface,
-                flip_pending: false,
-                flip_waits: 0,
-            },
+                conn_handle,
+                (u32::from(mw), u32::from(mh)),
+                (mm_width, mm_height),
+                gbm_surface,
+            ),
         );
     }
 
@@ -1193,7 +1216,7 @@ fn handle_libinput_event(event: InputEvent<LibinputInputBackend>, state: &mut Dr
             }
 
             if let Some((mods, sym)) = state.keys.handle_evdev(evdev, pressed)
-                && let Ok(Some(outcome)) = state.server.simulate_key(mods, sym)
+                && let Ok(Some(outcome)) = state.server.key_chord(mods, sym, xkb_keycode)
             {
                 match outcome {
                     ActionOutcome::ExitRequested => {
@@ -1274,11 +1297,20 @@ fn finalize_drm_exit(runtime: &mut DrmRuntime) -> SessionExit {
         }
         // The next login starts from `privacy.stay_awake_default`, without a logind lock.
         runtime.server.end_stay_awake();
+        // Whatever shows next on these screens (the display manager) is not warm.
+        runtime.reset_night_light();
+        runtime.server.end_night_light();
         // A reload requested in the same dispatch may have saved a checkpoint already; it must
         // not resurrect this session's windows at the next login.
         let _ = take_reload_checkpoint(&runtime.runtime_dir);
         info!("Trellis Desktop bare-metal DRM session exited cleanly");
-    } else if let Some(lock) = runtime.server.hand_over_stay_awake() {
+    } else {
+        // The screens keep their colour over a reload; the next compositor takes the mode.
+        runtime.server.hand_over_night_light();
+    }
+    if reason == SessionExit::Reload
+        && let Some(lock) = runtime.server.hand_over_stay_awake()
+    {
         // Between the two compositors a helper keeps sleep blocked, or a closed lid suspends.
         let helper = crate::awake_reload::helper_program();
         if let Err(err) = crate::awake_reload::spawn_holder(&helper, &runtime.runtime_dir, lock) {
@@ -1399,6 +1431,8 @@ fn initialize_wayland_for_drm(
     );
     server.serve_screensaver(None);
     server.set_battery_reader(crate::awake_battery::sysfs_battery());
+    // `trellis-night` and `Super+Shift+N`; the screens are set in the `night_light` submodule.
+    server.enable_night_light(runtime_dir, trellis_proto::night_light::NightMeans::Gamma);
     server.enable_power_actions(
         crate::logind::LogindBus::system(),
         power_button::user_lingers(),

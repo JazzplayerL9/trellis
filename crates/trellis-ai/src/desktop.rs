@@ -243,12 +243,13 @@ fn workspaces(tag_mask: u16) -> Vec<u32> {
         .collect()
 }
 
-/// Whether `window` is on a workspace its output is showing. (Another window may still cover
+/// Whether `window` is on a workspace its output is showing, and the output is not showing its
+/// desktop instead of its windows. (Another window may still cover
 /// it: a fullscreen one, or a monocle layout.)
 fn on_display(window: &WindowSummary, outputs: &[OutputState]) -> bool {
     outputs
         .iter()
-        .any(|o| o.name == window.output && o.selected_tags & window.tag_mask != 0)
+        .any(|o| o.name == window.output && o.window_tags() & window.tag_mask != 0)
 }
 
 fn window_view(window: &WindowSummary, focused: Option<u64>, visible: bool) -> Value {

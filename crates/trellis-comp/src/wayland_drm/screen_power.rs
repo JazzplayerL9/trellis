@@ -45,6 +45,8 @@ impl ActiveDrmOutput {
         self.surface.reset_buffers();
         self.flip_pending = false;
         self.flip_waits = 0;
+        // Whoever had the CRTC meanwhile may have changed its gamma table.
+        self.night.lost();
     }
 }
 
@@ -123,6 +125,8 @@ impl DrmRuntime {
         if self.power.suspend_watch.resumed(boot, monotonic) {
             info!("the machine slept; waking the displays");
             self.server.machine_woke(std::time::Instant::now());
+            // Not every driver brings the gamma table back from sleep.
+            self.night_light_lost();
         }
     }
 

@@ -9,8 +9,8 @@
 //! **Pure window-management core** (no Wayland, heavily unit- and mutation-tested):
 //! - [`tags`]: 9-bitmask per-monitor tag arithmetic (`1..=9`, multi-tag views, never-empty
 //!   selected-tag invariant).
-//! - [`layout`]: Pure, overflow-safe `dwl` geometry solver (master-stack with `nmaster` /
-//!   `mfact`, monocle, floating, inner/outer gaps, and dialog centering).
+//! - [`layout`]: where a floating window without a place goes. The tiling layouts, their
+//!   registry and the gap rule are the `trellis-layout` crate, which works without Trellis.
 //! - [`rules`]: Compiled regex TOML window rules + automatic dialog/modal/PiP floating.
 //! - [`privacy`]: Compositor-authoritative [`privacy::PrivacyGate`]: independent user-hotkey
 //!   and (latched) screen-lock triggers, post-blackout clipboard masking, and a per-protocol
@@ -22,6 +22,9 @@
 //! - [`transaction`]: Layout transactions: tiled windows change geometry on screen together,
 //!   once every resized client has answered or after a 200 ms timeout (sway-style).
 //! - [`actions`]: Hardcoded keybind table and [`CompositorAction`] dispatch.
+//! - [`hold_gesture`]: Whether a shortcut is tapped again while its modifiers are still held
+//!   (`Super+Ctrl+D`, which then steps through the views of the desktop; the `show_desktop`
+//!   submodule of [`workspace`] has what those are).
 //! - [`layer_geometry`]: Pure `wlr-layer-shell` sizing, placement and exclusive zones for
 //!   layer surfaces other than the Trellis bar (launcher menus, popups, other bars).
 //! - [`open_document`]: Which documents the AI may open, and with what.
@@ -45,6 +48,8 @@
 //! - [`ai_actions`]: carrying out the AI's desktop actions handed over by the supervisor.
 //! - [`stay_awake`]: app idle inhibitors, the manual stay-awake toggle (`trellis-awake`,
 //!   `Super+Shift+A` / `Super+Ctrl+A`) and the logind sleep block behind its `sleep` level.
+//! - [`night_light`]: a warmer screen at night (`[night_light]`, `trellis-night`,
+//!   `Super+Shift+N`), set in the display's gamma table by `--drm`.
 //! - [`scroll`]: touchpad and wheel events as clients need them, with the end of a scroll.
 //! - [`screen_power`]: when the displays go dark, what wakes them, and whether they wake
 //!   locked; [`awake_battery`] turns the `sleep` level off before a laptop runs flat, and
@@ -55,6 +60,10 @@
 //!   would close, and the `power_menu` submodule of [`wayland_headless`] runs the menu.
 //! - [`screensaver_bus`]: programs that ask over D-Bus to keep the screen on.
 //! - [`locked_hint`]: tells logind whether the session is locked.
+//! - [`key_table`]: every keyboard shortcut, as one table that is resolved, shown and checked.
+//! - [`window_keys`]: what the keys do that choose and move windows;
+//!   [`direction`] is the geometry behind the arrow keys and [`hold_cycle`] the order behind
+//!   `Super+Tab`, both pure and usable by themselves.
 //!
 //! **Cheap redraws:** `wl_shm` commits copy and upload only their damage (the
 //! `shm_store` / `buffer_ingest` submodules of `wayland_headless`, `shm_upload` in
@@ -81,9 +90,13 @@ pub mod awake_battery;
 pub mod awake_reload;
 pub mod capture;
 pub mod cursor;
+pub mod direction;
 #[cfg(any(feature = "nested", feature = "drm-libseat"))]
 pub mod gles_composite;
 pub mod headless_render;
+pub mod hold_cycle;
+pub mod hold_gesture;
+pub mod key_table;
 pub mod launcher;
 pub mod layer_geometry;
 pub mod layout;
@@ -91,6 +104,7 @@ pub mod locked_hint;
 pub mod logind;
 pub mod look;
 pub mod media_keys;
+pub mod night_light;
 pub mod open_document;
 pub mod perf_stats;
 pub mod persistence;
@@ -118,6 +132,7 @@ pub mod wayland_drm;
 pub mod wayland_headless;
 #[cfg(feature = "nested")]
 pub mod wayland_nested;
+pub mod window_keys;
 pub mod workspace;
 mod xwayland_bridge;
 
